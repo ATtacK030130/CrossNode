@@ -1,0 +1,244 @@
+<div align="center">
+
+<img src="assets/logo.svg" width="88" height="88" alt="Crossnode Logo" />
+
+# Crossnode
+
+**你的 Agent，你的项目，尽在同一工作台。**
+
+[English](../README.md) | **简体中文（当前）**
+
+多 Agent 桌面工作台 · 本地与 SSH 远端执行节点 · Swarm 编队与常驻小队 · 内嵌实时任务浏览器 · 原生终端与可审计 Diff 回滚
+
+[Windows 安装包](https://github.com/ATtacK030130/CrossNode/releases/latest) · [快速开始](#快速开始) · [macOS 预览版](./MACOS.md) · [动态视觉总览](#动态视觉总览) · [配置首个项目](#配置你的第一个项目) · [开发与验证](#开发与验证) · [MIT 协议](../LICENSE)
+
+<p>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="支持平台：Windows x64 与 macOS 预览版" />
+  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity-7c5cc4?style=flat-square&labelColor=171717" alt="支持四大 Agent" />
+  <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="技术栈" />
+  <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="协议：MCP、SSH2、CDP" />
+  <img src="https://img.shields.io/badge/version-v0.1.0-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.1.0" />
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT 开源协议" /></a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.webp" />
+  <img src="assets/hero-dark.webp" width="100%" alt="Crossnode 动态三栏工作台演示：Diff 收据、Swarm 编队、内嵌任务浏览器元素拾取与原生 ConPTY 终端" />
+</picture>
+
+<sub>明暗双主题自适应动态预览，基于 Crossnode 真实设计令牌（Graphite Dispatch Desk）与原创角色素材逐帧渲染；画面中展示的工作区与仓库均为演示虚构数据。</sub>
+
+</div>
+
+---
+
+> **Crossnode 通过统一的 MCP 桥接层，把本机及 SSH 远端的编程 Agent 直接连接到你的项目执行宿主机。** 让对话与它产出的文件改动、命令输出、原生终端、实时浏览器预览和可追溯执行收据并排呈现。
+
+## 核心亮点
+
+- **四大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness** 与 **Antigravity**，统一交互体验，配备原创角色形象与 37 个语义动画状态槽位。
+- **本地 + SSH 远端执行节点统一 MCP 桥接** — 将“Agent 思考位置”与“代码执行位置”彻底解耦，内置 `SHA256` 主机指纹固定校验、HTTP CONNECT 代理隧道支持与凭据库严格隔离。
+- **多 Agent Swarm 编队与常驻 Squad 小队** — 支持跨厂商并发派发 Worker 到独立 Git Worktree，通过共享 `@mention` 讨论板实时协同、证据审查后干净合入 `main`，并跨轮沉淀小队经验。
+- **内嵌实时交互任务浏览器** — 基于 CDP 实时推流（支持 `1x`–`3x` HiDPI）、紧凑 ARIA 语义树快照（`e1`/`e2` 精准引用）、原子化 `browser_batch` 编排、无误触 **元素拾取器（Element Picker）** 以及基于进程归属校验的本地预览识别。
+- **原生 PTY 终端与可审计回滚收据** — Windows ConPTY（`crossnode-terminal`）与 macOS POSIX PTY 原生终端，点击远端 `localhost` 链接自动建立绑定生命周期的 SSH 端口转发；每次改动生成 SQLite 持久化收据（`op_...`），支持哈希校验的 `changes_restore` 一键还原。
+- **跨会话持久记忆与作用域扩展** — 支持 `project` / `profile` / `global` 三级版本化 Markdown 持久记忆（可随时撤销），支持跨项目检索历史对话与 Swarm 决策，并可按项目挂载 Skills 与第三方 MCP 服务。
+
+---
+
+## 动态视觉总览
+
+### 1. 四大 Agent 同台与原创动态形象
+
+每个 Agent 都通过专属原生适配器运行，同时共享同一套克制、高效的工作台界面。四位原创角色会根据实时执行状态（`Thinking`、`Editing`、`Testing`、`Reviewing`、`Milestone` 等）呈现丝滑动态反馈，同时支持导入自定义角色动画包。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/agents-live-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/agents-live-light.webp" />
+    <img src="assets/agents-live-dark.webp" width="100%" alt="Crossnode 四大 Agent 动态角色展示：Claude Code、Codex、DeepSeek Harness、Antigravity" />
+  </picture>
+</p>
+
+| Agent | 原生适配器 | 核心能力 |
+| :--- | :--- | :--- |
+| **Claude Code** | `claude` · Native CLI / SDK | 原生权限模式、推理强度与输出风格控制、会话分叉与中断恢复 |
+| **Codex** | `codex` · App Server | 多档推理深度、高速只读侦察并发、实时额度监控 |
+| **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
+| **Antigravity** | `antigravity` · ACP Bridge | 模型目录与额度同步、原生引导控制与子代理兼容 |
+
+<sub>各 Agent CLI、账号与模型订阅需由用户自行配置。Crossnode 不内置或分发任何模型凭据；角色插画与动画为本项目基于 MIT 协议发布的原创素材，不代表对应厂商官方背书。</sub>
+
+### 2. 多 Agent Swarm 编队与小队协作接力
+
+面对跨模块复杂任务，可将不同厂商的 Worker 并行派发至独立 Git Worktree（`workspace="worktree"`），在 Swarm 概览卡与共享讨论板实时追踪任务接力进度，通过 `swarm_inspect_evidence` 交叉验证后再稳妥合入主分支。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-relay-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/swarm-relay-light.webp" />
+    <img src="assets/swarm-relay-dark.webp" width="100%" alt="Crossnode Swarm 与 Squad 协作模块：实时办公室接力动画、GOAL 进度条、共享讨论板与独立 Git worktree" />
+  </picture>
+</p>
+
+### 3. 本地与 SSH 远端节点 · 统一 MCP 路由拓扑
+
+无论 Agent 运行在本机还是云端 Linux/Windows 服务器，所有文件读写、命令执行、终端会话与浏览器交互都经由 `crossnode-p0` 统一路由：固定主机指纹、细粒度作用域校验、隔离本地凭据库，模型全程接触不到你的 SSH 私钥或宿主 Cookie。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/nodes-topology-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/nodes-topology-light.svg" />
+    <img src="assets/nodes-topology-dark.svg" width="100%" alt="Crossnode 动态矢量执行拓扑：桌面工作台经由 crossnode-p0 MCP 桥接层连接本地与 SSH 远端执行节点" />
+  </picture>
+</p>
+
+### 4. 明暗双主题与核心工作区工具
+
+遵循 **Graphite Dispatch Desk（石墨调度台）** 视觉体系——日间使用温润的 **Warm Ivory（暖纸浅色）**，夜间切换沉静的 **Obsidian（黑曜石深色）**，配合克制的柿红（Persimmon）、苔绿（Moss）、藏红花（Saffron）、梅紫（Plum）状态语义色，支持中英界面实时切换。
+
+<p align="center">
+  <img src="assets/themes-and-tools.webp" width="100%" alt="Crossnode Warm Ivory 浅色与 Obsidian 深色双主题对比，及任务浏览器、可审计 Diff、原生终端、三级持久记忆四大工具模块" />
+</p>
+
+| 界面层级 | 浅色 · Warm Ivory | 深色 · Obsidian | 状态语义色 |
+| :--- | :--- | :--- | :--- |
+| 画布 / 卡片纸面 | `#f0eee6` · `#faf9f5` | `#0a0a0a` · `#111111` | 活跃 / 焦点：`#c96442` / `#d97757`（柿红 Persimmon） |
+| 次级面板 / 分割线 | `#f5f3ec` · `#e2dfd5` | `#171717` · `#232323` | 健康 / 完成：`#2f8a57` / `#4bb678`（苔绿 Moss） |
+| 主墨 / 弱化文字 | `#141413` · `#696862` | `#ededed` · `#8c8c88` | 审查 / 等待：`#7c5cc4` · `#c98a1c`（梅紫 / 藏红花） |
+
+---
+
+## 快速开始
+
+> [!NOTE]
+> **Windows x64** 为当前主力发布平台（支持签名安装包与自动更新）。**macOS（Apple Silicon `arm64` 与 Intel `x64`，要求 macOS 13.5+）** 目前提供实验性 ad-hoc 预览构建，详见 [macOS 适配与体验指南](./MACOS.md)。
+
+### 方式一 · Windows 安装包（推荐）
+
+前往 [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest) 下载最新 Windows 安装包。如果你此前使用源码构建版本，首次切换安装包前请先阅读 [数据迁移说明](./APP_UPDATES.md)。
+
+### 方式二 · Windows 源码构建
+
+```powershell
+git clone https://github.com/ATtacK030130/CrossNode.git
+cd CrossNode
+npm ci --ignore-scripts
+npm run check
+npm run build:native
+npm run build:remote
+npm run build:workbench
+npm run build:desktop
+.\Start-Crossnode.vbs
+```
+
+<details>
+<summary><strong>环境依赖与浏览器运行模式（点击展开）</strong></summary>
+
+| 依赖项 | 用途 |
+| :--- | :--- |
+| **Windows**、Git、**Node.js 24.x**（`>=24 <25`）与 npm | 源码拉取与应用运行时 |
+| **Rust MSVC 工具链** 与 Cargo（Rust edition 2024） | 原生辅助程序与 Tauri 2 桌面壳 |
+| **Visual Studio Build Tools**（使用 C++ 的桌面开发 + Windows SDK） | Windows 原生编译 |
+| **Microsoft Edge WebView2 Runtime** 与 **Microsoft Edge** | 桌面宿主、实时任务浏览器与浏览器测试 |
+| OpenSSH（可选） | 连接 SSH 远端执行节点 |
+| FFmpeg + FFprobe（可选） | 本地媒体处理与自定义角色动画包 |
+
+**如果只想在系统浏览器里体验工作台（不启 Tauri 桌面壳）：**
+
+```powershell
+npm run workbench
+```
+
+`npm run workbench` 会在 `127.0.0.1` 启动本地工作台并自动打开默认浏览器。
+
+</details>
+
+---
+
+## 配置你的第一个项目
+
+**01 · 打开项目** — 添加本地项目目录，或登记一台 SSH 远端执行节点并选择远端工作目录。
+
+**02 · 可选 SSH HTTP 代理路由** — 如需通过代理连接指定 SSH 主机，可在 `.crossnode/ssh-http-proxies.json` 中配置 `"host:port"` 映射（如 `{"203.0.113.20:22":"http://127.0.0.1:8080"}`）。未列出的目标默认直连；已映射目标保留原始主机指纹且绝不静默回退直连。
+
+**03 · 完成 Agent 登录** — 按需完成本机或远端对应 CLI（`claude`、`codex`、`dsh`、`antigravity`）自身的登录认证，随后在工作台选择模型。
+
+**04 · 开始协作** — 新建会话、选择合适权限档位，在同一窗口内把对话、文件 Diff、原生终端与任务浏览器连成闭环。
+
+<details>
+<summary><strong>数据存储位置与执行安全边界</strong></summary>
+
+- **本地应用数据**：默认存放在代码仓库之外——Windows 位于 `%LOCALAPPDATA%/CrossnodeWorkstation/workbenches/`，macOS 位于 `~/Library/Application Support/CrossnodeWorkstation/`。请单独备份以保留对话与设置，切勿提交到 Git。
+- **操作系统权限**：命令均以当前操作系统用户权限运行。权限档位与项目路径校验属于工作流护栏，不能替代操作系统级别的恶意代码沙箱。
+- **模型提供商策略**：文件片段、工具输出和对话内容会发送给你所选的模型服务商，接入私密项目前请先确认对应厂商的数据政策。
+
+</details>
+
+---
+
+## 开发与验证
+
+```powershell
+npm run check
+npm test
+```
+
+<details>
+<summary><strong>常用构建命令、仓库结构与纯净源码打包（点击展开）</strong></summary>
+
+### 常用命令
+
+| 命令 | 作用 |
+| :--- | :--- |
+| `npm run build:native` | 构建平台原生执行、文件选择器与 ConPTY/POSIX 终端 helper |
+| `npm run build:remote` | 构建 MCP 桥接与远端 Agent runner（`dist/remote/*.mjs`） |
+| `npm run build:workbench` | 构建 React 前端（`dist/workbench/`） |
+| `npm run build:desktop` | 构建桌面 Host（`dist/native/workbench-host.mjs`）与 Tauri 2 桌面壳 |
+| `npm run doctor` | 检查本机运行时与工具链就绪状态 |
+| `npm run smoke:desktop` | 在 Windows 或 macOS 上执行隔离桌面冒烟验证 |
+| `npm run build:macos` | 为当前 Mac 架构构建实验性 ad-hoc 签名 `.app.zip` |
+| `npm run contracts` | 重新生成工具与 API 契约产物 |
+
+> 修改前端后重新执行 `build:workbench`；修改后端/宿主代码后请重新执行 `build:desktop`（及按需 `build:native` / `build:remote`）并重启桌面端生效。
+
+### 仓库目录
+
+```text
+packages/contracts/     工具与 API 契约定义
+packages/p0-host/       本地文件/命令执行与 SQLite 操作账本
+packages/coordinator/   项目、SSH 节点、档案、会话、持久记忆与任务浏览器
+packages/swarm/         多 Agent Swarm 讨论板、Worktree 调度与证据审查
+packages/squads/        常驻 Squad 编队与主管调度工作流
+packages/extensions/    作用域 Skills 与第三方 MCP 服务管理
+packages/mcp-bridge/    MCP 到宿主机的桥接层
+packages/agent-host/    各厂商 Agent runner 与协议适配
+packages/workbench/     React 19 桌面前端
+native/                 Rust 原生辅助程序与 Tauri 2 桌面壳
+scripts/                构建、打包与验收脚本
+tests/                  单元测试、集成测试与真实浏览器测试
+```
+
+### 纯净源码导出与高级连接
+
+运行 `npm run package:source -- --output <新目录>`（Windows 可加 `--zip`）可按白名单导出带 `SHA-256` 清单且经敏感信息扫描的纯净源码副本。
+
+高级 `frontend:connect` CLI 需显式指定 SSH 目标参数（`--host`、`--user`、`--remote-root`、`--remote-claude`），附加 `--plan` 可在不建立连接的情况下预览计划。
+
+</details>
+
+---
+
+## 开源协议
+
+**MIT** — Crossnode 源代码及其内置的原创角色插画、视频与协作动画均基于 [MIT 协议](../LICENSE) 开源。
+
+第三方依赖沿用其原有开源协议，详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。文中提及的产品与公司名称仅用于标示集成能力，不代表官方背书。
+
+---
+
+<p align="center">
+  <img src="assets/logo.svg" width="32" height="32" alt="Crossnode" /><br>
+  <strong>Crossnode</strong><br>
+  <sub>Your agents. Your projects. One workbench.</sub>
+</p>

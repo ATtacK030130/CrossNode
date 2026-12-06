@@ -30,7 +30,14 @@ const excludedScripts = new Set([
 ]);
 // Historical machine-specific acceptance notes are retained locally, not published.
 const docs = [
-  'assets/readme-hero.svg', 'APP_UPDATES.md', 'MACOS.md',
+  'README.zh-CN.md',
+  'assets/logo.svg', 'assets/readme-hero.svg',
+  'assets/hero-dark.webp', 'assets/hero-light.webp',
+  'assets/agents-live-dark.webp', 'assets/agents-live-light.webp',
+  'assets/swarm-relay-dark.webp', 'assets/swarm-relay-light.webp',
+  'assets/nodes-topology-dark.svg', 'assets/nodes-topology-light.svg',
+  'assets/themes-and-tools.webp',
+  'APP_UPDATES.md', 'MACOS.md',
   'BACKEND_API.md', 'NATIVE_AGENT_CONFIGURATION.md', 'EXTENSION_BACKEND.md',
   'CONNECTION_SERVICE.md', 'FRONTEND_CONTRACT_FIXES_20261025.md',
   'TASK_TEAMS_BACKEND.md', 'TEAM_PRESENTATION.md', 'BACKEND_FEEDBACK_FIXES.md',
