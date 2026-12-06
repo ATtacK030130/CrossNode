@@ -8,6 +8,11 @@ on:
         required: false
         default: ''
         type: string
+      from_run_id:
+        description: 'Optional completed macOS run ID to attach artifacts from without rebuilding macOS'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -18,6 +23,7 @@ concurrency:
 
 jobs:
   native:
+    if: ${{ inputs.from_run_id == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,16 +83,27 @@ jobs:
 
   attach-release:
     needs: native
-    if: ${{ inputs.release_tag != '' && github.repository == 'ATtacK030130/CrossNode' }}
+    if: ${{ !cancelled() && (needs.native.result == 'success' || (inputs.from_run_id != '' && needs.native.result == 'skipped')) && inputs.release_tag != '' && github.repository == 'ATtacK030130/CrossNode' }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.from_run_id == '' }}
         with:
           pattern: macos-preview-*
           path: macos-assets
           merge-multiple: true
+      - name: Download artifacts from completed macOS run
+        if: ${{ inputs.from_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_RUN_ID: ${{ inputs.from_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$FROM_RUN_ID" -R "$GITHUB_REPOSITORY" -p "macos-preview-*" -D macos-assets
       - name: Attach macOS .app.zip packages to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,5 +111,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -lh macos-assets/*.zip
-          gh release upload "$RELEASE_TAG" macos-assets/*.zip --clobber
+          mapfile -t zips < <(find macos-assets -type f -name '*.zip' | sort)
+          if [ "${#zips[@]}" -eq 0 ]; then
+            echo "No macOS .zip assets found" >&2
+            exit 1
+          fi
+          ls -lh "${zips[@]}"
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "${zips[@]}" --clobber
