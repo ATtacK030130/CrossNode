@@ -33,6 +33,7 @@ const docs = [
   'README.zh-CN.md',
   'assets/logo.svg', 'assets/readme-hero.svg',
   'assets/hero-dark.webp', 'assets/hero-light.webp',
+  'assets/member-cards-dark.webp', 'assets/member-cards-light.webp',
   'assets/agents-live-dark.webp', 'assets/agents-live-light.webp',
   'assets/swarm-relay-dark.webp', 'assets/swarm-relay-light.webp',
   'assets/nodes-topology-dark.svg', 'assets/nodes-topology-light.svg',

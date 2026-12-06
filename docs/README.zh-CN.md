@@ -8,7 +8,7 @@
 
 [English](../README.md) | **简体中文（当前）**
 
-多 Agent 桌面工作台 · 本地与 SSH 远端执行节点 · Swarm 编队与常驻小队 · 内嵌实时任务浏览器 · 原生终端与可审计 Diff 回滚
+多 Agent 桌面工作台 · 本地与 SSH 远端执行节点 · 多 Agent Swarm 协同 · 收藏级成员档案卡 · 内嵌实时任务浏览器 · 原生终端与可审计 Diff 回滚
 
 [Windows 安装包](https://github.com/ATtacK030130/CrossNode/releases/latest) · [快速开始](#快速开始) · [macOS 预览版](./MACOS.md) · [动态视觉总览](#动态视觉总览) · [配置首个项目](#配置你的第一个项目) · [开发与验证](#开发与验证) · [MIT 协议](../LICENSE)
 
@@ -24,10 +24,10 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.webp" />
-  <img src="assets/hero-dark.webp" width="100%" alt="Crossnode 动态三栏工作台演示：Diff 收据、Swarm 编队、内嵌任务浏览器元素拾取与原生 ConPTY 终端" />
+  <img src="assets/hero-dark.webp" width="100%" alt="Crossnode 真实 React 三栏工作台实录：实时切换统一 Diff 收据、内嵌任务浏览器与原生 xterm 终端" />
 </picture>
 
-<sub>明暗双主题自适应动态预览，基于 Crossnode 真实设计令牌（Graphite Dispatch Desk）与原创角色素材逐帧渲染；画面中展示的工作区与仓库均为演示虚构数据。</sub>
+<sub>直接由 Crossnode 真实 React 前端逐帧实录（自动适配 Obsidian 深色 / Warm Ivory 浅色双主题），完整演示文件 Diff 收据、实时任务浏览器与原生 xterm 终端切换；画面中展示的工作区与仓库均为虚构演示数据。</sub>
 
 </div>
 
@@ -37,9 +37,9 @@
 
 ## 核心亮点
 
-- **四大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness** 与 **Antigravity**，统一交互体验，配备原创角色形象与 37 个语义动画状态槽位。
+- **四大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness** 与 **Antigravity**，统一交互体验，配备 3D 收藏级人物档案卡与 37 个语义角色动画状态。
 - **本地 + SSH 远端执行节点统一 MCP 桥接** — 将“Agent 思考位置”与“代码执行位置”彻底解耦，内置 `SHA256` 主机指纹固定校验、HTTP CONNECT 代理隧道支持与凭据库严格隔离。
-- **多 Agent Swarm 编队与常驻 Squad 小队** — 支持跨厂商并发派发 Worker 到独立 Git Worktree，通过共享 `@mention` 讨论板实时协同、证据审查后干净合入 `main`，并跨轮沉淀小队经验。
+- **多 Agent Swarm 与独立 Git Worktree 协同** — 跨厂商并发派发 Worker 到独立 Worktree，在共享 `@mention` 讨论板、成员列表与实时拓扑图中协同推进，完成证据校验后干净合入 `main`。
 - **内嵌实时交互任务浏览器** — 基于 CDP 实时推流（支持 `1x`–`3x` HiDPI）、紧凑 ARIA 语义树快照（`e1`/`e2` 精准引用）、原子化 `browser_batch` 编排、无误触 **元素拾取器（Element Picker）** 以及基于进程归属校验的本地预览识别。
 - **原生 PTY 终端与可审计回滚收据** — Windows ConPTY（`crossnode-terminal`）与 macOS POSIX PTY 原生终端，点击远端 `localhost` 链接自动建立绑定生命周期的 SSH 端口转发；每次改动生成 SQLite 持久化收据（`op_...`），支持哈希校验的 `changes_restore` 一键还原。
 - **跨会话持久记忆与作用域扩展** — 支持 `project` / `profile` / `global` 三级版本化 Markdown 持久记忆（可随时撤销），支持跨项目检索历史对话与 Swarm 决策，并可按项目挂载 Skills 与第三方 MCP 服务。
@@ -48,7 +48,19 @@
 
 ## 动态视觉总览
 
-### 1. 四大 Agent 同台与原创动态形象
+### 1. 四张收藏级 3D 人物档案卡（真组件实录）
+
+每位接入的成员都拥有专属交互式 3D 收藏档案卡，内置 240Hz 弹簧倾斜物理、全息镭射箔、Canvas 闪粉粒子、实时系列切换与精致卡背——**Claude（银杏 Ginkgo 版）**、**Codex（`Sol / Astra / Terra / Luna` 星体系列 + 动态星盘）**、**DeepSeek Harness（`Off / Low / High / Max` 思考深度系列 + 动态声呐）** 与 **Antigravity（`H / C / Ne / Ar` 四元素系列 + 118 号元素周期表与玻尔原子轨道）**。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/member-cards-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/member-cards-light.webp" />
+    <img src="assets/member-cards-dark.webp" width="100%" alt="Crossnode 四张真实 3D 收藏级人物档案卡动态展示：Claude 银杏、Codex 星体、DeepSeek 深度思考与 Antigravity 四元素，含全息扫光、系列切换与翻转卡背" />
+  </picture>
+</p>
+
+### 2. 四大 Agent 实时状态动画与原生适配
 
 每个 Agent 都通过专属原生适配器运行，同时共享同一套克制、高效的工作台界面。四位原创角色会根据实时执行状态（`Thinking`、`Editing`、`Testing`、`Reviewing`、`Milestone` 等）呈现丝滑动态反馈，同时支持导入自定义角色动画包。
 
@@ -67,21 +79,21 @@
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
 | **Antigravity** | `antigravity` · ACP Bridge | 模型目录与额度同步、原生引导控制与子代理兼容 |
 
-<sub>各 Agent CLI、账号与模型订阅需由用户自行配置。Crossnode 不内置或分发任何模型凭据；角色插画与动画为本项目基于 MIT 协议发布的原创素材，不代表对应厂商官方背书。</sub>
+<sub>各 Agent CLI、账号与模型订阅需由用户自行配置。Crossnode 不内置或分发任何模型凭据；角色插画、状态动画与档案卡素材为本项目基于 MIT 协议发布的原创作品，不代表对应厂商官方背书。</sub>
 
-### 2. 多 Agent Swarm 编队与小队协作接力
+### 3. 多 Agent Swarm 协同工作区（真组件实录）
 
-面对跨模块复杂任务，可将不同厂商的 Worker 并行派发至独立 Git Worktree（`workspace="worktree"`），在 Swarm 概览卡与共享讨论板实时追踪任务接力进度，通过 `swarm_inspect_evidence` 交叉验证后再稳妥合入主分支。
+面对跨模块复杂任务，可将不同厂商的 Worker 并行派发至独立 Git Worktree（`workspace="worktree"`）。在真实的 Swarm 面板中随时切换 **Overview（目标与进度）**、**Board（共享 `@mention` 讨论板）**、**Members（成员与 Worktree 状态）** 与 **Graph（实时调度拓扑）**，交叉验证后再稳妥合入主分支。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-relay-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/swarm-relay-light.webp" />
-    <img src="assets/swarm-relay-dark.webp" width="100%" alt="Crossnode Swarm 与 Squad 协作模块：实时办公室接力动画、GOAL 进度条、共享讨论板与独立 Git worktree" />
+    <img src="assets/swarm-relay-dark.webp" width="100%" alt="Crossnode 真实 SwarmPane 实录：依次切换 Overview 概览、共享 @mention 讨论板、独立 Git worktree 成员列表与实时调度拓扑图" />
   </picture>
 </p>
 
-### 3. 本地与 SSH 远端节点 · 统一 MCP 路由拓扑
+### 4. 本地与 SSH 远端节点 · 统一 MCP 路由拓扑
 
 无论 Agent 运行在本机还是云端 Linux/Windows 服务器，所有文件读写、命令执行、终端会话与浏览器交互都经由 `crossnode-p0` 统一路由：固定主机指纹、细粒度作用域校验、隔离本地凭据库，模型全程接触不到你的 SSH 私钥或宿主 Cookie。
 
@@ -93,12 +105,12 @@
   </picture>
 </p>
 
-### 4. 明暗双主题与核心工作区工具
+### 5. Warm Ivory 与 Obsidian 双主题真机对比
 
 遵循 **Graphite Dispatch Desk（石墨调度台）** 视觉体系——日间使用温润的 **Warm Ivory（暖纸浅色）**，夜间切换沉静的 **Obsidian（黑曜石深色）**，配合克制的柿红（Persimmon）、苔绿（Moss）、藏红花（Saffron）、梅紫（Plum）状态语义色，支持中英界面实时切换。
 
 <p align="center">
-  <img src="assets/themes-and-tools.webp" width="100%" alt="Crossnode Warm Ivory 浅色与 Obsidian 深色双主题对比，及任务浏览器、可审计 Diff、原生终端、三级持久记忆四大工具模块" />
+  <img src="assets/themes-and-tools.webp" width="100%" alt="Crossnode 2x Retina 真实工作台对切展示：Warm Ivory 暖纸浅色主题与 Obsidian 黑曜石深色主题" />
 </p>
 
 | 界面层级 | 浅色 · Warm Ivory | 深色 · Obsidian | 状态语义色 |
@@ -231,7 +243,7 @@ tests/                  单元测试、集成测试与真实浏览器测试
 
 ## 开源协议
 
-**MIT** — Crossnode 源代码及其内置的原创角色插画、视频与协作动画均基于 [MIT 协议](../LICENSE) 开源。
+**MIT** — Crossnode 源代码及其内置的原创角色插画、状态动画与人物档案卡素材均基于 [MIT 协议](../LICENSE) 开源。
 
 第三方依赖沿用其原有开源协议，详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。文中提及的产品与公司名称仅用于标示集成能力，不代表官方背书。
 

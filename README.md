@@ -8,7 +8,7 @@
 
 **English (Current)** | [简体中文](./docs/README.zh-CN.md)
 
-Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Swarm & Squad Collaboration · Interactive Task Browser · Native Terminal & Auditable Diffs
+Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swarm · Collectible Member Cards · Interactive Task Browser · Native Terminal & Auditable Diffs
 
 [Windows Installer](https://github.com/ATtacK030130/CrossNode/releases/latest) · [Quick Start](#quick-start) · [macOS Preview](docs/MACOS.md) · [Visual Overview](#visual-overview) · [First Project](#configure-your-first-project) · [Development](#development-and-validation) · [MIT License](LICENSE)
 
@@ -24,10 +24,10 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Swarm & Squad Co
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.webp" />
-  <img src="docs/assets/hero-dark.webp" width="100%" alt="Crossnode — Animated three-pane workbench showcase with diff receipts, Swarm relay, embedded task browser element picker, and native ConPTY terminal" />
+  <img src="docs/assets/hero-dark.webp" width="100%" alt="Crossnode — Real three-pane React workbench cycling unified Changes Diff, Live Task Browser, and native xterm.js Terminal" />
 </picture>
 
-<sub>Theme-adaptive animated preview rendered frame-by-frame with Crossnode's Graphite Dispatch Desk design tokens and real character assets. All workspaces and repositories shown above are fictional.</sub>
+<sub>Captured directly from Crossnode's real React workbench (Obsidian Dark &amp; Warm Ivory Light) cycling Changes Diff, Live Task Browser, and xterm.js Terminal. All workspaces and repositories shown are fictional.</sub>
 
 </div>
 
@@ -37,9 +37,9 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Swarm & Squad Co
 
 ## Highlights
 
-- **Four coding agents, one dispatch desk** — Run **Claude Code**, **Codex**, **DeepSeek Harness**, and **Antigravity** side-by-side with unified controls, native character presence, and 37 semantic animation states.
+- **Four coding agents, one dispatch desk** — Run **Claude Code**, **Codex**, **DeepSeek Harness**, and **Antigravity** side-by-side with unified controls, 3D collectible member archive cards, and 37 semantic character animation states.
 - **Local & SSH remote execution over one MCP bridge** — Separate where an agent runs from where code executes, with pinned `SHA256` SSH host-key verification, optional HTTP CONNECT proxy routing, and strict credential-vault isolation.
-- **Multi-agent Swarm & persistent Squads** — Spawn cross-vendor workers into isolated Git worktrees, coordinate over a shared `@mention` board, inspect evidence before merging, and carry Squad experience across runs.
+- **Multi-agent Swarm in isolated Git worktrees** — Spawn cross-vendor workers into isolated worktrees, coordinate over a shared `@mention` board, inspect live topology and evidence before landing cleanly on `main`.
 - **Interactive embedded task browser** — Live CDP screencast (`1x`–`3x` HiDPI), compact ARIA snapshots (`e1`/`e2` refs), atomic `browser_batch` steps, a non-destructive **Element Picker**, and OS-verified local preview ownership.
 - **Native PTY terminal & auditable rollback** — Windows ConPTY (`crossnode-terminal`) and macOS POSIX PTY with automatic SSH loopback port-forwarding, paired with SQLite operation receipts (`op_...`) and hash-checked `changes_restore` undo.
 - **Cross-session memory & scoped extensions** — Revisioned Markdown memory across `project` / `profile` / `global` scopes, full-text history search over conversations and Swarm decisions, plus per-project Skills and MCP servers.
@@ -48,7 +48,19 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Swarm & Squad Co
 
 ## Visual Overview
 
-### 1. Four Agents, Native Presence
+### 1. Collectible 3D Member Archive Cards
+
+Every onboarded agent unlocks an interactive 3D collectible archive card driven by 240Hz spring tilt physics, holographic foil, Canvas sparkle particles, live series switches, and a collector backface — **Ginkgo** (Claude), **Celestial `Sol / Astra / Terra / Luna`** + animated Orrery (Codex), **DeepThink `Off / Low / High / Max`** + animated Sonar (DeepSeek Harness), and **Elements `H / C / Ne / Ar`** + 118-element periodic table & Bohr atom (Antigravity).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/member-cards-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/member-cards-light.webp" />
+    <img src="docs/assets/member-cards-dark.webp" width="100%" alt="Crossnode four real 3D interactive collectible member archive cards: Claude Ginkgo, Codex Celestial, DeepSeek DeepThink, and Antigravity Elements with holographic tilt and flipped collector backs" />
+  </picture>
+</p>
+
+### 2. Four Agents, Live Presence
 
 Each supported CLI runs through its own native session adapter while sharing one calm workspace. Original character packs react dynamically to live tool states (`Thinking`, `Editing`, `Testing`, `Reviewing`, `Milestone`) — and custom packs can be imported directly.
 
@@ -67,21 +79,21 @@ Each supported CLI runs through its own native session adapter while sharing one
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max thinking tiers, full MCP & browser workspace recovery |
 | **Antigravity** | `antigravity` · ACP Bridge | Model catalog & quota sync, native steering & subagent compatibility |
 
-<sub>Agent CLIs, provider accounts, and model subscriptions are configured separately. Crossnode never bundles credentials; character illustrations are original project artwork under MIT and do not imply vendor endorsement.</sub>
+<sub>Agent CLIs, provider accounts, and model subscriptions are configured separately. Crossnode never bundles credentials; character illustrations and collectible card artwork are original project assets under MIT and do not imply vendor endorsement.</sub>
 
-### 2. Multi-Agent Swarm & Squad Collaboration
+### 3. Multi-Agent Swarm Workspace
 
-Fan out complex changes across parallel workers in isolated Git worktrees (`workspace="worktree"`), follow live progress on the Swarm Overview & shared message board, and verify diffs via `swarm_inspect_evidence` before landing on `main`.
+Fan out complex changes across cross-vendor workers in isolated Git worktrees (`workspace="worktree"`). Track goals and workstreams in **Overview**, follow `@mention` handoffs on the **Board**, inspect live workers in **Members**, and visualize active flows in **Graph** before landing verified diffs on `main`.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-relay-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/swarm-relay-light.webp" />
-    <img src="docs/assets/swarm-relay-dark.webp" width="100%" alt="Crossnode Swarm and Squad collaboration: live office baton relay, GOAL progress tracker, and shared thread board with isolated Git worktrees" />
+    <img src="docs/assets/swarm-relay-dark.webp" width="100%" alt="Crossnode real SwarmPane cycling Overview, shared @mention Board, Members in isolated Git worktrees, and live Topology Graph" />
   </picture>
 </p>
 
-### 3. Local & SSH Remote Nodes Over One MCP Bridge
+### 4. Local & SSH Remote Nodes Over One MCP Bridge
 
 Whether an agent runs locally on your desktop or remotely on a cloud Linux box, every file edit, command, terminal, and browser action flows through `crossnode-p0` with verified SSH fingerprints and zero credential exposure to the model.
 
@@ -93,12 +105,12 @@ Whether an agent runs locally on your desktop or remotely on a cloud Linux box, 
   </picture>
 </p>
 
-### 4. Dual Themes & Precision Workspace Tools
+### 5. Warm Ivory & Obsidian Dual Themes (Real Workbench Split)
 
 Built around **The Graphite Dispatch Desk** aesthetic — calm Warm Ivory (`#f0eee6` / `#faf9f5`) for daylight and deep Obsidian (`#0a0a0a` / `#111111`) for focus, paired with semantic Persimmon, Moss, Saffron, and Plum state accents and live `zh` / `en` switching.
 
 <p align="center">
-  <img src="docs/assets/themes-and-tools.webp" width="100%" alt="Crossnode Warm Ivory vs Obsidian dual-theme comparison and four precision workspace tool cards: Task Browser, Auditable Diffs, Native Terminal, and 3-Scope Persistent Memory" />
+  <img src="docs/assets/themes-and-tools.webp" width="100%" alt="Crossnode 2x Retina split comparison of the real workbench in Warm Ivory Light and Obsidian Dark themes" />
 </p>
 
 | Surface | Light · Warm Ivory | Dark · Obsidian | Semantic Accents |
@@ -231,7 +243,7 @@ The advanced `frontend:connect` CLI requires explicit SSH targets (`--host`, `--
 
 ## License
 
-**MIT** — Crossnode source code and its included project character images, videos, and interaction animations are licensed under the [MIT License](LICENSE).
+**MIT** — Crossnode source code and its included project character illustrations, state animations, and collectible card artwork are licensed under the [MIT License](LICENSE).
 
 Third-party dependencies retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Product and company names identify integrations and do not imply endorsement.
 
