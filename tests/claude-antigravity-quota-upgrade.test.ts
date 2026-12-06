@@ -1281,11 +1281,16 @@ test('DashboardQuotas.observeNative clamps skewed remote node clocks so live rat
   });
 
   const baseSnapshot: DashboardSnapshot = {
-    version: 1,
+    schema_version: 1,
     project_id: 'project-clock',
     conversation_id: 'chat-clock',
+    team_conversation_id: null,
     session_id: 'session-clock-1',
+    agent_profile_id: profile.id ?? 'agent-claude-clock',
     provider: 'claude',
+    model: null,
+    revision: 0,
+    members: [],
     context: {
       quality: 'unavailable',
       used_tokens: null,
@@ -1467,11 +1472,16 @@ test('DashboardQuotas replaces Antigravity windows authoritatively and strips le
     );
 
   const baseSnapshot: DashboardSnapshot = {
-    version: 1,
+    schema_version: 1,
     project_id: 'project-ag',
     conversation_id: 'chat-ag',
+    team_conversation_id: null,
     session_id: null,
+    agent_profile_id: agProfile.id ?? 'agent-ag-dedupe',
     provider: 'antigravity',
+    model: null,
+    revision: 0,
+    members: [],
     context: {
       quality: 'unavailable',
       used_tokens: null,

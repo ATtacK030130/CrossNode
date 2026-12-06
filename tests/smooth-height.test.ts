@@ -144,12 +144,16 @@ function createHarness(initial: { width: number; height: number; hidden?: boolea
       get hidden() {
         return hidden;
       },
-      addEventListener: (type, listener) => add(docListeners, type, listener),
-      removeEventListener: (type, listener) => remove(docListeners, type, listener),
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject) =>
+        add(docListeners, type, listener),
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) =>
+        remove(docListeners, type, listener),
     },
     window: {
-      addEventListener: (type, listener) => add(winListeners, type, listener),
-      removeEventListener: (type, listener) => remove(winListeners, type, listener),
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject) =>
+        add(winListeners, type, listener),
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) =>
+        remove(winListeners, type, listener),
     },
     createResizeObserver: (callback) => {
       observerCallback = callback;

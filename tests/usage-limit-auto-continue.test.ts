@@ -170,8 +170,9 @@ test('usage-limit parsers normalize Claude, Codex, and Antigravity notices and e
     },
   });
   assert.equal(normalizedAgyFail.kind, 'turn.finished');
+  assert.ok('status' in normalizedAgyFail);
   assert.equal(normalizedAgyFail.status, 'failed');
-  assert.equal((normalizedAgyFail as any).error?.code, 'ANTIGRAVITY_RATE_LIMITED');
+  assert.equal(normalizedAgyFail.error?.code, 'ANTIGRAVITY_RATE_LIMITED');
 });
 
 test('ConversationUsageLimitContinue schedules with 15s grace, verifies quota after reset, dispatches max 2/pass, and persists cancellation across restarts', async () => {

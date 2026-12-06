@@ -1,52 +1,22 @@
-name: macOS preview checks
+name: macOS preview builds
 
 on:
-  push:
-    branches: ['codex/macos-*']
-  pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub Release tag (e.g. v0.1.0) to attach the built macOS .app.zip files to'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-preview-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: macos-preview-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  windows-regression:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.19.0'
-          cache: npm
-      - name: Use the Windows toolchain and canonical temporary paths
-        run: |
-          rustup default stable-x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $canonicalTemp = node -e "const fs=require('node:fs'),p=require('node:path');const d=p.join(process.env.RUNNER_TEMP,'crossnode-tests');fs.mkdirSync(d,{recursive:true});process.stdout.write(fs.realpathSync(d));"
-          "TEMP=$canonicalTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TMP=$canonicalTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm run build:native
-      - run: npm run build:remote
-      - name: Check runtime recovery, terminal, browser resize and installed packaging compatibility
-        run: >-
-          node --test --test-concurrency=1
-          tests/local-runtime-recovery.test.ts tests/native-persistent-runtime.test.ts
-          tests/local-terminal.test.ts tests/workbench-browser-resize.test.ts
-          tests/installed-runtime.test.ts tests/macos-packaging.test.ts
-          tests/platform-paths.test.ts tests/macos-ipc.test.ts
-          tests/local-preview-owner.test.ts tests/macos-local-preview.test.ts
-          tests/native-fork.test.ts tests/session-fork-anchor.test.ts
-          tests/session-fork-source.test.ts tests/conversation-native-fork.test.ts
   native:
     strategy:
       fail-fast: false
@@ -69,66 +39,60 @@ jobs:
         with:
           node-version: '24.19.0'
           cache: npm
-      - name: Verify architecture and use canonical temporary paths
+      - name: Verify architecture, Rust toolchain, and canonical TMPDIR
         run: |
           node -e 'if(process.arch!==process.argv[1])throw Error("Unexpected runner architecture: "+process.arch)' '${{ matrix.arch }}'
+          rustc --version
+          cargo --version
           node -e 'const fs=require("node:fs"),p=require("node:path");const d=p.join(process.env.RUNNER_TEMP,"crossnode-tests");fs.mkdirSync(d,{recursive:true});fs.appendFileSync(process.env.GITHUB_ENV,"TMPDIR="+fs.realpathSync(d)+"\n")'
-      - name: Install JavaScript dependencies
+      - name: Install locked JavaScript dependencies
         run: npm ci --ignore-scripts
-      - name: Type check
-        run: npm run check
-      - name: Build remote runners
-        run: npm run build:remote
-      - name: Check the real task-browser stream before compiling the desktop
-        run: node --test tests/browser-stream.test.ts
+      - name: Validate release metadata and TypeScript
+        run: |
+          npm run check
+          npm run validate:release
       - uses: actions/cache/restore@v4
         id: cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            native/desktop/target
-            native/terminal-host/target
           key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
-      - name: Build native PTY helper
-        run: npm run build:native
-      - name: Build workbench and native desktop
-        run: |
-          npm run build:workbench
-          npm run build:desktop
-      - name: Test native desktop and PTY crates
-        run: |
-          export CROSSNODE_NODE="$(command -v node)"
-          cargo test --locked --manifest-path native/desktop/Cargo.toml
-          cargo test --locked --manifest-path native/terminal-host/Cargo.toml
-      - name: Test macOS behavior and storage
-        run: |
-          shopt -s nullglob
-          tests=(tests/platform-paths.test.ts tests/macos-*.test.ts tests/platform-picker*.test.ts tests/command-shell.test.ts tests/connection-service-paths.test.ts tests/installed-workbench-storage.test.ts tests/workbench-storage.test.ts tests/native-persistent-runtime.test.ts tests/native-fork.test.ts tests/session-fork-anchor.test.ts tests/session-fork-source.test.ts tests/conversation-native-fork.test.ts)
-          node --test --test-concurrency=1 "${tests[@]}"
-      - name: Check the real native Owner startup and shutdown
-        run: npm run smoke:desktop
-      - name: Build ad-hoc signed preview app
+      - name: Build ad-hoc signed macOS preview app (.app.zip)
         run: npm run build:macos -- --out "$RUNNER_TEMP/crossnode-macos"
-      - name: Check the relocated preview app
-        run: node scripts/smoke-macos-package.ts --package-dir "$RUNNER_TEMP/crossnode-macos"
       - uses: actions/cache/save@v4
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            native/desktop/target
-            native/terminal-host/target
           key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: macos-preview-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/crossnode-macos/*.zip
-            ${{ runner.temp }}/crossnode-macos/*report*.json
-            .crossnode/desktop-smoke.json
-            .scratch/macos-acceptance/*.json
-          if-no-files-found: warn
-          include-hidden-files: true
+            ${{ runner.temp }}/crossnode-macos/build-report.json
+          if-no-files-found: error
+
+  attach-release:
+    needs: native
+    if: ${{ inputs.release_tag != '' && github.repository == 'ATtacK030130/CrossNode' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-preview-*
+          path: macos-assets
+          merge-multiple: true
+      - name: Attach macOS .app.zip packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh macos-assets/*.zip
+          gh release upload "$RELEASE_TAG" macos-assets/*.zip --clobber

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { conversationActivity, recordedActivity, type ActivityView, type StartupEvent } from '../packages/workbench/src/lib-agent-activity.ts';
 import { compactDuration, responseElapsed } from '../packages/workbench/src/lib-conversation-timing.ts';
-import { queueShortLabel } from '../packages/workbench/src/lib-connections.ts';
+import { queueShortLabel, type QueueBlocker } from '../packages/workbench/src/lib-connections.ts';
 import { setLocale } from '../packages/workbench/src/lib-i18n.ts';
 
 test('the status-strip clock uses fixed-width English units in every locale', () => {
@@ -41,8 +41,11 @@ const stages = ['checking_previous_runtime', 'previous_runtime_checked', 'replac
 const reasons = ['GLOBAL_CAPACITY', 'NODE_CAPACITY', 'PROVIDER_CAPACITY', 'PROJECT_CAPACITY', 'AGENT_RUNTIME_BUSY',
   'NODE_CPU_PRESSURE', 'WAITING_TURN', 'CHECKOUT_WRITE_LEASE_BUSY', 'CHECKOUT_LEASE_DRAINING', 'CHECKOUT_UNAVAILABLE',
   'SWARM_WORKER_CAP'];
-const blocker = { owner_kind: 'session', session_id: 's', since: null, session_status: 'running', conversation_id: 'c',
-  conversation_title: '一个很长很长的会话标题，用来确认顶栏不会把它带进去', needs_owner_reconcile: false };
+const blocker: QueueBlocker = {
+  owner_kind: 'session', owner_id: 's', checkout_id: 'primary', lease_state: 'active', drain_reason: null,
+  since: null, session_status: 'running', conversation_id: 'c',
+  conversation_title: '一个很长很长的会话标题，用来确认顶栏不会把它带进去', needs_owner_reconcile: false,
+};
 const strip = (activity: ActivityView | null) => activity?.short ?? activity?.label ?? '';
 const stageEvent = (stage: string, payload: Record<string, unknown> = {}): StartupEvent =>
   ({ sequence: 1, session_id: 'session-a', kind: 'session.preparation', payload: { stage, elapsed_ms: 0, ...payload }, created_at: start });

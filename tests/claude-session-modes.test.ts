@@ -90,16 +90,18 @@ test('native-controls validates Claude session modes and rejects them for other 
   );
 
   const caps = agentControlCapabilities('claude');
-  assert.equal(caps.claude_modes?.fast_mode.supported, true);
-  assert.equal(caps.claude_modes?.ultracode.supported, true);
-  assert.deepEqual(caps.claude_modes?.output_styles, [
+  const claudeModes = caps.claude_modes;
+  assert.ok(claudeModes && 'ultracode' in claudeModes);
+  assert.equal(claudeModes.fast_mode.supported, true);
+  assert.equal(claudeModes.ultracode.supported, true);
+  assert.deepEqual(claudeModes.output_styles, [
     'default',
     'Concise',
     'Explanatory',
     'Proactive',
     'Learning',
   ]);
-  assert.deepEqual(caps.claude_modes?.advisor_models, ['fable', 'opus', 'sonnet', 'off']);
+  assert.deepEqual(claudeModes.advisor_models, ['fable', 'opus', 'sonnet', 'off']);
   assert.equal(caps.functions.compact.accepts_instructions, true);
   assert.ok(caps.slash_commands?.some((c) => c.name === 'code-review' && c.aliases?.includes('review')));
   assert.ok(caps.slash_commands?.some((c) => c.name === 'batch' && c.requires_argument === true));
