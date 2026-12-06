@@ -1,0 +1,1594 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { AntigravitySubagentPolicy } from './profile.ts';
+import { antigravitySwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
+import {
+  subagentTerminal,
+  type NativeSubagentUpdate,
+  type SeededSubagent,
+  type SubagentObservationState,
+} from '../../contracts/src/native-subagents.ts';
+
+type ObjectValue = Record<string, unknown>;
+
+const record = (value: unknown): value is ObjectValue =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const validId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\x00-\x1f\x7f]/.test(value);
+const cleanText = (value: unknown, maxLen: number): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+};
+const cleanLabel = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 200) : undefined;
+};
+const makeError = (code: string, message: string) => Object.assign(new Error(message), { code });
+
+const MAX_TREE_DEPTH = 10;
+const MAX_TRACKED_CHILDREN = 256;
+const MAX_TRANSCRIPT_READ_BYTES = 256 * 1024;
+const DEFAULT_POLL_INTERVAL_MS = 400;
+const DEFAULT_UNLINKED_GRACE_MS = 1500;
+
+const SAFE_ANTIGRAVITY_BUILTINS = [
+  'invoke_subagent',
+  'define_subagent',
+  'send_message',
+  'manage_subagents',
+  'ask_question',
+  'generate_image',
+] as const;
+
+/**
+ * Antigravity built-in subagent types whose internal runtime definitions do not
+ * inherit/allow session MCP servers (failing with `server <name> is not allowed
+ * in this context` while Crossnode's PreToolUse hook denies native local tools).
+ */
+const MCP_LESS_ANTIGRAVITY_SUBAGENTS = [
+  'research',
+  'deepinvestigator',
+  'deepcoder',
+] as const;
+
+async function ensureOwnedDir(target: string) {
+  try {
+    await fs.mkdir(target, { mode: 0o700 });
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+  }
+  const stat = await fs.lstat(target);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw makeError('INVALID_CONFIG', 'Antigravity runtime hook requires ordinary owned directories.');
+  }
+}
+
+async function writeOwnedFile(target: string, content: string) {
+  const existing = await fs.lstat(target).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === 'ENOENT') return null;
+    throw cause;
+  });
+  if (existing && (!existing.isFile() || existing.isSymbolicLink())) {
+    throw makeError('INVALID_CONFIG', 'Antigravity runtime hook target must be an ordinary file.');
+  }
+  await fs.writeFile(target, content, { mode: 0o600 });
+}
+
+export function normalizeAntigravitySubagentPolicy(
+  policy: AntigravitySubagentPolicy | null | undefined,
+): AntigravitySubagentPolicy {
+  return policy === 'off' || policy === 'aggressive' ? policy : 'balanced';
+}
+
+/**
+ * Per-turn tail guidance appended after `[Crossnode current-turn authorization]` so the
+ * conversation prefix (system prompt, MCP schemas, and prior turns) stays byte-identical
+ * and preserves KV/prompt cache hits even when switching policies between turns.
+ */
+export function antigravitySubagentPolicyContext(
+  policy?: AntigravitySubagentPolicy | null,
+  swarm?: SwarmRuntimeControls,
+): string {
+  if (swarm) return antigravitySwarmPolicyContext(swarm, policy);
+  const mode = normalizeAntigravitySubagentPolicy(policy);
+  if (mode === 'off') {
+    return (
+      '\n\n[Crossnode subagent policy]\n' +
+      '{"mode":"off"}\n' +
+      'Hard constraint (enforced by hook): do not invoke general subagents (only image-generator is permitted). Complete the task directly in this turn, batching all independent read/search/edit Crossnode MCP tool calls in parallel within each turn for minimum latency.'
+    );
+  }
+  if (mode === 'aggressive') {
+    return (
+      '\n\n[Crossnode subagent policy]\n' +
+      '{"mode":"aggressive"}\n' +
+      'User-explicit instructions on whether or how many subagents to spawn always take precedence over this default policy. ' +
+      'When the user does not specify a count: before executing, check if the task contains >=2 independent items, modules, review angles, or strictly disjoint file sets; if so, launch parallel TypeName="self" subagents (typically 2-4 by default, never "research", "DeepInvestigator", or "DeepCoder" which lack Crossnode MCP) on the very first action instead of serially reading everything in the parent first. ' +
+      'Use Model="flash" for read-only exploration; for parallel edits assign strictly non-overlapping file ownership in each brief and keep shared global builds, port-binding tests, and final integration in the parent agent. ' +
+      'For single-file or tightly coupled steps handled directly in the parent, batch all independent Crossnode MCP tool calls in parallel within a single turn.'
+    );
+  }
+  return (
+    '\n\n[Crossnode subagent policy]\n' +
+    '{"mode":"balanced"}\n' +
+    'User-explicit instructions on whether or how many subagents to spawn always take precedence over this default policy. ' +
+    'When the user does not specify: handle small or linear tasks (<=3 known files or 1-2 tool rounds) directly in the parent using parallel Crossnode MCP tool batches in one turn. ' +
+    'For independent read-only exploration across >=2 modules, multi-angle reviews, or multi-step checks, spawn parallel TypeName="self" subagents (typically 2-3, never "research", "DeepInvestigator", or "DeepCoder" which lack Crossnode MCP; prefer Model="flash" for read-only scouts). ' +
+    'Keep file edits, shared builds, and final verification serialized in the parent agent unless the user asks otherwise.'
+  );
+}
+
+/** Update live subagent policy read by `pre-tool-hook.mjs` without restarting `agy`. */
+export async function writeAntigravitySubagentPolicy(
+  cwd: string,
+  policy?: AntigravitySubagentPolicy | null,
+): Promise<string> {
+  if (!path.isAbsolute(cwd)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity subagent policy requires an absolute runtime directory.');
+  }
+  const homeRoot = path.join(cwd, '.cns-agy-home');
+  await ensureOwnedDir(homeRoot);
+  const policyFile = path.join(homeRoot, 'subagent-policy.json');
+  await writeOwnedFile(
+    policyFile,
+    JSON.stringify({ policy: normalizeAntigravitySubagentPolicy(policy) }) + '\n',
+  );
+  return policyFile;
+}
+
+/**
+ * Install a fail-closed workspace PreToolUse hook inside Crossnode's owned runtime directory.
+ * agy 1.5.x does not forward subagent session/request_permission over ACP, so settings.json
+ * uses toolPermission: "always-proceed" while this hook enforces the strict crossnode_only
+ * allowlist uniformly for both the root session and every nested subagent.
+ */
+export async function prepareAntigravityCrossnodeHook(
+  cwd: string,
+  allowedMcpServers: readonly string[],
+  options: {
+    webSearch?: 'live' | 'disabled';
+    subagentPolicy?: AntigravitySubagentPolicy;
+    swarm?: SwarmRuntimeControls;
+  } = {},
+): Promise<{ hookScript: string; hooksFile: string; policyFile: string }> {
+  if (!path.isAbsolute(cwd)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook requires an absolute owned runtime directory.');
+  }
+  const cwdStat = await fs.lstat(cwd).catch(() => null);
+  if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
+    throw makeError('INVALID_CONFIG', 'Antigravity runtime directory must be an ordinary directory.');
+  }
+  const servers = [...new Set(allowedMcpServers.filter(name => validId(name)))];
+  const prefixes = servers.map(name => 'mcp_' + name.replace(/[^A-Za-z0-9_]/g, '_') + '_');
+  const swarmEnforced = options.swarm !== undefined;
+  const swarmWorker = options.swarm?.role === 'worker';
+  const swarmUnattended = options.swarm?.unattended === true;
+  const builtins = [
+    ...SAFE_ANTIGRAVITY_BUILTINS.filter(tool => {
+      if (swarmWorker && tool === 'invoke_subagent') {
+        return false;
+      }
+      if (swarmEnforced && (tool === 'define_subagent' || tool === 'send_message' || tool === 'manage_subagents')) {
+        return false;
+      }
+      if (swarmUnattended && tool === 'ask_question') {
+        return false;
+      }
+      return true;
+    }),
+    ...(options.webSearch === 'disabled' ? [] : ['search_web']),
+  ];
+
+  const homeRoot = path.join(cwd, '.cns-agy-home');
+  const agentsDir = path.join(cwd, '.agents');
+  await ensureOwnedDir(homeRoot);
+  await ensureOwnedDir(agentsDir);
+
+  const hookScript = path.join(homeRoot, 'pre-tool-hook.mjs');
+  const hooksFile = path.join(agentsDir, 'hooks.json');
+  const policyFile = await writeAntigravitySubagentPolicy(cwd, swarmWorker ? 'off' : options.subagentPolicy);
+
+  const scriptSource = [
+    `import fs from 'node:fs';`,
+    `const ALLOWED_SERVERS = new Set(${JSON.stringify(servers)});`,
+    `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
+    `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
+    `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
+    `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
+    `const SWARM_WORKER = ${JSON.stringify(swarmWorker)};`,
+    `const SWARM_UNATTENDED = ${JSON.stringify(swarmUnattended)};`,
+    `const SWARM_DENIED_TOOLS = new Set(['define_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'schedule', 'swarm']);`,
+    `const POLICY_FILE = ${JSON.stringify(policyFile)};`,
+    `const DENY = { decision: 'deny', reason: 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.' };`,
+    `let raw = '';`,
+    `try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(2); }`,
+    `let input;`,
+    `try { input = JSON.parse(raw); } catch { process.exit(2); }`,
+    `if (!input || typeof input !== 'object' || Array.isArray(input)) process.exit(2);`,
+    `const call = input.toolCall;`,
+    `if (!call || typeof call !== 'object' || Array.isArray(call)) process.exit(2);`,
+    `const name = typeof call.name === 'string' ? call.name : '';`,
+    `const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};`,
+    `const readSubagentPolicy = () => {`,
+    `  if (SWARM_WORKER) return 'off';`,
+    `  try {`,
+    `    const parsed = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));`,
+    `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
+    `  } catch { return 'balanced'; }`,
+    `};`,
+    `const isOwnedMcp =`,
+    `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,128}$/.test(name.slice(prefix.length))) ||`,
+    `  ((name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') &&`,
+    `    typeof args.ServerName === 'string' && ALLOWED_SERVERS.has(args.ServerName));`,
+    `let out = DENY;`,
+    `if (isOwnedMcp) {`,
+    `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP bridge tool' };`,
+    `} else if (name === 'invoke_subagent') {`,
+    `  const typeName = typeof args.TypeName === 'string' ? args.TypeName.trim() : '';`,
+    `  if (typeName.toLowerCase() === 'image-generator') {`,
+    `    out = { decision: 'allow' };`,
+    `  } else if (SWARM_WORKER) {`,
+    `    out = { decision: 'deny', reason: 'Native subagents are disabled for Swarm workers (only image-generator is permitted); coordinate via Crossnode MCP Swarm tools instead.' };`,
+    `  } else {`,
+    `    const policy = readSubagentPolicy();`,
+    `    if (policy === 'off') {`,
+    `      out = { decision: 'deny', reason: 'Subagent delegation is disabled by the current Crossnode subagent policy (off); complete the task directly using batched parallel Crossnode MCP tools.' };`,
+    `    } else if (MCP_LESS_SUBAGENTS.has(typeName.toLowerCase())) {`,
+    `      out = { decision: 'deny', reason: 'Antigravity built-in "' + typeName + '" subagents cannot access Crossnode MCP tools (and native local tools are disabled in Crossnode); use TypeName="self" (which inherits Crossnode MCP) or complete the task directly in the parent agent using batched Crossnode MCP tools instead.' };`,
+    `    } else {`,
+    `      out = { decision: 'allow' };`,
+    `    }`,
+    `  }`,
+    `} else if (SWARM_ENFORCED && SWARM_DENIED_TOOLS.has(name)) {`,
+    `  out = { decision: 'deny', reason: 'Native Antigravity orchestration tool "' + name + '" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.' };`,
+    `} else if (SWARM_UNATTENDED && name === 'ask_question') {`,
+    `  out = { decision: 'deny', reason: 'Unattended Swarm worker cannot prompt the user with ask_question; report blockers to @coordinator on the Swarm board.' };`,
+    `} else if (ALLOWED_BUILTINS.has(name)) {`,
+    `  out = { decision: 'allow' };`,
+    `}`,
+    `process.stdout.write(JSON.stringify(out) + '\\n');`,
+    '',
+  ].join('\n');
+
+  const hooksConfig = {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: '.*',
+          hooks: [
+            {
+              type: 'command',
+              command: `"${process.execPath}" "${hookScript}"`,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  await writeOwnedFile(hookScript, scriptSource);
+  await writeOwnedFile(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
+  return { hookScript, hooksFile, policyFile };
+}
+
+function tryJsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+    trimmed === 'true' ||
+    trimmed === 'false' ||
+    trimmed === 'null' ||
+    /^-?\d+(?:\.\d+)?$/.test(trimmed)
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+function normalizeTranscriptArgs(raw: unknown): ObjectValue | undefined {
+  if (!record(raw)) return undefined;
+  const out: ObjectValue = {};
+  for (const [key, value] of Object.entries(raw)) {
+    out[key] = tryJsonValue(value);
+  }
+  return out;
+}
+
+function cleanGenericContent(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const stripped = raw
+    .replace(/^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/gm, '')
+    .trim();
+  return stripped.slice(0, 4000);
+}
+
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+async function readJsonFile(filePath: string): Promise<ObjectValue | null> {
+  try {
+    const stat = await fs.lstat(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) return null;
+    const parsed: unknown = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    return record(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listJsonFiles(directory: string): Promise<string[]> {
+  try {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    return entries
+      .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+      .map(entry => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+interface ProvisionalSubagent {
+  toolCallId: string;
+  title: string;
+  task?: string;
+  model?: string | null;
+  typeName: string;
+  imageGenerator: boolean;
+  startedAt: string;
+  settled: boolean;
+  linkedChildId?: string;
+}
+
+interface PendingTranscriptCall {
+  callId: string;
+  name: string;
+  args?: ObjectValue;
+}
+
+interface TrackedChild {
+  childId: string;
+  parentId: string;
+  title: string;
+  task?: string;
+  typeName?: string;
+  imageGenerator: boolean;
+  model?: string | null;
+  status: NativeSubagentUpdate['status'];
+  activity: string;
+  output: string;
+  startedAt: string;
+  endedAt: string | null;
+  attemptSeq: number;
+  attemptId: string;
+  attemptStartedAtMs: number;
+  awaitingWakeupBoundary: boolean;
+  aliases: Set<string>;
+  canStop: boolean;
+  observationState: SubagentObservationState;
+  observationReason: string | null;
+  nativeState: string;
+  knownInboundMsgIds: Set<string>;
+  knownOutboundMsgIds: Set<string>;
+  seenWakeupCallIds: Set<string>;
+  transcriptOffset: number;
+  transcriptRemainder: string;
+  pendingTranscriptCalls: PendingTranscriptCall[];
+  replyObservedInAttempt: boolean;
+  idleObservedInAttempt: boolean;
+  imageCollectedInAttempt: boolean;
+  activeInCurrentTurn: boolean;
+  cancelledByUser: boolean;
+}
+
+export interface AntigravitySubagentTrackerOptions {
+  brainBaseDir: string;
+  rootSessionId: string;
+  emit: (event: ObjectValue) => void;
+  sendCancelChild: (childSessionId: string) => void;
+  onMediaPath?: (childId: string, filePath: string) => void;
+  pollIntervalMs?: number;
+  unlinkedGraceMs?: number;
+}
+
+export type AntigravityImageWaitOutcome = 'collected' | 'stopped' | 'timeout' | 'closed';
+export type AntigravitySubagentWaitOutcome = 'settled' | 'stopped' | 'timeout' | 'closed';
+
+/**
+ * Fuses Antigravity ACP tool calls (`invoke_subagent`, `send_message`, `manage_subagents`),
+ * forward-compatible ACP child frames, and `brain/<id>/.system_generated/` on-disk state
+ * into authoritative Crossnode subagent lifecycle, step, and per-child cancellation controls.
+ */
+export class AntigravitySubagentTracker {
+  private readonly brainBaseDir: string;
+  private readonly rootSessionId: string;
+  private readonly emit: (event: ObjectValue) => void;
+  private readonly sendCancelChild: (childSessionId: string) => void;
+  private readonly onMediaPath?: (childId: string, filePath: string) => void;
+  private readonly pollIntervalMs: number;
+  private readonly unlinkedGraceMs: number;
+
+  private readonly provisionalByToolCall = new Map<string, ProvisionalSubagent>();
+  private readonly children = new Map<string, TrackedChild>();
+  private readonly aliasToChildId = new Map<string, string>();
+  private readonly seededByAnyId = new Map<string, SeededSubagent>();
+  private readonly unlinkedFirstSeen = new Map<string, number>();
+
+  private pollTimer: ReturnType<typeof setInterval> | undefined;
+  private syncInFlight: Promise<void> | undefined;
+  private syncPendingOptions: { forceUnlinked?: boolean; baselineOnly?: boolean } | undefined;
+
+  constructor(options: AntigravitySubagentTrackerOptions) {
+    this.brainBaseDir = options.brainBaseDir;
+    this.rootSessionId = options.rootSessionId;
+    this.emit = options.emit;
+    this.sendCancelChild = options.sendCancelChild;
+    this.onMediaPath = options.onMediaPath;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.unlinkedGraceMs = options.unlinkedGraceMs ?? DEFAULT_UNLINKED_GRACE_MS;
+  }
+
+  /** Seed verified ancestry from Coordinator DB on cold resume without republishing stale cards. */
+  seedKnownSubagents(entries: readonly SeededSubagent[] | undefined) {
+    if (!entries?.length) return;
+    for (const entry of entries) {
+      if (!validId(entry.native_id) || entry.native_id === this.rootSessionId) continue;
+      this.seededByAnyId.set(entry.native_id, entry);
+      for (const alias of entry.aliases ?? []) {
+        if (validId(alias) && alias !== this.rootSessionId) this.seededByAnyId.set(alias, entry);
+      }
+    }
+    // Also register seeded records directly so send_message / isKnownChildSession work even before disk sync.
+    for (const entry of entries) {
+      if (!validId(entry.native_id) || entry.native_id === this.rootSessionId) continue;
+      const existing = this.resolveChild(entry.native_id) ??
+        (entry.aliases ?? []).map(a => this.resolveChild(a)).find(Boolean);
+      if (existing) {
+        this.bindAlias(entry.native_id, existing.childId);
+        for (const alias of entry.aliases ?? []) this.bindAlias(alias, existing.childId);
+        continue;
+      }
+      const settledStatus = entry.status && subagentTerminal(entry.status) ? entry.status : 'unknown';
+      const parentId = validId(entry.parent_native_id) ? entry.parent_native_id : this.rootSessionId;
+      const child = this.createChildRecord(entry.native_id, parentId, {
+        title: cleanLabel(entry.title) ?? entry.native_id,
+        ...(entry.task ? { task: cleanText(entry.task, 4000) } : {}),
+        ...(entry.model !== undefined ? { model: entry.model } : {}),
+        status: settledStatus,
+        attemptSeq: entry.attempt_seq ?? 1,
+        attemptId: entry.attempt_id ?? `${entry.native_id}:1`,
+        canStop: false,
+        observationState: settledStatus === 'unknown' ? 'detached' : 'ended',
+        observationReason: settledStatus === 'unknown' ? 'SUBAGENT_RESULT_UNCONFIRMED' : null,
+        activeInCurrentTurn: false,
+        aliases: entry.aliases ?? [],
+      });
+      this.children.set(child.childId, child);
+    }
+  }
+
+  /** Baseline existing brain/ children, messages, and transcript offsets so resumed turns never replay history. */
+  async baselineBrain(): Promise<void> {
+    await this.syncBrain({ baselineOnly: true, forceUnlinked: true });
+  }
+
+  beginTurn() {
+    this.provisionalByToolCall.clear();
+    this.unlinkedFirstSeen.clear();
+    for (const child of this.children.values()) {
+      child.activeInCurrentTurn = !subagentTerminal(child.status);
+    }
+    this.startPolling();
+  }
+
+  startPolling() {
+    if (this.pollTimer) return;
+    this.pollTimer = setInterval(() => {
+      void this.syncBrain();
+    }, this.pollIntervalMs);
+    this.pollTimer.unref?.();
+  }
+
+  stopPolling() {
+    if (!this.pollTimer) return;
+    clearInterval(this.pollTimer);
+    this.pollTimer = undefined;
+  }
+
+  close() {
+    this.stopPolling();
+  }
+
+  isKnownChildSession(sessionId: unknown): boolean {
+    if (!validId(sessionId) || sessionId === this.rootSessionId) return false;
+    return this.children.has(sessionId) || this.aliasToChildId.has(sessionId);
+  }
+
+  resolveChild(nativeOrAliasId: unknown): TrackedChild | undefined {
+    if (!validId(nativeOrAliasId)) return undefined;
+    const canonical = this.aliasToChildId.get(nativeOrAliasId) ?? nativeOrAliasId;
+    return this.children.get(canonical);
+  }
+
+  private bindAlias(alias: string | undefined, childId: string) {
+    if (!alias || alias === childId || alias === this.rootSessionId) return;
+    this.aliasToChildId.set(alias, childId);
+    const child = this.children.get(childId);
+    if (child) child.aliases.add(alias);
+  }
+
+  private hasUnlinkedProvisional(): boolean {
+    for (const prov of this.provisionalByToolCall.values()) {
+      if (!prov.settled && !prov.linkedChildId) return true;
+    }
+    return false;
+  }
+
+  private createChildRecord(
+    childId: string,
+    parentId: string,
+    init: {
+      title: string;
+      task?: string;
+      typeName?: string;
+      imageGenerator?: boolean;
+      model?: string | null;
+      status: NativeSubagentUpdate['status'];
+      attemptSeq: number;
+      attemptId: string;
+      startedAt?: string;
+      canStop: boolean;
+      observationState: SubagentObservationState;
+      observationReason: string | null;
+      activeInCurrentTurn: boolean;
+      nativeState?: string;
+      aliases?: readonly string[];
+    },
+  ): TrackedChild {
+    const startedAt = init.startedAt ?? new Date().toISOString();
+    const child: TrackedChild = {
+      childId,
+      parentId,
+      title: init.title,
+      ...(init.task ? { task: init.task } : {}),
+      ...(init.typeName ? { typeName: init.typeName } : {}),
+      imageGenerator: Boolean(init.imageGenerator || init.typeName === 'image-generator'),
+      ...(init.model !== undefined ? { model: init.model } : {}),
+      status: init.status,
+      activity: '',
+      output: '',
+      startedAt,
+      endedAt: subagentTerminal(init.status) ? startedAt : null,
+      attemptSeq: init.attemptSeq,
+      attemptId: init.attemptId,
+      attemptStartedAtMs: parseTimestampMs(startedAt) ?? Date.now(),
+      awaitingWakeupBoundary: false,
+      aliases: new Set<string>(),
+      canStop: init.canStop,
+      observationState: init.observationState,
+      observationReason: init.observationReason,
+      nativeState: init.nativeState ?? 'SUBAGENT_STATE_ALIVE',
+      knownInboundMsgIds: new Set<string>(),
+      knownOutboundMsgIds: new Set<string>(),
+      seenWakeupCallIds: new Set<string>(),
+      transcriptOffset: 0,
+      transcriptRemainder: '',
+      pendingTranscriptCalls: [],
+      replyObservedInAttempt: false,
+      idleObservedInAttempt: false,
+      imageCollectedInAttempt: false,
+      activeInCurrentTurn: init.activeInCurrentTurn,
+      cancelledByUser: false,
+    };
+    for (const alias of init.aliases ?? []) {
+      if (validId(alias) && alias !== childId && alias !== this.rootSessionId) {
+        child.aliases.add(alias);
+        this.aliasToChildId.set(alias, childId);
+      }
+    }
+    return child;
+  }
+
+  private publishProvisional(
+    prov: ProvisionalSubagent,
+    status: NativeSubagentUpdate['status'],
+    patch: {
+      activity?: string;
+      observation_state?: SubagentObservationState;
+      observation_reason?: string | null;
+    } = {},
+  ) {
+    const params: NativeSubagentUpdate = {
+      provider: 'antigravity',
+      native_id: prov.toolCallId,
+      parent_native_id: this.rootSessionId,
+      root_native_id: this.rootSessionId,
+      attempt_id: prov.toolCallId,
+      attempt_seq: 1,
+      title: prov.title,
+      ...(prov.task ? { task: prov.task } : {}),
+      ...(prov.model !== undefined ? { model: prov.model } : {}),
+      status,
+      ...(patch.activity !== undefined ? { activity: patch.activity } : {}),
+      started_at: prov.startedAt,
+      ended_at: subagentTerminal(status) ? new Date().toISOString() : null,
+      can_stop: false,
+      observation_state: patch.observation_state ?? (subagentTerminal(status) ? (status === 'unknown' ? 'detached' : 'ended') : 'live'),
+      observation_reason: patch.observation_reason ?? null,
+    };
+    this.emit({ method: 'crossnode/subagent', params });
+  }
+
+  private publishChild(child: TrackedChild) {
+    const aliases = [...child.aliases].filter(alias => alias !== child.childId).slice(0, 32);
+    const params: NativeSubagentUpdate = {
+      provider: 'antigravity',
+      native_id: child.childId,
+      parent_native_id: child.parentId,
+      root_native_id: this.rootSessionId,
+      attempt_id: child.attemptId,
+      attempt_seq: child.attemptSeq,
+      ...(aliases.length ? { aliases } : {}),
+      title: child.title,
+      ...(child.task ? { task: child.task } : {}),
+      ...(child.model !== undefined ? { model: child.model } : {}),
+      status: child.status,
+      activity: child.activity,
+      ...(child.output ? { output: child.output } : {}),
+      started_at: child.startedAt,
+      ended_at: child.endedAt,
+      can_stop: subagentTerminal(child.status) ? false : child.canStop,
+      observation_state: child.observationState,
+      observation_reason: child.observationReason,
+    };
+    this.emit({ method: 'crossnode/subagent', params });
+  }
+
+  private emitChildAcpUpdate(child: TrackedChild, update: ObjectValue) {
+    this.emit({
+      method: 'crossnode/subagentEvent',
+      params: {
+        provider: 'antigravity',
+        native_id: child.childId,
+        parent_native_id: child.parentId,
+        root_native_id: this.rootSessionId,
+        event: {
+          method: 'session/update',
+          params: {
+            sessionId: child.childId,
+            update,
+          },
+        },
+      },
+    });
+  }
+
+  private startNextAttempt(
+    child: TrackedChild,
+    attemptId: string,
+    options: { activity?: string; startedAt?: string; awaitingBoundary?: boolean } = {},
+  ) {
+    child.attemptSeq += 1;
+    child.attemptId = attemptId;
+    child.attemptStartedAtMs = parseTimestampMs(options.startedAt) ?? Date.now();
+    child.awaitingWakeupBoundary = Boolean(options.awaitingBoundary);
+    child.status = 'running';
+    child.endedAt = null;
+    child.canStop = true;
+    child.activeInCurrentTurn = true;
+    child.cancelledByUser = false;
+    child.replyObservedInAttempt = false;
+    child.idleObservedInAttempt = false;
+    child.imageCollectedInAttempt = false;
+    child.pendingTranscriptCalls = [];
+    child.output = '';
+    child.activity = options.activity ?? '';
+    child.observationState = 'live';
+    child.observationReason = null;
+    this.publishChild(child);
+  }
+
+  /** Observe parent ACP tool_call / tool_call_update for invoke_subagent, send_message, manage_subagents. */
+  observeParentToolUpdate(toolName: string, update: ObjectValue) {
+    if (!validId(update.toolCallId)) return;
+    const toolCallId = update.toolCallId;
+    const raw = record(update.rawInput) ? update.rawInput : record(update.args) ? update.args : {};
+
+    if (toolName === 'invoke_subagent') {
+      const subType = typeof raw.TypeName === 'string' ? raw.TypeName.trim() : '';
+      const subRole = typeof raw.Role === 'string' ? raw.Role.trim() : '';
+      const subPrompt = cleanText(raw.Prompt, 4000);
+      const subModel =
+        typeof raw.Model === 'string' && raw.Model.trim() && raw.Model.trim() !== 'inherit'
+          ? raw.Model.trim().slice(0, 200)
+          : undefined;
+      const isImgGen = subType === 'image-generator';
+
+      const linked = this.resolveChild(toolCallId);
+      if (linked) {
+        let changed = false;
+        if (!linked.task && subPrompt) { linked.task = subPrompt; changed = true; }
+        if (linked.model === undefined && subModel) { linked.model = subModel; changed = true; }
+        if (isImgGen && !linked.imageGenerator) { linked.imageGenerator = true; changed = true; }
+        if (update.status === 'failed' && !subagentTerminal(linked.status)) {
+          linked.status = 'failed';
+          linked.canStop = false;
+          linked.endedAt = new Date().toISOString();
+          linked.observationState = 'ended';
+          linked.observationReason = null;
+          changed = true;
+        }
+        if (changed) this.publishChild(linked);
+        void this.syncBrain();
+        return;
+      }
+
+      const existing = this.provisionalByToolCall.get(toolCallId);
+      const subTitle = cleanLabel(subRole) ?? cleanLabel(subType) ?? existing?.title ?? 'Subagent';
+      if (!existing) {
+        const prov: ProvisionalSubagent = {
+          toolCallId,
+          title: subTitle,
+          ...(subPrompt ? { task: subPrompt } : {}),
+          ...(subModel ? { model: subModel } : {}),
+          typeName: subType,
+          imageGenerator: isImgGen,
+          startedAt: new Date().toISOString(),
+          settled: false,
+        };
+        this.provisionalByToolCall.set(toolCallId, prov);
+        this.publishProvisional(prov, 'running');
+      } else {
+        if (subRole || subType) existing.title = subTitle;
+        if (subPrompt && !existing.task) existing.task = subPrompt;
+        if (subModel && !existing.model) existing.model = subModel;
+        if (subType && !existing.typeName) existing.typeName = subType;
+        if (isImgGen) existing.imageGenerator = true;
+      }
+      const current = this.provisionalByToolCall.get(toolCallId)!;
+      // invoke_subagent is asynchronous in agy 1.5.x: tool_call_update(completed) only confirms
+      // launch, NEVER subagent completion. Only explicit launch failure settles immediately.
+      if (update.status === 'failed' && !current.settled) {
+        current.settled = true;
+        this.publishProvisional(current, 'failed', { observation_state: 'ended', observation_reason: null });
+      } else {
+        void this.syncBrain();
+      }
+      return;
+    }
+
+    if (toolName === 'send_message') {
+      const recipient = validId(raw.Recipient) ? raw.Recipient : validId(raw.recipient) ? raw.recipient : undefined;
+      if (!recipient) return;
+      const child = this.resolveChild(recipient);
+      if (child && update.status !== 'failed') {
+        if (!child.seenWakeupCallIds.has(toolCallId)) {
+          child.seenWakeupCallIds.add(toolCallId);
+          if (subagentTerminal(child.status) || child.attemptId !== toolCallId) {
+            this.startNextAttempt(child, toolCallId, {
+              activity: '已唤醒子任务',
+              awaitingBoundary: true,
+            });
+          }
+        }
+      }
+      void this.syncBrain();
+      return;
+    }
+
+    if (toolName === 'manage_subagents') {
+      const action = typeof raw.Action === 'string' ? raw.Action : typeof raw.action === 'string' ? raw.action : '';
+      if (action === 'kill' || action === 'kill_all') {
+        void this.syncBrain();
+      }
+    }
+  }
+
+  /** Forward-compatible handler if a future agy build emits ACP `subagent_update` on the parent stream. */
+  observeAcpSubagentUpdate(update: ObjectValue) {
+    const childId =
+      (validId(update.subagentSessionId) ? update.subagentSessionId : undefined) ??
+      (validId(update.childSessionId) ? update.childSessionId : undefined) ??
+      (validId(update.conversationId) ? update.conversationId : undefined);
+    if (!childId || childId === this.rootSessionId) return;
+    const parentId =
+      (validId(update.parentSessionId) ? update.parentSessionId : undefined) ?? this.rootSessionId;
+    const toolCallId = validId(update.toolCallId) ? update.toolCallId : undefined;
+    let child = this.children.get(childId);
+    if (!child) {
+      const prov = toolCallId ? this.provisionalByToolCall.get(toolCallId) : undefined;
+      if (prov && !prov.linkedChildId) prov.linkedChildId = childId;
+      child = this.createChildRecord(childId, parentId, {
+        title: cleanLabel(update.role) ?? cleanLabel(update.title) ?? prov?.title ?? 'Subagent',
+        task: cleanText(update.task ?? update.prompt, 4000) ?? prov?.task,
+        typeName: typeof update.typeName === 'string' ? update.typeName : prov?.typeName,
+        imageGenerator: Boolean(prov?.imageGenerator || update.typeName === 'image-generator'),
+        model: cleanLabel(update.model) ?? prov?.model,
+        status: 'running',
+        attemptSeq: 1,
+        attemptId: prov?.toolCallId ?? toolCallId ?? `${childId}:1`,
+        startedAt: prov?.startedAt,
+        canStop: true,
+        observationState: 'live',
+        observationReason: null,
+        activeInCurrentTurn: true,
+        aliases: toolCallId ? [toolCallId] : [],
+      });
+      this.children.set(childId, child);
+    } else if (toolCallId) {
+      this.bindAlias(toolCallId, childId);
+    }
+
+    const rawStatus = typeof update.status === 'string' ? update.status.toLowerCase() : '';
+    const mapped: NativeSubagentUpdate['status'] | undefined =
+      rawStatus === 'running' || rawStatus === 'in_progress' || rawStatus === 'started'
+        ? 'running'
+        : rawStatus === 'completed' || rawStatus === 'done'
+          ? 'completed'
+          : rawStatus === 'failed' || rawStatus === 'error'
+            ? 'failed'
+            : rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'killed'
+              ? 'cancelled'
+              : undefined;
+    if (mapped && (!subagentTerminal(child.status) || subagentTerminal(mapped))) {
+      child.status = mapped;
+      if (subagentTerminal(mapped)) {
+        child.canStop = false;
+        child.endedAt ??= new Date().toISOString();
+        child.observationState = 'ended';
+        child.observationReason = null;
+      } else {
+        child.canStop = true;
+        child.activeInCurrentTurn = true;
+        child.observationState = 'live';
+        child.observationReason = null;
+      }
+    }
+    const output = cleanText(update.output ?? update.summary, 16000);
+    if (output) child.output = output;
+    const activity = cleanLabel(update.activity);
+    if (activity) child.activity = activity;
+    this.publishChild(child);
+  }
+
+  /** Forward-compatible handler if a future agy build routes child `session/update` frames over ACP. */
+  observeAcpChildUpdate(childSessionId: string, update: ObjectValue) {
+    const child = this.resolveChild(childSessionId);
+    if (!child) return;
+    if (['tool_call', 'tool_call_update'].includes(String(update.sessionUpdate ?? ''))) {
+      const name = cleanLabel(update.name) ?? cleanLabel(update.title);
+      if (name) child.activity = name.replace(/^mcp_crossnode_/, '');
+      this.emitChildAcpUpdate(child, update);
+      this.publishChild(child);
+      return;
+    }
+    if (update.sessionUpdate === 'agent_message_chunk' && record(update.content) && typeof update.content.text === 'string') {
+      child.output = (child.output + update.content.text).slice(-16000);
+      this.publishChild(child);
+    }
+  }
+
+  /** Integrate with AntigravityGeneratedImages when a generated image file lands on disk. */
+  markImageCollected(toolCallIdOrNativeId: string) {
+    const child = this.resolveChild(toolCallIdOrNativeId);
+    if (child) {
+      child.imageCollectedInAttempt = true;
+      if (!subagentTerminal(child.status)) {
+        child.status = 'completed';
+        child.canStop = false;
+        child.endedAt = new Date().toISOString();
+        child.observationState = 'ended';
+        child.observationReason = null;
+        this.publishChild(child);
+      }
+      return;
+    }
+    const prov = this.provisionalByToolCall.get(toolCallIdOrNativeId);
+    if (prov && !prov.settled) {
+      prov.settled = true;
+      this.publishProvisional(prov, 'completed', { observation_state: 'ended', observation_reason: null });
+    }
+  }
+
+  hasActiveTrackedSubagents(includeImage = false): boolean {
+    for (const child of this.children.values()) {
+      if (child.activeInCurrentTurn && !subagentTerminal(child.status) && (includeImage || !child.imageGenerator)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  activeTrackedSubagentCount(includeImage = false): number {
+    let count = 0;
+    for (const child of this.children.values()) {
+      if (child.activeInCurrentTurn && !subagentTerminal(child.status) && (includeImage || !child.imageGenerator)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  hasUnlinkedNonImageProvisional(): boolean {
+    for (const prov of this.provisionalByToolCall.values()) {
+      if (!prov.settled && !prov.linkedChildId && !prov.imageGenerator) return true;
+    }
+    return false;
+  }
+
+  async hasRootBrainDirectory(): Promise<boolean> {
+    const stat = await fs.lstat(path.join(this.brainBaseDir, this.rootSessionId)).catch(() => null);
+    return Boolean(stat?.isDirectory() && !stat.isSymbolicLink());
+  }
+
+  /** Cancel every currently running tracked child via per-child `session/cancel`. */
+  cancelAllRunning(includeImage = false): number {
+    let cancelled = 0;
+    const now = new Date().toISOString();
+    for (const child of this.children.values()) {
+      if (!child.activeInCurrentTurn || subagentTerminal(child.status)) continue;
+      if (!includeImage && child.imageGenerator) continue;
+      try {
+        this.sendCancelChild(child.childId);
+      } catch {
+        // Transport may already be closing; still mark child cancelled locally.
+      }
+      child.cancelledByUser = true;
+      child.status = 'cancelled';
+      child.canStop = false;
+      child.endedAt = now;
+      child.observationState = 'ended';
+      child.observationReason = null;
+      child.activity = '已停止子任务';
+      this.publishChild(child);
+      cancelled++;
+    }
+    return cancelled;
+  }
+
+  /**
+   * Native per-subagent stop: sends ACP `session/cancel({ sessionId: childId })` for ONLY the
+   * targeted child without cancelling the parent turn or sibling subagents.
+   */
+  async stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void> {
+    signal?.throwIfAborted();
+    let child = this.resolveChild(nativeId);
+    if (!child) {
+      await this.syncBrain({ forceUnlinked: true });
+      signal?.throwIfAborted();
+      child = this.resolveChild(nativeId);
+    }
+    if (!child) {
+      throw makeError(
+        'SUBAGENT_UNAVAILABLE',
+        'Antigravity subagent has no confirmed native child session ID yet.',
+      );
+    }
+    if (expectedAttemptId && child.attemptId && expectedAttemptId !== child.attemptId) {
+      throw makeError('ATTEMPT_MISMATCH', 'Antigravity subagent is running a different attempt.');
+    }
+    if (subagentTerminal(child.status)) {
+      throw makeError('SUBAGENT_ALREADY_TERMINAL', 'Antigravity subagent is already finished.');
+    }
+    this.sendCancelChild(child.childId);
+    child.cancelledByUser = true;
+    child.status = 'cancelled';
+    child.canStop = false;
+    child.endedAt = new Date().toISOString();
+    child.observationState = 'ended';
+    child.observationReason = null;
+    child.activity = '已停止子任务';
+    this.publishChild(child);
+  }
+
+  async syncBrain(options: { forceUnlinked?: boolean; baselineOnly?: boolean } = {}): Promise<void> {
+    if (this.syncInFlight) {
+      this.syncPendingOptions = {
+        forceUnlinked: Boolean(this.syncPendingOptions?.forceUnlinked || options.forceUnlinked),
+        baselineOnly: Boolean(this.syncPendingOptions?.baselineOnly && options.baselineOnly),
+      };
+      await this.syncInFlight;
+      if (this.syncInFlight) await this.syncInFlight;
+      return;
+    }
+    let next: { forceUnlinked?: boolean; baselineOnly?: boolean } | undefined = options;
+    const run = (async () => {
+      while (next) {
+        const current = next;
+        next = undefined;
+        this.syncPendingOptions = undefined;
+        await this.scanBrainOnce(current).catch(() => {});
+        if (this.syncPendingOptions) next = this.syncPendingOptions;
+      }
+    })();
+    this.syncInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.syncInFlight === run) this.syncInFlight = undefined;
+    }
+  }
+
+  private async scanBrainOnce(options: { forceUnlinked?: boolean; baselineOnly?: boolean }): Promise<void> {
+    const queue: Array<{ ownerId: string; depth: number }> = [{ ownerId: this.rootSessionId, depth: 0 }];
+    const visitedOwners = new Set<string>([this.rootSessionId]);
+
+    while (queue.length > 0) {
+      const { ownerId, depth } = queue.shift()!;
+      const ownerSystem = path.join(this.brainBaseDir, ownerId, '.system_generated');
+      const subagentDir = path.join(ownerSystem, 'subagents');
+      const subagentFiles = await listJsonFiles(subagentDir);
+
+      const ownerMessages = await this.readConversationMessages(ownerId);
+      const ownerMessagesBySender = new Map<string, typeof ownerMessages>();
+      for (const msg of ownerMessages) {
+        if (!msg.senderConversationId) continue;
+        let list = ownerMessagesBySender.get(msg.senderConversationId);
+        if (!list) ownerMessagesBySender.set(msg.senderConversationId, list = []);
+        list.push(msg);
+      }
+
+      for (const file of subagentFiles) {
+        if (this.children.size >= MAX_TRACKED_CHILDREN && !this.children.has(file.slice(0, -5))) continue;
+        const meta = await readJsonFile(path.join(subagentDir, file));
+        if (!meta) continue;
+        const childId = validId(meta.conversationId) ? meta.conversationId : file.slice(0, -5);
+        if (!validId(childId) || childId === this.rootSessionId || childId === ownerId) continue;
+
+        const descriptor = record(meta.subagentDescriptor) ? meta.subagentDescriptor : {};
+        const descType = typeof descriptor.typeName === 'string' ? descriptor.typeName.trim() : '';
+        const descRole = typeof descriptor.role === 'string' ? descriptor.role.trim() : '';
+        const nativeState = typeof meta.state === 'string' ? meta.state : 'SUBAGENT_STATE_ALIVE';
+
+        const inboundMessages = await this.readConversationMessages(childId);
+        let child = this.children.get(childId);
+
+        // If a seeded record was stored under a provisional toolCallId (not childId), promote it to childId.
+        if (!child) {
+          const seededByAlias = this.aliasToChildId.get(childId);
+          if (seededByAlias && seededByAlias !== childId) {
+            const old = this.children.get(seededByAlias);
+            if (old) {
+              this.children.delete(seededByAlias);
+              old.childId = childId;
+              old.parentId = ownerId;
+              old.aliases.add(seededByAlias);
+              this.aliasToChildId.set(seededByAlias, childId);
+              this.aliasToChildId.delete(childId);
+              for (const alias of old.aliases) this.aliasToChildId.set(alias, childId);
+              this.children.set(childId, old);
+              child = old;
+            }
+          }
+        }
+
+        if (!child) {
+          const initialMsg = inboundMessages[0];
+          const initialToolCallId = initialMsg?.toolCallId;
+          const matchedProv =
+            ownerId === this.rootSessionId && initialToolCallId
+              ? this.provisionalByToolCall.get(initialToolCallId)
+              : undefined;
+          const canLinkProv = matchedProv && !matchedProv.linkedChildId;
+          const seed =
+            this.seededByAnyId.get(childId) ??
+            (initialToolCallId ? this.seededByAnyId.get(initialToolCallId) : undefined);
+
+          // Avoid duplicate cards if subagents/<childId>.json appeared slightly before messages/<msg>.json.
+          if (
+            !options.baselineOnly &&
+            !options.forceUnlinked &&
+            !canLinkProv &&
+            !seed &&
+            ownerId === this.rootSessionId &&
+            this.hasUnlinkedProvisional() &&
+            !initialToolCallId
+          ) {
+            const firstSeen = this.unlinkedFirstSeen.get(childId) ?? Date.now();
+            this.unlinkedFirstSeen.set(childId, firstSeen);
+            if (Date.now() - firstSeen < this.unlinkedGraceMs) continue;
+          }
+          this.unlinkedFirstSeen.delete(childId);
+
+          if (canLinkProv) {
+            matchedProv.linkedChildId = childId;
+          }
+
+          const title =
+            cleanLabel(descRole) ??
+            matchedProv?.title ??
+            cleanLabel(seed?.title) ??
+            cleanLabel(descType) ??
+            'Subagent';
+          const task =
+            matchedProv?.task ??
+            cleanText(initialMsg?.content, 4000) ??
+            cleanText(seed?.task, 4000);
+          const model = matchedProv?.model ?? seed?.model;
+          const aliases = new Set<string>();
+          if (canLinkProv) aliases.add(matchedProv.toolCallId);
+          if (seed) {
+            if (seed.native_id !== childId) aliases.add(seed.native_id);
+            for (const alias of seed.aliases ?? []) if (alias !== childId) aliases.add(alias);
+          }
+
+          if (options.baselineOnly) {
+            const baselineStatus: NativeSubagentUpdate['status'] =
+              nativeState === 'SUBAGENT_STATE_KILLED'
+                ? 'cancelled'
+                : seed?.status && subagentTerminal(seed.status)
+                  ? seed.status
+                  : 'completed';
+            child = this.createChildRecord(childId, ownerId, {
+              title,
+              ...(task ? { task } : {}),
+              ...(descType ? { typeName: descType } : {}),
+              imageGenerator: descType === 'image-generator',
+              ...(model !== undefined ? { model } : {}),
+              status: baselineStatus,
+              attemptSeq: seed?.attempt_seq ?? 1,
+              attemptId: seed?.attempt_id ?? initialToolCallId ?? `${childId}:1`,
+              startedAt: initialMsg?.timestamp,
+              canStop: false,
+              observationState: baselineStatus === 'unknown' ? 'detached' : 'ended',
+              observationReason: baselineStatus === 'unknown' ? 'SUBAGENT_RESULT_UNCONFIRMED' : null,
+              activeInCurrentTurn: false,
+              nativeState,
+              aliases: [...aliases],
+            });
+            for (const msg of inboundMessages) child.knownInboundMsgIds.add(msg.id);
+            child.transcriptOffset = await this.currentTranscriptSize(childId);
+            this.children.set(childId, child);
+          } else {
+            const initialStatus: NativeSubagentUpdate['status'] =
+              nativeState === 'SUBAGENT_STATE_KILLED' ? 'cancelled' : 'running';
+            const attemptId = canLinkProv
+              ? matchedProv.toolCallId
+              : initialToolCallId ?? initialMsg?.id ?? `${childId}:1`;
+            child = this.createChildRecord(childId, ownerId, {
+              title,
+              ...(task ? { task } : {}),
+              ...(descType ? { typeName: descType } : {}),
+              imageGenerator: Boolean(matchedProv?.imageGenerator || descType === 'image-generator'),
+              ...(model !== undefined ? { model } : {}),
+              status: initialStatus,
+              attemptSeq: seed?.attempt_seq ? seed.attempt_seq + 1 : 1,
+              attemptId,
+              startedAt: matchedProv?.startedAt ?? initialMsg?.timestamp,
+              canStop: initialStatus === 'running',
+              observationState: initialStatus === 'running' ? 'live' : 'ended',
+              observationReason: null,
+              activeInCurrentTurn: true,
+              nativeState,
+              aliases: [...aliases],
+            });
+            if (initialMsg) child.knownInboundMsgIds.add(initialMsg.id);
+            this.children.set(childId, child);
+            this.publishChild(child);
+          }
+        } else {
+          // Existing child: refresh metadata & handle parent link.
+          child.nativeState = nativeState;
+          if (descRole && child.title === child.childId) child.title = cleanLabel(descRole) ?? child.title;
+          if (descType && !child.typeName) {
+            child.typeName = descType;
+            if (descType === 'image-generator') child.imageGenerator = true;
+          }
+          if (options.baselineOnly) {
+            for (const msg of inboundMessages) child.knownInboundMsgIds.add(msg.id);
+            child.transcriptOffset = await this.currentTranscriptSize(childId);
+          }
+        }
+
+        if (!options.baselineOnly) {
+          // Process any subsequent inbound messages (e.g., send_message wake-ups for new attempts).
+          for (const msg of inboundMessages) {
+            if (child.knownInboundMsgIds.has(msg.id)) continue;
+            child.knownInboundMsgIds.add(msg.id);
+            if (msg.toolCallId && (msg.toolCallId === child.attemptId || child.seenWakeupCallIds.has(msg.toolCallId))) {
+              continue;
+            }
+            const nextAttemptId = msg.toolCallId ?? msg.id;
+            this.startNextAttempt(child, nextAttemptId, {
+              activity: '收到新指令',
+              startedAt: msg.timestamp,
+              awaitingBoundary: false,
+            });
+          }
+
+          // Apply child -> parent send_message replies BEFORE tailing transcript.jsonl so the
+          // authoritative reply is already in `child.output` when the closing PLANNER_RESPONSE settles.
+          for (const msg of ownerMessagesBySender.get(childId) ?? []) {
+            if (child.knownOutboundMsgIds.has(msg.id)) continue;
+            child.knownOutboundMsgIds.add(msg.id);
+            child.replyObservedInAttempt = true;
+            const content = cleanText(msg.content, 16000);
+            if (content) {
+              child.output = content;
+              this.publishChild(child);
+            }
+          }
+
+          await this.tailTranscript(child);
+
+          if (child.nativeState === 'SUBAGENT_STATE_KILLED' && !subagentTerminal(child.status)) {
+            child.status = 'cancelled';
+            child.canStop = false;
+            child.endedAt = new Date().toISOString();
+            child.observationState = 'ended';
+            child.observationReason = null;
+            child.activity = '子任务已终止';
+            this.publishChild(child);
+          }
+        }
+
+        if (depth + 1 < MAX_TREE_DEPTH && !visitedOwners.has(childId)) {
+          visitedOwners.add(childId);
+          queue.push({ ownerId: childId, depth: depth + 1 });
+        }
+      }
+
+      // Record baseline outbound messages when baselineOnly is set.
+      if (options.baselineOnly) {
+        for (const msg of ownerMessages) {
+          if (!msg.senderConversationId) continue;
+          const sender = this.children.get(msg.senderConversationId);
+          if (!sender || sender.parentId !== ownerId) continue;
+          sender.knownOutboundMsgIds.add(msg.id);
+        }
+      }
+    }
+  }
+
+  private async readConversationMessages(conversationId: string): Promise<
+    Array<{
+      id: string;
+      timestamp?: string;
+      content?: string;
+      senderConversationId?: string;
+      toolCallId?: string;
+      toolName?: string;
+    }>
+  > {
+    const dir = path.join(this.brainBaseDir, conversationId, '.system_generated', 'messages');
+    const files = await listJsonFiles(dir);
+    const out: Array<{
+      id: string;
+      timestamp?: string;
+      content?: string;
+      senderConversationId?: string;
+      toolCallId?: string;
+      toolName?: string;
+    }> = [];
+    for (const file of files) {
+      // agy stores a read-receipt index (`{ "<msgId>": true }`) in `messages/read.json`;
+      // it is not a message and must never trigger a synthetic attempt or shadow initial messages.
+      if (file === 'read.json') continue;
+      const data = await readJsonFile(path.join(dir, file));
+      if (!data) continue;
+      const sourceMeta = record(data.sourceMetadata) ? data.sourceMetadata : undefined;
+      if (typeof data.timestamp !== 'string') continue;
+      if (typeof data.content !== 'string' && typeof data.sender !== 'string' && !sourceMeta) continue;
+      const toolMeta = sourceMeta && record(sourceMeta.tool) ? sourceMeta.tool : undefined;
+      const toolCall = toolMeta && record(toolMeta.toolCall) ? toolMeta.toolCall : undefined;
+      out.push({
+        id: file.slice(0, -5),
+        timestamp: data.timestamp,
+        content: typeof data.content === 'string' ? data.content : undefined,
+        senderConversationId: validId(toolMeta?.conversationId) ? toolMeta.conversationId : undefined,
+        toolCallId: validId(toolCall?.id) ? toolCall.id : undefined,
+        toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
+      });
+    }
+    return out.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? '') || a.id.localeCompare(b.id));
+  }
+
+  private async currentTranscriptSize(childId: string): Promise<number> {
+    const file = path.join(this.brainBaseDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+    try {
+      const stat = await fs.lstat(file);
+      return stat.isFile() && !stat.isSymbolicLink() ? stat.size : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private async tailTranscript(child: TrackedChild): Promise<void> {
+    const file = path.join(this.brainBaseDir, child.childId, '.system_generated', 'logs', 'transcript.jsonl');
+    let handle: fs.FileHandle | undefined;
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink()) return;
+      if (stat.size < child.transcriptOffset) {
+        child.transcriptOffset = 0;
+        child.transcriptRemainder = '';
+        child.pendingTranscriptCalls = [];
+      }
+      const unread = stat.size - child.transcriptOffset;
+      if (unread <= 0) return;
+      const toRead = Math.min(unread, MAX_TRANSCRIPT_READ_BYTES);
+      handle = await fs.open(file, 'r');
+      const buffer = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buffer, 0, toRead, child.transcriptOffset);
+      if (bytesRead <= 0) return;
+      child.transcriptOffset += bytesRead;
+      const text = child.transcriptRemainder + buffer.subarray(0, bytesRead).toString('utf8');
+      const lines = text.split(/\r?\n/);
+      child.transcriptRemainder = lines.pop() ?? '';
+      let dirty = false;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        let step: unknown;
+        try { step = JSON.parse(line); } catch { continue; }
+        if (!record(step)) continue;
+        if (this.applyTranscriptStep(child, step)) dirty = true;
+      }
+      if (dirty) this.publishChild(child);
+    } catch {
+      // Transcript may not exist yet right after spawn.
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+
+  private applyTranscriptStep(child: TrackedChild, step: ObjectValue): boolean {
+    let dirty = false;
+    const stepType = typeof step.type === 'string' ? step.type : '';
+    const stepStatus = typeof step.status === 'string' ? step.status : '';
+    const stepIndex = typeof step.step_index === 'number' ? step.step_index : 0;
+    const stepMs = parseTimestampMs(step.created_at);
+
+    if (child.awaitingWakeupBoundary) {
+      if (stepType === 'SYSTEM_MESSAGE' || (stepMs !== undefined && stepMs >= child.attemptStartedAtMs - 500)) {
+        child.awaitingWakeupBoundary = false;
+      }
+    }
+
+    if (typeof step.model === 'string' && step.model.trim() && child.model !== step.model.trim()) {
+      child.model = step.model.trim().slice(0, 200);
+      dirty = true;
+    }
+
+    if (Array.isArray(step.media)) {
+      for (const item of step.media) {
+        if (!record(item) || typeof item.uri !== 'string' || !item.uri) continue;
+        this.onMediaPath?.(child.childId, item.uri);
+      }
+    }
+
+    if (stepType === 'PLANNER_RESPONSE') {
+      const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls.filter(record) : [];
+      if (toolCalls.length > 0) {
+        for (let i = 0; i < toolCalls.length; i++) {
+          const tc = toolCalls[i]!;
+          const rawName = typeof tc.name === 'string' && tc.name ? tc.name : 'tool';
+          const callId = `${child.childId}:step:${stepIndex}:${i}`;
+          const parsedArgs = normalizeTranscriptArgs(tc.args);
+          child.pendingTranscriptCalls.push({ callId, name: rawName, args: parsedArgs });
+          const displayName = rawName.replace(/^mcp_crossnode_/, '');
+          child.activity = displayName;
+          dirty = true;
+          this.emitChildAcpUpdate(child, {
+            sessionUpdate: 'tool_call',
+            toolCallId: callId,
+            name: rawName,
+            title: displayName,
+            ...(parsedArgs ? { args: parsedArgs } : {}),
+            status: 'in_progress',
+          });
+        }
+        return dirty;
+      }
+
+      // PLANNER_RESPONSE without tool_calls marks the end of the child's current activation.
+      if (stepStatus === 'ERROR' || step.error) {
+        if (!child.cancelledByUser && !subagentTerminal(child.status) && !child.awaitingWakeupBoundary) {
+          child.status = 'failed';
+          child.canStop = false;
+          child.endedAt = typeof step.created_at === 'string' ? step.created_at : new Date().toISOString();
+          child.observationState = 'ended';
+          child.observationReason = null;
+          child.activity = cleanLabel(typeof step.error === 'string' ? step.error : '子任务执行失败') ?? '子任务执行失败';
+          dirty = true;
+        }
+        return dirty;
+      }
+
+      if (stepStatus === 'DONE') {
+        const content = cleanText(step.content, 16000);
+        if (content && !child.output) {
+          child.output = content;
+          dirty = true;
+        }
+        const matchesCurrentAttempt =
+          !child.awaitingWakeupBoundary &&
+          (stepMs === undefined || stepMs >= child.attemptStartedAtMs - 2000);
+        if (matchesCurrentAttempt && !child.cancelledByUser && !subagentTerminal(child.status)) {
+          child.idleObservedInAttempt = true;
+          if (!child.imageGenerator || child.imageCollectedInAttempt) {
+            child.status = 'completed';
+            child.canStop = false;
+            child.endedAt = typeof step.created_at === 'string' ? step.created_at : new Date().toISOString();
+            child.observationState = 'ended';
+            child.observationReason = null;
+            dirty = true;
+          }
+        }
+      }
+      return dirty;
+    }
+
+    if (stepType === 'GENERIC') {
+      const pending = child.pendingTranscriptCalls.shift();
+      const failed = stepStatus === 'ERROR' || !!step.error;
+      const text = failed
+        ? cleanGenericContent(typeof step.error === 'string' ? step.error : step.content)
+        : cleanGenericContent(step.content);
+      if (pending) {
+        this.emitChildAcpUpdate(child, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: pending.callId,
+          name: pending.name,
+          title: pending.name.replace(/^mcp_crossnode_/, ''),
+          ...(pending.args ? { args: pending.args } : {}),
+          status: failed ? 'failed' : 'completed',
+          ...(text ? { rawOutput: text } : {}),
+        });
+      }
+      return dirty;
+    }
+
+    return dirty;
+  }
+
+  /**
+   * Finalize any unsettled subagents at parent turn completion/cancellation/error.
+   * Performs one final forced brain scan first so fast-finishing children are credited accurately.
+   */
+  async settleTurn(
+    terminalStatus: 'completed' | 'failed' | 'cancelled',
+    imageWaitOutcome?: AntigravityImageWaitOutcome,
+    subagentWaitOutcome?: AntigravitySubagentWaitOutcome,
+  ): Promise<void> {
+    this.stopPolling();
+    await this.syncBrain({ forceUnlinked: true });
+
+    for (const prov of this.provisionalByToolCall.values()) {
+      if (prov.settled || prov.linkedChildId) continue;
+      prov.settled = true;
+      if (prov.imageGenerator) {
+        this.settleUnconfirmedImageProvisional(prov, terminalStatus, imageWaitOutcome);
+      } else if (terminalStatus === 'cancelled') {
+        this.publishProvisional(prov, 'cancelled', { observation_state: 'ended', observation_reason: null });
+      } else if (terminalStatus === 'completed') {
+        this.publishProvisional(prov, 'unknown', {
+          activity: '父轮已结束，未收到子任务终态',
+          observation_state: 'detached',
+          observation_reason: 'SUBAGENT_RESULT_UNCONFIRMED',
+        });
+      } else {
+        this.publishProvisional(prov, 'unknown', {
+          activity: '运行异常结束，子任务结果未知',
+          observation_state: 'disconnected',
+          observation_reason: 'SUBAGENT_RESULT_UNCONFIRMED',
+        });
+      }
+    }
+
+    for (const child of this.children.values()) {
+      if (!child.activeInCurrentTurn || subagentTerminal(child.status)) {
+        child.activeInCurrentTurn = false;
+        continue;
+      }
+      child.activeInCurrentTurn = false;
+      child.canStop = false;
+      child.endedAt = new Date().toISOString();
+
+      if (child.imageGenerator) {
+        if (child.imageCollectedInAttempt) {
+          child.status = 'completed';
+          child.observationState = 'ended';
+          child.observationReason = null;
+        } else if (imageWaitOutcome === 'stopped') {
+          child.status = 'unknown';
+          child.activity = '已停止等待生图，子任务结果未知';
+          child.observationState = 'detached';
+          child.observationReason = 'IMAGE_WAIT_STOPPED';
+        } else if (imageWaitOutcome === 'timeout') {
+          child.status = 'unknown';
+          child.activity = '等待生图超时，子任务结果未知';
+          child.observationState = 'detached';
+          child.observationReason = 'IMAGE_WAIT_TIMEOUT';
+        } else if (terminalStatus === 'cancelled') {
+          child.status = 'cancelled';
+          child.observationState = 'ended';
+          child.observationReason = null;
+        } else {
+          child.status = 'unknown';
+          child.activity = '未能确认生图结果';
+          child.observationState = imageWaitOutcome === 'closed' ? 'disconnected' : 'detached';
+          child.observationReason = imageWaitOutcome === 'closed' ? 'RUNTIME_DISCONNECTED' : 'IMAGE_RESULT_UNCONFIRMED';
+        }
+        this.publishChild(child);
+        continue;
+      }
+
+      if (terminalStatus === 'cancelled') {
+        child.status = 'cancelled';
+        child.observationState = 'ended';
+        child.observationReason = null;
+      } else if (terminalStatus === 'completed' && (child.replyObservedInAttempt || child.idleObservedInAttempt)) {
+        child.status = 'completed';
+        child.observationState = 'ended';
+        child.observationReason = null;
+      } else if (subagentWaitOutcome === 'timeout') {
+        child.status = 'unknown';
+        child.activity = '等待子任务超时，子任务结果未知';
+        child.observationState = 'detached';
+        child.observationReason = 'SUBAGENT_WAIT_TIMEOUT';
+      } else if (subagentWaitOutcome === 'closed') {
+        child.status = 'unknown';
+        child.activity = '运行连接中断，子任务结果未知';
+        child.observationState = 'disconnected';
+        child.observationReason = 'RUNTIME_DISCONNECTED';
+      } else if (terminalStatus === 'completed') {
+        child.status = 'unknown';
+        child.activity = '父轮已结束，未收到子任务终态';
+        child.observationState = 'detached';
+        child.observationReason = 'SUBAGENT_RESULT_UNCONFIRMED';
+      } else {
+        child.status = 'unknown';
+        child.activity = '运行异常结束，子任务结果未知';
+        child.observationState = 'disconnected';
+        child.observationReason = 'SUBAGENT_RESULT_UNCONFIRMED';
+      }
+      this.publishChild(child);
+    }
+  }
+
+  private settleUnconfirmedImageProvisional(
+    prov: ProvisionalSubagent,
+    terminalStatus: 'completed' | 'failed' | 'cancelled',
+    imageWaitOutcome?: AntigravityImageWaitOutcome,
+  ) {
+    if (imageWaitOutcome === 'stopped') {
+      this.publishProvisional(prov, 'unknown', {
+        activity: '已停止等待生图，子任务结果未知',
+        observation_state: 'detached',
+        observation_reason: 'IMAGE_WAIT_STOPPED',
+      });
+    } else if (imageWaitOutcome === 'timeout') {
+      this.publishProvisional(prov, 'unknown', {
+        activity: '等待生图超时，子任务结果未知',
+        observation_state: 'detached',
+        observation_reason: 'IMAGE_WAIT_TIMEOUT',
+      });
+    } else if (terminalStatus === 'cancelled') {
+      this.publishProvisional(prov, 'cancelled', {
+        observation_state: 'ended',
+        observation_reason: null,
+      });
+    } else {
+      this.publishProvisional(prov, 'unknown', {
+        activity: '未能确认生图结果',
+        observation_state: imageWaitOutcome === 'closed' ? 'disconnected' : 'detached',
+        observation_reason: imageWaitOutcome === 'closed' ? 'RUNTIME_DISCONNECTED' : 'IMAGE_RESULT_UNCONFIRMED',
+      });
+    }
+  }
+}

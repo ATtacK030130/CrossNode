@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "generator": "scripts/build-small-avatars.py",
+  "ffmpeg": "ffmpeg version 2023-07-19-git-efa6cec759-essentials_build-www.gyan.dev Copyright (c) 2000-2023 the FFmpeg developers",
+  "source": {
+    "path": "../non-session-idle.mp4",
+    "sha256": "65b04acd9f5d87771dad41ba783e43d250abb87032b87be845f9c227e9a93f3c",
+    "width": 640,
+    "height": 640,
+    "bytes": 4583494,
+    "frames": 121,
+    "time_base": "1/15360",
+    "nominal_frame_rate": "60/1",
+    "average_frame_rate": "7260/301",
+    "video_duration_seconds": "5.016667"
+  },
+  "crop": {
+    "pixels": [
+      480,
+      480,
+      80,
+      90
+    ],
+    "order": "width,height,x,y",
+    "fixed_across_frames": true
+  },
+  "encoding": {
+    "crf": 17,
+    "preset": "slow",
+    "tune": "animation",
+    "audio": false,
+    "faststart": true,
+    "timing": "source PTS passthrough",
+    "sharpen": "3x3 luma 0.30; chroma 0; no color adjustment"
+  },
+  "outputs": [
+    {
+      "pixels": 40,
+      "video": "portrait-40.mp4",
+      "poster": "portrait-40.png",
+      "bytes": 31215,
+      "poster_bytes": 4736,
+      "sha256": "a2fecde5984848355dc1274f3db4f403dc3f43b2d30f559bf31a1869afc49a82",
+      "poster_sha256": "41b99043c9c366dffe80eff89241b4f8ad77bcc7eaeb4d74b3d9fa56df1e9df0",
+      "filter": "crop=480:480:80:90,scale=40:40:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "codec": "h264",
+      "pixel_format": "yuv420p",
+      "time_base": "1/15360",
+      "duration_seconds": "5.016667",
+      "frames": 121,
+      "presentation_times_match_source": true
+    },
+    {
+      "pixels": 80,
+      "video": "portrait-80.mp4",
+      "poster": "portrait-80.png",
+      "bytes": 66058,
+      "poster_bytes": 17373,
+      "sha256": "b2a215a785aa53fc4c9606cd2053996baeb7065ad82c78e1f8a116a8090fee35",
+      "poster_sha256": "336fccd161d051323164608e2f0b897fea38af017010c6dbf049bcf07ba33efb",
+      "filter": "crop=480:480:80:90,scale=80:80:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "codec": "h264",
+      "pixel_format": "yuv420p",
+      "time_base": "1/15360",
+      "duration_seconds": "5.016667",
+      "frames": 121,
+      "presentation_times_match_source": true
+    },
+    {
+      "pixels": 120,
+      "video": "portrait-120.mp4",
+      "poster": "portrait-120.png",
+      "bytes": 136288,
+      "poster_bytes": 36620,
+      "sha256": "bb56641f37b32c5ece52b55824033d1b7f1fa5b0a23c86945ef4a705e8faf66a",
+      "poster_sha256": "413d8584c9c549d8782623bd99174fc5731970f0cf234b0cdb1f4f8f8dd81e85",
+      "filter": "crop=480:480:80:90,scale=120:120:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "codec": "h264",
+      "pixel_format": "yuv420p",
+      "time_base": "1/15360",
+      "duration_seconds": "5.016667",
+      "frames": 121,
+      "presentation_times_match_source": true
+    },
+    {
+      "pixels": 160,
+      "video": "portrait-160.mp4",
+      "poster": "portrait-160.png",
+      "bytes": 197160,
+      "poster_bytes": 62223,
+      "sha256": "7745869b901cea11689c98a188da456ddf1fe775963b370ae6b44bbdaae1fa9b",
+      "poster_sha256": "d26a9ab24fc5bf5ec5c022b72ec1f58caa0a166f2294671ccf7168bcb58c3f1b",
+      "filter": "crop=480:480:80:90,scale=160:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "codec": "h264",
+      "pixel_format": "yuv420p",
+      "time_base": "1/15360",
+      "duration_seconds": "5.016667",
+      "frames": 121,
+      "presentation_times_match_source": true
+    },
+    {
+      "pixels": 192,
+      "video": "portrait-192.mp4",
+      "poster": "portrait-192.png",
+      "bytes": 236028,
+      "poster_bytes": 86337,
+      "sha256": "a61dabb747a38eaf347f203baccc8813d180932c839cd7aba2d4cbcd5ccd1263",
+      "poster_sha256": "373b8ace87d3efa497ff76332724bef2ec4ee03d1493b52096ccf172741dc090",
+      "filter": "crop=480:480:80:90,scale=192:192:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "codec": "h264",
+      "pixel_format": "yuv420p",
+      "time_base": "1/15360",
+      "duration_seconds": "5.016667",
+      "frames": 121,
+      "presentation_times_match_source": true
+    }
+  ]
+}

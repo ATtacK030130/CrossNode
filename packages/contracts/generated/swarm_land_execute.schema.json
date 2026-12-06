@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "member_names": {
+      "minItems": 1,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      }
+    },
+    "stage_only": {
+      "default": false,
+      "type": "boolean"
+    },
+    "allow_stale_verification": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "idempotency_key",
+    "member_names",
+    "stage_only",
+    "allow_stale_verification"
+  ],
+  "additionalProperties": false
+}

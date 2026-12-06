@@ -1,0 +1,609 @@
+/* Member collectible card reveal (ui-member-card.tsx).
+   Everything is scoped under .mcard-*. The card itself keeps fixed Claude-palette colors so it
+   reads like a printed collectible in every theme; only the backdrop follows the app theme.
+   Sizes inside the card use container units (cqw) of .mcard-box. */
+
+.mcard-overlay {
+  --mc-ivory: #faf9f5;
+  --mc-pampas: #f0eee6;
+  --mc-slate: #141413;
+  --mc-slate-2: #3d3d3a;
+  --mc-muted: #73726c;
+  --mc-clay: #d97757;
+  --mc-crail: #c15f3c;
+  position: fixed;
+  /* Full window, under the titlebar (z 60, made transparent below) so the backdrop runs
+     edge to edge while the window controls stay usable. */
+  inset: 0;
+  z-index: 58;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(14px, 2.4vw, 28px);
+  padding-top: calc(var(--app-titlebar-h, 0px) + clamp(14px, 2.4vw, 28px));
+  overflow: hidden auto;
+  color: var(--ink);
+  background:
+    radial-gradient(70% 55% at 50% 42%, rgb(217 119 87 / 0.16), transparent 70%),
+    color-mix(in srgb, var(--bg) 84%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.05);
+  backdrop-filter: blur(14px) saturate(1.05);
+  /* Entrance choreography: backdrop → header → card rises → card turns over → caption.
+     Timings live here; the turn-over itself is started by ui-member-card.tsx (REVEAL_FLIP_MS). */
+  --mc-out: cubic-bezier(0.16, 1, 0.3, 1); /* long, soft ease-out */
+  --mc-fade: cubic-bezier(0.33, 1, 0.68, 1);
+  opacity: 0;
+  outline: none;
+  transition: opacity 0.75s var(--mc-fade);
+}
+.mcard-overlay[data-state='open'] {
+  opacity: 1;
+}
+.mcard-overlay[data-state='closing'] {
+  opacity: 0;
+  transition-duration: 0.36s;
+}
+/* The titlebar lets the reveal's backdrop show through, fading with the overlay. */
+.app:has(> .mcard-overlay) > .app-titlebar {
+  transition: background-color 0.75s cubic-bezier(0.33, 1, 0.68, 1), border-color 0.75s cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+/* Header, close button and caption lines drift in one after another. */
+.mcard-top,
+.mcard-close,
+.mcard-caption > * {
+  opacity: 0;
+  translate: 0 8px;
+  transition: opacity 0.7s var(--mc-fade), translate 0.9s var(--mc-out);
+}
+.mcard-top {
+  translate: 0 -6px;
+}
+.mcard-overlay[data-state='open'] :is(.mcard-top, .mcard-close, .mcard-caption > *) {
+  opacity: 1;
+  translate: none;
+}
+.mcard-overlay[data-state='open'] .mcard-top { transition-delay: 0.25s; }
+.mcard-overlay[data-state='open'] .mcard-close { transition-delay: 0.9s; }
+.mcard-overlay[data-state='open'] .mcard-caption > :nth-child(1) { transition-delay: 1.15s; }
+.mcard-overlay[data-state='open'] .mcard-caption > :nth-child(2) { transition-delay: 1.3s; }
+.mcard-overlay[data-state='open'] .mcard-caption > :nth-child(3) { transition-delay: 1.45s; }
+.mcard-overlay[data-state='open'] .mcard-caption > :nth-child(n + 4) { transition-delay: 1.6s; }
+.mcard-overlay[data-state='closing'] :is(.mcard-top, .mcard-close, .mcard-caption > *) {
+  transition-duration: 0.3s;
+  transition-delay: 0s;
+}
+.app:has(> .mcard-overlay[data-state='open']) > .app-titlebar {
+  background-color: transparent;
+  border-bottom-color: transparent;
+}
+.mcard-overlay::before {
+  /* paper grain */
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.22;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .4 0 0 0 0 .33 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+:root[data-theme='dark'] .mcard-overlay::before {
+  opacity: 0.08;
+  mix-blend-mode: screen;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay::before {
+    opacity: 0.08;
+    mix-blend-mode: screen;
+  }
+}
+
+.mcard-top {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 560px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mcard-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 12px var(--sans);
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+.mcard-series {
+  font: 11px var(--mono);
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+}
+.mcard-close {
+  position: absolute;
+  top: calc(var(--app-titlebar-h, 0px) + 12px);
+  right: 14px;
+  z-index: 2;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition:
+    opacity 0.7s var(--mc-fade),
+    translate 0.9s var(--mc-out),
+    background 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+.mcard-close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.mcard-close svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.mcard-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  padding: clamp(12px, 3vh, 32px) 0;
+  touch-action: pan-y;
+  opacity: 0;
+  transform: translateY(64px) scale(0.92);
+  transition: opacity 0.8s var(--mc-fade) 0.15s, transform 1.2s var(--mc-out) 0.15s;
+}
+.mcard-overlay[data-state='open'] .mcard-stage {
+  opacity: 1;
+  transform: none;
+}
+.mcard-overlay[data-state='closing'] .mcard-stage {
+  opacity: 0;
+  transform: translateY(18px) scale(0.97);
+  transition-duration: 0.36s;
+  transition-delay: 0s;
+}
+
+.mcard-box {
+  position: relative;
+  width: min(380px, 82vw, calc((100svh - var(--app-titlebar-h, 0px) - 250px) / 1.4));
+  min-width: 220px;
+  aspect-ratio: 5 / 7;
+  perspective: 1200px;
+  container-type: inline-size;
+  touch-action: none;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.mcard-box:focus-visible .mcard-face {
+  box-shadow: 0 0 0 3px var(--mc-pampas), 0 0 0 5px var(--mc-clay);
+}
+.mcard-shadow {
+  position: absolute;
+  inset: 8% 7% 0;
+  border-radius: 6cqw;
+  background: rgb(112 52 24 / 0.42);
+  filter: blur(26px);
+  transform: translate3d(var(--sx, 0px), var(--sy, 20px), 0) scale(var(--ss, 1));
+}
+.mcard-tilt {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transform: rotateX(var(--rx, 0deg)) rotateY(calc(var(--flip, 0deg) + var(--ry, 0deg))) scale(var(--lift, 1));
+}
+.mcard-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 5cqw;
+  overflow: hidden;
+  isolation: isolate;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.mcard-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mcard-float {
+  position: absolute;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  pointer-events: none;
+}
+
+/* ---------- Front ---------- */
+.mcard-front {
+  background: var(--mc-ivory);
+  box-shadow: inset 0 0 0 1px rgb(20 20 19 / 0.08);
+}
+.mcard-art {
+  position: absolute;
+  inset: 3.4cqw;
+  border-radius: 3cqw;
+  overflow: hidden;
+  isolation: isolate;
+  background: #3a2016;
+}
+.mcard-art-img {
+  position: absolute;
+  left: -4%;
+  top: -4%;
+  width: 108%;
+  height: 108%;
+  max-width: none;
+  object-fit: cover;
+  user-select: none;
+  -webkit-user-drag: none;
+  transform: translate(calc(var(--px, 0) * -1.8cqw), calc(var(--py, 0) * -1.8cqw));
+}
+.mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgb(26 16 11 / 0.62) 0%, rgb(26 16 11 / 0) 16%),
+    linear-gradient(0deg, rgb(36 20 12 / 0.62) 0%, rgb(36 20 12 / 0.18) 30%, rgb(36 20 12 / 0) 46%);
+}
+.mcard-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 9;
+  box-shadow: inset 0 0 0 1px rgb(250 249 245 / 0.55), inset 0 0 0 3px rgb(212 162 127 / 0.28);
+}
+.mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #ffb48c 0%, #ffe08a 5%, #cdf0b2 10%, #a8e1f2 15%, #c9b9ff 20%, #ffb2d8 25%, #ffb48c 30%);
+  background-size: 300% 300%;
+  background-position: calc(50% + var(--px, 0) * 50%) calc(50% + var(--py, 0) * 50%);
+  mix-blend-mode: color-dodge;
+  opacity: calc(0.05 + var(--engage, 0) * 0.2);
+  filter: brightness(0.72) saturate(1.1);
+  -webkit-mask-image: radial-gradient(120% 90% at var(--mx, 50%) var(--my, 30%), #000 0%, rgb(0 0 0 / 0.55) 36%, rgb(0 0 0 / 0.1) 80%);
+  mask-image: radial-gradient(120% 90% at var(--mx, 50%) var(--my, 30%), #000 0%, rgb(0 0 0 / 0.55) 36%, rgb(0 0 0 / 0.1) 80%);
+}
+.mcard-sparkle {
+  background-size: 100% 100%;
+  mix-blend-mode: color-dodge;
+  opacity: calc(0.08 + var(--engage, 0) * 0.85);
+  -webkit-mask-image: radial-gradient(circle at var(--mx, 50%) var(--my, 30%), #000 0%, rgb(0 0 0 / 0.45) 22%, transparent 48%);
+  mask-image: radial-gradient(circle at var(--mx, 50%) var(--my, 30%), #000 0%, rgb(0 0 0 / 0.45) 22%, transparent 48%);
+}
+/* pearl foil on the ivory frame only (the content box is masked out) */
+.mcard-frame-foil {
+  padding: 3.4cqw;
+  border-radius: inherit;
+  background:
+    repeating-linear-gradient(calc(60deg + var(--px, 0) * 14deg), rgb(20 20 19 / 0.05) 0 1px, transparent 1px 3px),
+    conic-gradient(from calc(var(--px, 0) * 140deg + var(--py, 0) * 70deg + 20deg) at var(--mx, 50%) var(--my, 30%),
+      #f3c2ad, #f6e2a2, #d3ecc8, #c4def0, #d9cdf3, #f2c4d9, #f3c2ad);
+  mix-blend-mode: multiply;
+  opacity: calc(0.3 + var(--engage, 0) * 0.35);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.mcard-sheen {
+  background-image: linear-gradient(115deg, transparent 37%, rgb(255 232 206 / 0.42) 45%, rgb(255 255 255 / 0.5) 50%, rgb(255 206 186 / 0.34) 55%, transparent 63%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 62%) calc(50% - var(--py, 0) * 62%);
+  mix-blend-mode: screen;
+  opacity: calc(0.1 + var(--engage, 0) * 0.55);
+}
+.mcard-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 250 240 / 0.85) 0%, rgb(255 250 240 / 0.26) 19%, rgb(128 128 128 / 0) 47%, rgb(46 22 10 / 0.38) 100%);
+  mix-blend-mode: overlay;
+  opacity: calc(0.28 + var(--engage, 0) * 0.62);
+}
+
+.mcard-hdr {
+  left: 7.6cqw;
+  right: 7.6cqw;
+  top: 6.6cqw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--mc-ivory);
+  text-shadow: 0 1px 6px rgb(0 0 0 / 0.55);
+  transform: translateZ(28px);
+}
+.mcard-hdr-brand {
+  display: flex;
+  align-items: center;
+  gap: 1.6cqw;
+  font: 600 2.7cqw var(--sans);
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+.mcard-hdr-brand svg {
+  width: 4.2cqw;
+  height: 4.2cqw;
+  color: var(--mc-clay);
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.45));
+}
+.mcard-hdr-no {
+  font: 500 2.5cqw var(--mono);
+  letter-spacing: 0.08em;
+  opacity: 0.92;
+}
+
+.mcard-panel {
+  left: 6.2cqw;
+  right: 6.2cqw;
+  bottom: 6.2cqw;
+  height: 33cqw;
+  display: flex;
+  flex-direction: column;
+  padding: 4.2cqw 4.4cqw 3.8cqw;
+  border-radius: 3.2cqw;
+  overflow: hidden;
+  color: var(--mc-slate);
+  background: rgb(250 249 245 / 0.965);
+  box-shadow: 0 1.4cqw 4.4cqw rgb(48 22 10 / 0.36), 0 0.3cqw 0.8cqw rgb(48 22 10 / 0.18), inset 0 0 0 1px rgb(255 255 255 / 0.6);
+  transform: translateZ(18px);
+}
+.mcard-panel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.75) 48%, rgb(255 226 204 / 0.5) 53%, transparent 64%);
+  background-size: 320% 320%;
+  background-position: calc(50% - var(--px, 0) * 70%) calc(50% - var(--py, 0) * 70%);
+  mix-blend-mode: soft-light;
+  opacity: calc(var(--engage, 0) * 0.9);
+}
+.mcard-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 2.2cqw;
+}
+.mcard-title {
+  font: 400 9.4cqw/1 var(--serif);
+  letter-spacing: -0.015em;
+  color: var(--mc-slate);
+}
+.mcard-by {
+  font: 500 2.3cqw var(--sans);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--mc-muted);
+}
+.mcard-tag {
+  margin-top: 1.5cqw;
+  font: italic 400 3.5cqw/1.3 var(--serif);
+  color: var(--mc-slate-2);
+}
+/* The composer becomes the way into the conversation. */
+.mcard-start {
+  position: relative;
+  z-index: 1;
+  margin-top: auto;
+  height: 9.8cqw;
+  display: flex;
+  align-items: center;
+  gap: 2cqw;
+  padding: 0 1.3cqw 0 3.4cqw;
+  border-radius: 2.8cqw;
+  background: #fff;
+  border: 1px solid rgb(31 30 29 / 0.15);
+  box-shadow: 0 0.25cqw 0.9cqw rgb(31 30 29 / 0.06);
+  color: var(--mc-slate);
+  font: 500 3.15cqw var(--sans);
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.mcard-start:hover:not(:disabled) {
+  border-color: rgb(217 119 87 / 0.55);
+  box-shadow: 0 0.25cqw 0.9cqw rgb(31 30 29 / 0.06), 0 0 0 0.6cqw rgb(217 119 87 / 0.12);
+}
+.mcard-start:focus-visible {
+  outline: 2px solid var(--mc-clay);
+  outline-offset: 2px;
+}
+.mcard-start:disabled {
+  cursor: progress;
+  color: var(--mc-muted);
+}
+.mcard-start-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mcard-send {
+  flex: none;
+  width: 7.2cqw;
+  height: 7.2cqw;
+  border-radius: 2cqw;
+  display: grid;
+  place-items: center;
+  background: var(--mc-clay);
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.12);
+  transition: transform 0.2s var(--ease), background 0.15s var(--ease);
+}
+.mcard-start:hover:not(:disabled) .mcard-send {
+  background: var(--mc-crail);
+  transform: translateX(0.5cqw);
+}
+.mcard-send svg {
+  width: 3.8cqw;
+  height: 3.8cqw;
+  fill: none;
+  stroke: var(--mc-ivory);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Only the visible face is interactive. */
+.mcard-box[data-side='back'] .mcard-start {
+  visibility: hidden;
+}
+
+.mcard-seal {
+  right: 8.4cqw;
+  bottom: 31.8cqw;
+  width: 15cqw;
+  height: 15cqw;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 38% 32%, #e8957a 0%, var(--mc-clay) 46%, var(--mc-crail) 100%) content-box,
+    conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg), #fbe3d6, #f8eeb8, #d9f0d3, #cfe6f6, #e2d6f8, #f8d2e3, #fbe3d6);
+  padding: 0.9cqw;
+  box-shadow: 0 1.6cqw 3.2cqw rgb(48 22 10 / 0.45), inset 0 0 0 1px rgb(255 255 255 / 0.7);
+  transform: translateZ(42px);
+}
+.mcard-seal svg {
+  width: 8.6cqw;
+  height: 8.6cqw;
+  color: var(--mc-ivory);
+  transform: rotate(calc(var(--px, 0) * 24deg));
+  filter: drop-shadow(0 0.3cqw 0.5cqw rgb(80 24 8 / 0.35));
+}
+
+/* ---------- Back ---------- */
+.mcard-back {
+  transform: rotateY(180deg);
+  background: radial-gradient(120% 90% at 30% 18%, #e5906f 0%, var(--mc-clay) 42%, var(--mc-crail) 100%);
+}
+.mcard-back-grain {
+  opacity: 0.5;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .25 0 0 0 0 .15 0 0 0 .35 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.mcard-back-rule {
+  inset: 3.4cqw;
+  border-radius: 3cqw;
+  border: 1px solid rgb(250 249 245 / 0.55);
+  box-shadow: inset 0 0 0 4px rgb(250 249 245 / 0.08);
+}
+.mcard-back-rings {
+  opacity: 0.16;
+  background: repeating-radial-gradient(circle at 50% 40%, transparent 0 5.6cqw, rgb(250 249 245 / 0.9) 5.6cqw calc(5.6cqw + 1px));
+}
+.mcard-back-top,
+.mcard-back-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: var(--mc-ivory);
+}
+.mcard-back-top {
+  top: 8cqw;
+  font: 500 2.4cqw var(--mono);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+.mcard-back-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 78cqw;
+  text-align: center;
+  color: var(--mc-ivory);
+  font: 400 13cqw/1 var(--serif);
+  letter-spacing: -0.01em;
+}
+.mcard-back-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 94cqw;
+  text-align: center;
+  color: rgb(250 249 245 / 0.86);
+  font: italic 400 3.6cqw var(--serif);
+}
+.mcard-back-bottom {
+  bottom: 9cqw;
+  font: 600 3cqw var(--sans);
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+}
+.mcard-back-sheen {
+  background-image: linear-gradient(115deg, transparent 36%, rgb(255 240 226 / 0.4) 46%, rgb(255 255 255 / 0.45) 50%, rgb(255 220 200 / 0.3) 55%, transparent 64%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 62%) calc(50% - var(--py, 0) * 62%);
+  mix-blend-mode: screen;
+  opacity: calc(0.12 + var(--engage, 0) * 0.5);
+}
+.mcard-back-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 248 240 / 0.8) 0%, rgb(255 248 240 / 0.22) 20%, rgb(128 128 128 / 0) 48%, rgb(60 20 6 / 0.4) 100%);
+  mix-blend-mode: overlay;
+  opacity: calc(0.3 + var(--engage, 0) * 0.6);
+}
+.mcard-back-spark {
+  left: 30cqw;
+  top: 24cqw;
+  width: 40cqw;
+  height: 40cqw;
+  color: var(--mc-ivory);
+  transform: rotateY(180deg) translateZ(30px);
+  filter: drop-shadow(0 1.4cqw 2cqw rgb(90 26 6 / 0.35));
+}
+.mcard-back-spark svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(calc(var(--px, 0) * -30deg + var(--py, 0) * 12deg));
+}
+
+/* ---------- Caption ---------- */
+.mcard-caption {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 480px;
+  text-align: center;
+}
+.mcard-blurb {
+  margin: 0;
+  font: italic 400 15px/1.6 var(--serif);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.mcard-where {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcard-overlay,
+  .mcard-overlay .mcard-stage,
+  .mcard-overlay :is(.mcard-top, .mcard-close, .mcard-caption > *),
+  .app:has(> .mcard-overlay) > .app-titlebar {
+    transition-duration: 0.01s !important;
+    transition-delay: 0s !important;
+  }
+  .mcard-overlay .mcard-stage,
+  .mcard-overlay[data-state='closing'] .mcard-stage {
+    transform: none;
+  }
+  .mcard-overlay :is(.mcard-top, .mcard-close, .mcard-caption > *) {
+    translate: none;
+  }
+}

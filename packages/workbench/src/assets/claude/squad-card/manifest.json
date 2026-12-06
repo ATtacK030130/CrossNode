@@ -1,0 +1,34 @@
+{
+  "source": "../non-session-idle.mp4",
+  "source_sha256": "65b04acd9f5d87771dad41ba783e43d250abb87032b87be845f9c227e9a93f3c",
+  "crop": {
+    "width": 550,
+    "height": 550,
+    "x": 45,
+    "y": 0
+  },
+  "filter": "crop=550:550:45:0,scale=512:512:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+  "video": "daily-512.mp4",
+  "video_sha256": "903c61d0dc58c114efbc86630de43f2bf278f35023bc3a8354f7f8c6aa872740",
+  "video_bytes": 1830825,
+  "poster": "daily-512.png",
+  "poster_sha256": "d4bf519fcb37842b12b34f3c4d7a3fb12174072a1ee92df676937f596b81deec",
+  "poster_bytes": 479519,
+  "encoding": {
+    "codec": "libx264",
+    "crf": 12,
+    "pix_fmt": "yuv420p",
+    "preset": "slow",
+    "tune": "animation",
+    "timestamps": "passthrough"
+  },
+  "stream": {
+    "codec_name": "h264",
+    "width": 512,
+    "height": 512,
+    "pix_fmt": "yuv420p",
+    "avg_frame_rate": "7260/301",
+    "duration": "5.016667",
+    "nb_frames": "121"
+  }
+}

@@ -1,0 +1,175 @@
+.cs-slot {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 18px;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.cs-slot[data-state='unread'],
+.cs-slot[data-state='failed'] {
+  flex: 0 0 12px;
+  width: 12px;
+}
+
+.cs-slot[data-state='finishing'] .cs-relay {
+  opacity: 0.42;
+}
+
+.cs-relay {
+  display: block;
+}
+
+.cs-node {
+  fill: var(--ink-3);
+  opacity: 0.55;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cs-baton {
+  fill: var(--persimmon);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cs-baton 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.cs-node-a {
+  animation: cs-catch 1.6s linear infinite;
+}
+
+.cs-node-b {
+  animation: cs-catch 1.6s linear infinite -0.8s;
+}
+
+.cs-slot[data-state='finishing'] .cs-baton,
+.cs-slot[data-state='finishing'] .cs-node {
+  animation: none;
+}
+
+.cs-slot[data-state='finishing'] .cs-baton {
+  transform: translate(4.5px, -3px);
+}
+
+.cs-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--persimmon);
+}
+
+.cs-slot[data-state='failed'] .cs-dot {
+  background: var(--brick);
+}
+
+.cs-slot[data-state='unread'][data-animate='1'] .cs-dot {
+  animation: cs-unread-in 300ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.cs-slot-attention {
+  color: var(--saffron);
+  animation: cs-alert 420ms ease-out 1;
+}
+
+.cs-ring {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--persimmon);
+  border-radius: 50%;
+  opacity: 0;
+  animation: cs-ring 600ms 200ms ease-out 1;
+}
+
+@keyframes cs-baton {
+  0%,
+  6% {
+    transform: none;
+  }
+  50%,
+  56% {
+    transform: translate(9px, -6px);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes cs-catch {
+  0%,
+  12%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  4% {
+    transform: scale(1.22);
+    opacity: 0.9;
+  }
+}
+
+@keyframes cs-alert {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.2);
+  }
+}
+
+@keyframes cs-unread-in {
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cs-ring {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-baton {
+    animation: none;
+    transform: translate(4.5px, -3px);
+  }
+
+  .cs-node,
+  .cs-slot-attention,
+  .cs-slot[data-state='unread'] .cs-dot,
+  .cs-ring {
+    animation: none;
+  }
+
+  .cs-ring {
+    display: none;
+  }
+}
+
+.chat-list .list > .li:has(.cs-slot[data-state='unread']) .top > b,
+.chat-list .list > .li:has(.cs-slot[data-state='failed']) .top > b,
+.chat-list .list > .li:has(.cs-slot-attention) .top > b {
+  color: var(--ink);
+  font-weight: 500;
+}

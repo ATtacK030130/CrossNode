@@ -1,0 +1,97 @@
+/* Rewind confirmation, modelled on Claude Code's "Rewind to this message?" dialog. */
+.dlg.rewind-dialog {
+  width: min(480px, calc(100vw - 32px));
+}
+/* Arrive with a short fade and lift instead of popping in. */
+.dlg.rewind-dialog[open] {
+  animation: rewind-dialog-in 200ms cubic-bezier(.2, .8, .2, 1) both;
+}
+.dlg.rewind-dialog[open]::backdrop {
+  animation: rewind-backdrop-in 200ms ease-out both;
+}
+.rewind-dialog .rewind-dynamic {
+  display: grid;
+  gap: 12px;
+}
+.rewind-dialog .rewind-skeleton {
+  display: inline-block;
+  height: 0.9em;
+  vertical-align: middle;
+  border-radius: 6px;
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--ink) 6%, transparent) 0%,
+    color-mix(in srgb, var(--ink) 11%, transparent) 50%,
+    color-mix(in srgb, var(--ink) 6%, transparent) 100%);
+  background-size: 200% 100%;
+  animation: rewind-shimmer 1.2s ease-in-out infinite;
+}
+@keyframes rewind-dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+}
+@keyframes rewind-backdrop-in {
+  from { opacity: 0; }
+}
+@keyframes rewind-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dlg.rewind-dialog[open],
+  .dlg.rewind-dialog[open]::backdrop,
+  .rewind-dialog .rewind-skeleton { animation: none; }
+}
+.rewind-dialog .rewind-quote {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ink) 5%, var(--paper));
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.rewind-dialog .rewind-quote p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rewind-dialog .rewind-quote small,
+.rewind-dialog .rewind-quote-muted {
+  color: var(--ink-3);
+}
+.rewind-dialog .rewind-field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.rewind-dialog .rewind-field > span {
+  font-weight: 500;
+  color: var(--ink);
+}
+.rewind-dialog .rewind-summary {
+  display: grid;
+  gap: 6px;
+}
+.rewind-dialog .rewind-files {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.rewind-dialog .rewind-note {
+  min-height: 1.5em;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}

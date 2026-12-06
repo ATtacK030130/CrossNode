@@ -1,0 +1,891 @@
+/* Claude effort module: warm paper, ink and clay. The thinking-path drawing carries the meaning;
+   motion answers input only (plus the spark that walks the path while a reply is running).
+   The path, knob and pen are choreographed in script; text rises in with CSS. --ce-tempo
+   stretches both together. */
+
+.ce-scope {
+  --ce-paper: #faf9f5;
+  --ce-sunken: #f3f1e9;
+  --ce-raised: #fffefb;
+  --ce-ink: #141413;
+  --ce-ink-2: #45443e;
+  --ce-ink-3: #6b6a63;
+  --ce-line: #e7e4d9;
+  --ce-line-2: #d3cfc1;
+  --ce-clay: #d97757;
+  --ce-clay-deep: #c2603f;
+  --ce-clay-ink: #a24a2a;
+  --ce-clay-soft: #f6e5dc;
+  --ce-pencil: #9b988d;
+  --ce-grid: rgb(20 20 19 / 0.085);
+  --ce-lift:
+    0 0 0 1px rgb(61 45 30 / 0.03), 0 4px 10px -4px rgb(61 45 30 / 0.1),
+    0 28px 64px -28px rgb(61 45 30 / 0.42);
+  --ce-serif:
+    'Source Serif 4 Variable', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STZhongsong',
+    Georgia, serif;
+  --ce-sans:
+    'Figtree Variable', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', system-ui, sans-serif;
+  --ce-mono: 'Geist Mono Variable', 'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace;
+}
+:root[data-theme='dark'] .ce-scope {
+  --ce-paper: #262624;
+  --ce-sunken: #1f1e1d;
+  --ce-raised: #30302e;
+  --ce-ink: #faf9f5;
+  --ce-ink-2: #d1cfc5;
+  --ce-ink-3: #a3a198;
+  --ce-line: #3b3a36;
+  --ce-line-2: #52504a;
+  --ce-clay-deep: #d97757;
+  --ce-clay-ink: #eca083;
+  --ce-clay-soft: #44312a;
+  --ce-pencil: #7f7c73;
+  --ce-grid: rgb(250 249 245 / 0.075);
+  --ce-lift: 0 0 0 1px rgb(0 0 0 / 0.3), 0 28px 64px -24px rgb(0 0 0 / 0.75);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ce-scope {
+    --ce-paper: #262624;
+    --ce-sunken: #1f1e1d;
+    --ce-raised: #30302e;
+    --ce-ink: #faf9f5;
+    --ce-ink-2: #d1cfc5;
+    --ce-ink-3: #a3a198;
+    --ce-line: #3b3a36;
+    --ce-line-2: #52504a;
+    --ce-clay-deep: #d97757;
+    --ce-clay-ink: #eca083;
+    --ce-clay-soft: #44312a;
+    --ce-pencil: #7f7c73;
+    --ce-grid: rgb(250 249 245 / 0.075);
+    --ce-lift: 0 0 0 1px rgb(0 0 0 / 0.3), 0 28px 64px -24px rgb(0 0 0 / 0.75);
+  }
+}
+
+/* ---------- surfaces ---------- */
+.ce-pop,
+.ce-card {
+  box-sizing: border-box;
+  border: 1px solid var(--ce-line);
+  border-radius: 22px;
+  background: var(--ce-paper);
+  box-shadow: var(--ce-lift);
+  color: var(--ce-ink);
+  font-family: var(--ce-sans);
+  letter-spacing: normal;
+  text-align: left;
+}
+.ce-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(400px, calc(100vw - 16px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  animation: ce-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ce-pop:focus {
+  outline: none;
+}
+.ce-card {
+  width: min(400px, 100%);
+  overflow: hidden;
+}
+@keyframes ce-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+.ce-panel {
+  display: flex;
+  flex-direction: column;
+}
+.ce-panel :is(p, dl, dt, dd) {
+  margin: 0;
+}
+
+/* ---------- header ---------- */
+.ce-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 15px 18px 12px;
+}
+.ce-head-mark {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: var(--ce-clay);
+}
+.ce-head-title {
+  font: 600 15.5px/20px var(--ce-serif);
+  white-space: nowrap;
+}
+.ce-model {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  padding: 2px 10px;
+  border: 1px solid var(--ce-line-2);
+  border-radius: 999px;
+  color: var(--ce-ink-2);
+  font: 500 11.5px/17px var(--ce-sans);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ce-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--ce-clay-soft);
+  color: var(--ce-clay-ink);
+  font: 500 12px/17px var(--ce-sans);
+}
+.ce-running svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+  animation: ce-breathe 1.8s ease-in-out infinite;
+}
+@keyframes ce-breathe {
+  50% {
+    transform: scale(0.7) rotate(45deg);
+    opacity: 0.65;
+  }
+}
+
+/* ---------- drawing ---------- */
+.ce-stage {
+  position: relative;
+  margin: 0 12px;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: var(--ce-sunken);
+  background-image: radial-gradient(circle, var(--ce-grid) 1px, transparent 1.5px);
+  background-size: 14px 14px;
+}
+.ce-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 360 / 148;
+}
+.ce-legend {
+  position: absolute;
+  top: 8px;
+  right: 11px;
+  left: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ce-ink-3);
+  font: 500 10.5px/14px var(--ce-sans);
+  pointer-events: none;
+}
+.ce-stage[data-replay] {
+  cursor: pointer;
+}
+.ce-replay {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ce-replay svg {
+  width: 10px;
+  height: 10px;
+}
+.ce-replay:hover,
+.ce-stage:hover .ce-replay {
+  color: var(--ce-clay-ink);
+}
+.ce-replay:focus-visible {
+  outline: 2px solid var(--ce-clay);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+.ce-keymap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 250ms;
+}
+.ce-keymap i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ce-clay);
+}
+.ce-keymap b {
+  margin-left: 6px;
+  color: var(--ce-ink);
+  font: 600 13px/12px var(--ce-sans);
+}
+.ce-blob {
+  fill: var(--ce-tint-l);
+}
+:root[data-theme='dark'] .ce-blob {
+  fill: var(--ce-tint-d);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ce-blob {
+    fill: var(--ce-tint-d);
+  }
+}
+.ce-underlay {
+  fill: none;
+  stroke: var(--ce-ink-3);
+  stroke-width: 0.9;
+  opacity: 0.34;
+}
+.ce-comet path {
+  fill: none;
+  stroke: var(--ce-clay);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ce-pulse {
+  fill: none;
+  stroke: var(--ce-clay);
+  stroke-width: 1.3;
+}
+.ce-ripple circle {
+  fill: none;
+  stroke: var(--ce-clay);
+  stroke-width: 1.5;
+}
+.ce-ink {
+  fill: none;
+  stroke: var(--ce-ink);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ce-art[data-pencil] .ce-ink {
+  stroke: var(--ce-ink-3);
+  stroke-width: 1.35;
+}
+.ce-sketch {
+  fill: none;
+  stroke: var(--ce-ink-3);
+  stroke-width: 0.8;
+  stroke-linecap: round;
+  opacity: 0.45;
+}
+.ce-art[data-pencil] :is(.ce-branch, .ce-cross, .ce-ring) {
+  stroke: var(--ce-ink-3);
+}
+.ce-ghost {
+  fill: none;
+  stroke: var(--ce-ink);
+  stroke-width: 0.9;
+}
+.ce-branch {
+  fill: none;
+  stroke: var(--ce-ink);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-dasharray: 2 3.4;
+}
+.ce-cross {
+  fill: none;
+  stroke: var(--ce-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.ce-ring {
+  fill: var(--ce-paper);
+  stroke: var(--ce-ink);
+  stroke-width: 1.4;
+}
+.ce-check {
+  fill: var(--ce-clay);
+  stroke: var(--ce-paper);
+  stroke-width: 1.5;
+}
+.ce-start {
+  fill: var(--ce-paper);
+  stroke: var(--ce-ink);
+  stroke-width: 1.8;
+}
+.ce-spark {
+  fill: var(--ce-clay);
+}
+.ce-badge {
+  fill: var(--ce-ink);
+}
+.ce-badge-bolt {
+  fill: var(--ce-paper);
+}
+.ce-cap {
+  fill: var(--ce-ink-3);
+  font: 500 10px var(--ce-sans);
+}
+.ce-walker circle {
+  fill: var(--ce-paper);
+  stroke: var(--ce-ink);
+  stroke-width: 1.2;
+}
+.ce-walker path {
+  fill: var(--ce-clay);
+}
+.ce-art[data-faint] :is(.ce-trace, .ce-blob) {
+  opacity: 0.45;
+}
+
+/* ---------- readout ---------- */
+.ce-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 12px 18px 0;
+}
+.ce-name {
+  font: 600 28px/38px var(--ce-serif);
+  white-space: nowrap;
+}
+.ce-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ce-letter {
+  display: inline-block;
+  white-space: pre;
+  animation: ce-letter calc(200ms * var(--ce-tempo, 1)) calc(var(--i) * 28ms * var(--ce-tempo, 1))
+    cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes ce-letter {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+    filter: blur(4px);
+  }
+}
+.ce-rise {
+  display: inline-block;
+  animation: ce-rise calc(180ms * var(--ce-tempo, 1)) calc(var(--d, 0ms) * var(--ce-tempo, 1))
+    cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes ce-rise {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+    filter: blur(2px);
+  }
+}
+/* While dragging, the readout has to keep up with the pointer. */
+.ce-name[data-quick] .ce-letter,
+.ce-rise[data-quick] {
+  animation-duration: 80ms;
+  animation-delay: 0ms;
+}
+.ce-id {
+  padding: 1px 7px;
+  border: 1px solid var(--ce-line);
+  border-radius: 6px;
+  background: var(--ce-sunken);
+  color: var(--ce-ink-2);
+  font: 500 11px/16px var(--ce-mono);
+}
+.ce-side {
+  display: flex;
+  margin-left: auto;
+}
+.ce-follow {
+  padding: 2px 10px;
+  border: 1px dashed var(--ce-pencil);
+  border-radius: 999px;
+  color: var(--ce-ink-3);
+  font: 500 11.5px/17px var(--ce-sans);
+  white-space: nowrap;
+}
+.ce-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ce-clay-ink);
+  font: 600 12px/17px var(--ce-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ce-reset:hover {
+  background: var(--ce-clay-soft);
+}
+.ce-reset:focus-visible {
+  outline: 2px solid var(--ce-clay);
+  outline-offset: 1px;
+}
+.ce-reset svg {
+  width: 12px;
+  height: 12px;
+}
+.ce-story {
+  min-height: 22px;
+  padding: 2px 18px 0;
+  color: var(--ce-ink-2);
+  font: 400 13.5px/22px var(--ce-serif);
+}
+.ce-panel .ce-ledger {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 10px 18px 0;
+  border-block: 1px solid var(--ce-line);
+}
+.ce-ledger > div {
+  padding: 7px 0 8px;
+}
+.ce-ledger > div + div {
+  padding-left: 14px;
+  border-left: 1px solid var(--ce-line);
+}
+.ce-ledger dt {
+  color: var(--ce-ink-3);
+  font: 500 11px/15px var(--ce-sans);
+  letter-spacing: 0.08em;
+}
+.ce-panel .ce-ledger dd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+  font: 600 15px/22px var(--ce-serif);
+}
+.ce-ledger dd svg {
+  width: 12px;
+  height: 12px;
+  fill: var(--ce-clay-deep);
+}
+
+/* ---------- ruler ---------- */
+.ce-ruler {
+  margin: 8px 19px 4px;
+}
+.ce-track {
+  position: relative;
+  height: 46px;
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.ce-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--ce-line-2);
+  transform: translateY(-50%);
+}
+.ce-tick[data-major] {
+  background: var(--ce-pencil);
+}
+.ce-tick[data-lit] {
+  background: var(--ce-clay);
+}
+.ce-ruler[data-pencil] .ce-tick[data-lit] {
+  background: var(--ce-pencil);
+}
+.ce-knob {
+  position: absolute;
+  top: 50%;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border: 1.5px solid var(--ce-clay);
+  border-radius: 50%;
+  background: var(--ce-raised);
+  box-shadow:
+    0 0 0 3px var(--ce-paper),
+    0 6px 14px -4px rgb(61 45 30 / 0.45);
+  pointer-events: none;
+  transition: scale 200ms cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.ce-knob svg {
+  width: 18px;
+  height: 18px;
+  fill: var(--ce-clay);
+}
+.ce-ruler[data-pencil] .ce-knob {
+  border-style: dashed;
+  border-color: var(--ce-pencil);
+}
+.ce-ruler[data-pencil] .ce-knob svg {
+  fill: var(--ce-pencil);
+}
+.ce-track[data-dragging] {
+  cursor: grabbing;
+}
+.ce-track[data-dragging] .ce-knob {
+  scale: 1.15;
+}
+.ce-track:focus-visible:not([data-pointer]) .ce-knob {
+  outline: 3px solid color-mix(in srgb, var(--ce-clay) 42%, transparent);
+  outline-offset: 3px;
+}
+.ce-labels {
+  position: relative;
+  height: 34px;
+}
+.ce-label {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 48px;
+  min-height: 26px;
+  padding: 3px 3px 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ce-ink-3);
+  font: 500 11.5px/16px var(--ce-mono);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.ce-label:hover:not(:disabled) {
+  background: var(--ce-sunken);
+  color: var(--ce-ink);
+}
+.ce-label[data-active] {
+  color: var(--ce-ink);
+  font-weight: 700;
+}
+.ce-label small {
+  color: var(--ce-clay-ink);
+  font: 600 10px/13px var(--ce-sans);
+}
+.ce-panel[data-locked] :is(.ce-track, .ce-label, .ce-fast) {
+  cursor: default;
+}
+.ce-panel[data-locked] :is(.ce-ruler, .ce-fast) {
+  opacity: 0.55;
+}
+
+/* ---------- fast mode and key hints ---------- */
+.ce-fast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 18px;
+  border: 0;
+  border-top: 1px solid var(--ce-line);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ce-fast:hover:not(:disabled) {
+  background: var(--ce-sunken);
+}
+.ce-fast:focus-visible {
+  outline: 2px solid var(--ce-clay);
+  outline-offset: -3px;
+  border-radius: 12px;
+}
+.ce-fast-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--ce-line-2);
+  border-radius: 10px;
+  background: var(--ce-raised);
+  color: var(--ce-ink-3);
+  transition:
+    background 200ms,
+    color 200ms;
+}
+.ce-fast-icon svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+.ce-fast[aria-checked='true'] .ce-fast-icon {
+  border-color: var(--ce-clay-deep);
+  background: var(--ce-clay-deep);
+  color: #fff;
+}
+.ce-fast-text {
+  flex: 1;
+  min-width: 0;
+}
+.ce-fast-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 13.5px/19px var(--ce-sans);
+}
+.ce-fast-label code {
+  padding: 0;
+  background: none;
+  color: var(--ce-ink-3);
+  font: 500 11px/16px var(--ce-mono);
+}
+.ce-fast-desc {
+  display: block;
+  color: var(--ce-ink-3);
+  font: 400 12px/17px var(--ce-sans);
+}
+.ce-fast[data-warn] .ce-fast-desc {
+  color: var(--ce-clay-ink);
+}
+.ce-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 21px;
+  border-radius: 999px;
+  background: var(--ce-line-2);
+  transition: background 220ms;
+}
+.ce-switch::after {
+  content: '';
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.28);
+  transition: translate 260ms cubic-bezier(0.3, 1.35, 0.5, 1);
+}
+.ce-fast[aria-checked='true'] .ce-switch {
+  background: var(--ce-clay-deep);
+}
+.ce-fast[aria-checked='true'] .ce-switch::after {
+  translate: 15px 0;
+}
+.ce-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 9px 18px 11px;
+  border-top: 1px solid var(--ce-line);
+  background: var(--ce-sunken);
+  color: var(--ce-ink-3);
+  font: 500 11px/17px var(--ce-sans);
+}
+.ce-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ce-keys kbd {
+  min-width: 10px;
+  padding: 0 4px;
+  border: 1px solid var(--ce-line-2);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--ce-paper);
+  color: var(--ce-ink-2);
+  font: 600 10px/14px var(--ce-mono);
+  text-align: center;
+}
+.ce-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 24px 28px;
+  color: var(--ce-ink-3);
+  font: 400 13px/20px var(--ce-serif);
+  text-align: center;
+}
+.ce-empty svg {
+  width: 26px;
+  height: 26px;
+  fill: var(--ce-pencil);
+}
+
+/* ---------- composer chip ---------- */
+.ce-chip {
+  display: inline-grid;
+  flex: none;
+  align-items: center;
+  justify-items: center;
+  height: 28px;
+  padding: 0 9px 0 10px;
+  border: 1px solid var(--ce-line-2);
+  border-radius: 999px;
+  background: var(--ce-paper);
+  color: var(--ce-ink);
+  font: 600 13px/18px var(--ce-serif);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 140ms,
+    background 140ms;
+}
+.ce-chip:hover:not(:disabled) {
+  border-color: var(--ce-clay);
+}
+.ce-chip[data-ultracode] {
+  border-color: color-mix(in srgb, var(--ce-clay-deep) 62%, var(--ce-line-2));
+  background: color-mix(in srgb, var(--ce-clay-soft) 58%, var(--ce-paper));
+}
+.ce-chip[aria-expanded='true'] {
+  border-color: var(--ce-clay);
+  background: var(--ce-clay-soft);
+}
+.ce-chip:focus-visible {
+  outline: 2px solid var(--ce-clay);
+  outline-offset: 2px;
+}
+.ce-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ce-glyph {
+  width: 30px;
+  height: 14px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ce-clay-deep);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ce-glyph path {
+  stroke-dasharray: 1 2;
+  animation: ce-glyph calc(560ms * var(--ce-tempo, 1)) cubic-bezier(0.45, 0, 0.25, 1) both;
+}
+@keyframes ce-glyph {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.ce-chip[data-default] .ce-glyph {
+  stroke: var(--ce-ink-3);
+  stroke-width: 1.1;
+}
+.ce-chip[data-default] .ce-chip-name {
+  color: var(--ce-ink-3);
+}
+/* One cell, two layers: the hidden names set the width and the face sits centred in it. */
+.ce-chip > span {
+  grid-area: 1 / 1;
+}
+/* The longest name, plus room for the drawing (30 + 7) before it and the mark (7 + 11) after. */
+.ce-chip-size {
+  display: grid;
+  height: 0;
+  padding: 0 18px 0 37px;
+  overflow: hidden;
+  visibility: hidden;
+}
+.ce-chip-size > span {
+  grid-area: 1 / 1;
+}
+.ce-chip-face {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ce-chip-name {
+  display: inline-block;
+  animation: ce-rise calc(180ms * var(--ce-tempo, 1)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ce-chip-mark {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+.ce-chip-bolt {
+  fill: var(--ce-clay-deep);
+  animation: ce-pop calc(200ms * var(--ce-tempo, 1)) cubic-bezier(0.3, 1.4, 0.5, 1) both;
+}
+.ce-chip-ultra {
+  color: var(--ce-clay-deep);
+  animation: ce-pop calc(200ms * var(--ce-tempo, 1)) cubic-bezier(0.3, 1.4, 0.5, 1) both;
+}
+@keyframes ce-pop {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+}
+.ce-chip-chev {
+  color: var(--ce-ink-3);
+  transition: rotate 220ms;
+}
+.ce-chip[aria-expanded='true'] .ce-chip-chev {
+  rotate: 180deg;
+}
+/* A reply is running: the path keeps writing itself, and the chip opens to watch it. */
+.ce-chip[data-running] .ce-glyph path {
+  animation: ce-glyph-loop calc(2400ms * var(--ce-tempo, 1)) cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+@keyframes ce-glyph-loop {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  55%,
+  70% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -1;
+  }
+}
+/* No level is known to be in effect: a dashed line claims none. */
+.ce-chip[data-unknown] .ce-glyph path {
+  stroke-dasharray: 0.09 0.09;
+  animation: none;
+}
+
+/* ---------- in the app's composer ---------- */
+.model-effort-pair > .ce-chip {
+  margin-left: 4px;
+}
+/* Short of room, the chip gives up its drawing (it only repeats the name) before the toolbar
+   gives up any reading; see useToolbarFit. */
+.chat-composer-toolbar[data-slim] .ce-chip .ce-glyph {
+  display: none;
+}
+.chat-composer-toolbar[data-slim] .ce-chip .ce-chip-size {
+  padding-left: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ce-scope,
+  .ce-scope *,
+  .ce-scope *::before,
+  .ce-scope *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

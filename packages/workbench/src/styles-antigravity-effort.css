@@ -1,0 +1,1093 @@
+/* Antigravity effort module: Antigravity's white surfaces, pill controls and floating tiles, with
+   each Gemini 4 model drawn as its element after the launch art (Hydrogen liquid blue, Carbon
+   crystal navy, Neon sign on a black wall, Argon frost with its great "4").
+   The cloud is scripted (lib-antigravity-orbital); text and tiles move with CSS, stretched by
+   --ge-tempo together with it. Motion answers input; at rest things only float. */
+
+/* ---------- elements: light values (--l-) and dark values (--d-) side by side ---------- */
+.ge-scope {
+  --l-accent: #0b57d0;
+  --d-accent: #a8c7fa;
+  --l-fill: linear-gradient(135deg, #1a66e8, #7a58cf);
+  --d-fill: linear-gradient(135deg, #2a62d4, #7650c4);
+  --l-soft: #e8f0fe;
+  --d-soft: #1d2a45;
+  --l-glow: rgb(46 94 214 / 0.5);
+  --d-glow: rgb(105 130 255 / 0.55);
+  --l-stage: radial-gradient(70% 90% at 50% 52%, #ffffff, #f2f5fc 100%);
+  --d-stage: radial-gradient(70% 90% at 50% 52%, #1b2032, #101219 100%);
+  --l-on-stage: #1f1f1f;
+  --d-on-stage: #eef1f8;
+  --l-ink-a: #2f7cf6;
+  --d-ink-a: #7fb2ff;
+  --l-ink-b: #e5484d;
+  --d-ink-b: #ff8f86;
+  --l-core: #3c4fb8;
+  --d-core: #ffffff;
+  --l-glass: rgb(255 255 255 / 0.62);
+  --d-glass: rgb(255 255 255 / 0.07);
+  --l-glass-line: rgb(31 31 31 / 0.1);
+  --d-glass-line: rgb(255 255 255 / 0.16);
+  --l-halo: rgb(255 255 255 / 0.9);
+  --d-halo: rgb(8 10 20 / 0.85);
+  --l-additive: 0;
+  --d-additive: 1;
+  --ge-spark-1: #4796e3;
+  --ge-spark-2: #9177c7;
+  --ge-spark-3: #ca6673;
+}
+.ge-scope[data-element='H'] {
+  --l-accent: #0a64c2;
+  --d-accent: #8fd0ff;
+  --l-fill: linear-gradient(135deg, #0864d4, #0a8bd6);
+  --d-fill: linear-gradient(135deg, #0f63c4, #1b8fd0);
+  --l-soft: #e2f2fe;
+  --d-soft: #132f49;
+  --l-glow: rgb(10 122 214 / 0.5);
+  --d-glow: rgb(60 170 255 / 0.55);
+  --l-stage:
+    radial-gradient(
+      32% 40% at 50% 116%,
+      rgb(255 255 255 / 0.55),
+      rgb(150 214 255 / 0.36) 56%,
+      transparent 76%
+    ),
+    linear-gradient(158deg, #6bb6f7 0%, #8ecbfa 48%, #bfe5fd 100%);
+  --d-stage:
+    radial-gradient(
+      32% 40% at 50% 116%,
+      rgb(150 215 255 / 0.36),
+      rgb(40 130 220 / 0.2) 56%,
+      transparent 76%
+    ),
+    linear-gradient(158deg, #0d3157 0%, #0c2746 52%, #081a31 100%);
+  --l-on-stage: #052850;
+  --d-on-stage: #e8f5ff;
+  --l-ink-a: #0848c0;
+  --d-ink-a: #4fc3ff;
+  --l-ink-b: #ffffff;
+  --d-ink-b: #e4f6ff;
+  --l-core: #ffffff;
+  --d-core: #ffffff;
+  --l-halo: rgb(176 220 252 / 0.95);
+}
+/* Carbon's art is deep navy in either theme. */
+.ge-scope[data-element='C'] {
+  --l-accent: #2b3fb4;
+  --d-accent: #aab8ff;
+  --l-fill: linear-gradient(135deg, #22359e, #2273bd);
+  --d-fill: linear-gradient(135deg, #3045b8, #2379b8);
+  --l-soft: #e8ebfc;
+  --d-soft: #1d2449;
+  --l-glow: rgb(36 62 170 / 0.55);
+  --d-glow: rgb(90 130 255 / 0.55);
+  --l-stage:
+    radial-gradient(60% 90% at 104% -4%, rgb(166 228 250 / 0.85), transparent 70%),
+    radial-gradient(120% 130% at 78% 8%, #2f83d8 0%, #1743a6 40%, #0a2064 70%, #071444 100%);
+  --d-stage:
+    radial-gradient(60% 90% at 104% -4%, rgb(120 196 240 / 0.55), transparent 70%),
+    radial-gradient(120% 130% at 78% 8%, #215fae 0%, #12327e 40%, #08184a 70%, #050d30 100%);
+  --l-on-stage: #ffffff;
+  --d-on-stage: #eef4ff;
+  --l-ink-a: #86f4ff;
+  --d-ink-a: #86f4ff;
+  --l-ink-b: #d8bcff;
+  --d-ink-b: #d8bcff;
+  --l-core: #ffffff;
+  --d-core: #ffffff;
+  --l-glass: rgb(255 255 255 / 0.12);
+  --d-glass: rgb(255 255 255 / 0.09);
+  --l-glass-line: rgb(255 255 255 / 0.3);
+  --d-glass-line: rgb(255 255 255 / 0.22);
+  --l-halo: rgb(6 18 62 / 0.9);
+  --d-halo: rgb(4 12 44 / 0.9);
+  --l-additive: 1;
+}
+/* Neon's is a lit sign on a black wall. */
+.ge-scope[data-element='Ne'] {
+  --l-accent: #bf410a;
+  --d-accent: #ffa274;
+  --l-fill: linear-gradient(135deg, #c93f08, #ea6a12);
+  --d-fill: linear-gradient(135deg, #bd4010, #e06714);
+  --l-soft: #fdede3;
+  --d-soft: #3b1e10;
+  --l-glow: rgb(224 80 10 / 0.55);
+  --d-glow: rgb(255 110 40 / 0.55);
+  --l-stage: radial-gradient(58% 76% at 50% 54%, #3d1306 0%, #190a06 56%, #0a0605 100%);
+  --d-stage: radial-gradient(58% 76% at 50% 54%, #331005 0%, #140805 56%, #070403 100%);
+  --l-on-stage: #fff0e6;
+  --d-on-stage: #fff0e6;
+  --l-ink-a: #ff6418;
+  --d-ink-a: #ff6418;
+  --l-ink-b: #ffb454;
+  --d-ink-b: #ffb454;
+  --l-core: #fff3e4;
+  --d-core: #fff3e4;
+  --l-glass: rgb(255 140 70 / 0.1);
+  --d-glass: rgb(255 140 70 / 0.08);
+  --l-glass-line: rgb(255 150 90 / 0.42);
+  --d-glass-line: rgb(255 150 90 / 0.36);
+  --l-halo: rgb(14 5 3 / 0.9);
+  --d-halo: rgb(8 3 2 / 0.9);
+  --l-additive: 1;
+  --ge-spark-1: #ff7a2a;
+  --ge-spark-2: #ff9a44;
+  --ge-spark-3: #ffc069;
+}
+.ge-scope[data-element='Ar'] {
+  --l-accent: #5a43c6;
+  --d-accent: #c3b5ff;
+  --l-fill: linear-gradient(135deg, #5640c8, #5d6fe0);
+  --d-fill: linear-gradient(135deg, #5a45bf, #5668cc);
+  --l-soft: #eeebfd;
+  --d-soft: #272349;
+  --l-glow: rgb(90 67 198 / 0.5);
+  --d-glow: rgb(150 125 255 / 0.55);
+  --l-stage: radial-gradient(90% 130% at 76% 42%, #ffffff 0%, #dfeafd 38%, #bdd3f6 100%);
+  --d-stage: radial-gradient(90% 130% at 76% 42%, #302d66 0%, #191b40 52%, #0d0f26 100%);
+  --l-on-stage: #1c1e4d;
+  --d-on-stage: #eef0ff;
+  --l-ink-a: #5137cf;
+  --d-ink-a: #b49cff;
+  --l-ink-b: #1273d6;
+  --d-ink-b: #8bd4ff;
+  --l-core: #4a34c4;
+  --d-core: #ffffff;
+}
+.ge-scope[data-element='gemini'] {
+  --l-ink-b: #c0587a;
+  --d-ink-b: #f0a0bc;
+}
+
+/* ---------- theme ---------- */
+.ge-scope {
+  --ge-surface: #ffffff;
+  --ge-tonal: #f0f3f9;
+  --ge-ink: #1f1f1f;
+  --ge-ink-2: #444746;
+  --ge-ink-3: #6c7077;
+  --ge-line: #e3e6ec;
+  --ge-line-2: #c6cad2;
+  --ge-lift:
+    0 0 0 1px rgb(31 31 31 / 0.06), 0 10px 22px -10px rgb(31 41 80 / 0.2),
+    0 40px 80px -32px rgb(31 41 80 / 0.48);
+  --ge-accent: var(--l-accent);
+  --ge-fill: var(--l-fill);
+  --ge-soft: var(--l-soft);
+  --ge-glow: var(--l-glow);
+  --ge-stage: var(--l-stage);
+  --ge-on-stage: var(--l-on-stage);
+  --ge-ink-a: var(--l-ink-a);
+  --ge-ink-b: var(--l-ink-b);
+  --ge-ink-core: var(--l-core);
+  --ge-glass: var(--l-glass);
+  --ge-glass-line: var(--l-glass-line);
+  --ge-halo: var(--l-halo);
+  --ge-additive: var(--l-additive);
+  --ge-font:
+    'Google Sans Flex', 'Google Sans', 'Product Sans', 'Figtree Variable', 'Segoe UI Variable Text',
+    'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --ge-mono:
+    'Google Sans Code', 'Google Sans Mono', 'Geist Mono Variable', 'Cascadia Code', Consolas,
+    'Microsoft YaHei UI', monospace;
+}
+:root[data-theme='dark'] .ge-scope {
+  --ge-surface: #1c1d20;
+  --ge-tonal: #282a2f;
+  --ge-ink: #e9eaee;
+  --ge-ink-2: #c6c8cf;
+  --ge-ink-3: #959aa3;
+  --ge-line: #34363c;
+  --ge-line-2: #50535b;
+  --ge-lift: 0 0 0 1px rgb(255 255 255 / 0.08), 0 40px 80px -28px rgb(0 0 0 / 0.85);
+  --ge-accent: var(--d-accent);
+  --ge-fill: var(--d-fill);
+  --ge-soft: var(--d-soft);
+  --ge-glow: var(--d-glow);
+  --ge-stage: var(--d-stage);
+  --ge-on-stage: var(--d-on-stage);
+  --ge-ink-a: var(--d-ink-a);
+  --ge-ink-b: var(--d-ink-b);
+  --ge-ink-core: var(--d-core);
+  --ge-glass: var(--d-glass);
+  --ge-glass-line: var(--d-glass-line);
+  --ge-halo: var(--d-halo);
+  --ge-additive: var(--d-additive);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ge-scope {
+    --ge-surface: #1c1d20;
+    --ge-tonal: #282a2f;
+    --ge-ink: #e9eaee;
+    --ge-ink-2: #c6c8cf;
+    --ge-ink-3: #959aa3;
+    --ge-line: #34363c;
+    --ge-line-2: #50535b;
+    --ge-lift: 0 0 0 1px rgb(255 255 255 / 0.08), 0 40px 80px -28px rgb(0 0 0 / 0.85);
+    --ge-accent: var(--d-accent);
+    --ge-fill: var(--d-fill);
+    --ge-soft: var(--d-soft);
+    --ge-glow: var(--d-glow);
+    --ge-stage: var(--d-stage);
+    --ge-on-stage: var(--d-on-stage);
+    --ge-ink-a: var(--d-ink-a);
+    --ge-ink-b: var(--d-ink-b);
+    --ge-ink-core: var(--d-core);
+    --ge-glass: var(--d-glass);
+    --ge-glass-line: var(--d-glass-line);
+    --ge-halo: var(--d-halo);
+    --ge-additive: var(--d-additive);
+  }
+}
+
+/* ---------- surfaces ---------- */
+.ge-pop,
+.ge-card {
+  box-sizing: border-box;
+  border-radius: 28px;
+  background: var(--ge-surface);
+  box-shadow: var(--ge-lift);
+  color: var(--ge-ink);
+  font-family: var(--ge-font);
+  letter-spacing: normal;
+  text-align: left;
+}
+.ge-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(400px, calc(100vw - 16px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  animation: ge-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.ge-pop:focus {
+  outline: none;
+}
+.ge-card {
+  width: min(400px, 100%);
+  overflow: hidden;
+}
+/* The panel floats up into place. */
+@keyframes ge-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+.ge-panel {
+  display: flex;
+  flex-direction: column;
+}
+.ge-panel :is(p, dl, dt, dd) {
+  margin: 0;
+}
+.ge-panel button {
+  font-family: var(--ge-font);
+}
+
+/* ---------- stage ---------- */
+.ge-stage {
+  position: relative;
+  isolation: isolate;
+  height: 206px;
+  margin: 8px 8px 0;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--ge-stage);
+  color: var(--ge-on-stage);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ge-stage:active {
+  cursor: grabbing;
+}
+.ge-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+}
+.ge-scenery {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* Hydrogen: grain over liquid blue, with the little 4s of its art adrift. */
+.ge-scope[data-element='H'] .ge-stage::before,
+.ge-scope[data-element='Ar'] .ge-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.32;
+  mix-blend-mode: soft-light;
+  pointer-events: none;
+}
+.ge-scenery i {
+  position: absolute;
+  color: #fff;
+  font: 500 12px/1 var(--ge-font);
+  font-style: normal;
+  opacity: 0.8;
+  /* Like the cloud, the scenery moves only under the pointer; at rest nothing is composited. */
+  animation: ge-drift 5.5s ease-in-out infinite alternate paused;
+}
+@keyframes ge-drift {
+  to {
+    translate: 3px -9px;
+    opacity: 0.35;
+  }
+}
+.ge-lattice {
+  fill: none;
+  stroke: #bfe6ff;
+  stroke-width: 0.6;
+  opacity: 0.2;
+  -webkit-mask-image: radial-gradient(75% 85% at 8% 100%, #000, transparent 76%);
+  mask-image: radial-gradient(75% 85% at 8% 100%, #000, transparent 76%);
+}
+.ge-mounts {
+  fill: rgb(214 220 228 / 0.34);
+  stroke: rgb(170 178 188 / 0.17);
+  stroke-width: 1;
+}
+.ge-mounts path {
+  fill: none;
+}
+.ge-mounts circle {
+  stroke: rgb(0 0 0 / 0.6);
+  stroke-width: 1.4;
+}
+.ge-four {
+  display: block;
+  inset: -26px 26px auto auto;
+  width: auto;
+  height: auto;
+  background: linear-gradient(165deg, rgb(255 255 255 / 0.98) 8%, rgb(255 255 255 / 0.18) 78%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font: 600 250px/1 var(--ge-font);
+  -webkit-text-stroke: 1px rgb(255 255 255 / 0.85);
+  filter: drop-shadow(0 10px 18px rgb(86 116 190 / 0.36));
+}
+:root[data-theme='dark'] .ge-four {
+  opacity: 0.16;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ge-four {
+    opacity: 0.16;
+  }
+}
+/* Antigravity's confetti dashes, for models that are not an element. */
+.ge-dashes {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='112'%3E%3Cg stroke-width='2' stroke-linecap='round' fill='none'%3E%3Cpath d='M14 18l3 3' stroke='%234285f4'/%3E%3Cpath d='M64 9l4-1' stroke='%23ea4335'/%3E%3Cpath d='M122 24l2 4' stroke='%23fbbc04'/%3E%3Cpath d='M141 66l-4 2' stroke='%2334a853'/%3E%3Cpath d='M36 70l1 4' stroke='%23fbbc04'/%3E%3Cpath d='M12 100l4 1' stroke='%2334a853'/%3E%3Cpath d='M94 98l3-3' stroke='%234285f4'/%3E%3Cpath d='M128 102l3 3' stroke='%23ea4335'/%3E%3Cpath d='M86 46l-2 3' stroke='%239b72cb'/%3E%3C/g%3E%3C/svg%3E");
+  opacity: 0.55;
+}
+
+.ge-brand {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 2;
+  max-width: calc(100% - 94px);
+  pointer-events: none;
+  /* Keeps the words legible where the cloud drifts behind them. */
+  text-shadow:
+    0 0 3px var(--ge-halo),
+    0 0 9px var(--ge-halo);
+}
+.ge-brand-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 500 17px/22px var(--ge-font);
+  letter-spacing: -0.01em;
+}
+.ge-brand-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ge-tagline {
+  display: block;
+  margin: 1px 0 0 23px;
+  font: 400 11.5px/16px var(--ge-font);
+  opacity: 0.8;
+}
+/* The whole wordmark is lit like the sign in Neon's art. The glow sits on the line, not on
+   the name, whose ellipsis clipping would cut it into a box. */
+.ge-scope[data-element='Ne'] .ge-brand-line {
+  color: #ffe6d6;
+  text-shadow: none;
+  filter: drop-shadow(0 0 3px rgb(255 128 50 / 0.95)) drop-shadow(0 0 9px rgb(255 88 18 / 0.7));
+}
+.ge-sparkle {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ge-spark-1 {
+  stop-color: var(--ge-spark-1);
+}
+.ge-spark-2 {
+  stop-color: var(--ge-spark-2);
+}
+.ge-spark-3 {
+  stop-color: var(--ge-spark-3);
+}
+
+/* The periodic-table cell, hovering. */
+.ge-cell {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 52px;
+  height: 64px;
+  padding-top: 11px;
+  border: 1px solid var(--ge-glass-line);
+  border-radius: 13px;
+  background: var(--ge-glass);
+  box-shadow: 0 10px 18px -12px rgb(6 12 40 / 0.6);
+  backdrop-filter: blur(7px);
+  pointer-events: none;
+  animation: ge-bob 4.65s ease-in-out infinite paused;
+}
+.ge-stage:hover :is(.ge-scenery i, .ge-cell) {
+  animation-play-state: running;
+}
+@keyframes ge-bob {
+  50% {
+    translate: 0 -3px;
+  }
+}
+.ge-cell-z {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  font: 600 9px/11px var(--ge-mono);
+}
+.ge-cell b {
+  font: 500 23px/26px var(--ge-font);
+  letter-spacing: -0.03em;
+}
+.ge-scope[data-element='Ne'] .ge-cell b {
+  text-shadow: 0 0 9px rgb(255 105 30 / 0.95);
+}
+.ge-cell-name {
+  font: 500 7.5px/9px var(--ge-font);
+}
+.ge-cell-mass {
+  font: 400 7.5px/10px var(--ge-mono);
+  opacity: 0.66;
+}
+.ge-cell > svg {
+  width: 24px;
+  height: 24px;
+  margin-top: 7px;
+  fill: currentColor;
+}
+
+.ge-foot {
+  position: absolute;
+  right: 11px;
+  bottom: 9px;
+  left: 11px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.ge-replay {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--ge-glass-line);
+  border-radius: 999px;
+  background: var(--ge-glass);
+  color: inherit;
+  font: 500 11px/16px var(--ge-font);
+  white-space: nowrap;
+  backdrop-filter: blur(7px);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ge-replay:disabled {
+  cursor: default;
+}
+.ge-replay:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.ge-replay svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ge-replay b {
+  font: 600 11.5px/16px var(--ge-mono);
+}
+.ge-replay span {
+  font: 500 10px/16px var(--ge-mono);
+  opacity: 0.68;
+}
+
+/* The element's emission spectrum; a level lights as many lines as it has energy for. */
+.ge-spectrum {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.ge-series {
+  font: 500 9px/11px var(--ge-mono);
+  letter-spacing: 0.03em;
+  opacity: 0.72;
+}
+.ge-band {
+  position: relative;
+  display: block;
+  width: 148px;
+  height: 15px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: rgb(7 9 22 / 0.86);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+.ge-band i {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--c);
+  opacity: 0.2;
+  transition:
+    opacity calc(240ms * var(--ge-tempo, 1)),
+    box-shadow calc(240ms * var(--ge-tempo, 1));
+}
+.ge-band i[data-lit] {
+  box-shadow: 0 0 6px 1px var(--c);
+  opacity: 1;
+}
+.ge-band i b {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: -7px;
+  width: 16px;
+  background: radial-gradient(closest-side, #fff, var(--c) 42%, transparent);
+  opacity: 0;
+  animation: ge-flash calc(700ms * var(--ge-tempo, 1)) calc(430ms * var(--ge-tempo, 1)) ease-out;
+}
+/* The line it names may already be dark again: the arriving photon is seen all the same. */
+.ge-band i:has(b) {
+  opacity: 1;
+}
+@keyframes ge-flash {
+  20% {
+    opacity: 1;
+  }
+}
+
+/* ---------- readout ---------- */
+.ge-body {
+  padding: 11px 18px 4px;
+}
+.ge-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -4px 8px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--ge-soft);
+  color: var(--ge-accent);
+  font: 500 12px/17px var(--ge-font);
+}
+.ge-running .ge-sparkle {
+  width: 13px;
+  height: 13px;
+  animation: ge-breathe 1.1s ease-in-out;
+}
+@keyframes ge-breathe {
+  50% {
+    scale: 0.65;
+    rotate: 45deg;
+  }
+}
+.ge-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  color: var(--ge-ink-3);
+  font: 500 12px/17px var(--ge-font);
+}
+.ge-follow {
+  padding: 2px 11px;
+  border: 1px dashed var(--ge-line-2);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ge-reset {
+  min-height: 26px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ge-tonal);
+  color: var(--ge-accent);
+  font: 500 12px/17px var(--ge-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ge-reset:hover {
+  background: var(--ge-soft);
+}
+.ge-reset:focus-visible {
+  outline: 2px solid var(--ge-accent);
+  outline-offset: 2px;
+}
+.ge-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+}
+.ge-name {
+  display: block;
+  background: var(--ge-fill);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font: 500 30px/40px var(--ge-font);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+:root[data-theme='dark'] .ge-name {
+  background: none;
+  color: var(--ge-accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ge-name {
+    background: none;
+    color: var(--ge-accent);
+  }
+}
+.ge-id {
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--ge-tonal);
+  color: var(--ge-ink-2);
+  font: 500 11px/16px var(--ge-mono);
+}
+/* Two lines are always reserved, so the tiles never move under the pointer. */
+.ge-panel .ge-story {
+  height: 40px;
+  overflow: hidden;
+  color: var(--ge-ink-2);
+  font: 400 13.5px/20px var(--ge-font);
+}
+.ge-rise {
+  display: inline-block;
+  animation: ge-rise calc(200ms * var(--ge-tempo, 1)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ge-rise[data-quick] {
+  animation-duration: 80ms;
+}
+@keyframes ge-rise {
+  from {
+    opacity: 0;
+    translate: 0 7px;
+    filter: blur(3px);
+  }
+}
+.ge-panel .ge-meters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.ge-meters > div {
+  padding: 7px 11px 8px;
+  border-radius: 14px;
+  background: var(--ge-tonal);
+}
+.ge-meters dt {
+  color: var(--ge-ink-3);
+  font: 500 10.5px/15px var(--ge-font);
+}
+.ge-panel .ge-meters dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font: 500 13.5px/20px var(--ge-font);
+  white-space: nowrap;
+}
+.ge-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.ge-bars i {
+  width: 3.5px;
+  border-radius: 2px;
+  background: var(--ge-line-2);
+  transition: background calc(200ms * var(--ge-tempo, 1));
+}
+.ge-bars i:nth-child(1) {
+  height: 6px;
+}
+.ge-bars i:nth-child(2) {
+  height: 8px;
+}
+.ge-bars i:nth-child(3) {
+  height: 10px;
+}
+.ge-bars i:nth-child(4) {
+  height: 12px;
+}
+.ge-bars i[data-on] {
+  background: var(--ge-accent);
+}
+
+/* ---------- level tiles ---------- */
+.ge-levels {
+  --ge-gap: 8px;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  gap: var(--ge-gap);
+  margin-top: 14px;
+  padding-bottom: 19px;
+  touch-action: none;
+  user-select: none;
+}
+.ge-level {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 72px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--ge-ink-2);
+  cursor: pointer;
+}
+/* The slot each tile rests in; the chosen tile (the thumb) floats above its slot. */
+.ge-level::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  background: var(--ge-tonal);
+  transition: background 160ms;
+}
+.ge-level:hover:not(:disabled)::before {
+  background: var(--ge-soft);
+}
+.ge-level:focus-visible {
+  outline: 2px solid var(--ge-accent);
+  outline-offset: 2px;
+}
+.ge-level > :not(.ge-level-default) {
+  transition:
+    translate calc(260ms * var(--ge-tempo, 1)) cubic-bezier(0.3, 1.3, 0.5, 1),
+    color calc(160ms * var(--ge-tempo, 1));
+}
+.ge-level:hover:not(:disabled):not([data-on]) > .ge-glyph {
+  translate: 0 -3px;
+}
+.ge-level .ge-glyph {
+  width: 27px;
+  height: 27px;
+  color: var(--ge-accent);
+}
+.ge-level-name {
+  font: 500 13px/17px var(--ge-font);
+  white-space: nowrap;
+}
+.ge-level-code {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  color: var(--ge-ink-3);
+  font: 500 9px/11px var(--ge-mono);
+}
+.ge-level-default {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+  color: var(--ge-ink-3);
+  font: 500 10px/13px var(--ge-font);
+  white-space: nowrap;
+}
+.ge-levels:not([data-following]) .ge-level[data-on] > :not(.ge-level-default) {
+  translate: 0 -5px;
+  color: #fff;
+}
+.ge-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  box-sizing: border-box;
+  width: calc((100% - (var(--n) - 1) * var(--ge-gap)) / var(--n));
+  height: 72px;
+  border-radius: 18px;
+  background: var(--ge-fill);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.28),
+    0 12px 20px -12px var(--ge-glow);
+  translate: calc(var(--i) * (100% + var(--ge-gap))) -5px;
+  transition:
+    translate calc(260ms * var(--ge-tempo, 1)) cubic-bezier(0.3, 1.25, 0.5, 1),
+    background calc(200ms * var(--ge-tempo, 1));
+}
+/* Its shadow on the floor says it is afloat. */
+.ge-thumb::after {
+  content: '';
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 17%;
+  left: 17%;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ge-glow);
+  filter: blur(3.5px);
+}
+/* Following the default, it rests: an outline, not yet picked. */
+.ge-levels[data-following] .ge-thumb {
+  border: 1.5px dashed var(--ge-accent);
+  background: transparent;
+  box-shadow: none;
+  translate: calc(var(--i) * (100% + var(--ge-gap))) 0;
+}
+.ge-levels[data-following] .ge-thumb::after {
+  display: none;
+}
+.ge-levels[data-dragging] {
+  cursor: grabbing;
+}
+.ge-levels[data-dragging] .ge-thumb {
+  transition-duration: 110ms;
+}
+.ge-levels[data-dense] {
+  --ge-gap: 5px;
+}
+.ge-levels[data-dense] .ge-level-code {
+  display: none;
+}
+.ge-levels[data-dense] .ge-level-name {
+  font-size: 11px;
+}
+.ge-levels[data-dense] :is(.ge-level, .ge-thumb) {
+  border-radius: 14px;
+}
+.ge-panel[data-locked] .ge-levels {
+  opacity: 0.55;
+}
+.ge-panel[data-locked] .ge-level {
+  cursor: default;
+}
+.ge-panel .ge-empty {
+  padding: 8px 6px 18px;
+  color: var(--ge-ink-3);
+  font: 400 13px/20px var(--ge-font);
+  text-align: center;
+}
+.ge-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 8px 8px;
+  padding: 7px 11px;
+  border-radius: 16px;
+  background: var(--ge-tonal);
+  color: var(--ge-ink-3);
+  font: 500 11px/17px var(--ge-font);
+}
+.ge-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ge-keys .ge-keys-hint {
+  margin-left: auto;
+}
+.ge-keys kbd {
+  min-width: 11px;
+  padding: 0 4px;
+  border: 1px solid var(--ge-line-2);
+  border-radius: 6px;
+  background: var(--ge-surface);
+  color: var(--ge-ink-2);
+  font: 600 10px/14px var(--ge-mono);
+  text-align: center;
+}
+
+/* ---------- composer chip ---------- */
+.ge-chip {
+  display: inline-grid;
+  flex: none;
+  align-items: center;
+  justify-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--ge-line);
+  border-radius: 999px;
+  background: var(--ge-surface);
+  color: var(--ge-ink);
+  font: 500 12.5px/18px var(--ge-font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 140ms,
+    background 140ms;
+}
+.ge-chip:hover:not(:disabled) {
+  border-color: var(--ge-accent);
+}
+.ge-chip[aria-expanded='true'] {
+  border-color: var(--ge-accent);
+  background: var(--ge-soft);
+}
+.ge-chip:focus-visible {
+  outline: 2px solid var(--ge-accent);
+  outline-offset: 2px;
+}
+.ge-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ge-glyph {
+  overflow: visible;
+  fill: currentColor;
+}
+.ge-glyph [data-minor] {
+  opacity: 0.55;
+}
+.ge-glyph-shell {
+  opacity: 0.3;
+}
+/* One cell, two layers: the hidden names set the width and the face sits centred in it. */
+.ge-chip > span {
+  grid-area: 1 / 1;
+}
+/* The longest name, plus room for the orbital (16 + 6) before it and the chevron (6 + 10) after. */
+.ge-chip-size {
+  display: grid;
+  height: 0;
+  padding: 0 16px 0 22px;
+  overflow: hidden;
+  visibility: hidden;
+}
+.ge-chip-size > span {
+  grid-area: 1 / 1;
+}
+.ge-chip-face {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ge-chip-orbital {
+  display: inline-flex;
+  color: var(--ge-accent);
+  animation: ge-excite calc(300ms * var(--ge-tempo, 1)) cubic-bezier(0.3, 1.3, 0.5, 1) both;
+}
+.ge-chip-orbital .ge-glyph {
+  width: 16px;
+  height: 16px;
+}
+@keyframes ge-excite {
+  from {
+    opacity: 0;
+    rotate: -110deg;
+    scale: 0.35;
+  }
+}
+.ge-chip-name {
+  display: inline-block;
+  animation: ge-rise calc(200ms * var(--ge-tempo, 1)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ge-chip-chev {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--ge-ink-3);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: rotate 220ms;
+}
+.ge-chip[aria-expanded='true'] .ge-chip-chev {
+  rotate: 180deg;
+}
+/* Following the default, the orbital is only sketched. */
+.ge-chip[data-default] .ge-chip-orbital {
+  color: var(--ge-ink-3);
+}
+.ge-chip[data-default] .ge-chip-orbital .ge-glyph :is(path, circle) {
+  fill: none;
+  opacity: 1;
+  stroke: currentColor;
+  stroke-dasharray: 2.2 1.7;
+  stroke-width: 1.3;
+}
+.ge-chip[data-default] .ge-chip-name {
+  color: var(--ge-ink-3);
+}
+
+/* ---------- in the app's composer ---------- */
+.model-effort-pair > .ge-chip {
+  margin-left: 4px;
+}
+/* Short of room, the chip gives up its glyph before the toolbar gives up any reading. */
+.chat-composer-toolbar[data-slim] .ge-chip .ge-chip-orbital {
+  display: none;
+}
+.chat-composer-toolbar[data-slim] .ge-chip .ge-chip-size {
+  padding-left: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ge-scope,
+  .ge-scope *,
+  .ge-scope *::before,
+  .ge-scope *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

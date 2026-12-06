@@ -1,0 +1,644 @@
+/* Call audience: collaborators kept beside the chat for reuse. */
+.call-audience-layout {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.call-audience-layout > .native-subagent-layout {
+  flex: 1 1 0;
+}
+.call-audience {
+  display: flex;
+  flex: 0 0 56px;
+  flex-direction: column;
+  width: 56px;
+  min-height: 0;
+  padding: 64px 0 12px;
+  overflow: visible;
+  border-left: 1px solid var(--line);
+}
+.call-audience ul,
+.call-audience-popover ul {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.call-audience-seat {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+.call-audience-figure {
+  position: relative;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+/* Keep the button hit target stationary; only the inner visual scales on hover/press. */
+.call-audience-figure-visual {
+  position: relative;
+  display: inline-flex;
+  border-radius: 50%;
+  transform-origin: 50% 50%;
+  transition:
+    transform 210ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-audience-seat:hover .call-audience-figure:not(:disabled) .call-audience-figure-visual,
+.call-audience-seat:focus-within .call-audience-figure:not(:disabled) .call-audience-figure-visual,
+.call-audience-seat[data-hovered='1'] .call-audience-figure:not(:disabled) .call-audience-figure-visual {
+  transform: scale(1.07);
+  box-shadow:
+    0 0 0 2px var(--paper),
+    0 0 0 3.5px color-mix(in srgb, var(--cc-accent, var(--persimmon)) 52%, transparent),
+    0 6px 14px -4px rgb(0 0 0 / 0.16);
+}
+.call-audience-figure:active:not(:disabled) .call-audience-figure-visual {
+  transform: scale(0.95);
+  transition-duration: 90ms;
+}
+.call-audience-figure:focus-visible {
+  outline: 2px solid var(--cc-accent, var(--persimmon));
+  outline-offset: 3px;
+}
+.call-audience-figure:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+/* The milestone clip pops out over the chat so a 44px figure stays legible; no reflow. */
+.call-audience-seat[data-celebrating='1'] {
+  z-index: 6;
+}
+.call-audience-seat[data-celebrating='1'] .call-audience-figure-visual {
+  transform-origin: 100% 50%;
+  transform: scale(2.2);
+  box-shadow: none;
+  filter: drop-shadow(0 6px 16px rgb(0 0 0 / 0.18));
+}
+.call-audience-running {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--persimmon);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.call-audience-dismiss {
+  position: absolute;
+  top: -4px;
+  right: 1px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-3);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.1);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.72);
+  transition:
+    opacity 110ms ease-out,
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 120ms var(--ease),
+    border-color 120ms var(--ease),
+    background-color 120ms var(--ease);
+}
+.call-audience-seat:hover .call-audience-dismiss,
+.call-audience-seat:focus-within .call-audience-dismiss,
+.call-audience-dismiss:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+  transition-delay: 35ms, 35ms, 0s, 0s, 0s;
+}
+.call-audience-dismiss:hover {
+  border-color: color-mix(in srgb, var(--brick) 42%, var(--line));
+  background: var(--paper-2);
+  color: var(--brick);
+  transform: scale(1.08);
+  transition-delay: 0s;
+}
+.call-audience-dismiss:active {
+  transform: scale(0.92);
+  transition-duration: 80ms;
+}
+.call-audience-dismiss:focus-visible {
+  outline: 2px solid var(--cc-accent, var(--persimmon));
+  outline-offset: 2px;
+}
+.call-audience-seat[data-celebrating='1'] .call-audience-dismiss {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.72);
+}
+
+/* Results not opened yet: a badge on the figure, a one-time ring when it arrives, and the
+   branch to that seat takes the state's colour. */
+.call-audience-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  z-index: 1;
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--moss);
+  color: #fff;
+  font: 700 11px/1 var(--sans);
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+  transition: opacity 110ms ease-out;
+  animation: call-audience-badge-in 320ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-audience-badge[data-tone='bad'] {
+  background: var(--brick);
+}
+/* The dismiss button takes the same corner while the seat is hovered. */
+.call-audience-seat:hover:has(.call-audience-dismiss) .call-audience-badge,
+.call-audience-seat:focus-within:has(.call-audience-dismiss) .call-audience-badge {
+  opacity: 0;
+}
+.call-audience-seat[data-unread] .call-audience-figure-visual {
+  animation: call-audience-arrive 1300ms ease-out 2;
+}
+.call-audience-seat[data-unread='bad'] .call-audience-figure-visual {
+  animation-name: call-audience-arrive-bad;
+}
+.call-audience-seat[data-open='1'] .call-audience-figure-visual {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--cc-accent, var(--persimmon));
+}
+.call-audience-unread {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+  color: var(--moss);
+  font: 600 11.5px var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+.call-audience-unread[data-tone='bad'] {
+  color: var(--brick);
+}
+.call-audience-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--moss);
+}
+.call-audience-unread-dot[data-tone='bad'] {
+  background: var(--brick);
+}
+.call-audience-card-badge[data-tone='ok'] {
+  background: color-mix(in srgb, var(--moss) 14%, transparent);
+  color: var(--moss);
+}
+.call-audience-card-badge[data-tone='bad'] {
+  background: color-mix(in srgb, var(--brick) 14%, transparent);
+  color: var(--brick);
+}
+@keyframes call-audience-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+@keyframes call-audience-arrive {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--moss) 75%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 11px transparent;
+  }
+}
+@keyframes call-audience-arrive-bad {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brick) 75%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 11px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call-audience-badge,
+  .call-audience-seat[data-unread] .call-audience-figure-visual {
+    animation: none;
+  }
+}
+
+/* Floating hover card: portaled to body, glides smoothly between seats with right-edge caret. */
+.call-audience-card {
+  position: fixed;
+  z-index: 90;
+  width: max-content;
+  min-width: 178px;
+  max-width: 256px;
+  padding: 10px 13px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.04),
+    0 12px 28px -10px rgb(0 0 0 / 0.18);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  pointer-events: none;
+  transform-origin: right center;
+  opacity: 0;
+  transform: translate3d(6px, 0, 0) scale(0.96);
+  transition:
+    opacity 100ms ease-out,
+    transform 100ms ease-out,
+    top 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-audience-card[data-ready='0'] {
+  visibility: hidden;
+  transition: none;
+}
+.call-audience-card[data-open='1'] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 170ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 210ms cubic-bezier(0.16, 1, 0.3, 1),
+    top 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* Subtle directional caret pointing to the hovered avatar's vertical center. */
+.call-audience-card::after {
+  content: '';
+  position: absolute;
+  top: var(--card-caret-y, 50%);
+  right: -5px;
+  width: 8px;
+  height: 8px;
+  border-top: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  border-top-right-radius: 2px;
+  background: var(--paper);
+  transform: translateY(-50%) rotate(45deg);
+}
+.call-audience-card-inner {
+  animation: call-audience-card-swap 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes call-audience-card-swap {
+  from {
+    opacity: 0.4;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.call-audience-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.call-audience-card-head b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-audience-card-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cc-accent, var(--persimmon)) 14%, transparent);
+  color: var(--cc-accent, var(--persimmon-ink));
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.call-audience-card-line {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  white-space: nowrap;
+}
+.call-audience-card-line > span:first-child {
+  color: var(--ink-3);
+  flex: none;
+}
+.call-audience-card-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-audience-card-hint {
+  margin: 7px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-family: var(--sans);
+  font-size: 11.5px;
+}
+
+/* Status line at the rail's foot: how many are here, or how many are working. */
+.call-audience-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 12px;
+  color: var(--ink-3);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.call-audience-status[data-working='1'] {
+  color: var(--persimmon);
+}
+.call-audience-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--persimmon);
+}
+.call-audience-spinner-inline {
+  display: inline-block;
+  width: 1em;
+  font-family: 'Segoe UI Symbol', var(--font-mono, monospace);
+  font-style: normal;
+  text-align: center;
+}
+
+.call-audience-chip-wrap {
+  position: relative;
+}
+.call-audience-chip {
+  gap: 6px;
+  width: auto;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+.call-audience-chip .call-audience-running {
+  position: static;
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+.call-audience-chip-faces {
+  display: inline-flex;
+}
+.call-audience-chip-faces > * + * {
+  margin-left: -6px;
+}
+.call-audience-popover {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  right: 0;
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+}
+.call-audience-popover .call-audience-seat[data-celebrating='1'] .call-audience-figure-visual {
+  transform-origin: 50% 0;
+}
+
+/* Claude Code host: the audience hangs off one trunk, like a task tree in the terminal. */
+.call-audience[data-theme='claude-code'] {
+  --cc-trunk-x: 10px;
+  --cc-seat-x: 18px;
+  /* Claude Code's own clay orange, independent of the app accent. */
+  --cc-accent: #d97757;
+  position: relative;
+  flex-basis: 64px;
+  width: 64px;
+}
+.call-audience-root {
+  position: absolute;
+  top: 32px;
+  left: var(--cc-trunk-x);
+  color: var(--cc-accent);
+  font-family: 'Segoe UI Symbol', var(--font-mono, monospace);
+  font-size: 15px;
+  line-height: 1;
+  transform: translateX(-50%);
+}
+.call-audience[data-theme='claude-code'] .call-audience-status {
+  justify-content: flex-start;
+  padding-left: calc(var(--cc-trunk-x) - 5px);
+}
+.call-audience[data-theme='claude-code'] .call-audience-status[data-working='1'] {
+  color: var(--cc-accent, #d97757);
+}
+/* The welcome box: a quiet clay-tinted card with Claude Code's mark and ⎿ result lines. */
+.call-audience-card[data-theme='claude-code'] {
+  --cc-accent: #d97757;
+  border-color: color-mix(in srgb, #d97757 30%, var(--line));
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+.call-audience-card[data-theme='claude-code']::after {
+  border-top-color: color-mix(in srgb, #d97757 30%, var(--line));
+  border-right-color: color-mix(in srgb, #d97757 30%, var(--line));
+}
+.call-audience-card[data-theme='claude-code'] .call-audience-card-head {
+  font-family: var(--sans);
+}
+.call-audience-card-mark {
+  color: #d97757;
+  font-family: 'Segoe UI Symbol', var(--font-mono, monospace);
+}
+.call-audience[data-theme='claude-code'] ul {
+  position: relative;
+  align-items: stretch;
+  gap: 12px;
+}
+/* Trunk: from the root glyph down to the open seat, where it turns like └. */
+.call-audience[data-theme='claude-code'] ul::before {
+  content: '';
+  position: absolute;
+  top: -14px;
+  bottom: 14px;
+  left: var(--cc-trunk-x);
+  width: 1px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--cc-accent) 55%, var(--line)), var(--line) 48px);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat {
+  justify-content: flex-start;
+  padding-left: var(--cc-seat-x);
+}
+/* Branch: ├─ from the trunk to each seat. */
+.call-audience[data-theme='claude-code'] .call-audience-seat::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: var(--cc-trunk-x);
+  width: calc(var(--cc-seat-x) - var(--cc-trunk-x));
+  height: 1px;
+  background: var(--line);
+  transition: background-color 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat[data-running='1']::before,
+.call-audience[data-theme='claude-code'] .call-audience-seat:hover::before,
+.call-audience[data-theme='claude-code'] .call-audience-seat:focus-within::before,
+.call-audience[data-theme='claude-code'] .call-audience-seat[data-hovered='1']::before {
+  background: var(--cc-accent);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat[data-unread='ok']::before {
+  background: var(--moss);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat[data-unread='bad']::before {
+  background: var(--brick);
+}
+.call-audience[data-theme='claude-code'] .call-audience-unread {
+  justify-content: flex-start;
+  padding-left: calc(var(--cc-trunk-x) - 5px);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat[data-celebrating='1'] .call-audience-figure-visual {
+  transform-origin: 100% 50%;
+  transform: scale(1.6);
+}
+.call-audience[data-theme='claude-code'] .call-audience-seat-open::before {
+  width: calc(var(--cc-seat-x) - var(--cc-trunk-x) + 6px);
+  border-bottom-left-radius: 4px;
+}
+.call-audience-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: 6px;
+  padding: 0;
+  border: 1px dashed var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition:
+    color 160ms var(--ease),
+    border-color 160ms var(--ease),
+    background-color 160ms var(--ease),
+    transform 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-audience-open:hover:not(:disabled),
+.call-audience-open:focus-visible {
+  border-color: var(--cc-accent, var(--persimmon));
+  background: color-mix(in srgb, var(--cc-accent, var(--persimmon)) 8%, transparent);
+  color: var(--cc-accent, var(--persimmon));
+  transform: scale(1.06);
+  outline: none;
+}
+.call-audience-open:active:not(:disabled) {
+  transform: scale(0.94);
+  transition-duration: 80ms;
+}
+.call-audience-open:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+/* Working: Claude Code's spinner glyph replaces the plain dot. */
+.call-audience-spinner {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--cc-accent, var(--persimmon));
+  font-family: 'Segoe UI Symbol', var(--font-mono, monospace);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1;
+}
+/* Celebration: a ring of ✻ sparks flies out and fades. */
+.call-audience-burst {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.call-audience-burst i {
+  position: absolute;
+  left: -4px;
+  top: -5px;
+  color: var(--persimmon);
+  font-size: 8px;
+  font-style: normal;
+  line-height: 1;
+  opacity: 0;
+  animation: call-audience-spark 1100ms var(--spark-delay, 0ms) cubic-bezier(0.2, 0.7, 0.3, 1) 2;
+}
+@keyframes call-audience-spark {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--spark-angle)) translateY(-14px) scale(0.4);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--spark-angle)) translateY(-30px) rotate(90deg) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call-audience-figure-visual,
+  .call-audience-dismiss,
+  .call-audience-open,
+  .call-audience-card {
+    transition: opacity 100ms ease-out, color 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out;
+  }
+  .call-audience-seat:hover .call-audience-figure:not(:disabled) .call-audience-figure-visual,
+  .call-audience-seat:focus-within .call-audience-figure:not(:disabled) .call-audience-figure-visual,
+  .call-audience-seat[data-hovered='1'] .call-audience-figure:not(:disabled) .call-audience-figure-visual,
+  .call-audience-figure:active:not(:disabled) .call-audience-figure-visual,
+  .call-audience-open:hover:not(:disabled),
+  .call-audience-open:active:not(:disabled),
+  .call-audience-dismiss:hover,
+  .call-audience-dismiss:active,
+  .call-audience-card,
+  .call-audience-card[data-open='1'] {
+    transform: none;
+  }
+  .call-audience-card-inner {
+    animation: none;
+  }
+  .call-audience[data-theme='claude-code'] .call-audience-seat[data-celebrating='1'] .call-audience-figure-visual,
+  .call-audience-seat[data-celebrating='1'] .call-audience-figure-visual {
+    transform: none;
+  }
+}

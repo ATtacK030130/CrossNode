@@ -1,0 +1,54 @@
+.tc-panel { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; flex:1; overflow:hidden; }
+.tc-toolbar { display:none; }
+.tc-role { display:inline-block; margin-left:8px; padding:2px 6px; border-radius:5px; color:var(--plum); background:color-mix(in srgb,var(--plum) 10%,transparent); font-size:10px; vertical-align:1px; }
+.tc-toolbar-actions { display:flex; align-items:center; gap:5px; }
+.tc-attention { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 18px; padding:10px 22px; background:color-mix(in srgb,var(--persimmon) 9%,var(--paper)); border-bottom:1px solid color-mix(in srgb,var(--persimmon) 22%,var(--line)); font-size:12px; }
+.tc-attention a,.tc-text-action { color:var(--ink); font-weight:600; text-decoration:none; }
+.tc-text-action { padding:0; background:none; border:0; font:inherit; cursor:pointer; }
+.tc-attention a:hover,.tc-text-action:hover { text-decoration:underline; }
+.tc-log { flex:1; min-height:0; display:flex; flex-direction:column; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; scroll-padding:18px; padding:18px 20px calc(var(--tc-foot-h, 110px) + 24px); }
+.tc-column { flex:none; }
+.tc-column:has(> .empty) { margin-block:auto; }
+.tc-column,.tc-compose-column { width:100%; max-width:760px; margin-inline:auto; }
+.tc-messages { display:flex; flex-direction:column; gap:26px; }
+.tc-messages .md { font-weight:400; }
+.tc-column > .msg-user { margin-bottom:14px; }
+.tc-message { min-width:0; scroll-margin-top:16px; }
+.tc-message:focus { outline:none; }
+.tc-message:focus-visible { outline:2px solid var(--persimmon); outline-offset:8px; border-radius:6px; }
+.tc-message .msg-agent-head > .msg-time { white-space:nowrap; }
+.tc-user-status { display:block; margin-top:5px; color:var(--ink-3); font-size:11px; }
+.tc-no-output,.tc-working { margin:0; color:var(--ink-2); font-size:13px; line-height:1.6; }
+.tc-working { margin-top:24px; }
+.tc-history-control { display:flex; justify-content:center; margin-bottom:24px; }
+.tc-history-gap { display:flex; align-items:center; justify-content:center; gap:10px; padding-top:24px; color:var(--ink-3); font-size:11px; }
+.tc-compose-wrap { position:absolute; right:0; bottom:0; left:0; z-index:3; padding:24px 20px 12px; background:linear-gradient(to top,var(--bg) calc(100% - 24px),transparent); pointer-events:none; }
+.tc-compose-wrap > * { pointer-events:auto; }
+.tc-compose-column > .notice { margin-bottom:10px; }
+.tc-composer-hint { min-width:0; padding-left:8px; color:var(--ink-3); font-size:11px; }
+.tc-composer .chat-composer-end { flex-shrink:0; }
+.tc-composer.chat-composer-split[data-stoppable="true"] .chat-input { width:calc(100% - 82px); margin-right:82px; padding-right:8px; }
+.tc-composer.chat-composer-split[data-interject="true"] .chat-input { width:calc(100% - 150px); margin-right:150px; padding-right:8px; }
+.tc-composer .chat-composer-actions .tc-send[data-interject="true"] { width:auto; min-width:66px; padding-inline:10px; border-radius:8px; font-size:12px; gap:5px; }
+.tc-recovery { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.tc-compose-note { margin:4px 0 10px; color:var(--ink-2); font-size:12px; }
+@media (max-width:700px) {
+  .tc-toolbar { padding:8px 14px; gap:6px; }
+  .tc-toolbar-actions { gap:0; }
+  .tc-toolbar .btn { padding-inline:7px; font-size:11px; }
+  .tc-attention { padding:9px 14px; }
+  .tc-log { padding:14px 14px calc(var(--tc-foot-h, 110px) + 20px); }
+  .tc-compose-wrap { padding:24px 14px max(12px,env(safe-area-inset-bottom)); }
+  .tc-messages { gap:24px; }
+  .tc-message .msg-agent-head { flex-wrap:wrap; gap:5px; }
+  .tc-composer-hint { max-width:calc(100vw - 128px); overflow-wrap:anywhere; }
+}
+@media (prefers-reduced-motion:reduce) { .tc-composer { transition:none; } }
+
+.tc-stop-square { display:inline-block; width:9px; height:9px; border-radius:2px; background:currentColor; }
+
+
+.tc-message:has(> .msg-user) + .tc-message:has(> .msg-agent) { margin-top:-12px; }
+.tc-operations { margin:0; }
+.tc-operations > div { display:flex; flex-wrap:wrap; gap:8px 14px; padding:6px 0 0 17px; font-size:12px; }
+.tc-operations a { color:var(--ink-2); text-underline-offset:3px; }

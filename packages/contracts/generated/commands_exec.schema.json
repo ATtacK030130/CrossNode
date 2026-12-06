@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "executable": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768,
+      "description": "Absolute executable path or bare program name resolved using PATH on the authorized execution node. Relative paths are not accepted. Shell scripts require an explicit shell."
+    },
+    "args": {
+      "default": [],
+      "maxItems": 200,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 100000
+      }
+    },
+    "cwd": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768
+    },
+    "timeout_ms": {
+      "default": 120000,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 86400000
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "max_output_bytes": {
+      "default": 262144,
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 1048576
+    },
+    "wait_ms": {
+      "default": 0,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "response_detail": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
+      ]
+    }
+  },
+  "required": [
+    "executable",
+    "args",
+    "timeout_ms",
+    "max_output_bytes",
+    "wait_ms",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

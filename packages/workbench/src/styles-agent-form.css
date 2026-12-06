@@ -1,0 +1,19 @@
+.agent-connection-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.agent-connection-fields .select,
+.agent-connection-fields .input {
+  min-height: 36px;
+}
+
+@media (max-width: 600px) {
+  .agent-connection-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}

@@ -1,0 +1,1877 @@
+{
+  "snapshot_date": "2026-11-10",
+  "scope": "Documented reference tables + headless fields + ACP flags + native Windows 1.3.2 help; no model/API acceptance",
+  "native_version": "1.3.2",
+  "items": [
+    {
+      "id": "slash:/add-dir",
+      "kind": "slash",
+      "name": "/add-dir",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/add-dir <path>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/agents",
+      "kind": "slash",
+      "name": "/agents",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/agents",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/artifact",
+      "kind": "slash",
+      "name": "/artifact",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/artifact",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/boost",
+      "kind": "slash",
+      "name": "/boost",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/boost <task>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/browser",
+      "kind": "slash",
+      "name": "/browser",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/browser <task>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/btw",
+      "kind": "slash",
+      "name": "/btw",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/btw <query>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/changelog",
+      "kind": "slash",
+      "name": "/changelog",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/changelog",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/clear",
+      "kind": "slash",
+      "name": "/clear",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/clear",
+      "aliases": "/new"
+    },
+    {
+      "id": "slash:/compact",
+      "kind": "slash",
+      "name": "/compact",
+      "source": "https://antigravity.google/docs/commands/compact/",
+      "syntax": "/compact [message]",
+      "aliases": "—",
+      "observed_date": "2026-11-23"
+    },
+    {
+      "id": "slash:/codesearch",
+      "kind": "slash",
+      "name": "/codesearch",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/codesearch <query>",
+      "aliases": "/cs , /search"
+    },
+    {
+      "id": "slash:/config",
+      "kind": "slash",
+      "name": "/config",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/config",
+      "aliases": "/settings"
+    },
+    {
+      "id": "slash:/context",
+      "kind": "slash",
+      "name": "/context",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/context",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/copy",
+      "kind": "slash",
+      "name": "/copy",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/copy [n|btw]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/credits",
+      "kind": "slash",
+      "name": "/credits",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/credits",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/diff",
+      "kind": "slash",
+      "name": "/diff",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/diff",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/effort",
+      "kind": "slash",
+      "name": "/effort",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/effort [level]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/exit",
+      "kind": "slash",
+      "name": "/exit",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/exit",
+      "aliases": "/quit"
+    },
+    {
+      "id": "slash:/feedback",
+      "kind": "slash",
+      "name": "/feedback",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/feedback",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/fork",
+      "kind": "slash",
+      "name": "/fork",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/fork",
+      "aliases": "/branch"
+    },
+    {
+      "id": "slash:/goal",
+      "kind": "slash",
+      "name": "/goal",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/goal <objective>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/grill-me",
+      "kind": "slash",
+      "name": "/grill-me",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/grill-me [task]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/help",
+      "kind": "slash",
+      "name": "/help",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/help",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/hooks",
+      "kind": "slash",
+      "name": "/hooks",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/hooks",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/keybindings",
+      "kind": "slash",
+      "name": "/keybindings",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/keybindings",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/learn",
+      "kind": "slash",
+      "name": "/learn",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/learn [instruction]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/logout",
+      "kind": "slash",
+      "name": "/logout",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/logout",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/mcp",
+      "kind": "slash",
+      "name": "/mcp",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/mcp",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/model",
+      "kind": "slash",
+      "name": "/model",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/model",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/open",
+      "kind": "slash",
+      "name": "/open",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/open <path>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/permissions",
+      "kind": "slash",
+      "name": "/permissions",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/permissions",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/plan",
+      "kind": "slash",
+      "name": "/plan",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/plan [task]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/plugin",
+      "kind": "slash",
+      "name": "/plugin",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/plugin",
+      "aliases": "/plugins"
+    },
+    {
+      "id": "slash:/rename",
+      "kind": "slash",
+      "name": "/rename",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/rename <name>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/remote-control",
+      "kind": "slash",
+      "name": "/remote-control",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/remote-control [on/off]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/resume",
+      "kind": "slash",
+      "name": "/resume",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/resume",
+      "aliases": "/switch , /conversation"
+    },
+    {
+      "id": "slash:/rewind",
+      "kind": "slash",
+      "name": "/rewind",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/rewind",
+      "aliases": "/undo"
+    },
+    {
+      "id": "slash:/schedule",
+      "kind": "slash",
+      "name": "/schedule",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/schedule <when> <task>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/skills",
+      "kind": "slash",
+      "name": "/skills",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/skills",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/statusline",
+      "kind": "slash",
+      "name": "/statusline",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/statusline",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/tasks",
+      "kind": "slash",
+      "name": "/tasks",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/tasks",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/teamwork",
+      "kind": "slash",
+      "name": "/teamwork",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/teamwork <task>",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/title",
+      "kind": "slash",
+      "name": "/title",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/title [on/off]",
+      "aliases": "—"
+    },
+    {
+      "id": "slash:/usage",
+      "kind": "slash",
+      "name": "/usage",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/usage",
+      "aliases": "/quota"
+    },
+    {
+      "id": "slash:/voice",
+      "kind": "slash",
+      "name": "/voice",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "/voice",
+      "aliases": "—"
+    },
+    {
+      "id": "keybinding:Default keybindings / Global controls:Esc",
+      "kind": "keybinding",
+      "name": "Default keybindings / Global controls:Esc",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Esc",
+      "action": "cli.escape"
+    },
+    {
+      "id": "keybinding:Default keybindings / Global controls:Ctrl+C",
+      "kind": "keybinding",
+      "name": "Default keybindings / Global controls:Ctrl+C",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+C",
+      "action": "cli.exit"
+    },
+    {
+      "id": "keybinding:Default keybindings / Global controls:Ctrl+D",
+      "kind": "keybinding",
+      "name": "Default keybindings / Global controls:Ctrl+D",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+D",
+      "action": "cli.exit"
+    },
+    {
+      "id": "keybinding:Default keybindings / Global controls:Ctrl+L",
+      "kind": "keybinding",
+      "name": "Default keybindings / Global controls:Ctrl+L",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+L",
+      "action": "cli.clear_screen"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Enter",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Enter",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Enter",
+      "action": "cli.enter"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Shift+Enter / Ctrl+J",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Shift+Enter / Ctrl+J",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Shift+Enter / Ctrl+J",
+      "action": "prompt.insert_newline"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Shift+Tab",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Shift+Tab",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Shift+Tab",
+      "action": "cli.cycle_mode"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+V",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+V",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+V",
+      "action": "edit.paste"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+O",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+O",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+O",
+      "action": "view.toggle_trajectory"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+R",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+R",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+R",
+      "action": "view.review_artifact"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+G",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+G",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+G",
+      "action": "edit.open_editor"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Alt+J",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Alt+J",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Alt+J",
+      "action": "subagent.jump_to_waiting"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+K",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+K",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+K",
+      "action": "subagent.approve_fast"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+A",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+A",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+A",
+      "action": "—"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+E",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+E",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+E",
+      "action": "—"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+_ / Ctrl+Shift+-",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+_ / Ctrl+Shift+-",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+_ / Ctrl+Shift+-",
+      "action": "edit.undo"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+Shift+Z",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+Shift+Z",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+Shift+Z",
+      "action": "edit.redo"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:Ctrl+D",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:Ctrl+D",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Ctrl+D",
+      "action": "—"
+    },
+    {
+      "id": "keybinding:Global controls / Prompt focus keys:F5",
+      "kind": "keybinding",
+      "name": "Global controls / Prompt focus keys:F5",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "F5",
+      "action": "voice.start_dictation"
+    },
+    {
+      "id": "keybinding:Prompt focus keys / Navigation and scrolling:↑ / ↓",
+      "kind": "keybinding",
+      "name": "Prompt focus keys / Navigation and scrolling:↑ / ↓",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "↑ / ↓",
+      "action": "navigation.up / navigation.down"
+    },
+    {
+      "id": "keybinding:Prompt focus keys / Navigation and scrolling:PgUp / Shift+↑",
+      "kind": "keybinding",
+      "name": "Prompt focus keys / Navigation and scrolling:PgUp / Shift+↑",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "PgUp / Shift+↑",
+      "action": "navigation.page_up / navigation.half_page_up"
+    },
+    {
+      "id": "keybinding:Prompt focus keys / Navigation and scrolling:PgDn / Shift+↓",
+      "kind": "keybinding",
+      "name": "Prompt focus keys / Navigation and scrolling:PgDn / Shift+↓",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "PgDn / Shift+↓",
+      "action": "navigation.page_down / navigation.half_page_down"
+    },
+    {
+      "id": "keybinding:Prompt focus keys / Navigation and scrolling:← / →",
+      "kind": "keybinding",
+      "name": "Prompt focus keys / Navigation and scrolling:← / →",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "← / →",
+      "action": "navigation.left / navigation.right"
+    },
+    {
+      "id": "keybinding:Prompt focus keys / Navigation and scrolling:Tab",
+      "kind": "keybinding",
+      "name": "Prompt focus keys / Navigation and scrolling:Tab",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "Tab",
+      "action": "navigation.tab"
+    },
+    {
+      "id": "keybinding:Navigation and scrolling / Tool confirmations:y",
+      "kind": "keybinding",
+      "name": "Navigation and scrolling / Tool confirmations:y",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "y",
+      "action": "confirm.yes"
+    },
+    {
+      "id": "keybinding:Navigation and scrolling / Tool confirmations:n",
+      "kind": "keybinding",
+      "name": "Navigation and scrolling / Tool confirmations:n",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "n",
+      "action": "confirm.no"
+    },
+    {
+      "id": "keybinding:Navigation and scrolling / Tool confirmations:A",
+      "kind": "keybinding",
+      "name": "Navigation and scrolling / Tool confirmations:A",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "key": "A",
+      "action": "—"
+    },
+    {
+      "id": "flag:--mode",
+      "kind": "flag",
+      "name": "--mode",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--mode",
+      "default": "\"\""
+    },
+    {
+      "id": "flag:--model",
+      "kind": "flag",
+      "name": "--model",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--model",
+      "default": "—"
+    },
+    {
+      "id": "flag:--effort",
+      "kind": "flag",
+      "name": "--effort",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--effort",
+      "default": "—"
+    },
+    {
+      "id": "flag:--agent",
+      "kind": "flag",
+      "name": "--agent",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--agent",
+      "default": "—"
+    },
+    {
+      "id": "flag:--add-dir",
+      "kind": "flag",
+      "name": "--add-dir",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--add-dir",
+      "default": "[]"
+    },
+    {
+      "id": "flag:--continue",
+      "kind": "flag",
+      "name": "--continue",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "-c , --continue",
+      "default": "false"
+    },
+    {
+      "id": "flag:--conversation",
+      "kind": "flag",
+      "name": "--conversation",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--conversation",
+      "default": "—"
+    },
+    {
+      "id": "flag:--prompt-interactive",
+      "kind": "flag",
+      "name": "--prompt-interactive",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "-i , --prompt-interactive",
+      "default": "—"
+    },
+    {
+      "id": "flag:--print",
+      "kind": "flag",
+      "name": "--print",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "-p , --print , --prompt",
+      "default": "—"
+    },
+    {
+      "id": "flag:--output-format",
+      "kind": "flag",
+      "name": "--output-format",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--output-format",
+      "default": "text"
+    },
+    {
+      "id": "flag:--input-format",
+      "kind": "flag",
+      "name": "--input-format",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--input-format",
+      "default": "text"
+    },
+    {
+      "id": "flag:--json-schema",
+      "kind": "flag",
+      "name": "--json-schema",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--json-schema",
+      "default": "—"
+    },
+    {
+      "id": "flag:--print-timeout",
+      "kind": "flag",
+      "name": "--print-timeout",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--print-timeout",
+      "default": "0s"
+    },
+    {
+      "id": "flag:--disable-slash-commands",
+      "kind": "flag",
+      "name": "--disable-slash-commands",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--disable-slash-commands",
+      "default": "false"
+    },
+    {
+      "id": "flag:--sandbox",
+      "kind": "flag",
+      "name": "--sandbox",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--sandbox",
+      "default": "false"
+    },
+    {
+      "id": "flag:--dangerously-skip-permissions",
+      "kind": "flag",
+      "name": "--dangerously-skip-permissions",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--dangerously-skip-permissions",
+      "default": "false"
+    },
+    {
+      "id": "flag:--remote-control",
+      "kind": "flag",
+      "name": "--remote-control",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--remote-control",
+      "default": "false"
+    },
+    {
+      "id": "flag:--remote-agent",
+      "kind": "flag",
+      "name": "--remote-agent",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--remote-agent",
+      "default": "false"
+    },
+    {
+      "id": "flag:--project",
+      "kind": "flag",
+      "name": "--project",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--project",
+      "default": "—"
+    },
+    {
+      "id": "flag:--new-project",
+      "kind": "flag",
+      "name": "--new-project",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--new-project",
+      "default": "false"
+    },
+    {
+      "id": "flag:--log-file",
+      "kind": "flag",
+      "name": "--log-file",
+      "source": "https://antigravity.google/docs/cli/reference/",
+      "syntax": "--log-file",
+      "default": "—"
+    },
+    {
+      "id": "acp-flag:--add-dir",
+      "kind": "acp-flag",
+      "name": "--add-dir",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "—"
+    },
+    {
+      "id": "acp-flag:--agent",
+      "kind": "acp-flag",
+      "name": "--agent",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "—"
+    },
+    {
+      "id": "acp-flag:--sandbox",
+      "kind": "acp-flag",
+      "name": "--sandbox",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "false"
+    },
+    {
+      "id": "acp-flag:--dangerously-skip-permissions",
+      "kind": "acp-flag",
+      "name": "--dangerously-skip-permissions",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "false"
+    },
+    {
+      "id": "acp-flag:--process-per-session",
+      "kind": "acp-flag",
+      "name": "--process-per-session",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "false"
+    },
+    {
+      "id": "acp-flag:--ide-mcp-port",
+      "kind": "acp-flag",
+      "name": "--ide-mcp-port",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "—"
+    },
+    {
+      "id": "acp-flag:--login",
+      "kind": "acp-flag",
+      "name": "--login",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "false"
+    },
+    {
+      "id": "acp-flag:--log-file",
+      "kind": "acp-flag",
+      "name": "--log-file",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "—"
+    },
+    {
+      "id": "acp-flag:--disable-telemetry",
+      "kind": "acp-flag",
+      "name": "--disable-telemetry",
+      "source": "https://antigravity.google/docs/ide/extensions/acp",
+      "default": "false"
+    },
+    {
+      "id": "acp-notification:available_commands_update",
+      "kind": "acp-notification",
+      "name": "available_commands_update",
+      "source": "https://agentclientprotocol.com/protocol/slash-commands",
+      "method": "session/update",
+      "observed_date": "2026-11-23",
+      "observed_version": "1.5.14",
+      "observed_behavior": "Can arrive after the session/load response. Invoke an advertised command with session/prompt in the same session."
+    },
+    {
+      "id": "acp-method:session/fork",
+      "kind": "acp-method",
+      "name": "session/fork",
+      "source": "https://antigravity.google/docs/changelog.md",
+      "capability": "sessionCapabilities.fork",
+      "introduced_version": "1.5.23",
+      "observed_date": "2026-12-06",
+      "observed_version": "1.5.25",
+      "observed_behavior": "Whole-session head fork ({ sessionId, cwd, mcpServers } -> distinct sessionId ready for prompts without history replay). Does not cut earlier turns; -32002 on unknown sessionId."
+    },
+    {
+      "id": "json-result:conversation_id",
+      "kind": "json-result",
+      "name": "conversation_id",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:status",
+      "kind": "json-result",
+      "name": "status",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:response",
+      "kind": "json-result",
+      "name": "response",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:error",
+      "kind": "json-result",
+      "name": "error",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:duration_seconds",
+      "kind": "json-result",
+      "name": "duration_seconds",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:num_turns",
+      "kind": "json-result",
+      "name": "num_turns",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:structured_output",
+      "kind": "json-result",
+      "name": "structured_output",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:json_schema",
+      "kind": "json-result",
+      "name": "json_schema",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "json-result:usage",
+      "kind": "json-result",
+      "name": "usage",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "usage:input_tokens",
+      "kind": "usage",
+      "name": "input_tokens",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "usage:output_tokens",
+      "kind": "usage",
+      "name": "output_tokens",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "usage:thinking_tokens",
+      "kind": "usage",
+      "name": "thinking_tokens",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "usage:cache_read_tokens",
+      "kind": "usage",
+      "name": "cache_read_tokens",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "usage:total_tokens",
+      "kind": "usage",
+      "name": "total_tokens",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "stream-event:init",
+      "kind": "stream-event",
+      "name": "init",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "stream-event:step_update",
+      "kind": "stream-event",
+      "name": "step_update",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "stream-event:result",
+      "kind": "stream-event",
+      "name": "result",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:cwd",
+      "kind": "init",
+      "name": "cwd",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:tools",
+      "kind": "init",
+      "name": "tools",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:permission_mode",
+      "kind": "init",
+      "name": "permission_mode",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:model",
+      "kind": "init",
+      "name": "model",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:agent",
+      "kind": "init",
+      "name": "agent",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "init:json_schema",
+      "kind": "init",
+      "name": "json_schema",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:conversation_id",
+      "kind": "step_update",
+      "name": "conversation_id",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:step_index",
+      "kind": "step_update",
+      "name": "step_index",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:state",
+      "kind": "step_update",
+      "name": "state",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:step_type",
+      "kind": "step_update",
+      "name": "step_type",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:tool_name",
+      "kind": "step_update",
+      "name": "tool_name",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:text_delta",
+      "kind": "step_update",
+      "name": "text_delta",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:duration_seconds",
+      "kind": "step_update",
+      "name": "duration_seconds",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:usage",
+      "kind": "step_update",
+      "name": "usage",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:tool_info",
+      "kind": "step_update",
+      "name": "tool_info",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "step_update:subagent_info",
+      "kind": "step_update",
+      "name": "subagent_info",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "input-user:event",
+      "kind": "input-user",
+      "name": "event",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "input-user:message.content",
+      "kind": "input-user",
+      "name": "message.content",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:SUCCESS",
+      "kind": "status",
+      "name": "SUCCESS",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:ERROR",
+      "kind": "status",
+      "name": "ERROR",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:CANCELED",
+      "kind": "status",
+      "name": "CANCELED",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:INTERRUPTED",
+      "kind": "status",
+      "name": "INTERRUPTED",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:INVALID",
+      "kind": "status",
+      "name": "INVALID",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:WAITING",
+      "kind": "status",
+      "name": "WAITING",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "status:RUNNING",
+      "kind": "status",
+      "name": "RUNNING",
+      "source": "https://antigravity.google/docs/cli/headless/"
+    },
+    {
+      "id": "native-command:agents",
+      "kind": "native-command",
+      "name": "agents",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-agents.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:agents:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "agents",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-agents.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:agents:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "agents",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-agents.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:changelog",
+      "kind": "native-command",
+      "name": "changelog",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-changelog.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:changelog:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "changelog",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-changelog.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:changelog:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "changelog",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-changelog.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:install",
+      "kind": "native-command",
+      "name": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:install:--dir",
+      "kind": "native-flag",
+      "name": "--dir",
+      "command": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:install:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:install:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:install:--skip-aliases",
+      "kind": "native-flag",
+      "name": "--skip-aliases",
+      "command": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:install:--skip-path",
+      "kind": "native-flag",
+      "name": "--skip-path",
+      "command": "install",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-install.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp add",
+      "kind": "native-command",
+      "name": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:-H",
+      "kind": "native-flag",
+      "name": "-H",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:-e",
+      "kind": "native-flag",
+      "name": "-e",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:--env",
+      "kind": "native-flag",
+      "name": "--env",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:--header",
+      "kind": "native-flag",
+      "name": "--header",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:-t",
+      "kind": "native-flag",
+      "name": "-t",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp add:--type",
+      "kind": "native-flag",
+      "name": "--type",
+      "command": "mcp add",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-add.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp disable",
+      "kind": "native-command",
+      "name": "mcp disable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-disable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp disable:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mcp disable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-disable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp disable:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mcp disable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-disable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp enable",
+      "kind": "native-command",
+      "name": "mcp enable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-enable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp enable:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mcp enable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-enable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp enable:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mcp enable",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-enable.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp list",
+      "kind": "native-command",
+      "name": "mcp list",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-list.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp list:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mcp list",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-list.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp list:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mcp list",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-list.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp remove",
+      "kind": "native-command",
+      "name": "mcp remove",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-remove.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp remove:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mcp remove",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-remove.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mcp remove:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mcp remove",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp-remove.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mcp",
+      "kind": "native-command",
+      "name": "mcp",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mcp.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mic serve",
+      "kind": "native-command",
+      "name": "mic serve",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mic-serve.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mic serve:--addr",
+      "kind": "native-flag",
+      "name": "--addr",
+      "command": "mic serve",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mic-serve.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mic serve:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "mic serve",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mic-serve.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:mic serve:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "mic serve",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-mic-serve.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:models",
+      "kind": "native-command",
+      "name": "models",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-models.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:models:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "models",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-models.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:models:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "models",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-models.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:plugin",
+      "kind": "native-command",
+      "name": "plugin",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:remote control start",
+      "kind": "native-command",
+      "name": "remote control start",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-start.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control start:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "remote control start",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-start.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control start:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "remote control start",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-start.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control start:--name",
+      "kind": "native-flag",
+      "name": "--name",
+      "command": "remote control start",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-start.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control start:--session",
+      "kind": "native-flag",
+      "name": "--session",
+      "command": "remote control start",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-start.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:remote control status",
+      "kind": "native-command",
+      "name": "remote control status",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-status.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control status:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "remote control status",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-status.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control status:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "remote control status",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-status.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:remote control stop",
+      "kind": "native-command",
+      "name": "remote control stop",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-stop.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control stop:-h",
+      "kind": "native-flag",
+      "name": "-h",
+      "command": "remote control stop",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-stop.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:remote control stop:--help",
+      "kind": "native-flag",
+      "name": "--help",
+      "command": "remote control stop",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control-stop.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:remote control",
+      "kind": "native-command",
+      "name": "remote control",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-remote-control.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--add-dir",
+      "kind": "native-flag",
+      "name": "--add-dir",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--agent",
+      "kind": "native-flag",
+      "name": "--agent",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:-c",
+      "kind": "native-flag",
+      "name": "-c",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--continue",
+      "kind": "native-flag",
+      "name": "--continue",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--conversation",
+      "kind": "native-flag",
+      "name": "--conversation",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--dangerously-skip-permissions",
+      "kind": "native-flag",
+      "name": "--dangerously-skip-permissions",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--disable-slash-commands",
+      "kind": "native-flag",
+      "name": "--disable-slash-commands",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--effort",
+      "kind": "native-flag",
+      "name": "--effort",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:-i",
+      "kind": "native-flag",
+      "name": "-i",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--input-format",
+      "kind": "native-flag",
+      "name": "--input-format",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--json-schema",
+      "kind": "native-flag",
+      "name": "--json-schema",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--log-file",
+      "kind": "native-flag",
+      "name": "--log-file",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--mode",
+      "kind": "native-flag",
+      "name": "--mode",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--model",
+      "kind": "native-flag",
+      "name": "--model",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--new-project",
+      "kind": "native-flag",
+      "name": "--new-project",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--output-format",
+      "kind": "native-flag",
+      "name": "--output-format",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:-p",
+      "kind": "native-flag",
+      "name": "-p",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--print",
+      "kind": "native-flag",
+      "name": "--print",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--print-timeout",
+      "kind": "native-flag",
+      "name": "--print-timeout",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--project",
+      "kind": "native-flag",
+      "name": "--project",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--prompt",
+      "kind": "native-flag",
+      "name": "--prompt",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--prompt-interactive",
+      "kind": "native-flag",
+      "name": "--prompt-interactive",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--remote-control",
+      "kind": "native-flag",
+      "name": "--remote-control",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-flag:root:--sandbox",
+      "kind": "native-flag",
+      "name": "--sandbox",
+      "command": "root",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:update",
+      "kind": "native-command",
+      "name": "update",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-update.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:agent",
+      "kind": "native-command",
+      "name": "agent",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:help",
+      "kind": "native-command",
+      "name": "help",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:mic-serve",
+      "kind": "native-command",
+      "name": "mic-serve",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:plugins",
+      "kind": "native-command",
+      "name": "plugins",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "native-command:remote-control",
+      "kind": "native-command",
+      "name": "remote-control",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-root.txt",
+      "native_version": "1.3.2",
+      "evidence": "native_help"
+    },
+    {
+      "id": "command-syntax:plugin list",
+      "kind": "command-syntax",
+      "name": "plugin list",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin import [source]",
+      "kind": "command-syntax",
+      "name": "plugin import [source]",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin install <target>",
+      "kind": "command-syntax",
+      "name": "plugin install <target>",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin uninstall <name>",
+      "kind": "command-syntax",
+      "name": "plugin uninstall <name>",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin enable <name>",
+      "kind": "command-syntax",
+      "name": "plugin enable <name>",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin disable <name>",
+      "kind": "command-syntax",
+      "name": "plugin disable <name>",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin validate [path]",
+      "kind": "command-syntax",
+      "name": "plugin validate [path]",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin link <mp> <target>",
+      "kind": "command-syntax",
+      "name": "plugin link <mp> <target>",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    },
+    {
+      "id": "command-syntax:plugin help",
+      "kind": "command-syntax",
+      "name": "plugin help",
+      "source": ".scratch/antigravity-reference-20261110/cli-help-plugin.txt",
+      "native_version": "1.3.2"
+    }
+  ]
+}

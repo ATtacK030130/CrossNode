@@ -1,0 +1,50 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {durableLeaseDigest,parseDurableFrame} from '../packages/agent-host/src/durable-runtime.ts';
+import {runtimeShutdownFilename} from '../packages/agent-host/src/runtime-shutdown.ts';
+
+test('a durable worker survives observer loss and reattaches from the committed cursor without replaying a prompt', {timeout:15000},async t=>{
+  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'durable-runtime-worker-'));await fs.chmod(directory,0o700);
+  const lease='c'.repeat(48),digest=durableLeaseDigest(lease),bootstrap=path.join(directory,'runtime-bootstrap.json');
+  const runner=fileURLToPath(new URL('../packages/agent-host/src/persistent-runner.ts',import.meta.url));
+  const command=path.join(directory,'runtime-command-'+lease+'.json'),fake=path.join(directory,'fake.mjs'),log=path.join(directory,'calls.jsonl');
+  const token=path.join(directory,'turn.token'),bridge=path.join(directory,'turn.bridge.json'),mcp=path.join(directory,'turn.mcp.json');
+  await fs.writeFile(token,'a'.repeat(64));await fs.writeFile(bridge,JSON.stringify({endpoint:'http://127.0.0.1:1',token_file:token}));
+  await fs.writeFile(mcp,JSON.stringify({mcpServers:{crossnode:{command:process.execPath,args:['fixture.mjs'],env:{CROSSNODE_BRIDGE_CONFIG:bridge}}}}));
+  await fs.writeFile(bootstrap,JSON.stringify({protocol_version:3,durable:true,control_lease:lease,parent_stdin:false,command_file:command,runtime_directory:directory}),{mode:0o600});
+  await fs.writeFile(fake,`import{createInterface}from'node:readline';import{appendFileSync}from'node:fs';const send=v=>process.stdout.write(JSON.stringify(v)+'\\n');
+createInterface({input:process.stdin}).on('line',line=>{const v=JSON.parse(line);if(v.type==='control_request'){send({type:'control_response',response:{subtype:'success',request_id:v.request_id,response:{}}});return;}if(v.type!=='user')return;appendFileSync(${JSON.stringify(log)},JSON.stringify({pid:process.pid,id:v.uuid})+'\\n');send({type:'system',subtype:'init',session_id:'durable-native'});send({...v,session_id:'durable-native'});setTimeout(()=>{send({type:'assistant',session_id:'durable-native',message:{content:[{type:'text',text:'after-detach'}]}});send({type:'result',subtype:'success',is_error:false,session_id:'durable-native',uuid:'result-'+v.uuid,result:'done'});},350);});`);
+  const worker=spawn(process.execPath,[runner,bootstrap],{cwd:directory,stdio:'ignore',windowsHide:true});
+  let workerClosed=false;worker.once('close',()=>{workerClosed=true;});
+  const readers:ReturnType<typeof spawn>[]=[];
+  t.after(async()=>{for(const reader of readers)reader.stdin?.end();
+    if(!workerClosed){await fs.writeFile(path.join(directory,runtimeShutdownFilename(lease)),JSON.stringify({version:1,lease,action:'close'}),{mode:0o600});
+      for(let i=0;i<100&&!workerClosed;i++)await delay(20);}
+    if(!workerClosed)worker.kill();
+    assert.equal(workerClosed,true,'worker and CLI must close before deleting the private fixture');
+    await fs.rm(directory,{recursive:true,force:true});});
+  let cursor={seq:0,offset:0};const frames:Record<string,any>[]=[];
+  const until=async(fn:()=>boolean)=>{for(let i=0;i<500;i++){if(fn())return;await delay(10);}throw Error('Durable fixture timed out.');};
+  const observe=()=>{
+    const reader=spawn(process.execPath,[runner,'--observe',bootstrap,digest,String(cursor.seq),String(cursor.offset)],{cwd:directory,stdio:['pipe','pipe','pipe'],windowsHide:true});readers.push(reader);
+    let pending='';reader.stdout!.on('data',bytes=>{pending+=bytes;let nl;while((nl=pending.indexOf('\n'))>=0){const line=pending.slice(0,nl);pending=pending.slice(nl+1);if(JSON.parse(line).durable_heartbeat)continue;const parsed=parseDurableFrame(line,digest,cursor);frames.push(parsed.frame);cursor={seq:parsed.seq,offset:parsed.offset};}});return reader;
+  };
+  const first=observe();await until(()=>frames.some(v=>v.type==='crossnode.runtime.ready'));
+  await fs.writeFile(command+'.tmp',JSON.stringify({id:'one',input:{provider:'claude',executable:process.execPath,executable_args:[fake],mcp_config:mcp,prompt:'fixture'}}));await fs.rename(command+'.tmp',command);
+  await until(()=>frames.some(v=>v.type==='crossnode.runtime.accepted'));
+  first.stdin!.end();await new Promise(resolve=>first.once('close',resolve));
+  const detachedCursor={...cursor};await delay(500);assert.equal(workerClosed,false);
+  observe();await until(()=>frames.some(v=>v.type==='crossnode.runtime.done'&&v.id==='one'));
+  assert.ok(cursor.seq>detachedCursor.seq);
+  assert.equal(frames.filter(v=>v.type==='crossnode.runtime.accepted'&&v.id==='one').length,1);
+  assert.equal(frames.filter(v=>v.type==='crossnode.runtime.event'&&v.event.type==='result').length,1);
+  assert.equal((await fs.readFile(log,'utf8')).trim().split('\n').length,1);
+  await fs.writeFile(command+'.tmp',JSON.stringify({id:'one',input:{provider:'claude',executable:process.execPath,executable_args:[fake],mcp_config:mcp,prompt:'same-id-must-not-replay'}}));await fs.rename(command+'.tmp',command);await delay(100);
+  assert.equal((await fs.readFile(log,'utf8')).trim().split('\n').length,1);
+});

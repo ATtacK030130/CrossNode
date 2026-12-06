@@ -1,0 +1,248 @@
+/*
+ * The agent's checklist (TodoWrite / Codex plan). Quiet like the steps around it: the only
+ * colour is the accent on the item being worked on and on finished ticks.
+ */
+.turn-plan {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m, 10px);
+  background: var(--paper);
+}
+/* CCD-style live plan tray docked directly above the composer so the reader can follow progress at all times. */
+.chat-plan-dock {
+  min-width: 0;
+  margin-bottom: -4px;
+}
+.turn-plan[data-docked='1'] {
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.04);
+}
+.turn-plan[data-docked='1'] .turn-plan-head {
+  padding: 8px 12px 8px 10px;
+}
+.turn-plan[data-docked='1'] .turn-plan-body {
+  padding: 0 12px 9px 12px;
+}
+.turn-plan[data-docked='1'] .turn-plan-list {
+  position: relative;
+  max-height: min(216px, 28vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.turn-plan-head-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.turn-plan-head-mark .turn-plan-mark {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+}
+.turn-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 12px 9px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12.5px var(--sans);
+  text-align: start;
+  cursor: pointer;
+}
+.turn-plan-head:hover {
+  color: var(--ink);
+}
+.turn-plan-head:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+.turn-plan-chev {
+  flex: none;
+  color: var(--ink-3);
+}
+.turn-plan-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-plan-count {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.turn-plan-state {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.turn-plan-state[data-tone='interrupted'] {
+  background: var(--saffron-tint);
+  color: var(--saffron-ink);
+}
+.turn-plan-state[data-tone='incomplete'] {
+  background: var(--paper-2);
+  color: var(--ink-3);
+}
+.turn-plan[data-state='interrupted'] {
+  border-color: color-mix(in srgb, var(--saffron) 28%, var(--line));
+}
+.turn-plan-body {
+  padding: 0 12px 10px 12px;
+}
+.turn-plan-note {
+  margin: 0 0 6px;
+  color: var(--ink-3);
+  font: 12.5px/1.6 var(--sans);
+}
+.turn-plan-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.turn-plan-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 3px 0;
+  color: var(--ink);
+  font: 13px/1.55 var(--sans);
+}
+.turn-plan-text {
+  overflow-wrap: anywhere;
+  text-decoration: line-through;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1px;
+}
+.turn-plan-item[data-status='pending'] .turn-plan-text {
+  color: var(--ink-2);
+}
+.turn-plan-item[data-status='completed'] .turn-plan-text {
+  color: var(--ink-3);
+  text-decoration-color: currentColor;
+}
+.turn-plan-item[data-status='interrupted'] .turn-plan-text {
+  color: var(--ink-2);
+}
+.turn-plan-item-tag {
+  display: inline-block;
+  margin-inline-start: 7px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--saffron-tint);
+  color: var(--saffron-ink);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+  vertical-align: 1px;
+}
+
+/* The mark sits on the first text line. */
+.turn-plan-mark {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  overflow: visible;
+}
+.turn-plan-ring {
+  fill: transparent;
+  stroke: var(--ink-3);
+  stroke-width: 1.25;
+  stroke-dasharray: 2.4 2.1;
+  transform-origin: 8px 8px;
+}
+.turn-plan-check {
+  fill: none;
+  stroke: var(--on-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.turn-plan-pause {
+  fill: none;
+  stroke: var(--saffron-ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.turn-plan-item[data-status='in_progress'] .turn-plan-ring,
+.turn-plan-head-mark[data-status='in_progress'] .turn-plan-ring {
+  stroke: var(--persimmon);
+  stroke-width: 1.5;
+  stroke-dasharray: 26 14;
+}
+.turn-plan-item[data-status='interrupted'] .turn-plan-ring,
+.turn-plan-head-mark[data-status='interrupted'] .turn-plan-ring {
+  fill: var(--saffron-tint);
+  stroke: var(--saffron);
+  stroke-width: 1.35;
+  stroke-dasharray: none;
+}
+.turn-plan-item[data-status='interrupted'] .turn-plan-pause,
+.turn-plan-head-mark[data-status='interrupted'] .turn-plan-pause {
+  opacity: 1;
+}
+.turn-plan-item[data-status='completed'] .turn-plan-ring,
+.turn-plan-head-mark[data-status='completed'] .turn-plan-ring {
+  fill: var(--persimmon);
+  stroke: var(--persimmon);
+  stroke-dasharray: none;
+}
+.turn-plan-item[data-status='completed'] .turn-plan-check,
+.turn-plan-head-mark[data-status='completed'] .turn-plan-check {
+  stroke-dashoffset: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Only a live turn's card rises in; history stays still. */
+  .turn-plan[data-live='1'] {
+    animation: conversation-rise 280ms var(--ease) both;
+  }
+  .turn-plan-chev {
+    transition: transform 150ms var(--ease);
+  }
+  .turn-plan-title {
+    animation: conversation-swap 220ms var(--ease) both;
+  }
+  .turn-plan-text {
+    transition: color 240ms var(--ease), text-decoration-color 240ms var(--ease);
+  }
+  .turn-plan-ring {
+    transition: fill 220ms var(--ease), stroke 220ms var(--ease);
+  }
+  /* The tick draws itself after the circle fills. */
+  .turn-plan-check {
+    transition: stroke-dashoffset 260ms var(--ease) 120ms;
+  }
+  .turn-plan[data-live='1'] .turn-plan-item[data-status='in_progress'] .turn-plan-ring,
+  .turn-plan[data-live='1'] .turn-plan-head-mark[data-status='in_progress'] .turn-plan-ring {
+    animation: turn-plan-spin 1.1s linear infinite;
+  }
+  /* Rows added by a plan update arrive softly; existing rows keep still. */
+  .turn-plan[data-live='1'] .turn-plan-item {
+    animation: conversation-swap 240ms var(--ease) both;
+  }
+}
+.turn-plan[data-open='1'] .turn-plan-chev {
+  transform: rotate(90deg);
+}
+
+@keyframes turn-plan-spin {
+  to { transform: rotate(360deg); }
+}

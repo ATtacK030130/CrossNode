@@ -1,0 +1,1759 @@
+{
+  "version": "codex-cli 0.167.0-alpha.4.1",
+  "count": 75,
+  "commands": [
+    {
+      "command": "codex",
+      "args": [],
+      "usage": "codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--remote",
+        "--remote-auth-token-env",
+        "--strict-config",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--ask-for-approval",
+        "--search",
+        "--no-alt-screen",
+        "--no-daemon",
+        "--help",
+        "--version"
+      ],
+      "children": [
+        {
+          "name": "agents",
+          "summary": "Open the agent command center to browse and switch sessions"
+        },
+        {
+          "name": "exec",
+          "summary": "Run Codex non-interactively [aliases: e]"
+        },
+        {
+          "name": "review",
+          "summary": "Run a code review non-interactively"
+        },
+        {
+          "name": "login",
+          "summary": "Manage login"
+        },
+        {
+          "name": "logout",
+          "summary": "Remove stored authentication credentials"
+        },
+        {
+          "name": "mcp",
+          "summary": "Manage external MCP servers for Codex"
+        },
+        {
+          "name": "plugin",
+          "summary": "Manage Codex plugins"
+        },
+        {
+          "name": "app-server",
+          "summary": "[experimental] Run the app server or related tooling"
+        },
+        {
+          "name": "remote-control",
+          "summary": "[experimental] Manage the app-server daemon with remote control enabled"
+        },
+        {
+          "name": "app",
+          "summary": "Launch the Desktop app (opens the app installer if missing)"
+        },
+        {
+          "name": "completion",
+          "summary": "Generate shell completion scripts"
+        },
+        {
+          "name": "update",
+          "summary": "Update Codex to the latest version"
+        },
+        {
+          "name": "doctor",
+          "summary": "Diagnose local Codex installation, config, auth, and runtime health"
+        },
+        {
+          "name": "sandbox",
+          "summary": "Run commands within a Codex-provided sandbox"
+        },
+        {
+          "name": "debug",
+          "summary": "Debugging tools"
+        },
+        {
+          "name": "apply",
+          "summary": "Apply the latest diff produced by Codex agent as a `git apply` to your local"
+        },
+        {
+          "name": "resume",
+          "summary": "Resume a previous interactive session (picker by default; use --last to continue"
+        },
+        {
+          "name": "queue",
+          "summary": "Queue a message for an existing session"
+        },
+        {
+          "name": "archive",
+          "summary": "Archive a saved session by id or session name"
+        },
+        {
+          "name": "delete",
+          "summary": "Permanently delete a saved session by id or session name"
+        },
+        {
+          "name": "migrate-rollouts",
+          "summary": "Inspect or migrate legacy local sessions to paginated thread history"
+        },
+        {
+          "name": "migrate-nfs-db",
+          "summary": "[experimental] Migrate configured SQLite databases to DELETE mode in place"
+        },
+        {
+          "name": "unarchive",
+          "summary": "Unarchive a saved session by id or session name"
+        },
+        {
+          "name": "fork",
+          "summary": "Fork a previous interactive session (picker by default; use --last to fork the"
+        },
+        {
+          "name": "cloud",
+          "summary": "[EXPERIMENTAL] Browse tasks from Codex Cloud and apply changes locally"
+        },
+        {
+          "name": "exec-server",
+          "summary": "[EXPERIMENTAL] Run the standalone exec-server service"
+        },
+        {
+          "name": "features",
+          "summary": "Inspect feature flags"
+        }
+      ]
+    },
+    {
+      "command": "codex agents",
+      "args": [
+        "agents"
+      ],
+      "usage": "codex agents [OPTIONS]",
+      "flags": [
+        "--config",
+        "--no-daemon",
+        "--enable",
+        "--remote",
+        "--disable",
+        "--remote-auth-token-env",
+        "--cd",
+        "--no-alt-screen",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex exec",
+      "args": [
+        "exec"
+      ],
+      "usage": "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--strict-config",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--thread-source",
+        "--cyber-access-program",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--output-schema",
+        "--color",
+        "--json",
+        "--output-last-message",
+        "--help",
+        "--version"
+      ],
+      "children": [
+        {
+          "name": "resume",
+          "summary": "Resume a previous session by id or pick the most recent with --last"
+        },
+        {
+          "name": "fork",
+          "summary": "Fork a previous session by id into a new session"
+        },
+        {
+          "name": "review",
+          "summary": "Run a code review against the current repository"
+        }
+      ]
+    },
+    {
+      "command": "codex exec resume",
+      "args": [
+        "exec",
+        "resume"
+      ],
+      "usage": "codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]",
+      "flags": [
+        "--config",
+        "--last",
+        "--all",
+        "--enable",
+        "--disable",
+        "--image",
+        "--strict-config",
+        "--model",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--worktree",
+        "--thread-source",
+        "--cyber-access-program",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--output-schema",
+        "--json",
+        "--output-last-message",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex exec fork",
+      "args": [
+        "exec",
+        "fork"
+      ],
+      "usage": "codex exec fork [OPTIONS] <SESSION_ID> [PROMPT]",
+      "flags": [
+        "--config",
+        "--image",
+        "--enable",
+        "--disable",
+        "--strict-config",
+        "--model",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--worktree",
+        "--thread-source",
+        "--cyber-access-program",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--output-schema",
+        "--json",
+        "--output-last-message",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex exec review",
+      "args": [
+        "exec",
+        "review"
+      ],
+      "usage": "codex exec review [OPTIONS] [PROMPT]",
+      "flags": [
+        "--config",
+        "--uncommitted",
+        "--base",
+        "--enable",
+        "--commit",
+        "--disable",
+        "--strict-config",
+        "--title",
+        "--model",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--worktree",
+        "--thread-source",
+        "--cyber-access-program",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--output-schema",
+        "--json",
+        "--output-last-message",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex review",
+      "args": [
+        "review"
+      ],
+      "usage": "codex review [OPTIONS] [PROMPT]",
+      "flags": [
+        "--config",
+        "--strict-config",
+        "--enable",
+        "--uncommitted",
+        "--base",
+        "--disable",
+        "--commit",
+        "--title",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex login",
+      "args": [
+        "login"
+      ],
+      "usage": "codex login [OPTIONS] [COMMAND]",
+      "flags": [
+        "--config",
+        "--with-api-key",
+        "--enable",
+        "--with-access-token",
+        "--disable",
+        "--device-auth",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "status",
+          "summary": "Show login status"
+        }
+      ]
+    },
+    {
+      "command": "codex login status",
+      "args": [
+        "login",
+        "status"
+      ],
+      "usage": "codex login status [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex logout",
+      "args": [
+        "logout"
+      ],
+      "usage": "codex logout [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp",
+      "args": [
+        "mcp"
+      ],
+      "usage": "codex mcp [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "list",
+          "summary": ""
+        },
+        {
+          "name": "get",
+          "summary": ""
+        },
+        {
+          "name": "add",
+          "summary": ""
+        },
+        {
+          "name": "remove",
+          "summary": ""
+        },
+        {
+          "name": "login",
+          "summary": ""
+        },
+        {
+          "name": "logout",
+          "summary": ""
+        }
+      ]
+    },
+    {
+      "command": "codex mcp list",
+      "args": [
+        "mcp",
+        "list"
+      ],
+      "usage": "codex mcp list [OPTIONS]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp get",
+      "args": [
+        "mcp",
+        "get"
+      ],
+      "usage": "codex mcp get [OPTIONS] <NAME>",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp add",
+      "args": [
+        "mcp",
+        "add"
+      ],
+      "usage": "codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)",
+      "flags": [
+        "--config",
+        "--env",
+        "--enable",
+        "--url",
+        "--bearer-token-env-var",
+        "--disable",
+        "--oauth-client-id",
+        "--oauth-client-secret",
+        "--oauth-client-registration",
+        "--oauth-resource",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp remove",
+      "args": [
+        "mcp",
+        "remove"
+      ],
+      "usage": "codex mcp remove [OPTIONS] <NAME>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp login",
+      "args": [
+        "mcp",
+        "login"
+      ],
+      "usage": "codex mcp login [OPTIONS] <NAME>",
+      "flags": [
+        "--config",
+        "--no-browser",
+        "--enable",
+        "--scopes",
+        "--disable",
+        "--oauth-client-registration",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex mcp logout",
+      "args": [
+        "mcp",
+        "logout"
+      ],
+      "usage": "codex mcp logout [OPTIONS] <NAME>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin",
+      "args": [
+        "plugin"
+      ],
+      "usage": "codex plugin [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "add",
+          "summary": "Install a plugin from a configured or remote marketplace"
+        },
+        {
+          "name": "list",
+          "summary": "List plugins available from configured and remote marketplaces"
+        },
+        {
+          "name": "marketplace",
+          "summary": "Add, list, upgrade, or remove configured plugin marketplaces"
+        },
+        {
+          "name": "remove",
+          "summary": "Uninstall a plugin and remove its local cache"
+        }
+      ]
+    },
+    {
+      "command": "codex plugin add",
+      "args": [
+        "plugin",
+        "add"
+      ],
+      "usage": "codex plugin add [OPTIONS] <PLUGIN[@MARKETPLACE]>",
+      "flags": [
+        "--config",
+        "--marketplace",
+        "--enable",
+        "--json",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin list",
+      "args": [
+        "plugin",
+        "list"
+      ],
+      "usage": "codex plugin list [OPTIONS]",
+      "flags": [
+        "--config",
+        "--marketplace",
+        "--enable",
+        "--json",
+        "--available",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin marketplace",
+      "args": [
+        "plugin",
+        "marketplace"
+      ],
+      "usage": "codex plugin marketplace [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "add",
+          "summary": "Add a local or Git marketplace to the configured marketplace sources"
+        },
+        {
+          "name": "list",
+          "summary": "List plugin marketplaces Codex is currently considering and their roots"
+        },
+        {
+          "name": "upgrade",
+          "summary": "Refresh configured Git marketplace snapshots"
+        },
+        {
+          "name": "remove",
+          "summary": "Remove a configured marketplace source by name"
+        }
+      ]
+    },
+    {
+      "command": "codex plugin marketplace add",
+      "args": [
+        "plugin",
+        "marketplace",
+        "add"
+      ],
+      "usage": "codex plugin marketplace add [OPTIONS] <SOURCE>",
+      "flags": [
+        "--config",
+        "--ref",
+        "--enable",
+        "--sparse",
+        "--disable",
+        "--json",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin marketplace list",
+      "args": [
+        "plugin",
+        "marketplace",
+        "list"
+      ],
+      "usage": "codex plugin marketplace list [OPTIONS]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin marketplace upgrade",
+      "args": [
+        "plugin",
+        "marketplace",
+        "upgrade"
+      ],
+      "usage": "codex plugin marketplace upgrade [OPTIONS] [MARKETPLACE_NAME]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin marketplace remove",
+      "args": [
+        "plugin",
+        "marketplace",
+        "remove"
+      ],
+      "usage": "codex plugin marketplace remove [OPTIONS] <MARKETPLACE_NAME>",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex plugin remove",
+      "args": [
+        "plugin",
+        "remove"
+      ],
+      "usage": "codex plugin remove [OPTIONS] <PLUGIN[@MARKETPLACE]>",
+      "flags": [
+        "--config",
+        "--marketplace",
+        "--enable",
+        "--json",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server",
+      "args": [
+        "app-server"
+      ],
+      "usage": "codex app-server [OPTIONS] [COMMAND]",
+      "flags": [
+        "--config",
+        "--startup-sign-out",
+        "--enable",
+        "--print-startup-config",
+        "--disable",
+        "--startup-client-info",
+        "--cloud-skills-snapshot",
+        "--code-mode-host",
+        "--strict-config",
+        "--listen",
+        "--stdio",
+        "--analytics-default-enabled",
+        "--ws-auth",
+        "--ws-token-file",
+        "--ws-token-sha256",
+        "--ws-shared-secret-file",
+        "--ws-issuer",
+        "--ws-audience",
+        "--ws-max-clock-skew-seconds",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "daemon",
+          "summary": "Manage the local app-server daemon"
+        },
+        {
+          "name": "proxy",
+          "summary": "Proxy stdio bytes to the running app-server control socket"
+        },
+        {
+          "name": "generate-ts",
+          "summary": "[experimental] Generate TypeScript bindings for the app server protocol"
+        },
+        {
+          "name": "generate-json-schema",
+          "summary": "[experimental] Generate JSON Schema for the app server protocol"
+        }
+      ]
+    },
+    {
+      "command": "codex app-server daemon",
+      "args": [
+        "app-server",
+        "daemon"
+      ],
+      "usage": "codex app-server daemon [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "bootstrap",
+          "summary": "Install durable local app-server management for SSH-driven use"
+        },
+        {
+          "name": "start",
+          "summary": "Start the local app server daemon if it is not already running"
+        },
+        {
+          "name": "restart",
+          "summary": "Restart the local app server daemon"
+        },
+        {
+          "name": "update",
+          "summary": "Update the daemon package (may interrupt running work)"
+        },
+        {
+          "name": "enable-remote-control",
+          "summary": "Enable remote control for future starts and a currently running managed"
+        },
+        {
+          "name": "disable-remote-control",
+          "summary": "Disable remote control for future starts and a currently running managed"
+        },
+        {
+          "name": "stop",
+          "summary": "Stop the local app server daemon"
+        },
+        {
+          "name": "version",
+          "summary": "Print local CLI and running app-server versions as JSON"
+        }
+      ]
+    },
+    {
+      "command": "codex app-server daemon bootstrap",
+      "args": [
+        "app-server",
+        "daemon",
+        "bootstrap"
+      ],
+      "usage": "codex app-server daemon bootstrap [OPTIONS]",
+      "flags": [
+        "--config",
+        "--remote-control",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon start",
+      "args": [
+        "app-server",
+        "daemon",
+        "start"
+      ],
+      "usage": "codex app-server daemon start [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon restart",
+      "args": [
+        "app-server",
+        "daemon",
+        "restart"
+      ],
+      "usage": "codex app-server daemon restart [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon update",
+      "args": [
+        "app-server",
+        "daemon",
+        "update"
+      ],
+      "usage": "codex app-server daemon update [OPTIONS]",
+      "flags": [
+        "--config",
+        "--from-cli",
+        "--enable",
+        "--yes",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon enable-remote-control",
+      "args": [
+        "app-server",
+        "daemon",
+        "enable-remote-control"
+      ],
+      "usage": "codex app-server daemon enable-remote-control [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon disable-remote-control",
+      "args": [
+        "app-server",
+        "daemon",
+        "disable-remote-control"
+      ],
+      "usage": "codex app-server daemon disable-remote-control [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon stop",
+      "args": [
+        "app-server",
+        "daemon",
+        "stop"
+      ],
+      "usage": "codex app-server daemon stop [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server daemon version",
+      "args": [
+        "app-server",
+        "daemon",
+        "version"
+      ],
+      "usage": "codex app-server daemon version [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server proxy",
+      "args": [
+        "app-server",
+        "proxy"
+      ],
+      "usage": "codex app-server proxy [OPTIONS]",
+      "flags": [
+        "--config",
+        "--sock",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server generate-ts",
+      "args": [
+        "app-server",
+        "generate-ts"
+      ],
+      "usage": "codex app-server generate-ts [OPTIONS] --out <DIR>",
+      "flags": [
+        "--config",
+        "--out",
+        "--enable",
+        "--prettier",
+        "--disable",
+        "--experimental",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app-server generate-json-schema",
+      "args": [
+        "app-server",
+        "generate-json-schema"
+      ],
+      "usage": "codex app-server generate-json-schema [OPTIONS] --out <DIR>",
+      "flags": [
+        "--config",
+        "--out",
+        "--enable",
+        "--experimental",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex remote-control",
+      "args": [
+        "remote-control"
+      ],
+      "usage": "codex remote-control [OPTIONS] [COMMAND]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--no-daemon",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "start",
+          "summary": "Start the app-server daemon with remote control enabled"
+        },
+        {
+          "name": "stop",
+          "summary": "Stop the app-server daemon"
+        },
+        {
+          "name": "pair",
+          "summary": "Create and print a short-lived manual pairing code"
+        }
+      ]
+    },
+    {
+      "command": "codex remote-control start",
+      "args": [
+        "remote-control",
+        "start"
+      ],
+      "usage": "codex remote-control start [OPTIONS]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex remote-control stop",
+      "args": [
+        "remote-control",
+        "stop"
+      ],
+      "usage": "codex remote-control stop [OPTIONS]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex remote-control pair",
+      "args": [
+        "remote-control",
+        "pair"
+      ],
+      "usage": "codex remote-control pair [OPTIONS]",
+      "flags": [
+        "--config",
+        "--json",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex app",
+      "args": [
+        "app"
+      ],
+      "usage": "codex app [OPTIONS] [PATH]",
+      "flags": [
+        "--config",
+        "--download-url",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex completion",
+      "args": [
+        "completion"
+      ],
+      "usage": "codex completion [OPTIONS] [SHELL]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex update",
+      "args": [
+        "update"
+      ],
+      "usage": "codex update [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex doctor",
+      "args": [
+        "doctor"
+      ],
+      "usage": "codex doctor [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--json",
+        "--disable",
+        "--network-only",
+        "--summary",
+        "--all",
+        "--no-color",
+        "--ascii",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex sandbox",
+      "args": [
+        "sandbox"
+      ],
+      "usage": "codex sandbox [OPTIONS] [COMMAND]... [COMMAND]",
+      "flags": [
+        "--config",
+        "--sandbox-state-json",
+        "--enable",
+        "--sandbox-state-readable-root",
+        "--disable",
+        "--sandbox-state-disable-network",
+        "--permission-profile",
+        "--profile",
+        "--cd",
+        "--include-managed-config",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "uninstall",
+          "summary": "Remove the legacy Windows sandbox's machine-wide accounts and network rules"
+        }
+      ]
+    },
+    {
+      "command": "codex sandbox uninstall",
+      "args": [
+        "sandbox",
+        "uninstall"
+      ],
+      "usage": "codex sandbox uninstall [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex debug",
+      "args": [
+        "debug"
+      ],
+      "usage": "codex debug [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "models",
+          "summary": "Render the raw model catalog as JSON"
+        },
+        {
+          "name": "app-server",
+          "summary": "Tooling: helps debug the app server"
+        },
+        {
+          "name": "prompt-input",
+          "summary": "Render the model-visible prompt input list as JSON"
+        }
+      ]
+    },
+    {
+      "command": "codex debug models",
+      "args": [
+        "debug",
+        "models"
+      ],
+      "usage": "codex debug models [OPTIONS]",
+      "flags": [
+        "--bundled",
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex debug app-server",
+      "args": [
+        "debug",
+        "app-server"
+      ],
+      "usage": "codex debug app-server [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "send-message-v2",
+          "summary": ""
+        }
+      ]
+    },
+    {
+      "command": "codex debug app-server send-message-v2",
+      "args": [
+        "debug",
+        "app-server",
+        "send-message-v2"
+      ],
+      "usage": "codex debug app-server send-message-v2 [OPTIONS] <USER_MESSAGE>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex debug prompt-input",
+      "args": [
+        "debug",
+        "prompt-input"
+      ],
+      "usage": "codex debug prompt-input [OPTIONS] [PROMPT]",
+      "flags": [
+        "--config",
+        "--image",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex apply",
+      "args": [
+        "apply"
+      ],
+      "usage": "codex apply [OPTIONS] <TASK_ID>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex resume",
+      "args": [
+        "resume"
+      ],
+      "usage": "codex resume [OPTIONS] [SESSION_ID] [PROMPT]",
+      "flags": [
+        "--last",
+        "--config",
+        "--all",
+        "--enable",
+        "--disable",
+        "--include-non-interactive",
+        "--remote",
+        "--remote-auth-token-env",
+        "--strict-config",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--ask-for-approval",
+        "--search",
+        "--no-alt-screen",
+        "--no-daemon",
+        "--help",
+        "--version"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex queue",
+      "args": [
+        "queue"
+      ],
+      "usage": "codex queue [OPTIONS] --thread <THREAD> --message <TEXT>",
+      "flags": [
+        "--thread",
+        "--enable",
+        "--message",
+        "--disable",
+        "--resume",
+        "--remote",
+        "--remote-auth-token-env",
+        "--profile",
+        "--strict-config",
+        "--config",
+        "--help",
+        "--cd"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex archive",
+      "args": [
+        "archive"
+      ],
+      "usage": "codex archive [OPTIONS] <SESSION>",
+      "flags": [
+        "--remote",
+        "--enable",
+        "--remote-auth-token-env",
+        "--disable",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--strict-config",
+        "--config",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex delete",
+      "args": [
+        "delete"
+      ],
+      "usage": "codex delete [OPTIONS] <SESSION>",
+      "flags": [
+        "--remote",
+        "--enable",
+        "--remote-auth-token-env",
+        "--disable",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--strict-config",
+        "--config",
+        "--force",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex migrate-rollouts",
+      "args": [
+        "migrate-rollouts"
+      ],
+      "usage": "codex migrate-rollouts [OPTIONS]",
+      "flags": [
+        "--apply",
+        "--config",
+        "--enable",
+        "--thread",
+        "--disable",
+        "--max-mib-per-second",
+        "--json",
+        "--verbose",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex migrate-nfs-db",
+      "args": [
+        "migrate-nfs-db"
+      ],
+      "usage": "codex migrate-nfs-db [OPTIONS]",
+      "flags": [
+        "--config",
+        "--staging-dir",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex unarchive",
+      "args": [
+        "unarchive"
+      ],
+      "usage": "codex unarchive [OPTIONS] <SESSION>",
+      "flags": [
+        "--remote",
+        "--enable",
+        "--remote-auth-token-env",
+        "--disable",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--strict-config",
+        "--config",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex fork",
+      "args": [
+        "fork"
+      ],
+      "usage": "codex fork [OPTIONS] [SESSION_ID] [PROMPT]",
+      "flags": [
+        "--config",
+        "--last",
+        "--all",
+        "--enable",
+        "--disable",
+        "--remote",
+        "--remote-auth-token-env",
+        "--strict-config",
+        "--image",
+        "--model",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--sandbox",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--cd",
+        "--worktree",
+        "--add-dir",
+        "--ask-for-approval",
+        "--search",
+        "--no-alt-screen",
+        "--no-daemon",
+        "--help",
+        "--version"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex cloud",
+      "args": [
+        "cloud"
+      ],
+      "usage": "codex cloud [OPTIONS] [COMMAND]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help",
+        "--version"
+      ],
+      "children": [
+        {
+          "name": "exec",
+          "summary": "Submit a new Codex Cloud task without launching the TUI"
+        },
+        {
+          "name": "status",
+          "summary": "Show the status of a Codex Cloud task"
+        },
+        {
+          "name": "list",
+          "summary": "List Codex Cloud tasks"
+        },
+        {
+          "name": "apply",
+          "summary": "Apply the diff for a Codex Cloud task locally"
+        },
+        {
+          "name": "diff",
+          "summary": "Show the unified diff for a Codex Cloud task"
+        }
+      ]
+    },
+    {
+      "command": "codex cloud exec",
+      "args": [
+        "cloud",
+        "exec"
+      ],
+      "usage": "codex cloud exec [OPTIONS] --env <ENV_ID> [QUERY]",
+      "flags": [
+        "--config",
+        "--env",
+        "--attempts",
+        "--enable",
+        "--branch",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex cloud status",
+      "args": [
+        "cloud",
+        "status"
+      ],
+      "usage": "codex cloud status [OPTIONS] <TASK_ID>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex cloud list",
+      "args": [
+        "cloud",
+        "list"
+      ],
+      "usage": "codex cloud list [OPTIONS]",
+      "flags": [
+        "--config",
+        "--env",
+        "--enable",
+        "--limit",
+        "--cursor",
+        "--disable",
+        "--json",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex cloud apply",
+      "args": [
+        "cloud",
+        "apply"
+      ],
+      "usage": "codex cloud apply [OPTIONS] <TASK_ID>",
+      "flags": [
+        "--attempt",
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex cloud diff",
+      "args": [
+        "cloud",
+        "diff"
+      ],
+      "usage": "codex cloud diff [OPTIONS] <TASK_ID>",
+      "flags": [
+        "--attempt",
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex exec-server",
+      "args": [
+        "exec-server"
+      ],
+      "usage": "codex exec-server [OPTIONS] [COMMAND]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--strict-config",
+        "--disable",
+        "--linux-sandbox-pid-namespace",
+        "--proxy-private-ips-via-upstream",
+        "--concurrent-requests",
+        "--listen",
+        "--ws-auth",
+        "--ws-token-file",
+        "--ws-token-sha256",
+        "--ws-shared-secret-file",
+        "--ws-issuer",
+        "--ws-audience",
+        "--ws-max-clock-skew-seconds",
+        "--remote",
+        "--remote-transport",
+        "--environment-id",
+        "--name",
+        "--use-agent-identity-auth",
+        "--executor-credential-stdin",
+        "--aws-sigv4",
+        "--aws-profile",
+        "--aws-region",
+        "--aws-service",
+        "--exit-on-stdin-close",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "forward",
+          "summary": "Register an existing WebSocket exec-server as a remote environment"
+        }
+      ]
+    },
+    {
+      "command": "codex exec-server forward",
+      "args": [
+        "exec-server",
+        "forward"
+      ],
+      "usage": "codex exec-server forward [OPTIONS] --remote <URL> --environment-id <ID> --connect <URL>",
+      "flags": [
+        "--config",
+        "--connect",
+        "--enable",
+        "--strict-config",
+        "--disable",
+        "--linux-sandbox-pid-namespace",
+        "--proxy-private-ips-via-upstream",
+        "--remote",
+        "--remote-transport",
+        "--environment-id",
+        "--name",
+        "--use-agent-identity-auth",
+        "--executor-credential-stdin",
+        "--aws-sigv4",
+        "--aws-profile",
+        "--aws-region",
+        "--aws-service",
+        "--exit-on-stdin-close",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex features",
+      "args": [
+        "features"
+      ],
+      "usage": "codex features [OPTIONS] <COMMAND>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": [
+        {
+          "name": "list",
+          "summary": "List known features with their stage and effective state"
+        },
+        {
+          "name": "enable",
+          "summary": "Enable a feature in config.toml"
+        },
+        {
+          "name": "disable",
+          "summary": "Disable a feature in config.toml"
+        }
+      ]
+    },
+    {
+      "command": "codex features list",
+      "args": [
+        "features",
+        "list"
+      ],
+      "usage": "codex features list [OPTIONS]",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex features enable",
+      "args": [
+        "features",
+        "enable"
+      ],
+      "usage": "codex features enable [OPTIONS] <FEATURE>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    },
+    {
+      "command": "codex features disable",
+      "args": [
+        "features",
+        "disable"
+      ],
+      "usage": "codex features disable [OPTIONS] <FEATURE>",
+      "flags": [
+        "--config",
+        "--enable",
+        "--disable",
+        "--help"
+      ],
+      "children": []
+    }
+  ],
+  "captured_date": "2026-11-13",
+  "scope": "Recursive advertised non-help commands and long flags, from --help only. Aliases remain in child summaries; no action command was invoked.",
+  "verification": "help_only"
+}

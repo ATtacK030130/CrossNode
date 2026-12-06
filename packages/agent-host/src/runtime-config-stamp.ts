@@ -1,0 +1,156 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { executionHome } from './native-config.ts';
+import type { RuntimeSettings } from './runtime-settings.ts';
+import { codexConfigurationScopeSnapshot } from './codex-config-scope.ts';
+
+type RuntimeConfigurationInput = {
+  provider: 'codex' | 'claude' | 'dsh' | 'antigravity';
+  executable: string;
+  executable_args?: string[];
+  model?: string;
+  native_controls?: {permission_mode?: string};
+  native_cwd?: string;
+  runtime?: RuntimeSettings;
+};
+
+/** The same project/managed/environment boundary applies to ordinary reuse,
+ * inference changes, maintenance reads and prewarm claims. Only file metadata
+ * and a digest of the explicitly selected environment remain in memory. */
+export async function claudeConfigurationScopeSnapshot(input: RuntimeConfigurationInput): Promise<{
+  stamp: string;
+  hasProjectSettings: boolean;
+}> {
+  const files = new Set<string>();
+  const projectFiles = new Set<string>();
+  if (input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only' && input.native_cwd) {
+    const native = input.runtime?.native_config;
+    const userDirectory = path.resolve(native?.kind === 'claude' ? native.config_dir : path.join(executionHome().directory, '.claude'));
+    let directory = path.resolve(input.native_cwd);
+    for (;;) {
+      const settingsDirectory = path.join(directory, '.claude');
+      for (const name of ['settings.json', 'settings.local.json']) {
+        const file = path.join(settingsDirectory, name);
+        files.add(file);
+        if (settingsDirectory !== userDirectory) projectFiles.add(file);
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+  }
+  const managed = process.platform === 'win32'
+    ? path.join(process.env.PROGRAMFILES ?? 'C:\\Program Files', 'ClaudeCode')
+    : process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode' : '/etc/claude-code';
+  files.add(path.join(managed, 'managed-settings.json'));
+  const parts = path.join(managed, 'managed-settings.d');
+  files.add(parts);
+  try {
+    for (const name of await fs.readdir(parts)) if (name.endsWith('.json')) files.add(path.join(parts, name));
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const metadata = await configurationMetadata(files);
+  const environment = [...(input.runtime?.environment_keys ?? [])].sort().map(key => [key, process.env[key] ?? null]);
+  return {
+    stamp: createHash('sha256').update(JSON.stringify({ metadata, environment })).digest('hex'),
+    hasProjectSettings: metadata.some(item => projectFiles.has(item[0]) && item[1] !== 'missing'),
+  };
+}
+
+async function configurationMetadata(files: Set<string>): Promise<string[][]> {
+  return Promise.all([...files].sort().map(async filename => {
+    try {
+      const link = await fs.lstat(filename, { bigint: true });
+      const stat = link.isSymbolicLink() ? await fs.stat(filename, { bigint: true }) : link;
+      return [filename, link.ino, link.mtimeNs, link.ctimeNs, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [filename, 'missing'];
+      throw new Error('Native runtime configuration metadata is unavailable.');
+    }
+  }));
+}
+
+/** Metadata only. No credentials or native session/history contents are read or emitted. */
+export async function runtimeConfigurationStamp(input: RuntimeConfigurationInput): Promise<string> {
+  return (await runtimeConfigurationSnapshot(input)).stamp;
+}
+
+/** Claude may refresh credentials while initializing. All other metadata must
+ * remain unchanged before that one initialization boundary can be rebased. */
+export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationInput): Promise<{
+  stamp: string;
+  startupInvariantStamp: string;
+  inferenceInvariantStamp: string;
+}> {
+  const files = new Set<string>();
+  let claudeCredentials: string | undefined;
+  if (path.isAbsolute(input.executable)) files.add(input.executable);
+  for (const arg of input.executable_args ?? []) if (path.isAbsolute(arg)) files.add(arg);
+  const native = input.runtime?.native_config;
+  const home = executionHome().directory;
+  if (input.provider === 'codex') {
+    // User/profile/auth/project/system candidates share the same scope used by
+    // resident configuration and model reads. Managed non-file sources are
+    // additionally compared through the app-server's public read interfaces.
+  } else if (input.provider === 'claude') {
+    const directory = native?.kind === 'claude' ? native.config_dir : path.join(home, '.claude');
+    claudeCredentials = path.join(directory, '.credentials.json');
+    for (const name of ['settings.json', 'settings.local.json', '.credentials.json'])
+      files.add(path.join(directory, name));
+  } else if (input.provider === 'antigravity') {
+    const directory = native?.kind === 'antigravity' && native.gemini_dir ? native.gemini_dir : path.join(home, '.gemini');
+    const application = native?.kind === 'antigravity' ? native.app_data_dir ?? 'crossnode' : 'crossnode';
+    files.add(path.join(directory, application, 'settings.json'));
+  } else if (native?.kind === 'dsh') {
+    if (native.provider_file) files.add(native.provider_file);
+    if (native.home) {
+      const profile = path.join(native.home, 'profiles', native.profile ?? 'web');
+      for (const name of ['cordis.yml', 'cordis.patch.yml']) files.add(path.join(profile, name));
+      files.add(path.join(native.home, '.credentials.yaml'));
+    }
+  }
+  const [metadata, claudeScope, codexScope] = await Promise.all([
+    configurationMetadata(files),
+    input.provider === 'claude' ? claudeConfigurationScopeSnapshot(input) : undefined,
+    input.provider === 'codex' ? codexConfigurationScopeSnapshot(input) : undefined,
+  ]);
+  const stamp = (metadata: string[][], inferenceInvariant = false) => createHash('sha256')
+    .update(
+      JSON.stringify({
+        provider: input.provider,
+        executable: input.executable,
+        executable_args: input.executable_args ?? [],
+        model: inferenceInvariant && input.provider !== 'dsh' ? undefined : input.model,
+        // Ordinary native modes change per turn. Only changing the loaded
+        // native/compatibility tool surface requires a process replacement.
+        native_tool_surface: !!input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only',
+        native_cwd: input.native_cwd,
+        runtime: inferenceInvariant && input.runtime
+          ? {
+              ...input.runtime,
+              reasoning_effort: input.provider === 'dsh' ? input.runtime.reasoning_effort : undefined,
+              // Codex hard-disables features.multi_agent at startup when policy === 'off',
+              // so crossing off <-> non-off replaces the resident app-server while balanced <-> aggressive stays in-place.
+              subagent_policy:
+                input.provider === 'codex'
+                  ? (input.runtime.subagent_policy === 'off' ? 'off' : 'enabled')
+                  : undefined,
+            }
+          : input.runtime,
+        metadata,
+        claude_scope: claudeScope?.stamp,
+        codex_scope: codexScope?.stamp,
+      }),
+    )
+    .digest('hex');
+  const full = stamp(metadata);
+  return {
+    stamp: full,
+    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh'].includes(input.provider)
+      ? stamp(metadata, true)
+      : full,
+    startupInvariantStamp: claudeCredentials
+      ? stamp(metadata.filter(item => item[0] !== claudeCredentials))
+      : full,
+  };
+}

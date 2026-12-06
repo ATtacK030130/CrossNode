@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "extension_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "arguments": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    }
+  },
+  "required": [
+    "extension_id",
+    "tool",
+    "arguments",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

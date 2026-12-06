@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "operation_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "response_detail": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
+      ]
+    }
+  },
+  "required": [
+    "operation_id"
+  ],
+  "additionalProperties": false
+}

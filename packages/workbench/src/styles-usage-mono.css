@@ -1,0 +1,595 @@
+/* Token usage · mono instrument (iceberg + punch card).
+   Design tokens from usage-chart-mono-design.md §4, mapped onto Crossnode's graphite theme:
+   ink is the only data colour; the accent is reserved for the hovered / focused item. */
+.um-scope {
+  --um-panel: var(--paper);
+  --um-ink: var(--ink);
+  --um-ink-2: var(--ink-2);
+  --um-muted: var(--ink-3);
+  --um-rule: var(--line-2);
+  --um-grid: var(--line);
+  --um-band: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  --um-accent: #d4412c;
+}
+
+:root[data-theme='dark'] .um-scope {
+  --um-band: color-mix(in srgb, var(--ink) 6%, transparent);
+  --um-accent: #f2634d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .um-scope {
+    --um-band: color-mix(in srgb, var(--ink) 6%, transparent);
+    --um-accent: #f2634d;
+  }
+}
+
+.um-panel {
+  background: var(--um-panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  padding: 24px 26px 20px;
+  color: var(--um-ink);
+  min-width: 0;
+}
+
+.um-measure {
+  width: 100%;
+}
+
+/* ---- stat strip ---- */
+.um-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1.5px solid var(--um-ink);
+}
+
+.um-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 16px 4px 0;
+}
+
+.um-stat + .um-stat {
+  padding-left: 16px;
+  border-left: 1px solid var(--um-rule);
+}
+
+.um-k {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--um-muted);
+}
+
+.um-stat b {
+  font: 500 26px/1.1 var(--mono);
+  letter-spacing: -0.02em;
+  color: var(--um-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.um-stat b.um-stat-name {
+  padding: 4px 0 2px;
+  font: 650 18px/1.2 var(--sans);
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.um-s {
+  font-size: 11.5px;
+  color: var(--um-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- section heads ---- */
+.um-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin: 30px 0 8px;
+}
+
+.um-sec-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--um-ink);
+}
+
+.um-sec-head p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--um-muted);
+}
+
+.um-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 11.5px;
+  color: var(--um-ink-2);
+}
+
+.um-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.um-sw {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+}
+
+.um-sw.solid {
+  background: var(--um-ink);
+}
+
+.um-sw.hatch {
+  border: 1px solid var(--um-ink-2);
+  background: repeating-linear-gradient(45deg, var(--um-ink-2) 0 1.2px, transparent 1.2px 3.6px);
+}
+
+.um-size-legend {
+  display: block;
+  overflow: visible;
+}
+
+.um-note {
+  margin: 0;
+  padding: 14px 0;
+  font-size: 12px;
+  color: var(--um-muted);
+  border-top: 1px solid var(--um-rule);
+  border-bottom: 1px solid var(--um-rule);
+}
+
+/* ---- charts ---- */
+.um-scroll {
+  overflow-x: auto;
+}
+
+.um-chart {
+  display: block;
+  width: 100%;
+  min-width: 600px;
+  height: auto;
+  overflow: visible;
+  touch-action: pan-y;
+}
+
+.um-grid {
+  stroke: var(--um-grid);
+  stroke-width: 1;
+}
+
+.um-water {
+  stroke: var(--um-ink);
+  stroke-width: 1.2;
+}
+
+.um-rest {
+  fill: var(--um-panel);
+  stroke: var(--um-muted);
+  stroke-width: 1;
+}
+
+.um-bar.fresh {
+  fill: var(--um-ink);
+}
+
+.um-bar.fresh.on {
+  fill: var(--um-accent);
+}
+
+.um-bar.cache {
+  stroke: var(--um-ink-2);
+  stroke-width: 1;
+}
+
+.um-bar.cache.on {
+  stroke: var(--um-accent);
+}
+
+.um-hatch-bg {
+  fill: var(--um-panel);
+}
+
+.um-hatch-line {
+  stroke: var(--um-ink-2);
+  stroke-width: 1.2;
+}
+
+.um-hatch-line.hot {
+  stroke: var(--um-accent);
+}
+
+.um-dot {
+  fill: var(--um-ink);
+  transition: opacity 140ms ease;
+}
+
+.um-dot.on {
+  fill: var(--um-accent);
+}
+
+.um-zero {
+  fill: var(--um-muted);
+  opacity: 0.45;
+}
+
+.um-chart[data-row-focus='1'] .um-dot:not(.keep) {
+  opacity: 0.16;
+}
+
+.um-band {
+  fill: var(--um-band);
+  pointer-events: none;
+}
+
+.um-hit {
+  fill: transparent;
+}
+
+.um-hit.pick {
+  cursor: pointer;
+}
+
+.um-hit:focus {
+  outline: none;
+}
+
+.um-hit:focus-visible {
+  stroke: var(--um-accent);
+  stroke-width: 1;
+}
+
+.um-num {
+  font: 10.5px var(--mono);
+  fill: var(--um-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.um-num.ink {
+  fill: var(--um-ink);
+}
+
+.um-label {
+  font: 600 12px var(--sans);
+  fill: var(--um-ink);
+}
+
+.um-sub {
+  font: 10.5px var(--sans);
+  fill: var(--um-muted);
+}
+
+.um-dl {
+  font: 10.5px var(--mono);
+  fill: var(--um-muted);
+  opacity: 0;
+}
+
+.um-dl.tick {
+  opacity: 1;
+}
+
+.um-dl.on {
+  opacity: 1;
+  fill: var(--um-accent);
+  font-weight: 700;
+}
+
+.um-rl {
+  font: 500 12px var(--sans);
+  fill: var(--um-ink-2);
+}
+
+.um-rl.other {
+  fill: var(--um-muted);
+  font-style: italic;
+}
+
+.um-rl.on {
+  fill: var(--um-ink);
+  font-weight: 650;
+}
+
+/* ---- table ---- */
+/* The table must always fit its card: no horizontal scrollbar. */
+.um-table-wrap {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.um-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.um-table th {
+  padding: 6px 10px;
+  border-bottom: 1.5px solid var(--um-ink);
+  text-align: right;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--um-muted);
+  white-space: nowrap;
+}
+
+.um-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--um-rule);
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--um-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.um-table th:first-child,
+.um-table td:first-child {
+  text-align: left;
+}
+
+.um-table tbody tr {
+  cursor: pointer;
+}
+
+.um-table tbody tr:focus {
+  outline: none;
+}
+
+.um-table tbody tr:focus-visible td {
+  box-shadow: inset 0 -1px 0 var(--um-accent);
+}
+
+/* Model column takes all remaining width; width:100% + max-width:0 lets it
+   shrink below its content so the name ellipsizes instead of widening the
+   table. Numeric columns size to their (bounded) content. */
+.um-table th.name,
+.um-table td.name {
+  width: 100%;
+  max-width: 0;
+}
+
+.um-table td.name {
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--um-ink);
+}
+
+.um-name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.um-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.um-provider {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--um-muted);
+}
+
+.um-table td.total {
+  color: var(--um-ink);
+  font-weight: 650;
+}
+
+.um-table tr.on td {
+  background: var(--um-band);
+}
+
+.um-table tr.on td:first-child,
+.um-table tr[data-active='1'] td:first-child {
+  box-shadow: inset 2px 0 0 var(--um-accent);
+}
+
+.um-ratio {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.um-ratio i {
+  position: relative;
+  display: inline-block;
+  width: 48px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--um-grid);
+}
+
+.um-ratio i::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--w);
+  background: var(--um-ink-2);
+}
+
+/* ---- tooltip (portalled to <body>, so it carries .um-scope itself) ---- */
+.um-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  min-width: 210px;
+  max-width: 280px;
+  padding: 10px 12px;
+  border: 1px solid var(--um-ink);
+  border-radius: 8px;
+  background: var(--um-panel);
+  color: var(--um-ink);
+  font-family: var(--sans);
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-9999px, -9999px);
+  transition: opacity 100ms ease;
+}
+
+.um-tip[data-show='1'] {
+  opacity: 1;
+}
+
+.um-tt-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 7px;
+}
+
+.um-tt-h.um-tt-only {
+  margin: 0;
+}
+
+.um-tt-h b {
+  font-weight: 650;
+}
+
+.um-tt-h span {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--um-muted);
+  white-space: nowrap;
+}
+
+.um-tt-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.um-tt-r {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2px 0;
+  color: var(--um-ink-2);
+}
+
+.um-tt-r > span {
+  display: flex;
+  min-width: 0;
+}
+
+.um-tt-r b {
+  font: 500 12px var(--mono);
+  color: var(--um-ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.um-tt-sub {
+  padding: 0 0 2px 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--um-muted);
+}
+
+.um-tt-sub.um-tt-sub-flat {
+  margin-top: -5px;
+  padding: 0 0 5px;
+  font-family: var(--sans);
+}
+
+.um-tt-rule {
+  height: 1px;
+  margin: 7px 0 5px;
+  background: var(--um-rule);
+}
+
+/* Progressive column dropping by the table's own width, not the viewport. */
+@container (max-width: 640px) {
+  .um-table .um-provider {
+    display: none;
+  }
+}
+
+@container (max-width: 560px) {
+  .um-table .um-col-opt2 {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .um-table .um-col-opt1 {
+    display: none;
+  }
+
+  .um-ratio i {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .um-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .um-stat:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .um-panel {
+    padding: 20px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .um-dot,
+  .um-tip {
+    transition: none;
+  }
+}
+
+/* ---- mono mode for the rest of the usage page: no provider colours ---- */
+.usage-page[data-view='mono'] .usage-provider-dot {
+  display: none;
+}
+
+.usage-page[data-view='mono'] .usage-bar-fill {
+  background: var(--ink-2) !important;
+}
+
+.usage-page[data-view='mono'] .usage-share-mini > i {
+  background: var(--ink-3) !important;
+}
+
+.usage-page[data-view='mono'] .usage-dim-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 1080px) {
+  .usage-page[data-view='mono'] .usage-dim-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

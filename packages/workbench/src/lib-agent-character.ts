@@ -1,0 +1,23 @@
+import { t as agentT, useLocale } from './lib-i18n.ts';
+export type AgentCharacter = 'deepseek' | 'codex' | 'claude' | 'antigravity';
+
+/** The registered CLI type owns the character, independently of its ID, model or appearance. */
+export function characterRefForProvider(provider?: string): AgentCharacter | undefined {
+  switch (provider) {
+    case 'dsh': return 'deepseek';
+    case 'codex': return 'codex';
+    case 'claude': return 'claude';
+    case 'antigravity': return 'antigravity';
+    default: return undefined;
+  }
+}
+
+export function characterLabelForProvider(provider?: string): string {
+  switch (characterRefForProvider(provider)) {
+    case 'deepseek': return agentT("小肥鱼", "Little Whale");
+    case 'codex': return agentT("龙娘", "Dragon Girl");
+    case 'claude': return agentT("Claude 娘", "Claude Girl");
+    case 'antigravity': return agentT("Antigravity 娘", "Antigravity Girl");
+    default: return agentT("默认小人", "Default character");
+  }
+}

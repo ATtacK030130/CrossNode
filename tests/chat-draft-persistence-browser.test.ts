@@ -1,0 +1,57 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {createServer} from 'node:http';
+import {build} from 'esbuild';
+import {chromium} from 'playwright-core';
+
+test('conversation drafts survive switching, uploads, removal and delayed send',{timeout:45000},async t=>{
+  const src=path.resolve('packages/workbench/src').replaceAll('\\','/');
+  const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
+    import React,{useState}from'react';import{createRoot}from'react-dom/client';
+    import{ChatComposer}from ${JSON.stringify(src+'/ui-conversation.tsx')};
+    import ${JSON.stringify(src+'/styles.css')};import ${JSON.stringify(src+'/styles-chat.css')};
+    window.pendingUploads=[];window.pendingSends=[];
+    window.fetch=async(url,init)=>{
+      if(String(url).includes('/attachments/'))return new Response('image',{headers:{'Content-Type':'image/png'}});
+      const req=JSON.parse(init.body);if(req.method!=='artifacts.import_file')throw Error('unexpected '+req.method);
+      return await new Promise(resolve=>window.pendingUploads.push(()=>resolve(new Response(JSON.stringify({api_version:'1',request_id:req.request_id,ok:true,data:{id:'artifact-'+req.params.name,name:req.params.name,path:'attachment/'+req.params.name,bytes:4,mime_type:req.params.mime_type,kind:req.params.mime_type.startsWith('image/')?'image':'file'}}),{headers:{'Content-Type':'application/json'}}))));
+    };
+    function App(){const [id,setId]=useState('one');return <><button onClick={()=>setId('one')}>One</button><button onClick={()=>setId('two')}>Two</button><ChatComposer key={id} draftKey={'conversation:'+id} attachmentProjectId="project" onSend={async(text,ids)=>new Promise(resolve=>window.pendingSends.push({text,ids,resolve}))}/></>};
+    createRoot(document.getElementById('root')).render(<App/>);
+  `},bundle:true,write:false,outdir:'memory',format:'esm',platform:'browser',jsx:'automatic',loader:{'.png':'empty','.jpg':'empty','.webp':'empty','.mp4':'empty','.svg':'empty','.woff':'empty','.woff2':'empty'}});
+  const js=bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.contents;
+  const css=bundle.outputFiles.find(file=>file.path.endsWith('.css'))!.contents;
+  const server=createServer((req,res)=>{if(req.url==='/app.js'){res.setHeader('Content-Type','text/javascript');res.end(js);}else if(req.url==='/app.css'){res.setHeader('Content-Type','text/css');res.end(css);}else{res.setHeader('Content-Type','text/html');res.end('<html><head><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>');}});
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+  t.after(async()=>{await browser.close();await new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());});});
+  const page=await browser.newPage();page.setDefaultTimeout(8000);await page.goto('http://127.0.0.1:'+(server.address() as {port:number}).port);
+  await page.getByRole('textbox',{name:'消息'}).fill('draft one');
+  await page.locator('input[type=file]').setInputFiles([{name:'pic.png',mimeType:'image/png',buffer:Buffer.from([1,2,3,4])},{name:'note.txt',mimeType:'text/plain',buffer:Buffer.from('test')}]);
+  await page.waitForFunction(()=> (window as any).pendingUploads.length===2);
+  await page.getByRole('button',{name:'Two'}).click();
+  await page.getByRole('textbox',{name:'消息'}).fill('draft two');
+  await page.evaluate(()=>{for(const done of (window as any).pendingUploads.splice(0))done();});
+  await page.getByRole('button',{name:'One'}).click();
+  assert.equal(await page.getByRole('textbox',{name:'消息'}).inputValue(),'draft one');
+  await page.getByText('pic.png').waitFor(); await page.getByText('note.txt').waitFor();
+  await page.waitForFunction(()=>document.querySelectorAll('.chat-attachment[data-state="ready"]').length===2);
+  assert.equal(await page.locator('.chat-attachment img').getAttribute('src'),'/api/v1/attachments/artifact-pic.png?project_id=project');
+  await page.reload();
+  assert.equal(await page.getByRole('textbox',{name:'消息'}).inputValue(),'draft one');
+  await page.waitForFunction(()=>document.querySelectorAll('.chat-attachment[data-state="ready"]').length===2);
+  assert.equal(await page.locator('.chat-attachment img').getAttribute('src'),'/api/v1/attachments/artifact-pic.png?project_id=project');
+  await page.getByRole('button',{name:'移除 note.txt'}).click();
+  assert.equal(await page.getByText('note.txt').count(),0);
+  await page.getByRole('textbox',{name:'消息'}).press('Enter');
+  await page.waitForFunction(()=> (window as any).pendingSends.length===1);
+  await page.getByRole('button',{name:'Two'}).click();
+  assert.equal(await page.getByRole('textbox',{name:'消息'}).inputValue(),'draft two');
+  await page.evaluate(()=> (window as any).pendingSends[0].resolve(true));
+  await page.getByRole('button',{name:'One'}).click();
+  await page.waitForFunction(()=> (document.querySelector('textarea.chat-input') as HTMLTextAreaElement)?.value==='');
+  assert.equal(await page.locator('.chat-attachment').count(),0);
+  await page.getByRole('button',{name:'Two'}).click();
+  assert.equal(await page.getByRole('textbox',{name:'消息'}).inputValue(),'draft two');
+});

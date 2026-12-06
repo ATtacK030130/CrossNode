@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {runtimeInterruptFilename} from '../packages/agent-host/src/runtime-interrupt.ts';
+
+test('persistent Codex worker stops via native turn proof, releases per-turn authority and keeps one process',{timeout:20000},async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-codex-worker-stop-'));
+ const boot=path.join(dir,'boot.json'),command=path.join(dir,'command.json'),cli=path.join(dir,'cli.mjs'),log=path.join(dir,'calls.jsonl'),lease='d'.repeat(48);
+ const token=path.join(dir,'token'),bridge=path.join(dir,'bridge.json'),mcp=path.join(dir,'mcp.json');
+ await fs.writeFile(token,'synthetic'.repeat(10));await fs.writeFile(bridge,JSON.stringify({endpoint:'http://127.0.0.1:1',token_file:token}));
+ await fs.writeFile(mcp,JSON.stringify({mcpServers:{crossnode:{command:process.execPath,args:['unused.mjs'],env:{CROSSNODE_BRIDGE_CONFIG:bridge}}}}));
+ await fs.writeFile(boot,JSON.stringify({command_file:command,runtime_directory:dir,parent_stdin:true,protocol_version:3,control_lease:lease}));
+ await fs.writeFile(cli,`import fs from'node:fs';import{createInterface}from'node:readline';const log=v=>fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(v)+'\\n'),send=v=>console.log(JSON.stringify(v));let n=0;log({boot:true});createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);log(m);if(m.method==='initialize')send({id:m.id,result:{}});if(m.method==='config/read')send({id:m.id,result:{config:{},layers:[],origins:{}}});if(m.method==='configRequirements/read')send({id:m.id,result:{requirements:null}});if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'same-thread'},model:'fixture',sandbox:'read-only',approvalPolicy:'never'}});if(m.method==='turn/start'){const id='turn-'+ ++n;send({id:m.id,result:{turn:{id}}});send({method:'turn/started',params:{threadId:'same-thread',turn:{id}}});if(n>1)send({method:'turn/completed',params:{threadId:'same-thread',turn:{id,status:'completed'}}});}if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/completed',params:{threadId:'same-thread',turn:{id:m.params.turnId,status:'interrupted'}}});}});`);
+ const worker=spawn(process.execPath,[path.resolve('packages/agent-host/src/persistent-runner.ts'),boot],{cwd:dir,windowsHide:true,stdio:['pipe','pipe','pipe']});
+ const closed=new Promise<void>(resolve=>worker.once('close',()=>resolve()));const frames:any[]=[];let buffer='',stderr='';
+ worker.stdout.on('data',b=>{buffer+=b;for(;;){const i=buffer.indexOf('\n');if(i<0)break;frames.push(JSON.parse(buffer.slice(0,i)));buffer=buffer.slice(i+1);}});worker.stderr.on('data',b=>stderr+=b);
+ const until=async(f:()=>boolean)=>{const end=Date.now()+12000;while(!f()){if(Date.now()>end)throw Error('Timeout '+stderr+' '+JSON.stringify(frames.slice(-6)));await delay(10);}};
+ t.after(async()=>{worker.stdin.end();const timer=setTimeout(()=>worker.kill(),1500);try{await closed;}finally{clearTimeout(timer);}assert.equal(path.dirname(await fs.realpath(dir)),await fs.realpath(os.tmpdir()));await fs.rm(dir,{recursive:true});});
+ await until(()=>frames.some(f=>f.type==='crossnode.runtime.ready'));
+ const send=async(id:string)=>{await fs.writeFile(command+'.tmp',JSON.stringify({id,input:{provider:'codex',executable:process.execPath,executable_args:[cli],mcp_config:mcp,prompt:id,model:'fixture',resume:id==='first'?undefined:'same-thread',native_controls:{provider:'codex',permission_mode:'read-only',sandbox_mode:'read-only',approval_policy:'never'},runtime:{web_search:'disabled',environment_keys:[]}}}));await fs.rename(command+'.tmp',command);};
+ await send('first');await until(()=>frames.some(f=>f.id==='first'&&f.event?.method==='crossnode/promptAnchor'));
+ const file=path.join(dir,runtimeInterruptFilename(lease));await fs.writeFile(file+'.tmp',JSON.stringify({version:1,action:'interrupt',lease,session_id:'first',id:'stop-first',expires_at:Date.now()+12000}));await fs.rename(file+'.tmp',file);
+ await until(()=>frames.some(f=>f.id==='first'&&f.type==='crossnode.runtime.done'));
+ const first=frames.find(f=>f.id==='first'&&f.type==='crossnode.runtime.done');
+ assert.equal(first.status,'cancelled');assert.equal(first.reusable,true);assert.equal(first.interrupt_receipt,undefined);
+ assert.deepEqual(first.codex_interrupt_receipt,{request_id:'stop-first',native_session_id:'same-thread',native_turn_id:'turn-1',interrupted:true});
+ assert.equal((await fs.readdir(dir)).some(name=>/\.token\.epoch-/.test(name)),false);
+ await send('second');await until(()=>frames.some(f=>f.id==='second'&&f.type==='crossnode.runtime.done'));
+ assert.equal(frames.find(f=>f.id==='second'&&f.type==='crossnode.runtime.done').status,'completed');
+ const calls=(await fs.readFile(log,'utf8')).trim().split('\n').map(x=>JSON.parse(x));assert.equal(calls.filter(x=>x.boot).length,1);assert.equal(calls.filter(x=>x.method==='turn/start').length,2);assert.equal(calls.filter(x=>x.method==='turn/interrupt').length,1);
+});

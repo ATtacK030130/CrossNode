@@ -1,0 +1,10 @@
+/* Codex MCP actions sit at the end of a connector row; they never change the row height. */
+.codex-mcp-oauth { flex: none; margin-inline-start: auto; font-size: 11.5px; line-height: 18px; white-space: nowrap; color: var(--ink-3); }
+button.codex-mcp-oauth:disabled { opacity: .5; cursor: default; }
+.codex-mcp-oauth[data-state='failed'] { color: var(--bad, #c4432b); }
+.codex-mcp-oauth[data-state='succeeded'] { color: var(--ok, var(--ink-3)); }
+.codex-mcp-oauth + .overview-status-dot { margin-inline-start: 6px; }
+.codex-mcp-reload[data-state='busy'] svg { animation: codex-mcp-spin .9s linear infinite; }
+.codex-mcp-reload[data-state='unknown'] { color: var(--warn, #b7791f); }
+@keyframes codex-mcp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .codex-mcp-reload[data-state='busy'] svg { animation: none; } }

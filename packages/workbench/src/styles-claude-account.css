@@ -1,0 +1,5 @@
+.solo-agent-strip .solo-account-seat { flex-wrap: wrap; }
+.solo-agent-strip .solo-account-seat > .ts-seat-copy { flex: 0 1 180px; }
+/* The slot both account cards sit in. Claude's skin is styles-claude-letter.css, ChatGPT's styles-codex-card.css. */
+.claude-account { display: flex; align-items: center; gap: 12px; flex: 1 1 240px; justify-content: flex-end; min-width: 0; margin-inline-start: 16px; color: var(--ink); }
+@container (max-width: 500px) { .claude-account { margin-inline-start: 0; flex-basis: 100%; gap: 8px; padding-block: 4px; } }

@@ -1,0 +1,357 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {test, type TestContext} from 'node:test';
+import {ConversationRuntimes} from '../packages/coordinator/src/conversation-runtimes.ts';
+import {Backend} from '../packages/coordinator/src/backend.ts';
+import {agentProfileSchema} from '../packages/agent-host/src/profile.ts';
+import {createHash} from 'node:crypto';
+import {hash} from '../packages/p0-host/src/hash.ts';
+
+const controls = {provider:'claude',permission_mode:'default'} as const;
+async function fixture(t: TestContext) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-prewarm-coordinator-'));
+  await fs.mkdir(path.join(directory,'capabilities'));
+  const node = {remote_platform:'linux',remote_root:'/owned',username:'root',execution_user:'dev'};
+  const live=new Map<string,unknown>([['server',{}]]);
+  const pool = new ConversationRuntimes({config:()=>node,live} as any), internals=pool as any;
+  const profile:any = {provider:'claude',node_id:'server',runtime_hash:'profile-hash',runtime:{},
+    executable:'/usr/bin/claude',executable_args:[]};
+  const host:any = {config:{state_dir:directory,workspace:{id:'project'}},shutdownHooks:new Set()};
+  internals.bundles={identity:async()=>'bundle'};
+  pool.onDurableTurnRegistered=(_record,cursor)=>cursor;
+  pool.onDurableFrame=(_id,_cursor,apply)=>apply();
+  const starts:any[]=[], commands:any[]=[], grants:string[]=[], closes:string[]=[];
+  const collected:any[]=[];
+  let stoppedContext:((entry:any)=>any)|undefined;
+  let startWait:Promise<void>|undefined;
+  let omitReady = false;
+  let receiveTurn:((emit:()=>void)=>void)|undefined;
+  internals.start=async(entry:any,_environment:unknown,signal:AbortSignal)=>{
+    starts.push(entry);
+    await startWait;
+    const receive=internals.receiver(entry);
+    if (!omitReady) receive('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.ready',protocol_version:3,
+      control_lease:entry.lease,claude_prewarm:true,claude_initial_context:true})+'\n'));
+    return {endpoint:'http://127.0.0.1:1234',mcpCommand:'/usr/bin/node',mcpScript:'/owned/mcp.mjs',
+      write:async()=>{},remove:async()=>{},close:async()=>{closes.push(entry.directory);return stoppedContext?.(entry);},
+      prepareTurn:async(files:any[],command:any,prepared:()=>void,publish:()=>void)=>{
+        prepared();publish();
+        const parsed=JSON.parse(command.bytes);commands.push(parsed);
+        grants.push(files.find(f=>f.name.endsWith('.token')).bytes.toString());
+        const emit=()=>{
+          const native=parsed.input.resume??'isolated-fresh-context';
+          for(const frame of [
+            {type:'crossnode.runtime.accepted',id:parsed.id},
+            {type:'crossnode.runtime.event',id:parsed.id,event:{type:'system',subtype:'init',session_id:native}},
+            {type:'crossnode.runtime.event',id:parsed.id,event:{type:'result',subtype:'success',is_error:false,session_id:native}},
+            {type:'crossnode.runtime.done',id:parsed.id,status:'completed',model_started:true,reusable:true},
+          ])receive('stdout',Buffer.from(JSON.stringify(frame)+'\n'));
+        };
+        if(receiveTurn)receiveTurn(emit);else emit();
+      }};
+  };
+  const prepare=(id='chat',valid=()=>true)=>pool.prepareFreshConversation({conversationId:id,host,profile,nativeControls:controls,valid});
+  const send=async(id:string,runtimeDirectory:string,extra:any={})=>{
+    await fs.writeFile(path.join(directory,'capabilities',id+'.token'),'grant-for-'+id);
+    return pool.run({conversationId:'chat',args:{id,provider:'claude',node_id:'server',grant_id:id,native_controls:controls},
+      host,profile,directory:runtimeDirectory,prompt:'prompt-'+id,images:[],signal:new AbortController().signal,
+      confirmedStop:()=>false,onDispatch:()=>{},collect:(_stream:string,bytes:Buffer)=>collected.push(JSON.parse(bytes.toString())),...extra} as any);
+  };
+  t.after(async()=>{
+    await pool.close();
+    assert.equal(path.dirname(await fs.realpath(directory)),await fs.realpath(os.tmpdir()));
+    assert(path.basename(directory).startsWith('crossnode-prewarm-coordinator-'));
+    await fs.rm(directory,{recursive:true});
+  });
+  return {pool,internals,profile,host,node,live,starts,commands,grants,closes,collected,prepare,send,
+    waitStart(value:Promise<void>){startWait=value;},onTurn(value:typeof receiveTurn){receiveTurn=value;},
+    omitReady(){omitReady=true;},stopReceipt(factory:(entry:any)=>any){stoppedContext=factory;}};
+}
+
+test('fresh preparation starts one scoped worker without a model command or grant',async t=>{
+  const f=await fixture(t);
+  await f.prepare();await f.prepare();
+  assert.equal(f.starts.length,1);assert.equal(f.commands.length,0);assert.equal(f.grants.length,0);
+  const entry=f.starts[0];assert.match(entry.directory,/\/session-prewarm-[a-f0-9]+$/);
+  assert.equal(entry.prewarm.input.native_cwd,entry.directory);
+  for(const key of ['prompt','resume','fork','grant_id'])assert.equal(entry.prewarm.input[key],undefined);
+  assert.equal(f.pool.freshConversationDirectory('other-empty-chat',f.profile,controls),undefined);
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  assert.equal(directory,entry.directory);
+  await f.send('first',directory);
+  await f.send('followup',directory,{resume:'isolated-fresh-context'});
+  assert.equal(f.starts.length,1);assert.equal(f.closes.length,0);
+  assert.deepEqual(f.commands.map(x=>x.input.prompt),['prompt-first','prompt-followup']);
+  assert.deepEqual(f.grants,['grant-for-first','grant-for-followup']);
+  assert.equal(f.commands[0].input.resume,undefined);
+  assert.equal(f.commands[1].input.resume,'isolated-fresh-context');
+});
+
+test('prewarm diagnostics distinguish reservation from actual SDK claim and explain misses without input data',async t=>{
+  const f=await fixture(t), observations:any[]=[];
+  f.pool.onPrewarmDiagnostic=event=>observations.push(event);
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls),undefined);
+  await f.prepare();
+  assert.equal(f.pool.freshConversationDirectory('chat',{...f.profile,runtime_hash:'new'},controls),undefined);
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,{provider:'claude',permission_mode:'bypassPermissions'}),undefined);
+  f.pool.freshConversationDirectory('chat',f.profile,controls);
+  assert.deepEqual(observations.map(e=>[e.stage,e.reason]),[
+    ['reserve','not_prepared'],['prepare','started'],
+    ['reserve','profile_changed'],['reserve','controls_changed'],['reserve','preparing']]);
+  assert(!JSON.stringify(observations).includes('prompt'));
+  const entry=f.starts[0],receive=f.internals.receiver(entry);
+  receive('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.prewarm',state:'claimed'})+'\n'));
+  assert.deepEqual(observations.at(-1),{conversation_id:'chat',node_id:'server',stage:'worker',reason:'claimed'});
+});
+
+test('configuration and permission changes cannot reserve a stale spare directory',async t=>{
+  const f=await fixture(t);await f.prepare();
+  assert.equal(f.pool.freshConversationDirectory('chat',{...f.profile,runtime_hash:'changed'},controls),undefined);
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,{provider:'claude',permission_mode:'bypassPermissions'}),undefined);
+  assert.equal(f.pool.freshConversationDirectory('chat',{...f.profile,node_id:'other'},controls),undefined);
+  f.internals.freshPreparations.get('chat').expiresAt=0;
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls),undefined);
+});
+
+const initialReading={context:{used_tokens:7316,window_tokens:1000000,used_percent:.7316,quality:'estimated'},
+  native_session_id:'isolated-fresh-context',model:'claude-sonnet-5-5',observed_at:'2026-11-11T06:00:00Z'};
+function initialFrame(f:Awaited<ReturnType<typeof fixture>>,entry:any=f.starts.at(-1),extra:Record<string,unknown>={}){
+  f.internals.receiver(entry)('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.initial_context',
+    lease:entry.lease,...initialReading,...extra})+'\n'));
+}
+test('initialized empty context is scoped display data without turn, prompt or grant',async t=>{
+  const f=await fixture(t);let valid=true;await f.prepare('chat',()=>valid);
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initializing');
+  initialFrame(f);
+  const value=f.pool.initialConversationContext('chat')!;
+  assert.equal(value.phase,'initial');assert.equal(value.reading?.context.used_tokens,7316);
+  assert.equal(value.reading?.context.window_tokens,1000000);
+  assert(!JSON.stringify(value).includes('isolated-fresh-context'));
+  value.reading!.context.used_tokens=999;
+  assert.equal(f.pool.initialConversationContext('chat')?.reading?.context.used_tokens,7316);
+  assert.deepEqual(f.commands,[]);assert.deepEqual(f.grants,[]);
+  valid=false;
+  const invalid=f.pool.initialConversationContext('chat')!;
+  assert.equal(invalid.phase,'unavailable');assert.equal(invalid.reading,undefined);assert.notEqual(invalid.identity,value.identity);
+});
+test('an initial observer awaiting synchronization remains initializing until a sample exists',async t=>{
+  const f=await fixture(t);let release!:()=>void;
+  f.waitStart(new Promise<void>(resolve=>{release=resolve;}));
+  const preparing=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  const entry=f.starts[0];entry.initialContextConnected=false;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initializing');
+  release();await preparing;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initializing');
+  initialFrame(f);assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  entry.initialContextConnected=true;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initial');
+  entry.initialContextConnected=false;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  assert.equal(f.commands.length,0);assert.equal(f.grants.length,0);
+});
+test('initial context rejects foreign leases, unsafe fields, changed native identity and old worker instances',async t=>{
+  const f=await fixture(t);await f.prepare();const entry=f.starts[0];
+  initialFrame(f,entry,{lease:'different-owner'});
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initializing');
+  initialFrame(f,entry,{token:'must-not-cross-metadata'});
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'initializing');
+  initialFrame(f);const original=f.pool.initialConversationContext('chat')!;
+  initialFrame(f,entry,{native_session_id:'different-native-context'});
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  assert.notEqual(f.pool.initialConversationContext('chat')?.identity,original.identity);
+  await f.prepare('other');
+  initialFrame(f,entry);
+  assert.equal(f.pool.initialConversationContext('chat'),undefined);
+  assert.equal(f.pool.initialConversationContext('other')?.phase,'initializing');
+});
+test('initial context disconnect, expiry and input reservation cannot masquerade as current usage',async t=>{
+  const f=await fixture(t);await f.prepare();initialFrame(f);
+  f.live.delete('server');assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  f.live.set('server',{});assert.equal(f.pool.initialConversationContext('chat')?.phase,'initial');
+  f.node.execution_user='different';assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  f.node.execution_user='dev';f.internals.freshPreparations.get('chat').expiresAt=0;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  f.internals.freshPreparations.get('chat').expiresAt=Date.now()+10000;
+  f.pool.freshConversationDirectory('chat',f.profile,controls);
+  assert.equal(f.pool.initialConversationContext('chat'),undefined);
+  await f.prepare('other');assert.equal(f.starts.length,1);assert.equal(f.closes.length,0);
+  await f.send('reserved',f.starts[0].directory);assert.equal(f.commands.length,1);
+});
+test('older workers and missing initial samples become unavailable without blocking a first input',async t=>{
+  const f=await fixture(t);await f.prepare();const entry=f.starts[0];
+  entry.initialContextSupported=false;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  entry.initialContextSupported=true;entry.initialContextReadyAt=Date.now()-5001;
+  assert.equal(f.pool.initialConversationContext('chat')?.phase,'unavailable');
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  await f.send('no-reading',directory);assert.equal(f.commands.length,1);
+});
+test('explicit empty-chat selection replaces only an unused candidate and retains one node slot',async t=>{
+  const f=await fixture(t);await f.prepare();initialFrame(f);
+  const identity=f.pool.initialConversationContext('chat')!.identity;
+  await f.prepare('other');
+  assert.equal(f.closes.length,1);assert.equal(f.internals.freshPreparations.size,1);
+  assert.equal(f.pool.initialConversationContext('chat'),undefined);
+  assert.notEqual(f.pool.initialConversationContext('other')?.identity,identity);
+  assert.equal(f.commands.length,0);assert.equal(f.grants.length,0);
+});
+test('concurrent selections retire pending empty initialization without evicting the newest selection',async t=>{
+  const f=await fixture(t);let release!:()=>void;
+  f.waitStart(new Promise<void>(resolve=>{release=resolve;}));
+  const first=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  const second=f.prepare('second');const third=f.prepare('third');
+  release();await Promise.allSettled([first,second,third]);
+  assert.deepEqual([...f.internals.freshPreparations.keys()],['third']);
+  assert.equal(f.internals.entries.size,1);assert.equal(f.commands.length,0);assert.equal(f.grants.length,0);
+});
+
+test('send racing worker preparation waits for its handoff and submits once',async t=>{
+  const f=await fixture(t);let release!:()=>void;
+  f.waitStart(new Promise<void>(resolve=>{release=resolve;}));
+  const prepared=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.starts.length,1);
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  const sent=f.send('raced',directory);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.commands.length,0);
+  release();await prepared;await sent;
+  assert.equal(f.starts.length,1);assert.equal(f.commands.length,1);
+});
+
+test('discard closes only unclaimed preparation and cannot stop an admitted turn',async t=>{
+  const f=await fixture(t);await f.prepare();
+  await f.pool.discardFreshPreparation('chat');
+  assert.equal(f.closes.length,1);assert.equal(f.internals.entries.size,0);
+  await f.prepare();
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  let finish!:()=>void;const accepted=new Promise<void>(resolve=>f.onTurn(emit=>{finish=emit;resolve();}));
+  const sent=f.send('active',directory);await accepted;
+  await f.pool.discardFreshPreparation('chat');
+  assert.equal(f.closes.length,1);finish();await sent;
+});
+
+test('closing a chat during worker launch retires the eventual transport without submitting',async t=>{
+  const f=await fixture(t);let release!:()=>void;
+  f.waitStart(new Promise<void>(resolve=>{release=resolve;}));
+  const prep=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  const close=f.pool.closeConversation('chat');release();
+  await prep.catch(()=>{});await close;
+  assert.equal(f.commands.length,0);assert(f.closes.length>=1);
+  assert.equal(f.internals.entries.size,0);assert.equal(f.internals.freshPreparations.size,0);
+});
+
+test('ineligible and existing-context runtimes are never replaced by speculative preparation',async t=>{
+  const f=await fixture(t);await f.prepare('invalid',()=>false);assert.equal(f.starts.length,0);
+  await f.send('history','/owned/original-history',{resume:'original-native-id'});
+  await f.prepare();
+  assert.equal(f.starts.length,1);assert.equal(f.starts[0].directory,'/owned/original-history');
+  assert.equal(f.starts[0].prewarm,undefined);assert.equal(f.closes.length,0);
+  assert.equal(f.commands[0].input.resume,'original-native-id');
+});
+
+test('missing worker ready frame does not deadlock discard or shutdown', {timeout:3000}, async t=>{
+  const f=await fixture(t);f.omitReady();
+  const prepared=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  assert(f.starts[0].transport);
+  await f.pool.discardFreshPreparation('chat');await prepared.catch(()=>{});
+  assert.equal(f.closes.length,1);assert.equal(f.internals.freshPreparations.size,0);
+  const second=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  await f.pool.close();await second.catch(()=>{});
+  assert.equal(f.closes.length,2);
+});
+
+test('project host shutdown releases its unused candidate and node slot',async t=>{
+  const f=await fixture(t);await f.prepare();
+  await Promise.all([...f.host.shutdownHooks].map((close:any)=>close()));
+  assert.equal(f.closes.length,1);assert.equal(f.internals.entries.size,0);
+  assert.equal(f.internals.freshPreparations.size,0);
+  await f.prepare('another-empty-chat');assert.equal(f.starts.length,2);
+});
+
+test('stopping the first input while worker readiness is pending never dispatches a prompt', {timeout:3000},async t=>{
+  const f=await fixture(t);f.omitReady();
+  const prepared=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  const controller=new AbortController();
+  const sent=f.send('cancelled-start',directory,{signal:controller.signal});
+  for(let i=0;i<100&&!f.internals.admissions.has('chat');i++)await new Promise(resolve=>setTimeout(resolve,1));
+  assert(f.internals.admissions.has('chat'));controller.abort();
+  await assert.rejects(sent,/cancel/i);await prepared.catch(()=>{});
+  assert.equal(f.commands.length,0);assert.equal(f.closes.length,1);
+});
+
+test('invalidated or failed preparation releases its node slot and cannot supply a dead directory',async t=>{
+  const f=await fixture(t);let valid=true,release!:()=>void;
+  f.internals.bundles={identity:()=>new Promise<string>(resolve=>{release=()=>resolve('bundle');})};
+  const prepared=f.prepare('chat',()=>valid);valid=false;release();await prepared;
+  assert.equal(f.internals.freshPreparations.size,0);assert.equal(f.starts.length,0);
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls),undefined);
+  f.internals.bundles={identity:async()=>'bundle'};
+  t.mock.method(f.internals,'start',async()=>{throw new Error('isolated startup failure');});
+  await assert.rejects(f.prepare(),/isolated startup failure/);
+  assert.equal(f.internals.freshPreparations.size,0);assert.equal(f.internals.entries.size,0);
+  assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls),undefined);
+});
+
+test('backend fresh selection uses the effective inference profile and excludes inherited history',async()=>{
+  const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',node_id:'server',
+    executable:'/usr/bin/claude',model:'old-model',reasoning_effort:'low'}),revision:1,created_at:'now',updated_at:'now',archived_at:null};
+  const calls:any[]=[];
+  let current:any={id:'chat',project_id:'project',agent_profile_id:'profile',expected_profile_revision:1,revision:1,
+    turn_count:0,last_session_id:null,active_session_id:null,archived:false,deleted:false,forked:false,native_fork_pending:false,
+    settings:{native_controls:controls},runtime_options:{model:'selected-model',reasoning_effort:'high'}};
+  const host={closed:false};
+  const fake:any={closing:false,recordClaudePrewarm:()=>{},agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>host,
+    nodes:{live:new Map([['server',{}]]),config:()=>({remote_platform:'linux',remote_root:'/owned',username:'root',execution_user:'dev'})},
+    sessions:{conversationRuntimes:{prepareFreshConversation:async(input:any)=>{calls.push(input);}}}};
+  const prepare=(Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
+  await prepare(current);assert.equal(calls.length,1);
+  assert.equal(calls[0].profile.model,'selected-model');assert.equal(calls[0].profile.runtime.reasoning_effort,'high');
+  assert.equal(calls[0].valid(),true);
+  // Changing conversation revision/authorization/title does not invalidate an empty spare whose runtime options and native controls match.
+  current={...current,revision:2,title:'Renamed',settings:{...current.settings,authorization:{permission_mode:'full_access'}}};
+  assert.equal(calls[0].valid(),true);
+  // Changing runtime_options or native_controls invalidates the spare.
+  current={...current,runtime_options:{...current.runtime_options,reasoning_effort:'medium'}};
+  assert.equal(calls[0].valid(),false);
+  current={...current,runtime_options:{model:'selected-model',reasoning_effort:'high'},settings:{native_controls:{provider:'claude',permission_mode:'bypassPermissions'}}};
+  assert.equal(calls[0].valid(),false);
+  current={...current,settings:{native_controls:controls},turn_count:1,last_session_id:'original'};
+  assert.equal(calls[0].valid(),false);await prepare(current);assert.equal(calls.length,1);
+  for(const field of ['forked','native_fork_pending','archived','deleted']) {
+    await prepare({...current,turn_count:0,last_session_id:null,[field]:true});
+  }
+  assert.equal(calls.length,1);
+});
+
+for(const continuation of [false,true])test('stop owner receipt retains '+(continuation?'resident':'first')+' context when observer has delivered no native frames',async t=>{
+  const f=await fixture(t);await f.prepare();
+  const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  if(continuation)await f.send('prior',directory);
+  f.collected.length=0;
+  let accepted!:()=>void;const acceptedPromise=new Promise<void>(resolve=>{accepted=resolve;});
+  f.onTurn(()=>accepted());
+  f.stopReceipt(entry=>({context:{version:1,lease_sha256:createHash('sha256').update(entry.lease).digest('hex'),
+    command_id:'cancelled-turn',native_session_id:'isolated-fresh-context',message_id:'accepted-input-uuid',
+    prompt_sha256:hash('prompt-cancelled-turn'),anchor_seq:42}}));
+  const abort=new AbortController();const sent=f.send('cancelled-turn',directory,{signal:abort.signal,confirmedStop:()=>true,
+    ...(continuation?{resume:'isolated-fresh-context'}:{})});
+  await acceptedPromise;abort.abort();await sent;
+  assert.equal(f.commands.filter(c=>c.id==='cancelled-turn').length,1);
+  const retained=f.collected.find(event=>event.method==='crossnode/runtimeContextRetained');
+  assert.equal(retained.params.receipt.native_session_id,'isolated-fresh-context');
+  assert(!f.collected.some(event=>event.type==='result'||event.type==='system'));
+});
+
+for(const fault of ['lease','command','hash','native'] as const)test('stop identity rejects '+fault+' mismatch instead of adopting another context',async t=>{
+  const f=await fixture(t);await f.prepare();const directory=f.pool.freshConversationDirectory('chat',f.profile,controls)!;
+  let accepted!:()=>void;const ready=new Promise<void>(resolve=>{accepted=resolve;});f.onTurn(()=>accepted());
+  f.stopReceipt(entry=>({context:{version:1,lease_sha256:fault==='lease'?'0'.repeat(64):createHash('sha256').update(entry.lease).digest('hex'),
+    command_id:fault==='command'?'old-turn':'cancelled-turn',native_session_id:fault==='native'?'foreign':'original-native',
+    message_id:'accepted-uuid',prompt_sha256:hash(fault==='hash'?'other':'prompt-cancelled-turn'),anchor_seq:42}}));
+  const abort=new AbortController();const sent=f.send('cancelled-turn',directory,{signal:abort.signal,confirmedStop:()=>true,resume:'original-native'});
+  await ready;abort.abort();await assert.rejects(sent);
+  assert(!f.collected.some(event=>event.method==='crossnode/runtimeContextRetained'));
+});

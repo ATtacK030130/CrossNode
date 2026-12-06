@@ -1,0 +1,11 @@
+{
+  "checked_at": "2026-11-13T04:35:33.603Z",
+  "protocol_methods": 280,
+  "duplicates": 0,
+  "missing": 0,
+  "typescript_exports": 34,
+  "python_exports": 37,
+  "cli_nodes": 75,
+  "schema_hashes_verified": true,
+  "scope": "inventory completeness and saved artifact identity only; no functional runtime claims"
+}

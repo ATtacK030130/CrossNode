@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "target_name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "worktree_action": {
+      "default": "require_landed",
+      "type": "string",
+      "enum": [
+        "require_landed",
+        "keep_branch",
+        "force_discard"
+      ]
+    }
+  },
+  "required": [
+    "idempotency_key",
+    "target_name",
+    "worktree_action"
+  ],
+  "additionalProperties": false
+}

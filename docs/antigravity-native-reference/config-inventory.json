@@ -1,0 +1,1290 @@
+{
+  "snapshot_date": "2026-11-10",
+  "scope": "Public settings schema properties/defs and official MCP/hook field tables; environment explicitly documented only",
+  "items": [
+    {
+      "id": "settings:$schema",
+      "kind": "settings",
+      "name": "$schema",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:agentMode",
+      "kind": "settings",
+      "name": "agentMode",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "",
+        "accept-edits",
+        "auto",
+        "plan"
+      ],
+      "default": ""
+    },
+    {
+      "id": "settings:allowNonWorkspaceAccess",
+      "kind": "settings",
+      "name": "allowNonWorkspaceAccess",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:altScreenMode",
+      "kind": "settings",
+      "name": "altScreenMode",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "default",
+        "always",
+        "never"
+      ],
+      "default": "default"
+    },
+    {
+      "id": "settings:artifactReviewPolicy",
+      "kind": "settings",
+      "name": "artifactReviewPolicy",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "asks-for-review",
+        "agent-decides",
+        "always-proceed"
+      ],
+      "default": "asks-for-review"
+    },
+    {
+      "id": "settings:clearScrollbackOnResize",
+      "kind": "settings",
+      "name": "clearScrollbackOnResize",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:colorScheme",
+      "kind": "settings",
+      "name": "colorScheme",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "terminal",
+        "light",
+        "solarized light",
+        "colorblind-friendly light",
+        "dark",
+        "solarized dark",
+        "colorblind-friendly dark",
+        "tokyo night"
+      ],
+      "default": "terminal"
+    },
+    {
+      "id": "settings:copyOnSelect",
+      "kind": "settings",
+      "name": "copyOnSelect",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:customModelsConfig",
+      "kind": "settings",
+      "name": "customModelsConfig",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "$ref": "#/$defs/customModelsConfig"
+    },
+    {
+      "id": "settings:disableSlashCommands",
+      "kind": "settings",
+      "name": "disableSlashCommands",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:editor",
+      "kind": "settings",
+      "name": "editor",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "default": "auto"
+    },
+    {
+      "id": "settings:editorMode",
+      "kind": "settings",
+      "name": "editorMode",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "default",
+        "vim"
+      ],
+      "default": "default"
+    },
+    {
+      "id": "settings:enableTelemetry",
+      "kind": "settings",
+      "name": "enableTelemetry",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "deprecated": true
+    },
+    {
+      "id": "settings:enableTerminalSandbox",
+      "kind": "settings",
+      "name": "enableTerminalSandbox",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:gcp",
+      "kind": "settings",
+      "name": "gcp",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "$ref": "#/$defs/gcpConfig"
+    },
+    {
+      "id": "settings:hideActiveItems",
+      "kind": "settings",
+      "name": "hideActiveItems",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:historySize",
+      "kind": "settings",
+      "name": "historySize",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "integer",
+      "default": 2000,
+      "minimum": -1
+    },
+    {
+      "id": "settings:hooks",
+      "kind": "settings",
+      "name": "hooks",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "deprecated": true
+    },
+    {
+      "id": "settings:model",
+      "kind": "settings",
+      "name": "model",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "id": "settings:modelProvider",
+      "kind": "settings",
+      "name": "modelProvider",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "",
+        "gemini"
+      ],
+      "default": ""
+    },
+    {
+      "id": "settings:notifications",
+      "kind": "settings",
+      "name": "notifications",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:permissions",
+      "kind": "settings",
+      "name": "permissions",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "$ref": "#/$defs/permissions"
+    },
+    {
+      "id": "settings:pickerGrouping",
+      "kind": "settings",
+      "name": "pickerGrouping",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "none",
+        "grouped"
+      ],
+      "default": "none"
+    },
+    {
+      "id": "settings:queuedMessages",
+      "kind": "settings",
+      "name": "queuedMessages",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "queue",
+        "send-immediately"
+      ],
+      "default": "queue"
+    },
+    {
+      "id": "settings:runningLightSpeed",
+      "kind": "settings",
+      "name": "runningLightSpeed",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "fast",
+        "medium",
+        "slow",
+        "off"
+      ],
+      "default": "medium"
+    },
+    {
+      "id": "settings:sandboxProxy",
+      "kind": "settings",
+      "name": "sandboxProxy",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "$ref": "#/$defs/sandboxProxy"
+    },
+    {
+      "id": "settings:showFeedbackSurvey",
+      "kind": "settings",
+      "name": "showFeedbackSurvey",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:showTips",
+      "kind": "settings",
+      "name": "showTips",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:statusLine",
+      "kind": "settings",
+      "name": "statusLine",
+      "source": "https://antigravity.google/schemas/v1/settings.json"
+    },
+    {
+      "id": "settings:title",
+      "kind": "settings",
+      "name": "title",
+      "source": "https://antigravity.google/schemas/v1/settings.json"
+    },
+    {
+      "id": "settings:toolPermission",
+      "kind": "settings",
+      "name": "toolPermission",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "request-review",
+        "proceed-in-sandbox",
+        "always-proceed",
+        "strict"
+      ],
+      "default": "request-review"
+    },
+    {
+      "id": "settings:trustedWorkspaces",
+      "kind": "settings",
+      "name": "trustedWorkspaces",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "array",
+      "default": []
+    },
+    {
+      "id": "settings:useG1Credits",
+      "kind": "settings",
+      "name": "useG1Credits",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:useTerminalCursor",
+      "kind": "settings",
+      "name": "useTerminalCursor",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:verbosity",
+      "kind": "settings",
+      "name": "verbosity",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "default": "medium"
+    },
+    {
+      "id": "settings:vimInsertFirst",
+      "kind": "settings",
+      "name": "vimInsertFirst",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:$defs.permissions.allow",
+      "kind": "settings",
+      "name": "$defs.permissions.allow",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "array"
+    },
+    {
+      "id": "settings:$defs.permissions.ask",
+      "kind": "settings",
+      "name": "$defs.permissions.ask",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "array"
+    },
+    {
+      "id": "settings:$defs.permissions.deny",
+      "kind": "settings",
+      "name": "$defs.permissions.deny",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "array"
+    },
+    {
+      "id": "settings:$defs.statusLine.type",
+      "kind": "settings",
+      "name": "$defs.statusLine.type",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "command"
+      ],
+      "default": "command"
+    },
+    {
+      "id": "settings:$defs.statusLine.command",
+      "kind": "settings",
+      "name": "$defs.statusLine.command",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.statusLine.padding",
+      "kind": "settings",
+      "name": "$defs.statusLine.padding",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "integer",
+      "default": 0,
+      "minimum": 0
+    },
+    {
+      "id": "settings:$defs.statusLine.enabled",
+      "kind": "settings",
+      "name": "$defs.statusLine.enabled",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.statusLine.stack_with_default",
+      "kind": "settings",
+      "name": "$defs.statusLine.stack_with_default",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "settings:$defs.title.type",
+      "kind": "settings",
+      "name": "$defs.title.type",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "command"
+      ],
+      "default": "command"
+    },
+    {
+      "id": "settings:$defs.title.command",
+      "kind": "settings",
+      "name": "$defs.title.command",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.title.enabled",
+      "kind": "settings",
+      "name": "$defs.title.enabled",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModelsConfig.customModels",
+      "kind": "settings",
+      "name": "$defs.customModelsConfig.customModels",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "object"
+    },
+    {
+      "id": "settings:$defs.customModel.modelName",
+      "kind": "settings",
+      "name": "$defs.customModel.modelName",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.customModel.label",
+      "kind": "settings",
+      "name": "$defs.customModel.label",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.customModel.maxTokens",
+      "kind": "settings",
+      "name": "$defs.customModel.maxTokens",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "integer",
+      "minimum": 1
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "object"
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsImages",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsImages",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsVideo",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsVideo",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsPdf",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsPdf",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsAudio",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsAudio",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsToolCalls",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsToolCalls",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.supportsThinking",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.supportsThinking",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.modelFeatures.zeroShotCapable",
+      "kind": "settings",
+      "name": "$defs.customModel.modelFeatures.zeroShotCapable",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "settings:$defs.customModel.toolFormatterType",
+      "kind": "settings",
+      "name": "$defs.customModel.toolFormatterType",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "TOOL_FORMATTER_TYPE_XML",
+        "TOOL_FORMATTER_TYPE_NONE",
+        "TOOL_FORMATTER_TYPE_HERMES",
+        "TOOL_FORMATTER_TYPE_LLAMA_3",
+        "TOOL_FORMATTER_TYPE_CHAT_TRANSCRIPT",
+        "TOOL_FORMATTER_TYPE_UNSPECIFIED"
+      ],
+      "default": "TOOL_FORMATTER_TYPE_XML"
+    },
+    {
+      "id": "settings:$defs.customModel.apiProvider",
+      "kind": "settings",
+      "name": "$defs.customModel.apiProvider",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.customModel.modelId",
+      "kind": "settings",
+      "name": "$defs.customModel.modelId",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "deprecated": true
+    },
+    {
+      "id": "settings:$defs.sandboxProxy.http",
+      "kind": "settings",
+      "name": "$defs.sandboxProxy.http",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "object"
+    },
+    {
+      "id": "settings:$defs.sandboxProxy.http.address",
+      "kind": "settings",
+      "name": "$defs.sandboxProxy.http.address",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.sandboxProxy.http.certFile",
+      "kind": "settings",
+      "name": "$defs.sandboxProxy.http.certFile",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.sandboxProxy.http.username",
+      "kind": "settings",
+      "name": "$defs.sandboxProxy.http.username",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.sandboxProxy.http.password",
+      "kind": "settings",
+      "name": "$defs.sandboxProxy.http.password",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.gcpConfig.project",
+      "kind": "settings",
+      "name": "$defs.gcpConfig.project",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string"
+    },
+    {
+      "id": "settings:$defs.gcpConfig.location",
+      "kind": "settings",
+      "name": "$defs.gcpConfig.location",
+      "source": "https://antigravity.google/schemas/v1/settings.json",
+      "type": "string",
+      "enum": [
+        "global",
+        "us",
+        "eu"
+      ]
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:command",
+      "kind": "mcp-field",
+      "name": "command",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:serverUrl",
+      "kind": "mcp-field",
+      "name": "serverUrl",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:args",
+      "kind": "mcp-field",
+      "name": "args",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string[]",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:env",
+      "kind": "mcp-field",
+      "name": "env",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "object",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:cwd",
+      "kind": "mcp-field",
+      "name": "cwd",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:headers",
+      "kind": "mcp-field",
+      "name": "headers",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "object",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:authProviderType",
+      "kind": "mcp-field",
+      "name": "authProviderType",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:oauth",
+      "kind": "mcp-field",
+      "name": "oauth",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "object",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:disabled",
+      "kind": "mcp-field",
+      "name": "disabled",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "boolean",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:enabledTools",
+      "kind": "mcp-field",
+      "name": "enabledTools",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string[]",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:disabledTools",
+      "kind": "mcp-field",
+      "name": "disabledTools",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "string[]",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:tools",
+      "kind": "mcp-field",
+      "name": "tools",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "object",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "mcp-field:MCP configuration structure / MCP configuration properties:timeoutSeconds",
+      "kind": "mcp-field",
+      "name": "timeoutSeconds",
+      "section": "MCP configuration structure / MCP configuration properties",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/mcp/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:enabled",
+      "kind": "hook-field",
+      "name": "enabled",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "boolean",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:SessionStart",
+      "kind": "hook-field",
+      "name": "SessionStart",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:PreToolUse",
+      "kind": "hook-field",
+      "name": "PreToolUse",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:PostToolUse",
+      "kind": "hook-field",
+      "name": "PostToolUse",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:PreInvocation",
+      "kind": "hook-field",
+      "name": "PreInvocation",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:PostInvocation",
+      "kind": "hook-field",
+      "name": "PostInvocation",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Schema and file format / Hook definition fields:Stop",
+      "kind": "hook-field",
+      "name": "Stop",
+      "section": "Schema and file format / Hook definition fields",
+      "type": "array",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:SessionStart",
+      "kind": "hook-field",
+      "name": "SessionStart",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires once when a new conversation session starts, before the first model invocation.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:PreToolUse",
+      "kind": "hook-field",
+      "name": "PreToolUse",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires before a tool is executed.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:PostToolUse",
+      "kind": "hook-field",
+      "name": "PostToolUse",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires after a tool completes.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:PreInvocation",
+      "kind": "hook-field",
+      "name": "PreInvocation",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires before the model is called.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:PostInvocation",
+      "kind": "hook-field",
+      "name": "PostInvocation",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires immediately after each model invocation completes.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Hook definition fields / Supported events:Stop",
+      "kind": "hook-field",
+      "name": "Stop",
+      "section": "Hook definition fields / Supported events",
+      "type": "Fires when execution terminates.",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Interaction and media / Hook handler configuration:type",
+      "kind": "hook-field",
+      "name": "type",
+      "section": "Interaction and media / Hook handler configuration",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Interaction and media / Hook handler configuration:command",
+      "kind": "hook-field",
+      "name": "command",
+      "section": "Interaction and media / Hook handler configuration",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Interaction and media / Hook handler configuration:timeout",
+      "kind": "hook-field",
+      "name": "timeout",
+      "section": "Interaction and media / Hook handler configuration",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:conversationId",
+      "kind": "hook-field",
+      "name": "conversationId",
+      "section": "Input and output contract / Common input fields",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:workspacePaths",
+      "kind": "hook-field",
+      "name": "workspacePaths",
+      "section": "Input and output contract / Common input fields",
+      "type": "array of strings",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:transcriptPath",
+      "kind": "hook-field",
+      "name": "transcriptPath",
+      "section": "Input and output contract / Common input fields",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:artifactDirectoryPath",
+      "kind": "hook-field",
+      "name": "artifactDirectoryPath",
+      "section": "Input and output contract / Common input fields",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:modelName",
+      "kind": "hook-field",
+      "name": "modelName",
+      "section": "Input and output contract / Common input fields",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Input and output contract / Common input fields:lastUserInput",
+      "kind": "hook-field",
+      "name": "lastUserInput",
+      "section": "Input and output contract / Common input fields",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Common input fields / SessionStart:(Common fields)",
+      "kind": "hook-field",
+      "name": "(Common fields)",
+      "section": "Common input fields / SessionStart",
+      "type": "",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:Common input fields / SessionStart:injectSteps",
+      "kind": "hook-field",
+      "name": "injectSteps",
+      "section": "Common input fields / SessionStart",
+      "type": "array of objects",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:toolCall",
+      "kind": "hook-field",
+      "name": "toolCall",
+      "section": "SessionStart / PreToolUse",
+      "type": "object",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:toolCall.name",
+      "kind": "hook-field",
+      "name": "toolCall.name",
+      "section": "SessionStart / PreToolUse",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:toolCall.args",
+      "kind": "hook-field",
+      "name": "toolCall.args",
+      "section": "SessionStart / PreToolUse",
+      "type": "object",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:stepIdx",
+      "kind": "hook-field",
+      "name": "stepIdx",
+      "section": "SessionStart / PreToolUse",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:(Common fields)",
+      "kind": "hook-field",
+      "name": "(Common fields)",
+      "section": "SessionStart / PreToolUse",
+      "type": "",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:decision",
+      "kind": "hook-field",
+      "name": "decision",
+      "section": "SessionStart / PreToolUse",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:reason",
+      "kind": "hook-field",
+      "name": "reason",
+      "section": "SessionStart / PreToolUse",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:overwrite",
+      "kind": "hook-field",
+      "name": "overwrite",
+      "section": "SessionStart / PreToolUse",
+      "type": "object",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:SessionStart / PreToolUse:permissionOverrides",
+      "kind": "hook-field",
+      "name": "permissionOverrides",
+      "section": "SessionStart / PreToolUse",
+      "type": "array of strings",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreToolUse / PostToolUse:toolCall",
+      "kind": "hook-field",
+      "name": "toolCall",
+      "section": "PreToolUse / PostToolUse",
+      "type": "object",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreToolUse / PostToolUse:stepIdx",
+      "kind": "hook-field",
+      "name": "stepIdx",
+      "section": "PreToolUse / PostToolUse",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreToolUse / PostToolUse:error",
+      "kind": "hook-field",
+      "name": "error",
+      "section": "PreToolUse / PostToolUse",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreToolUse / PostToolUse:(Common fields)",
+      "kind": "hook-field",
+      "name": "(Common fields)",
+      "section": "PreToolUse / PostToolUse",
+      "type": "",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostToolUse / PreInvocation:invocationNum",
+      "kind": "hook-field",
+      "name": "invocationNum",
+      "section": "PostToolUse / PreInvocation",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostToolUse / PreInvocation:initialNumSteps",
+      "kind": "hook-field",
+      "name": "initialNumSteps",
+      "section": "PostToolUse / PreInvocation",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostToolUse / PreInvocation:(Common fields)",
+      "kind": "hook-field",
+      "name": "(Common fields)",
+      "section": "PostToolUse / PreInvocation",
+      "type": "",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostToolUse / PreInvocation:injectSteps",
+      "kind": "hook-field",
+      "name": "injectSteps",
+      "section": "PostToolUse / PreInvocation",
+      "type": "array of objects",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostToolUse / PreInvocation:terminationBehavior",
+      "kind": "hook-field",
+      "name": "terminationBehavior",
+      "section": "PostToolUse / PreInvocation",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreInvocation / PostInvocation:injectSteps",
+      "kind": "hook-field",
+      "name": "injectSteps",
+      "section": "PreInvocation / PostInvocation",
+      "type": "array of objects",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PreInvocation / PostInvocation:terminationBehavior",
+      "kind": "hook-field",
+      "name": "terminationBehavior",
+      "section": "PreInvocation / PostInvocation",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:executionNum",
+      "kind": "hook-field",
+      "name": "executionNum",
+      "section": "PostInvocation / Stop",
+      "type": "integer",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:terminationReason",
+      "kind": "hook-field",
+      "name": "terminationReason",
+      "section": "PostInvocation / Stop",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:error",
+      "kind": "hook-field",
+      "name": "error",
+      "section": "PostInvocation / Stop",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:fullyIdle",
+      "kind": "hook-field",
+      "name": "fullyIdle",
+      "section": "PostInvocation / Stop",
+      "type": "boolean",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:(Common fields)",
+      "kind": "hook-field",
+      "name": "(Common fields)",
+      "section": "PostInvocation / Stop",
+      "type": "",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:decision",
+      "kind": "hook-field",
+      "name": "decision",
+      "section": "PostInvocation / Stop",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "hook-field:PostInvocation / Stop:reason",
+      "kind": "hook-field",
+      "name": "reason",
+      "section": "PostInvocation / Stop",
+      "type": "string",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "env:GEMINI_API_KEY",
+      "kind": "env",
+      "name": "GEMINI_API_KEY",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:GOOGLE_GEMINI_BASE_URL",
+      "kind": "env",
+      "name": "GOOGLE_GEMINI_BASE_URL",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:AGY_ADC_AUTH",
+      "kind": "env",
+      "name": "AGY_ADC_AUTH",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:GOOGLE_CLOUD_QUOTA_PROJECT",
+      "kind": "env",
+      "name": "GOOGLE_CLOUD_QUOTA_PROJECT",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:GOOGLE_CLOUD_LOCATION",
+      "kind": "env",
+      "name": "GOOGLE_CLOUD_LOCATION",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:GOOGLE_GENAI_USE_VERTEXAI",
+      "kind": "env",
+      "name": "GOOGLE_GENAI_USE_VERTEXAI",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:GOOGLE_CLOUD_PROJECT",
+      "kind": "env",
+      "name": "GOOGLE_CLOUD_PROJECT",
+      "source": "https://antigravity.google/docs/install/"
+    },
+    {
+      "id": "env:EDITOR",
+      "kind": "env",
+      "name": "EDITOR",
+      "source": "https://antigravity.google/docs/cli/reference/"
+    },
+    {
+      "id": "tool:view_file",
+      "kind": "tool",
+      "name": "view_file",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:write_to_file",
+      "kind": "tool",
+      "name": "write_to_file",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:replace_file_content",
+      "kind": "tool",
+      "name": "replace_file_content",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:multi_replace_file_content",
+      "kind": "tool",
+      "name": "multi_replace_file_content",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:list_dir",
+      "kind": "tool",
+      "name": "list_dir",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:find_by_name",
+      "kind": "tool",
+      "name": "find_by_name",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:grep_search",
+      "kind": "tool",
+      "name": "grep_search",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:search_web",
+      "kind": "tool",
+      "name": "search_web",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:read_url_content",
+      "kind": "tool",
+      "name": "read_url_content",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:run_command",
+      "kind": "tool",
+      "name": "run_command",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:manage_task",
+      "kind": "tool",
+      "name": "manage_task",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:schedule",
+      "kind": "tool",
+      "name": "schedule",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:list_permissions",
+      "kind": "tool",
+      "name": "list_permissions",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:ask_permission",
+      "kind": "tool",
+      "name": "ask_permission",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:invoke_subagent",
+      "kind": "tool",
+      "name": "invoke_subagent",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:define_subagent",
+      "kind": "tool",
+      "name": "define_subagent",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:send_message",
+      "kind": "tool",
+      "name": "send_message",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:manage_subagents",
+      "kind": "tool",
+      "name": "manage_subagents",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:ask_question",
+      "kind": "tool",
+      "name": "ask_question",
+      "source": "https://antigravity.google/docs/hooks/"
+    },
+    {
+      "id": "tool:generate_image",
+      "kind": "tool",
+      "name": "generate_image",
+      "source": "https://antigravity.google/docs/hooks/"
+    }
+  ]
+}

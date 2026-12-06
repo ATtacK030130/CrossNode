@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "paths": {
+      "minItems": 1,
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "range": {
+      "description": "Applies the same line range and max_chars per file when using paths. start_offset or expected_hash requires one path, or use items[] for independent per-file ranges/hashes.",
+      "type": "object",
+      "properties": {
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "start_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "expected_hash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "line_numbers": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "items": {
+      "description": "Per-file read requests with independent range and optional if_none_match whole-file hash (returns not_modified without body when unchanged).",
+      "minItems": 1,
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "range": {
+            "type": "object",
+            "properties": {
+              "start_line": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "start_offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "max_chars": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65536
+              },
+              "expected_hash": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              },
+              "line_numbers": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "if_none_match": {
+            "description": "Optional whole-file sha256 hash. When unchanged, returns status:\"not_modified\" without transferring file content.",
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "continue_on_error": {
+      "description": "When true with items[], return per-item error entries instead of failing the whole batch on a single unreadable or missing file.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

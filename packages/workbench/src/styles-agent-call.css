@@ -1,0 +1,694 @@
+/* Ad-hoc multi-agent "Call" collaboration composer, 5h quota ring,
+   file absorption animation & chronological timeline cards. */
+
+/* ---------- Stacked above main composer ---------- */
+.call-above-wrap {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* ---------- Expandable Agent Picker Drawer ---------- */
+.call-picker {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-2);
+}
+.call-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.call-picker-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.call-picker-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.call-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 164px;
+  overflow-y: auto;
+}
+.call-picker-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  max-width: 240px;
+  padding: 6px 10px 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+.call-picker-card:hover:not(:disabled) {
+  background: var(--paper-2);
+  border-color: var(--line-2);
+}
+.call-picker-card[aria-pressed='true'] {
+  border-color: var(--persimmon);
+  background: var(--paper);
+}
+.call-picker-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.call-picker-card-meta {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.call-picker-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-picker-card-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-picker-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.call-picker-config-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.call-picker-config-spacer {
+  margin-left: auto;
+}
+
+/* ---------- Permission selector pill ---------- */
+.call-perm-select {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.call-perm-select:hover:not(:disabled) {
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+.call-perm-select[data-mode='full_access'] {
+  color: var(--persimmon-ink);
+  border-color: color-mix(in srgb, var(--persimmon) 35%, var(--line));
+}
+.call-perm-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------- Called-agent segments inside the main composer ---------- */
+/* Below the main line, each called agent opens a segment with its token; the text after the
+   token (wrapping under it) goes to that agent, up to the next token. The segments keep the
+   main line's insets, so the + and send buttons in the box's bottom corners stay clear. */
+.call-targets {
+  display: grid;
+  gap: 3px;
+  margin-top: -6px;
+  padding: 0 44px 10px 36px;
+}
+.call-seg {
+  --seg-tint: var(--ink-3);
+  position: relative;
+  min-width: 0;
+  padding: 1px 8px;
+  border-radius: 10px;
+  transition: background 120ms var(--ease);
+}
+.call-seg[data-provider='claude'] {
+  --seg-tint: var(--persimmon, #d97757);
+}
+.call-seg[data-provider='codex'] {
+  --seg-tint: #10a37f;
+}
+.call-seg[data-provider='dsh'] {
+  --seg-tint: #4d6bfe;
+}
+.call-seg[data-provider='antigravity'] {
+  --seg-tint: #6d4ee0;
+}
+/* The segment being written to: a faint wash in the agent's colour. */
+.call-seg:focus-within {
+  background: color-mix(in srgb, var(--seg-tint) 5%, transparent);
+}
+/* A file dragged over a segment goes to that agent. */
+.call-seg[data-dragging='1'] {
+  background: color-mix(in srgb, var(--seg-tint) 10%, transparent);
+  outline: 1.5px dashed color-mix(in srgb, var(--seg-tint) 60%, transparent);
+  outline-offset: -1.5px;
+}
+.call-token {
+  position: absolute;
+  top: 2px;
+  left: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  height: 23px;
+  box-sizing: border-box;
+  padding: 0 6px 0 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 600 12.5px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 120ms var(--ease),
+    border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+.call-token:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--seg-tint) 45%, var(--line-2));
+}
+.call-seg:focus-within .call-token,
+.call-token[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--seg-tint) 12%, var(--paper));
+  border-color: color-mix(in srgb, var(--seg-tint) 45%, var(--line-2));
+}
+/* First Backspace selects the token; the next one removes it. */
+.call-seg[data-armed='1'] .call-token {
+  background: color-mix(in srgb, #d0393e 10%, var(--paper));
+  border-color: #d0393e;
+  color: #b3262b;
+}
+.call-token:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.call-token-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-token-tag {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--seg-tint) 14%, transparent);
+  color: color-mix(in srgb, var(--seg-tint) 80%, var(--ink));
+  font: 600 10.5px/1 var(--sans);
+}
+.call-token-chev {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  margin: 0 -1px;
+  color: var(--ink-3);
+  transition:
+    transform 150ms var(--ease),
+    color 120ms var(--ease);
+}
+.call-token:hover .call-token-chev {
+  color: var(--ink-2);
+}
+.call-token[aria-expanded='true'] .call-token-chev {
+  transform: rotate(180deg);
+  color: var(--ink);
+}
+.call-seg-hint {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 8px;
+  z-index: 3;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 11.5px/1.3 var(--sans);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.call-target-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 26px;
+  max-height: 160px;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: 14px/22px var(--sans);
+  resize: none;
+  field-sizing: content;
+}
+.call-target-input::placeholder {
+  color: var(--ink-3);
+}
+.call-target-input:disabled {
+  cursor: not-allowed;
+}
+.call-seg-files {
+  min-width: 0;
+  padding: 0 0 4px;
+}
+.call-seg-files .chat-attachments,
+.call-seg-files .chat-attachment-error,
+.call-seg-files .chat-attachment-note {
+  margin: 2px 0 0;
+}
+
+/* ---------- Pixel mascots ---------- */
+.pixel-mascot {
+  display: inline-block;
+  flex: none;
+  background: no-repeat center / 100% 100%;
+}
+.call-token .pixel-mascot {
+  margin-top: -1px;
+}
+
+/* ---------- "@" summon menu and segment settings: desktop-style menus ---------- */
+.call-mention-menu,
+.call-seat-menu {
+  position: fixed;
+  z-index: 200;
+  box-sizing: border-box;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow:
+    0 18px 44px -18px rgb(0 0 0 / 0.3),
+    0 1px 3px rgb(0 0 0 / 0.06);
+}
+.call-mention-menu {
+  width: 264px;
+}
+.call-mention-title {
+  padding: 7px 9px 5px;
+  color: var(--ink-3);
+  font: 500 11.5px/1.3 var(--sans);
+}
+.call-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: 500 13px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.call-mention-item[aria-selected='true'],
+.call-mention-item:hover:not(:disabled) {
+  background: var(--paper-2);
+}
+.call-mention-item:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.call-mention-text {
+  min-width: 0;
+}
+.call-mention-text small {
+  display: block;
+  margin-top: 1px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.call-mention-empty {
+  padding: 8px 9px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+/* Fixed width and one-line texts, so changing a setting never resizes the menu. */
+.call-seat-menu {
+  width: 288px;
+  overflow-y: auto;
+}
+.csm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 9px 9px;
+}
+.csm-head > div {
+  flex: 1;
+  min-width: 0;
+}
+.csm-head b {
+  display: block;
+  color: var(--ink);
+  font: 600 13.5px/1.3 var(--sans);
+}
+.csm-head small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csm-sep {
+  height: 1px;
+  margin: 4px 7px;
+  background: var(--line);
+}
+.csm-label {
+  padding: 7px 9px 3px;
+  color: var(--ink-3);
+  font: 500 11.5px/1 var(--sans);
+}
+.csm-models {
+  max-height: 216px;
+  overflow-y: auto;
+}
+.csm-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: 400 13px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.csm-opt:hover {
+  background: var(--paper-2);
+}
+.csm-opt-text {
+  flex: 1;
+  min-width: 0;
+}
+.csm-opt-text > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csm-opt small {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csm-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--ink);
+}
+.csm-segs {
+  display: flex;
+  gap: 2px;
+  margin: 3px 9px 6px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--paper-2);
+}
+.csm-segs button {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink-2);
+  font: 500 12px/1.4 var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.csm-segs button:hover {
+  color: var(--ink);
+}
+.csm-segs button.on {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 0 0 0.5px rgb(0 0 0 / 0.06);
+}
+.csm-switch {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--line-2);
+  transition: background 150ms var(--ease);
+}
+.csm-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  transition: transform 150ms var(--ease);
+}
+.csm-switch[data-on='1'] {
+  background: var(--persimmon, #d97757);
+}
+.csm-switch[data-on='1']::after {
+  transform: translateX(12px);
+}
+.csm-note {
+  padding: 4px 9px 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.csm-danger {
+  color: #b3262b;
+}
+.csm-danger:hover {
+  background: color-mix(in srgb, #d0393e 8%, transparent);
+}
+.csm-danger small {
+  color: color-mix(in srgb, #b3262b 55%, var(--ink-3));
+}
+.call-seat-menu kbd {
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: 500 12px var(--sans);
+}
+
+/* ---------- Small icon button (picker close) ---------- */
+.call-seat-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-s);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.call-seat-icon-btn:hover:not(:disabled) {
+  background: var(--paper-2);
+  color: var(--ink);
+}
+.call-seat-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- Circular Avatar + 5h Quota SVG Ring + Hover `...` Badge ---------- */
+.call-avatar-shell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  margin-top: 1px;
+}
+.call-avatar-shell[data-compact='1'] {
+  width: 34px;
+  height: 34px;
+  margin-top: 0;
+}
+.call-quota-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+.call-quota-track {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 2.2;
+}
+.call-quota-track.is-neutral {
+  stroke: var(--line-2);
+  stroke-width: 1.4;
+}
+.call-quota-arc {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 280ms var(--spring), stroke 180ms var(--ease);
+}
+.call-quota-arc[data-tone='good'] {
+  stroke: var(--moss);
+}
+.call-quota-arc[data-tone='mid'] {
+  stroke: var(--saffron);
+}
+.call-quota-arc[data-tone='low'] {
+  stroke: var(--brick);
+}
+.call-avatar-circle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--paper-2);
+}
+.call-avatar-shell[data-compact='1'] .call-avatar-circle {
+  width: 26px;
+  height: 26px;
+}
+.call-avatar-shell.is-absorbing .call-quota-svg {
+  opacity: 0.72;
+  transition: opacity 160ms var(--ease);
+}
+
+/* Top-right `...` badge: hidden at rest, revealed ONLY when hovered / focused / popover open */
+.call-avatar-more {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 3;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.84);
+  transition:
+    opacity 150ms var(--spring),
+    transform 150ms var(--spring),
+    background 120ms var(--ease);
+}
+.call-avatar-shell:hover .call-avatar-more,
+.call-avatar-shell:focus-within .call-avatar-more,
+.call-avatar-shell.is-absorbing .call-avatar-more,
+.call-avatar-more[data-open='1'] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+.call-avatar-more:hover,
+.call-avatar-more[data-open='1'] {
+  background: var(--paper-2);
+  border-color: var(--ink-3);
+}
+.call-avatar-more[data-failed='1'] {
+  border-color: var(--brick);
+  color: var(--brick);
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+
+/* Floating attachment popover on hover/click of `...` */
+.call-attachments-popover {
+  position: fixed;
+  z-index: 1600;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(320px, calc(100vh - 24px));
+  overflow-y: auto;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+}
+.call-attachments-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.call-attachments-popover .chat-attachments {
+  padding: 8px 0 0;
+  max-height: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-avatar-more,
+  .call-quota-arc,
+  .call-picker-card,
+  .call-seat-row {
+    transition: none;
+  }
+}

@@ -1,0 +1,7 @@
+node_modules
+.crossnode
+packages/contracts/generated
+package-lock.json
+PROJECT_DESIGN.md
+DELIVERY_PLAN.md
+ACCEPTANCE_MATRIX.md

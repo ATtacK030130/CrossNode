@@ -1,0 +1,61 @@
+.chat-pane.team-conversation-shell { display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden; }
+.team-conversation-bound { display:flex; flex-direction:column; flex:1; height:100%; min-width:0; min-height:0; overflow:hidden; }
+.team-conversation-bound > .team-run-embedded { flex:1; height:auto; }
+.team-chat-recovery { flex:none; padding:10px 18px 0; }
+.team-chat-recovery .notice { margin:0; }
+.team-chat-recovery-actions { display:flex; flex-wrap:wrap; gap:7px; margin-top:7px; }
+.team-chat-recovery p { margin-bottom:0; }
+@keyframes team-chat-recovery-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:none; } }
+.team-chat-recovery { animation:team-chat-recovery-in .18s ease-out; }
+
+/* Team uses the single-Agent surface; only team-specific pieces live here. */
+.team-conversation-bound { --chat-pad: 24px; --chat-scrollbar: 12px; }
+.chat-page .team-run-embedded.chat-pane { display: flex; flex-direction: column; flex: 1; height: auto; }
+.chat-page .chat-pane .team-run-conversation { flex: 1; min-height: 0; overflow: hidden; }
+
+.chat-page .chat-pane .tc-log {
+  padding: 14px var(--chat-pad) calc(var(--tc-foot-h, 110px) + 24px);
+  scrollbar-gutter: stable;
+}
+.chat-page .chat-pane .tc-compose-wrap {
+  right: var(--chat-scrollbar);
+  padding: 24px var(--chat-pad) 12px;
+  max-height: none;
+  overflow: visible;
+}
+.chat-page .chat-pane .tc-compose-wrap > .chat-jump {
+  bottom: calc(100% + 12px);
+  left: calc((100% - var(--native-subagent-reserve, 0px)) / 2);
+}
+
+/* Keep the rail anchored beside the transcript without pulling the scrollbar away from the window edge. */
+.team-run-embedded:has(.native-subagent-layout[data-has-tasks='true']:not([data-compact='true'])) .solo-chat-header {
+  padding-right: calc(var(--chat-pad, 24px) + var(--native-subagent-reserve, 0px));
+}
+.team-conversation-bound:has(.native-subagent-layout[data-has-tasks='true']:not([data-compact='true'])) .team-chat-notices {
+  padding-right: calc(var(--chat-pad, 24px) + var(--chat-scrollbar, 12px) + var(--native-subagent-reserve, 0px));
+}
+.chat-page .chat-pane .native-subagent-layout[data-has-tasks='true']:not([data-compact='true']) .tc-log {
+  padding-right: calc(var(--chat-pad, 24px) + var(--native-subagent-reserve, 0px));
+}
+.chat-page .chat-pane .native-subagent-layout[data-has-tasks='true']:not([data-compact='true']) .tc-compose-wrap {
+  padding-right: calc(var(--chat-pad, 24px) + var(--native-subagent-reserve, 0px));
+}
+
+/* Notices share the transcript column. */
+.team-chat-notices { flex: none; padding: 10px calc(var(--chat-pad) + var(--chat-scrollbar)) 0 var(--chat-pad); }
+.team-chat-notices .notice, .team-chat-notices .team-chat-recovery { max-width: 760px; margin-inline: auto; padding: 0; }
+.chat-page .chat-pane.sr-chat-mode > .notice,
+.chat-page .chat-pane .team-run-conversation > .notice {
+  flex: none;
+  width: min(760px, calc(100% - 2 * var(--chat-pad) - var(--chat-scrollbar) - var(--native-subagent-reserve, 0px)));
+  margin: 8px 0 0 max(var(--chat-pad), calc((100% - var(--chat-scrollbar) - var(--native-subagent-reserve, 0px) - 760px) / 2));
+}
+
+.tc-reply-notice { margin: 0; }
+.tc-message:has(.tc-reply-notice) .assistant-output .assistant-output-note[data-tone='interrupted'] { display: none; }
+
+@media (max-width: 820px) {
+  .team-conversation-bound { --chat-pad: 14px; }
+  .chat-page .chat-pane .tc-log { padding: 12px var(--chat-pad) calc(var(--tc-foot-h, 110px) + 20px); }
+}

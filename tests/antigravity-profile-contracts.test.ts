@@ -1,0 +1,94 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {agentProfileSchema} from '../packages/agent-host/src/profile.ts';
+import {agentControlCapabilities,defaultNativeControls,nativeRequiresFullAccess,resolveNativeControls,nativeBridgePermission} from '../packages/agent-host/src/native-controls.ts';
+import {readLocalModelCatalog} from '../packages/agent-host/src/model-catalog.ts';
+import {loadLocalAgent} from '../packages/agent-host/src/agent-loader.ts';
+import {readQuotaProfile} from '../packages/agent-host/src/quota-reader.ts';
+import {readRemoteQuota} from '../packages/coordinator/src/remote-quota-reader.ts';
+import {discoverLocalAgents} from '../packages/coordinator/src/agent-discovery.ts';
+import {ExtensionRegistry} from '../packages/extensions/src/registry.ts';
+import {ManagedExtensions} from '../packages/coordinator/src/extensions.ts';
+import {skillDefinitionSchema} from '../packages/extensions/src/contracts.ts';
+import type {Nodes} from '../packages/coordinator/src/nodes.ts';
+
+const profile=agentProfileSchema.parse({id:'agy-fixture',name:'Antigravity fixture',node_id:'local',provider:'antigravity',executable:'agy'});
+test('Antigravity profile keeps native namespaces separate and rejects unvalidated controls',()=>{
+  assert.equal(agentProfileSchema.safeParse({...profile,node_id:'server'}).success,true);
+  assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:'crossnode'}}).success,true);
+  for(const app of ['../outside','a/b','C:\\absolute','.','..']) assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:app}}).success,false);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'live'}).success,false);
+  // thought_level is negotiated per model by the runtime, so the profile may carry it.
+  assert.equal(agentProfileSchema.safeParse({...profile,reasoning_effort:'xhigh'}).success,true);
+  const caps=agentControlCapabilities('antigravity');
+  assert.deepEqual(caps.permissions.map(p=>p.id),['read_only','default','plan','full_access']);
+  assert.equal(new Set(caps.permissions.map(p=>JSON.stringify(p.controls))).size,caps.permissions.length);
+  assert.equal(nativeBridgePermission(caps.default_controls),'ask');
+  assert.deepEqual(caps.functions.plan,{supported:true,implementation:'native'});
+  assert.deepEqual(caps.functions.goal,{supported:true,implementation:'crossnode',max_input_chars:20000});
+  assert.equal(caps.functions.compact.supported,false);
+  assert.deepEqual(resolveNativeControls('antigravity',undefined,'full_access'),{provider:'antigravity',permission_mode:'full_access'});
+  assert.equal(nativeRequiresFullAccess(defaultNativeControls('antigravity','full_access')),true);
+  assert.deepEqual(resolveNativeControls('antigravity',undefined,'read_only'),{provider:'antigravity',permission_mode:'read_only'});
+  assert.equal(nativeBridgePermission(defaultNativeControls('antigravity','read_only')),'read_only');
+  const autoScoped=resolveNativeControls('antigravity',undefined,'auto');
+  assert.deepEqual(autoScoped,{provider:'antigravity',permission_mode:'default'});
+  assert.equal(nativeBridgePermission(autoScoped,'auto'),'auto');
+  for(const bad of [
+    {provider:'antigravity',permission_mode:'danger-full-access'},
+    {provider:'antigravity',permission_mode:'accept-edits'},
+    {provider:'antigravity',permission_mode:'auto'},
+    {provider:'antigravity',permission_mode:'default',sandbox_mode:'workspace-write'},
+    {provider:'antigravity',permission_mode:'default',approval_policy:'ask'},
+  ] as const)assert.throws(()=>resolveNativeControls('antigravity',bad),{code:'NATIVE_PERMISSION_UNAVAILABLE'});
+});
+test('Antigravity model and quota metadata cannot fall through to another CLI or remote connection',async()=>{
+  const catalogue=await readLocalModelCatalog({...profile,executable:'must-not-execute-anything'});
+  assert.equal(catalogue.provider,'antigravity');assert.equal(catalogue.source,'unavailable');assert.equal(catalogue.models.length,0);assert.equal(catalogue.model_called,false);
+  const quota=await readQuotaProfile({...profile,executable:'must-not-execute-anything'});assert.equal(quota.update.provider,'antigravity');assert.equal(quota.model_called,false);
+  assert.equal(quota.update.quota.reason,'reader_unavailable');
+  const remoteWinQuota=await readQuotaProfile({...profile,node_id:'remote-win',executable:'must-not-execute-anything'});
+  assert.equal(remoteWinQuota.update.quota.reason,'reader_unavailable');
+  const nodes={config:()=>({remote_platform:'linux'})} as unknown as Nodes;
+  assert.equal((await readRemoteQuota({...profile,node_id:'linux-node'},nodes,new AbortController().signal)).update.quota.reason,'node_disconnected');
+});
+test('Antigravity extension preview resolves skills and provider-scoped bindings alongside other providers',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const registry=new ExtensionRegistry(db);const extensions=new ManagedExtensions(db,registry);
+    const context={project_id:'fixture-project',session_id:'fixture-session',provider:'antigravity' as const};
+    const preview=extensions.preview(context);assert.equal(preview.blocking_issues.length,0);assert.ok(preview.effective_hash);
+    const snapshot=extensions.prepare(context,preview.effective_hash!);assert.equal(snapshot.extensions.length,0);registry.validateSnapshot(snapshot);
+    const skill=skillDefinitionSchema.parse({id:'fixture-skill',kind:'skill',metadata:{name:'Fixture',description:'Synthetic',version:'1'},files:[{path:'SKILL.md',content:'Synthetic',encoding:'utf8'}]});
+    assert.deepEqual(skill.metadata.providers,['claude','codex','dsh','antigravity']);
+    registry.create(skill);
+    registry.setExtensionProviders('fixture-skill',['antigravity']);
+    const agPreview=extensions.preview(context);assert.equal(agPreview.blocking_issues.length,0);
+    const agSnapshot=extensions.prepare(context,agPreview.effective_hash!);
+    assert.deepEqual(agSnapshot.extensions.map(e=>e.definition.id),['fixture-skill']);
+    registry.validateSnapshot(agSnapshot);
+    assert.equal(extensions.preview({...context,provider:'claude'}).snapshot!.extensions.length,0);
+  }finally{db.close();}
+});
+test('Discovery recognizes agy CLI independently of the Antigravity IDE and gates unsupported nodes',async(t)=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-discovery-'));
+  t.after(async()=>{assert.equal(await fs.realpath(dir),path.resolve(dir));assert.equal(path.dirname(dir),await fs.realpath(os.tmpdir()));assert.ok(path.basename(dir).startsWith('crossnode-agy-discovery-'));await fs.rm(dir,{recursive:true});});
+  await fs.writeFile(path.join(dir,'agy.exe'),'MZsynthetic-never-executed');
+  await fs.writeFile(path.join(dir,'Antigravity.exe'),'MZsynthetic-IDE-never-executed');
+  const context={platform:'win32' as const,environment:{PATH:dir},home:dir,include_default_directories:false};
+  const report=await discoverLocalAgents({providers:['antigravity']},context);
+  assert.equal(report.candidates.length,1);assert.equal(report.candidates[0].executable,path.join(dir,'agy.exe'));assert.equal(report.candidates[0].supported,true);
+  if(process.platform==='win32') {
+    const loaded=await loadLocalAgent({profile:{...profile,executable:path.join(dir,'agy.exe')},include_catalog:false});
+    assert.deepEqual(loaded.profile.native_config,{kind:'antigravity',app_data_dir:'crossnode'});
+    assert.equal(loaded.configuration_ready,true);
+  }
+  const remoteWin=await discoverLocalAgents({providers:['antigravity'],node_id:'remote'},context);
+  assert.equal(remoteWin.candidates[0].supported,true);assert.equal(remoteWin.candidates[0].profile_draft?.node_id,'remote');
+  const remoteLinux=await discoverLocalAgents({providers:['antigravity'],node_id:'remote'},{...context,platform:'linux'});
+  assert.equal(remoteLinux.candidates.length,0);
+});

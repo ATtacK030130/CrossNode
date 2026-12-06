@@ -1,0 +1,1124 @@
+/* ---------- AgentsView (成员档案): Claude Code studio design language ---------- */
+
+.agents-page {
+  --agents-pad-x: 24px;
+  --agents-gap: 18px;
+}
+
+/* A two-column studio needs more room than the 944px reading column other pages use. */
+.page.agents-page:not(.chat-page):not(.execution-sessions-page):not(.team-run-page):not(.settings-page) {
+  width: 100%;
+  max-width: 1320px;
+  margin-inline: auto;
+}
+
+.agents-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agents-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--paper-3, var(--paper-2));
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Breadcrumb shown above the title in the archived view. */
+.agents-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.agents-crumbs > svg {
+  flex: none;
+}
+
+.agents-crumbs > [aria-current] {
+  color: var(--ink-2);
+  font-weight: 550;
+}
+
+.agents-crumb-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: color 120ms var(--ease), text-decoration-color 120ms var(--ease);
+}
+
+.agents-crumb-link:hover,
+.agents-crumb-link:focus-visible {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+
+/* ---------- 2-column studio layout ---------- */
+
+.agents-studio {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* Both panes stay locked inside the viewport on desktop and scroll independently,
+   so long profile tabs never push the header, roster, or tab bar out of sight. */
+@media (min-width: 961px) {
+  .page.agents-page.master-detail-page > .agents-studio {
+    flex: 1 1 0;
+    min-height: min(420px, 100%);
+    align-items: stretch;
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .agents-roster-card {
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 100%;
+  }
+
+  .agents-roster-card > .agents-roster-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
+
+  .agents-studio > .agents-detail-card {
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 100%;
+  }
+
+  .agents-studio > .agents-detail-card > * {
+    flex: none;
+  }
+
+  .agents-studio > .agents-detail-card > .agents-detail-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-content: start;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
+}
+
+@media (max-width: 960px) {
+  .page.agents-page.master-detail-page {
+    height: auto;
+    display: block;
+    padding-bottom: 64px;
+  }
+
+  .agents-studio {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    min-height: 0;
+    gap: 16px;
+  }
+}
+
+/* ---------- Left Roster Card ---------- */
+
+.agents-roster-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  overflow: hidden;
+  min-width: 0;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.02);
+}
+
+:root[data-theme='dark'] .agents-roster-card {
+  box-shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .agents-roster-card {
+    box-shadow: none;
+  }
+}
+
+.agents-roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.agents-roster-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: 0.01em;
+}
+
+/* Archived view: a muted, dashed frame marks the whole roster as retired members. */
+.agents-page[data-view='archived'] .agents-roster-card {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--paper-2) 45%, var(--paper));
+}
+
+.agents-page[data-view='archived'] .agents-roster-head {
+  background: color-mix(in srgb, var(--paper-2) 70%, var(--paper));
+}
+
+.agents-roster-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.agents-roster-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+}
+
+.agents-roster-search > svg {
+  flex: none;
+}
+
+.agents-roster-search > input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.agents-roster-search > input::placeholder {
+  color: var(--ink-3);
+}
+
+.agents-roster-list {
+  display: grid;
+  gap: 3px;
+  padding: 6px;
+}
+
+.agents-roster-empty {
+  margin: 0;
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.agents-roster-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms var(--ease),
+    border-color 120ms var(--ease);
+}
+
+.agents-roster-item:hover {
+  background: var(--hover);
+}
+
+.agents-roster-item[aria-selected='true'] {
+  background: var(--paper-2);
+  border-color: var(--line);
+}
+
+:root[data-theme='dark'] .agents-roster-item[aria-selected='true'] {
+  background: var(--paper-3);
+  border-color: var(--line-2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .agents-roster-item[aria-selected='true'] {
+    background: var(--paper-3);
+    border-color: var(--line-2);
+  }
+}
+
+.agents-roster-item[data-archived='1'] .agents-roster-avatar {
+  filter: grayscale(0.85);
+  opacity: 0.7;
+}
+
+.agents-roster-item[data-archived='1'] .agents-roster-name {
+  color: var(--ink-2);
+}
+
+.agents-roster-avatar {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.agents-roster-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--paper);
+  background: var(--line-2);
+}
+
+.agents-roster-dot[data-state='live'] {
+  background: var(--moss);
+}
+
+.agents-roster-dot[data-state='offline'] {
+  background: var(--saffron);
+}
+
+.agents-roster-dot[data-state='archived'] {
+  background: var(--ink-3);
+}
+
+.agents-roster-meta {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.agents-roster-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agents-roster-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.agents-roster-title-row .provider-mark {
+  flex: none;
+  opacity: 0.85;
+}
+
+.agents-roster-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* ---------- Right Detail Card ---------- */
+
+.agents-detail-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  min-width: 0;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.02);
+}
+
+:root[data-theme='dark'] .agents-detail-card {
+  box-shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .agents-detail-card {
+    box-shadow: none;
+  }
+}
+
+.agents-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px var(--agents-pad-x) 16px;
+  flex-wrap: wrap;
+}
+
+.agents-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.agents-hero-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.agents-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agents-hero-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.agents-hero-alias {
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.agents-engine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.agents-hero-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.agents-hero-sub > .row {
+  gap: 3px !important;
+}
+
+.agents-hero-sub .btn.icon {
+  width: 18px !important;
+  height: 18px !important;
+  margin-right: -2px;
+}
+
+.agents-hero-sep {
+  color: var(--line-2);
+  user-select: none;
+}
+
+.agents-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.agents-detail-error {
+  padding: 0 var(--agents-pad-x) 16px;
+}
+
+.agents-delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 3px 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--brick) 35%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--brick) 7%, var(--paper));
+}
+
+.agents-delete-confirm > span {
+  color: var(--brick);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.agents-archived-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--agents-pad-x) 16px;
+  padding: 9px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--paper-2) 60%, var(--paper));
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.agents-archived-banner > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.page.agents-page:not(.chat-page):not(.execution-sessions-page):not(.team-run-page) .agents-detail-card > .tabs {
+  padding: 0 var(--agents-pad-x);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.agents-detail-body {
+  padding: var(--agents-gap) var(--agents-pad-x) 24px;
+  display: grid;
+  gap: var(--agents-gap);
+  min-width: 0;
+}
+
+.agents-info-stack {
+  display: grid;
+  gap: var(--agents-gap);
+  min-width: 0;
+}
+
+/* ---------- Overview Tab (概况) ---------- */
+
+.agents-spec-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper-2) 55%, var(--paper));
+  overflow: hidden;
+}
+
+.agents-spec-cell {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  min-width: 0;
+  align-content: start;
+}
+
+.agents-spec-cell + .agents-spec-cell {
+  border-left: 1px solid var(--line);
+}
+
+@media (max-width: 720px) {
+  .agents-spec-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .agents-spec-cell + .agents-spec-cell {
+    border-left: 0;
+  }
+
+  .agents-spec-cell:nth-child(even) {
+    border-left: 1px solid var(--line);
+  }
+
+  .agents-spec-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 440px) {
+  .agents-spec-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agents-spec-cell:nth-child(even) {
+    border-left: 0;
+  }
+
+  .agents-spec-cell:nth-child(n + 2) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+.agents-spec-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.agents-spec-value {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Editable new-conversation defaults: a titled panel of select-style fields. */
+.agents-defaults {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--paper-2) 60%, var(--paper));
+}
+
+.agents-defaults-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  /* The height of the switch, so members with and without one line up alike. */
+  min-height: 22px;
+}
+
+.agents-defaults-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.agents-defaults-title svg {
+  color: var(--persimmon);
+}
+
+.agents-defaults-note {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.agents-effort-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agents-defaults-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.agents-defaults-grid[data-cols="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .agents-defaults-grid[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .agents-defaults-grid,
+  .agents-defaults-grid[data-cols="4"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.agents-defaults-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Looks like a select: bordered, lighter than the panel, chevron always visible. */
+.menu-trigger.agents-spec-trigger {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent);
+  justify-content: space-between;
+  color: var(--ink);
+  text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.menu-trigger.agents-spec-trigger:hover:not(:disabled) {
+  border-color: var(--ink-3);
+  background: var(--paper);
+}
+
+.menu-trigger.agents-spec-trigger[aria-expanded='true'] {
+  border-color: var(--persimmon);
+  background: var(--paper);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--persimmon) 16%, transparent);
+}
+
+.agents-spec-trigger-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.agents-spec-trigger-text .agents-spec-value {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.agents-spec-trigger .agents-spec-value[data-tone='strong'] {
+  color: var(--persimmon-ink, var(--persimmon));
+}
+
+.agents-spec-trigger .menu-trigger-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.agents-spec-trigger .menu-trigger-chev {
+  flex: none;
+  color: var(--ink-3);
+  transform: rotate(90deg);
+  transition: transform 140ms ease, color 120ms ease;
+}
+
+.agents-spec-trigger:hover:not(:disabled) .menu-trigger-chev {
+  color: var(--ink);
+}
+
+.agents-spec-trigger[aria-expanded='true'] .menu-trigger-chev {
+  color: var(--persimmon);
+  transform: rotate(-90deg);
+}
+
+.agents-defaults[data-archived] .menu-trigger.agents-spec-trigger:disabled {
+  opacity: 1;
+  cursor: default;
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+}
+
+.agents-spec-trigger:disabled .menu-trigger-chev {
+  display: none;
+}
+
+.agents-kv-list {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.agents-kv-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .agents-kv-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+}
+
+.agents-kv-key {
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.agents-kv-val {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.agents-path-box {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agents-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agents-env-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+/* ---------- Collapsible Disclosures (Overview, Diagnostics, Appearance, History) ---------- */
+
+.agents-disclosures {
+  display: grid;
+  gap: 8px;
+}
+
+.agents-disclosure {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.agents-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  user-select: none;
+  transition: background-color 120ms var(--ease);
+}
+
+.agents-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agents-disclosure > summary:hover {
+  background: var(--hover);
+}
+
+.agents-disc-chev {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 140ms var(--ease);
+}
+
+.agents-disclosure[open] > summary .agents-disc-chev,
+.agents-anim-entry[open] > summary .agents-disc-chev {
+  transform: rotate(90deg);
+}
+
+.agents-disc-meta {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agents-disc-body {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 35%, var(--paper));
+}
+
+.agents-disc-body > .pre {
+  margin: 0;
+  background: var(--paper);
+}
+
+.agents-history-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* ---------- Diagnostics Tab (诊断) ---------- */
+
+.agents-diag-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper-2) 55%, var(--paper));
+}
+
+.agents-diag-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.agents-diag-copy > b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.agents-diag-copy > p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.agents-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agents-diag-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 16px;
+  border: 1px dashed var(--line-2);
+  border-radius: 10px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.agents-diag-report {
+  display: grid;
+  gap: 12px;
+}
+
+.agents-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agents-diag-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ---------- Character Tab (角色形象) ---------- */
+
+.agents-anim-entry {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.agents-anim-entry > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--paper-2) 60%, var(--paper));
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms var(--ease);
+}
+
+.agents-anim-entry > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agents-anim-entry > summary:hover {
+  background: var(--paper-2);
+}
+
+.agents-anim-entry > summary > b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.agents-anim-entry-body {
+  padding: 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.agents-page .state-cell {
+  border-radius: 10px;
+  background: var(--paper-2);
+  padding: 10px 6px 8px;
+}
+
+.agents-page .state-cell[aria-pressed='true'] {
+  border-color: var(--ink-3);
+  background: var(--paper);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+  font-weight: 550;
+}
+
+:root[data-theme='dark'] .agents-page .character-library-frame {
+  background: var(--paper-3);
+  border: 1px solid var(--line);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .agents-page .character-library-frame {
+    background: var(--paper-3);
+    border: 1px solid var(--line);
+  }
+}
+
+.agents-section-block {
+  display: grid;
+  gap: 12px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.agents-display-input {
+  width: 100%;
+  max-width: 280px;
+}
+
+.agents-line-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper-2) 50%, var(--paper));
+}
+
+.agents-line-id {
+  width: 100%;
+  max-width: 160px;
+}
+
+.agents-save-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.agents-save-bar > .row {
+  flex-wrap: wrap;
+}
+
+/* ---------- Mobile Spacing ---------- */
+
+@media (max-width: 700px) {
+  .agents-page {
+    --agents-pad-x: 16px;
+    --agents-gap: 16px;
+  }
+
+  .agents-detail-head {
+    padding: 16px var(--agents-pad-x) 14px;
+  }
+
+  .agents-detail-error {
+    padding: 0 var(--agents-pad-x) 14px;
+  }
+
+  .agents-detail-body {
+    padding: var(--agents-gap) var(--agents-pad-x) 20px;
+  }
+
+  .agents-anim-entry-body {
+    padding: 12px;
+  }
+}

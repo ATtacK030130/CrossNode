@@ -1,0 +1,41 @@
+import type { CatalogModel, ModelCatalog } from '../../agent-host/src/model-catalog.ts';
+import { t as tr } from './lib-i18n.ts';
+import type { NativeControls } from './lib-native-controls.ts';
+
+/** A manual model absent from the catalog cannot borrow the default model's capabilities. */
+export function selectedCatalogModel(
+  catalog: ModelCatalog | null | undefined,
+  model: string | null | undefined,
+  modelProvider?: string | null,
+) {
+  const id = model ?? catalog?.current_model;
+  const route = modelProvider ?? catalog?.current_model_provider;
+  return catalog?.models.find(
+    (entry) => (id ? entry.id === id : entry.is_default) && (!route || !entry.provider || entry.provider === route),
+  );
+}
+
+export function codexFastChoice(model: CatalogModel | undefined, controls: NativeControls | undefined, configured?: boolean) {
+  const saved = !controls?.provider || controls.provider === 'codex' ? controls?.fast_mode : undefined;
+  const supported = model?.supports_fast_mode;
+  return {
+    selected: saved ?? (supported === true && configured === true),
+    unavailableReason: supported === true ? null : supported === false
+      ? tr('此模型不支持快速模式', 'This model does not support fast mode')
+      : tr('模型目录尚未确认此模型支持快速模式', 'Fast mode support is unknown for this model'),
+  };
+}
+
+/** Preserve the selectable native value; a resolved ID is display metadata only. */
+export function modelOptionDescription(model: CatalogModel): string {
+  const identifiers = [
+    ...new Set([model.resolved_model, model.id].filter((id): id is string => !!id)),
+  ];
+  return [...identifiers, model.description].filter(Boolean).join(' · ');
+}
+
+export function modelOptionLabel(model: CatalogModel): string {
+  return model.resolved_model && model.resolved_model !== model.name
+    ? `${model.name} · ${model.resolved_model}`
+    : model.name;
+}

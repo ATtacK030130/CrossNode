@@ -1,0 +1,172 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { fail } from '../../contracts/src/index.ts';
+import {
+  catalogProfileSchema,
+  readLocalModelCatalog,
+  emptyModelCatalog,
+  modelCatalogSchema,
+} from './model-catalog.ts';
+import { nativeConfigSchema } from './profile.ts';
+import { readDshNativeProfile } from './dsh-native.ts';
+import {
+  readDshProviderReference,
+  readDshProviderCatalogue,
+  inspectNativeConfiguration,
+} from './native-config.ts';
+import { resolveAgentLocation } from '../../coordinator/src/agent-discovery.ts';
+import { quotaExecutable } from './quota-executable.ts';
+
+export const agentLoadSchema = z
+  .object({
+    profile: catalogProfileSchema,
+    include_catalog: z.boolean().default(true),
+    location: z
+      .string()
+      .min(1)
+      .max(4096)
+      .regex(/^[^\x00-\x1f\x7f]+$/)
+      .optional(),
+  })
+  .strict();
+export const agentLoadResultSchema = z
+  .object({
+    profile: catalogProfileSchema,
+    catalog: modelCatalogSchema,
+    loaded: z.literal(true),
+    configuration_ready: z.boolean(),
+    issues: z.array(z.string().regex(/^[A-Z0-9_]{1,100}$/)).max(20),
+    model_called: z.literal(false),
+    registered: z.literal(false),
+  })
+  .strict();
+export type AgentLoadResult = z.infer<typeof agentLoadResultSchema>;
+
+/** Load connection metadata, without saving a profile, launching inference or editing native files. */
+export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
+  const args = agentLoadSchema.parse(input);
+  let profile = { ...args.profile };
+  if (profile.provider === 'antigravity' && process.platform !== 'win32')
+    fail('UNSUPPORTED_PLATFORM','Antigravity ACP currently supports Windows nodes only.');
+  const location = args.location ?? profile.executable_args[0] ?? profile.executable;
+  if (!location) fail('EXECUTABLE_REQUIRED', 'Choose the Agent program or installation directory.');
+  // Follow the same verified installer-managed updates used by runtime launches
+  // and metadata readers so editing/reloading a removed version recovers onto
+  // its current stable entry without trusting unverified paths.
+  const managedLocation = await quotaExecutable({
+    provider: profile.provider,
+    node_id: profile.node_id,
+    executable: location,
+    executable_args: args.location ? [] : profile.executable_args,
+  });
+  const resolved =
+    (managedLocation && managedLocation !== location
+      ? await resolveAgentLocation(profile.provider, managedLocation)
+      : null) ?? (await resolveAgentLocation(profile.provider, location));
+  if (!resolved)
+    fail('AGENT_LOCATION_UNSUPPORTED', 'No supported Agent was found at this location.');
+  if (
+    /^(?:node|nodejs)(?:\.exe)?$/i.test(path.basename(resolved.executable)) &&
+    !resolved.executable_args.length
+  )
+    fail('ENTRY_SCRIPT_REQUIRED', 'Choose the Agent installation directory or its startup script.');
+  profile = { ...profile, ...resolved };
+  const issues: string[] = [];
+  if (profile.provider === 'dsh') {
+    const previous = profile.native_config?.kind === 'dsh' ? profile.native_config : undefined;
+    if (previous?.provider_file) {
+      const selected = await readDshProviderReference(previous, false);
+      profile.native_config = { ...previous, provider_sha256: selected.contentHash };
+      profile.environment_keys = [
+        ...new Set([...profile.environment_keys, selected.provider.apiKeyEnv]),
+      ];
+    } else {
+      const home = previous?.home ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
+      const nativeProfile = previous?.profile ?? 'web';
+      const data = await readDshNativeProfile(home, nativeProfile);
+      const provider = previous?.provider ?? data.defaults.provider;
+      if (provider && data.providers[provider]) {
+        const native = nativeConfigSchema.parse({
+          kind: 'dsh',
+          home,
+          profile: nativeProfile,
+          provider,
+        });
+        if (native.kind !== 'dsh') throw new Error('Invalid DSH reference.');
+        const selected = await readDshProviderReference(native, false);
+        profile.native_config = { ...native, provider_sha256: selected.contentHash };
+        profile.environment_keys = [
+          ...new Set([...profile.environment_keys, selected.provider.apiKeyEnv]),
+        ];
+      } else if (!Object.keys(data.providers).length && !provider) {
+        profile.environment_keys = [...new Set([...profile.environment_keys, 'DEEPSEEK_API_KEY'])];
+      } else {
+        fail(
+          'NATIVE_CONFIG_UNSUPPORTED',
+          'The selected DSH authentication/provider route is not supported by this adapter.',
+        );
+      }
+    }
+    const selectedProvider =
+      profile.native_config?.kind === 'dsh' ? profile.native_config.provider : 'deepseek-official';
+    if (profile.native_config?.kind === 'dsh') {
+      const catalog = await readDshProviderCatalogue(profile.native_config);
+      profile.native_config = { ...profile.native_config, catalog_sha256: catalog.contentHash };
+      profile.environment_keys = [
+        ...new Set([
+          ...profile.environment_keys,
+          ...Object.values(catalog.providers).map((p) => p.apiKeyEnv),
+        ]),
+      ];
+    }
+    const identity = createHash('sha256')
+      .update(JSON.stringify(resolved))
+      .digest('hex')
+      .slice(0, 16);
+    profile.dsh = {
+      home: profile.dsh?.home ?? path.join(os.homedir(), '.crossnode', 'agents', 'dsh-' + identity),
+      profile: 'crossnode',
+      provider: selectedProvider,
+      patches: [],
+    };
+    profile.web_search = 'disabled';
+  } else if (profile.provider === 'codex') {
+    const home =
+      profile.native_config?.kind === 'codex'
+        ? profile.native_config.home
+        : (process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex'));
+    if (home && (await fs.stat(home).catch(() => null))?.isDirectory()) {
+      const native =
+        profile.native_config?.kind === 'codex'
+          ? profile.native_config
+          : { kind: 'codex' as const, home };
+      const inspected = await inspectNativeConfiguration('codex', native);
+      profile.native_config = { ...native, config_sha256: inspected.content_hash ?? undefined };
+    }
+  } else if (profile.provider === 'antigravity') {
+    profile.native_config = profile.native_config?.kind === 'antigravity'
+      ? {...profile.native_config,app_data_dir:profile.native_config.app_data_dir ?? 'crossnode'}
+      : {kind:'antigravity',app_data_dir:'crossnode'};
+  } else if (!profile.native_config) {
+    const home = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
+    if ((await fs.stat(home).catch(() => null))?.isDirectory())
+      profile.native_config = { kind: 'claude', config_dir: home };
+  }
+  // No secret reads or model calls are necessary to show the DSH catalog.
+  const catalog = args.include_catalog
+    ? await readLocalModelCatalog(profile).catch(() => emptyModelCatalog(profile.provider, 'MODEL_CATALOG_UNAVAILABLE'))
+    : emptyModelCatalog(profile.provider, 'MODEL_CATALOG_DEFERRED');
+  if (catalog.reason && args.include_catalog) issues.push(catalog.reason);
+  return agentLoadResultSchema.parse({
+    profile,
+    catalog,
+    loaded: true,
+    configuration_ready: !issues.length,
+    issues,
+    model_called: false,
+    registered: false,
+  });
+}

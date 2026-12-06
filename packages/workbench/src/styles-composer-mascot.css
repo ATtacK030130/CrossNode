@@ -1,0 +1,95 @@
+/* .chat-foot scrolls and so clips its children: leave headroom for the tallest pose, 11 art pixels. */
+.chat-foot:has(.composer-mascot-slot) {
+  padding-top: 34px;
+}
+/* Zero-height strip on the composer's outer top edge; only the character's own pixels take clicks. */
+.composer-mascot-slot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  left: -1px;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+}
+/* The 2750x1850 canvas letterboxes inside the square, leaving 144/11px under the feet. */
+.composer-mascot {
+  position: absolute;
+  right: -13px;
+  bottom: calc(-144px / 11);
+  width: 80px;
+  height: 80px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  cursor: default;
+  pointer-events: none;
+}
+.composer-mascot-mirrored {
+  transform: scaleX(-1);
+}
+/* A 4400x2200 canvas fills this box, standing on the composer's edge: whatever sinks below is clipped, so the character stands behind the composer. */
+.composer-mascot-wide {
+  bottom: 0;
+  width: 128px;
+  height: 64px;
+}
+.chat-foot:has(.composer-mascot-wide) {
+  padding-top: 58px;
+}
+.chat-foot:has(.composer-mascot-cat) {
+  padding-top: 46px;
+}
+.composer-mascot-cat {
+  --cat: #8f72ff;
+  --cat-shade: #6a4fe0;
+  --cat-light: #f2eeff;
+  --cat-outline: #2b2060;
+  --cat-pink: #ff9fbb;
+  --cat-eye: #170f33;
+  --cat-whisker: #d8cfff;
+  --cat-tip: #38bdf8;
+  right: 0;
+  bottom: 0;
+  width: 84px;
+  height: 42px;
+}
+.composer-mascot-cat-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.composer-mascot-cat .dashboard-cat-body { fill: var(--cat); }
+.composer-mascot-cat .dashboard-cat-shade { fill: var(--cat-shade); }
+.composer-mascot-cat .dashboard-cat-light { fill: var(--cat-light); }
+.composer-mascot-cat .dashboard-cat-outline { fill: var(--cat-outline); }
+.composer-mascot-cat .dashboard-cat-pink { fill: var(--cat-pink); }
+.composer-mascot-cat .dashboard-cat-eye { fill: var(--cat-eye); }
+.composer-mascot-cat .dashboard-cat-hl { fill: #ffffff; }
+.composer-mascot-cat .dashboard-cat-whisker { fill: var(--cat-whisker); }
+.composer-mascot-cat .dashboard-cat-tip { fill: var(--cat-tip); }
+.composer-cat-sparkle[data-tone='cyan'] { fill: var(--cat-tip); }
+.composer-cat-sparkle[data-tone='pink'] { fill: #f472b6; }
+.composer-cat-sparkle .composer-cat-sparkle-core { fill: #facc15; }
+.composer-mascot path:not([fill-opacity='0']) {
+  pointer-events: auto;
+}
+.composer-mascot-player {
+  width: 100%;
+  height: 100%;
+}
+.composer-mascot-player > svg {
+  animation: composer-mascot-fade-in 0.3s cubic-bezier(0.25, 0.1, 0.35, 1);
+}
+@keyframes composer-mascot-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-mascot-player > svg {
+    animation: none;
+  }
+}

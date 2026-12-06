@@ -1,0 +1,163 @@
+import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { z } from 'zod';
+import { nativeControlsSchema } from './native-controls.ts';
+import { runtimeSettingsSchema } from './runtime-settings.ts';
+import { runtimeConfigurationSnapshot } from './runtime-config-stamp.ts';
+import { claudeCatalogScopeStamp } from './resident-model-catalog.ts';
+
+const absolutePath = z.string().min(1).refine(value => path.isAbsolute(value));
+export const runtimePrewarmInputSchema = z.object({
+  provider: z.literal('claude'),
+  executable: z.string().min(1),
+  executable_args: z.array(z.string()).max(10).default([]),
+  mcp_config: absolutePath,
+  native_controls: nativeControlsSchema.refine(value => value.provider === 'claude' && value.permission_mode !== 'crossnode_read_only'),
+  native_cwd: absolutePath.optional(),
+  model: z.string().min(1).max(200).optional(),
+  runtime: runtimeSettingsSchema.optional(),
+}).strict();
+export const runtimePrewarmSchema = z.object({
+  expires_at: z.number().int().positive(),
+  input: runtimePrewarmInputSchema,
+  mcp: z.object({command: z.string().min(1), args: z.array(z.string()).max(20)}).strict(),
+}).strict();
+export type RuntimePrewarmInput = z.infer<typeof runtimePrewarmInputSchema>;
+export type RuntimePrewarm = z.infer<typeof runtimePrewarmSchema>;
+export type RuntimePrewarmState = 'preparing' | 'ready' | 'claimed' | 'discarded' | 'failed';
+export type RuntimePrewarmMissReason = 'expired' | 'cancelled' | 'not_ready' | 'configuration_changed' | 'prepare_failed';
+
+/** Only a proven refusal before native claim may use the original cold path.
+ * No user input alone is insufficient: an accepted claim may have run hooks. */
+export function canFallbackClaudePrewarm(error: unknown, submitted: boolean): boolean {
+  if (submitted || !error || typeof error !== 'object') return false;
+  const value = error as {code?:unknown;prewarm_refusal?:{reason?:unknown;claimed?:unknown;input_yielded?:unknown}};
+  const proof = value.prewarm_refusal;
+  return value.code === 'CLAUDE_SDK_PRECLAIM_REJECTED' && proof?.claimed === false && proof.input_yielded === false &&
+    ['cwd_not_found','env_key_not_claimable','project_settings_not_claimable','permission_mode_not_claimable'].includes(String(proof.reason));
+}
+
+/** Bind the parked CLI to the future turn's configuration, never to a grant.
+ * The gate replaces only its own endpoint variables when it activates. */
+export async function runtimePrewarmIdentity(input: RuntimePrewarmInput) {
+  const [snapshot, scope, raw] = await Promise.all([
+    runtimeConfigurationSnapshot(input),
+    claudeCatalogScopeStamp(input, { includeProjectSettings: true }),
+    fs.readFile(input.mcp_config, 'utf8'),
+  ]);
+  if (!scope) throw new Error('Claude prewarm configuration scope is unavailable.');
+  const entry = JSON.parse(raw)?.mcpServers?.crossnode;
+  if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args) ||
+      !entry.args.every((arg: unknown) => typeof arg === 'string'))
+    throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
+  const environment = Object.entries(entry.env ?? {}).filter(([key]) =>
+    key !== 'CROSSNODE_BRIDGE_CONFIG' && key !== 'CROSSNODE_GATE_WAIT' &&
+    key !== 'CROSSNODE_TOOL_CATALOG_SIGNAL').sort(([a], [b]) => a.localeCompare(b));
+  return {
+    snapshot, scope,
+    identity: createHash('sha256').update(JSON.stringify({
+      stamp: snapshot.stamp, scope, controls: input.native_controls,
+      mcp: { command: entry.command, args: entry.args, environment },
+    })).digest('hex'),
+  };
+}
+
+export interface PreparedRuntime<T> {
+  identity: string;
+  value: T;
+  close(): Promise<void>;
+}
+
+/** One worker-owned spare. A real input never waits for speculative preparation.
+ * Taking it is synchronous and single-use; this class cannot submit a prompt. */
+export class RuntimePrewarmSlot<T> {
+  private abort = new AbortController();
+  private ready?: PreparedRuntime<T>;
+  private task: Promise<void>;
+  private timer?: ReturnType<typeof setTimeout>;
+  private claimed = false;
+  private closed = false;
+  constructor(options: {
+    expiresAt: number;
+    signal: AbortSignal;
+    prepare(signal: AbortSignal): Promise<PreparedRuntime<T>>;
+    state?(state: RuntimePrewarmState, reason?: RuntimePrewarmMissReason): void;
+    /** Optional owner-side atomic idle check/fence. Returning false defers
+     * automatic expiry; explicit discard/close retains cancellation semantics. */
+    tryExpire?(): boolean;
+  }) {
+    this.options = options;
+    const remaining = Math.min(300_000, options.expiresAt - Date.now());
+    if (remaining <= 0 || options.signal.aborted) {
+      this.closed = true;
+      this.abort.abort();
+      this.task = Promise.resolve();
+      options.state?.('discarded', remaining <= 0 ? 'expired' : 'cancelled');
+      return;
+    }
+    options.state?.('preparing');
+    this.timer = setTimeout(() => this.expire(), remaining);
+    this.timer.unref();
+    this.task = (async () => {
+      let value: PreparedRuntime<T>;
+      try {
+        value = await options.prepare(AbortSignal.any([options.signal, this.abort.signal]));
+      } catch {
+        if (!this.closed) {
+          this.closed = true;
+          this.abort.abort();
+          clearTimeout(this.timer);
+          options.state?.('failed', 'prepare_failed');
+        }
+        return;
+      }
+      if (this.closed || options.signal.aborted) await value.close();
+      else { this.ready = value; options.state?.('ready'); }
+    })();
+    void this.task.catch(() => {});
+  }
+  private options: { state?(state: RuntimePrewarmState, reason?: RuntimePrewarmMissReason): void; tryExpire?(): boolean };
+
+  private expire() {
+    if (this.closed || this.claimed) return;
+    let permitted = !this.options.tryExpire;
+    try { if (this.options.tryExpire) permitted = this.options.tryExpire(); }
+    catch { /* An unavailable idle observation cannot cancel preparation. */ }
+    if (permitted) this.discard('expired');
+    else if (!this.closed && !this.claimed) {
+      this.timer = setTimeout(() => this.expire(), 1000);
+      this.timer.unref();
+    }
+  }
+
+  take(identity: string): T | undefined {
+    if (this.closed || this.claimed) return undefined;
+    if (!this.ready || this.ready.identity !== identity) {
+      this.discard(this.ready ? 'configuration_changed' : 'not_ready');
+      return undefined;
+    }
+    const ready = this.ready;
+    this.ready = undefined;
+    this.claimed = true;
+    clearTimeout(this.timer);
+    this.options.state?.('claimed');
+    return ready.value;
+  }
+  discard(reason: RuntimePrewarmMissReason = 'cancelled') {
+    if (this.closed || this.claimed) return;
+    this.closed = true;
+    this.abort.abort();
+    clearTimeout(this.timer);
+    const ready = this.ready;
+    this.ready = undefined;
+    if (ready) this.task = this.task.then(() => ready.close());
+    // Retain any cleanup rejection for close(), without an unhandled rejection.
+    void this.task.catch(() => {});
+    this.options.state?.('discarded', reason);
+  }
+  async close() {
+    this.discard();
+    await this.task;
+  }
+}

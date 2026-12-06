@@ -1,0 +1,375 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "protocol_version": {
+      "type": "string",
+      "const": "0.1"
+    },
+    "node_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "root"
+      ],
+      "additionalProperties": false
+    },
+    "state_dir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "port": {
+      "default": 0,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "acknowledge_p0_limits": {
+      "type": "boolean"
+    },
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "token_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "session_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "workspace_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "checkout": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "generation": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "root_identity": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "lease_epoch": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "generation",
+              "root_identity"
+            ],
+            "additionalProperties": false
+          },
+          "permission_mode": {
+            "type": "string",
+            "enum": [
+              "read_only",
+              "ask",
+              "auto",
+              "full_access"
+            ]
+          },
+          "native_permissions": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "const": "claude"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "acceptEdits",
+                  "auto",
+                  "dontAsk",
+                  "bypassPermissions"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "mode"
+            ],
+            "additionalProperties": false
+          },
+          "modes": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "edit",
+                "execute"
+              ]
+            }
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "command_profiles": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+            }
+          },
+          "browser_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+            }
+          },
+          "visual_origins": {
+            "default": [],
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+            }
+          },
+          "approval_tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "changes_apply",
+                "changes_restore",
+                "commands_start",
+                "commands_exec",
+                "browser_action",
+                "browser_batch",
+                "browser_eval",
+                "browser_emulate",
+                "browser_navigate",
+                "browser_open",
+                "mcp_call",
+                "skills_install",
+                "skills_install_cancel"
+              ]
+            }
+          },
+          "workspace_jailed": {
+            "type": "boolean"
+          },
+          "swarm": {
+            "type": "object",
+            "properties": {
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "member_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "member_name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "coordinator",
+                  "worker"
+                ]
+              },
+              "depth": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "const": 0
+                  },
+                  {
+                    "type": "number",
+                    "const": 1
+                  },
+                  {
+                    "type": "number",
+                    "const": 2
+                  }
+                ]
+              },
+              "unattended": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "swarm_id",
+              "member_id",
+              "member_name",
+              "role",
+              "depth",
+              "unattended"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "token_hash",
+          "session_id",
+          "workspace_id",
+          "modes",
+          "expires_at",
+          "command_profiles",
+          "visual_origins"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "command_profiles": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "executable": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout_ms": {
+            "default": 30000,
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 600000
+          },
+          "max_output_bytes": {
+            "default": 262144,
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "id",
+          "executable",
+          "args",
+          "timeout_ms",
+          "max_output_bytes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "command_slots": {
+      "default": 2,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "sandbox_mode": {
+      "type": "string",
+      "enum": [
+        "host_contained",
+        "workspace_sandbox",
+        "strict_offline"
+      ]
+    },
+    "sandbox_writable_paths": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "allow_project_env_files": {
+      "type": "boolean"
+    },
+    "frontend_preview": {
+      "type": "object",
+      "properties": {
+        "desktop_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "narrow_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "channel": {
+          "default": "msedge",
+          "type": "string",
+          "enum": [
+            "msedge",
+            "chrome"
+          ]
+        }
+      },
+      "required": [
+        "desktop_id",
+        "narrow_id",
+        "channel"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "protocol_version",
+    "node_id",
+    "workspace",
+    "state_dir",
+    "port",
+    "grants",
+    "command_profiles",
+    "command_slots"
+  ],
+  "additionalProperties": false
+}

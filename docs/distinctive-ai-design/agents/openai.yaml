@@ -1,0 +1,4 @@
+interface:
+  display_name: "Distinctive AI Design"
+  short_description: "Explore visual directions and refine with screenshot reviews"
+  default_prompt: "Use $distinctive-ai-design to improve the current page: explore different visual directions, implement the most suitable one, then review real screenshots and refine the result."

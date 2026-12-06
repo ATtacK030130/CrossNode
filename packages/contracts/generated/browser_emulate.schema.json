@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "browser_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "preset": {
+      "type": "string",
+      "enum": [
+        "desktop",
+        "laptop",
+        "tablet",
+        "mobile"
+      ]
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 320,
+      "maximum": 2560
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 240,
+      "maximum": 1600
+    },
+    "device_scale_factor": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "is_mobile": {
+      "type": "boolean"
+    },
+    "color_scheme": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark",
+        "system"
+      ]
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    }
+  },
+  "required": [
+    "browser_id",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

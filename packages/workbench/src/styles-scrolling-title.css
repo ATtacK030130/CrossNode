@@ -1,0 +1,33 @@
+.chat-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-title > span {
+  display: inline-block;
+  transition: transform 0.2s ease;
+}
+
+.chat-title[data-overflow='1'] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+.li:is(:hover, :focus-visible) .chat-title[data-overflow='1'] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+}
+
+.li:is(:hover, :focus-visible) .chat-title[data-overflow='1'] > span {
+  transform: translateX(calc(-1 * var(--dist)));
+  transition: transform var(--dur) linear 0.35s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-title > span {
+    transform: none !important;
+    transition: none !important;
+  }
+}

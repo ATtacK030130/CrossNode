@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-browser-dock"
+description = "Enables the get_browser_dock command without any pre-configured scope."
+commands.allow = ["get_browser_dock"]
+
+[[permission]]
+identifier = "deny-get-browser-dock"
+description = "Denies the get_browser_dock command without any pre-configured scope."
+commands.deny = ["get_browser_dock"]

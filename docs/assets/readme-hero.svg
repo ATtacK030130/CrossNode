@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="title description">
+  <title id="title">Crossnode — Your agents. Your projects. One workbench.</title>
+  <desc id="description">A charcoal, orange and violet diagram connects local and remote agents to a project workbench with files, terminals and browser previews.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#201B29"/><stop offset="1" stop-color="#121115"/></linearGradient>
+    <linearGradient id="wire" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FF914D"/><stop offset="1" stop-color="#B59AFF"/></linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#9D87BF" opacity=".16"/></pattern>
+  </defs>
+  <rect width="1280" height="560" rx="28" fill="url(#surface)"/>
+  <rect x="1" y="1" width="1278" height="558" rx="27" fill="none" stroke="#44384D"/>
+  <rect x="678" y="24" width="578" height="512" rx="20" fill="url(#dots)"/>
+  <path d="M48 86h35l26-25" stroke="#F9EEE2" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="48" cy="86" r="10" fill="#FF914D"/><circle cx="109" cy="61" r="10" fill="#B59AFF"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="132" y="83" fill="#F9EEE2" font-size="31" font-weight="700" letter-spacing="-1">Crossnode</text>
+    <text x="52" y="151" fill="#FFAD78" font-size="13" font-weight="700" letter-spacing="3">THE AGENT WORKBENCH</text>
+    <text x="48" y="220" fill="#FFF4E8" font-size="60" font-weight="750" letter-spacing="-2">Your agents.</text>
+    <text x="48" y="286" fill="#FFF4E8" font-size="60" font-weight="750" letter-spacing="-2">Your projects.</text>
+    <text x="48" y="352" fill="#BCA4FF" font-size="60" font-weight="750" letter-spacing="-2">One workbench.</text>
+    <text x="52" y="400" fill="#D6CDD8" font-size="19">Connect the conversation to the work.</text>
+    <path d="M52 437h550" stroke="#49404D"/>
+    <rect x="52" y="464" width="103" height="32" rx="16" fill="#382C23" stroke="#77503A"/>
+    <text x="103" y="485" text-anchor="middle" fill="#FFC096" font-size="13" font-weight="600">WINDOWS</text>
+    <rect x="167" y="464" width="133" height="32" rx="16" fill="#30263F" stroke="#665185"/>
+    <text x="233" y="485" text-anchor="middle" fill="#D7C5FF" font-size="13" font-weight="600">SOURCE BUILD</text>
+    <text x="318" y="485" fill="#D6CDD8" font-size="13">Local projects · Remote connections</text>
+    <!-- A conceptual architecture diagram, not a product screenshot. -->
+    <path d="M809 166v45q0 24 24 24h100v40M1101 166v45q0 24-24 24H957v40" fill="none" stroke="url(#wire)" stroke-width="3"/>
+    <circle cx="945" cy="235" r="7" fill="#FFAD78"/>
+    <rect x="713" y="94" width="192" height="84" rx="16" fill="#30251F" stroke="#97603E"/>
+    <rect x="1005" y="94" width="192" height="84" rx="16" fill="#2E253D" stroke="#7F65A8"/>
+    <text x="735" y="123" fill="#FFAD78" font-size="11" font-weight="700" letter-spacing="1.8">ON YOUR MACHINE</text>
+    <text x="735" y="151" fill="#FFF4E8" font-size="20" font-weight="650">Local agents</text>
+    <text x="1027" y="123" fill="#CBB5FF" font-size="11" font-weight="700" letter-spacing="1.8">CONNECTED BY SSH</text>
+    <text x="1027" y="151" fill="#FFF4E8" font-size="20" font-weight="650">Remote agents</text>
+    <rect x="752" y="275" width="408" height="151" rx="18" fill="#F5EDE3"/>
+    <rect x="752" y="275" width="7" height="151" rx="3" fill="#FF914D"/>
+    <text x="779" y="307" fill="#6D4B37" font-size="11" font-weight="700" letter-spacing="1.5">YOUR PROJECT WORKSPACE</text>
+    <text x="779" y="341" fill="#231B28" font-size="26" font-weight="700">From intent to execution.</text>
+    <path d="M779 359h354" stroke="#D4C5B7"/>
+    <g fill="#44334A" font-size="14" font-weight="600">
+      <text x="779" y="392">Files &amp; diffs</text><text x="912" y="392">Terminal</text><text x="1028" y="392">Browser</text>
+    </g>
+    <text x="956" y="474" text-anchor="middle" fill="#D6CDD8" font-size="14">Sessions · Tools · Execution records</text>
+  </g>
+</svg>

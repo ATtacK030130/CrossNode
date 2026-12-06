@@ -1,0 +1,2518 @@
+{
+  "schema_version": 1,
+  "captured_date": "2026-11-13",
+  "typescript": {
+    "package": "@openai/codex-sdk",
+    "version": "0.167.2",
+    "tarball_sha256": "c47a1f1133f52541afb9869c560752215c97a1e1ef027db00b3d69385ae44f24",
+    "exports": [
+      {
+        "name": "AgentMessageItem",
+        "type_only": true
+      },
+      {
+        "name": "ApprovalMode",
+        "type_only": true
+      },
+      {
+        "name": "Codex",
+        "type_only": false
+      },
+      {
+        "name": "CodexOptions",
+        "type_only": true
+      },
+      {
+        "name": "CommandExecutionItem",
+        "type_only": true
+      },
+      {
+        "name": "CyberAccessProgram",
+        "type_only": true
+      },
+      {
+        "name": "ErrorItem",
+        "type_only": true
+      },
+      {
+        "name": "FileChangeItem",
+        "type_only": true
+      },
+      {
+        "name": "Input",
+        "type_only": true
+      },
+      {
+        "name": "ItemCompletedEvent",
+        "type_only": true
+      },
+      {
+        "name": "ItemStartedEvent",
+        "type_only": true
+      },
+      {
+        "name": "ItemUpdatedEvent",
+        "type_only": true
+      },
+      {
+        "name": "McpToolCallItem",
+        "type_only": true
+      },
+      {
+        "name": "ModelReasoningEffort",
+        "type_only": true
+      },
+      {
+        "name": "ReasoningItem",
+        "type_only": true
+      },
+      {
+        "name": "RunResult",
+        "type_only": true
+      },
+      {
+        "name": "RunStreamedResult",
+        "type_only": true
+      },
+      {
+        "name": "SandboxMode",
+        "type_only": true
+      },
+      {
+        "name": "Thread",
+        "type_only": false
+      },
+      {
+        "name": "ThreadError",
+        "type_only": true
+      },
+      {
+        "name": "ThreadErrorEvent",
+        "type_only": true
+      },
+      {
+        "name": "ThreadEvent",
+        "type_only": true
+      },
+      {
+        "name": "ThreadItem",
+        "type_only": true
+      },
+      {
+        "name": "ThreadOptions",
+        "type_only": true
+      },
+      {
+        "name": "ThreadStartedEvent",
+        "type_only": true
+      },
+      {
+        "name": "TodoListItem",
+        "type_only": true
+      },
+      {
+        "name": "TurnCompletedEvent",
+        "type_only": true
+      },
+      {
+        "name": "TurnFailedEvent",
+        "type_only": true
+      },
+      {
+        "name": "TurnOptions",
+        "type_only": true
+      },
+      {
+        "name": "TurnStartedEvent",
+        "type_only": true
+      },
+      {
+        "name": "Usage",
+        "type_only": true
+      },
+      {
+        "name": "UserInput",
+        "type_only": true
+      },
+      {
+        "name": "WebSearchItem",
+        "type_only": true
+      },
+      {
+        "name": "WebSearchMode",
+        "type_only": true
+      }
+    ],
+    "declarations": [
+      {
+        "kind": "type",
+        "name": "CommandExecutionStatus",
+        "line": 4,
+        "declaration": "type CommandExecutionStatus = \"in_progress\" | \"completed\" | \"failed\";\n/** A command executed by the agent. */"
+      },
+      {
+        "kind": "type",
+        "name": "CommandExecutionItem",
+        "line": 6,
+        "declaration": "type CommandExecutionItem = {\n    id: string;\n    type: \"command_execution\";\n    /** The command line executed by the agent. */\n    command: string;\n    /** Aggregated stdout and stderr captured while the command was running. */\n    aggregated_output: string;\n    /** Set when the command exits; omitted while still running. */\n    exit_code?: number;\n    /** Current status of the command execution. */\n    status: CommandExecutionStatus;\n};\n/** Indicates the type of the file change. */"
+      },
+      {
+        "kind": "type",
+        "name": "PatchChangeKind",
+        "line": 19,
+        "declaration": "type PatchChangeKind = \"add\" | \"delete\" | \"update\";\n/** A set of file changes by the agent. */"
+      },
+      {
+        "kind": "type",
+        "name": "FileUpdateChange",
+        "line": 21,
+        "declaration": "type FileUpdateChange = {\n    path: string;\n    kind: PatchChangeKind;\n};\n/** The status of a file change. */"
+      },
+      {
+        "kind": "type",
+        "name": "PatchApplyStatus",
+        "line": 26,
+        "declaration": "type PatchApplyStatus = \"completed\" | \"failed\";\n/** A set of file changes by the agent. Emitted once the patch succeeds or fails. */"
+      },
+      {
+        "kind": "type",
+        "name": "FileChangeItem",
+        "line": 28,
+        "declaration": "type FileChangeItem = {\n    id: string;\n    type: \"file_change\";\n    /** Individual file changes that comprise the patch. */\n    changes: FileUpdateChange[];\n    /** Whether the patch ultimately succeeded or failed. */\n    status: PatchApplyStatus;\n};\n/** The status of an MCP tool call. */"
+      },
+      {
+        "kind": "type",
+        "name": "McpToolCallStatus",
+        "line": 37,
+        "declaration": "type McpToolCallStatus = \"in_progress\" | \"completed\" | \"failed\";\n/**\n * Represents a call to an MCP tool. The item starts when the invocation is dispatched\n * and completes when the MCP server reports success or failure.\n */"
+      },
+      {
+        "kind": "type",
+        "name": "McpToolCallItem",
+        "line": 42,
+        "declaration": "type McpToolCallItem = {\n    id: string;\n    type: \"mcp_tool_call\";\n    /** Name of the MCP server handling the request. */\n    server: string;\n    /** The tool invoked on the MCP server. */\n    tool: string;\n    /** Arguments forwarded to the tool invocation. */\n    arguments: unknown;\n    /** Result payload returned by the MCP server for successful calls. */\n    result?: {\n        content: ContentBlock[];\n        _meta?: unknown;\n        structured_content: unknown;\n    };\n    /** Error message reported for failed calls. */\n    error?: {\n        message: string;\n    };\n    /** Current status of the tool invocation. */\n    status: McpToolCallStatus;\n};\n/** Response from the agent. Either natural-language text or JSON when structured output is requested. */"
+      },
+      {
+        "kind": "type",
+        "name": "AgentMessageItem",
+        "line": 65,
+        "declaration": "type AgentMessageItem = {\n    id: string;\n    type: \"agent_message\";\n    /** Either natural-language text or JSON when structured output is requested. */\n    text: string;\n};\n/** Agent's reasoning summary. */"
+      },
+      {
+        "kind": "type",
+        "name": "ReasoningItem",
+        "line": 72,
+        "declaration": "type ReasoningItem = {\n    id: string;\n    type: \"reasoning\";\n    text: string;\n};\n/** Captures a web search request. Completes when results are returned to the agent. */"
+      },
+      {
+        "kind": "type",
+        "name": "WebSearchItem",
+        "line": 78,
+        "declaration": "type WebSearchItem = {\n    id: string;\n    type: \"web_search\";\n    query: string;\n};\n/** Describes a non-fatal error surfaced as an item. */"
+      },
+      {
+        "kind": "type",
+        "name": "ErrorItem",
+        "line": 84,
+        "declaration": "type ErrorItem = {\n    id: string;\n    type: \"error\";\n    message: string;\n};\n/** An item in the agent's to-do list. */"
+      },
+      {
+        "kind": "type",
+        "name": "TodoItem",
+        "line": 90,
+        "declaration": "type TodoItem = {\n    text: string;\n    completed: boolean;\n};\n/**\n * Tracks the agent's running to-do list. Starts when the plan is issued, updates as steps change,\n * and completes when the turn ends.\n */"
+      },
+      {
+        "kind": "type",
+        "name": "TodoListItem",
+        "line": 98,
+        "declaration": "type TodoListItem = {\n    id: string;\n    type: \"todo_list\";\n    items: TodoItem[];\n};\n/** Canonical union of thread items and their type-specific payloads. */"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadItem",
+        "line": 104,
+        "declaration": "type ThreadItem = AgentMessageItem | ReasoningItem | CommandExecutionItem | FileChangeItem | McpToolCallItem | WebSearchItem | TodoListItem | ErrorItem;\n\n/** Emitted when a new thread is started as the first event. */"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadStartedEvent",
+        "line": 107,
+        "declaration": "type ThreadStartedEvent = {\n    type: \"thread.started\";\n    /** The identifier of the new thread. Can be used to resume the thread later. */\n    thread_id: string;\n};\n/**\n * Emitted when a turn is started by sending a new prompt to the model.\n * A turn encompasses all events that happen while the agent is processing the prompt.\n */"
+      },
+      {
+        "kind": "type",
+        "name": "TurnStartedEvent",
+        "line": 116,
+        "declaration": "type TurnStartedEvent = {\n    type: \"turn.started\";\n};\n/** Describes the usage of tokens during a turn. */"
+      },
+      {
+        "kind": "type",
+        "name": "Usage",
+        "line": 120,
+        "declaration": "type Usage = {\n    /** The number of input tokens used during the turn. */\n    input_tokens: number;\n    /** The number of cached input tokens used during the turn. */\n    cached_input_tokens: number;\n    /** The number of input tokens written to the prompt cache during the turn. */\n    cache_write_input_tokens: number;\n    /** The number of output tokens used during the turn. */\n    output_tokens: number;\n    /** The number of reasoning output tokens used during the turn. */\n    reasoning_output_tokens: number;\n};\n/** Emitted when a turn is completed. Typically right after the assistant's response. */"
+      },
+      {
+        "kind": "type",
+        "name": "TurnCompletedEvent",
+        "line": 133,
+        "declaration": "type TurnCompletedEvent = {\n    type: \"turn.completed\";\n    usage: Usage;\n};\n/** Indicates that a turn failed with an error. */"
+      },
+      {
+        "kind": "type",
+        "name": "TurnFailedEvent",
+        "line": 138,
+        "declaration": "type TurnFailedEvent = {\n    type: \"turn.failed\";\n    error: ThreadError;\n};\n/** Emitted when a new item is added to the thread. Typically the item is initially \"in progress\". */"
+      },
+      {
+        "kind": "type",
+        "name": "ItemStartedEvent",
+        "line": 143,
+        "declaration": "type ItemStartedEvent = {\n    type: \"item.started\";\n    item: ThreadItem;\n};\n/** Emitted when an item is updated. */"
+      },
+      {
+        "kind": "type",
+        "name": "ItemUpdatedEvent",
+        "line": 148,
+        "declaration": "type ItemUpdatedEvent = {\n    type: \"item.updated\";\n    item: ThreadItem;\n};\n/** Signals that an item has reached a terminal state—either success or failure. */"
+      },
+      {
+        "kind": "type",
+        "name": "ItemCompletedEvent",
+        "line": 153,
+        "declaration": "type ItemCompletedEvent = {\n    type: \"item.completed\";\n    item: ThreadItem;\n};\n/** Fatal error emitted by the stream. */"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadError",
+        "line": 158,
+        "declaration": "type ThreadError = {\n    message: string;\n};\n/** Represents an unrecoverable error emitted directly by the event stream. */"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadErrorEvent",
+        "line": 162,
+        "declaration": "type ThreadErrorEvent = {\n    type: \"error\";\n    message: string;\n};\n/** Top-level JSONL events emitted by codex exec. */"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadEvent",
+        "line": 167,
+        "declaration": "type ThreadEvent = ThreadStartedEvent | TurnStartedEvent | TurnCompletedEvent | TurnFailedEvent | ItemStartedEvent | ItemUpdatedEvent | ItemCompletedEvent | ThreadErrorEvent;"
+      },
+      {
+        "kind": "type",
+        "name": "CyberAccessProgram",
+        "line": 169,
+        "declaration": "type CyberAccessProgram = \"standard\" | \"daybreak_blue\" | \"daybreak_red\";"
+      },
+      {
+        "kind": "type",
+        "name": "TurnOptions",
+        "line": 170,
+        "declaration": "type TurnOptions = {\n    /**\n     * Experimental Cyber selection for this turn with the built-in OpenAI provider.\n     * Omit to use server defaults.\n     */\n    cyberAccessProgram?: CyberAccessProgram;\n    /** JSON schema describing the expected agent output. */\n    outputSchema?: unknown;\n    /** AbortSignal to cancel the turn. */\n    signal?: AbortSignal;\n};\n\n/** Completed turn. */"
+      },
+      {
+        "kind": "type",
+        "name": "Turn",
+        "line": 183,
+        "declaration": "type Turn = {\n    items: ThreadItem[];\n    finalResponse: string;\n    usage: Usage | null;\n};\n/** Alias for `Turn` to describe the result of `run()`. */"
+      },
+      {
+        "kind": "type",
+        "name": "RunResult",
+        "line": 189,
+        "declaration": "type RunResult = Turn;\n/** The result of the `runStreamed` method. */"
+      },
+      {
+        "kind": "type",
+        "name": "StreamedTurn",
+        "line": 191,
+        "declaration": "type StreamedTurn = {\n    events: AsyncGenerator<ThreadEvent>;\n};\n/** Alias for `StreamedTurn` to describe the result of `runStreamed()`. */"
+      },
+      {
+        "kind": "type",
+        "name": "RunStreamedResult",
+        "line": 195,
+        "declaration": "type RunStreamedResult = StreamedTurn;\n/** An input to send to the agent. */"
+      },
+      {
+        "kind": "type",
+        "name": "UserInput",
+        "line": 197,
+        "declaration": "type UserInput = {\n    type: \"text\";\n    text: string;\n} | {\n    type: \"local_image\";\n    path: string;\n};"
+      },
+      {
+        "kind": "type",
+        "name": "Input",
+        "line": 204,
+        "declaration": "type Input = string | UserInput[];\n/** Represent a thread of conversation with the agent. One thread can have multiple consecutive turns. */"
+      },
+      {
+        "kind": "class",
+        "name": "Thread",
+        "line": 206,
+        "members": [
+          {
+            "name": "id",
+            "signature": "get id(): string | null;",
+            "line": 212
+          },
+          {
+            "name": "runStreamed",
+            "signature": "runStreamed(input: Input, turnOptions?: TurnOptions): Promise<StreamedTurn>;",
+            "line": 214
+          },
+          {
+            "name": "run",
+            "signature": "run(input: Input, turnOptions?: TurnOptions): Promise<Turn>;",
+            "line": 217
+          }
+        ]
+      },
+      {
+        "kind": "type",
+        "name": "CodexConfigValue",
+        "line": 220,
+        "declaration": "type CodexConfigValue = string | number | boolean | CodexConfigValue[] | CodexConfigObject;"
+      },
+      {
+        "kind": "type",
+        "name": "CodexConfigObject",
+        "line": 221,
+        "declaration": "type CodexConfigObject = {\n    [key: string]: CodexConfigValue;\n};"
+      },
+      {
+        "kind": "type",
+        "name": "CodexOptions",
+        "line": 224,
+        "declaration": "type CodexOptions = {\n    codexPathOverride?: string;\n    baseUrl?: string;\n    apiKey?: string;\n    /**\n     * Additional `--config key=value` overrides to pass to the Codex CLI.\n     *\n     * Provide a JSON object and the SDK will flatten it into dotted paths and\n     * serialize values as TOML literals so they are compatible with the CLI's\n     * `--config` parsing.\n     */\n    config?: CodexConfigObject;\n    /**\n     * Raw `--config key=value` overrides to pass unchanged to the Codex CLI after\n     * structured configuration and before SDK-managed or thread-specific overrides.\n     */\n    configOverrides?: string[];\n    /**\n     * Environment variables passed to the Codex CLI process. When provided, the SDK\n     * will not inherit variables from `process.env`.\n     */\n    env?: Record<string, string>;\n};"
+      },
+      {
+        "kind": "type",
+        "name": "ApprovalMode",
+        "line": 248,
+        "declaration": "type ApprovalMode = \"never\" | \"on-request\" | \"on-failure\" | \"untrusted\";"
+      },
+      {
+        "kind": "type",
+        "name": "SandboxMode",
+        "line": 249,
+        "declaration": "type SandboxMode = \"read-only\" | \"workspace-write\" | \"danger-full-access\";"
+      },
+      {
+        "kind": "type",
+        "name": "ModelReasoningEffort",
+        "line": 250,
+        "declaration": "type ModelReasoningEffort = \"minimal\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\" | \"ultra\" | \"persistent\";"
+      },
+      {
+        "kind": "type",
+        "name": "WebSearchMode",
+        "line": 251,
+        "declaration": "type WebSearchMode = \"disabled\" | \"cached\" | \"live\";"
+      },
+      {
+        "kind": "type",
+        "name": "ThreadOptions",
+        "line": 252,
+        "declaration": "type ThreadOptions = {\n    model?: string;\n    /** Source classification applied when this thread is first created. */\n    threadSource?: string;\n    sandboxMode?: SandboxMode;\n    workingDirectory?: string;\n    skipGitRepoCheck?: boolean;\n    modelReasoningEffort?: ModelReasoningEffort;\n    networkAccessEnabled?: boolean;\n    webSearchMode?: WebSearchMode;\n    webSearchEnabled?: boolean;\n    approvalPolicy?: ApprovalMode;\n    additionalDirectories?: string[];\n};\n\n/**\n * Codex is the main class for interacting with the Codex agent.\n *\n * Use the `startThread()` method to start a new thread or `resumeThread()` to resume a previously started thread.\n */"
+      },
+      {
+        "kind": "class",
+        "name": "Codex",
+        "line": 272,
+        "members": [
+          {
+            "name": "constructor",
+            "signature": "constructor(options?: CodexOptions);",
+            "line": 275
+          },
+          {
+            "name": "startThread",
+            "signature": "startThread(options?: ThreadOptions): Thread;",
+            "line": 280
+          },
+          {
+            "name": "resumeThread",
+            "signature": "resumeThread(id: string, options?: ThreadOptions): Thread;",
+            "line": 288
+          }
+        ]
+      }
+    ],
+    "architecture": "exec JSONL wrapper; public API mapped to equivalent App Server semantics, not executed by Crossnode"
+  },
+  "python": {
+    "package": "openai-codex",
+    "version": "0.167.2",
+    "root_exports": [
+      "__version__",
+      "CodexConfig",
+      "Codex",
+      "AsyncCodex",
+      "ApprovalMode",
+      "Sandbox",
+      "ChatgptLoginHandle",
+      "DeviceCodeLoginHandle",
+      "AsyncChatgptLoginHandle",
+      "AsyncDeviceCodeLoginHandle",
+      "Thread",
+      "AsyncThread",
+      "TurnHandle",
+      "AsyncTurnHandle",
+      "TurnResult",
+      "Input",
+      "InputItem",
+      "RunInput",
+      "ExternalMessage",
+      "TextInput",
+      "ImageInput",
+      "LocalImageInput",
+      "SkillInput",
+      "MentionInput",
+      "retry_on_overload",
+      "CodexError",
+      "TransportClosedError",
+      "JsonRpcError",
+      "CodexRpcError",
+      "ParseError",
+      "InvalidRequestError",
+      "MethodNotFoundError",
+      "InvalidParamsError",
+      "InternalRpcError",
+      "ServerBusyError",
+      "RetryLimitExceededError",
+      "is_retryable_error"
+    ],
+    "declarations": [
+      {
+        "module": "openai_codex._approval_mode",
+        "name": "ApprovalMode",
+        "kind": "class",
+        "line": 13,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex._initialize_metadata",
+        "name": "validate_initialize_metadata",
+        "line": 19,
+        "signature": "(payload: InitializeResponse)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "TextInput",
+        "kind": "class",
+        "line": 11,
+        "methods": [],
+        "fields": [
+          {
+            "name": "text",
+            "annotation": "str",
+            "line": 14
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "ImageInput",
+        "kind": "class",
+        "line": 18,
+        "methods": [],
+        "fields": [
+          {
+            "name": "url",
+            "annotation": "str",
+            "line": 21
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "LocalImageInput",
+        "kind": "class",
+        "line": 25,
+        "methods": [],
+        "fields": [
+          {
+            "name": "path",
+            "annotation": "str",
+            "line": 28
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "SkillInput",
+        "kind": "class",
+        "line": 32,
+        "methods": [],
+        "fields": [
+          {
+            "name": "name",
+            "annotation": "str",
+            "line": 35
+          },
+          {
+            "name": "path",
+            "annotation": "str",
+            "line": 36
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "MentionInput",
+        "kind": "class",
+        "line": 40,
+        "methods": [],
+        "fields": [
+          {
+            "name": "name",
+            "annotation": "str",
+            "line": 43
+          },
+          {
+            "name": "path",
+            "annotation": "str",
+            "line": 44
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "ExternalMessage",
+        "kind": "class",
+        "line": 48,
+        "methods": [],
+        "fields": [
+          {
+            "name": "tool_name",
+            "annotation": "str",
+            "line": 60
+          },
+          {
+            "name": "content",
+            "annotation": "str | Sequence[JsonObject | FunctionCallOutputContentItem]",
+            "line": 61
+          },
+          {
+            "name": "namespace",
+            "annotation": "str | None",
+            "line": 62
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "InputItem",
+        "line": 65,
+        "declaration": "InputItem = TextInput | ImageInput | LocalImageInput | SkillInput | MentionInput",
+        "kind": "value_or_type_alias"
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "Input",
+        "line": 66,
+        "declaration": "Input = list[InputItem] | InputItem",
+        "kind": "value_or_type_alias"
+      },
+      {
+        "module": "openai_codex._inputs",
+        "name": "RunInput",
+        "line": 67,
+        "declaration": "RunInput = Input | str | ExternalMessage",
+        "kind": "value_or_type_alias"
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "start_chatgpt_login",
+        "line": 29,
+        "signature": "(client: CodexClient)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "async_start_chatgpt_login",
+        "line": 46,
+        "signature": "(owner: _AsyncLoginOwner)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "start_device_code_login",
+        "line": 63,
+        "signature": "(client: CodexClient)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "async_start_device_code_login",
+        "line": 81,
+        "signature": "(owner: _AsyncLoginOwner)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "ChatgptLoginHandle",
+        "kind": "class",
+        "line": 102,
+        "methods": [
+          {
+            "name": "wait",
+            "async_method": false,
+            "signature": "(self) -> AccountLoginCompletedNotification",
+            "line": 109,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel",
+            "async_method": false,
+            "signature": "(self) -> CancelLoginAccountResponse",
+            "line": 113,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "login_id",
+            "annotation": "str",
+            "line": 106
+          },
+          {
+            "name": "auth_url",
+            "annotation": "str",
+            "line": 107
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "DeviceCodeLoginHandle",
+        "kind": "class",
+        "line": 119,
+        "methods": [
+          {
+            "name": "wait",
+            "async_method": false,
+            "signature": "(self) -> AccountLoginCompletedNotification",
+            "line": 127,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel",
+            "async_method": false,
+            "signature": "(self) -> CancelLoginAccountResponse",
+            "line": 131,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "login_id",
+            "annotation": "str",
+            "line": 123
+          },
+          {
+            "name": "verification_url",
+            "annotation": "str",
+            "line": 124
+          },
+          {
+            "name": "user_code",
+            "annotation": "str",
+            "line": 125
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "AsyncChatgptLoginHandle",
+        "kind": "class",
+        "line": 137,
+        "methods": [
+          {
+            "name": "wait",
+            "async_method": true,
+            "signature": "(self) -> AccountLoginCompletedNotification",
+            "line": 144,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel",
+            "async_method": true,
+            "signature": "(self) -> CancelLoginAccountResponse",
+            "line": 149,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "login_id",
+            "annotation": "str",
+            "line": 141
+          },
+          {
+            "name": "auth_url",
+            "annotation": "str",
+            "line": 142
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._login",
+        "name": "AsyncDeviceCodeLoginHandle",
+        "kind": "class",
+        "line": 156,
+        "methods": [
+          {
+            "name": "wait",
+            "async_method": true,
+            "signature": "(self) -> AccountLoginCompletedNotification",
+            "line": 164,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel",
+            "async_method": true,
+            "signature": "(self) -> CancelLoginAccountResponse",
+            "line": 169,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "login_id",
+            "annotation": "str",
+            "line": 160
+          },
+          {
+            "name": "verification_url",
+            "annotation": "str",
+            "line": 161
+          },
+          {
+            "name": "user_code",
+            "annotation": "str",
+            "line": 162
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._message_router",
+        "name": "MessageRouter",
+        "kind": "class",
+        "line": 69,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self) -> None",
+            "line": 78,
+            "rpc_methods": []
+          },
+          {
+            "name": "create_response_waiter",
+            "async_method": false,
+            "signature": "(self, request_id: str) -> queue.Queue[ResponseQueueItem]",
+            "line": 92,
+            "rpc_methods": []
+          },
+          {
+            "name": "discard_response_waiter",
+            "async_method": false,
+            "signature": "(self, request_id: str) -> None",
+            "line": 100,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_global_notification",
+            "async_method": false,
+            "signature": "(self) -> Notification",
+            "line": 106,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_login",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 114,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_login",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 126,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_login_notification",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> Notification",
+            "line": 132,
+            "rpc_methods": []
+          },
+          {
+            "name": "pending_turn",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> Iterator[dict[str, int]]",
+            "line": 145,
+            "rpc_methods": []
+          },
+          {
+            "name": "prepare_turn",
+            "async_method": false,
+            "signature": "(self, turn_id: str, thread_id: str, cursors: dict[str, int], *, for_handle: bool) -> _TurnSubscription | None",
+            "line": 159,
+            "rpc_methods": []
+          },
+          {
+            "name": "subscribe_turn",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> _TurnSubscription",
+            "line": 177,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_turn",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 208,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_turn",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 214,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_turn_notification",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> Notification",
+            "line": 220,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_goal",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> _GoalOperationState",
+            "line": 228,
+            "rpc_methods": []
+          },
+          {
+            "name": "reserve_goal",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> _GoalOperationState",
+            "line": 234,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_goal",
+            "async_method": false,
+            "signature": "(self, state: _GoalOperationState) -> None",
+            "line": 247,
+            "rpc_methods": []
+          },
+          {
+            "name": "has_goal",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> bool",
+            "line": 253,
+            "rpc_methods": []
+          },
+          {
+            "name": "route_response",
+            "async_method": false,
+            "signature": "(self, msg: dict[str, JsonValue]) -> None",
+            "line": 258,
+            "rpc_methods": []
+          },
+          {
+            "name": "route_notification",
+            "async_method": false,
+            "signature": "(self, notification: Notification) -> None",
+            "line": 283,
+            "rpc_methods": [
+              "thread/goal/",
+              "turn/completed"
+            ]
+          },
+          {
+            "name": "fail_all",
+            "async_method": false,
+            "signature": "(self, exc: BaseException) -> None",
+            "line": 324,
+            "rpc_methods": []
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex._run",
+        "name": "TurnResult",
+        "kind": "class",
+        "line": 22,
+        "methods": [],
+        "fields": [
+          {
+            "name": "id",
+            "annotation": "str",
+            "line": 25
+          },
+          {
+            "name": "status",
+            "annotation": "TurnStatus",
+            "line": 26
+          },
+          {
+            "name": "error",
+            "annotation": "TurnError | None",
+            "line": 27
+          },
+          {
+            "name": "started_at",
+            "annotation": "int | None",
+            "line": 28
+          },
+          {
+            "name": "completed_at",
+            "annotation": "int | None",
+            "line": 29
+          },
+          {
+            "name": "duration_ms",
+            "annotation": "int | None",
+            "line": 30
+          },
+          {
+            "name": "final_response",
+            "annotation": "str | None",
+            "line": 31
+          },
+          {
+            "name": "items",
+            "annotation": "list[ThreadItem]",
+            "line": 32
+          },
+          {
+            "name": "usage",
+            "annotation": "ThreadTokenUsage | None",
+            "line": 33
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._runtime_requirements",
+        "name": "require_runtime_version",
+        "line": 16,
+        "signature": "(version: str | None)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._runtime_requirements",
+        "name": "CheckoutCapabilities",
+        "kind": "class",
+        "line": 32,
+        "methods": [
+          {
+            "name": "fields",
+            "async_method": false,
+            "signature": "(self) -> dict[str, frozenset[str]]",
+            "line": 40,
+            "rpc_methods": [
+              "thread/fork",
+              "thread/resume",
+              "turn/start"
+            ]
+          }
+        ],
+        "fields": [
+          {
+            "name": "command",
+            "annotation": "tuple[str, ...]",
+            "line": 35
+          },
+          {
+            "name": "cwd",
+            "annotation": "str | None",
+            "line": 36
+          },
+          {
+            "name": "env",
+            "annotation": "dict[str, str]",
+            "line": 37
+          }
+        ]
+      },
+      {
+        "module": "openai_codex._sandbox",
+        "name": "Sandbox",
+        "kind": "class",
+        "line": 15,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex._version",
+        "name": "package_version",
+        "line": 11,
+        "signature": "()",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex._version",
+        "name": "__version__",
+        "line": 36,
+        "declaration": "__version__ = package_version()",
+        "kind": "value_or_type_alias"
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "Codex",
+        "kind": "class",
+        "line": 78,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, config: CodexConfig | None=None) -> None",
+            "line": 85,
+            "rpc_methods": []
+          },
+          {
+            "name": "__enter__",
+            "async_method": false,
+            "signature": "(self) -> 'Codex'",
+            "line": 94,
+            "rpc_methods": []
+          },
+          {
+            "name": "__exit__",
+            "async_method": false,
+            "signature": "(self, _exc_type, _exc, _tb) -> None",
+            "line": 97,
+            "rpc_methods": []
+          },
+          {
+            "name": "metadata",
+            "async_method": false,
+            "signature": "(self) -> InitializeResponse",
+            "line": 101,
+            "rpc_methods": []
+          },
+          {
+            "name": "close",
+            "async_method": false,
+            "signature": "(self) -> None",
+            "line": 104,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_api_key",
+            "async_method": false,
+            "signature": "(self, api_key: str) -> None",
+            "line": 107,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_chatgpt",
+            "async_method": false,
+            "signature": "(self) -> ChatgptLoginHandle",
+            "line": 118,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_chatgpt_device_code",
+            "async_method": false,
+            "signature": "(self) -> DeviceCodeLoginHandle",
+            "line": 122,
+            "rpc_methods": []
+          },
+          {
+            "name": "account",
+            "async_method": false,
+            "signature": "(self, *, refresh_token: bool=False) -> GetAccountResponse",
+            "line": 126,
+            "rpc_methods": []
+          },
+          {
+            "name": "logout",
+            "async_method": false,
+            "signature": "(self) -> None",
+            "line": 130,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_start",
+            "async_method": false,
+            "signature": "(self, *, approval_mode: ApprovalMode=ApprovalMode.auto_review, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_name: str | None=None, service_tier: str | None=None, session_start_source: ThreadStartSource | None=None, thread_source: ThreadSource | None=None) -> Thread",
+            "line": 135,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_list",
+            "async_method": false,
+            "signature": "(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, section_id: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
+            "line": 175,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_resume",
+            "async_method": false,
+            "signature": "(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> Thread",
+            "line": 206,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_fork",
+            "async_method": false,
+            "signature": "(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> Thread",
+            "line": 246,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_archive",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadArchiveResponse",
+            "line": 288,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_unarchive",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> Thread",
+            "line": 292,
+            "rpc_methods": []
+          },
+          {
+            "name": "models",
+            "async_method": false,
+            "signature": "(self, *, include_hidden: bool=False) -> ModelListResponse",
+            "line": 299,
+            "rpc_methods": []
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "AsyncCodex",
+        "kind": "class",
+        "line": 308,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, config: CodexConfig | None=None) -> None",
+            "line": 316,
+            "rpc_methods": []
+          },
+          {
+            "name": "__aenter__",
+            "async_method": true,
+            "signature": "(self) -> 'AsyncCodex'",
+            "line": 322,
+            "rpc_methods": []
+          },
+          {
+            "name": "__aexit__",
+            "async_method": true,
+            "signature": "(self, _exc_type, _exc, _tb) -> None",
+            "line": 326,
+            "rpc_methods": []
+          },
+          {
+            "name": "metadata",
+            "async_method": false,
+            "signature": "(self) -> InitializeResponse",
+            "line": 347,
+            "rpc_methods": []
+          },
+          {
+            "name": "close",
+            "async_method": true,
+            "signature": "(self) -> None",
+            "line": 355,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_api_key",
+            "async_method": true,
+            "signature": "(self, api_key: str) -> None",
+            "line": 360,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_chatgpt",
+            "async_method": true,
+            "signature": "(self) -> AsyncChatgptLoginHandle",
+            "line": 372,
+            "rpc_methods": []
+          },
+          {
+            "name": "login_chatgpt_device_code",
+            "async_method": true,
+            "signature": "(self) -> AsyncDeviceCodeLoginHandle",
+            "line": 377,
+            "rpc_methods": []
+          },
+          {
+            "name": "account",
+            "async_method": true,
+            "signature": "(self, *, refresh_token: bool=False) -> GetAccountResponse",
+            "line": 382,
+            "rpc_methods": []
+          },
+          {
+            "name": "logout",
+            "async_method": true,
+            "signature": "(self) -> None",
+            "line": 387,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_start",
+            "async_method": true,
+            "signature": "(self, *, approval_mode: ApprovalMode=ApprovalMode.auto_review, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_name: str | None=None, service_tier: str | None=None, session_start_source: ThreadStartSource | None=None, thread_source: ThreadSource | None=None) -> AsyncThread",
+            "line": 393,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_list",
+            "async_method": true,
+            "signature": "(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, section_id: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
+            "line": 434,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_resume",
+            "async_method": true,
+            "signature": "(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> AsyncThread",
+            "line": 466,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_fork",
+            "async_method": true,
+            "signature": "(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> AsyncThread",
+            "line": 507,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_archive",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadArchiveResponse",
+            "line": 550,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_unarchive",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> AsyncThread",
+            "line": 555,
+            "rpc_methods": []
+          },
+          {
+            "name": "models",
+            "async_method": true,
+            "signature": "(self, *, include_hidden: bool=False) -> ModelListResponse",
+            "line": 563,
+            "rpc_methods": []
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "Thread",
+        "kind": "class",
+        "line": 574,
+        "methods": [
+          {
+            "name": "run",
+            "async_method": false,
+            "signature": "(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnResult",
+            "line": 581,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn",
+            "async_method": false,
+            "signature": "(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnHandle",
+            "line": 618,
+            "rpc_methods": []
+          },
+          {
+            "name": "read",
+            "async_method": false,
+            "signature": "(self, *, include_turns: bool=False) -> ThreadReadResponse",
+            "line": 668,
+            "rpc_methods": []
+          },
+          {
+            "name": "set_name",
+            "async_method": false,
+            "signature": "(self, name: str) -> ThreadSetNameResponse",
+            "line": 672,
+            "rpc_methods": []
+          },
+          {
+            "name": "compact",
+            "async_method": false,
+            "signature": "(self) -> ThreadCompactStartResponse",
+            "line": 675,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "id",
+            "annotation": "str",
+            "line": 578
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "AsyncThread",
+        "kind": "class",
+        "line": 680,
+        "methods": [
+          {
+            "name": "run",
+            "async_method": true,
+            "signature": "(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnResult",
+            "line": 687,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn",
+            "async_method": true,
+            "signature": "(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> AsyncTurnHandle",
+            "line": 724,
+            "rpc_methods": []
+          },
+          {
+            "name": "read",
+            "async_method": true,
+            "signature": "(self, *, include_turns: bool=False) -> ThreadReadResponse",
+            "line": 775,
+            "rpc_methods": []
+          },
+          {
+            "name": "set_name",
+            "async_method": true,
+            "signature": "(self, name: str) -> ThreadSetNameResponse",
+            "line": 780,
+            "rpc_methods": []
+          },
+          {
+            "name": "compact",
+            "async_method": true,
+            "signature": "(self) -> ThreadCompactStartResponse",
+            "line": 784,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "id",
+            "annotation": "str",
+            "line": 684
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "TurnHandle",
+        "kind": "class",
+        "line": 790,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, _client: CodexClient, thread_id: str, id: str, *, _subscription=None) -> None",
+            "line": 798,
+            "rpc_methods": []
+          },
+          {
+            "name": "steer",
+            "async_method": false,
+            "signature": "(self, input: Input | str) -> TurnSteerResponse",
+            "line": 810,
+            "rpc_methods": []
+          },
+          {
+            "name": "interrupt",
+            "async_method": false,
+            "signature": "(self) -> TurnInterruptResponse",
+            "line": 818,
+            "rpc_methods": []
+          },
+          {
+            "name": "stream",
+            "async_method": false,
+            "signature": "(self) -> Iterator[Notification]",
+            "line": 822,
+            "rpc_methods": [
+              "turn/completed"
+            ]
+          },
+          {
+            "name": "run",
+            "async_method": false,
+            "signature": "(self) -> TurnResult",
+            "line": 837,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "thread_id",
+            "annotation": "str",
+            "line": 794
+          },
+          {
+            "name": "id",
+            "annotation": "str",
+            "line": 795
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.api",
+        "name": "AsyncTurnHandle",
+        "kind": "class",
+        "line": 847,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, _codex: AsyncCodex, thread_id: str, id: str, *, _subscription=None) -> None",
+            "line": 855,
+            "rpc_methods": []
+          },
+          {
+            "name": "steer",
+            "async_method": true,
+            "signature": "(self, input: Input | str) -> TurnSteerResponse",
+            "line": 865,
+            "rpc_methods": []
+          },
+          {
+            "name": "interrupt",
+            "async_method": true,
+            "signature": "(self) -> TurnInterruptResponse",
+            "line": 874,
+            "rpc_methods": []
+          },
+          {
+            "name": "stream",
+            "async_method": true,
+            "signature": "(self) -> AsyncIterator[Notification]",
+            "line": 879,
+            "rpc_methods": [
+              "turn/completed"
+            ]
+          },
+          {
+            "name": "run",
+            "async_method": true,
+            "signature": "(self) -> TurnResult",
+            "line": 895,
+            "rpc_methods": []
+          }
+        ],
+        "fields": [
+          {
+            "name": "thread_id",
+            "annotation": "str",
+            "line": 851
+          },
+          {
+            "name": "id",
+            "annotation": "str",
+            "line": 852
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.async_client",
+        "name": "AsyncCodexClient",
+        "kind": "class",
+        "line": 57,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, config: CodexConfig | None=None) -> None",
+            "line": 60,
+            "rpc_methods": []
+          },
+          {
+            "name": "__aenter__",
+            "async_method": true,
+            "signature": "(self) -> 'AsyncCodexClient'",
+            "line": 64,
+            "rpc_methods": []
+          },
+          {
+            "name": "__aexit__",
+            "async_method": true,
+            "signature": "(self, _exc_type, _exc, _tb) -> None",
+            "line": 69,
+            "rpc_methods": []
+          },
+          {
+            "name": "start",
+            "async_method": true,
+            "signature": "(self) -> None",
+            "line": 93,
+            "rpc_methods": []
+          },
+          {
+            "name": "close",
+            "async_method": true,
+            "signature": "(self) -> None",
+            "line": 97,
+            "rpc_methods": []
+          },
+          {
+            "name": "initialize",
+            "async_method": true,
+            "signature": "(self) -> InitializeResponse",
+            "line": 101,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_turn_notifications",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 108,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_login_notifications",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 112,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_login_notifications",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 116,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_turn_notifications",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 120,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_goal_operation",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> _GoalOperationState",
+            "line": 124,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_goal_operation",
+            "async_method": false,
+            "signature": "(self, state: _GoalOperationState) -> None",
+            "line": 128,
+            "rpc_methods": []
+          },
+          {
+            "name": "request",
+            "async_method": true,
+            "signature": "(self, method: str, params: JsonObject | None, *, response_model: type[ModelT]) -> ModelT",
+            "line": 132,
+            "rpc_methods": []
+          },
+          {
+            "name": "account_login_start",
+            "async_method": true,
+            "signature": "(self, params: V2LoginAccountParams | JsonObject) -> LoginAccountResponse",
+            "line": 147,
+            "rpc_methods": []
+          },
+          {
+            "name": "account_login_cancel",
+            "async_method": true,
+            "signature": "(self, login_id: str) -> CancelLoginAccountResponse",
+            "line": 154,
+            "rpc_methods": []
+          },
+          {
+            "name": "account_read",
+            "async_method": true,
+            "signature": "(self, params: V2GetAccountParams | JsonObject | None=None) -> GetAccountResponse",
+            "line": 158,
+            "rpc_methods": []
+          },
+          {
+            "name": "account_logout",
+            "async_method": true,
+            "signature": "(self) -> LogoutAccountResponse",
+            "line": 165,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_start",
+            "async_method": true,
+            "signature": "(self, params: V2ThreadStartParams | JsonObject | None=None) -> ThreadStartResponse",
+            "line": 169,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_resume",
+            "async_method": true,
+            "signature": "(self, thread_id: str, params: V2ThreadResumeParams | JsonObject | None=None) -> ThreadResumeResponse",
+            "line": 175,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_list",
+            "async_method": true,
+            "signature": "(self, params: V2ThreadListParams | JsonObject | None=None) -> ThreadListResponse",
+            "line": 183,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_read",
+            "async_method": true,
+            "signature": "(self, thread_id: str, include_turns: bool=False) -> ThreadReadResponse",
+            "line": 189,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_fork",
+            "async_method": true,
+            "signature": "(self, thread_id: str, params: V2ThreadForkParams | JsonObject | None=None) -> ThreadForkResponse",
+            "line": 193,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_archive",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadArchiveResponse",
+            "line": 201,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_unarchive",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadUnarchiveResponse",
+            "line": 205,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_set_name",
+            "async_method": true,
+            "signature": "(self, thread_id: str, name: str) -> ThreadSetNameResponse",
+            "line": 209,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_compact",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadCompactStartResponse",
+            "line": 213,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_goal_clear",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadGoalClearResponse",
+            "line": 217,
+            "rpc_methods": []
+          },
+          {
+            "name": "thread_goal_set",
+            "async_method": true,
+            "signature": "(self, thread_id: str, *, objective: str | None=None, status: ThreadGoalStatus | None=None) -> ThreadGoalSetResponse",
+            "line": 221,
+            "rpc_methods": []
+          },
+          {
+            "name": "pause_goal",
+            "async_method": true,
+            "signature": "(self, thread_id: str) -> ThreadGoalSetResponse",
+            "line": 236,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel_goal_operation",
+            "async_method": true,
+            "signature": "(self, state: _GoalOperationState) -> None",
+            "line": 240,
+            "rpc_methods": []
+          },
+          {
+            "name": "start_goal_operation",
+            "async_method": true,
+            "signature": "(self, thread_id: str, objective: str) -> tuple[_GoalOperationState, str]",
+            "line": 244,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn_start",
+            "async_method": true,
+            "signature": "(self, thread_id: str, input_items: list[JsonObject] | JsonObject | str, params: V2TurnStartParams | JsonObject | None=None) -> TurnStartResponse",
+            "line": 292,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn_interrupt",
+            "async_method": true,
+            "signature": "(self, thread_id: str, turn_id: str) -> TurnInterruptResponse",
+            "line": 328,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn_steer",
+            "async_method": true,
+            "signature": "(self, thread_id: str, expected_turn_id: str, input_items: list[JsonObject] | JsonObject | str) -> TurnSteerResponse",
+            "line": 332,
+            "rpc_methods": []
+          },
+          {
+            "name": "model_list",
+            "async_method": true,
+            "signature": "(self, include_hidden: bool=False) -> ModelListResponse",
+            "line": 346,
+            "rpc_methods": []
+          },
+          {
+            "name": "request_with_retry_on_overload",
+            "async_method": true,
+            "signature": "(self, method: str, params: JsonObject | None, *, response_model: type[ModelT], max_attempts: int=3, initial_delay_s: float=0.25, max_delay_s: float=2.0) -> ModelT",
+            "line": 350,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_notification",
+            "async_method": true,
+            "signature": "(self) -> Notification",
+            "line": 371,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_login_notification",
+            "async_method": true,
+            "signature": "(self, login_id: str) -> Notification",
+            "line": 375,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_turn_notification",
+            "async_method": true,
+            "signature": "(self, turn_id: str) -> Notification",
+            "line": 379,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_goal_notification",
+            "async_method": true,
+            "signature": "(self, state: _GoalOperationState) -> Notification",
+            "line": 383,
+            "rpc_methods": []
+          },
+          {
+            "name": "wait_for_login_completed",
+            "async_method": true,
+            "signature": "(self, login_id: str) -> AccountLoginCompletedNotification",
+            "line": 387,
+            "rpc_methods": []
+          },
+          {
+            "name": "wait_for_turn_completed",
+            "async_method": true,
+            "signature": "(self, turn_id: str) -> TurnCompletedNotification",
+            "line": 394,
+            "rpc_methods": []
+          },
+          {
+            "name": "stream_text",
+            "async_method": true,
+            "signature": "(self, thread_id: str, text: str, params: V2TurnStartParams | JsonObject | None=None) -> AsyncIterator[AgentMessageDeltaNotification]",
+            "line": 398,
+            "rpc_methods": []
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.client",
+        "name": "CodexBinResolverOps",
+        "kind": "class",
+        "line": 166,
+        "methods": [],
+        "fields": [
+          {
+            "name": "installed_codex_path",
+            "annotation": "Callable[[], Path]",
+            "line": 167
+          },
+          {
+            "name": "path_exists",
+            "annotation": "Callable[[Path], bool]",
+            "line": 168
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.client",
+        "name": "resolve_codex_bin",
+        "line": 178,
+        "signature": "(config: 'CodexConfig', ops: CodexBinResolverOps)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex.client",
+        "name": "CodexConfig",
+        "kind": "class",
+        "line": 196,
+        "methods": [],
+        "fields": [
+          {
+            "name": "codex_bin",
+            "annotation": "str | None",
+            "line": 203
+          },
+          {
+            "name": "launch_args_override",
+            "annotation": "tuple[str, ...] | None",
+            "line": 204
+          },
+          {
+            "name": "config_overrides",
+            "annotation": "tuple[str, ...]",
+            "line": 205
+          },
+          {
+            "name": "cwd",
+            "annotation": "str | None",
+            "line": 206
+          },
+          {
+            "name": "env",
+            "annotation": "dict[str, str] | None",
+            "line": 207
+          },
+          {
+            "name": "client_name",
+            "annotation": "str",
+            "line": 208
+          },
+          {
+            "name": "client_title",
+            "annotation": "str",
+            "line": 209
+          },
+          {
+            "name": "client_version",
+            "annotation": "str",
+            "line": 210
+          },
+          {
+            "name": "experimental_api",
+            "annotation": "bool",
+            "line": 211
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.client",
+        "name": "CodexClient",
+        "kind": "class",
+        "line": 214,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, config: CodexConfig | None=None, approval_handler: ApprovalHandler | None=None) -> None",
+            "line": 217,
+            "rpc_methods": []
+          },
+          {
+            "name": "__enter__",
+            "async_method": false,
+            "signature": "(self) -> 'CodexClient'",
+            "line": 235,
+            "rpc_methods": []
+          },
+          {
+            "name": "__exit__",
+            "async_method": false,
+            "signature": "(self, _exc_type, _exc, _tb) -> None",
+            "line": 239,
+            "rpc_methods": []
+          },
+          {
+            "name": "start",
+            "async_method": false,
+            "signature": "(self) -> None",
+            "line": 242,
+            "rpc_methods": [
+              "stdio://"
+            ]
+          },
+          {
+            "name": "close",
+            "async_method": false,
+            "signature": "(self) -> None",
+            "line": 283,
+            "rpc_methods": []
+          },
+          {
+            "name": "initialize",
+            "async_method": false,
+            "signature": "(self) -> InitializeResponse",
+            "line": 304,
+            "rpc_methods": []
+          },
+          {
+            "name": "request",
+            "async_method": false,
+            "signature": "(self, method: str, params: JsonObject | None, *, response_model: type[ModelT]) -> ModelT",
+            "line": 327,
+            "rpc_methods": [
+              "thread/fork",
+              "thread/resume",
+              "turn/start"
+            ]
+          },
+          {
+            "name": "notify",
+            "async_method": false,
+            "signature": "(self, method: str, params: JsonObject | None=None) -> None",
+            "line": 387,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_notification",
+            "async_method": false,
+            "signature": "(self) -> Notification",
+            "line": 394,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_login_notifications",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 398,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_login_notifications",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> None",
+            "line": 402,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_login_notification",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> Notification",
+            "line": 406,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_turn_notifications",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 413,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_turn_notifications",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> None",
+            "line": 417,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_turn_notification",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> Notification",
+            "line": 421,
+            "rpc_methods": []
+          },
+          {
+            "name": "register_goal_operation",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> _GoalOperationState",
+            "line": 425,
+            "rpc_methods": []
+          },
+          {
+            "name": "reserve_goal_operation",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> _GoalOperationState",
+            "line": 429,
+            "rpc_methods": []
+          },
+          {
+            "name": "unregister_goal_operation",
+            "async_method": false,
+            "signature": "(self, state: _GoalOperationState) -> None",
+            "line": 433,
+            "rpc_methods": []
+          },
+          {
+            "name": "next_goal_notification",
+            "async_method": false,
+            "signature": "(self, state: _GoalOperationState) -> Notification",
+            "line": 437,
+            "rpc_methods": []
+          },
+          {
+            "name": "account_login_start",
+            "async_method": false,
+            "signature": "(self, params: V2LoginAccountParams | JsonObject) -> LoginAccountResponse",
+            "line": 441,
+            "rpc_methods": [
+              "account/login/start"
+            ]
+          },
+          {
+            "name": "account_login_cancel",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> CancelLoginAccountResponse",
+            "line": 458,
+            "rpc_methods": [
+              "account/login/cancel"
+            ]
+          },
+          {
+            "name": "account_read",
+            "async_method": false,
+            "signature": "(self, params: V2GetAccountParams | JsonObject | None=None) -> GetAccountResponse",
+            "line": 465,
+            "rpc_methods": [
+              "account/read"
+            ]
+          },
+          {
+            "name": "account_logout",
+            "async_method": false,
+            "signature": "(self) -> LogoutAccountResponse",
+            "line": 475,
+            "rpc_methods": [
+              "account/logout"
+            ]
+          },
+          {
+            "name": "thread_start",
+            "async_method": false,
+            "signature": "(self, params: V2ThreadStartParams | JsonObject | None=None) -> ThreadStartResponse",
+            "line": 478,
+            "rpc_methods": [
+              "thread/start"
+            ]
+          },
+          {
+            "name": "thread_resume",
+            "async_method": false,
+            "signature": "(self, thread_id: str, params: V2ThreadResumeParams | JsonObject | None=None) -> ThreadResumeResponse",
+            "line": 485,
+            "rpc_methods": [
+              "thread/resume"
+            ]
+          },
+          {
+            "name": "thread_list",
+            "async_method": false,
+            "signature": "(self, params: V2ThreadListParams | JsonObject | None=None) -> ThreadListResponse",
+            "line": 493,
+            "rpc_methods": [
+              "thread/list"
+            ]
+          },
+          {
+            "name": "thread_read",
+            "async_method": false,
+            "signature": "(self, thread_id: str, include_turns: bool=False) -> ThreadReadResponse",
+            "line": 498,
+            "rpc_methods": [
+              "thread/read"
+            ]
+          },
+          {
+            "name": "thread_fork",
+            "async_method": false,
+            "signature": "(self, thread_id: str, params: V2ThreadForkParams | JsonObject | None=None) -> ThreadForkResponse",
+            "line": 505,
+            "rpc_methods": [
+              "thread/fork"
+            ]
+          },
+          {
+            "name": "thread_archive",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadArchiveResponse",
+            "line": 513,
+            "rpc_methods": [
+              "thread/archive"
+            ]
+          },
+          {
+            "name": "thread_unarchive",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadUnarchiveResponse",
+            "line": 520,
+            "rpc_methods": [
+              "thread/unarchive"
+            ]
+          },
+          {
+            "name": "thread_set_name",
+            "async_method": false,
+            "signature": "(self, thread_id: str, name: str) -> ThreadSetNameResponse",
+            "line": 527,
+            "rpc_methods": [
+              "thread/name/set"
+            ]
+          },
+          {
+            "name": "thread_compact",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadCompactStartResponse",
+            "line": 534,
+            "rpc_methods": [
+              "thread/compact/start"
+            ]
+          },
+          {
+            "name": "thread_goal_clear",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadGoalClearResponse",
+            "line": 541,
+            "rpc_methods": [
+              "thread/goal/clear"
+            ]
+          },
+          {
+            "name": "thread_goal_set",
+            "async_method": false,
+            "signature": "(self, thread_id: str, *, objective: str | None=None, status: ThreadGoalStatus | None=None) -> ThreadGoalSetResponse",
+            "line": 549,
+            "rpc_methods": [
+              "thread/goal/set"
+            ]
+          },
+          {
+            "name": "pause_goal",
+            "async_method": false,
+            "signature": "(self, thread_id: str) -> ThreadGoalSetResponse",
+            "line": 568,
+            "rpc_methods": []
+          },
+          {
+            "name": "cancel_goal_operation",
+            "async_method": false,
+            "signature": "(self, state: _GoalOperationState) -> None",
+            "line": 572,
+            "rpc_methods": []
+          },
+          {
+            "name": "start_goal_operation",
+            "async_method": false,
+            "signature": "(self, thread_id: str, objective: str) -> tuple[_GoalOperationState, str]",
+            "line": 599,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn_start",
+            "async_method": false,
+            "signature": "(self, thread_id: str, input_items: list[JsonObject] | JsonObject | str, params: V2TurnStartParams | JsonObject | None=None) -> TurnStartResponse",
+            "line": 650,
+            "rpc_methods": []
+          },
+          {
+            "name": "turn_interrupt",
+            "async_method": false,
+            "signature": "(self, thread_id: str, turn_id: str) -> TurnInterruptResponse",
+            "line": 701,
+            "rpc_methods": [
+              "turn/interrupt"
+            ]
+          },
+          {
+            "name": "turn_steer",
+            "async_method": false,
+            "signature": "(self, thread_id: str, expected_turn_id: str, input_items: list[JsonObject] | JsonObject | str) -> TurnSteerResponse",
+            "line": 708,
+            "rpc_methods": [
+              "turn/steer"
+            ]
+          },
+          {
+            "name": "model_list",
+            "async_method": false,
+            "signature": "(self, include_hidden: bool=False) -> ModelListResponse",
+            "line": 724,
+            "rpc_methods": [
+              "model/list"
+            ]
+          },
+          {
+            "name": "request_with_retry_on_overload",
+            "async_method": false,
+            "signature": "(self, method: str, params: JsonObject | None, *, response_model: type[ModelT], max_attempts: int=3, initial_delay_s: float=0.25, max_delay_s: float=2.0) -> ModelT",
+            "line": 731,
+            "rpc_methods": []
+          },
+          {
+            "name": "wait_for_turn_completed",
+            "async_method": false,
+            "signature": "(self, turn_id: str) -> TurnCompletedNotification",
+            "line": 748,
+            "rpc_methods": [
+              "turn/completed"
+            ]
+          },
+          {
+            "name": "wait_for_login_completed",
+            "async_method": false,
+            "signature": "(self, login_id: str) -> AccountLoginCompletedNotification",
+            "line": 763,
+            "rpc_methods": [
+              "account/login/completed"
+            ]
+          },
+          {
+            "name": "stream_text",
+            "async_method": false,
+            "signature": "(self, thread_id: str, text: str, params: V2TurnStartParams | JsonObject | None=None) -> Iterator[AgentMessageDeltaNotification]",
+            "line": 781,
+            "rpc_methods": [
+              "item/agentMessage/delta",
+              "turn/completed"
+            ]
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.client",
+        "name": "default_codex_home",
+        "line": 923,
+        "signature": "()",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "CodexError",
+        "kind": "class",
+        "line": 6,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "JsonRpcError",
+        "kind": "class",
+        "line": 10,
+        "methods": [
+          {
+            "name": "__init__",
+            "async_method": false,
+            "signature": "(self, code: int, message: str, data: Any=None)",
+            "line": 13,
+            "rpc_methods": []
+          }
+        ],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "TransportClosedError",
+        "kind": "class",
+        "line": 20,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "CodexRpcError",
+        "kind": "class",
+        "line": 24,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "ParseError",
+        "kind": "class",
+        "line": 28,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "InvalidRequestError",
+        "kind": "class",
+        "line": 32,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "MethodNotFoundError",
+        "kind": "class",
+        "line": 36,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "InvalidParamsError",
+        "kind": "class",
+        "line": 40,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "InternalRpcError",
+        "kind": "class",
+        "line": 44,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "ServerBusyError",
+        "kind": "class",
+        "line": 48,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "RetryLimitExceededError",
+        "kind": "class",
+        "line": 52,
+        "methods": [],
+        "fields": []
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "map_jsonrpc_error",
+        "line": 86,
+        "signature": "(code: int, message: str, data: Any=None)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex.errors",
+        "name": "is_retryable_error",
+        "line": 112,
+        "signature": "(exc: BaseException)",
+        "kind": "function"
+      },
+      {
+        "module": "openai_codex.models",
+        "name": "UnknownNotification",
+        "kind": "class",
+        "line": 51,
+        "methods": [],
+        "fields": [
+          {
+            "name": "params",
+            "annotation": "JsonObject",
+            "line": 52
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.models",
+        "name": "Notification",
+        "kind": "class",
+        "line": 62,
+        "methods": [],
+        "fields": [
+          {
+            "name": "method",
+            "annotation": "str",
+            "line": 63
+          },
+          {
+            "name": "payload",
+            "annotation": "NotificationPayload",
+            "line": 64
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.models",
+        "name": "ServerInfo",
+        "kind": "class",
+        "line": 67,
+        "methods": [],
+        "fields": [
+          {
+            "name": "name",
+            "annotation": "str | None",
+            "line": 68
+          },
+          {
+            "name": "version",
+            "annotation": "str | None",
+            "line": 69
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.models",
+        "name": "InitializeResponse",
+        "kind": "class",
+        "line": 72,
+        "methods": [],
+        "fields": [
+          {
+            "name": "serverInfo",
+            "annotation": "ServerInfo | None",
+            "line": 73
+          },
+          {
+            "name": "userAgent",
+            "annotation": "str | None",
+            "line": 74
+          },
+          {
+            "name": "platformFamily",
+            "annotation": "str | None",
+            "line": 75
+          },
+          {
+            "name": "platformOs",
+            "annotation": "str | None",
+            "line": 76
+          }
+        ]
+      },
+      {
+        "module": "openai_codex.retry",
+        "name": "retry_on_overload",
+        "line": 12,
+        "signature": "(op: Callable[[], T], *, max_attempts: int=3, initial_delay_s: float=0.25, max_delay_s: float=2.0, jitter_ratio: float=0.2)",
+        "kind": "function"
+      }
+    ],
+    "generated_protocol": "Generated typed protocol models refer to the wire inventory; high-level public methods are listed independently. Source inspection is not SDK runtime acceptance.",
+    "wheel_sha256": "7cfb959da7cbfb1192f5794d180cabbae1215b08f76552c429a193cc26636dc6",
+    "architecture": "sync/async app-server wrapper; low-level RPC methods refer to the wire inventory"
+  },
+  "verification": "package declarations/source inspection only; neither SDK was imported or used to call a model"
+}

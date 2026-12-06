@@ -1,0 +1,47 @@
+# Team supervisor conversation
+
+Updated: 2026-11-02.
+
+The owner talks to the appointed supervisor. Worker messages and reports remain attributed execution details; they are never inserted into the main conversation as if the supervisor said them. Creating a conversation and starting work remain separate operations.
+
+## Chat read API
+
+`teams.chat({team_id, before?, limit?})` returns `items`, `has_more`, `next_before`, `latest_result_id`, `status`, `attention_reason`, and `pending_approvals`. The default window is 20 items and maximum 100. `before` is an exclusive persisted sequence; each window is ascending. A stable reply ID can gain text during streaming. Merge by ID and paginate by sequence rather than appending every poll.
+
+Each item has `role` (`user` or `assistant`), `text`, `source`, `state`, stable identifiers, timestamps, `report_ids`, `operation_ids`, and `truncated`. Sources distinguish the original goal, owner follow-up, projected supervisor assistant output and supervisor-report fallback. Native tool frames, reasoning, diagnostics and worker output do not enter this projection. Provider projection uses the same bounded, deduplicating assistant-text reducer as single-Agent conversations. Projection cursor/state and chat identities survive reopening the coordinator database. Native event processing is limited to 4096 new events per visible supervisor reply per refresh.
+
+`completed` describes a finished supervisor turn, not project completion, a passed test or owner acceptance. `latest_result_id` locates the newest nonempty terminal supervisor reply and can point to a blocked response. Pending approvals cover the whole team and include job/operation/tool IDs. A closed project can still show persisted chat history, but cannot establish that project execution is available. `attention_reason` is a machine reason code, not final UI copy.
+
+Each page reads current approvals once and groups them by the jobs' grants. Once projections have settled, unchanged refreshes do not rewrite them or consume chat sequence numbers. New events, approvals and runtime activity are still read on each request. Only an explicitly closed project omits live approvals; database failures are reported instead of being presented as an empty approval list.
+
+Assistant items also expose optional `assistant_output`, shared with `ConversationTurn`: versioned message blocks, progress/answer/unclassified channels, partial/complete status and a nullable `final_message_id`. New clients render these blocks instead of the legacy `text` string. The rebuildable per-session display cache preserves native boundaries and keeps legacy text readable when source events are missing. A `rebuilding` flag requests another read of that same history window; it does not authorize replaying a task. See [CONVERSATIONS.md](CONVERSATIONS.md) for the full output contract.
+
+## Continuing a conversation
+
+Each supervisor turn currently starts a new native session. The backend supplies up to six recent visible owner/supervisor excerpts (1500 characters per entry, explicitly marked when truncated), together with scoped team messages and reports. Mailbox excerpts retain their IDs, sequence, truncation marker and full-message lookup path. This is bounded history injection, not native session resume; raw tool frames and reasoning are excluded. `latest_result_sequence` supports direct navigation to a reply outside the latest chat window using `before: sequence + 1, limit: 1`.
+
+`teams.send` continues to use the caller-provided job ID, expected revision, text and idempotency key. A new owner message can reopen `review_required`, `accepted`, `changes_requested`, `paused`, `cancelled` or specifically recoverable `needs_attention` states without requiring an acceptance form. Existing reviews and execution history remain recorded. Replaying the same intent does not reopen or issue a new round. Failed continuation rolls back the state change, message and receipt.
+
+Only an explicit new owner send initiates that continuation. Ordinary mailbox messages or interjections do not resume paused work. Uncertain work and reconciliation barriers are not removed by sending a message; unreviewed unknown work still leaves the team in `needs_attention` and prevents automatic execution.
+
+Every **new owner send intent** opens a work-budget epoch. `usage` remains cumulative history; `budget_usage` reports the current epoch's automatic job/supervisor counts. Limits default to `null`: no extra team concurrency cap beyond the execution pool and no automatic job/round budget unless the owner supplies one. Explicit positive limits remain enforced. Historical known terminal jobs are outside the new budget; previously queued, active and unknown jobs are carried into it, even if they later terminate. A replay does not renew the budget; Agent messages, reports and delegated jobs cannot renew it. User interjection response jobs and technical approval continuations do not consume that automatic budget, so exhaustion cannot prevent an owner interrupt.
+
+`teams.interject` append input is persisted before native live delivery. An unsupported or definitely rejected delivery can queue a response job under the member's current authorization; an unknown receipt is preserved without automatic redelivery. Interrupt requests stop the targeted work and await actual stop confirmation. Ordinary peer messages also attempt native delivery to active recipients, but an idle recipient's `next_turn` receipt only means the message remains in its mailbox; it does not start another model turn. See [TEAM_INTERJECTIONS.md](TEAM_INTERJECTIONS.md) for receipt and history fields.
+
+## Work completion and dependencies
+
+### Submission recovery
+
+`team_conversations.send` keeps its original request and a durable stage journal: `recorded`, `task_bound`, `run_created`, `start_requested` (or `send_requested` for later messages), then `committed`. Task creation and the conversation's task binding share a savepoint. If later preparation fails, the task remains explicitly bound to the conversation instead of becoming an orphan.
+
+After interruption, `get.pending_send` exposes the original request, business idempotency key, stage and safe error. Only an explicit retry of that complete original request continues recovery; opening the application never starts models. Retrying run creation uses its existing idempotent identity. An already-started run is acknowledged without another start, including a run that recovery has placed behind an uncertainty barrier. Follow-up recovery verifies the saved TeamStore intent and original team revision, so it cannot add a second job or renew a budget again. A clearly rejected follow-up remains durably rejected and unlocks the conversation for a new request. Manual titles are independent of first-message title derivation and survive preparation/recovery.
+
+A dependency is satisfied only when its effective delivery job's CLI session has succeeded, its latest structured report is `completed`, and its grant has no pending approval, in-flight or uncertain operation. `supersedes_job_id` can explicitly replace a known failed/cancelled job with resolved effects; dependencies follow that replacement while all historical attempts remain readable. Active or unknown work cannot be replaced this way. The report is a scheduling contract, **not independent verification**. A blocked or missing report cannot release downstream work merely because the process exited 0.
+
+The scheduler can request a supervisor summary when new terminal work results arrive, without waiting for the whole worker batch; it deduplicates observed results and respects explicit budgets. The supervisor should explain the result and blocker directly in its reply. A blocked supervisor report, an unresolved effective worker deliverable in the current epoch, unresolved input delivery, or unresolved project operation prevents submitting work as ready for owner review. A successfully replaced failed attempt no longer blocks the effective deliverable. Ordinary append input does not require a separate confirm → report → supervisor ACK chain. The UI should show approvals and actual result references near the conversation, leaving optional audit/acceptance evidence in details.
+
+Supervisor rounds use the member's current effective authorization and can work directly or delegate. Explicit read-only jobs still omit command profiles. Executing a test requires execution-capable access and the applicable owner-authorized command policy; `execute` is not a read-only sandbox because commands may write files. A supervisor or read-only reviewer must not infer that the project lacks tests just because their own grant excludes execution. Independent model sessions may run concurrently in the same project; actual Host operation conflicts, file-version checks and unknown-effect fences remain enforced.
+
+## Regression coverage
+
+`tests/team-chat.test.ts` covers owner/supervisor identity, worker and reasoning exclusion, streaming stability, report fallback, restart projection, pagination, blocked results, continued messages after review/acceptance, pause/unknown barriers, rollback and budget renewal/replay. `tests/team-scheduler.test.ts` additionally exercises completed CLI sessions with missing reports, blocked reports and pending approvals, ensuring downstream work remains queued while a supervisor can explain the blocker. Real model calls are not required for these tests.

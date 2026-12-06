@@ -1,0 +1,137 @@
+import { z } from 'zod';
+
+const count = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const percent = z.number().finite().min(0).max(100);
+const timestamp = z.string().datetime({ offset: true });
+export const dashboardQuality = z.enum(['reported', 'estimated', 'unavailable']);
+export const dashboardContextSchema = z.object({
+  used_tokens: count.nullable(),
+  window_tokens: count.positive().nullable(),
+  used_percent: percent.nullable(),
+  quality: dashboardQuality,
+  reason: z.enum(['not_reported', 'compacting', 'compacted', 'model_changed', 'unsupported']).optional(),
+}).strict();
+export const dashboardSpeedSchema = z.object({
+  tokens_per_second: count.nullable(),
+  output_tokens: count.nullable(),
+  duration_ms: count.nullable(),
+  quality: dashboardQuality,
+  phase: z.enum(['streaming', 'complete', 'idle']),
+  basis: z.enum(['generation', 'turn']),
+  /** Recent completed model calls, oldest first; independent of the turn aggregate. */
+  samples: z.array(z.object({
+    tokens_per_second: count,
+    output_tokens: count,
+    /** Completion time (ms since epoch, reporting node). It identifies a call across repeated updates and
+     *  runtime restarts, so the coordinator can keep one history per conversation. */
+    at: count.optional(),
+  }).strict()).max(24).optional(),
+}).strict();
+export const dashboardQuotaSchema = z.object({
+  status: z.enum(['available', 'unavailable', 'error']),
+  // Opaque provider-side identifier only; never an email, token, or API key.
+  account_key: z.string().regex(/^[a-z0-9:_-]{1,160}$/i).optional(),
+  provider_label: z.string().min(1).max(80).optional(),
+  windows: z.array(z.object({
+    id: z.string().min(1).max(100),
+    label: z.string().max(100).optional(),
+    /** Model or product scope. Rendered only in the detailed popover. */
+    scope: z.string().trim().min(1).max(60).optional(),
+    used_percent: percent.nullable().optional(),
+    /** Reported spend in the major currency unit; distinct from a balance. */
+    used: count.nullable().optional(),
+    /** Explicit provider availability of extra paid usage. */
+    enabled: z.boolean().optional(),
+    remaining: count.nullable().optional(),
+    limit: count.nullable().optional(),
+    unit: z.enum(['percent', 'USD', 'CNY', 'tokens', 'requests']),
+    resets_at: timestamp.nullable().optional(),
+    window_minutes: count.positive().nullable().optional(),
+    /** Natural calendar period for sources that do not report a rolling duration. */
+    calendar_period: z.enum(['day', 'month']).optional(),
+    /** The provider explicitly says this window is currently limited/exhausted. */
+    limited: z.boolean().optional(),
+  }).strict().refine(window=>window.limit!==0 || window.id==='extra_usage',
+    'Only an extra-usage spending cap may be zero.')).max(20),
+  reason: z.enum(['not_reported', 'unsupported_auth', 'unsupported_provider', 'read_failed',
+    'auth_required', 'permission_required', 'rate_limited', 'node_disconnected', 'reader_unavailable']).optional(),
+}).strict();
+
+export const dashboardUsageEntrySchema = z.object({
+  /** Stable idempotency key within one Crossnode session (prevents double counting on stream/replay). */
+  entry_key: z.string().min(1).max(160),
+  /** Actual model that produced these tokens; falls back to update.model or session model when omitted. */
+  model: z.string().min(1).max(200).optional(),
+  /** Non-cached (fresh) input tokens. */
+  input_tokens: count,
+  /** Prompt cache read tokens. */
+  cache_read_tokens: count.default(0),
+  /** Prompt cache write / creation tokens. */
+  cache_write_tokens: count.default(0),
+  /** Total output tokens (includes reasoning_tokens when reported). */
+  output_tokens: count,
+  /** Subset of output_tokens used for thinking / reasoning, if reported separately. */
+  reasoning_tokens: count.default(0),
+  /** Total tokens for this call or turn. */
+  total_tokens: count,
+  /** Number of model API calls represented by this entry. */
+  calls: z.number().int().min(1).max(10000).default(1),
+}).strict();
+
+export const dashboardUsageSchema = z.object({
+  entries: z.array(dashboardUsageEntrySchema).min(1).max(64),
+}).strict();
+
+/** Numerical telemetry, transported separately from prompts and tool results. */
+export const dashboardUpdateSchema = z.object({
+  version: z.literal(1),
+  provider: z.enum(['codex', 'claude', 'dsh', 'antigravity']),
+  observed_at: timestamp,
+  native_session_id: z.string().max(200).optional(),
+  model: z.string().max(200).optional(),
+  context: dashboardContextSchema.optional(),
+  speed: dashboardSpeedSchema.optional(),
+  quota: dashboardQuotaSchema.optional(),
+  usage: dashboardUsageSchema.optional(),
+}).strict();
+export type DashboardUpdate = z.infer<typeof dashboardUpdateSchema>;
+export type DashboardContext = z.infer<typeof dashboardContextSchema>;
+export type DashboardSpeed = z.infer<typeof dashboardSpeedSchema>;
+export type DashboardQuota = z.infer<typeof dashboardQuotaSchema>;
+export type DashboardUsageEntry = z.infer<typeof dashboardUsageEntrySchema>;
+export type DashboardUsage = z.infer<typeof dashboardUsageSchema>;
+
+type Observation = { observed_at: string | null; stale: boolean };
+export interface DashboardSnapshot {
+  schema_version: 1;
+  project_id: string;
+  conversation_id: string | null;
+  team_conversation_id: string | null;
+  session_id: string | null;
+  agent_profile_id: string | null;
+  provider: DashboardUpdate['provider'] | null;
+  model: string | null;
+  /** Opaque identity of the confirmed native context; never contains native session IDs. */
+  context_continuity?: string | null;
+  /** A newly selected Claude session may initialize before its first user turn. */
+  context_phase?: 'initializing' | 'initial' | 'unavailable';
+  revision: number;
+  members: Array<{
+    agent_profile_id: string;
+    name: string;
+    provider: string;
+    session_id: string | null;
+    selected: boolean;
+  }>;
+  context: DashboardContext & Observation;
+  speed: DashboardSpeed & Observation;
+  quota: Omit<DashboardQuota, 'account_key'> & Observation & {
+    /** Owner-visible selected Agent/node label; never a credential or account identifier. */
+    source_label?: string;
+    shared: boolean; refreshing?: boolean; retry_after?: string | null;
+    /** Opaque identities for preventing stale readings crossing billing sources or accounts. */
+    source_identity?: string | null; account_identity?: string | null;
+    /** Only a confirmed Codex account/API-mode response can hide an existing allowance. */
+    unsupported_confirmed?: boolean;
+  };
+}

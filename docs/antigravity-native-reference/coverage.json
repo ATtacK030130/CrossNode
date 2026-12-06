@@ -1,0 +1,76 @@
+{
+  "date": "2026-11-10",
+  "inventories": {
+    "cli": {
+      "total": 238,
+      "kinds": {
+        "slash": 44,
+        "acp-notification": 1,
+        "acp-method": 1,
+        "keybinding": 27,
+        "flag": 21,
+        "acp-flag": 9,
+        "json-result": 9,
+        "usage": 5,
+        "stream-event": 3,
+        "init": 6,
+        "step_update": 10,
+        "input-user": 2,
+        "status": 7,
+        "native-command": 22,
+        "native-flag": 62,
+        "command-syntax": 9
+      },
+      "unique": 238
+    },
+    "config": {
+      "total": 161,
+      "kinds": {
+        "settings": 69,
+        "mcp-field": 13,
+        "hook-field": 51,
+        "env": 8,
+        "tool": 20
+      },
+      "unique": 161
+    },
+    "sdk": {
+      "total": 865,
+      "kinds": {
+        "class": 156,
+        "field": 263,
+        "method": 181,
+        "property": 56,
+        "alias_or_constant": 47,
+        "function": 72,
+        "value": 90
+      },
+      "unique": 865
+    },
+    "gemini": {
+      "total": 397,
+      "kinds": {
+        "configuration_key": 215,
+        "environment_variable": 33,
+        "cli_flag": 22,
+        "interactive_command": 38,
+        "interactive_documented_form": 71,
+        "acp_sdk_method": 8,
+        "headless_event": 6,
+        "exit_code": 4
+      },
+      "unique": 397
+    }
+  },
+  "total_items": 1661,
+  "official_source_urls": 114,
+  "captured": 111,
+  "unavailable_sources": [
+    "https://antigravity.google/docs/getting-started",
+    "https://antigravity.google/docs/ide/extensions/eclipse",
+    "https://antigravity.google/docs/ide/extensions/vscode"
+  ],
+  "validation_failures": [],
+  "passed": true,
+  "runtime_acceptance": false
+}

@@ -1,0 +1,43 @@
+.elicitation-card .user-question-heading { align-items:flex-start; }
+.elicitation-kind { flex:none; padding:2px 6px; border-radius:4px; background:var(--persimmon-tint); color:var(--persimmon); font-size:10px; line-height:1.6; }
+.elicitation-source { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px; padding:10px 12px 0; color:var(--ink-3); font-size:11px; overflow-wrap:anywhere; }
+.elicitation-source strong { color:var(--ink-2); font-weight:600; }
+.elicitation-message { padding:9px 12px 12px; font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
+.elicitation-description { margin:0; padding:0 12px 12px; color:var(--ink-2); font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+.elicitation-fields { display:flex; flex-direction:column; gap:0; min-width:0; margin:0; padding:0; border:0; }
+.elicitation-field { min-width:0; padding:11px 12px 12px; border-top:1px solid var(--line); }
+.elicitation-field-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; min-width:0; margin-bottom:7px; }
+.elicitation-field-heading > label:first-child { min-width:0; font-weight:600; line-height:1.5; overflow-wrap:anywhere; }
+.elicitation-required { flex:none; color:var(--ink-3); font-size:10px; }
+.elicitation-optional { display:inline-flex; align-items:center; flex:none; gap:5px; color:var(--ink-2); font-size:11px; cursor:pointer; }
+.elicitation-optional input, .elicitation-check input { flex:none; width:14px; height:14px; margin:0; accent-color:var(--persimmon); }
+.elicitation-field-hint { margin:0 0 8px; color:var(--ink-2); font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+.elicitation-field[data-included="false"] .elicitation-field-heading { margin-bottom:0; }
+.elicitation-field[data-included="false"] .elicitation-field-hint { margin:6px 0 0; }
+.elicitation-field .input { display:block; box-sizing:border-box; width:100%; min-width:0; min-height:34px; padding:7px 9px; border:1px solid var(--line-2); border-radius:5px; background:var(--paper); color:var(--ink); font-size:13px; line-height:1.4; }
+.elicitation-field .input:focus { border-color:var(--persimmon); outline:2px solid color-mix(in srgb,var(--persimmon) 20%,transparent); outline-offset:1px; }
+.elicitation-field[data-invalid="true"] .input, .elicitation-field[data-invalid="true"] .elicitation-check { border-color:var(--brick); }
+.elicitation-field[data-invalid="true"] .elicitation-required { color:var(--brick); }
+.elicitation-checkboxes { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.elicitation-check { display:flex; align-items:flex-start; gap:8px; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:5px; cursor:pointer; }
+.elicitation-check input { margin-top:3px; }
+.elicitation-check span { min-width:0; line-height:1.55; overflow-wrap:anywhere; }
+.elicitation-check:has(input:checked) { border-color:color-mix(in srgb,var(--persimmon) 60%,var(--line)); background:var(--persimmon-tint); }
+.elicitation-web-step { min-width:0; margin:0 12px 12px; padding:12px; border:1px solid var(--line); border-radius:7px; background:var(--paper-2); }
+.elicitation-web-label { display:block; margin-bottom:4px; color:var(--ink-3); font-size:11px; }
+.elicitation-web-host { display:block; color:var(--ink); font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
+.elicitation-web-step p { margin:8px 0 12px; color:var(--ink-2); font-size:12px; line-height:1.65; }
+.elicitation-open.btn { display:inline-flex; max-width:100%; height:auto; min-height:30px; padding:6px 9px; border:1px solid var(--line-2); border-radius:5px; background:var(--paper); color:var(--ink); font-size:12px; line-height:1.5; white-space:normal; overflow-wrap:anywhere; }
+.elicitation-open span { flex:none; margin-left:4px; }
+.elicitation-open-disabled { display:block; color:var(--ink-3); font-size:11px; }
+.elicitation-footer { padding-top:10px; border-top:1px solid var(--line); }
+.elicitation-footer .btn { height:auto; min-height:29px; padding:7px 8px; line-height:1.4; white-space:normal; }
+.elicitation-validation { margin:0; padding:0 12px 12px; color:var(--danger,var(--persimmon)); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.elicitation-resolved { padding:9px 12px 12px; color:var(--ink-2); font-size:12px; line-height:1.65; }
+.elicitation-fields:disabled { opacity:.65; }
+.elicitation-fields:disabled label { cursor:default; }
+@media (max-width:400px) {
+  .elicitation-field-heading { align-items:flex-start; }
+  .elicitation-footer { gap:6px; }
+  .elicitation-footer .user-question-submit { flex:1; }
+}

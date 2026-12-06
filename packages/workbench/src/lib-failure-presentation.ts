@@ -1,0 +1,136 @@
+import { t } from './lib-i18n.ts';
+import { parseToolResultJson } from './lib-browser-tool-error.ts';
+
+export interface FailurePresentation {
+  category: 'invalid_input' | 'command_failed' | 'permission_denied' | 'connection_lost' | 'authentication' | 'cancelled' | 'workspace_blocked' | 'busy';
+  label: string;
+  reason: string;
+  /** Present only when native validation or an explicit pre-execution receipt proves it. */
+  notExecuted?: true;
+}
+type Rec = Record<string, unknown>;
+const record = (value: unknown): value is Rec => !!value && typeof value === 'object' && !Array.isArray(value);
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+const permissionCodes = new Set(['SCOPE_DENIED', 'GRANT_REVOKED', 'GRANT_EXPIRED', 'PERMISSION_DENIED', 'APPROVAL_DENIED', 'CLAUDE_ORGANIZATION_ACCESS_DENIED']);
+const connectionCodes = new Set(['DISCONNECTED', 'NODE_DISCONNECTED', 'RUNTIME_TRANSPORT_LOST', 'TRANSPORT_UNKNOWN',
+  'MODEL_CONNECTION_FAILED', 'CLAUDE_MODEL_CONNECTION_FAILED', 'SSH_TIMEOUT', 'SSH_CONNECTION_RESET', 'SSH_CONNECTION_REFUSED', 'SSH_NETWORK_UNREACHABLE', 'SSH_CONNECT_FAILED']);
+
+/** Presentation only: never changes execution status, permissions, retries or recovery. */
+export function errorPresentation(error: { code: string; message: string }, options: { uncertain?: boolean; rejected?: boolean } = {}): FailurePresentation | undefined {
+  if (error.code === 'SSH_HOST_KEY_MISMATCH')
+    return {
+      category: 'authentication',
+      label: options.uncertain
+        ? t('主机指纹不符 · 结果未确认', 'Host fingerprint mismatch · outcome unconfirmed')
+        : t('主机指纹不符', 'Host fingerprint mismatch'),
+      reason: error.message,
+      ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}),
+    };
+  if (['AUTH_REQUIRED', 'AUTHENTICATION_FAILED', 'SSH_AUTH_FAILED', 'CLAUDE_AUTHENTICATION_FAILED', 'CLAUDE_CLOUD_CREDENTIAL_ERROR'].includes(error.code))
+    return { category: 'authentication', label: t('认证失败', 'Authentication failed'), reason: error.message };
+  if (permissionCodes.has(error.code))
+    return { category: 'permission_denied', label: options.uncertain
+      ? t('权限异常 · 结果未确认', 'Permission issue · outcome unconfirmed')
+      : t('权限拒绝', 'Permission denied'), reason: error.message };
+  if (connectionCodes.has(error.code))
+    return { category: 'connection_lost', label: options.uncertain
+      ? t('连接中断 · 结果未确认', 'Connection interrupted · outcome unconfirmed')
+      : t('连接中断', 'Connection interrupted'), reason: error.message };
+  if (error.code === 'INVALID_REQUEST')
+    return { category: 'invalid_input', label: options.rejected && !options.uncertain
+      ? t('参数格式错误 · 未执行', 'Invalid parameters · not executed')
+      : t('参数错误', 'Invalid parameters'), reason: error.message,
+      ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}) };
+  if (error.code === 'NOT_FOUND')
+    return { category: 'invalid_input', label: options.rejected && !options.uncertain
+      ? t('未找到目标 · 未执行', 'Target not found · not executed')
+      : t('未找到目标', 'Not found'), reason: error.message,
+      ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}) };
+}
+
+function jsonFailureReason(input: unknown): string | undefined {
+  const unparsed = record(input) && record(input.__unparsedToolInput) ? input.__unparsedToolInput : undefined;
+  if (!unparsed || typeof unparsed.raw !== 'string') return;
+  // This exact native tool block carries the raw arguments. Never guess from a
+  // clipped "first 200 bytes" diagnostic or repair and submit a write request.
+  if (typeof unparsed.len === 'number' && new TextEncoder().encode(unparsed.raw).length !== unparsed.len) return;
+  try { JSON.parse(unparsed.raw); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const position = message.match(/position (\d+)/)?.[1];
+    const location = position === undefined ? '' : t('（第 {position} 个字符）', ' (character {position})', { position: Number(position) + 1 });
+    // JSON.parse messages can contain fragments of sensitive input. Use only
+    // the numeric location and fixed descriptions in the collapsed row.
+    if (/non-whitespace character after JSON/.test(message))
+      return t('JSON 末尾有多余内容', 'Extra content after the JSON value') + location;
+    if (/Unexpected end|unterminated/i.test(message))
+      return t('JSON 内容不完整', 'Incomplete JSON input') + location;
+    return t('JSON 语法错误', 'Invalid JSON syntax') + location;
+  }
+}
+
+function nativeValidation(textValue: string, input: unknown): FailurePresentation | undefined {
+  const value = textValue.trim().replace(/^<tool_use_error>/, '').replace(/<\/tool_use_error>$/, '').trim();
+  if (!value.startsWith('InputValidationError:')) return;
+  if (/could not be parsed as JSON|JSON parse failed/i.test(value))
+    return { category: 'invalid_input', label: t('参数格式错误 · 未执行', 'Invalid parameters · not executed'),
+      reason: jsonFailureReason(input) ?? t('工具调用参数不是有效 JSON', 'Tool arguments are not valid JSON'), notExecuted: true };
+  // Native schema diagnostics contain the field path/type. Omit echoed input
+  // and generic advice, while retaining the original complete tool result.
+  const reason = value.replace(/^InputValidationError:\s*/, '').split(/\nYou sent|\nCommon causes:/)[0].trim();
+  return { category: 'invalid_input', label: t('参数格式错误 · 未执行', 'Invalid parameters · not executed'),
+    reason: reason || t('工具参数不符合接口要求', 'Tool arguments do not match the required schema'), notExecuted: true };
+}
+
+function failureFacts(result: unknown): { error?: { code: string; message: string }; run?: Rec; status?: string; inputRejected?: boolean; workspaceRejected?: boolean } {
+  let value = result;
+  if (typeof value === 'string') { try { value = parseToolResultJson(value); } catch { return {}; } }
+  if (!record(value)) return {};
+  const data = record(value.data) ? value.data : value;
+  const run = record(data.result) ? data.result : data;
+  const error = record(value.error) ? value.error : record(data.error) ? data.error : record(run.error) ? run.error : undefined;
+  return { error: error ? { code: text(error.code), message: text(error.message) } : undefined, run, status: text(data.status),
+    inputRejected: value.executed === false && value.phase === 'input_validation',
+    workspaceRejected: run.executed === false && run.phase === 'workspace_preflight' };
+}
+
+function firstStderrLine(rawStderr: string, stepOutput?: string): string | undefined {
+  let source = rawStderr.trim();
+  if (!source && typeof stepOutput === 'string') {
+    const match = /(?:^|\n)\[stderr\]\n([\s\S]*)$/.exec(stepOutput);
+    if (match) source = match[1].trim();
+  }
+  const line = source.split('\n').find(entry => entry.trim())?.trim();
+  if (!line) return undefined;
+  return line.length > 200 ? line.slice(0, 200) + '…' : line;
+}
+
+/** Called only for a step already classified failed/incomplete by existing logic. */
+export function toolFailurePresentation(result: unknown, input: unknown, status: string, isError = false, output?: string): FailurePresentation | undefined {
+  if (status !== 'failed' && status !== 'incomplete') return;
+  const facts = failureFacts(result);
+  const uncertain = status === 'incomplete' || facts.status === 'unknown' || facts.status === 'partial';
+  if (!uncertain && facts.workspaceRejected && facts.error?.code === 'STATE_UNKNOWN')
+    return { category: 'workspace_blocked', label: t('项目状态待核实 · 本次未执行', 'Project state needs review · not executed'),
+      reason: facts.error.message, notExecuted: true };
+  if (!uncertain && facts.workspaceRejected && facts.error?.code === 'BUSY')
+    return { category: 'busy', label: t('项目暂忙 · 本次未执行', 'Project busy · not executed'),
+      reason: facts.error.message, notExecuted: true };
+  if (facts.status === 'cancelled')
+    return { category: 'cancelled', label: t('已取消', 'Cancelled'), reason: facts.error?.message || t('本次操作已取消', 'This operation was cancelled') };
+  if (typeof result === 'string' && isError && !uncertain) {
+    const validation = nativeValidation(result, input);
+    if (validation) return validation;
+  }
+  if (!uncertain && typeof facts.run?.exit_code === 'number' && facts.run.exit_code !== 0) {
+    const line = firstStderrLine(text(facts.run.stderr), output);
+    return { category: 'command_failed', label: t('命令执行失败', 'Command failed'),
+      reason: t('退出码 {code}', 'Exit code {code}', { code: facts.run.exit_code }) + (line ? ' · ' + line : '') };
+  }
+  if (facts.error) {
+    const presentation = errorPresentation(facts.error, { uncertain, rejected: facts.inputRejected });
+    if (presentation) return presentation;
+  }
+  if (facts.status === 'denied')
+    return { category: 'permission_denied', label: t('权限拒绝', 'Permission denied'), reason: t('本次操作未获授权', 'This operation was not authorized') };
+}

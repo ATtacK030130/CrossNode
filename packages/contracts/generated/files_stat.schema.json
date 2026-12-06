@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "paths": {
+      "minItems": 1,
+      "maxItems": 50,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "include_hash": {
+      "default": true,
+      "description": "Include whole-file sha256 hash for regular files up to 2 MiB (default true). Set false for metadata-only stat.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "paths",
+    "include_hash"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,45 @@
+/* Antigravity sign-in / connectivity card. Follows Claude Code's login screen:
+   quiet paper card, a clay spark as the only accent, numbered steps in mono,
+   and the command on a prompt line. */
+.agent-access {
+  --access-accent: #d97757;
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+  color: var(--ink);
+  font-size: 13px;
+}
+.agent-access[data-tone='network'] { --access-accent: #c8902e; }
+.agent-access-head { display: flex; align-items: flex-start; gap: 10px; }
+.agent-access-head strong { display: block; font-size: 13px; font-weight: 600; line-height: 18px; }
+.agent-access-head p { margin: 2px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.55; }
+.agent-access-glyph {
+  flex: none; display: grid; place-items: center; width: 18px; height: 18px;
+  color: var(--access-accent); font: 600 15px/1 var(--mono);
+}
+.agent-access[data-tone='network'] .agent-access-glyph::before {
+  content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--access-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--access-accent) 22%, transparent);
+}
+.agent-access-steps {
+  display: grid; gap: 4px; margin: 0; padding: 0 0 0 28px; list-style: none;
+  color: var(--ink-2); font-size: 12.5px; line-height: 1.5;
+}
+.agent-access-steps li { display: flex; align-items: baseline; gap: 8px; }
+.agent-access-steps li > span { flex: none; min-width: 1.2em; color: var(--ink-3); font: 11.5px var(--mono); }
+.agent-access-command {
+  display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: 28px;
+  padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); font: 12px/1.6 var(--mono);
+}
+.agent-access-prompt { flex: none; color: var(--access-accent); font-weight: 600; }
+.agent-access-command code {
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: inherit; color: var(--ink); background: none; padding: 0;
+}
+.agent-access-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: 28px; }
+.agent-access-note { flex: 1 1 200px; min-width: 0; color: var(--ink-3); font-size: 12px; line-height: 1.5; }

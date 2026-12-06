@@ -1,0 +1,611 @@
+/* DeepSeek Harness's member card (member-card-deepseek.tsx): "thinking depth series".
+   Overrides the shared card in styles-member-card.css, scoped to data-member='deepseek'.
+   Like the others, the card keeps fixed colors in every theme; only the backdrop follows the app.
+   --glow / --accent (the chosen depth's light and its text-safe hue) are set on the card box.
+   Brand blues are the deepseek.com wordmark gradient used by DeepSeek Harness: #4D6BFE → #3982FF → #2498FF. */
+
+.mcard-overlay[data-member='deepseek'] {
+  --ds-blue: #4d6bfe;
+  --ds-blue-2: #3982ff;
+  --ds-blue-3: #2498ff;
+  --ds-navy: #0b1a6b;
+  --ds-surface: #fff;
+  --ds-ink: #161a26;
+  --ds-ink-2: #3c4256;
+  --ds-muted: #747b91;
+  --ds-sans: var(--sans);
+  --ds-mono: var(--mono);
+  /* a cool sea wash instead of the app's (warm) background */
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(77 107 254 / 0.14), transparent 70%),
+    radial-gradient(50% 45% at 64% 54%, rgb(36 152 255 / 0.12), transparent 72%),
+    rgb(243 246 254 / 0.95);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='deepseek'] {
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(77 107 254 / 0.22), transparent 70%),
+    radial-gradient(50% 45% at 64% 54%, rgb(36 152 255 / 0.14), transparent 72%),
+    rgb(8 12 34 / 0.95);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='deepseek'] {
+    background:
+      radial-gradient(55% 45% at 38% 40%, rgb(77 107 254 / 0.22), transparent 70%),
+      radial-gradient(50% 45% at 64% 54%, rgb(36 152 255 / 0.14), transparent 72%),
+      rgb(8 12 34 / 0.95);
+  }
+}
+/* the home whale's halftone dots instead of paper grain */
+.mcard-overlay[data-member='deepseek']::before {
+  opacity: 0.6;
+  mix-blend-mode: normal;
+  background-image: radial-gradient(rgb(77 107 254 / 0.2) 1.1px, transparent 1.5px);
+  background-size: 14px 14px;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+  mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='deepseek']::before {
+  opacity: 0.6;
+  mix-blend-mode: normal;
+  background-image: radial-gradient(rgb(140 165 255 / 0.2) 1.1px, transparent 1.5px);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='deepseek']::before {
+    opacity: 0.6;
+    mix-blend-mode: normal;
+    background-image: radial-gradient(rgb(140 165 255 / 0.2) 1.1px, transparent 1.5px);
+  }
+}
+
+[data-member='deepseek'] .mcard-box:focus-visible .mcard-face {
+  box-shadow: 0 0 0 3px var(--ds-surface), 0 0 0 5px var(--ds-blue);
+}
+[data-member='deepseek'] .mcard-shadow {
+  background: rgb(22 44 150 / 0.4);
+}
+
+/* ---------- Face ---------- */
+[data-member='deepseek'] .mcard-front {
+  background: var(--ds-surface);
+  box-shadow: inset 0 0 0 1px rgb(22 26 38 / 0.08);
+}
+/* the wordmark gradient as a ring around the illustration, ending in the chosen depth's light */
+[data-member='deepseek'] .mcard-front::before {
+  content: '';
+  position: absolute;
+  inset: 2.95cqw;
+  border-radius: 3.4cqw;
+  background: linear-gradient(calc(135deg + var(--px, 0) * 50deg), var(--ds-blue-3), var(--ds-blue-2) 35%, var(--ds-blue) 68%, var(--glow));
+}
+[data-member='deepseek'] .mcard-art {
+  background: #1d3a8a;
+}
+[data-member='deepseek'] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgb(10 22 80 / 0.5) 0%, rgb(10 22 80 / 0) 15%),
+    linear-gradient(0deg, rgb(10 22 80 / 0.5) 0%, rgb(10 22 80 / 0.14) 30%, rgb(10 22 80 / 0) 46%);
+}
+[data-member='deepseek'] .mcard-art::after {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5);
+}
+[data-member='deepseek'] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #8fb4ff 0%, #a9e2ff 5%, #d4f6ff 10%, #c9d0ff 15%, #b4c3ff 20%, #9fd8ff 25%, #8fb4ff 30%);
+  opacity: calc(0.05 + var(--engage, 0) * 0.22);
+}
+/* halftone dots over a sea-blue pearl, on the frame only */
+[data-member='deepseek'] .mcard-frame-foil {
+  background:
+    radial-gradient(rgb(77 107 254 / 0.2) 0.13cqw, transparent 0.24cqw) 0 0 / 1.6cqw 1.6cqw,
+    conic-gradient(from calc(var(--px, 0) * 140deg + var(--py, 0) * 70deg + 200deg) at var(--mx, 50%) var(--my, 30%),
+      #cfdcff, #c8ecff, #dff6ff, #e2e4ff, #d3dcff, #c9e6ff, #cfdcff);
+  opacity: calc(0.34 + var(--engage, 0) * 0.35);
+}
+[data-member='deepseek'] .mcard-sheen {
+  background-image: linear-gradient(115deg, transparent 37%, rgb(190 215 255 / 0.42) 45%, rgb(255 255 255 / 0.5) 50%, rgb(190 235 255 / 0.34) 55%, transparent 63%);
+}
+[data-member='deepseek'] .mcard-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(248 252 255 / 0.85) 0%, rgb(248 252 255 / 0.26) 19%, rgb(128 128 128 / 0) 47%, rgb(8 20 76 / 0.36) 100%);
+}
+
+/* header: the official whale + wordmark lettering stand in for the house name */
+[data-member='deepseek'] .mcard-hdr {
+  top: 6.6cqw;
+  color: #fff;
+  text-shadow: 0 1px 6px rgb(6 16 64 / 0.7);
+}
+[data-member='deepseek'] .mcard-hdr-brand {
+  gap: 1.3cqw;
+}
+[data-member='deepseek'] .mcard-hdr-brand > span {
+  display: none;
+}
+[data-member='deepseek'] .mcard-hdr-brand svg {
+  color: #fff;
+  filter: drop-shadow(0 0.2cqw 0.8cqw rgb(6 16 64 / 0.6));
+}
+[data-member='deepseek'] .mcard-hdr-brand .mcard-ds-fish {
+  width: 6cqw;
+  height: 4.4cqw;
+}
+[data-member='deepseek'] .mcard-hdr-brand .mcard-ds-word {
+  width: auto;
+  height: 3.4cqw;
+}
+[data-member='deepseek'] .mcard-hdr-no {
+  font: 500 2.4cqw var(--ds-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0.95;
+}
+
+[data-member='deepseek'] .mcard-panel {
+  height: 37cqw;
+  padding: 4cqw 4.4cqw 3.8cqw;
+  border-radius: 4cqw;
+  color: var(--ds-ink);
+  background: rgb(255 255 255 / 0.965);
+  box-shadow: 0 1.4cqw 4.4cqw rgb(12 30 110 / 0.34), 0 0.3cqw 0.8cqw rgb(12 30 110 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.7);
+}
+[data-member='deepseek'] .mcard-panel::after {
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.75) 48%, rgb(200 222 255 / 0.5) 53%, transparent 64%);
+  background-size: 320% 320%;
+  background-position: calc(50% - var(--px, 0) * 70%) calc(50% - var(--py, 0) * 70%);
+}
+[data-member='deepseek'] .mcard-title-row {
+  gap: 1.8cqw;
+}
+[data-member='deepseek'] .mcard-title {
+  font: 600 7.2cqw/1 var(--ds-sans);
+  letter-spacing: -0.03em;
+  color: var(--ds-ink);
+}
+[data-member='deepseek'] .mcard-by {
+  font: 600 2.3cqw var(--ds-mono);
+  letter-spacing: 0.16em;
+  color: var(--ds-blue);
+}
+[data-member='deepseek'] .mcard-tag {
+  font: 400 3.2cqw/1.3 var(--ds-sans);
+  color: var(--ds-ink-2);
+}
+[data-member='deepseek'] .mcard-tag b {
+  font-weight: 600;
+  color: var(--accent);
+}
+.mcard-ds-meta {
+  margin-top: 1.4cqw;
+  display: flex;
+  align-items: center;
+  gap: 1.8cqw;
+  white-space: nowrap;
+}
+/* depth gauge: four steps darkening like the sea, lit down to the chosen depth */
+.mcard-ds-gauge {
+  display: flex;
+  gap: 0.6cqw;
+}
+.mcard-ds-gauge i {
+  width: 4.2cqw;
+  height: 1.5cqw;
+  border-radius: 9px;
+  background: rgb(22 26 38 / 0.1);
+}
+.mcard-ds-gauge i.on:nth-child(1) { background: #7fd8ff; }
+.mcard-ds-gauge i.on:nth-child(2) { background: var(--ds-blue-3); }
+.mcard-ds-gauge i.on:nth-child(3) { background: var(--ds-blue); }
+.mcard-ds-gauge i.on:nth-child(4) { background: #5a3fd8; }
+.mcard-ds-role {
+  font: 500 2.4cqw var(--ds-mono);
+  letter-spacing: 0.01em;
+  color: var(--ds-muted);
+}
+
+/* The DeepSeek composer is the way into the conversation: white, softly rounded, a DeepThink pill. */
+[data-member='deepseek'] .mcard-start {
+  gap: 1.8cqw;
+  padding: 0 1.2cqw 0 1.3cqw;
+  border-radius: 3.6cqw;
+  border: 1px solid rgb(22 26 38 / 0.12);
+  background: #fff;
+  box-shadow: 0 0.6cqw 2cqw rgb(12 30 110 / 0.12);
+  color: var(--ds-ink-2);
+  font: 400 3.05cqw var(--ds-sans);
+}
+[data-member='deepseek'] .mcard-start:hover:not(:disabled) {
+  border-color: rgb(77 107 254 / 0.55);
+  box-shadow: 0 0.6cqw 2cqw rgb(12 30 110 / 0.12), 0 0 0 0.6cqw rgb(77 107 254 / 0.12);
+}
+[data-member='deepseek'] .mcard-start:focus-visible {
+  outline-color: var(--ds-blue);
+}
+[data-member='deepseek'] .mcard-start:disabled {
+  color: var(--ds-muted);
+}
+.mcard-ds-think {
+  flex: none;
+  height: 6.4cqw;
+  display: flex;
+  align-items: center;
+  gap: 0.9cqw;
+  padding: 0 1.9cqw 0 1.5cqw;
+  border-radius: 99px;
+  font: 500 2.5cqw var(--ds-sans);
+  color: var(--ds-ink-2);
+  box-shadow: inset 0 0 0 1px rgb(22 26 38 / 0.14);
+}
+.mcard-ds-think svg {
+  width: 2.9cqw;
+  height: 2.9cqw;
+}
+.mcard-ds-think.on {
+  color: var(--ds-blue);
+  background: rgb(77 107 254 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(77 107 254 / 0.32);
+}
+[data-member='deepseek'] .mcard-send {
+  width: 7cqw;
+  height: 7cqw;
+  border-radius: 50%;
+  background: var(--ds-blue);
+  box-shadow: none;
+}
+[data-member='deepseek'] .mcard-start:hover:not(:disabled) .mcard-send {
+  background: #3f5cf0;
+  transform: translateY(-0.4cqw);
+}
+[data-member='deepseek'] .mcard-send svg {
+  stroke: #fff;
+}
+
+/* Depth sounder, floating above the panel: the sea runs through the wordmark gradient into the abyss,
+   and the whale sits at the chosen depth. */
+.mcard-ds-tile {
+  right: 8cqw;
+  bottom: 39.5cqw;
+  width: 19.5cqw;
+  height: 23cqw;
+  padding: 0.75cqw;
+  border-radius: 2.8cqw;
+  background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #e1e9ff, #9fc2ff, #e6f7ff, var(--glow), #fff, #bcd0ff, #e1e9ff);
+  box-shadow: 0 1.8cqw 3.6cqw rgb(6 16 70 / 0.5), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 60%, transparent);
+  transform: translateZ(42px);
+}
+.mcard-ds-tile.pop {
+  animation: mcard-ds-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+@keyframes mcard-ds-pop {
+  0% {
+    scale: 0.86;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.mcard-ds-tile-in {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 2.1cqw;
+  overflow: hidden;
+  color: #fff;
+  background: linear-gradient(180deg, #a9e4ff 0%, var(--ds-blue-3) 20%, var(--ds-blue-2) 36%, var(--ds-blue) 54%, #1c2c9c 76%, #070c3a 100%);
+}
+.mcard-ds-tile-in::before {
+  /* halftone dots fading in with depth */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(rgb(255 255 255 / 0.32) 0.16cqw, transparent 0.26cqw) 0 0 / 1.3cqw 1.3cqw;
+  -webkit-mask-image: linear-gradient(180deg, transparent 15%, #000 85%);
+  mask-image: linear-gradient(180deg, transparent 15%, #000 85%);
+}
+.mcard-ds-tile-in::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgb(255 255 255 / 0.55) 46%, rgb(190 230 255 / 0.3) 52%, transparent 66%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 80%) calc(50% - var(--py, 0) * 80%);
+  mix-blend-mode: soft-light;
+  opacity: calc(0.3 + var(--engage, 0) * 0.7);
+}
+.mcard-ds-t-no {
+  position: absolute;
+  left: 1.6cqw;
+  top: 1.1cqw;
+  font: 600 2.5cqw var(--ds-mono);
+  color: #0b2a6e;
+}
+.mcard-ds-t-zone {
+  position: absolute;
+  right: 1.5cqw;
+  top: 1.4cqw;
+  font: 600 1.7cqw var(--ds-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgb(11 42 110 / 0.75);
+}
+/* the sounding line: four ticks, one per depth, level with the whale's depths; the chosen one lit */
+.mcard-ds-t-scale {
+  position: absolute;
+  left: 2cqw;
+  top: 5.6cqw;
+  height: 8.7cqw;
+  width: 0.25cqw;
+  background: rgb(255 255 255 / 0.4);
+}
+.mcard-ds-t-scale i {
+  position: absolute;
+  left: 0;
+  top: calc(0.8cqw + var(--i, 0) * 2.3cqw);
+  width: 1.2cqw;
+  height: 0.25cqw;
+  translate: 0 -50%;
+  background: rgb(255 255 255 / 0.55);
+}
+.mcard-ds-t-scale i.on {
+  width: 2cqw;
+  height: 0.45cqw;
+  background: #fff;
+  box-shadow: 0 0 1cqw var(--glow);
+}
+/* centred on the tick of its depth (6.4cqw + d × 2.3cqw), clear of the name at the deepest */
+.mcard-ds-t-whale {
+  position: absolute;
+  left: 50%;
+  top: calc(4.4cqw + var(--d, 2) * 2.3cqw);
+  width: 5.5cqw;
+  height: 4cqw;
+  margin-left: -2.2cqw;
+  display: grid;
+  place-items: center;
+  transition: top 0.55s cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+.mcard-ds-t-whale::before {
+  /* a sonar ring around the whale */
+  content: '';
+  position: absolute;
+  inset: -0.6cqw -0.5cqw;
+  border-radius: 50%;
+  border: 0.2cqw solid color-mix(in srgb, var(--glow) 70%, #fff);
+  opacity: 0.7;
+}
+.mcard-ds-t-whale svg {
+  width: 100%;
+  height: 100%;
+  color: #fff;
+  filter: drop-shadow(0 0 1.1cqw color-mix(in srgb, var(--glow) 85%, transparent));
+}
+.mcard-ds-t-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2cqw;
+  text-align: center;
+  font: 600 2.2cqw var(--ds-sans);
+  letter-spacing: 0.02em;
+}
+.mcard-ds-t-line {
+  position: absolute;
+  left: 3cqw;
+  right: 3cqw;
+  bottom: 1.1cqw;
+  height: 0.45cqw;
+  border-radius: 9px;
+  background: linear-gradient(90deg, transparent, var(--glow) 30%, var(--glow) 70%, transparent);
+  box-shadow: 0 0 1.2cqw var(--glow);
+}
+
+/* ---------- Back ---------- */
+[data-member='deepseek'] .mcard-back {
+  background:
+    radial-gradient(110% 70% at 50% 0%, rgb(36 152 255 / 0.55), transparent 70%),
+    linear-gradient(180deg, #3d6bff 0%, #2a4fe0 26%, #172c96 56%, #0a1458 80%, #050a30 100%);
+}
+/* the home whale's code lettering, as a faint texture */
+.mcard-ds-code {
+  background-size: 100% 100%;
+  opacity: 0.11;
+}
+[data-member='deepseek'] .mcard-back-rule {
+  border-color: rgb(255 255 255 / 0.5);
+  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.06);
+}
+[data-member='deepseek'] .mcard-back-top,
+[data-member='deepseek'] .mcard-back-bottom {
+  color: #fff;
+}
+[data-member='deepseek'] .mcard-back-top {
+  font: 500 2.2cqw var(--ds-mono);
+  letter-spacing: 0.16em;
+}
+[data-member='deepseek'] .mcard-back-name {
+  top: 54cqw;
+  display: flex;
+  justify-content: center;
+  color: #fff;
+}
+[data-member='deepseek'] .mcard-back-name svg {
+  width: auto;
+  height: 6.2cqw;
+  filter: drop-shadow(0 0.4cqw 1.4cqw rgb(4 10 50 / 0.45));
+}
+[data-member='deepseek'] .mcard-back-name svg .h {
+  opacity: 0.82;
+}
+[data-member='deepseek'] .mcard-back-line {
+  left: 12cqw;
+  right: 12cqw;
+  top: 65cqw;
+  color: rgb(255 255 255 / 0.84);
+  font: 400 2.9cqw/1.35 var(--ds-sans);
+  text-wrap: balance;
+}
+[data-member='deepseek'] .mcard-back-bottom {
+  bottom: 8.2cqw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5cqw;
+  font: 500 2.5cqw var(--ds-mono);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  opacity: 0.9;
+}
+[data-member='deepseek'] .mcard-back-bottom svg {
+  width: 4.6cqw;
+  height: 3.4cqw;
+}
+/* depth index: one row per level, the chosen one lit */
+.mcard-ds-index {
+  position: absolute;
+  left: 13cqw;
+  right: 13cqw;
+  top: 77cqw;
+  display: grid;
+  gap: 1cqw;
+}
+.mcard-ds-ix {
+  display: grid;
+  grid-template-columns: 3.4cqw 7.4cqw 11cqw 1fr;
+  align-items: center;
+  column-gap: 1.8cqw;
+  height: 6.2cqw;
+  padding: 0 2.2cqw;
+  border-radius: 1.4cqw;
+  color: #fff;
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+}
+.mcard-ds-ix svg {
+  width: 3.1cqw;
+  height: 3.1cqw;
+}
+.mcard-ds-ix b {
+  font: 600 2.2cqw var(--ds-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.mcard-ds-ix em {
+  font: 500 1.8cqw var(--ds-mono);
+  font-style: normal;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+.mcard-ds-ix span {
+  font: 400 2.1cqw var(--ds-sans);
+  text-align: right;
+  white-space: nowrap;
+  opacity: 0.82;
+}
+.mcard-ds-ix.on {
+  position: relative;
+  z-index: 2;
+  color: var(--accent);
+  background: #fff;
+  transform: scale(1.04);
+  box-shadow: 0 0 0 0.3cqw rgb(255 255 255 / 0.3), 0 0 3.4cqw var(--glow);
+}
+.mcard-ds-ix.on em,
+.mcard-ds-ix.on span {
+  color: var(--ds-ink-2);
+  opacity: 1;
+}
+[data-member='deepseek'] .mcard-back-sheen {
+  background-image: linear-gradient(115deg, transparent 36%, rgb(190 215 255 / 0.36) 46%, rgb(255 255 255 / 0.42) 50%, rgb(190 235 255 / 0.3) 55%, transparent 64%);
+}
+[data-member='deepseek'] .mcard-back-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(245 250 255 / 0.8) 0%, rgb(245 250 255 / 0.22) 20%, rgb(128 128 128 / 0) 48%, rgb(4 8 40 / 0.42) 100%);
+}
+.mcard-ds-sonar {
+  left: 27cqw;
+  top: 10cqw;
+  width: 46cqw;
+  height: 46cqw;
+  transform: rotateY(180deg) translateZ(30px);
+  filter: drop-shadow(0 1.2cqw 2cqw rgb(4 8 44 / 0.45));
+}
+.mcard-ds-sonar > svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: translate(calc(var(--px, 0) * -1.2cqw), calc(var(--py, 0) * 1.2cqw));
+}
+
+/* ---------- Caption: browse the four depths ---------- */
+.mcard-ds-picker {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mcard-ds-picker button {
+  width: 58px;
+  height: 60px;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 5px 6px 6px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ds-ink);
+  text-align: left;
+  font-family: var(--ds-sans);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(22 26 38 / 0.12), 0 1px 2px rgb(22 26 38 / 0.06);
+  transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.mcard-ds-picker button:hover {
+  transform: translateY(-2px);
+}
+.mcard-ds-picker button:focus-visible {
+  outline: 2px solid var(--ds-blue);
+  outline-offset: 2px;
+}
+.mcard-ds-picker .n {
+  font: 600 10px var(--ds-mono);
+  color: var(--ds-muted);
+}
+.mcard-ds-picker .s {
+  display: grid;
+  place-items: center;
+  color: var(--ds-muted);
+}
+.mcard-ds-picker .s svg {
+  width: 19px;
+  height: 19px;
+}
+.mcard-ds-picker .nm {
+  text-align: center;
+  font: 500 9.5px var(--ds-sans);
+  color: var(--ds-muted);
+}
+/* each button carries its own --glow / --accent (the caption sits outside the card box) */
+.mcard-ds-picker button[aria-pressed='true'] {
+  padding: 3px 4px 4px;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(120deg, var(--ds-blue-3) 0%, var(--ds-blue) 55%, var(--glow) 100%) border-box;
+  box-shadow: 0 4px 14px rgb(22 44 150 / 0.22);
+}
+.mcard-ds-picker button[aria-pressed='true'] .s {
+  color: var(--accent);
+}
+.mcard-ds-picker button[aria-pressed='true'] .nm {
+  color: var(--ds-ink);
+}
+[data-member='deepseek'] .mcard-blurb {
+  font: 400 14.5px/1.6 var(--ds-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcard-ds-tile.pop {
+    animation: none;
+  }
+  .mcard-ds-t-whale,
+  .mcard-ds-picker button {
+    transition: none;
+  }
+}

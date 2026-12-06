@@ -1,0 +1,73 @@
+name: Windows installed update acceptance
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: ['codex/windows-updater-acceptance']
+    paths:
+      - 'native/**'
+      - 'packages/**'
+      - 'scripts/accept-installed-update.ts'
+      - 'scripts/installer-*'
+      - 'scripts/build-*'
+      - 'scripts/verify-installed-runtime.mjs'
+      - 'scripts/installed-*'
+      - 'scripts/validate-release.ts'
+      - 'tests/installed-*'
+      - 'tests/installer-*'
+      - 'tests/update-coordinator.test.ts'
+      - 'tests/native-update-control.test.ts'
+      - '.github/workflows/update-acceptance.yml'
+      - 'release.json'
+      - 'package*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installed-update-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.repository == 'ATtacK030130/CrossNode'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+      - name: Use canonical Windows temporary paths
+        run: |
+          $canonicalTemp = node -e "const fs=require('fs'),p=require('path');const d=p.join(process.env.RUNNER_TEMP,'crossnode-tests');fs.mkdirSync(d,{recursive:true});process.stdout.write(fs.realpathSync(d));"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TEMP=$canonicalTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$canonicalTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Select Rust MSVC
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - name: Install locked build dependencies
+        run: npm ci --ignore-scripts
+      - name: Type check
+        run: npm run check
+      - name: Build helpers used by Host fixtures
+        run: npm run build:native
+      - name: Verify updater and installer regressions
+        run: node --test --test-concurrency=1 tests/installed-runtime.test.ts tests/installer-acceptance-api.test.ts tests/update-coordinator.test.ts tests/native-update-control.test.ts tests/installed-update-state.test.ts
+      - name: Install, upgrade, interrupt and repair on the disposable runner
+        # The harness refuses local/self-hosted machines and any existing user data.
+        # It uses a temporary signing key, never production secrets.
+        run: node scripts/accept-installed-update.ts --execute
+      - name: Preserve only the acceptance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-acceptance
+          path: .scratch/installer-acceptance/result.json
+          if-no-files-found: warn
+          retention-days: 14

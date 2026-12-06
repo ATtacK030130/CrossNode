@@ -1,0 +1,44 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CnsPreparation } from '../packages/coordinator/src/cns-preparation.ts';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { RuntimeBundleVersion } from '../packages/coordinator/src/runtime-bundle-version.ts';
+import { RUNTIME_BUNDLE_FILES } from '../packages/coordinator/src/runtime-bundle-files.ts';
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+test('CNS background and send share preparation; one cancelled waiter cannot cancel others', async () => {
+  const cns = new CnsPreparation<{epoch:number}>();
+  let calls=0,complete!:(value:{epoch:number})=>void,upstream!:AbortSignal;
+  const prepare=(signal:AbortSignal)=>{calls++;upstream=signal;return new Promise<{epoch:number}>(resolve=>complete=resolve);};
+  const a=new AbortController(),b=new AbortController();
+  const first=cns.run('node','binding:version',prepare,()=>true,a.signal);
+  const second=cns.run('node','binding:version',prepare,()=>true,b.signal);
+  const rejected=assert.rejects(first);await tick();a.abort();await rejected;
+  assert.equal(upstream.aborted,false);assert.equal(calls,1);
+  complete({epoch:1});assert.deepEqual(await second,{epoch:1});
+  await cns.run('node','binding:version',prepare,()=>true);assert.equal(calls,1);
+  cns.close();
+});
+test('CNS version or live connection invalidation prepares again and rejects stale completion', async () => {
+  const cns=new CnsPreparation<number>();let calls=0;
+  const prepare=async()=>++calls;
+  assert.equal(await cns.run('node','v1',prepare,()=>true),1);
+  assert.equal(await cns.run('node','v1',prepare,()=>false),2);
+  assert.equal(await cns.run('node','metadata-v2',prepare,()=>true),3);
+  let complete!:(v:number)=>void;
+  const old=cns.run('node','v3',()=>new Promise<number>(r=>complete=r),()=>true);
+  const rejected=assert.rejects(old);await tick();cns.invalidate('node');complete(99);await rejected;
+  assert.equal(await cns.run('node','v3',prepare,()=>true),4);cns.close();
+});
+test('metadata-only update invalidates complete preparation without changing CLI or controller reuse identity',async t=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'cns-version-')));
+  t.after(async()=>{assert.equal(path.dirname(directory),await fs.realpath(os.tmpdir()));assert.ok(path.basename(directory).startsWith('cns-version-'));await fs.rm(directory,{recursive:true});});
+  for(const name of RUNTIME_BUNDLE_FILES)await fs.writeFile(path.join(directory,name),'fixture '+name);
+  const versions=new RuntimeBundleVersion(directory);
+  const before={preparation:await versions.preparationIdentity(),runtime:await versions.identity(),control:await versions.controlIdentity()};
+  await fs.appendFile(path.join(directory,'crossnode-claude-metadata.mjs'),' changed');
+  assert.notEqual(await versions.preparationIdentity(),before.preparation);
+  assert.equal(await versions.identity(),before.runtime);
+  assert.equal(await versions.controlIdentity(),before.control);
+});

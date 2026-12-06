@@ -1,0 +1,186 @@
+import path from 'node:path';
+import type { AgentProvider } from '../../agent-host/src/profile.ts';
+import type { DiscoverySeed } from './agent-discovery-sources.ts';
+
+export interface ProviderSeedContext {
+  platform: NodeJS.Platform;
+  environment: NodeJS.ProcessEnv;
+  home: string;
+}
+
+/**
+ * Declarative per-provider discovery rules (inspired by Magpie's per-agent handlers).
+ * Adding a new Agent CLI only requires registering one adapter entry here.
+ */
+export interface AgentDiscoveryAdapter {
+  readonly provider: AgentProvider;
+  readonly label: string;
+  readonly binaries: readonly string[];
+  readonly packages: ReadonlySet<string>;
+  readonly directScriptEntries: readonly string[];
+  readonly requiresConfiguration: readonly string[];
+  supportsPlatform(platform: NodeJS.Platform, nodeId: string): boolean;
+  knownSeeds(context: ProviderSeedContext): DiscoverySeed[];
+  managedNativeRoot(realPath: string): string | null;
+  versionFromPath(filePath: string): string | null;
+  isExcludedBinary(realPath: string, siblingEntries?: ReadonlySet<string>): boolean;
+}
+
+const semverSegment = /^v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$/;
+
+const claudeAdapter: AgentDiscoveryAdapter = {
+  provider: 'claude',
+  label: 'Claude Code',
+  binaries: ['claude'],
+  packages: new Set(['@anthropic-ai/claude-code']),
+  directScriptEntries: ['cli.js'],
+  requiresConfiguration: [],
+  supportsPlatform: () => true,
+  knownSeeds({ home }) {
+    // Only scan standalone Claude Code CLI locations; never scan Claude Desktop app directories.
+    return [
+      { directory: path.join(home, '.claude', 'local'), source: 'known_location' },
+      { directory: path.join(home, '.local', 'share', 'claude', 'versions'), source: 'known_location' },
+      { directory: path.join(home, '.local', 'share', 'claude', 'versions'), source: 'known_location', pattern: '*' },
+    ];
+  },
+  managedNativeRoot(realPath) {
+    const normalized = realPath.replace(/\\/g, '/');
+    const local =
+      /^(.*\/(?:\.local\/share\/claude|\.claude))\/versions\/[^/]+(?:\/claude(?:\.exe)?)?$/i.exec(normalized);
+    return local ? path.normalize(local[1]) : null;
+  },
+  versionFromPath(filePath) {
+    const normalized = filePath.replace(/\\/g, '/');
+    const managed = /\/(?:\.local\/share\/claude|\.claude)\/versions\/([^/]+)(?:\/|$)/i.exec(normalized);
+    if (managed && semverSegment.test(managed[1])) return semverSegment.exec(managed[1])![1];
+    return null;
+  },
+  isExcludedBinary(realPath, siblingEntries) {
+    const normalized = realPath.replace(/\\/g, '/');
+    // Exclude Claude Desktop (Electron GUI) and its private internal Claude-3p sidecar cache.
+    if (/\/WindowsApps\/Claude_[^/]+\//i.test(normalized)) return true;
+    if (/\/AnthropicClaude\/app-[^/]+\//i.test(normalized)) return true;
+    if (/\/Programs\/Claude\/claude\.exe$/i.test(normalized)) return true;
+    if (/\/Claude-3p\/claude-code\//i.test(normalized)) return true;
+    if (/\/Claude\.app\/Contents\//i.test(normalized)) return true;
+    // Generic Electron GUI bundle guard: an Electron main binary sits beside *.pak / snapshot files.
+    if (
+      siblingEntries &&
+      /\/claude(?:\.exe)?$/i.test(normalized) &&
+      (siblingEntries.has('chrome_100_percent.pak') ||
+        siblingEntries.has('icudtl.dat') ||
+        siblingEntries.has('v8_context_snapshot.bin'))
+    ) {
+      return true;
+    }
+    return false;
+  },
+};
+
+const codexAdapter: AgentDiscoveryAdapter = {
+  provider: 'codex',
+  label: 'Codex',
+  binaries: ['codex'],
+  packages: new Set(['@openai/codex']),
+  directScriptEntries: ['bin/codex.js'],
+  requiresConfiguration: [],
+  supportsPlatform: () => true,
+  knownSeeds({ platform, environment }) {
+    if (platform === 'win32' && environment.LOCALAPPDATA) {
+      const codex = path.join(environment.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+      return [
+        { directory: codex, source: 'known_location' },
+        { directory: codex, source: 'known_location', pattern: '*' },
+      ];
+    }
+    return [];
+  },
+  managedNativeRoot(realPath) {
+    const normalized = realPath.replace(/\\/g, '/');
+    const codex = /^(.*\/OpenAI\/Codex\/bin)(?:\/[^/]+)?\/codex(?:\.exe)?$/i.exec(normalized);
+    return codex ? path.normalize(codex[1]) : null;
+  },
+  versionFromPath: () => null,
+  isExcludedBinary(realPath, siblingEntries) {
+    const normalized = realPath.replace(/\\/g, '/');
+    // Exclude Microsoft Store / Desktop app package internals; Crossnode targets CLI binaries.
+    if (/\/WindowsApps\/OpenAI\.Codex_[^/]+\//i.test(normalized)) return true;
+    if (/\/Codex\.app\/Contents\//i.test(normalized)) return true;
+    if (
+      siblingEntries &&
+      /\/codex\.exe$/i.test(normalized) &&
+      (siblingEntries.has('chrome_100_percent.pak') || siblingEntries.has('v8_context_snapshot.bin'))
+    ) {
+      return true;
+    }
+    return false;
+  },
+};
+
+const dshAdapter: AgentDiscoveryAdapter = {
+  provider: 'dsh',
+  label: 'DeepseekHarness',
+  binaries: ['dsh', 'deepseek-harness', 'deepseekharness'],
+  packages: new Set([
+    'deepseek-harness',
+    'deepseekharness',
+    '@deepseek-ai/deepseek-harness',
+    '@deepseek-ai/dsh',
+  ]),
+  directScriptEntries: ['bin.js', 'lib/bin.js', 'apps/cli/lib/bin.js'],
+  requiresConfiguration: ['model', 'dsh.home', 'dsh.profile', 'dsh.provider'],
+  supportsPlatform: () => true,
+  knownSeeds: () => [],
+  managedNativeRoot: () => null,
+  versionFromPath: () => null,
+  isExcludedBinary: () => false,
+};
+
+const antigravityAdapter: AgentDiscoveryAdapter = {
+  provider: 'antigravity',
+  label: 'Antigravity',
+  binaries: ['agy'],
+  packages: new Set(),
+  directScriptEntries: [],
+  requiresConfiguration: [],
+  supportsPlatform: (platform) => platform === 'win32',
+  knownSeeds({ platform, environment }) {
+    if (platform === 'win32' && environment.LOCALAPPDATA) {
+      return [{ directory: path.join(environment.LOCALAPPDATA, 'agy', 'bin'), source: 'known_location' }];
+    }
+    return [];
+  },
+  managedNativeRoot: () => null,
+  versionFromPath: () => null,
+  isExcludedBinary: () => false,
+};
+
+export const DISCOVERY_ADAPTERS: readonly AgentDiscoveryAdapter[] = [
+  claudeAdapter,
+  codexAdapter,
+  dshAdapter,
+  antigravityAdapter,
+];
+
+export const DISCOVERY_PROVIDERS: readonly AgentProvider[] = DISCOVERY_ADAPTERS.map(
+  (adapter) => adapter.provider,
+);
+
+const ADAPTER_BY_PROVIDER = new Map<AgentProvider, AgentDiscoveryAdapter>(
+  DISCOVERY_ADAPTERS.map((adapter) => [adapter.provider, adapter]),
+);
+
+export function discoveryAdapter(provider: AgentProvider): AgentDiscoveryAdapter {
+  const adapter = ADAPTER_BY_PROVIDER.get(provider);
+  if (!adapter) throw new Error(`Unknown discovery provider: ${provider}`);
+  return adapter;
+}
+
+export function isExcludedDiscoveryBinary(
+  provider: AgentProvider,
+  realPath: string,
+  siblingEntries?: ReadonlySet<string>,
+): boolean {
+  return discoveryAdapter(provider).isExcludedBinary(realPath, siblingEntries);
+}

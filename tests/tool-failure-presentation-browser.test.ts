@@ -1,0 +1,90 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { build } from 'esbuild';
+import { testBrowser } from './helpers/browser.ts';
+
+test('tool failures and session notices distinguish non-execution, exit failure, denial and unconfirmed transport without new controls', { timeout: 30000 }, async t => {
+  const browser = await testBrowser(t);if (!browser) return;
+  const source = path.resolve('packages/workbench/src').replaceAll('\\', '/');
+  const events: unknown[] = [];
+  const add = (id: string, name: string, input: unknown, result: unknown, isError = true) => {
+    events.push({ sequence: events.length + 1, kind: 'native.event', payload: { native: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } } } });
+    events.push({ sequence: events.length + 1, kind: 'native.event', payload: { native: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: typeof result === 'string' ? result : JSON.stringify(result) }] } } } });
+  };
+  const raw = '{"files":[]}]}';
+  add('invalid', 'mcp__crossnode__changes_apply', { __unparsedToolInput: { raw, len: raw.length } }, '<tool_use_error>InputValidationError: changes_apply was called with input that could not be parsed as JSON.\nYou sent: hidden-fixture-arguments\nCommon causes: unescaped backslashes.</tool_use_error>');
+  add('command', 'mcp__crossnode__commands_exec', { executable: 'pwsh.exe', args: ['-Command', 'npm run check'] }, { data: { id: 'op-command', status: 'failed', result: { exit_code: 2, stdout: 'Full output is retained', stderr: 'TypeScript compilation failed\nSecond diagnostic line' } } });
+  add('denied', 'mcp__crossnode__files_read', { paths: ['private.txt'] }, { error: { code: 'SCOPE_DENIED', message: 'Path is outside the authorized project.' } });
+  for (const status of ['unknown', 'partial']) add(status, 'mcp__crossnode__commands_exec', { executable: 'tool.exe', args: [status] }, { data: { id: 'op-' + status, status, result: { error: { code: 'TRANSPORT_UNKNOWN', message: 'Tool response channel closed.' } } } });
+  add('approval', 'mcp__crossnode__changes_apply', { files: [{ path: 'needs-review.ts' }] }, { data: { id: 'op-approval', status: 'awaiting_approval' } }, false);
+  add('cancelled', 'mcp__crossnode__commands_exec', { executable: 'cancelled.exe' }, { data: { id: 'op-cancelled', status: 'cancelled' } }, false);
+  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+    import React from 'react';import{createRoot}from'react-dom/client';
+    import{TurnSteps}from ${JSON.stringify(source + '/ui-steps.tsx')};
+    import{ErrorNote}from ${JSON.stringify(source + '/ui-kit.tsx')};
+    import{ApiError}from ${JSON.stringify(source + '/lib-api.ts')};
+    import ${JSON.stringify(source + '/styles.css')};
+    import ${JSON.stringify(source + '/styles-theme.css')};
+    import ${JSON.stringify(source + '/styles-extra.css')};
+    import ${JSON.stringify(source + '/styles-feedback.css')};
+    import ${JSON.stringify(source + '/styles-chat.css')};
+    import ${JSON.stringify(source + '/styles-redesign.css')};
+    window.requests=[];window.IntersectionObserver=class{constructor(callback){this.callback=callback;}observe(){this.callback([{isIntersecting:true}]);}disconnect(){}};
+    window.fetch=async(url,init)=>{const q=JSON.parse(init.body);window.requests.push(q.method);if(q.method!=='sessions.events')throw Error('Unexpected mutation');return new Response(JSON.stringify({ok:true,api_version:'1',request_id:q.request_id,data:q.params.after?[]:${JSON.stringify(events)}}),{headers:{'Content-Type':'application/json'}});};
+    createRoot(document.getElementById('root')).render(<><h2>执行记录</h2><TurnSteps projectId="project" provider="claude" sessionId="fixture" live={false}/><div id="auth"><ErrorNote error={new ApiError('CLAUDE_AUTHENTICATION_FAILED','Claude 登录已失效，请在原执行用户下重新登录。',null,false)}/></div><div id="connection"><ErrorNote error={new ApiError('DISCONNECTED','SSH connection closed.',null,true)}/></div><div id="rejected"><ErrorNote error={new ApiError('INVALID_REQUEST','files[0].path must be a string.',null,false)}/></div><div id="unknown"><ErrorNote error={new ApiError('INTERNAL_ERROR','Unknown backend failure.',null,true)}/></div></>);
+  ` }, bundle: true, write: false, outdir: 'memory', format: 'esm', platform: 'browser', jsx: 'automatic',
+    loader: { '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.mp4': 'empty', '.svg': 'empty', '.woff': 'empty', '.woff2': 'empty' } });
+  const js = bundle.outputFiles.find(f => f.path.endsWith('.js'))!.contents;
+  const css = bundle.outputFiles.find(f => f.path.endsWith('.css'))?.contents;
+  const server = createServer((req, res) => {
+    if (req.url === '/app.js') res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(js);
+    else if (req.url === '/app.css') res.writeHead(200, { 'Content-Type': 'text/css' }).end(css);
+    else res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html data-locale="zh-CN" data-theme="light"><head><link rel="stylesheet" href="/app.css"></head><body><main style="max-width:1100px;margin:24px auto"><div id="root"></div></main><script type="module" src="/app.js"></script></body></html>');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => { server.closeAllConnections();server.close(() => resolve()); }));
+  const page = await browser.newPage({ viewport: { width: 1220, height: 950 } });
+  const errors: string[] = [];page.on('pageerror', e => errors.push(e.message));
+  await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
+  await page.locator('.steps-head').click();
+  const invalid = page.locator('.step[data-failure="invalid_input"]');
+  assert.match(await invalid.locator('.step-status').innerText(), /Invalid parameters · not executed.*Extra content after the JSON value \(character 13\)/);
+  assert.doesNotMatch(await invalid.locator('.step-status').innerText(), /hidden-fixture|unescaped|InputValidationError/);
+  await invalid.locator('.step-line').click();
+  assert.match(await invalid.locator('.step-detail').innerText(), /InputValidationError/);
+  assert.match(await invalid.locator('.step-detail .step-note').innerText(), /Extra content after the JSON value/);
+  const command = page.locator('.step[data-failure="command_failed"]');
+  assert.match(await command.locator('.step-status').innerText(), /Exit 2.*TypeScript compilation failed/);
+  await command.locator('.step-line').click();
+  assert.match(await command.locator('.step-detail').innerText(), /Second diagnostic line/);
+  const denied = page.locator('.step[data-failure="permission_denied"]');
+  assert.match(await denied.locator('.step-status').innerText(), /Permission denied.*outside the authorized project/);
+  const disconnected = page.locator('.step[data-failure="connection_lost"]');
+  assert.equal(await disconnected.count(), 2);
+  for (const row of await disconnected.all()) {
+    assert.equal(await row.getAttribute('data-status'), 'incomplete');
+    assert.match(await row.locator('.step-status').innerText(), /Connection interrupted · outcome unconfirmed.*response channel closed/);
+    assert.doesNotMatch(await row.locator('.step-status').innerText(), /not executed/);
+  }
+  assert.match(await page.locator('.step[data-status="waiting"] .step-status').innerText(), /待审批/);
+  assert.equal(await page.getByRole('link', { name: '去审批', exact: true }).count(), 1);
+  assert.match(await page.locator('.step[data-failure="cancelled"] .step-status').innerText(), /^Cancelled/);
+  assert.equal(await page.locator('.step[data-failure="cancelled"]').getAttribute('data-status'), 'failed', 'existing status/count semantics unchanged');
+  assert.equal((await page.locator('#auth').innerText()).split('Claude 登录已失效，请在原执行用户下重新登录。').length - 1, 1);
+  assert.match(await page.locator('#auth').innerText(), /认证失败/);
+  assert.match(await page.locator('#connection').innerText(), /连接中断 · 结果未确认/);
+  assert.doesNotMatch(await page.locator('#connection').innerText(), /后端拒绝|未执行/);
+  assert.match(await page.locator('#rejected').innerText(), /参数格式错误 · 未执行.*files\[0\]\.path/s);
+  assert.doesNotMatch(await page.locator('#unknown').innerText(), /后端拒绝/);
+  assert.equal(await page.locator('.notice button').count(), 0, 'no new approval, retry or action controls');
+  const requests = await page.evaluate(() => (window as unknown as { requests: string[] }).requests);
+  assert.ok(requests.length > 0);assert.deepEqual([...new Set(requests)], ['sessions.events']);
+  assert.deepEqual(errors, []);
+  await fs.mkdir('.scratch/tool-failure-audit-20261111', { recursive: true });
+  await page.screenshot({ path: '.scratch/tool-failure-audit-20261111/error-presentation-browser-expanded.png', fullPage: true });
+  await invalid.locator('.step-line').click();await command.locator('.step-line').click();
+  await page.screenshot({ path: '.scratch/tool-failure-audit-20261111/error-presentation-browser.png', fullPage: true });
+});

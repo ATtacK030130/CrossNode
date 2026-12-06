@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "member_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "expected_revision": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "supervisor_term": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50000
+    },
+    "access": {
+      "default": "read",
+      "type": "string",
+      "enum": [
+        "read",
+        "execute",
+        "write"
+      ]
+    },
+    "depends_on": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+      }
+    },
+    "supersedes_job_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "responsibilities": {
+      "minItems": 1,
+      "maxItems": 12,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "analysis",
+              "design",
+              "implementation",
+              "review",
+              "verification",
+              "delivery",
+              "coordination"
+            ]
+          },
+          "domain": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          }
+        },
+        "required": [
+          "kind",
+          "domain"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "allocation_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    }
+  },
+  "required": [
+    "id",
+    "member_id",
+    "expected_revision",
+    "supervisor_term",
+    "title",
+    "prompt",
+    "access",
+    "depends_on",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

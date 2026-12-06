@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "browser_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "full_page": {
+      "type": "boolean"
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^e[0-9]{1,6}$"
+    },
+    "selector": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "png",
+        "jpeg"
+      ]
+    },
+    "quality": {
+      "type": "integer",
+      "minimum": 20,
+      "maximum": 100
+    }
+  },
+  "required": [
+    "browser_id"
+  ],
+  "additionalProperties": false
+}

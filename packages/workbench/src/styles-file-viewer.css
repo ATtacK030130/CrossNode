@@ -1,0 +1,684 @@
+/* ---------- reply accent (CCD's blue for links and file chips) ---------- */
+:root {
+  --reply-accent: hsl(213.6 72.3% 33.9%);
+  --reply-accent-fill: hsl(213.1 67.5% 44.7%);
+  --reply-accent-muted: color-mix(in srgb, var(--reply-accent-fill) 10%, transparent);
+  --reply-accent-hover: color-mix(in srgb, var(--reply-accent-fill) 18%, transparent);
+  --file-icon-lift: 0%;
+  /* Type hues are icon colours; as text they are darkened (light) or lifted (dark) to stay legible. */
+  --file-text-mix: black 30%;
+  /* CCD-aligned editorial syntax palette (light). */
+  --file-ink: #1f2328;
+  --file-gutter-ink: #9a9a94;
+  --file-guide: #ecece8;
+  --file-mark-bg: color-mix(in srgb, var(--persimmon) 11%, transparent);
+  --syn-kw: #8250df;
+  --syn-str: #1a7f37;
+  --syn-num: #0d6b8a;
+  --syn-lit: #0d6b8a;
+  --syn-type: #9a5b13;
+  --syn-fn: #0550ae;
+  --syn-prop: #7c4a15;
+  --syn-tag: #a43a1f;
+  --syn-com: #7a7a74;
+}
+:root[data-theme='dark'] {
+  --reply-accent: hsl(212.6 77% 71%);
+  --reply-accent-fill: hsl(212.5 75.3% 62%);
+  --reply-accent-muted: color-mix(in srgb, var(--reply-accent-fill) 14%, transparent);
+  --reply-accent-hover: color-mix(in srgb, var(--reply-accent-fill) 24%, transparent);
+  --file-icon-lift: 28%;
+  --file-text-mix: white 35%;
+  --file-ink: #e6e6e2;
+  --file-gutter-ink: #63635e;
+  --file-guide: #232320;
+  --file-mark-bg: color-mix(in srgb, var(--persimmon) 18%, transparent);
+  --syn-kw: #c4a7ff;
+  --syn-str: #7fd3a1;
+  --syn-num: #79c0ff;
+  --syn-lit: #79c0ff;
+  --syn-type: #e5a86b;
+  --syn-fn: #79b8ff;
+  --syn-prop: #d8a373;
+  --syn-tag: #f08c72;
+  --syn-com: #787872;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] {
+    --reply-accent: hsl(212.6 77% 71%);
+    --reply-accent-fill: hsl(212.5 75.3% 62%);
+    --reply-accent-muted: color-mix(in srgb, var(--reply-accent-fill) 14%, transparent);
+    --reply-accent-hover: color-mix(in srgb, var(--reply-accent-fill) 24%, transparent);
+    --file-icon-lift: 28%;
+    --file-text-mix: white 35%;
+    --file-ink: #e6e6e2;
+    --file-gutter-ink: #63635e;
+    --file-guide: #232320;
+    --file-mark-bg: color-mix(in srgb, var(--persimmon) 18%, transparent);
+    --syn-kw: #c4a7ff;
+    --syn-str: #7fd3a1;
+    --syn-num: #79c0ff;
+    --syn-lit: #79c0ff;
+    --syn-type: #e5a86b;
+    --syn-fn: #79b8ff;
+    --syn-prop: #d8a373;
+    --syn-tag: #f08c72;
+    --syn-com: #787872;
+  }
+}
+
+/*
+ * ---------- file chips in replies ----------
+ * Link-style, like CCD's link chip: type icon and accent-coloured name sitting on the
+ * text baseline at the text's own line height. Not a flex box: an inline flex box takes
+ * its baseline from the first item (the icon's bottom edge), which lifts the chip.
+ */
+.md-file {
+  display: inline;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--reply-accent);
+  font: inherit;
+  line-height: inherit;
+  text-align: start;
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.md-file > .file-type-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 3px;
+  vertical-align: -0.14em;
+}
+.md-file-name {
+  overflow-wrap: anywhere;
+  text-underline-offset: 3px;
+}
+.md-file:hover .md-file-name,
+.md-file:focus-visible .md-file-name,
+.md-file[data-menu-open] .md-file-name {
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+.md-file[data-hue] {
+  color: color-mix(in srgb, var(--file-hue), var(--file-text-mix));
+}
+.md-file[data-hue]:focus-visible {
+  outline-color: color-mix(in srgb, var(--file-hue) 60%, transparent);
+}
+.md-file:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--reply-accent-fill) 60%, transparent);
+  outline-offset: 1px;
+}
+.md-file-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- file-type icons (chips, Files tabs, Files pane header) ---------- */
+/* Types without a hue stay grey: inheriting the chip's accent would make them all blue. */
+.file-type-icon {
+  --file-ink: color-mix(in srgb, var(--file-hue, var(--ink-3)), white var(--file-icon-lift));
+  flex: none;
+  overflow: visible;
+}
+.file-type-page {
+  fill: color-mix(in srgb, var(--file-ink) 14%, transparent);
+  stroke: var(--file-ink);
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+}
+.file-type-fold,
+.file-type-mark {
+  fill: none;
+  stroke: var(--file-ink);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.file-type-mark-fill {
+  fill: var(--file-ink);
+  stroke: none;
+}
+
+/* ---------- images in replies ---------- */
+.md-image {
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: min(100%, 480px);
+  margin: 4px 0;
+}
+.md-image-thumb {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0.5px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--paper-2);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  cursor: zoom-in;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.md-image-thumb:hover,
+.md-image[data-menu-open] .md-image-thumb {
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+}
+.md-image-thumb:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--reply-accent-fill) 60%, transparent);
+  outline-offset: 2px;
+}
+.md-image-thumb img {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  height: auto;
+  object-fit: contain;
+}
+.md .md-image-download {
+  position: absolute;
+  top: 6px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0.5px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  color: var(--ink-2);
+  text-decoration: none;
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.md .md-image-download:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.md-image:hover .md-image-download,
+.md-image[data-menu-open] .md-image-download,
+.md .md-image-download:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .md .md-image-download {
+    opacity: 1;
+  }
+}
+.md-image-placeholder {
+  display: block;
+  width: min(100%, 240px);
+  height: 160px;
+  margin: 4px 0;
+  border-radius: 8px;
+  background: var(--paper-3);
+  animation: md-image-pulse 1.4s ease-in-out infinite;
+}
+@keyframes md-image-pulse {
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-image-placeholder {
+    animation: none;
+  }
+}
+
+/* ---------- file pane in the conversation tools panel ---------- */
+.file-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  container: file-pane / inline-size;
+}
+.file-pane-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 10px 5px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-3);
+  flex: none;
+}
+.file-pane-breadcrumb {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.file-pane-breadcrumb::-webkit-scrollbar {
+  display: none;
+}
+.file-pane-crumb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.file-pane-crumb {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.file-pane-crumb-dir {
+  color: var(--ink-3);
+}
+.file-pane-crumb-file {
+  color: var(--ink-2);
+}
+.file-pane-crumb-static {
+  cursor: default;
+}
+.file-pane-crumb:hover:not(.file-pane-crumb-static),
+.file-pane-crumb:focus-visible:not(.file-pane-crumb-static),
+.file-pane-crumb[aria-expanded='true'] {
+  background: var(--paper-3);
+  color: var(--ink);
+  outline: none;
+}
+.file-pane-external-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warn, #b45309) 32%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn, #b45309) 10%, var(--paper-2));
+  color: color-mix(in srgb, var(--warn, #b45309) 85%, var(--ink));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.file-pane-crumb-sep {
+  color: var(--ink-3);
+  opacity: 0.48;
+  user-select: none;
+  flex: none;
+}
+.breadcrumb-popover {
+  position: fixed;
+  z-index: 1200;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift, 0 12px 32px rgb(0 0 0 / 0.16));
+}
+.breadcrumb-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.breadcrumb-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.breadcrumb-tree-row:hover,
+.breadcrumb-tree-row:focus-visible {
+  background: var(--paper-2);
+  outline: none;
+}
+.breadcrumb-tree-row[data-current='true'] {
+  background: var(--paper-3);
+  font-weight: 500;
+}
+.breadcrumb-tree-chev,
+.breadcrumb-tree-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--ink-3);
+}
+.breadcrumb-tree-chev svg {
+  transition: transform 0.12s ease;
+}
+.breadcrumb-tree-row[aria-expanded='true'] .breadcrumb-tree-chev svg {
+  transform: rotate(90deg);
+}
+.breadcrumb-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.breadcrumb-tree-note {
+  padding: 5px 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.file-pane-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.file-pane-tools .btn.icon {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 4px;
+  color: var(--ink-3);
+}
+.file-pane-tools .btn.icon[aria-pressed='true'] {
+  background: transparent;
+  color: var(--ink-2);
+}
+.file-pane-tools .btn.icon:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.file-pane-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--paper-3);
+}
+.file-pane-switch button {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.file-pane-switch button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.file-pane-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.file-pane-empty {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--ink-3);
+  font-size: 13px;
+  text-align: center;
+}
+.file-pane-empty b {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.file-pane-empty .btn {
+  margin-top: 6px;
+}
+.file-tab-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.file-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-tab-name svg {
+  flex: none;
+  color: var(--ink-3);
+}
+.file-pane-note {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 18px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.file-pane-note p {
+  margin: 0;
+}
+.file-pane-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.file-pane-truncated {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.file-pane-truncated-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.file-code-spacer {
+  flex: none;
+  pointer-events: none;
+}
+.file-pane-md {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 20px 28px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.file-pane-image {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  overflow: auto;
+  padding: 16px;
+  background: repeating-conic-gradient(var(--paper-2) 0 25%, var(--paper) 0 50%) 0 0 / 16px 16px;
+}
+.file-pane-image button {
+  display: grid;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.file-pane-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* ---------- CCD-aligned code viewport: Geist Mono, soft-wrap rows, quiet indent guides ---------- */
+.file-code {
+  --file-line: 21px;
+  --file-pad-y: 12px;
+  --file-gutter: calc(var(--file-digits, 3) * 1ch + 30px);
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--file-pad-y) 0 28px;
+  background: var(--paper);
+  color: var(--file-ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: var(--file-line);
+  font-variant-ligatures: none;
+  tab-size: 2;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.file-code[data-wrapped='false'] {
+  overflow-x: auto;
+}
+.file-code:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--persimmon) 50%, transparent);
+  outline-offset: -2px;
+}
+.file-code-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+}
+.file-code[data-wrapped='false'] .file-code-lines {
+  width: max-content;
+}
+.file-code-row {
+  display: grid;
+  grid-template-columns: var(--file-gutter) minmax(0, 1fr);
+  align-items: start;
+  min-height: var(--file-line);
+}
+.file-code-row[data-marked='true'] {
+  background: var(--file-mark-bg);
+}
+.file-code-ln {
+  position: sticky;
+  left: 0;
+  padding: 0 16px 0 14px;
+  background: var(--paper);
+  color: var(--file-gutter-ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--file-line);
+  text-align: right;
+  user-select: none;
+}
+.file-code-row[data-marked='true'] .file-code-ln {
+  background: transparent;
+  color: var(--ink-2);
+}
+.file-code-line {
+  display: block;
+  min-width: 0;
+  padding: 0 18px 0 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.file-code[data-wrapped='false'] .file-code-line {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.file-code-line[data-guides='true'] {
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--file-guide) 0 1px,
+    transparent 1px 2ch
+  );
+  background-size: calc(var(--indent, 0) * 1ch) var(--file-line);
+  background-repeat: no-repeat;
+  background-position: 0 0;
+}
+.file-code .tk-kw { color: var(--syn-kw); }
+.file-code .tk-str { color: var(--syn-str); }
+.file-code .tk-num { color: var(--syn-num); }
+.file-code .tk-lit { color: var(--syn-lit); }
+.file-code .tk-type { color: var(--syn-type); }
+.file-code .tk-fn { color: var(--syn-fn); }
+.file-code .tk-prop { color: var(--syn-prop); }
+.file-code .tk-tag { color: var(--syn-tag); }
+.file-code .tk-com { color: var(--syn-com); font-style: italic; }
+.file-code .tk-meta { color: var(--ink-3); }
+.file-code .tk-add { color: var(--moss-ink); background: var(--moss-tint); }
+.file-code .tk-del { color: var(--brick); background: var(--brick-tint); }
+
+/* Quiet CCD-style thin scrollbar without native arrow buttons. */
+.file-code::-webkit-scrollbar,
+.file-pane-md::-webkit-scrollbar {
+  width: 10px;
+  height: 8px;
+}
+.file-code::-webkit-scrollbar-button,
+.file-pane-md::-webkit-scrollbar-button {
+  display: none;
+}
+.file-code::-webkit-scrollbar-track,
+.file-pane-md::-webkit-scrollbar-track {
+  background: transparent;
+}
+.file-code::-webkit-scrollbar-thumb,
+.file-pane-md::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ink) 16%, transparent);
+  background-clip: padding-box;
+}
+.file-code::-webkit-scrollbar-thumb:hover,
+.file-pane-md::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+.file-code::-webkit-scrollbar-thumb:active,
+.file-pane-md::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--ink) 44%, transparent);
+}

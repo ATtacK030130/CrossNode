@@ -1,0 +1,3752 @@
+{
+  "snapshot_date": "2026-11-10",
+  "product": "Gemini CLI",
+  "revision": {
+    "commit": "1930f25394c4b6338b64ffdb43083fca41614798",
+    "commit_date": "2026-11-09T22:27:15Z",
+    "npm_version": "0.67.0",
+    "node_engines": {
+      "node": ">=20"
+    },
+    "repository": {
+      "url": "git+https://github.com/google-gemini/gemini-cli.git",
+      "type": "git"
+    }
+  },
+  "runtime_tested": false,
+  "scope": "Fixed-repository documentation symbols and ACP dispatcher methods, not complete package declarations or runtime schema.",
+  "sources": [
+    {
+      "id": "official-transition",
+      "url": "https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/"
+    },
+    {
+      "id": "official-genai-sdk",
+      "url": "https://github.com/googleapis/js-genai"
+    }
+  ],
+  "snapshots": [
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-acp-paths.json",
+      "sha256": "ff26219be9880e605205de4057c0059b2a8bbba757bbecd81bf3c095b099f17d",
+      "bytes": 919
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_cli_acp-mode.md",
+      "sha256": "37166e96d1ab6c43400b7c7acaf14604895ac725b85b6130de4af1edb839e535",
+      "bytes": 5156
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_cli_checkpointing.md",
+      "sha256": "cb4261f5390134e586459de23a1fef62d2741d9e0c0b3ca1c1372c629e8a89af",
+      "bytes": 3115
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_cli_headless.md",
+      "sha256": "42718e00f5acac2ab039091fab282ed9b3d992ae9f49afc64ec7636fbf6fa6ec",
+      "bytes": 1578
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_cli_session-management.md",
+      "sha256": "849204da2c2151de46a39764f0cc92bb7eaac43262051467388d254f671a92fe",
+      "bytes": 6352
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_get-started_authentication.mdx",
+      "sha256": "8a2eb3910788d931b0892f2cc5d188f6f0dd4602349767db307df2b242bbfd5f",
+      "bytes": 15046
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_reference_commands.md",
+      "sha256": "f0305d17efd8ccf060019968e9d63bf07e0ddf56750a373c0380ab12f43c7884",
+      "bytes": 24505
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_reference_configuration.md",
+      "sha256": "d1e25508aa3dd61cb58729fdca0ae087e998d31f4c0a416eda3f01a4cf2e3926",
+      "bytes": 102820
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_reference_policy-engine.md",
+      "sha256": "ddebca37578716667552a06767bb7e4c23f52f4eca90732cf74310b20df4c7b2",
+      "bytes": 19701
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-docs_tools_mcp-server.md",
+      "sha256": "9e4608980e3adf50d39c6b336536829257f45f48a83f5e7e677a622929693b46",
+      "bytes": 44112
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_cli_package.json",
+      "sha256": "03e0762f1a2d73b82246652c5b70f0710c6047e69acbaebacef18327a2bb0fa2",
+      "bytes": 2463
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_cli_src_acp_acpRpcDispatcher.ts",
+      "sha256": "35a2935ed0a1593cb35a767a2379861234414b64c0b05c7d3e2d28b0ec616d83",
+      "bytes": 6466
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_cli_src_acp_acpSession.ts",
+      "sha256": "5e09210431b60cb4776a491c80350661640a5736978357478e4cc7a4b9dab370",
+      "bytes": 49856
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_cli_src_acp_acpSessionManager.ts",
+      "sha256": "973ce5dd966036f7c4bd36da2138eddef354c7756f360648ac8401b37316b18f",
+      "bytes": 12158
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_cli_src_acp_README.md",
+      "sha256": "6977e64f4a7712244b23060022d526a3d1b93502fc564a648ff20b861953e841",
+      "bytes": 3610
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_core_package.json",
+      "sha256": "050b7030ce28e7da84128c836d094e732e2c34c236161a549ea6d2dcacb8e8d7",
+      "bytes": 3857
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-packages_core_src_index.ts",
+      "sha256": "47403621901f289e5fd795a376fe753d745677db9ce8fb01476c1ee973704970",
+      "bytes": 11109
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-README.md",
+      "sha256": "1dcb655995df3a664a7052a0c25d73565d698bc95d8d8965ecad95ef7d2a4568",
+      "bytes": 13488
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-revision.json",
+      "sha256": "cd0933b9c1ea067c0093ca80989446278b2ccd7ba4068f5be98eb28d51580e1b",
+      "bytes": 277
+    },
+    {
+      "file": ".scratch/antigravity-reference-20261110/gemini-tree-paths.json",
+      "sha256": "7b269a0b306118d0fe4900e5fb96f7067be9b26fe20392e75a7d75e5db88b7a9",
+      "bytes": 626
+    }
+  ],
+  "items": [
+    {
+      "id": "gemini:configuration_key:general.preferredEditor",
+      "kind": "configuration_key",
+      "name": "general.preferredEditor",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L113",
+      "source_path": "docs/reference/configuration.md",
+      "line": 113
+    },
+    {
+      "id": "gemini:configuration_key:general.openEditorInNewWindow",
+      "kind": "configuration_key",
+      "name": "general.openEditorInNewWindow",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L123",
+      "source_path": "docs/reference/configuration.md",
+      "line": 123
+    },
+    {
+      "id": "gemini:configuration_key:general.vimMode",
+      "kind": "configuration_key",
+      "name": "general.vimMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L129",
+      "source_path": "docs/reference/configuration.md",
+      "line": 129
+    },
+    {
+      "id": "gemini:configuration_key:general.defaultApprovalMode",
+      "kind": "configuration_key",
+      "name": "general.defaultApprovalMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L134",
+      "source_path": "docs/reference/configuration.md",
+      "line": 134
+    },
+    {
+      "id": "gemini:configuration_key:general.devtools",
+      "kind": "configuration_key",
+      "name": "general.devtools",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L143",
+      "source_path": "docs/reference/configuration.md",
+      "line": 143
+    },
+    {
+      "id": "gemini:configuration_key:general.enableAutoUpdate",
+      "kind": "configuration_key",
+      "name": "general.enableAutoUpdate",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L148",
+      "source_path": "docs/reference/configuration.md",
+      "line": 148
+    },
+    {
+      "id": "gemini:configuration_key:general.enableAutoUpdateNotification",
+      "kind": "configuration_key",
+      "name": "general.enableAutoUpdateNotification",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L153",
+      "source_path": "docs/reference/configuration.md",
+      "line": 153
+    },
+    {
+      "id": "gemini:configuration_key:general.enableNotifications",
+      "kind": "configuration_key",
+      "name": "general.enableNotifications",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L158",
+      "source_path": "docs/reference/configuration.md",
+      "line": 158
+    },
+    {
+      "id": "gemini:configuration_key:general.notificationMethod",
+      "kind": "configuration_key",
+      "name": "general.notificationMethod",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L164",
+      "source_path": "docs/reference/configuration.md",
+      "line": 164
+    },
+    {
+      "id": "gemini:configuration_key:general.checkpointing.enabled",
+      "kind": "configuration_key",
+      "name": "general.checkpointing.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L170",
+      "source_path": "docs/reference/configuration.md",
+      "line": 170
+    },
+    {
+      "id": "gemini:configuration_key:general.plan.enabled",
+      "kind": "configuration_key",
+      "name": "general.plan.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L176",
+      "source_path": "docs/reference/configuration.md",
+      "line": 176
+    },
+    {
+      "id": "gemini:configuration_key:general.plan.directory",
+      "kind": "configuration_key",
+      "name": "general.plan.directory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L182",
+      "source_path": "docs/reference/configuration.md",
+      "line": 182
+    },
+    {
+      "id": "gemini:configuration_key:general.plan.modelRouting",
+      "kind": "configuration_key",
+      "name": "general.plan.modelRouting",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L190",
+      "source_path": "docs/reference/configuration.md",
+      "line": 190
+    },
+    {
+      "id": "gemini:configuration_key:general.retryFetchErrors",
+      "kind": "configuration_key",
+      "name": "general.retryFetchErrors",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L197",
+      "source_path": "docs/reference/configuration.md",
+      "line": 197
+    },
+    {
+      "id": "gemini:configuration_key:general.maxAttempts",
+      "kind": "configuration_key",
+      "name": "general.maxAttempts",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L203",
+      "source_path": "docs/reference/configuration.md",
+      "line": 203
+    },
+    {
+      "id": "gemini:configuration_key:general.debugKeystrokeLogging",
+      "kind": "configuration_key",
+      "name": "general.debugKeystrokeLogging",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L209",
+      "source_path": "docs/reference/configuration.md",
+      "line": 209
+    },
+    {
+      "id": "gemini:configuration_key:general.sessionRetention.enabled",
+      "kind": "configuration_key",
+      "name": "general.sessionRetention.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L214",
+      "source_path": "docs/reference/configuration.md",
+      "line": 214
+    },
+    {
+      "id": "gemini:configuration_key:general.sessionRetention.maxAge",
+      "kind": "configuration_key",
+      "name": "general.sessionRetention.maxAge",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L219",
+      "source_path": "docs/reference/configuration.md",
+      "line": 219
+    },
+    {
+      "id": "gemini:configuration_key:general.sessionRetention.maxCount",
+      "kind": "configuration_key",
+      "name": "general.sessionRetention.maxCount",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L225",
+      "source_path": "docs/reference/configuration.md",
+      "line": 225
+    },
+    {
+      "id": "gemini:configuration_key:general.sessionRetention.minRetention",
+      "kind": "configuration_key",
+      "name": "general.sessionRetention.minRetention",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L231",
+      "source_path": "docs/reference/configuration.md",
+      "line": 231
+    },
+    {
+      "id": "gemini:configuration_key:general.topicUpdateNarration",
+      "kind": "configuration_key",
+      "name": "general.topicUpdateNarration",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L236",
+      "source_path": "docs/reference/configuration.md",
+      "line": 236
+    },
+    {
+      "id": "gemini:configuration_key:general.logRagSnippets",
+      "kind": "configuration_key",
+      "name": "general.logRagSnippets",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L242",
+      "source_path": "docs/reference/configuration.md",
+      "line": 242
+    },
+    {
+      "id": "gemini:configuration_key:output.format",
+      "kind": "configuration_key",
+      "name": "output.format",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L249",
+      "source_path": "docs/reference/configuration.md",
+      "line": 249
+    },
+    {
+      "id": "gemini:configuration_key:ui.debugRainbow",
+      "kind": "configuration_key",
+      "name": "ui.debugRainbow",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L256",
+      "source_path": "docs/reference/configuration.md",
+      "line": 256
+    },
+    {
+      "id": "gemini:configuration_key:ui.theme",
+      "kind": "configuration_key",
+      "name": "ui.theme",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L263",
+      "source_path": "docs/reference/configuration.md",
+      "line": 263
+    },
+    {
+      "id": "gemini:configuration_key:ui.autoThemeSwitching",
+      "kind": "configuration_key",
+      "name": "ui.autoThemeSwitching",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L269",
+      "source_path": "docs/reference/configuration.md",
+      "line": 269
+    },
+    {
+      "id": "gemini:configuration_key:ui.terminalBackgroundPollingInterval",
+      "kind": "configuration_key",
+      "name": "ui.terminalBackgroundPollingInterval",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L275",
+      "source_path": "docs/reference/configuration.md",
+      "line": 275
+    },
+    {
+      "id": "gemini:configuration_key:ui.customThemes",
+      "kind": "configuration_key",
+      "name": "ui.customThemes",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L280",
+      "source_path": "docs/reference/configuration.md",
+      "line": 280
+    },
+    {
+      "id": "gemini:configuration_key:ui.hideWindowTitle",
+      "kind": "configuration_key",
+      "name": "ui.hideWindowTitle",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L285",
+      "source_path": "docs/reference/configuration.md",
+      "line": 285
+    },
+    {
+      "id": "gemini:configuration_key:ui.inlineThinkingMode",
+      "kind": "configuration_key",
+      "name": "ui.inlineThinkingMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L291",
+      "source_path": "docs/reference/configuration.md",
+      "line": 291
+    },
+    {
+      "id": "gemini:configuration_key:ui.showStatusInTitle",
+      "kind": "configuration_key",
+      "name": "ui.showStatusInTitle",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L297",
+      "source_path": "docs/reference/configuration.md",
+      "line": 297
+    },
+    {
+      "id": "gemini:configuration_key:ui.dynamicWindowTitle",
+      "kind": "configuration_key",
+      "name": "ui.dynamicWindowTitle",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L303",
+      "source_path": "docs/reference/configuration.md",
+      "line": 303
+    },
+    {
+      "id": "gemini:configuration_key:ui.showHomeDirectoryWarning",
+      "kind": "configuration_key",
+      "name": "ui.showHomeDirectoryWarning",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L309",
+      "source_path": "docs/reference/configuration.md",
+      "line": 309
+    },
+    {
+      "id": "gemini:configuration_key:ui.showCompatibilityWarnings",
+      "kind": "configuration_key",
+      "name": "ui.showCompatibilityWarnings",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L316",
+      "source_path": "docs/reference/configuration.md",
+      "line": 316
+    },
+    {
+      "id": "gemini:configuration_key:ui.hideTips",
+      "kind": "configuration_key",
+      "name": "ui.hideTips",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L322",
+      "source_path": "docs/reference/configuration.md",
+      "line": 322
+    },
+    {
+      "id": "gemini:configuration_key:ui.escapePastedAtSymbols",
+      "kind": "configuration_key",
+      "name": "ui.escapePastedAtSymbols",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L327",
+      "source_path": "docs/reference/configuration.md",
+      "line": 327
+    },
+    {
+      "id": "gemini:configuration_key:ui.showShortcutsHint",
+      "kind": "configuration_key",
+      "name": "ui.showShortcutsHint",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L333",
+      "source_path": "docs/reference/configuration.md",
+      "line": 333
+    },
+    {
+      "id": "gemini:configuration_key:ui.compactToolOutput",
+      "kind": "configuration_key",
+      "name": "ui.compactToolOutput",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L338",
+      "source_path": "docs/reference/configuration.md",
+      "line": 338
+    },
+    {
+      "id": "gemini:configuration_key:ui.hideBanner",
+      "kind": "configuration_key",
+      "name": "ui.hideBanner",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L344",
+      "source_path": "docs/reference/configuration.md",
+      "line": 344
+    },
+    {
+      "id": "gemini:configuration_key:ui.hideContextSummary",
+      "kind": "configuration_key",
+      "name": "ui.hideContextSummary",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L349",
+      "source_path": "docs/reference/configuration.md",
+      "line": 349
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.items",
+      "kind": "configuration_key",
+      "name": "ui.footer.items",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L355",
+      "source_path": "docs/reference/configuration.md",
+      "line": 355
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.showLabels",
+      "kind": "configuration_key",
+      "name": "ui.footer.showLabels",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L361",
+      "source_path": "docs/reference/configuration.md",
+      "line": 361
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.hideCWD",
+      "kind": "configuration_key",
+      "name": "ui.footer.hideCWD",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L367",
+      "source_path": "docs/reference/configuration.md",
+      "line": 367
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.hideSandboxStatus",
+      "kind": "configuration_key",
+      "name": "ui.footer.hideSandboxStatus",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L372",
+      "source_path": "docs/reference/configuration.md",
+      "line": 372
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.hideModelInfo",
+      "kind": "configuration_key",
+      "name": "ui.footer.hideModelInfo",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L377",
+      "source_path": "docs/reference/configuration.md",
+      "line": 377
+    },
+    {
+      "id": "gemini:configuration_key:ui.footer.hideContextPercentage",
+      "kind": "configuration_key",
+      "name": "ui.footer.hideContextPercentage",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L382",
+      "source_path": "docs/reference/configuration.md",
+      "line": 382
+    },
+    {
+      "id": "gemini:configuration_key:ui.hideFooter",
+      "kind": "configuration_key",
+      "name": "ui.hideFooter",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L387",
+      "source_path": "docs/reference/configuration.md",
+      "line": 387
+    },
+    {
+      "id": "gemini:configuration_key:ui.collapseDrawerDuringApproval",
+      "kind": "configuration_key",
+      "name": "ui.collapseDrawerDuringApproval",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L392",
+      "source_path": "docs/reference/configuration.md",
+      "line": 392
+    },
+    {
+      "id": "gemini:configuration_key:ui.showMemoryUsage",
+      "kind": "configuration_key",
+      "name": "ui.showMemoryUsage",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L398",
+      "source_path": "docs/reference/configuration.md",
+      "line": 398
+    },
+    {
+      "id": "gemini:configuration_key:ui.showLineNumbers",
+      "kind": "configuration_key",
+      "name": "ui.showLineNumbers",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L403",
+      "source_path": "docs/reference/configuration.md",
+      "line": 403
+    },
+    {
+      "id": "gemini:configuration_key:ui.showCitations",
+      "kind": "configuration_key",
+      "name": "ui.showCitations",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L408",
+      "source_path": "docs/reference/configuration.md",
+      "line": 408
+    },
+    {
+      "id": "gemini:configuration_key:ui.showModelInfoInChat",
+      "kind": "configuration_key",
+      "name": "ui.showModelInfoInChat",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L413",
+      "source_path": "docs/reference/configuration.md",
+      "line": 413
+    },
+    {
+      "id": "gemini:configuration_key:ui.showUserIdentity",
+      "kind": "configuration_key",
+      "name": "ui.showUserIdentity",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L418",
+      "source_path": "docs/reference/configuration.md",
+      "line": 418
+    },
+    {
+      "id": "gemini:configuration_key:ui.useAlternateBuffer",
+      "kind": "configuration_key",
+      "name": "ui.useAlternateBuffer",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L423",
+      "source_path": "docs/reference/configuration.md",
+      "line": 423
+    },
+    {
+      "id": "gemini:configuration_key:ui.renderProcess",
+      "kind": "configuration_key",
+      "name": "ui.renderProcess",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L430",
+      "source_path": "docs/reference/configuration.md",
+      "line": 430
+    },
+    {
+      "id": "gemini:configuration_key:ui.terminalBuffer",
+      "kind": "configuration_key",
+      "name": "ui.terminalBuffer",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L436",
+      "source_path": "docs/reference/configuration.md",
+      "line": 436
+    },
+    {
+      "id": "gemini:configuration_key:ui.useBackgroundColor",
+      "kind": "configuration_key",
+      "name": "ui.useBackgroundColor",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L442",
+      "source_path": "docs/reference/configuration.md",
+      "line": 442
+    },
+    {
+      "id": "gemini:configuration_key:ui.incrementalRendering",
+      "kind": "configuration_key",
+      "name": "ui.incrementalRendering",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L447",
+      "source_path": "docs/reference/configuration.md",
+      "line": 447
+    },
+    {
+      "id": "gemini:configuration_key:ui.showSpinner",
+      "kind": "configuration_key",
+      "name": "ui.showSpinner",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L455",
+      "source_path": "docs/reference/configuration.md",
+      "line": 455
+    },
+    {
+      "id": "gemini:configuration_key:ui.loadingPhrases",
+      "kind": "configuration_key",
+      "name": "ui.loadingPhrases",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L460",
+      "source_path": "docs/reference/configuration.md",
+      "line": 460
+    },
+    {
+      "id": "gemini:configuration_key:ui.errorVerbosity",
+      "kind": "configuration_key",
+      "name": "ui.errorVerbosity",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L467",
+      "source_path": "docs/reference/configuration.md",
+      "line": 467
+    },
+    {
+      "id": "gemini:configuration_key:ui.customWittyPhrases",
+      "kind": "configuration_key",
+      "name": "ui.customWittyPhrases",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L474",
+      "source_path": "docs/reference/configuration.md",
+      "line": 474
+    },
+    {
+      "id": "gemini:configuration_key:ui.accessibility.enableLoadingPhrases",
+      "kind": "configuration_key",
+      "name": "ui.accessibility.enableLoadingPhrases",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L480",
+      "source_path": "docs/reference/configuration.md",
+      "line": 480
+    },
+    {
+      "id": "gemini:configuration_key:ui.accessibility.screenReader",
+      "kind": "configuration_key",
+      "name": "ui.accessibility.screenReader",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L487",
+      "source_path": "docs/reference/configuration.md",
+      "line": 487
+    },
+    {
+      "id": "gemini:configuration_key:ide.enabled",
+      "kind": "configuration_key",
+      "name": "ide.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L495",
+      "source_path": "docs/reference/configuration.md",
+      "line": 495
+    },
+    {
+      "id": "gemini:configuration_key:ide.hasSeenNudge",
+      "kind": "configuration_key",
+      "name": "ide.hasSeenNudge",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L501",
+      "source_path": "docs/reference/configuration.md",
+      "line": 501
+    },
+    {
+      "id": "gemini:configuration_key:privacy.usageStatisticsEnabled",
+      "kind": "configuration_key",
+      "name": "privacy.usageStatisticsEnabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L507",
+      "source_path": "docs/reference/configuration.md",
+      "line": 507
+    },
+    {
+      "id": "gemini:configuration_key:billing.overageStrategy",
+      "kind": "configuration_key",
+      "name": "billing.overageStrategy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L514",
+      "source_path": "docs/reference/configuration.md",
+      "line": 514
+    },
+    {
+      "id": "gemini:configuration_key:billing.vertexAi.requestType",
+      "kind": "configuration_key",
+      "name": "billing.vertexAi.requestType",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L522",
+      "source_path": "docs/reference/configuration.md",
+      "line": 522
+    },
+    {
+      "id": "gemini:configuration_key:billing.vertexAi.sharedRequestType",
+      "kind": "configuration_key",
+      "name": "billing.vertexAi.sharedRequestType",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L530",
+      "source_path": "docs/reference/configuration.md",
+      "line": 530
+    },
+    {
+      "id": "gemini:configuration_key:model.name",
+      "kind": "configuration_key",
+      "name": "model.name",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L539",
+      "source_path": "docs/reference/configuration.md",
+      "line": 539
+    },
+    {
+      "id": "gemini:configuration_key:model.maxSessionTurns",
+      "kind": "configuration_key",
+      "name": "model.maxSessionTurns",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L544",
+      "source_path": "docs/reference/configuration.md",
+      "line": 544
+    },
+    {
+      "id": "gemini:configuration_key:model.requestTimeoutMs",
+      "kind": "configuration_key",
+      "name": "model.requestTimeoutMs",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L550",
+      "source_path": "docs/reference/configuration.md",
+      "line": 550
+    },
+    {
+      "id": "gemini:configuration_key:model.summarizeToolOutput",
+      "kind": "configuration_key",
+      "name": "model.summarizeToolOutput",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L558",
+      "source_path": "docs/reference/configuration.md",
+      "line": 558
+    },
+    {
+      "id": "gemini:configuration_key:model.compressionThreshold",
+      "kind": "configuration_key",
+      "name": "model.compressionThreshold",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L565",
+      "source_path": "docs/reference/configuration.md",
+      "line": 565
+    },
+    {
+      "id": "gemini:configuration_key:model.disableLoopDetection",
+      "kind": "configuration_key",
+      "name": "model.disableLoopDetection",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L572",
+      "source_path": "docs/reference/configuration.md",
+      "line": 572
+    },
+    {
+      "id": "gemini:configuration_key:model.skipNextSpeakerCheck",
+      "kind": "configuration_key",
+      "name": "model.skipNextSpeakerCheck",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L579",
+      "source_path": "docs/reference/configuration.md",
+      "line": 579
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.aliases",
+      "kind": "configuration_key",
+      "name": "modelConfigs.aliases",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L585",
+      "source_path": "docs/reference/configuration.md",
+      "line": 585
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.customAliases",
+      "kind": "configuration_key",
+      "name": "modelConfigs.customAliases",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L905",
+      "source_path": "docs/reference/configuration.md",
+      "line": 905
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.customOverrides",
+      "kind": "configuration_key",
+      "name": "modelConfigs.customOverrides",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L911",
+      "source_path": "docs/reference/configuration.md",
+      "line": 911
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.overrides",
+      "kind": "configuration_key",
+      "name": "modelConfigs.overrides",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L917",
+      "source_path": "docs/reference/configuration.md",
+      "line": 917
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.modelDefinitions",
+      "kind": "configuration_key",
+      "name": "modelConfigs.modelDefinitions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L924",
+      "source_path": "docs/reference/configuration.md",
+      "line": 924
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.modelIdResolutions",
+      "kind": "configuration_key",
+      "name": "modelConfigs.modelIdResolutions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1118",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1118
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.classifierIdResolutions",
+      "kind": "configuration_key",
+      "name": "modelConfigs.classifierIdResolutions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1358",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1358
+    },
+    {
+      "id": "gemini:configuration_key:modelConfigs.modelChains",
+      "kind": "configuration_key",
+      "name": "modelConfigs.modelChains",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1424",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1424
+    },
+    {
+      "id": "gemini:configuration_key:agents.overrides",
+      "kind": "configuration_key",
+      "name": "agents.overrides",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1625",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1625
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.sessionMode",
+      "kind": "configuration_key",
+      "name": "agents.browser.sessionMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1632",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1632
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.headless",
+      "kind": "configuration_key",
+      "name": "agents.browser.headless",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1639",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1639
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.profilePath",
+      "kind": "configuration_key",
+      "name": "agents.browser.profilePath",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1645",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1645
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.visualModel",
+      "kind": "configuration_key",
+      "name": "agents.browser.visualModel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1651",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1651
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.allowedDomains",
+      "kind": "configuration_key",
+      "name": "agents.browser.allowedDomains",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1658",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1658
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.disableUserInput",
+      "kind": "configuration_key",
+      "name": "agents.browser.disableUserInput",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1670",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1670
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.maxActionsPerTask",
+      "kind": "configuration_key",
+      "name": "agents.browser.maxActionsPerTask",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1675",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1675
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.confirmSensitiveActions",
+      "kind": "configuration_key",
+      "name": "agents.browser.confirmSensitiveActions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1681",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1681
+    },
+    {
+      "id": "gemini:configuration_key:agents.browser.blockFileUploads",
+      "kind": "configuration_key",
+      "name": "agents.browser.blockFileUploads",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1688",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1688
+    },
+    {
+      "id": "gemini:configuration_key:context.fileName",
+      "kind": "configuration_key",
+      "name": "context.fileName",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1695",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1695
+    },
+    {
+      "id": "gemini:configuration_key:context.importFormat",
+      "kind": "configuration_key",
+      "name": "context.importFormat",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1701",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1701
+    },
+    {
+      "id": "gemini:configuration_key:context.includeDirectoryTree",
+      "kind": "configuration_key",
+      "name": "context.includeDirectoryTree",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1706",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1706
+    },
+    {
+      "id": "gemini:configuration_key:context.discoveryMaxDirs",
+      "kind": "configuration_key",
+      "name": "context.discoveryMaxDirs",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1712",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1712
+    },
+    {
+      "id": "gemini:configuration_key:context.memoryBoundaryMarkers",
+      "kind": "configuration_key",
+      "name": "context.memoryBoundaryMarkers",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1717",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1717
+    },
+    {
+      "id": "gemini:configuration_key:context.includeDirectories",
+      "kind": "configuration_key",
+      "name": "context.includeDirectories",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1730",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1730
+    },
+    {
+      "id": "gemini:configuration_key:context.loadMemoryFromIncludeDirectories",
+      "kind": "configuration_key",
+      "name": "context.loadMemoryFromIncludeDirectories",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1736",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1736
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.respectGitIgnore",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.respectGitIgnore",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1743",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1743
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.respectGeminiIgnore",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.respectGeminiIgnore",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1749",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1749
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.enableFileWatcher",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.enableFileWatcher",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1755",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1755
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.enableRecursiveFileSearch",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.enableRecursiveFileSearch",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1762",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1762
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.enableFuzzySearch",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.enableFuzzySearch",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1769",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1769
+    },
+    {
+      "id": "gemini:configuration_key:context.fileFiltering.customIgnoreFilePaths",
+      "kind": "configuration_key",
+      "name": "context.fileFiltering.customIgnoreFilePaths",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1775",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1775
+    },
+    {
+      "id": "gemini:configuration_key:tools.sandbox",
+      "kind": "configuration_key",
+      "name": "tools.sandbox",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1785",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1785
+    },
+    {
+      "id": "gemini:configuration_key:tools.sandboxAllowedPaths",
+      "kind": "configuration_key",
+      "name": "tools.sandboxAllowedPaths",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1794",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1794
+    },
+    {
+      "id": "gemini:configuration_key:tools.sandboxNetworkAccess",
+      "kind": "configuration_key",
+      "name": "tools.sandboxNetworkAccess",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1801",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1801
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.enableInteractiveShell",
+      "kind": "configuration_key",
+      "name": "tools.shell.enableInteractiveShell",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1807",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1807
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.backgroundCompletionBehavior",
+      "kind": "configuration_key",
+      "name": "tools.shell.backgroundCompletionBehavior",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1814",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1814
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.pager",
+      "kind": "configuration_key",
+      "name": "tools.shell.pager",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1823",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1823
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.showColor",
+      "kind": "configuration_key",
+      "name": "tools.shell.showColor",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1829",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1829
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.inactivityTimeout",
+      "kind": "configuration_key",
+      "name": "tools.shell.inactivityTimeout",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1834",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1834
+    },
+    {
+      "id": "gemini:configuration_key:tools.shell.enableShellOutputEfficiency",
+      "kind": "configuration_key",
+      "name": "tools.shell.enableShellOutputEfficiency",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1840",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1840
+    },
+    {
+      "id": "gemini:configuration_key:tools.core",
+      "kind": "configuration_key",
+      "name": "tools.core",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1846",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1846
+    },
+    {
+      "id": "gemini:configuration_key:tools.allowed",
+      "kind": "configuration_key",
+      "name": "tools.allowed",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1854",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1854
+    },
+    {
+      "id": "gemini:configuration_key:tools.confirmationRequired",
+      "kind": "configuration_key",
+      "name": "tools.confirmationRequired",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1863",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1863
+    },
+    {
+      "id": "gemini:configuration_key:tools.exclude",
+      "kind": "configuration_key",
+      "name": "tools.exclude",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1870",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1870
+    },
+    {
+      "id": "gemini:configuration_key:tools.discoveryCommand",
+      "kind": "configuration_key",
+      "name": "tools.discoveryCommand",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1876",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1876
+    },
+    {
+      "id": "gemini:configuration_key:tools.callCommand",
+      "kind": "configuration_key",
+      "name": "tools.callCommand",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1882",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1882
+    },
+    {
+      "id": "gemini:configuration_key:tools.useRipgrep",
+      "kind": "configuration_key",
+      "name": "tools.useRipgrep",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1890",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1890
+    },
+    {
+      "id": "gemini:configuration_key:tools.truncateToolOutputThreshold",
+      "kind": "configuration_key",
+      "name": "tools.truncateToolOutputThreshold",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1896",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1896
+    },
+    {
+      "id": "gemini:configuration_key:tools.disableLLMCorrection",
+      "kind": "configuration_key",
+      "name": "tools.disableLLMCorrection",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1903",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1903
+    },
+    {
+      "id": "gemini:configuration_key:mcp.serverCommand",
+      "kind": "configuration_key",
+      "name": "mcp.serverCommand",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1912",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1912
+    },
+    {
+      "id": "gemini:configuration_key:mcp.allowed",
+      "kind": "configuration_key",
+      "name": "mcp.allowed",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1918",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1918
+    },
+    {
+      "id": "gemini:configuration_key:mcp.excluded",
+      "kind": "configuration_key",
+      "name": "mcp.excluded",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1924",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1924
+    },
+    {
+      "id": "gemini:configuration_key:security.toolSandboxing",
+      "kind": "configuration_key",
+      "name": "security.toolSandboxing",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1937",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1937
+    },
+    {
+      "id": "gemini:configuration_key:security.disableYoloMode",
+      "kind": "configuration_key",
+      "name": "security.disableYoloMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1944",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1944
+    },
+    {
+      "id": "gemini:configuration_key:security.disableAlwaysAllow",
+      "kind": "configuration_key",
+      "name": "security.disableAlwaysAllow",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1950",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1950
+    },
+    {
+      "id": "gemini:configuration_key:security.enablePermanentToolApproval",
+      "kind": "configuration_key",
+      "name": "security.enablePermanentToolApproval",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1957",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1957
+    },
+    {
+      "id": "gemini:configuration_key:security.autoAddToPolicyByDefault",
+      "kind": "configuration_key",
+      "name": "security.autoAddToPolicyByDefault",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1963",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1963
+    },
+    {
+      "id": "gemini:configuration_key:security.blockGitExtensions",
+      "kind": "configuration_key",
+      "name": "security.blockGitExtensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1969",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1969
+    },
+    {
+      "id": "gemini:configuration_key:security.allowedExtensions",
+      "kind": "configuration_key",
+      "name": "security.allowedExtensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1975",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1975
+    },
+    {
+      "id": "gemini:configuration_key:security.folderTrust.enabled",
+      "kind": "configuration_key",
+      "name": "security.folderTrust.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1983",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1983
+    },
+    {
+      "id": "gemini:configuration_key:security.environmentVariableRedaction.allowed",
+      "kind": "configuration_key",
+      "name": "security.environmentVariableRedaction.allowed",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1989",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1989
+    },
+    {
+      "id": "gemini:configuration_key:security.environmentVariableRedaction.blocked",
+      "kind": "configuration_key",
+      "name": "security.environmentVariableRedaction.blocked",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L1995",
+      "source_path": "docs/reference/configuration.md",
+      "line": 1995
+    },
+    {
+      "id": "gemini:configuration_key:security.environmentVariableRedaction.enabled",
+      "kind": "configuration_key",
+      "name": "security.environmentVariableRedaction.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2001",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2001
+    },
+    {
+      "id": "gemini:configuration_key:security.auth.selectedType",
+      "kind": "configuration_key",
+      "name": "security.auth.selectedType",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2008",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2008
+    },
+    {
+      "id": "gemini:configuration_key:security.auth.enforcedType",
+      "kind": "configuration_key",
+      "name": "security.auth.enforcedType",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2014",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2014
+    },
+    {
+      "id": "gemini:configuration_key:security.auth.useExternal",
+      "kind": "configuration_key",
+      "name": "security.auth.useExternal",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2021",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2021
+    },
+    {
+      "id": "gemini:configuration_key:security.enableConseca",
+      "kind": "configuration_key",
+      "name": "security.enableConseca",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2027",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2027
+    },
+    {
+      "id": "gemini:configuration_key:advanced.autoConfigureMemory",
+      "kind": "configuration_key",
+      "name": "advanced.autoConfigureMemory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2037",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2037
+    },
+    {
+      "id": "gemini:configuration_key:advanced.dnsResolutionOrder",
+      "kind": "configuration_key",
+      "name": "advanced.dnsResolutionOrder",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2046",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2046
+    },
+    {
+      "id": "gemini:configuration_key:advanced.excludedEnvVars",
+      "kind": "configuration_key",
+      "name": "advanced.excludedEnvVars",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2052",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2052
+    },
+    {
+      "id": "gemini:configuration_key:advanced.ignoreLocalEnv",
+      "kind": "configuration_key",
+      "name": "advanced.ignoreLocalEnv",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2061",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2061
+    },
+    {
+      "id": "gemini:configuration_key:advanced.bugCommand",
+      "kind": "configuration_key",
+      "name": "advanced.bugCommand",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2068",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2068
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemma",
+      "kind": "configuration_key",
+      "name": "experimental.gemma",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2074",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2074
+    },
+    {
+      "id": "gemini:configuration_key:experimental.voiceMode",
+      "kind": "configuration_key",
+      "name": "experimental.voiceMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2080",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2080
+    },
+    {
+      "id": "gemini:configuration_key:experimental.voice.activationMode",
+      "kind": "configuration_key",
+      "name": "experimental.voice.activationMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2086",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2086
+    },
+    {
+      "id": "gemini:configuration_key:experimental.voice.backend",
+      "kind": "configuration_key",
+      "name": "experimental.voice.backend",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2092",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2092
+    },
+    {
+      "id": "gemini:configuration_key:experimental.voice.whisperModel",
+      "kind": "configuration_key",
+      "name": "experimental.voice.whisperModel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2100",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2100
+    },
+    {
+      "id": "gemini:configuration_key:experimental.voice.stopGracePeriodMs",
+      "kind": "configuration_key",
+      "name": "experimental.voice.stopGracePeriodMs",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2107",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2107
+    },
+    {
+      "id": "gemini:configuration_key:experimental.adk.agentSessionNoninteractiveEnabled",
+      "kind": "configuration_key",
+      "name": "experimental.adk.agentSessionNoninteractiveEnabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2113",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2113
+    },
+    {
+      "id": "gemini:configuration_key:experimental.adk.agentSessionInteractiveEnabled",
+      "kind": "configuration_key",
+      "name": "experimental.adk.agentSessionInteractiveEnabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2119",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2119
+    },
+    {
+      "id": "gemini:configuration_key:experimental.adk.agentSessionSubagentEnabled",
+      "kind": "configuration_key",
+      "name": "experimental.adk.agentSessionSubagentEnabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2126",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2126
+    },
+    {
+      "id": "gemini:configuration_key:experimental.enableAgents",
+      "kind": "configuration_key",
+      "name": "experimental.enableAgents",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2133",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2133
+    },
+    {
+      "id": "gemini:configuration_key:experimental.worktrees",
+      "kind": "configuration_key",
+      "name": "experimental.worktrees",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2139",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2139
+    },
+    {
+      "id": "gemini:configuration_key:experimental.extensionManagement",
+      "kind": "configuration_key",
+      "name": "experimental.extensionManagement",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2145",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2145
+    },
+    {
+      "id": "gemini:configuration_key:experimental.extensionConfig",
+      "kind": "configuration_key",
+      "name": "experimental.extensionConfig",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2151",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2151
+    },
+    {
+      "id": "gemini:configuration_key:experimental.extensionRegistry",
+      "kind": "configuration_key",
+      "name": "experimental.extensionRegistry",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2157",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2157
+    },
+    {
+      "id": "gemini:configuration_key:experimental.extensionRegistryURI",
+      "kind": "configuration_key",
+      "name": "experimental.extensionRegistryURI",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2163",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2163
+    },
+    {
+      "id": "gemini:configuration_key:experimental.extensionReloading",
+      "kind": "configuration_key",
+      "name": "experimental.extensionReloading",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2170",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2170
+    },
+    {
+      "id": "gemini:configuration_key:experimental.useOSC52Paste",
+      "kind": "configuration_key",
+      "name": "experimental.useOSC52Paste",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2176",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2176
+    },
+    {
+      "id": "gemini:configuration_key:experimental.useOSC52Copy",
+      "kind": "configuration_key",
+      "name": "experimental.useOSC52Copy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2183",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2183
+    },
+    {
+      "id": "gemini:configuration_key:experimental.taskTracker",
+      "kind": "configuration_key",
+      "name": "experimental.taskTracker",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2190",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2190
+    },
+    {
+      "id": "gemini:configuration_key:experimental.modelSteering",
+      "kind": "configuration_key",
+      "name": "experimental.modelSteering",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2196",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2196
+    },
+    {
+      "id": "gemini:configuration_key:experimental.directWebFetch",
+      "kind": "configuration_key",
+      "name": "experimental.directWebFetch",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2202",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2202
+    },
+    {
+      "id": "gemini:configuration_key:experimental.dynamicModelConfiguration",
+      "kind": "configuration_key",
+      "name": "experimental.dynamicModelConfiguration",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2208",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2208
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemmaModelRouter.enabled",
+      "kind": "configuration_key",
+      "name": "experimental.gemmaModelRouter.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2215",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2215
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemmaModelRouter.autoStartServer",
+      "kind": "configuration_key",
+      "name": "experimental.gemmaModelRouter.autoStartServer",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2222",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2222
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemmaModelRouter.binaryPath",
+      "kind": "configuration_key",
+      "name": "experimental.gemmaModelRouter.binaryPath",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2229",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2229
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemmaModelRouter.classifier.host",
+      "kind": "configuration_key",
+      "name": "experimental.gemmaModelRouter.classifier.host",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2236",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2236
+    },
+    {
+      "id": "gemini:configuration_key:experimental.gemmaModelRouter.classifier.model",
+      "kind": "configuration_key",
+      "name": "experimental.gemmaModelRouter.classifier.model",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2242",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2242
+    },
+    {
+      "id": "gemini:configuration_key:experimental.stressTestProfile",
+      "kind": "configuration_key",
+      "name": "experimental.stressTestProfile",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2249",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2249
+    },
+    {
+      "id": "gemini:configuration_key:experimental.autoMemory",
+      "kind": "configuration_key",
+      "name": "experimental.autoMemory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2256",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2256
+    },
+    {
+      "id": "gemini:configuration_key:experimental.generalistProfile",
+      "kind": "configuration_key",
+      "name": "experimental.generalistProfile",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2265",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2265
+    },
+    {
+      "id": "gemini:configuration_key:experimental.powerUserProfile",
+      "kind": "configuration_key",
+      "name": "experimental.powerUserProfile",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2271",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2271
+    },
+    {
+      "id": "gemini:configuration_key:experimental.contextManagement",
+      "kind": "configuration_key",
+      "name": "experimental.contextManagement",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2277",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2277
+    },
+    {
+      "id": "gemini:configuration_key:experimental.topicUpdateNarration",
+      "kind": "configuration_key",
+      "name": "experimental.topicUpdateNarration",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2283",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2283
+    },
+    {
+      "id": "gemini:configuration_key:skills.enabled",
+      "kind": "configuration_key",
+      "name": "skills.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2289",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2289
+    },
+    {
+      "id": "gemini:configuration_key:skills.disabled",
+      "kind": "configuration_key",
+      "name": "skills.disabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2295",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2295
+    },
+    {
+      "id": "gemini:configuration_key:hooksConfig.enabled",
+      "kind": "configuration_key",
+      "name": "hooksConfig.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2302",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2302
+    },
+    {
+      "id": "gemini:configuration_key:hooksConfig.disabled",
+      "kind": "configuration_key",
+      "name": "hooksConfig.disabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2309",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2309
+    },
+    {
+      "id": "gemini:configuration_key:hooksConfig.notifications",
+      "kind": "configuration_key",
+      "name": "hooksConfig.notifications",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2315",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2315
+    },
+    {
+      "id": "gemini:configuration_key:hooks.BeforeTool",
+      "kind": "configuration_key",
+      "name": "hooks.BeforeTool",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2321",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2321
+    },
+    {
+      "id": "gemini:configuration_key:hooks.AfterTool",
+      "kind": "configuration_key",
+      "name": "hooks.AfterTool",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2327",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2327
+    },
+    {
+      "id": "gemini:configuration_key:hooks.BeforeAgent",
+      "kind": "configuration_key",
+      "name": "hooks.BeforeAgent",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2333",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2333
+    },
+    {
+      "id": "gemini:configuration_key:hooks.AfterAgent",
+      "kind": "configuration_key",
+      "name": "hooks.AfterAgent",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2339",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2339
+    },
+    {
+      "id": "gemini:configuration_key:hooks.Notification",
+      "kind": "configuration_key",
+      "name": "hooks.Notification",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2345",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2345
+    },
+    {
+      "id": "gemini:configuration_key:hooks.SessionStart",
+      "kind": "configuration_key",
+      "name": "hooks.SessionStart",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2351",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2351
+    },
+    {
+      "id": "gemini:configuration_key:hooks.SessionEnd",
+      "kind": "configuration_key",
+      "name": "hooks.SessionEnd",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2357",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2357
+    },
+    {
+      "id": "gemini:configuration_key:hooks.PreCompress",
+      "kind": "configuration_key",
+      "name": "hooks.PreCompress",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2363",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2363
+    },
+    {
+      "id": "gemini:configuration_key:hooks.BeforeModel",
+      "kind": "configuration_key",
+      "name": "hooks.BeforeModel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2369",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2369
+    },
+    {
+      "id": "gemini:configuration_key:hooks.AfterModel",
+      "kind": "configuration_key",
+      "name": "hooks.AfterModel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2375",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2375
+    },
+    {
+      "id": "gemini:configuration_key:hooks.BeforeToolSelection",
+      "kind": "configuration_key",
+      "name": "hooks.BeforeToolSelection",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2381",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2381
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.historyWindow.maxTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.historyWindow.maxTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2388",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2388
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.historyWindow.retainedTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.historyWindow.retainedTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2395",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2395
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.messageLimits.normalMaxTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.messageLimits.normalMaxTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2401",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2401
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.messageLimits.retainedMaxTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.messageLimits.retainedMaxTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2408",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2408
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.messageLimits.normalizationHeadRatio",
+      "kind": "configuration_key",
+      "name": "contextManagement.messageLimits.normalizationHeadRatio",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2415",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2415
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.tools.distillation.maxOutputTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.tools.distillation.maxOutputTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2422",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2422
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.tools.distillation.summarizationThresholdTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.tools.distillation.summarizationThresholdTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2429",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2429
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.tools.outputMasking.protectionThresholdTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.tools.outputMasking.protectionThresholdTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2437",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2437
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.tools.outputMasking.minPrunableThresholdTokens",
+      "kind": "configuration_key",
+      "name": "contextManagement.tools.outputMasking.minPrunableThresholdTokens",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2445",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2445
+    },
+    {
+      "id": "gemini:configuration_key:contextManagement.tools.outputMasking.protectLatestTurn",
+      "kind": "configuration_key",
+      "name": "contextManagement.tools.outputMasking.protectLatestTurn",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2452",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2452
+    },
+    {
+      "id": "gemini:configuration_key:admin.secureModeEnabled",
+      "kind": "configuration_key",
+      "name": "admin.secureModeEnabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2460",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2460
+    },
+    {
+      "id": "gemini:configuration_key:admin.extensions.enabled",
+      "kind": "configuration_key",
+      "name": "admin.extensions.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2466",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2466
+    },
+    {
+      "id": "gemini:configuration_key:admin.mcp.enabled",
+      "kind": "configuration_key",
+      "name": "admin.mcp.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2472",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2472
+    },
+    {
+      "id": "gemini:configuration_key:admin.mcp.config",
+      "kind": "configuration_key",
+      "name": "admin.mcp.config",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2477",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2477
+    },
+    {
+      "id": "gemini:configuration_key:admin.mcp.requiredConfig",
+      "kind": "configuration_key",
+      "name": "admin.mcp.requiredConfig",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2482",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2482
+    },
+    {
+      "id": "gemini:configuration_key:admin.skills.enabled",
+      "kind": "configuration_key",
+      "name": "admin.skills.enabled",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2487",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2487
+    },
+    {
+      "id": "gemini:configuration_key:mcpServers.<SERVER_NAME>",
+      "kind": "configuration_key",
+      "name": "mcpServers.<SERVER_NAME>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2513",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2513
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_API_KEY",
+      "kind": "environment_variable",
+      "name": "GEMINI_API_KEY",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2672",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2672
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_MODEL",
+      "kind": "environment_variable",
+      "name": "GEMINI_MODEL",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2678",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2678
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_CLI_TRUST_WORKSPACE",
+      "kind": "environment_variable",
+      "name": "GEMINI_CLI_TRUST_WORKSPACE",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2683",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2683
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_CLI_TRUSTED_FOLDERS_PATH",
+      "kind": "environment_variable",
+      "name": "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2687",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2687
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_CLI_IDE_PID",
+      "kind": "environment_variable",
+      "name": "GEMINI_CLI_IDE_PID",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2691",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2691
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_CLI_HOME",
+      "kind": "environment_variable",
+      "name": "GEMINI_CLI_HOME",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2696",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2696
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_CLI_SURFACE",
+      "kind": "environment_variable",
+      "name": "GEMINI_CLI_SURFACE",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2704",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2704
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_API_KEY",
+      "kind": "environment_variable",
+      "name": "GOOGLE_API_KEY",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2711",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2711
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_CLOUD_PROJECT",
+      "kind": "environment_variable",
+      "name": "GOOGLE_CLOUD_PROJECT",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2717",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2717
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_APPLICATION_CREDENTIALS",
+      "kind": "environment_variable",
+      "name": "GOOGLE_APPLICATION_CREDENTIALS",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2729",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2729
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_GENAI_API_VERSION",
+      "kind": "environment_variable",
+      "name": "GOOGLE_GENAI_API_VERSION",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2735",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2735
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_GEMINI_BASE_URL",
+      "kind": "environment_variable",
+      "name": "GOOGLE_GEMINI_BASE_URL",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2740",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2740
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_VERTEX_BASE_URL",
+      "kind": "environment_variable",
+      "name": "GOOGLE_VERTEX_BASE_URL",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2747",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2747
+    },
+    {
+      "id": "gemini:environment_variable:OTLP_GOOGLE_CLOUD_PROJECT",
+      "kind": "environment_variable",
+      "name": "OTLP_GOOGLE_CLOUD_PROJECT",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2755",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2755
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_ENABLED",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_ENABLED",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2759",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2759
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_TRACES_ENABLED",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_TRACES_ENABLED",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2763",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2763
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_TARGET",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_TARGET",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2767",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2767
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_OTLP_ENDPOINT",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_OTLP_ENDPOINT",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2770",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2770
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_OTLP_PROTOCOL",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_OTLP_PROTOCOL",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2773",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2773
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_OTLP_HEADERS",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_OTLP_HEADERS",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2776",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2776
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_LOG_PROMPTS",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_LOG_PROMPTS",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2781",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2781
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_OUTFILE",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_OUTFILE",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2785",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2785
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_TELEMETRY_USE_COLLECTOR",
+      "kind": "environment_variable",
+      "name": "GEMINI_TELEMETRY_USE_COLLECTOR",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2788",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2788
+    },
+    {
+      "id": "gemini:environment_variable:GOOGLE_CLOUD_LOCATION",
+      "kind": "environment_variable",
+      "name": "GOOGLE_CLOUD_LOCATION",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2792",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2792
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_SANDBOX",
+      "kind": "environment_variable",
+      "name": "GEMINI_SANDBOX",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2797",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2797
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_SYSTEM_MD",
+      "kind": "environment_variable",
+      "name": "GEMINI_SYSTEM_MD",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2800",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2800
+    },
+    {
+      "id": "gemini:environment_variable:GEMINI_WRITE_SYSTEM_MD",
+      "kind": "environment_variable",
+      "name": "GEMINI_WRITE_SYSTEM_MD",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2807",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2807
+    },
+    {
+      "id": "gemini:environment_variable:SEATBELT_PROFILE",
+      "kind": "environment_variable",
+      "name": "SEATBELT_PROFILE",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2812",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2812
+    },
+    {
+      "id": "gemini:environment_variable:NO_COLOR",
+      "kind": "environment_variable",
+      "name": "NO_COLOR",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2832",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2832
+    },
+    {
+      "id": "gemini:environment_variable:CLI_TITLE",
+      "kind": "environment_variable",
+      "name": "CLI_TITLE",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2834",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2834
+    },
+    {
+      "id": "gemini:environment_variable:CODE_ASSIST_ENDPOINT",
+      "kind": "environment_variable",
+      "name": "CODE_ASSIST_ENDPOINT",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2836",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2836
+    },
+    {
+      "id": "gemini:environment_variable:security.allowedEnvironmentVariables",
+      "kind": "environment_variable",
+      "name": "security.allowedEnvironmentVariables",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2872",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2872
+    },
+    {
+      "id": "gemini:environment_variable:security.blockedEnvironmentVariables",
+      "kind": "environment_variable",
+      "name": "security.blockedEnvironmentVariables",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2874",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2874
+    },
+    {
+      "id": "gemini:cli_flag:--acp",
+      "kind": "cli_flag",
+      "name": "--acp",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2891",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2891,
+      "syntax": "--acp"
+    },
+    {
+      "id": "gemini:cli_flag:--allowed-mcp-server-names",
+      "kind": "cli_flag",
+      "name": "--allowed-mcp-server-names",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2893",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2893,
+      "syntax": "--allowed-mcp-server-names"
+    },
+    {
+      "id": "gemini:cli_flag:--allowed-tools",
+      "kind": "cli_flag",
+      "name": "--allowed-tools",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2895",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2895,
+      "syntax": "--allowed-tools <tool1,tool2,...>"
+    },
+    {
+      "id": "gemini:cli_flag:--approval-mode",
+      "kind": "cli_flag",
+      "name": "--approval-mode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2899",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2899,
+      "syntax": "--approval-mode <mode>"
+    },
+    {
+      "id": "gemini:cli_flag:--debug",
+      "kind": "cli_flag",
+      "name": "--debug",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2912",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2912,
+      "syntax": "--debug"
+    },
+    {
+      "id": "gemini:cli_flag:--delete-session",
+      "kind": "cli_flag",
+      "name": "--delete-session",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2915",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2915,
+      "syntax": "--delete-session <identifier>"
+    },
+    {
+      "id": "gemini:cli_flag:--extensions",
+      "kind": "cli_flag",
+      "name": "--extensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2921",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2921,
+      "syntax": "--extensions <extension_name ...>"
+    },
+    {
+      "id": "gemini:cli_flag:--fake-responses",
+      "kind": "cli_flag",
+      "name": "--fake-responses",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2926",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2926,
+      "syntax": "--fake-responses"
+    },
+    {
+      "id": "gemini:cli_flag:--help",
+      "kind": "cli_flag",
+      "name": "--help",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2928",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2928,
+      "syntax": "--help"
+    },
+    {
+      "id": "gemini:cli_flag:--include-directories",
+      "kind": "cli_flag",
+      "name": "--include-directories",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2930",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2930,
+      "syntax": "--include-directories <dir1,dir2,...>"
+    },
+    {
+      "id": "gemini:cli_flag:--list-extensions",
+      "kind": "cli_flag",
+      "name": "--list-extensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2937",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2937,
+      "syntax": "--list-extensions"
+    },
+    {
+      "id": "gemini:cli_flag:--list-sessions",
+      "kind": "cli_flag",
+      "name": "--list-sessions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2939",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2939,
+      "syntax": "--list-sessions"
+    },
+    {
+      "id": "gemini:cli_flag:--model",
+      "kind": "cli_flag",
+      "name": "--model",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2944",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2944,
+      "syntax": "--model <model_name>"
+    },
+    {
+      "id": "gemini:cli_flag:--output-format",
+      "kind": "cli_flag",
+      "name": "--output-format",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2947",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2947,
+      "syntax": "--output-format <format>"
+    },
+    {
+      "id": "gemini:cli_flag:--prompt",
+      "kind": "cli_flag",
+      "name": "--prompt",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2956",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2956,
+      "syntax": "--prompt <your_prompt>"
+    },
+    {
+      "id": "gemini:cli_flag:--prompt-interactive",
+      "kind": "cli_flag",
+      "name": "--prompt-interactive",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2959",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2959,
+      "syntax": "--prompt-interactive <your_prompt>"
+    },
+    {
+      "id": "gemini:cli_flag:--record-responses",
+      "kind": "cli_flag",
+      "name": "--record-responses",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2964",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2964,
+      "syntax": "--record-responses"
+    },
+    {
+      "id": "gemini:cli_flag:--resume",
+      "kind": "cli_flag",
+      "name": "--resume",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2966",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2966,
+      "syntax": "--resume [session_id]"
+    },
+    {
+      "id": "gemini:cli_flag:--sandbox",
+      "kind": "cli_flag",
+      "name": "--sandbox",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2973",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2973,
+      "syntax": "--sandbox"
+    },
+    {
+      "id": "gemini:cli_flag:--screen-reader",
+      "kind": "cli_flag",
+      "name": "--screen-reader",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2975",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2975,
+      "syntax": "--screen-reader"
+    },
+    {
+      "id": "gemini:cli_flag:--version",
+      "kind": "cli_flag",
+      "name": "--version",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2978",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2978,
+      "syntax": "--version"
+    },
+    {
+      "id": "gemini:cli_flag:--yolo",
+      "kind": "cli_flag",
+      "name": "--yolo",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/configuration.md#L2980",
+      "source_path": "docs/reference/configuration.md",
+      "line": 2980,
+      "syntax": "--yolo"
+    },
+    {
+      "id": "gemini:interactive_command:/about",
+      "kind": "interactive_command",
+      "name": "/about",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L13",
+      "source_path": "docs/reference/commands.md",
+      "line": 13
+    },
+    {
+      "id": "gemini:interactive_documented_form:/about",
+      "kind": "interactive_documented_form",
+      "name": "/about",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L13",
+      "source_path": "docs/reference/commands.md",
+      "line": 13
+    },
+    {
+      "id": "gemini:interactive_command:/agents",
+      "kind": "interactive_command",
+      "name": "/agents",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L17",
+      "source_path": "docs/reference/commands.md",
+      "line": 17
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents",
+      "kind": "interactive_documented_form",
+      "name": "/agents",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L17",
+      "source_path": "docs/reference/commands.md",
+      "line": 17
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents list",
+      "kind": "interactive_documented_form",
+      "name": "/agents list",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L24",
+      "source_path": "docs/reference/commands.md",
+      "line": 24
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents reload",
+      "kind": "interactive_documented_form",
+      "name": "/agents reload",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L28",
+      "source_path": "docs/reference/commands.md",
+      "line": 28
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents enable <agent-name>",
+      "kind": "interactive_documented_form",
+      "name": "/agents enable <agent-name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L31",
+      "source_path": "docs/reference/commands.md",
+      "line": 31
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents disable <agent-name>",
+      "kind": "interactive_documented_form",
+      "name": "/agents disable <agent-name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L34",
+      "source_path": "docs/reference/commands.md",
+      "line": 34
+    },
+    {
+      "id": "gemini:interactive_documented_form:/agents config <agent-name>",
+      "kind": "interactive_documented_form",
+      "name": "/agents config <agent-name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L38",
+      "source_path": "docs/reference/commands.md",
+      "line": 38
+    },
+    {
+      "id": "gemini:interactive_command:/auth",
+      "kind": "interactive_command",
+      "name": "/auth",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L40",
+      "source_path": "docs/reference/commands.md",
+      "line": 40
+    },
+    {
+      "id": "gemini:interactive_documented_form:/auth",
+      "kind": "interactive_documented_form",
+      "name": "/auth",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L40",
+      "source_path": "docs/reference/commands.md",
+      "line": 40
+    },
+    {
+      "id": "gemini:interactive_command:/bug",
+      "kind": "interactive_command",
+      "name": "/bug",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L44",
+      "source_path": "docs/reference/commands.md",
+      "line": 44
+    },
+    {
+      "id": "gemini:interactive_documented_form:/bug",
+      "kind": "interactive_documented_form",
+      "name": "/bug",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L44",
+      "source_path": "docs/reference/commands.md",
+      "line": 44
+    },
+    {
+      "id": "gemini:interactive_command:/chat",
+      "kind": "interactive_command",
+      "name": "/chat",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L52",
+      "source_path": "docs/reference/commands.md",
+      "line": 52
+    },
+    {
+      "id": "gemini:interactive_documented_form:/chat",
+      "kind": "interactive_documented_form",
+      "name": "/chat",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L52",
+      "source_path": "docs/reference/commands.md",
+      "line": 52
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume",
+      "kind": "interactive_documented_form",
+      "name": "/resume",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L54",
+      "source_path": "docs/reference/commands.md",
+      "line": 54
+    },
+    {
+      "id": "gemini:interactive_documented_form:/cha",
+      "kind": "interactive_documented_form",
+      "name": "/cha",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L61",
+      "source_path": "docs/reference/commands.md",
+      "line": 61
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resu",
+      "kind": "interactive_documented_form",
+      "name": "/resu",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L61",
+      "source_path": "docs/reference/commands.md",
+      "line": 61
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume delete <tag>",
+      "kind": "interactive_documented_form",
+      "name": "/resume delete <tag>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L68",
+      "source_path": "docs/reference/commands.md",
+      "line": 68
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume list",
+      "kind": "interactive_documented_form",
+      "name": "/resume list",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L74",
+      "source_path": "docs/reference/commands.md",
+      "line": 74
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume resume <tag>",
+      "kind": "interactive_documented_form",
+      "name": "/resume resume <tag>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L80",
+      "source_path": "docs/reference/commands.md",
+      "line": 80
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume save <tag>",
+      "kind": "interactive_documented_form",
+      "name": "/resume save <tag>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L95",
+      "source_path": "docs/reference/commands.md",
+      "line": 95
+    },
+    {
+      "id": "gemini:interactive_documented_form:/chat share file.md",
+      "kind": "interactive_documented_form",
+      "name": "/chat share file.md",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L99",
+      "source_path": "docs/reference/commands.md",
+      "line": 99
+    },
+    {
+      "id": "gemini:interactive_documented_form:/chat share file.json",
+      "kind": "interactive_documented_form",
+      "name": "/chat share file.json",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L99",
+      "source_path": "docs/reference/commands.md",
+      "line": 99
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume share [filename]",
+      "kind": "interactive_documented_form",
+      "name": "/resume share [filename]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L100",
+      "source_path": "docs/reference/commands.md",
+      "line": 100
+    },
+    {
+      "id": "gemini:interactive_command:/clear",
+      "kind": "interactive_command",
+      "name": "/clear",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L102",
+      "source_path": "docs/reference/commands.md",
+      "line": 102
+    },
+    {
+      "id": "gemini:interactive_documented_form:/clear",
+      "kind": "interactive_documented_form",
+      "name": "/clear",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L102",
+      "source_path": "docs/reference/commands.md",
+      "line": 102
+    },
+    {
+      "id": "gemini:interactive_command:/commands",
+      "kind": "interactive_command",
+      "name": "/commands",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L112",
+      "source_path": "docs/reference/commands.md",
+      "line": 112
+    },
+    {
+      "id": "gemini:interactive_documented_form:/commands",
+      "kind": "interactive_documented_form",
+      "name": "/commands",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L112",
+      "source_path": "docs/reference/commands.md",
+      "line": 112
+    },
+    {
+      "id": "gemini:interactive_documented_form:/commands list",
+      "kind": "interactive_documented_form",
+      "name": "/commands list",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L120",
+      "source_path": "docs/reference/commands.md",
+      "line": 120
+    },
+    {
+      "id": "gemini:interactive_documented_form:/commands reload",
+      "kind": "interactive_documented_form",
+      "name": "/commands reload",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L126",
+      "source_path": "docs/reference/commands.md",
+      "line": 126
+    },
+    {
+      "id": "gemini:interactive_command:/compress",
+      "kind": "interactive_command",
+      "name": "/compress",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L128",
+      "source_path": "docs/reference/commands.md",
+      "line": 128
+    },
+    {
+      "id": "gemini:interactive_documented_form:/compress",
+      "kind": "interactive_documented_form",
+      "name": "/compress",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L128",
+      "source_path": "docs/reference/commands.md",
+      "line": 128
+    },
+    {
+      "id": "gemini:interactive_command:/copy",
+      "kind": "interactive_command",
+      "name": "/copy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L134",
+      "source_path": "docs/reference/commands.md",
+      "line": 134
+    },
+    {
+      "id": "gemini:interactive_documented_form:/copy",
+      "kind": "interactive_documented_form",
+      "name": "/copy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L134",
+      "source_path": "docs/reference/commands.md",
+      "line": 134
+    },
+    {
+      "id": "gemini:interactive_command:/directory",
+      "kind": "interactive_command",
+      "name": "/directory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L148",
+      "source_path": "docs/reference/commands.md",
+      "line": 148
+    },
+    {
+      "id": "gemini:interactive_documented_form:/directory",
+      "kind": "interactive_documented_form",
+      "name": "/directory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L148",
+      "source_path": "docs/reference/commands.md",
+      "line": 148
+    },
+    {
+      "id": "gemini:interactive_documented_form:/dir",
+      "kind": "interactive_documented_form",
+      "name": "/dir",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L148",
+      "source_path": "docs/reference/commands.md",
+      "line": 148
+    },
+    {
+      "id": "gemini:interactive_documented_form:/directory add <path1>,<path2>",
+      "kind": "interactive_documented_form",
+      "name": "/directory add <path1>,<path2>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L156",
+      "source_path": "docs/reference/commands.md",
+      "line": 156
+    },
+    {
+      "id": "gemini:interactive_documented_form:/directory add",
+      "kind": "interactive_documented_form",
+      "name": "/directory add",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L160",
+      "source_path": "docs/reference/commands.md",
+      "line": 160
+    },
+    {
+      "id": "gemini:interactive_documented_form:/directory show",
+      "kind": "interactive_documented_form",
+      "name": "/directory show",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L162",
+      "source_path": "docs/reference/commands.md",
+      "line": 162
+    },
+    {
+      "id": "gemini:interactive_command:/docs",
+      "kind": "interactive_command",
+      "name": "/docs",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L164",
+      "source_path": "docs/reference/commands.md",
+      "line": 164
+    },
+    {
+      "id": "gemini:interactive_documented_form:/docs",
+      "kind": "interactive_documented_form",
+      "name": "/docs",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L164",
+      "source_path": "docs/reference/commands.md",
+      "line": 164
+    },
+    {
+      "id": "gemini:interactive_command:/editor",
+      "kind": "interactive_command",
+      "name": "/editor",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L168",
+      "source_path": "docs/reference/commands.md",
+      "line": 168
+    },
+    {
+      "id": "gemini:interactive_documented_form:/editor",
+      "kind": "interactive_documented_form",
+      "name": "/editor",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L168",
+      "source_path": "docs/reference/commands.md",
+      "line": 168
+    },
+    {
+      "id": "gemini:interactive_command:/extensions",
+      "kind": "interactive_command",
+      "name": "/extensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L172",
+      "source_path": "docs/reference/commands.md",
+      "line": 172
+    },
+    {
+      "id": "gemini:interactive_documented_form:/extensions",
+      "kind": "interactive_documented_form",
+      "name": "/extensions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L172",
+      "source_path": "docs/reference/commands.md",
+      "line": 172
+    },
+    {
+      "id": "gemini:interactive_command:/help",
+      "kind": "interactive_command",
+      "name": "/help",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L198",
+      "source_path": "docs/reference/commands.md",
+      "line": 198
+    },
+    {
+      "id": "gemini:interactive_documented_form:/help",
+      "kind": "interactive_documented_form",
+      "name": "/help",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L198",
+      "source_path": "docs/reference/commands.md",
+      "line": 198
+    },
+    {
+      "id": "gemini:interactive_command:/hooks",
+      "kind": "interactive_command",
+      "name": "/hooks",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L203",
+      "source_path": "docs/reference/commands.md",
+      "line": 203
+    },
+    {
+      "id": "gemini:interactive_documented_form:/hooks",
+      "kind": "interactive_documented_form",
+      "name": "/hooks",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L203",
+      "source_path": "docs/reference/commands.md",
+      "line": 203
+    },
+    {
+      "id": "gemini:interactive_command:/ide",
+      "kind": "interactive_command",
+      "name": "/ide",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L219",
+      "source_path": "docs/reference/commands.md",
+      "line": 219
+    },
+    {
+      "id": "gemini:interactive_documented_form:/ide",
+      "kind": "interactive_documented_form",
+      "name": "/ide",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L219",
+      "source_path": "docs/reference/commands.md",
+      "line": 219
+    },
+    {
+      "id": "gemini:interactive_command:/init",
+      "kind": "interactive_command",
+      "name": "/init",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L232",
+      "source_path": "docs/reference/commands.md",
+      "line": 232
+    },
+    {
+      "id": "gemini:interactive_documented_form:/init",
+      "kind": "interactive_documented_form",
+      "name": "/init",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L232",
+      "source_path": "docs/reference/commands.md",
+      "line": 232
+    },
+    {
+      "id": "gemini:interactive_command:/mcp",
+      "kind": "interactive_command",
+      "name": "/mcp",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L239",
+      "source_path": "docs/reference/commands.md",
+      "line": 239
+    },
+    {
+      "id": "gemini:interactive_documented_form:/mcp",
+      "kind": "interactive_documented_form",
+      "name": "/mcp",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L239",
+      "source_path": "docs/reference/commands.md",
+      "line": 239
+    },
+    {
+      "id": "gemini:interactive_documented_form:/mcp auth <server-name>",
+      "kind": "interactive_documented_form",
+      "name": "/mcp auth <server-name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L245",
+      "source_path": "docs/reference/commands.md",
+      "line": 245
+    },
+    {
+      "id": "gemini:interactive_command:/memory",
+      "kind": "interactive_command",
+      "name": "/memory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L265",
+      "source_path": "docs/reference/commands.md",
+      "line": 265
+    },
+    {
+      "id": "gemini:interactive_documented_form:/memory",
+      "kind": "interactive_documented_form",
+      "name": "/memory",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L265",
+      "source_path": "docs/reference/commands.md",
+      "line": 265
+    },
+    {
+      "id": "gemini:interactive_command:/model",
+      "kind": "interactive_command",
+      "name": "/model",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L287",
+      "source_path": "docs/reference/commands.md",
+      "line": 287
+    },
+    {
+      "id": "gemini:interactive_documented_form:/model",
+      "kind": "interactive_documented_form",
+      "name": "/model",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L287",
+      "source_path": "docs/reference/commands.md",
+      "line": 287
+    },
+    {
+      "id": "gemini:interactive_documented_form:/model set <model-name> [--persist]",
+      "kind": "interactive_documented_form",
+      "name": "/model set <model-name> [--persist]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L295",
+      "source_path": "docs/reference/commands.md",
+      "line": 295
+    },
+    {
+      "id": "gemini:interactive_command:/permissions",
+      "kind": "interactive_command",
+      "name": "/permissions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L297",
+      "source_path": "docs/reference/commands.md",
+      "line": 297
+    },
+    {
+      "id": "gemini:interactive_documented_form:/permissions",
+      "kind": "interactive_documented_form",
+      "name": "/permissions",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L297",
+      "source_path": "docs/reference/commands.md",
+      "line": 297
+    },
+    {
+      "id": "gemini:interactive_documented_form:/permissions trust [<directory-path>]",
+      "kind": "interactive_documented_form",
+      "name": "/permissions trust [<directory-path>]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L303",
+      "source_path": "docs/reference/commands.md",
+      "line": 303
+    },
+    {
+      "id": "gemini:interactive_command:/plan",
+      "kind": "interactive_command",
+      "name": "/plan",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L305",
+      "source_path": "docs/reference/commands.md",
+      "line": 305
+    },
+    {
+      "id": "gemini:interactive_documented_form:/plan",
+      "kind": "interactive_documented_form",
+      "name": "/plan",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L305",
+      "source_path": "docs/reference/commands.md",
+      "line": 305
+    },
+    {
+      "id": "gemini:interactive_command:/policies",
+      "kind": "interactive_command",
+      "name": "/policies",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L315",
+      "source_path": "docs/reference/commands.md",
+      "line": 315
+    },
+    {
+      "id": "gemini:interactive_documented_form:/policies",
+      "kind": "interactive_documented_form",
+      "name": "/policies",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L315",
+      "source_path": "docs/reference/commands.md",
+      "line": 315
+    },
+    {
+      "id": "gemini:interactive_command:/privacy",
+      "kind": "interactive_command",
+      "name": "/privacy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L322",
+      "source_path": "docs/reference/commands.md",
+      "line": 322
+    },
+    {
+      "id": "gemini:interactive_documented_form:/privacy",
+      "kind": "interactive_documented_form",
+      "name": "/privacy",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L322",
+      "source_path": "docs/reference/commands.md",
+      "line": 322
+    },
+    {
+      "id": "gemini:interactive_command:/quit",
+      "kind": "interactive_command",
+      "name": "/quit",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L327",
+      "source_path": "docs/reference/commands.md",
+      "line": 327
+    },
+    {
+      "id": "gemini:interactive_documented_form:/quit",
+      "kind": "interactive_documented_form",
+      "name": "/quit",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L327",
+      "source_path": "docs/reference/commands.md",
+      "line": 327
+    },
+    {
+      "id": "gemini:interactive_documented_form:/exit",
+      "kind": "interactive_documented_form",
+      "name": "/exit",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L327",
+      "source_path": "docs/reference/commands.md",
+      "line": 327
+    },
+    {
+      "id": "gemini:interactive_documented_form:/quit --delete",
+      "kind": "interactive_documented_form",
+      "name": "/quit --delete",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L334",
+      "source_path": "docs/reference/commands.md",
+      "line": 334
+    },
+    {
+      "id": "gemini:interactive_documented_form:/exit --delete",
+      "kind": "interactive_documented_form",
+      "name": "/exit --delete",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L334",
+      "source_path": "docs/reference/commands.md",
+      "line": 334
+    },
+    {
+      "id": "gemini:interactive_command:/restore",
+      "kind": "interactive_command",
+      "name": "/restore",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L336",
+      "source_path": "docs/reference/commands.md",
+      "line": 336
+    },
+    {
+      "id": "gemini:interactive_documented_form:/restore",
+      "kind": "interactive_documented_form",
+      "name": "/restore",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L336",
+      "source_path": "docs/reference/commands.md",
+      "line": 336
+    },
+    {
+      "id": "gemini:interactive_documented_form:/restore [tool_call_id]",
+      "kind": "interactive_documented_form",
+      "name": "/restore [tool_call_id]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L342",
+      "source_path": "docs/reference/commands.md",
+      "line": 342
+    },
+    {
+      "id": "gemini:interactive_command:/rewind",
+      "kind": "interactive_command",
+      "name": "/rewind",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L347",
+      "source_path": "docs/reference/commands.md",
+      "line": 347
+    },
+    {
+      "id": "gemini:interactive_documented_form:/rewind",
+      "kind": "interactive_documented_form",
+      "name": "/rewind",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L347",
+      "source_path": "docs/reference/commands.md",
+      "line": 347
+    },
+    {
+      "id": "gemini:interactive_command:/resume",
+      "kind": "interactive_command",
+      "name": "/resume",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L358",
+      "source_path": "docs/reference/commands.md",
+      "line": 358
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume save",
+      "kind": "interactive_documented_form",
+      "name": "/resume save",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L365",
+      "source_path": "docs/reference/commands.md",
+      "line": 365
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume resume",
+      "kind": "interactive_documented_form",
+      "name": "/resume resume",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L366",
+      "source_path": "docs/reference/commands.md",
+      "line": 366
+    },
+    {
+      "id": "gemini:interactive_documented_form:/resume checkpoints ...",
+      "kind": "interactive_documented_form",
+      "name": "/resume checkpoints ...",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L392",
+      "source_path": "docs/reference/commands.md",
+      "line": 392
+    },
+    {
+      "id": "gemini:interactive_command:/settings",
+      "kind": "interactive_command",
+      "name": "/settings",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L395",
+      "source_path": "docs/reference/commands.md",
+      "line": 395
+    },
+    {
+      "id": "gemini:interactive_documented_form:/settings",
+      "kind": "interactive_documented_form",
+      "name": "/settings",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L395",
+      "source_path": "docs/reference/commands.md",
+      "line": 395
+    },
+    {
+      "id": "gemini:interactive_command:/shells",
+      "kind": "interactive_command",
+      "name": "/shells",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L410",
+      "source_path": "docs/reference/commands.md",
+      "line": 410
+    },
+    {
+      "id": "gemini:interactive_documented_form:/shells",
+      "kind": "interactive_documented_form",
+      "name": "/shells",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L410",
+      "source_path": "docs/reference/commands.md",
+      "line": 410
+    },
+    {
+      "id": "gemini:interactive_documented_form:/bashes",
+      "kind": "interactive_documented_form",
+      "name": "/bashes",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L410",
+      "source_path": "docs/reference/commands.md",
+      "line": 410
+    },
+    {
+      "id": "gemini:interactive_command:/setup-github",
+      "kind": "interactive_command",
+      "name": "/setup-github",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L415",
+      "source_path": "docs/reference/commands.md",
+      "line": 415
+    },
+    {
+      "id": "gemini:interactive_command:/skills",
+      "kind": "interactive_command",
+      "name": "/skills",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L420",
+      "source_path": "docs/reference/commands.md",
+      "line": 420
+    },
+    {
+      "id": "gemini:interactive_documented_form:/skills",
+      "kind": "interactive_documented_form",
+      "name": "/skills",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L420",
+      "source_path": "docs/reference/commands.md",
+      "line": 420
+    },
+    {
+      "id": "gemini:interactive_documented_form:/skills disable <name>",
+      "kind": "interactive_documented_form",
+      "name": "/skills disable <name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L427",
+      "source_path": "docs/reference/commands.md",
+      "line": 427
+    },
+    {
+      "id": "gemini:interactive_documented_form:/skills enable <name>",
+      "kind": "interactive_documented_form",
+      "name": "/skills enable <name>",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L430",
+      "source_path": "docs/reference/commands.md",
+      "line": 430
+    },
+    {
+      "id": "gemini:interactive_command:/stats",
+      "kind": "interactive_command",
+      "name": "/stats",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L438",
+      "source_path": "docs/reference/commands.md",
+      "line": 438
+    },
+    {
+      "id": "gemini:interactive_documented_form:/stats",
+      "kind": "interactive_documented_form",
+      "name": "/stats",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L438",
+      "source_path": "docs/reference/commands.md",
+      "line": 438
+    },
+    {
+      "id": "gemini:interactive_documented_form:/stats heatmap [today|yesterday|YYYY-MM-DD]",
+      "kind": "interactive_documented_form",
+      "name": "/stats heatmap [today|yesterday|YYYY-MM-DD]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L454",
+      "source_path": "docs/reference/commands.md",
+      "line": 454
+    },
+    {
+      "id": "gemini:interactive_command:/terminal-setup",
+      "kind": "interactive_command",
+      "name": "/terminal-setup",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L456",
+      "source_path": "docs/reference/commands.md",
+      "line": 456
+    },
+    {
+      "id": "gemini:interactive_command:/theme",
+      "kind": "interactive_command",
+      "name": "/theme",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L461",
+      "source_path": "docs/reference/commands.md",
+      "line": 461
+    },
+    {
+      "id": "gemini:interactive_documented_form:/theme",
+      "kind": "interactive_documented_form",
+      "name": "/theme",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L461",
+      "source_path": "docs/reference/commands.md",
+      "line": 461
+    },
+    {
+      "id": "gemini:interactive_command:/tools",
+      "kind": "interactive_command",
+      "name": "/tools",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L466",
+      "source_path": "docs/reference/commands.md",
+      "line": 466
+    },
+    {
+      "id": "gemini:interactive_documented_form:/tools",
+      "kind": "interactive_documented_form",
+      "name": "/tools",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L466",
+      "source_path": "docs/reference/commands.md",
+      "line": 466
+    },
+    {
+      "id": "gemini:interactive_documented_form:/tools [desc]",
+      "kind": "interactive_documented_form",
+      "name": "/tools [desc]",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L470",
+      "source_path": "docs/reference/commands.md",
+      "line": 470
+    },
+    {
+      "id": "gemini:interactive_command:/upgrade",
+      "kind": "interactive_command",
+      "name": "/upgrade",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L478",
+      "source_path": "docs/reference/commands.md",
+      "line": 478
+    },
+    {
+      "id": "gemini:interactive_documented_form:/upgrade",
+      "kind": "interactive_documented_form",
+      "name": "/upgrade",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L478",
+      "source_path": "docs/reference/commands.md",
+      "line": 478
+    },
+    {
+      "id": "gemini:interactive_command:/vim",
+      "kind": "interactive_command",
+      "name": "/vim",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L484",
+      "source_path": "docs/reference/commands.md",
+      "line": 484
+    },
+    {
+      "id": "gemini:interactive_documented_form:/vim",
+      "kind": "interactive_documented_form",
+      "name": "/vim",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/reference/commands.md#L484",
+      "source_path": "docs/reference/commands.md",
+      "line": 484
+    },
+    {
+      "id": "gemini:acp_sdk_method:initialize",
+      "kind": "acp_sdk_method",
+      "name": "initialize",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L40",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 40,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:authenticate",
+      "kind": "acp_sdk_method",
+      "name": "authenticate",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L106",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 106,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:newSession",
+      "kind": "acp_sdk_method",
+      "name": "newSession",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L177",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 177,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:loadSession",
+      "kind": "acp_sdk_method",
+      "name": "loadSession",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L183",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 183,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:cancel",
+      "kind": "acp_sdk_method",
+      "name": "cancel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L189",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 189,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:prompt",
+      "kind": "acp_sdk_method",
+      "name": "prompt",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L200",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 200,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:setSessionMode",
+      "kind": "acp_sdk_method",
+      "name": "setSessionMode",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L211",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 211,
+      "stability": "capability_negotiated"
+    },
+    {
+      "id": "gemini:acp_sdk_method:unstable_setSessionModel",
+      "kind": "acp_sdk_method",
+      "name": "unstable_setSessionModel",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/packages/cli/src/acp/acpRpcDispatcher.ts#L224",
+      "source_path": "packages/cli/src/acp/acpRpcDispatcher.ts",
+      "line": 224,
+      "stability": "unstable"
+    },
+    {
+      "id": "gemini:headless_event:error",
+      "kind": "headless_event",
+      "name": "error",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L22",
+      "source_path": "docs/cli/headless.md",
+      "line": 22
+    },
+    {
+      "id": "gemini:headless_event:init",
+      "kind": "headless_event",
+      "name": "init",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L29",
+      "source_path": "docs/cli/headless.md",
+      "line": 29
+    },
+    {
+      "id": "gemini:headless_event:message",
+      "kind": "headless_event",
+      "name": "message",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L30",
+      "source_path": "docs/cli/headless.md",
+      "line": 30
+    },
+    {
+      "id": "gemini:headless_event:tool_use",
+      "kind": "headless_event",
+      "name": "tool_use",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L31",
+      "source_path": "docs/cli/headless.md",
+      "line": 31
+    },
+    {
+      "id": "gemini:headless_event:tool_result",
+      "kind": "headless_event",
+      "name": "tool_result",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L32",
+      "source_path": "docs/cli/headless.md",
+      "line": 32
+    },
+    {
+      "id": "gemini:headless_event:result",
+      "kind": "headless_event",
+      "name": "result",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L34",
+      "source_path": "docs/cli/headless.md",
+      "line": 34
+    },
+    {
+      "id": "gemini:exit_code:0",
+      "kind": "exit_code",
+      "name": "0",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L42",
+      "source_path": "docs/cli/headless.md",
+      "line": 42
+    },
+    {
+      "id": "gemini:exit_code:1",
+      "kind": "exit_code",
+      "name": "1",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L43",
+      "source_path": "docs/cli/headless.md",
+      "line": 43
+    },
+    {
+      "id": "gemini:exit_code:42",
+      "kind": "exit_code",
+      "name": "42",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L44",
+      "source_path": "docs/cli/headless.md",
+      "line": 44
+    },
+    {
+      "id": "gemini:exit_code:53",
+      "kind": "exit_code",
+      "name": "53",
+      "evidence": "official_repository_snapshot",
+      "source": "https://github.com/google-gemini/gemini-cli/blob/1930f25394c4b6338b64ffdb43083fca41614798/docs/cli/headless.md#L45",
+      "source_path": "docs/cli/headless.md",
+      "line": 45
+    }
+  ],
+  "counts": {
+    "acp_sdk_method": 8,
+    "cli_flag": 22,
+    "configuration_key": 215,
+    "environment_variable": 33,
+    "exit_code": 4,
+    "headless_event": 6,
+    "interactive_command": 38,
+    "interactive_documented_form": 71
+  },
+  "gaps": [
+    "No CLI installed or runtime exercised",
+    "npm latest 0.67.0 differs from repository nightly",
+    "ACP prose references removed acpClient.ts and puts MCP parameters in initialize; fixed source uses newSession/loadSession",
+    "Auth guide individual-account claims conflict with current README and transition notice",
+    "Google GenAI full declarations not archived; API SDK only boundary reference"
+  ]
+}

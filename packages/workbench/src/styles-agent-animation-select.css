@@ -1,0 +1,6 @@
+.agent-animation-choice { display:flex; align-items:center; gap:14px; min-width:0; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--paper-2); }
+.agent-animation-preview { flex:0 0 64px; width:64px; height:64px; overflow:hidden; border-radius:50%; }
+.agent-animation-content { flex:1; min-width:0; }
+.agent-animation-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; margin-top:3px; color:var(--ink-3); font-size:12px; }
+.agent-animation-foot > span { min-width:0; overflow-wrap:anywhere; }
+@media(max-width:600px) { .agent-animation-choice { gap:10px; padding:10px; } .agent-animation-preview { flex-basis:52px; width:52px; height:52px; } .agent-animation-preview > * { transform:scale(.8125); transform-origin:top left; } }

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "provider": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "codex",
+        "dsh",
+        "antigravity"
+      ]
+    },
+    "native_tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "execution_node": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "native_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent_native_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "native_id"
+      ],
+      "additionalProperties": false
+    },
+    "input": {}
+  },
+  "required": [
+    "idempotency_key",
+    "provider",
+    "native_tool",
+    "execution_node",
+    "input"
+  ],
+  "additionalProperties": false
+}

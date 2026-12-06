@@ -1,0 +1,22 @@
+.msg-user-meta { display:flex; align-items:center; justify-content:flex-end; gap:9px; min-height:28px; }
+.msg-user-meta .msg-edit,.msg-user-meta .msg-rewind { width:28px; height:28px; padding:4px; color:var(--ink-3); border:0; background:transparent; border-radius:7px; }
+.msg-user-meta .msg-edit:hover,.msg-user-meta .msg-edit:focus-visible,
+.msg-user-meta .msg-rewind:hover,.msg-user-meta .msg-rewind:focus-visible { color:var(--ink); background:var(--paper-3); }
+.msg-user-meta .msg-edit:disabled,.msg-user-meta .msg-rewind:disabled { opacity:.4; }
+.conversation-edit-banner { display:grid; gap:6px; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--paper-2); }
+.conversation-edit-head { display:flex; align-items:center; gap:10px; min-height:26px; font-size:12px; }
+.conversation-edit-head > b { flex:none; color:var(--ink); font-weight:600; }
+.conversation-edit-hint { flex:1; min-width:0; color:var(--ink-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.conversation-edit-head kbd { margin-left:6px; padding:0 4px; border:1px solid var(--line); border-radius:4px; color:var(--ink-3); font:inherit; font-size:11px; }
+.conversation-edit-files { display:flex; flex-wrap:wrap; gap:6px; margin:0; padding:0; list-style:none; }
+.conversation-edit-files li { display:flex; align-items:center; gap:6px; max-width:240px; padding:2px 4px 2px 9px; border:1px solid var(--line); border-radius:7px; background:var(--paper); }
+.conversation-edit-files a { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.conversation-edit-files small { flex:none; color:var(--ink-3); font-size: 12px; }
+.conversation-versions { display:flex; align-items:center; gap:8px; flex:none; }
+.conversation-versions > .btn { font-size: 12px; padding:5px 9px; }
+.conversation-version-list { display:grid; gap:6px; margin:0; padding:0; list-style:none; }
+.conversation-version-list > li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.conversation-version-list .version-copy { min-width:0; display:grid; gap:3px; }
+.version-copy b { font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.version-copy small { color:var(--ink-3); font-size: 12px; }
+@media (max-width:600px) { .conversation-versions { margin-left:auto; } .conversation-edit-hint { white-space:normal; } }

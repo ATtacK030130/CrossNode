@@ -1,0 +1,13 @@
+[package]
+name = "crossnode-file-picker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[profile.release]
+panic = "abort"
+strip = true

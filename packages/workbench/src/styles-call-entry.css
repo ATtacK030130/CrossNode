@@ -1,0 +1,137 @@
+/* Collaborator capsules inside a user bubble, and one fixed two-line entry per call in the
+   conversation. The entry sits on the text column: avatar on the reply's left edge, actions on
+   the bubble's right edge, no box of its own, and its height never changes while it runs. */
+.call-segments { display: grid; gap: 4px; min-width: 0; }
+.msg-user-bubble > :not(:empty) + .call-segments { margin-top: 4px; }
+.call-segment { min-width: 0; }
+.call-segment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.call-segment[data-clamped='1'] .call-segment-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.call-segment-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: 400 12px var(--sans);
+  cursor: pointer;
+}
+.call-segment-toggle:hover { color: var(--ink); }
+.call-segment .message-attachments { margin-top: 6px; }
+
+.call-batch { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.call-entries { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+.call-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  border-radius: 6px;
+  container-type: inline-size;
+}
+.call-entry-open {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.call-entry-open:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 4px; }
+.call-entry-text { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.call-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 13px/19px var(--sans);
+}
+.call-entry-head b {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.call-entry-meta {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.call-entry-meta .msg-time { color: inherit; font: inherit; }
+.call-entry-line {
+  display: block;
+  overflow: hidden;
+  color: var(--ink-2);
+  font: 13px/19px var(--sans);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.call-entry-open:hover .call-entry-line { color: var(--ink); }
+.call-entry[data-state='running'] .call-entry-line,
+.call-entry[data-state='stopped'] .call-entry-line { color: var(--ink-3); }
+.call-entry[data-state='failed'] .call-entry-meta,
+.call-entry[data-state='failed'] .call-entry-line { color: var(--brick); }
+.call-entry-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--persimmon);
+  vertical-align: 1px;
+  animation: call-entry-breathe 1.2s ease-in-out infinite;
+}
+.call-entry-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--moss); }
+.call-entry-dot[data-tone='bad'] { background: var(--brick); }
+.call-entry-more { color: var(--ink-3); font: 400 12px var(--sans); white-space: nowrap; }
+.call-entry-open:hover .call-entry-more { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.call-entry-stop {
+  flex: none;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 12px var(--sans);
+  cursor: pointer;
+}
+.call-entry-stop:hover:not(:disabled) { color: var(--brick); text-decoration: underline; text-underline-offset: 3px; }
+.call-entry-stop:disabled { cursor: default; opacity: 0.5; }
+@container (max-width: 300px) {
+  .call-entry-more,
+  .call-entry-sync { display: none; }
+}
+
+/* A collaborator just finished, or the Owner asked where a call was sent from. */
+.call-entry[data-call-flash='1'] { animation: call-entry-flash 1700ms ease-out; }
+@keyframes call-entry-flash {
+  0%,
+  30% { outline: 2px solid color-mix(in srgb, var(--persimmon) 55%, transparent); outline-offset: 6px; }
+  100% { outline: 2px solid transparent; outline-offset: 6px; }
+}
+@keyframes call-entry-breathe { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .call-entry-pulse { animation: none; }
+  .call-entry[data-call-flash='1'] {
+    animation: none;
+    outline: 2px solid color-mix(in srgb, var(--persimmon) 45%, transparent);
+    outline-offset: 6px;
+  }
+}

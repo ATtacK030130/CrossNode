@@ -1,0 +1,239 @@
+/* Claude-desktop style sidebar: one left axis across actions, folders and sessions. */
+.rail:has(.workspace-conversation-list .chat-folders) > .psw {
+  display: none;
+}
+
+.chat-list-top {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.chat-list .chat-list-new .btn,
+.chat-list .chat-list-search,
+.chat-list-open-project {
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.chat-list-open-project {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 400;
+  text-decoration: none;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.chat-list-open-project svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.chat-list-open-project:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.chat-list-open-project:hover svg {
+  color: var(--ink-2);
+}
+
+.chat-list-open-project:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-list-divider {
+  flex: none;
+  height: 1px;
+  margin: 6px 8px 8px;
+  background: var(--line);
+  opacity: 0.72;
+}
+
+.chat-list-body.chat-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 8px;
+}
+
+.chat-folder-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  border-radius: 7px;
+}
+
+.chat-folder-head:hover,
+.chat-folder[data-menu-open='1'] > .chat-folder-head {
+  background: var(--hover);
+}
+
+.chat-folder-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.chat-folder-head:hover .chat-folder-toggle,
+.chat-folder-head:focus-within .chat-folder-toggle,
+.chat-folder[data-menu-open='1'] > .chat-folder-head .chat-folder-toggle {
+  padding-inline-end: 74px;
+  color: var(--ink-2);
+}
+
+.chat-folder-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-folder-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  min-width: 0;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-folder-chev {
+  flex: none;
+  color: currentColor;
+  opacity: 0.78;
+  transform: rotate(0deg);
+  transition: transform 0.14s var(--ease), opacity 0.12s ease;
+}
+
+.chat-folder[data-expanded='1'] > .chat-folder-head .chat-folder-chev {
+  transform: rotate(90deg);
+}
+
+.chat-folder-closed {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.chat-folder-unread {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent, #d97757);
+  color: #fff;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Actions overlay on hover/focus without shrinking project names at rest. */
+.chat-folder-actions {
+  position: absolute;
+  inset-inline-end: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.chat-folder-head:hover .chat-folder-actions,
+.chat-folder-head:focus-within .chat-folder-actions,
+.chat-folder[data-menu-open='1'] .chat-folder-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-folder-act,
+.chat-folder-actions .project-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.chat-folder-act:hover:not(:disabled),
+.chat-folder-actions .project-more:hover:not(:disabled),
+.chat-folder-act[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.chat-folder-act:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.chat-folder-body {
+  padding: 3px 0 10px;
+}
+
+.chat-folder:not(:last-child) > .chat-folder-body:has(.chat-tree-fold-btn, > .btn) {
+  padding-bottom: 16px;
+}
+
+.chat-folder:last-child > .chat-folder-body {
+  padding-bottom: 2px;
+}
+
+/* Rows of other projects are links; they must look exactly like the current project's rows. */
+.chat-folder-body a.li,
+.chat-folder-body a.li:hover,
+.chat-folder-body a.li:visited {
+  color: inherit;
+  text-decoration: none;
+}
+
+.chat-folder-none {
+  margin: 0;
+  padding: 5px 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.chat-folder-body .btn {
+  margin-top: 2px;
+}
+
+@media (hover: none) {
+  .chat-folder-toggle {
+    padding-inline-end: 74px;
+  }
+
+  .chat-folder-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

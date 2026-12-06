@@ -1,0 +1,142 @@
+.agy-relogin-banner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper-2, var(--paper)) 92%, rgba(217, 119, 6, 0.14));
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.agy-relogin-banner[data-state='starting'],
+.agy-relogin-banner[data-state='verifying'] {
+  border-color: rgba(37, 99, 235, 0.38);
+  background: color-mix(in srgb, var(--paper-2, var(--paper)) 92%, rgba(37, 99, 235, 0.12));
+}
+
+.agy-relogin-banner[data-state='succeeded'] {
+  border-color: rgba(22, 163, 74, 0.42);
+  background: color-mix(in srgb, var(--paper-2, var(--paper)) 92%, rgba(22, 163, 74, 0.14));
+}
+
+.agy-relogin-banner[data-state='failed'] {
+  border-color: rgba(220, 38, 38, 0.42);
+  background: color-mix(in srgb, var(--paper-2, var(--paper)) 92%, rgba(220, 38, 38, 0.12));
+}
+
+.agy-relogin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.agy-relogin-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.agy-relogin-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent, #2563eb) 25%, transparent);
+  border-top-color: var(--accent, #2563eb);
+  animation: agy-relogin-spin 0.8s linear infinite;
+}
+
+@keyframes agy-relogin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agy-relogin-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.agy-relogin-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.agy-relogin-banner[data-state='failed'] .agy-relogin-copy strong {
+  color: var(--danger, #dc2626);
+}
+
+.agy-relogin-banner[data-state='succeeded'] .agy-relogin-copy strong {
+  color: var(--ok, #15803d);
+}
+
+.agy-relogin-copy span {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.agy-relogin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-relogin-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--accent, #2563eb);
+  text-decoration: none;
+}
+
+.agy-relogin-link:hover {
+  text-decoration: underline;
+  background: var(--bg);
+}
+
+.agy-relogin-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agy-relogin-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 12px/1 var(--mono);
+}
+
+.agy-relogin-input:focus {
+  outline: 2px solid var(--accent, #4285f4);
+  outline-offset: -1px;
+}
+
+.agy-relogin-input:disabled {
+  opacity: 0.65;
+}
+
+.agy-relogin-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger, #dc2626);
+}

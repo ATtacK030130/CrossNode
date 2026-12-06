@@ -1,0 +1,28 @@
+.native-permission-trigger { gap:5px; }
+/* A model/effort save briefly disables this; only dim it if the save is actually slow, and undim at once. */
+.chat-composer-toolbar .native-permission-trigger:disabled { transition:all 120ms ease 350ms; }
+.native-permission-trigger > svg { color:var(--ink-3); }
+/* Plan mode: refined gradient lettering instead of a tinted pill. */
+.native-permission-trigger[data-mode="plan"] { color:var(--cmd-ink); font-weight:600; letter-spacing:.01em; }
+.native-permission-trigger[data-mode="plan"] > .native-permission-label { background:var(--cmd-grad); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+.native-permission-trigger[data-mode="plan"] > svg { color:var(--cmd-ink); opacity:.75; }
+.native-permission-popover { position:fixed; z-index:180; box-sizing:border-box; width:304px; max-width:calc(100vw - 16px); padding:6px; overflow-y:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:12px; background:var(--paper); color:var(--ink); box-shadow:0 12px 32px -12px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.05); }
+.native-permission-inline { max-width:480px; }
+.native-permission-heading { padding:4px 9px 5px; color:var(--ink-3); font-size: 12px; font-weight:500; line-height:1.5; }
+.native-permission-row { display:flex; align-items:center; gap:10px; width:100%; border:0; border-radius:8px; padding:7px 9px; margin:0; background:transparent; color:var(--ink); text-align:left; font:inherit; cursor:pointer; }
+.native-permission-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.native-permission-name { font-size:13px; font-weight:500; line-height:1.35; }
+.native-permission-description { display:block; font-size: 12px; line-height:1.4; color:var(--ink-3); overflow-wrap:anywhere; }
+.native-permission-check { flex:none; width:17px; display:flex; align-items:center; justify-content:center; color:#2563eb; }
+:root[data-theme="dark"] .native-permission-check { color:#60a5fa; }
+.native-permission-row:disabled { opacity:.5; cursor:default; }
+.native-permission-row:focus-visible,.native-permission-more:focus-visible { outline:none; background:var(--paper-2); box-shadow:inset 0 0 0 1px var(--line-2); }
+.native-permission-row:active:not(:disabled),.native-permission-more:active:not(:disabled) { background:var(--paper-2); }
+.native-permission-more { width:100%; display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 9px 5px; margin:4px 0 0; border:0; border-top:1px solid var(--line); border-radius:0 0 7px 7px; background:transparent; color:var(--ink-3); font:inherit; font-size: 12px; text-align:left; cursor:pointer; }
+.native-permission-more .is-expanded { transform:rotate(180deg); }
+.native-permission-footnote { margin:4px 9px 3px; font-size: 12px; line-height:1.4; color:var(--ink-3); }
+.native-permission-divider { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+.native-permission-application { margin:7px 9px; padding:7px 9px; border:1px solid var(--line); border-radius:7px; color:var(--ink-2); font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+@media (hover:hover) and (pointer:fine) {
+  .native-permission-row:hover:not(:disabled),.native-permission-more:hover { background:var(--paper-2); }
+}

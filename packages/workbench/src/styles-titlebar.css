@@ -1,0 +1,584 @@
+/* ---------- Unified 40px AppTitlebar & Crossnode Drafting-Key Window Controls ----------
+   Graphite Dispatch Desk aesthetic: calm neutral top chrome, 1px hairline separation,
+   portal-hosted conversation header + right dock tools, and bespoke pixel-aligned window controls. */
+
+:root {
+  --rail-w: 248px;
+  --app-titlebar-h: 0px;
+}
+
+:root:has(.app-titlebar) {
+  --app-titlebar-h: 40px;
+}
+
+.app {
+  --rail-w: 248px;
+  --app-titlebar-h: 40px;
+  grid-template-columns: var(--rail-w, 248px) minmax(0, 1fr);
+  grid-template-rows: var(--app-titlebar-h, 40px) minmax(0, 1fr);
+}
+
+.app:not(:has(> .app-titlebar)) {
+  --app-titlebar-h: 0px;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.app > .app-titlebar {
+  grid-column: 1 / -1;
+}
+
+/* ---------- Titlebar chrome ---------- */
+.app-titlebar {
+  position: relative;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  height: var(--app-titlebar-h, 40px);
+  min-height: var(--app-titlebar-h, 40px);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+.boot-titlebar {
+  pointer-events: none;
+}
+
+/* ---------- Top-edge resize strips (frameless desktop window) ---------- */
+.app-titlebar-resize-n {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  z-index: 5;
+  cursor: ns-resize;
+}
+
+.app-titlebar-resize-nw {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 8px;
+  height: 6px;
+  z-index: 6;
+  cursor: nwse-resize;
+}
+
+.app-titlebar-resize-ne {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 6px;
+  z-index: 6;
+  cursor: nesw-resize;
+}
+
+/* ---------- Left zone: brand + sidebar toggle ---------- */
+.app-titlebar-left {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 100%;
+  padding: 0 8px 0 12px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+@media (min-width: 821px) {
+  .app-titlebar-left[data-rail-open='true'] {
+    width: var(--rail-w, 248px);
+    flex: 0 0 var(--rail-w, 248px);
+  }
+
+  .app-titlebar-left[data-rail-open='false'] {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 0 4px 0 12px;
+  }
+
+  .app[data-rail-collapsed='true'] {
+    --rail-w: 0px;
+  }
+
+  .app[data-rail-collapsed='true'] > .rail {
+    width: 0;
+    min-width: 0;
+    padding: 0;
+    border-right-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .app[data-rail-collapsed='true'] ~ .tray {
+    left: 16px;
+  }
+}
+
+.app-titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 13.5px/1 var(--sans);
+  letter-spacing: -0.015em;
+  flex: none;
+  transition: background-color 120ms var(--ease);
+}
+
+button.app-titlebar-brand {
+  cursor: pointer;
+}
+
+button.app-titlebar-brand:hover {
+  background: var(--hover);
+}
+
+.app-titlebar-brand svg {
+  flex: none;
+}
+
+.app-titlebar-rail-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease), transform 100ms var(--ease);
+}
+
+.app-titlebar-rail-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.app-titlebar-rail-toggle:active {
+  transform: scale(0.95);
+}
+
+.app-titlebar-rail-toggle[aria-expanded='false'] {
+  color: var(--ink-2);
+}
+
+/* ---------- Center zone: portal-hosted conversation header + drag handle ---------- */
+.app-titlebar-center {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 6px 0 12px;
+  overflow: visible;
+}
+
+.app-titlebar-center-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  overflow: visible;
+}
+
+.app-titlebar-center-lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: visible;
+}
+
+.app-titlebar-drag-spacer {
+  flex: 1 1 16px;
+  min-width: 12px;
+  align-self: stretch;
+}
+
+.app-titlebar-center-meta {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  margin-left: 0;
+}
+
+/* Titlebar typography & menu stacking for portaled conversation controls */
+.app-titlebar .conversation-title {
+  min-width: 0;
+  max-width: min(440px, 100%);
+}
+
+.app-titlebar .conversation-title-button {
+  height: 28px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border-radius: 7px;
+}
+
+.app-titlebar .conversation-title-text,
+.app-titlebar .h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 20px;
+  letter-spacing: -0.008em;
+}
+
+.app-titlebar .conversation-title-input {
+  width: min(360px, 44vw);
+  height: 26px;
+  padding: 1px 7px;
+  font: 500 13.5px/20px var(--sans);
+}
+
+.app-titlebar .conversation-title-menu,
+.app-titlebar .team-view-menu > div {
+  z-index: 90;
+}
+
+/* When chat title is hosted in AppTitlebar, solo-chat-header shrinks to just the agent/team strip */
+.chat-page .chat-pane > .solo-chat-header[data-titlebar-hosted='true'] {
+  padding-top: 6px;
+}
+
+.solo-chat-header[data-titlebar-hosted='true']:empty {
+  display: none;
+  padding: 0;
+}
+
+/* ---------- Right zone: dock tool strip + separator + Crossnode window controls ---------- */
+.app-titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 100%;
+  padding: 0 8px 0 4px;
+}
+
+.app-titlebar-tools {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.app-titlebar-tools:empty {
+  display: none;
+}
+
+.app-titlebar-tools-inner {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.app-titlebar-widen-btn[aria-pressed='true'] {
+  background: var(--paper-2);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line-2) 72%, transparent);
+  color: var(--ink);
+}
+
+.app-titlebar-sep {
+  width: 1px;
+  height: 14px;
+  flex: none;
+  background: var(--line-2);
+  border-radius: 1px;
+}
+
+.app-titlebar-tools:empty + .app-titlebar-sep {
+  display: none;
+}
+
+/* ---------- Crossnode Drafting-Key Window Controls ---------- */
+.win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  transition: opacity 160ms var(--ease);
+}
+
+.win-controls[data-focused='false'] {
+  opacity: 0.46;
+}
+
+.win-controls[data-focused='false']:hover,
+.win-controls[data-focused='false']:focus-within {
+  opacity: 1;
+}
+
+.win-ctrl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease),
+    transform 100ms var(--ease);
+}
+
+.win-ctrl:active {
+  transform: scale(0.95);
+}
+
+.win-ctrl svg {
+  display: block;
+  overflow: visible;
+}
+
+.win-ctrl svg path,
+.win-ctrl svg rect,
+.win-ctrl svg g {
+  transition: transform 160ms var(--ease), opacity 140ms var(--ease);
+}
+
+/* Minimize: crisp baseline + kinetic guide tick, warm Saffron hover */
+.win-ctrl[data-action='minimize'] .win-glyph-min-tick {
+  opacity: 0.45;
+}
+
+.win-ctrl[data-action='minimize']:hover,
+.win-ctrl[data-action='minimize']:focus-visible {
+  background: var(--saffron-tint);
+  border-color: color-mix(in srgb, var(--saffron) 24%, transparent);
+  color: var(--saffron-ink);
+}
+
+.win-ctrl[data-action='minimize']:hover .win-glyph-min-tick {
+  opacity: 0.88;
+  transform: translateY(1.5px);
+}
+
+/* Maximize / Restore: viewfinder brackets / nested panes, warm Moss hover */
+.win-ctrl[data-action='maximize'] .win-glyph-frame-inner {
+  opacity: 0.22;
+}
+
+.win-ctrl[data-action='maximize']:hover,
+.win-ctrl[data-action='maximize']:focus-visible {
+  background: color-mix(in srgb, var(--moss) 14%, transparent);
+  border-color: color-mix(in srgb, var(--moss) 26%, transparent);
+  color: var(--moss-ink);
+}
+
+.win-ctrl[data-action='maximize']:hover .win-glyph-frame-inner {
+  opacity: 0.34;
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-tl {
+  transform: translate(-0.7px, -0.7px);
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-tr {
+  transform: translate(0.7px, -0.7px);
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-bl {
+  transform: translate(-0.7px, 0.7px);
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-br {
+  transform: translate(0.7px, 0.7px);
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='true']:hover .win-glyph-restore-back {
+  transform: translate(-0.55px, 0.55px);
+}
+
+.win-ctrl[data-action='maximize'][data-maximized='true']:hover .win-glyph-restore-front {
+  transform: translate(0.45px, -0.45px);
+}
+
+/* Close: precision architectural X, warm Persimmon-Brick hover */
+.win-ctrl[data-action='close'] .win-glyph-close {
+  transform-origin: 8px 8px;
+}
+
+.win-ctrl[data-action='close']:hover,
+.win-ctrl[data-action='close']:focus-visible {
+  background: color-mix(in srgb, var(--brick) 86%, var(--persimmon));
+  border-color: color-mix(in srgb, var(--brick) 72%, transparent);
+  color: #ffffff;
+}
+
+.win-ctrl[data-action='close']:hover .win-glyph-close {
+  transform: scale(1.06);
+}
+
+/* ---------- Responsive (<= 820px & 390px mobile zero horizontal overflow) ---------- */
+@media (max-width: 820px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--app-titlebar-h, 40px) auto minmax(0, 1fr);
+  }
+
+  .app:not(:has(> .app-titlebar)) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .app.boot-shell {
+    grid-template-rows: var(--app-titlebar-h, 40px) minmax(0, 1fr);
+  }
+
+  .app-titlebar {
+    max-width: 100%;
+    padding-inline: 8px;
+    gap: 4px;
+  }
+
+  .app-titlebar-left {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 0;
+    gap: 4px;
+  }
+
+  .app-titlebar-rail-toggle {
+    display: none;
+  }
+
+  .app-titlebar:has(.app-titlebar-center:not(:empty)) .app-titlebar-brand > span {
+    display: none;
+  }
+
+  .app-titlebar-brand {
+    margin-left: 0;
+    padding: 0 4px;
+  }
+
+  .app-titlebar-center {
+    padding: 0 2px;
+  }
+
+  .app-titlebar-center-inner {
+    gap: 4px;
+  }
+
+  .app-titlebar-center-lead {
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .app-titlebar-drag-spacer {
+    display: none;
+  }
+
+  .app-titlebar-right {
+    padding: 0;
+    gap: 2px;
+  }
+
+  .app-titlebar .chat-header-tool {
+    min-width: 24px;
+    height: 26px;
+    padding: 0 3px;
+  }
+
+  .app-titlebar .chat-header-tool[data-tool='changes'][data-has-changes='true'] {
+    gap: 4px;
+    padding: 0 5px;
+  }
+
+  .app-titlebar .chat-list-toggle {
+    min-height: 26px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .app-titlebar .conversation-title-button {
+    margin-left: 0;
+    padding: 0 4px;
+  }
+
+  .app-titlebar .conversation-title-text {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 600px) {
+  .app-titlebar .worktree-header-chip,
+  .app-titlebar .changes-summary {
+    display: none;
+  }
+
+  .app-titlebar-center-meta {
+    gap: 1px;
+  }
+
+  .app-titlebar .chat-header-tools-slot {
+    gap: 0;
+  }
+
+  .app-titlebar .chat-header-tool {
+    min-width: 22px;
+    height: 26px;
+    padding: 0 2px;
+  }
+
+  .app-titlebar .chat-header-tool-count,
+  .app-titlebar .chat-header-tool-diff {
+    display: none;
+  }
+
+  .app-titlebar .chat-header-tool[data-tool='changes'][data-has-changes='true'] {
+    padding: 0 2px;
+    box-shadow: none;
+  }
+}
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .app-titlebar-brand,
+  .app-titlebar-rail-toggle,
+  .win-controls,
+  .win-ctrl,
+  .win-ctrl svg path,
+  .win-ctrl svg rect,
+  .win-ctrl svg g {
+    transition: none;
+  }
+
+  .app-titlebar-rail-toggle:active,
+  .win-ctrl:active,
+  .win-ctrl:hover svg path,
+  .win-ctrl:hover svg rect,
+  .win-ctrl:hover svg g {
+    transform: none;
+  }
+}

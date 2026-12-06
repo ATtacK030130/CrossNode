@@ -1,0 +1,255 @@
+/*
+ * Usage-limit auto-continue: a quiet card docked above the composer (same layer as the live
+ * plan tray), a compact transcript marker, and an hourglass in the sidebar status slot.
+ * Colour comes only from the tone accent on the mark and the countdown.
+ */
+.usage-limit-dock {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.usage-limit-card {
+  --p: var(--saffron);
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.04);
+  font: 400 12.5px/1.45 var(--sans);
+  color: var(--ink-2);
+}
+.usage-limit-card[data-tone='active'] {
+  --p: var(--persimmon);
+}
+.usage-limit-card[data-tone='muted'] {
+  --p: var(--ink-3);
+}
+.usage-limit-card[data-tone='unknown'] {
+  --p: var(--ink-3);
+  background: var(--paper-2);
+}
+.usage-limit-card[data-tone='bad'] {
+  --p: var(--brick);
+}
+
+.usage-limit-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 12px 4px 10px;
+}
+.usage-limit-card-mark {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+  color: var(--p);
+}
+.usage-limit-card-mark svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.usage-limit-card[data-kind='due'] .usage-limit-card-mark path,
+.usage-limit-card[data-kind='ready'] .usage-limit-card-mark path {
+  fill: currentColor;
+}
+.usage-limit-card-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.usage-limit-card-title {
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.usage-limit-card-body {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.usage-limit-card-countdown {
+  display: grid;
+  flex: none;
+  justify-items: end;
+  gap: 0;
+  min-width: 64px;
+  text-align: end;
+}
+.usage-limit-card-countdown small {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.usage-limit-card-countdown b {
+  color: var(--p);
+  font: 500 14px/1.2 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-limit-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 4px 10px 8px 35px;
+}
+.usage-limit-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-limit-card-meta li {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usage-limit-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.usage-limit-card-actions .btn.sm {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.usage-limit-card-toggle,
+.usage-limit-card-link {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.usage-limit-card-toggle:hover,
+.usage-limit-card-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.usage-limit-card-toggle:focus-visible,
+.usage-limit-card-link:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.usage-limit-card-raw {
+  max-height: min(160px, 24vh);
+  margin: 0 10px 9px 35px;
+  padding: 7px 9px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 8px;
+  background: var(--paper-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-2);
+  font: 11.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.usage-limit-card-raw[hidden] {
+  display: none;
+}
+.usage-limit-card-error {
+  padding: 0 10px 9px 35px;
+}
+.usage-limit-card-error .notice {
+  margin: 0;
+}
+
+/* Transcript marker for usage-limit turns */
+.usage-limit-turn-notice {
+  min-width: 0;
+}
+.usage-limit-turn-raw {
+  margin-top: 2px;
+  font-size: 12px;
+}
+.usage-limit-turn-raw summary {
+  width: max-content;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.usage-limit-turn-raw summary:hover {
+  color: var(--ink);
+}
+.usage-limit-turn-raw pre {
+  max-height: 160px;
+  margin: 6px 0 0;
+  padding: 7px 9px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font: 11.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Sidebar */
+.usage-limit-slot {
+  color: var(--saffron);
+}
+.usage-limit-slot svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.usage-limit-slot[data-state='ready'] {
+  color: var(--persimmon);
+}
+.usage-limit-sidebar-hint {
+  color: var(--saffron);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .usage-limit-dock {
+    animation: usage-limit-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+@keyframes usage-limit-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .usage-limit-card-foot,
+  .usage-limit-card-error {
+    padding-inline-start: 10px;
+  }
+  .usage-limit-card-raw {
+    margin-inline-start: 10px;
+  }
+}

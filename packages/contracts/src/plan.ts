@@ -1,0 +1,179 @@
+/**
+ * Shared execution plan contract and pure reducer used by both coordinator projections
+ * and workbench timeline rendering.
+ *
+ * Plan updates are whole-list snapshots (Claude TodoWrite, Codex turn/plan/updated,
+ * Antigravity ACP plan). Subagent plans stay with their subagent.
+ */
+
+export type PlanStatus = 'pending' | 'in_progress' | 'completed';
+export type PlanItem = { key: string; text: string; activeText?: string; status: PlanStatus };
+export type Plan = {
+  id: string;
+  /** Event sequence of the first plan update: where the card sits in the timeline. */
+  sequence: number;
+  items: PlanItem[];
+  explanation?: string;
+};
+
+const MAX_PLAN_ITEMS = 500;
+const MAX_PLAN_TEXT_LENGTH = 8192;
+
+type Rec = Record<string, any>;
+const isRec = (value: unknown): value is Rec =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const str = (value: unknown): string => {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length > MAX_PLAN_TEXT_LENGTH ? trimmed.slice(0, MAX_PLAN_TEXT_LENGTH) : trimmed;
+};
+
+function parseStatus(value: unknown): PlanStatus {
+  if (value === 'completed') return 'completed';
+  if (value === 'in_progress' || value === 'inProgress') return 'in_progress';
+  return 'pending';
+}
+
+/** Keys follow the text, so a reordered or inserted item keeps its row (and its motion). */
+function normalizeItems(
+  list: Array<{ text: string; activeText?: string; status: PlanStatus }>,
+): PlanItem[] {
+  const seen = new Map<string, number>();
+  const result: PlanItem[] = [];
+  for (const item of list) {
+    if (!item.text) continue;
+    const count = seen.get(item.text) ?? 0;
+    seen.set(item.text, count + 1);
+    result.push({ ...item, key: count ? `${item.text}#${count}` : item.text });
+    if (result.length >= MAX_PLAN_ITEMS) break;
+  }
+  return result;
+}
+
+export function extractPlanUpdate(
+  provider: string,
+  native: unknown,
+): Omit<Plan, 'id' | 'sequence'> | undefined {
+  if (!isRec(native)) return undefined;
+  if (provider === 'claude' && native.type === 'assistant' && !native.parent_tool_use_id) {
+    const content: unknown[] = Array.isArray(native.message?.content) ? native.message.content : [];
+    const block = content.findLast(
+      (entry): entry is Rec =>
+        isRec(entry) &&
+        entry.type === 'tool_use' &&
+        entry.name === 'TodoWrite' &&
+        Array.isArray(entry.input?.todos),
+    );
+    if (!block) return undefined;
+    return {
+      items: normalizeItems(
+        block.input.todos.filter(isRec).map((todo: Rec) => {
+          const activeText = str(todo.activeForm);
+          return {
+            text: str(todo.content),
+            ...(activeText ? { activeText } : {}),
+            status: parseStatus(todo.status),
+          };
+        }),
+      ),
+    };
+  }
+  if (provider === 'codex' && native.method === 'turn/plan/updated' && Array.isArray(native.params?.plan)) {
+    const explanation = str(native.params.explanation);
+    return {
+      items: normalizeItems(
+        native.params.plan
+          .filter(isRec)
+          .map((step: Rec) => ({ text: str(step.step), status: parseStatus(step.status) })),
+      ),
+      ...(explanation ? { explanation } : {}),
+    };
+  }
+  if (
+    provider === 'antigravity' &&
+    native.method === 'session/update' &&
+    isRec(native.params?.update) &&
+    native.params.update.sessionUpdate === 'plan' &&
+    Array.isArray(native.params.update.entries)
+  ) {
+    return {
+      items: normalizeItems(
+        native.params.update.entries
+          .filter(isRec)
+          .map((entry: Rec) => ({ text: str(entry.content), status: parseStatus(entry.status) })),
+      ),
+    };
+  }
+  return undefined;
+}
+
+export function applyPlanUpdate(
+  current: Plan | null | undefined,
+  sequence: number,
+  update: Omit<Plan, 'id' | 'sequence'>,
+): Plan {
+  const firstSequence = current ? current.sequence : sequence;
+  return {
+    id: current?.id ?? 'plan:' + firstSequence,
+    sequence: firstSequence,
+    ...update,
+  };
+}
+
+/** Validate a persisted/cached plan object before rehydrating into a projection. */
+export function sanitizePlan(value: unknown): Plan | null {
+  if (!isRec(value)) return null;
+  const id = str(value.id);
+  const sequence =
+    typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence) && value.sequence >= 0
+      ? value.sequence
+      : null;
+  if (!id || sequence === null || !Array.isArray(value.items)) return null;
+  const items = normalizeItems(
+    value.items.filter(isRec).map((item: Rec) => {
+      const activeText = str(item.activeText);
+      return {
+        text: str(item.text),
+        ...(activeText ? { activeText } : {}),
+        status: parseStatus(item.status),
+      };
+    }),
+  );
+  const explanation = str(value.explanation);
+  return {
+    id,
+    sequence,
+    items,
+    ...(explanation ? { explanation } : {}),
+  };
+}
+
+/** Structural equality so unrelated tool/thinking events do not re-render a docked plan host. */
+export function samePlan(a: Plan | null, b: Plan | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.id !== b.id || a.explanation !== b.explanation || a.items.length !== b.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) {
+    const x = a.items[i];
+    const y = b.items[i];
+    if (x.key !== y.key || x.text !== y.text || x.activeText !== y.activeText || x.status !== y.status) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The latest plan of these events, or null when the agent wrote none (or cleared it). */
+export function buildPlanFromEvents(
+  provider: string,
+  events: ReadonlyArray<{ sequence: number; payload: unknown }>,
+): Plan | null {
+  let plan: Plan | null = null;
+  for (const event of events) {
+    const payload = isRec(event.payload) ? event.payload : {};
+    const update = extractPlanUpdate(provider, payload.native);
+    if (!update) continue;
+    plan = applyPlanUpdate(plan, event.sequence, update);
+  }
+  return plan?.items.length ? plan : null;
+}

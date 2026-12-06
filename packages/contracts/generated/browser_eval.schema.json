@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "browser_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "expression": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "await_promise": {
+      "default": true,
+      "type": "boolean"
+    },
+    "timeout_ms": {
+      "default": 5000,
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 10000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    }
+  },
+  "required": [
+    "browser_id",
+    "expression",
+    "await_promise",
+    "timeout_ms",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,138 @@
+import { claudeStartupCauses } from './claude-startup.ts';
+import { dshFailureDiagnostic } from './dsh-errors.ts';
+
+/** Public runtime diagnostics are fixed descriptions, never provider error text or stacks. */
+export type RuntimeFailurePhase =
+  | 'preparing_bridge'
+  | 'forking_session'
+  | 'checking_configuration'
+  | 'preparing_agent'
+  | 'starting_cli'
+  | 'initializing_agent'
+  | 'restoring_session'
+  | 'validating_message'
+  | 'configuring_permissions'
+  | 'submitting_message'
+  | 'waiting_model'
+  | 'running';
+
+export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity';
+const phases = new Set<RuntimeFailurePhase>([
+  'preparing_bridge', 'forking_session', 'checking_configuration', 'preparing_agent', 'starting_cli',
+  'initializing_agent', 'restoring_session', 'validating_message', 'configuring_permissions', 'submitting_message', 'waiting_model', 'running',
+]);
+
+/** Only recorded adapter lifecycle notifications can advance the diagnostic stage. */
+export function runtimeFailurePhase(current: RuntimeFailurePhase, event: Record<string, any>): RuntimeFailurePhase {
+  const phase = event.method === 'crossnode/runtimeProgress' ? event.params?.phase : undefined;
+  return phases.has(phase) ? phase : current;
+}
+
+const causes: Record<string, {reason: string; message: string}> = {
+  ...claudeStartupCauses,
+  ANTIGRAVITY_VERSION_UNVERIFIED: {reason:'antigravity_version_unverified',message:'当前 Antigravity CLI 版本尚未验证。此接入支持 1.4.x 和 1.5.x，本轮消息未发送；请为成员选择已验证的 CLI。'},
+  ANTIGRAVITY_POLICY_CONFLICT: {reason:'antigravity_policy_conflict',message:'Antigravity 的 Crossnode 专用配置与工具权限策略不同，已保留原文件并停止启动。请选择独立的数据目录。'},
+  AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 Antigravity CLI，再重试。本轮消息未发送。'},
+  NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 Antigravity 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  ANTIGRAVITY_MODELS_UNAVAILABLE: {reason:'antigravity_models_unavailable',message:'Antigravity 启动会话时未加载到可用模型，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  ANTIGRAVITY_COMMANDS_UNAVAILABLE: {reason:'antigravity_commands_unavailable',message:'Antigravity 尚未通告此会话的命令清单，本轮命令未发送。'},
+  ANTIGRAVITY_SLASH_COMMAND_UNSUPPORTED: {reason:'antigravity_slash_command_unsupported',message:'当前 Antigravity 斜杠命令未在 Crossnode 中开放，本轮消息未发送。请输入 / 查看支持的命令。'},
+  ACP_PROTOCOL_UNSUPPORTED: {reason:'acp_protocol_unsupported',message:'Antigravity 未提供已验证的 ACP 协议，本轮消息未发送。'},
+  ACP_PROTOCOL_ERROR: {reason:'acp_protocol_invalid',message:'Antigravity 返回了无效的 ACP 消息，本轮交付状态需要核实；不会自动重发。'},
+  NATIVE_GOAL_CLEAR_UNCONFIRMED:{reason:'native_goal_clear_unconfirmed',message:'Claude 未确认原生目标已停止。你的这条消息尚未发送，内部目标操作的结果未确认。'},
+  NATIVE_PERMISSION_REJECTED: {reason:'native_permission_rejected',message:'Agent 拒绝了所选原生权限模式，本轮消息尚未提交。请检查该模式是否受当前 Agent、账号或管理员策略支持。'},
+  NATIVE_PERMISSION_ACK_TIMEOUT: {reason:'native_permission_timeout',message:'Agent 未确认权限模式，本轮消息尚未提交。'},
+  NATIVE_IMAGE_INVALID: {reason:'image_validation_failed',message:'图片未通过格式、大小或完整性检查，本轮消息尚未提交。请重新选择附件。'},
+  NATIVE_INPUT_UNAVAILABLE: {reason:'native_input_unavailable',message:'Agent 的消息通道已关闭，本轮消息尚未提交。'},
+  NATIVE_INITIALIZATION_REJECTED: {reason:'native_initialization_rejected',message:'Agent 拒绝了初始化请求，本轮消息尚未提交。'},
+  NATIVE_INITIALIZATION_TIMEOUT: {reason:'native_initialization_timeout',message:'Agent 初始化未完成，本轮消息尚未提交。'},
+  NATIVE_INPUT_IO_FAILED: {reason:'native_input_transport_failed',message:'Agent 的消息传输通道发生错误。'},
+  NATIVE_RUNTIME_CLOSED: {reason:'native_runtime_closed',message:'Agent 运行环境已关闭。'},
+  NATIVE_RUNTIME_EXITED: {reason:'native_runtime_exited',message:'Agent 进程在返回结果前退出。'},
+  NATIVE_INPUT_UNACKNOWLEDGED: {reason:'native_input_unacknowledged',message:'Agent 返回了结果，但未确认当前消息的接收记录，本轮结果无法核实。'},
+  NATIVE_SESSION_MISMATCH: {reason:'native_session_mismatch',message:'Agent 返回了不同的原生会话编号，已停止本轮处理。'},
+  NATIVE_SESSION_UNCONFIRMED: {reason:'native_session_unconfirmed',message:'Agent 的结果缺少可核实的原生会话编号。'},
+  NATIVE_PROTOCOL_INVALID: {reason:'native_protocol_invalid',message:'Agent 返回的消息不符合当前协议。'},
+  SESSION_CONTROL_UNSUPPORTED: {reason:'session_control_unsupported',message:'当前 Agent 版本未提供这项会话控制能力，本次未向模型提交请求。'},
+  BUSY: {reason: 'runtime_in_use', message: 'Agent 运行环境被占用，暂时无法启动。'},
+  DSH_HOME_BUSY: {reason: 'runtime_in_use', message: 'Agent 运行环境被占用，暂时无法启动。'},
+  ENOENT: {reason: 'resource_unavailable', message: 'Agent 所需的程序或配置文件不存在，请检查登记路径。'},
+  EACCES: {reason: 'access_denied', message: '无法访问 Agent 所需的程序或配置，请检查文件权限。'},
+  EPERM: {reason: 'access_denied', message: '无法访问 Agent 所需的程序或配置，请检查文件权限。'},
+  AGENT_UNAVAILABLE: {reason: 'executable_unavailable', message: '无法启动 Agent 程序，请检查登记路径和运行环境。'},
+  NATIVE_CONFIG_UNAVAILABLE: {reason: 'configuration_unavailable', message: 'Agent 的原生配置不可用，请检查登记的配置位置。'},
+  NATIVE_FORK_UNAVAILABLE: {reason: 'native_fork_unavailable', message: '无法从所选消息前建立会话分支。本轮消息尚未发送，原会话历史保留。'},
+  NATIVE_FORK_TIMEOUT: {reason: 'helper_timeout', message: '准备会话分支超时，本轮消息尚未发送，原会话上下文仍保留。可以重试编辑并重发。'},
+  CANCELLED: {reason: 'cancelled', message: '本次操作已取消。'},
+  NATIVE_PROVIDER_UNAVAILABLE: {reason: 'configuration_unavailable', message: 'Agent 选定的模型服务配置不可用，请重新加载 Agent。'},
+  ENVIRONMENT_UNAVAILABLE: {reason: 'environment_unavailable', message: 'Agent 所需的认证环境不可用，请检查其原生配置。'},
+  NATIVE_CONFIG_INVALID: {reason: 'configuration_invalid', message: 'Agent 的原生配置无法读取，请检查配置内容。'},
+  NATIVE_CONFIG_UNPINNED: {reason: 'configuration_changed', message: 'Agent 的原生配置已经变更，请重新加载 Agent。'},
+  VERSION_CONFLICT: {reason: 'configuration_changed', message: 'Agent 的配置已经变更，请重新加载 Agent。'},
+  INVALID_CONFIG: {reason: 'configuration_invalid', message: 'Agent 的运行配置不完整或不兼容，请重新加载 Agent。'},
+  MODEL_REQUIRED: {reason: 'model_required', message: 'Agent 未配置可用模型，请选择模型或设置其原生默认模型。'},
+  SCOPE_DENIED: {reason: 'scope_denied', message: 'Agent 的工具或配置未通过当前运行范围检查。'},
+  AUTH_REQUIRED: {reason: 'authorization_unavailable', message: '本轮会话的授权不可用。'},
+  GRANT_REVOKED: {reason: 'authorization_unavailable', message: '本轮会话的授权已结束。'},
+  ETIMEDOUT: {reason: 'runtime_timeout', message: '等待 Agent 响应超时。'},
+};
+const unavailable = new Set([
+  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.',
+]);
+const busyReasons: Record<string, {reason: string; message: string}> = {
+  lease_in_use: {reason: 'lease_in_use', message: 'DSH 运行目录仍被占用，暂时无法启动。'},
+  owner_unverified: {reason: 'owner_unverified', message: '无法确认 DSH 旧进程已结束，运行目录暂时无法恢复。'},
+  recovery_in_progress: {reason: 'recovery_in_progress', message: 'DSH 运行目录正在恢复，请稍后重试。'},
+};
+const forkReasons: Record<string, string> = {
+  history_read_failed: '无法读取原会话历史，本轮消息尚未发送。请检查会话执行用户的历史读取权限；原会话上下文仍保留。',
+  history_unavailable: '未找到可用于建立分支的原会话历史，本轮消息尚未发送，原会话记录保留。',
+  anchor_not_found: '原会话历史中未找到这条消息的分支位置，本轮消息尚未发送。请重新选择分支位置；原会话上下文仍保留。',
+  anchor_ambiguous: '无法唯一确认这条消息在原会话历史中的分支位置，本轮消息尚未发送，原会话上下文仍保留。',
+  fork_copy_failed: '复制会话历史失败，本轮消息尚未发送。请检查会话运行主机的可用空间和写入权限；原会话上下文仍保留。',
+  invalid_result: '会话分支准备结果未通过校验，本轮消息尚未发送，原会话上下文仍保留。可以重试编辑并重发。',
+  helper_start_failed: '会话分支准备程序未能启动，本轮消息尚未发送。请检查会话运行环境；原会话上下文仍保留。',
+  helper_timeout: causes.NATIVE_FORK_TIMEOUT.message,
+};
+const forkStages = new Set(['reading_history', 'locating_anchor', 'copying_history']);
+const fallback: Record<RuntimeFailurePhase, {reason: string; message: string}> = {
+  preparing_bridge: {reason: 'bridge_preparation_failed', message: '本轮会话的工具连接准备失败。'},
+  forking_session: {reason: 'native_fork_preparation_failed', message: '准备会话分支时发生错误，本轮消息尚未发送，原会话上下文仍保留。'},
+  checking_configuration: {reason: 'configuration_check_failed', message: '无法检查 Agent 的运行配置。'},
+  preparing_agent: {reason: 'agent_preparation_failed', message: 'Agent 运行环境准备失败。'},
+  starting_cli: {reason: 'agent_start_failed', message: 'Agent 程序启动失败。'},
+  initializing_agent: {reason: 'agent_initialization_failed', message: 'Agent 初始化失败。'},
+  restoring_session: {reason: 'native_session_restore_failed', message: 'Agent 无法恢复原生会话。'},
+  validating_message: {reason:'message_preparation_failed',message:'准备消息时发生运行错误，具体交付状态以本轮结果为准。'},
+  configuring_permissions: {reason:'native_permission_configuration_failed',message:'Agent 的原生权限设置失败，本轮消息尚未提交。'},
+  submitting_message: {reason: 'message_submission_failed', message: '向 Agent 发送消息失败，本轮结果尚未确认。'},
+  waiting_model: {reason: 'agent_response_failed', message: '等待模型回复时发生运行错误。'},
+  running: {reason: 'agent_execution_failed', message: 'Agent 执行期间发生错误，本轮结果尚未确认。'},
+};
+
+export function runtimeFailure(error: unknown, context: {
+  code: 'PERSISTENT_RUNTIME_FAILED' | 'DSH_SESSION_FAILED' | 'CODEX_SESSION_FAILED';
+  provider: RuntimeFailureProvider;
+  phase: RuntimeFailurePhase;
+}) {
+  const dsh = context.provider === 'dsh' ? dshFailureDiagnostic(error) : undefined;
+  const record = error && typeof error === 'object' ? error as {code?: unknown; message?: unknown; reason?: unknown; stage?: unknown} : {};
+  // Native adapters intentionally replace spawn exceptions with these exact fixed strings.
+  const code = typeof record.code === 'string' && Object.hasOwn(causes, record.code) ? record.code
+    : typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined;
+  const fork = code === 'NATIVE_FORK_UNAVAILABLE' || code === 'NATIVE_FORK_TIMEOUT';
+  const forkReason = fork && typeof record.reason === 'string' && Object.hasOwn(forkReasons, record.reason) ? record.reason : undefined;
+  return {
+    type: 'crossnode.error' as const,
+    code: context.code,
+    diagnostic_version: 1 as const,
+    provider: context.provider,
+    phase: context.phase,
+    ...(code ? {underlying_code: code} : {}),
+    ...(fork && typeof record.stage === 'string' && forkStages.has(record.stage) ? {fork_stage: record.stage} : {}),
+    ...(context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
+      && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
+      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : code ? causes[code] : fallback[context.phase]),
+    ...dsh,
+  };
+}

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "brief": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16000
+    },
+    "permission": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "workspace_full"
+      ]
+    },
+    "workspace": {
+      "default": "inherit",
+      "type": "string",
+      "enum": [
+        "inherit",
+        "worktree",
+        "target_checkout"
+      ]
+    },
+    "target_checkout_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "authorized_slot_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]*(?:\\[1m\\])?$"
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"
+    },
+    "context_mode": {
+      "default": "fresh",
+      "type": "string",
+      "enum": [
+        "fresh",
+        "fork"
+      ]
+    },
+    "fork_from": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "tasks": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000
+      }
+    },
+    "artifact_ids": {
+      "default": [],
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+      }
+    }
+  },
+  "required": [
+    "idempotency_key",
+    "name",
+    "brief",
+    "permission",
+    "workspace",
+    "context_mode",
+    "artifact_ids"
+  ],
+  "additionalProperties": false
+}

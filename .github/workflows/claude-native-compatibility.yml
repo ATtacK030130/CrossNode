@@ -1,0 +1,55 @@
+name: Claude native compatibility (isolated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cli_version:
+        description: Exact official Claude CLI version to verify (no floating tags)
+        type: string
+        required: true
+        default: '2.1.316'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      CLAUDE_CLI_VERSION: ${{ inputs.cli_version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Validate exact version
+        run: node -e 'if(!/^\d+\.\d+\.\d+$/.test(process.env.CLAUDE_CLI_VERSION))throw Error("An exact stable version is required")'
+      - run: npm ci --ignore-scripts
+      - name: Install selected official CLI only inside test directory
+        run: npm install --prefix .scratch/compat-cli --no-save --package-lock=false "@anthropic-ai/claude-code@$CLAUDE_CLI_VERSION"
+      - name: Resolve installed executable
+        run: >-
+          node --input-type=module -e 'import fs from "node:fs";import path from "node:path";const root=path.resolve(".scratch/compat-cli/node_modules/@anthropic-ai/claude-code");const pkg=JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8"));const bin=path.resolve(root,typeof pkg.bin==="string"?pkg.bin:pkg.bin.claude);if(!bin.startsWith(root+path.sep))throw Error("Unexpected executable");fs.appendFileSync(process.env.GITHUB_ENV,"CLAUDE_ACCEPT_EXECUTABLE="+bin+"\n")'
+      - name: Real CLI against synthetic local provider
+        run: node scripts/accept-claude-native.ts --execute --executable "$CLAUDE_ACCEPT_EXECUTABLE" --output .scratch/compatibility/report.json
+      - name: Adapter permission, stop and recovery regressions
+        run: >-
+          node --test --test-concurrency=1 tests/claude-native-controls.test.ts
+          tests/claude-native-interrupt.test.ts tests/claude-sdk-runtime.test.ts
+          tests/claude-elicitation.test.ts tests/claude-native-fork.test.ts
+          tests/conversation-native-interrupt.test.ts tests/conversation-interruption-recovery.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: claude-native-${{ matrix.runner }}-${{ inputs.cli_version }}
+          path: .scratch/compatibility/report.json
+          if-no-files-found: warn

@@ -1,0 +1,42 @@
+.conversation-interjections { display: grid; gap: 16px; min-width: 0; }
+.conversation-interjection { display: grid; gap: 6px; min-width: 0; }
+/* The row sits in a one-track grid so it can fold to zero height without measuring. */
+.conversation-interjection-state { display: grid; grid-template-rows: 1fr; min-width: 0; }
+.conversation-interjection-state-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-height: 0; overflow: hidden; }
+.conversation-interjection-pill { display: inline-flex; }
+.conversation-interjection-error { margin: 0; color: var(--ink-3); text-align: right; font-size: 12px; overflow-wrap: anywhere; }
+
+/* ---------- queue tray above the composer ---------- */
+.interjection-queue { display: grid; gap: 2px; width: 100%; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.interjection-queue-item { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; padding: 6px 4px 6px 10px; border-radius: 8px; }
+.interjection-queue-item:hover { background: color-mix(in srgb, var(--paper-3) 60%, transparent); }
+.interjection-queue-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.interjection-queue-item[data-status='dispatching'] .interjection-queue-dot { background: var(--persimmon); }
+.interjection-queue-item[data-status='paused'] .interjection-queue-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.interjection-queue-item[data-status='rejected'] .interjection-queue-dot,
+.interjection-queue-item[data-status='unknown'] .interjection-queue-dot { background: var(--persimmon); }
+.interjection-queue-main { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.interjection-queue-text { margin: 0; overflow: hidden; color: var(--ink); font-size: 13px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.interjection-queue-text > i { color: var(--ink-3); font-style: normal; }
+.interjection-queue-state { overflow: hidden; color: var(--ink-3); font-size: 11px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.interjection-queue-item[data-status='rejected'] .interjection-queue-state,
+.interjection-queue-item[data-status='unknown'] .interjection-queue-state { color: var(--persimmon); }
+.interjection-queue-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.interjection-queue-actions:empty { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .interjection-queue-item[data-enter='1'] { animation: interjection-enter 220ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both; }
+  .interjection-queue-item[data-status='queued'] .interjection-queue-dot,
+  .interjection-queue-item[data-status='dispatching'] .interjection-queue-dot { animation: interjection-dot 1.6s ease-in-out infinite; }
+  .interjection-queue-state { animation: interjection-pill-swap 200ms var(--ease) both; }
+  .conversation-interjection[data-enter='1'] { animation: interjection-enter 260ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both; }
+  .conversation-interjection-pill { animation: interjection-pill-swap 200ms var(--ease) both; }
+  .conversation-interjection-state[data-settle='1'] { animation: interjection-settle 360ms var(--ease) 1.8s both; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-interjection-state[data-settle='1'] { display: none; }
+}
+@keyframes interjection-dot { 50% { opacity: .35; } }
+@keyframes interjection-enter { from { opacity: 0; transform: translateY(6px); } }
+@keyframes interjection-pill-swap { from { opacity: 0; transform: translateY(2px); } }
+@keyframes interjection-settle { to { grid-template-rows: 0fr; opacity: 0; margin-top: -6px; } }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ack-browser-dock-smoke"
+description = "Enables the ack_browser_dock_smoke command without any pre-configured scope."
+commands.allow = ["ack_browser_dock_smoke"]
+
+[[permission]]
+identifier = "deny-ack-browser-dock-smoke"
+description = "Denies the ack_browser_dock_smoke command without any pre-configured scope."
+commands.deny = ["ack_browser_dock_smoke"]

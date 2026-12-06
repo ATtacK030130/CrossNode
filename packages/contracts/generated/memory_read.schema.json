@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "scope_kind": {
+      "type": "string",
+      "enum": [
+        "project",
+        "profile",
+        "global"
+      ]
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    }
+  },
+  "required": [
+    "scope_kind",
+    "slug"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+services:
+  crossnode-beta-activation:
+    build: .
+    container_name: crossnode-beta-activation
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      DATA_DIR: "/data"
+      TRUST_PROXY: "1"
+      DEFAULT_WATERMARK_PREFIX: "Crossnode 内测"
+      # 建议设置固定的强随机管理员口令，否则首次启动会自动生成到 /data/keys/admin-token.txt
+      # ADMIN_TOKEN: "replace-with-random-secret"
+    volumes:
+      - ./data:/data

@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# A TypeScript variable declaration is not a LinkedIn credential. Restrict this
+# exception to the exact declaration and file; all other source remains scanned.
+[[allowlists]]
+description = "Typed TeamInterjection declaration"
+condition = "AND"
+paths = ['''(^|/)packages/teams/src/store\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*let linkedInterjection: TeamInterjection \| null = null;$''']

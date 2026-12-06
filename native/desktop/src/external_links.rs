@@ -1,0 +1,86 @@
+//! Web links the Owner UI opens in a new window go to the system default browser
+//! instead of a bare WebView popup that would share the Owner profile.
+use tauri::{
+    Runtime, Url,
+    webview::{NewWindowFeatures, NewWindowResponse},
+};
+
+/// Only ordinary web and mail links leave the app; URLs carrying credentials do not.
+fn external(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+/// Owner-origin popups (attachments, blob previews) keep the WebView default.
+pub fn new_window<R: Runtime>(
+    owner_origin: String,
+) -> impl Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static {
+    move |url, _| {
+        if url.origin().ascii_serialization() == owner_origin || !external(&url) {
+            return NewWindowResponse::Allow;
+        }
+        open(url);
+        NewWindowResponse::Deny
+    }
+}
+
+/// Same policy for a window initialized before the Host publishes its local Owner origin.
+/// Denies all popups until the origin is set.
+pub fn new_window_shared<R: Runtime>(
+    owner_origin: std::sync::Arc<std::sync::OnceLock<String>>,
+) -> impl Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static {
+    move |url, _| {
+        let Some(origin) = owner_origin.get() else {
+            return NewWindowResponse::Deny;
+        };
+        if url.origin().ascii_serialization() == *origin || !external(&url) {
+            return NewWindowResponse::Allow;
+        }
+        open(url);
+        NewWindowResponse::Deny
+    }
+}
+
+#[cfg(windows)]
+fn open(url: Url) {
+    // ShellExecute may block on the browser's DDE handshake; keep it off the UI thread.
+    std::thread::spawn(move || {
+        use windows::{
+            Win32::{
+                System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx},
+                UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+            },
+            core::{HSTRING, PCWSTR, w},
+        };
+        let target = HSTRING::from(url.as_str());
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn open(url: Url) {
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url.as_str()).status();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::external;
+    use tauri::Url;
+
+    #[test]
+    fn only_plain_web_and_mail_links_leave_the_app() {
+        let parse = |value: &str| Url::parse(value).unwrap();
+        assert!(external(&parse("https://example.com/a?b=1")));
+        assert!(external(&parse("http://127.0.0.1:5173/")));
+        assert!(external(&parse("mailto:someone@example.com")));
+        assert!(!external(&parse("https://user:secret@example.com/")));
+        assert!(!external(&parse("file:///C:/Windows/notepad.exe")));
+        assert!(!external(&parse("javascript:alert(1)")));
+    }
+}

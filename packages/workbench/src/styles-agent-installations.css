@@ -1,0 +1,59 @@
+.disc-installation-heading,
+.disc-installation-origin {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.disc-installation[data-recommended='1'] {
+  border-color: color-mix(in srgb, var(--persimmon) 40%, var(--line));
+}
+
+.disc-installation-origin {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.disc-installation-location {
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.disc-installation-location summary {
+  width: fit-content;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.disc-installation-location summary:hover {
+  color: var(--ink);
+}
+
+.disc-installation-location summary:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.disc-installation-location code {
+  display: block;
+  margin-top: 4px;
+  font: 11px/1.6 var(--mono);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.disc-installation-others {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.disc-installation-others > .disc-list {
+  width: 100%;
+  min-width: 0;
+}

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "protocol_version": {
+      "type": "string",
+      "const": "0.1"
+    },
+    "tool": {
+      "type": "string",
+      "enum": [
+        "agent_native_approval",
+        "agent_user_input",
+        "agent_user_input_cancel",
+        "workspace_info",
+        "files_list",
+        "files_read",
+        "files_stat",
+        "documents_read",
+        "images_read",
+        "video_frames",
+        "files_search",
+        "changes_preview",
+        "changes_apply",
+        "changes_restore",
+        "commands_start",
+        "commands_exec",
+        "commands_cancel",
+        "operations_get",
+        "operations_lookup",
+        "events_list",
+        "git_status",
+        "git_diff",
+        "rules_read",
+        "changes_get",
+        "commands_status",
+        "commands_output",
+        "browser_snapshot",
+        "browser_tabs",
+        "browser_open",
+        "browser_release",
+        "browser_navigate",
+        "browser_action",
+        "browser_batch",
+        "browser_eval",
+        "browser_emulate",
+        "browser_screenshot",
+        "visual_capture",
+        "artifacts_read",
+        "artifacts_save",
+        "host_conversation_read",
+        "call_result_read",
+        "extensions_list",
+        "skills_read",
+        "skills_install",
+        "skills_install_status",
+        "skills_install_cancel",
+        "mcp_call",
+        "team_status",
+        "team_assign",
+        "team_messages",
+        "team_interjections",
+        "team_message",
+        "team_interjection_confirm",
+        "team_interjection_acknowledge",
+        "team_report",
+        "team_request_review",
+        "team_cancel_job",
+        "team_job_evidence",
+        "swarm_status",
+        "swarm_post",
+        "swarm_read_board",
+        "swarm_inspect_evidence",
+        "swarm_models",
+        "swarm_spawn",
+        "swarm_switch_model",
+        "swarm_cancel_turn",
+        "swarm_kill",
+        "swarm_overview_update",
+        "swarm_land_plan",
+        "swarm_land_execute",
+        "history_search",
+        "history_read",
+        "memory_list",
+        "memory_read",
+        "memory_upsert",
+        "memory_revert"
+      ]
+    },
+    "arguments": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "native_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent_native_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "native_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "protocol_version",
+    "tool",
+    "arguments"
+  ],
+  "additionalProperties": false
+}

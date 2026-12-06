@@ -1,0 +1,76 @@
+.chat-composer[data-dragging='1'] { outline: 2px solid var(--persimmon); outline-offset: 3px; }
+.chat-attachment-input { display: none; }
+.chat-attach-button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; color: var(--ink); background: transparent; cursor: pointer; }
+.chat-attach-button svg { display: block; flex: none; }
+.chat-attach-button:hover { background: var(--paper); }
+.chat-attach-button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
+.chat-attach-button:disabled { cursor: default; opacity: .45; }
+.chat-attachments { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 12px 12px 0; max-height: 210px; overflow: auto; }
+.chat-attachment { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 310px; padding: 7px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.chat-attachment[data-state='failed'] { border-color: var(--persimmon); }
+.chat-attachment > img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
+.chat-attachment-glyph { width: 32px; flex: none; text-align: center; font-size: 24px; }
+.chat-attachment-info { display: grid; gap: 2px; min-width: 0; }
+.chat-attachment-info b, .chat-attachment-info small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 195px; }
+.chat-attachment-info b { font-size: 12px; }
+.chat-attachment-info small, .chat-attachment-note { font-size: 12px; opacity: .75; }
+.chat-attachment > button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 5px; }
+.chat-attachment > button.chat-attachment-thumb { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 6px; overflow: hidden; cursor: zoom-in; background: var(--paper-2); }
+.chat-attachment-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.chat-attachment-thumb:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
+.chat-attachment-error { color: var(--persimmon); font-size: 12px; margin: 7px 12px; }
+.chat-attachment-notice { display: flex; align-items: center; gap: 8px; }
+.chat-attachment-error-dismiss { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 18px; cursor: pointer; }
+.chat-attachment-error-dismiss:hover { background: var(--paper); }
+.chat-attachment-error-dismiss:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 1px; }
+.chat-attachment-note { display: block; margin: 7px 12px 0; }
+.message-attachments { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; min-width: 0; white-space: normal; }
+/* Inside a user bubble the attachments lead, above the typed text. */
+.msg-user-bubble > .message-attachments { margin: 3px 0 8px; }
+.msg-user-bubble > .message-attachments:last-child { margin-bottom: 3px; }
+.message-attachments[data-size='compact'] { flex-wrap: nowrap; gap: 6px; flex: none; }
+
+/* ---------- image thumbnails (fold into a scrubbable deck past three) ---------- */
+.attachment-images { --thumb: 60px; position: relative; display: flex; gap: 6px; flex: none; }
+.attachment-images[data-size='compact'] { --thumb: 28px; gap: 4px; }
+.attachment-image { position: relative; flex: none; width: var(--thumb); height: var(--thumb); padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--paper-2); cursor: zoom-in;
+  transition: transform 180ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)), box-shadow 180ms var(--ease-out, ease), border-color 120ms ease; }
+.attachment-images[data-size='compact'] .attachment-image { border-radius: 6px; }
+.attachment-image img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.attachment-image:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
+.attachment-images:not([data-folded]) .attachment-image:hover { transform: translateY(-3px); border-color: var(--line-2); box-shadow: var(--shadow-lift); }
+.attachment-images:not([data-folded]) .attachment-image:active { transform: translateY(-1px) scale(.98); }
+
+.attachment-images[data-folded] { display: block; height: var(--thumb); cursor: zoom-in; touch-action: pan-y; }
+.attachment-images[data-folded] .attachment-image { position: absolute; top: 0; pointer-events: none; box-shadow: 2px 0 4px -1px rgb(0 0 0 / 18%); }
+.attachment-images[data-folded] .attachment-image[data-lift='near'] { transform: translateY(-3px); }
+.attachment-images[data-folded] .attachment-image[data-lift='top'] { transform: translateY(-6px) scale(1.12); border-color: var(--line-2); box-shadow: var(--shadow-lift); }
+.attachment-images[data-folded][data-size='compact'] .attachment-image[data-lift='near'] { transform: translateY(-2px); }
+.attachment-images[data-folded][data-size='compact'] .attachment-image[data-lift='top'] { transform: translateY(-5px) scale(1.2); }
+.attachment-images-count { position: absolute; right: -6px; bottom: -6px; z-index: 999; min-width: 18px; height: 18px; padding: 0 5px; border: 2px solid var(--paper-3); border-radius: 9px; background: var(--ink); color: var(--paper); font: 600 10px/14px var(--sans); text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; transition: opacity 120ms ease; }
+.attachment-images[data-size='compact'] .attachment-images-count { right: -5px; bottom: -5px; min-width: 15px; height: 15px; padding: 0 3px; font-size: 9px; line-height: 11px; }
+.attachment-images[data-scrubbing] .attachment-images-count { opacity: 0; }
+/* Below the deck: above it would be clipped by the turn's paint containment. */
+.attachment-images-label { position: absolute; top: calc(100% + 8px); z-index: 1000; display: flex; align-items: baseline; gap: 6px; max-width: 240px; padding: 4px 8px; border-radius: 6px; background: var(--ink); color: var(--paper);
+  font: 500 11px/1.4 var(--sans); white-space: nowrap; pointer-events: none; transform: translateX(-50%); box-shadow: var(--shadow-lift); }
+.attachment-images-label small { flex: none; opacity: .7; font-variant-numeric: tabular-nums; }
+.attachment-images-label { overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .attachment-image { transition: none; } }
+
+/* Compact file chip, used where a full download row would not fit (follow-up queue). */
+.message-attachment-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 150px; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: inherit; font-size: 12px; text-decoration: none; }
+.message-attachment-chip:hover { background: var(--paper-2); }
+.message-attachment-chip > span { flex: none; opacity: .7; }
+.message-attachment-chip > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.message-attachment { min-width: 170px; max-width: min(320px, 100%); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--paper); color: var(--ink); transition: border-color 120ms ease; }
+.message-attachment:has(.message-attachment-preview:hover),
+.message-attachment[data-menu-open] { border-color: color-mix(in srgb, var(--ink) 28%, transparent); }
+.message-attachment-preview { display: block; width: 100%; padding: 0; border: 0; background: var(--paper-2); cursor: zoom-in; }
+.message-attachment-preview:focus-visible { outline: 2px solid var(--persimmon); outline-offset: -2px; }
+.message-attachment img, .message-attachment video { display: block; width: 100%; max-height: 250px; object-fit: contain; }
+.message-attachment > a { display: flex; justify-content: space-between; gap: 12px; padding: 9px 11px; color: inherit; font-size: 12px; text-decoration: none; }
+.message-attachment-preview + a, .message-attachment > video + a { border-top: 1px solid var(--line); }
+.message-attachment > a:hover { background: var(--paper-2); }
+.message-attachment > a span { overflow-wrap: anywhere; }
+.message-attachment small { white-space: nowrap; opacity: .7; }
+@media(max-width: 600px) { .chat-attachment { max-width: 100%; } .chat-attachment-info b { max-width: 150px; } .message-attachment { min-width: 0; width: 100%; } }

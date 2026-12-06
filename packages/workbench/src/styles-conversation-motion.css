@@ -1,0 +1,363 @@
+/*
+ * Conversation motion: content that appears or changes eases in instead of popping.
+ * Entrances only animate opacity and a few pixels of offset, so they never change layout
+ * or fight the scroll-to-bottom follower. Height changes go through SmoothHeight, and
+ * placeholders reserve the height of what replaces them.
+ */
+
+/* SmoothHeight wrappers contain child margins and keep the layouts they sit in. */
+.smooth-height {
+  min-width: 0;
+}
+.smooth-height-content {
+  display: flow-root;
+  min-width: 0;
+}
+.msg-user > .smooth-height {
+  justify-self: stretch;
+}
+.msg-user > .smooth-height > .smooth-height-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.chat-composer-box > .smooth-height > .smooth-height-content > .chat-attachments,
+.chat-composer-box > .smooth-height > .smooth-height-content > .chat-attachment-note,
+.chat-composer-box > .smooth-height > .smooth-height-content > .chat-attachment-error {
+  margin: 8px 12px 0;
+}
+
+/* Keep the explanation on the reading line and indent the tool details beneath it. */
+.turn-timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Keep browser scroll anchoring on historical turns above, not on the live streaming tail. */
+.turn-timeline[data-live='1'] {
+  overflow-anchor: none;
+}
+.turn-timeline > .turn-steps,
+.turn-steps {
+  min-width: 0;
+  max-width: 100%;
+}
+.turn-timeline > .msg-agent:empty {
+  display: none;
+}
+.turn-timeline > .conversation-interjections,
+.turn-timeline > .msg-user {
+  margin: 6px 0;
+}
+.timeline-message {
+  min-width: 0;
+}
+.timeline-message .md {
+  font-family: var(--serif);
+}
+/* Claude-CLI-inspired narrative beat: crisp primary-ink lead with a quiet anchor dot,
+   visually distinct from the indented operations beneath it and the serif final answer. */
+.timeline-message[data-progress='1'] {
+  position: relative;
+  padding-inline-start: 16px;
+}
+.timeline-message[data-progress='1']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 2px;
+  top: 0.68em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-2);
+  opacity: 0.72;
+}
+.timeline-message[data-progress='1'] .md {
+  color: var(--ink);
+  font: 400 13.5px/1.62 var(--sans);
+}
+.timeline-message[data-progress='1'] .md > p:first-child {
+  margin-top: 0;
+}
+.timeline-message[data-progress='1'] .md > p:last-child {
+  margin-bottom: 0;
+}
+.turn-timeline > .turn-steps + .timeline-message[data-progress='1'],
+.turn-timeline > .timeline-thinking + .timeline-message[data-progress='1'] {
+  margin-top: 4px;
+}
+.turn-timeline > :is(.turn-steps, .timeline-thinking, .timeline-message[data-progress='1']) + .timeline-message[data-final='1'] {
+  margin-top: 6px;
+}
+
+/* Thinking block: expanded on an active left rail while live, then folded to one quiet
+   indented line once operations or narrative follow so the transcript stays scannable. */
+.timeline-thinking {
+  min-width: 0;
+  padding-inline-start: 16px;
+  color: var(--ink-3);
+  font: 12.5px/1.55 var(--sans);
+}
+.timeline-thinking-toggle,
+.timeline-thinking-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 12.5px/1.5 var(--sans);
+  text-align: start;
+}
+.timeline-thinking-toggle {
+  cursor: pointer;
+}
+.timeline-thinking-toggle:hover {
+  color: var(--ink);
+}
+.timeline-thinking-label {
+  flex: none;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.timeline-thinking[data-active='1'] .timeline-thinking-label {
+  color: var(--persimmon-ink, var(--persimmon));
+}
+.timeline-thinking-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.timeline-thinking-toggle:hover .timeline-thinking-preview {
+  color: var(--ink-2);
+}
+.timeline-thinking-chev {
+  flex: none;
+  color: var(--ink-3);
+  opacity: 0.65;
+  transition: transform 150ms var(--ease), opacity 150ms var(--ease);
+}
+.timeline-thinking-toggle:hover .timeline-thinking-chev,
+.timeline-thinking[data-open='1'] .timeline-thinking-chev {
+  opacity: 1;
+}
+.timeline-thinking[data-open='1'] .timeline-thinking-chev {
+  transform: rotate(90deg);
+}
+.timeline-thinking-body {
+  margin-top: 4px;
+  padding-inline-start: 11px;
+  border-inline-start: 2px solid var(--line-2);
+  color: var(--ink-2);
+  font: 13px/1.65 var(--sans);
+}
+.timeline-thinking[data-active='1'] .timeline-thinking-body {
+  border-inline-start-color: color-mix(in srgb, var(--persimmon) 55%, var(--line));
+}
+.timeline-thinking-body > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.timeline-thinking-toggle:focus-visible,
+.turn-timeline .steps-head:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+/* Subordinate operations track: indent operations beneath the narrative/thinking beat
+   so the reader scans beats along the left rail and operations sit calmly underneath. */
+.turn-timeline > .turn-steps {
+  padding-inline-start: 16px;
+}
+.turn-timeline > :is(.timeline-message[data-progress='1'], .timeline-thinking) + .turn-steps {
+  margin-top: -4px;
+}
+.turn-timeline .steps-heading > .steps-head {
+  height: auto;
+  min-height: 26px;
+  color: var(--ink-3);
+  text-align: start;
+}
+.turn-timeline .steps-heading > .steps-head:hover,
+.turn-timeline .turn-steps[data-open='1'] > .steps-heading > .steps-head,
+.turn-timeline .turn-steps[data-live='1'] > .steps-heading > .steps-head {
+  color: var(--ink-2);
+}
+.turn-timeline .turn-steps[data-live='1'] > .steps-heading > .steps-head {
+  color: var(--ink);
+  font-weight: 500;
+}
+.turn-timeline .turn-steps:not([data-live='1']) > .steps-single > .step > .step-row-heading > .step-line {
+  color: var(--ink-3);
+}
+.turn-timeline .turn-steps:not([data-live='1']) > .steps-single > .step > .step-row-heading > .step-line:hover:not(:disabled) {
+  color: var(--ink);
+}
+.turn-timeline .steps-summary {
+  white-space: normal;
+}
+/* The live heading is one line: the verb, then the command or path in mono, clipped. */
+.steps-summary.steps-current,
+.turn-timeline .steps-summary.steps-current {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.steps-current-verb {
+  flex: none;
+}
+.steps-current-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3, inherit);
+  font-weight: 400;
+}
+.steps-current-target:is([data-kind='command'], [data-kind='read'], [data-kind='change'], [data-kind='search']) {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.92em;
+}
+
+/* Ticking clocks keep a fixed width so their neighbours do not shuffle every second. */
+.msg-time,
+[role='timer'] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The live steps placeholder is as tall as the steps heading that replaces it. */
+.turn-steps.steps-pending[data-live='1'] {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* State colours (running → done → failed, tone changes) blend instead of switching. */
+  .pill,
+  .step-icon,
+  .step-status,
+  .step-verb,
+  .conversation-change-row,
+  .user-question-option {
+    transition: background-color 200ms var(--ease), color 200ms var(--ease), border-color 200ms var(--ease);
+  }
+
+  /* The latest turn rises in; earlier turns and history stay still. */
+  .chat-turn:not(:has(~ .chat-turn)) > .msg-user,
+  .chat-turn:not(:has(~ .chat-turn)) > .permission-system-event {
+    animation: conversation-rise 280ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+
+  /* Waiting text, the first reply text, notices, change cards and the actions fade in. */
+  .chat-turn:not(:has(~ .chat-turn)) .msg-pending {
+    animation: conversation-fade 320ms var(--ease) 120ms both;
+  }
+  .chat-turn:not(:has(~ .chat-turn)) .assistant-output-part,
+  .chat-turn:not(:has(~ .chat-turn)) .msg-body-wrap,
+  .chat-turn:not(:has(~ .chat-turn)) .assistant-output-note,
+  .chat-turn:not(:has(~ .chat-turn)) .msg-agent .notice {
+    animation: conversation-fade 260ms var(--ease) both;
+  }
+  .chat-turn:not(:has(~ .chat-turn)) .msg-agent-actions {
+    animation: conversation-fade 240ms var(--ease) both;
+  }
+  .chat-turn:not(:has(~ .chat-turn)) .conversation-changes-card,
+  .user-question-entry[data-status='pending'] {
+    animation: conversation-rise 280ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+
+  /* New text, thoughts and operation groups of a live turn arrive softly, in order. */
+  .turn-timeline[data-live='1'] > .msg-agent,
+  .turn-timeline[data-live='1'] > .timeline-thinking,
+  .turn-timeline[data-live='1'] > .turn-steps {
+    animation: conversation-swap 240ms var(--ease) both;
+  }
+
+  /* Each new progress line (the agent's current thought) replaces the last one softly. */
+  .assistant-process-latest {
+    animation: conversation-swap 260ms var(--ease) both;
+  }
+
+  /* Live steps: the running summary cross-fades; newly started steps slide in. */
+  .turn-steps[data-live='1'] .steps-summary {
+    animation: conversation-swap 220ms var(--ease) both;
+  }
+  .turn-steps[data-live='1'] .step,
+  .turn-steps[data-live='1'] .steps-badge {
+    animation: conversation-fade 220ms var(--ease) both;
+  }
+  .steps-loading {
+    animation: conversation-fade 240ms var(--ease) 300ms both;
+  }
+  .turn-steps:not(.steps-pending) {
+    animation: conversation-fade 220ms var(--ease) both;
+  }
+  .steps-body,
+  .step-detail,
+  .assistant-process-list {
+    animation: conversation-unfold 200ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+
+  /* Status text that is swapped in place (activity stage, question page). */
+  .agent-activity-label,
+  .user-question-field {
+    animation: conversation-swap 220ms var(--ease) both;
+  }
+  .agent-activity-label {
+    display: inline-block;
+  }
+
+  /* Composer: banners, attachments and the send/stop button arrive instead of popping. */
+  .chat-composer-banners > *,
+  .chat-composer-top .conversation-edit-banner {
+    animation: conversation-fade 220ms var(--ease) both;
+  }
+  .chat-attachment {
+    animation: conversation-pop 200ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+  .chat-composer-actions > .btn {
+    animation: conversation-pop 180ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+  .chat-slash-menu,
+  .conversation-title-menu {
+    animation: conversation-menu 150ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+  .chat-jump {
+    animation: conversation-rise 200ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
+  }
+}
+
+@keyframes conversation-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@keyframes conversation-fade {
+  from { opacity: 0; }
+}
+@keyframes conversation-swap {
+  from { opacity: 0; transform: translateY(3px); }
+}
+@keyframes conversation-unfold {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+@keyframes conversation-pop {
+  from { opacity: 0; transform: scale(0.88); }
+}
+@keyframes conversation-menu {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}

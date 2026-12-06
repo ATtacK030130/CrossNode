@@ -1,0 +1,901 @@
+/* Claude-Code-style Character & Animation Studio: 12px outer cards, internal hairlines, unstretched avatars. */
+
+.animation-settings-wrap {
+  display: grid;
+  gap: 14px;
+}
+
+.animation-settings-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.animation-settings-intro p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.animation-local {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--moss) 10%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--moss) 22%, var(--line));
+  color: var(--moss-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.animation-editor {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.anim-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.025);
+  overflow: hidden;
+}
+
+:root[data-theme='dark'] .anim-card {
+  box-shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .anim-card {
+    box-shadow: none;
+  }
+}
+
+.animation-editing-fields {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.animation-editor .field,
+.animation-editor .select,
+.animation-editor .input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.animation-editor .field {
+  gap: 5px;
+}
+
+.animation-editor .field > .select,
+.animation-editor .field > .input {
+  width: 100%;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.animation-editor button {
+  touch-action: manipulation;
+}
+
+.animation-editor button:focus-visible,
+.animation-editor summary:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+/* ---------- Card 1: Scope & Active Character ---------- */
+.anim-binding-top {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.95fr) minmax(0, 1.35fr);
+  align-items: center;
+  gap: 20px;
+  padding: 16px 22px;
+}
+
+.animation-binding-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.animation-binding-fields > .field:only-child {
+  grid-column: 1 / -1;
+}
+
+.animation-current {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper-2);
+}
+
+.animation-current-badge {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+.animation-current-copy {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.animation-current-copy b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.animation-current-copy span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.anim-card-inline-err {
+  padding: 0 22px 16px;
+}
+
+/* ---------- Card 2: Studio Header & Definition Bar ---------- */
+.animation-pack-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+.anim-pack-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.anim-pack-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.anim-pack-controls > .field {
+  margin: 0;
+  width: 210px;
+}
+
+.anim-pack-controls > .field > span:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.animation-definition-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding: 15px 22px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 45%, var(--paper));
+}
+
+.animation-definition-fields[data-builtin='1'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* ---------- Studio 2-Column Workspace ---------- */
+.animation-workspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  padding: 20px 22px;
+}
+
+.animation-preview-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+}
+
+@media (min-width: 761px) {
+  .animation-preview-panel {
+    position: sticky;
+    top: 16px;
+  }
+
+  .settings-page .animation-preview-panel {
+    top: 136px;
+  }
+}
+
+.animation-preview-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.animation-preview-title > b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.animation-large-preview {
+  display: grid;
+  place-items: center;
+  min-height: 184px;
+  padding: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+
+.animation-small-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Explicitly target .animation-small-meta so .imported-character stays a strict 40x40 circle! */
+.animation-small-meta {
+  display: grid;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.animation-small-meta b {
+  color: var(--ink-3);
+  font: 11px var(--mono);
+}
+
+.animation-hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.animation-slot-panel {
+  min-width: 0;
+}
+
+.animation-slot-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.animation-slot-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font: 500 12px var(--sans);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.animation-slot-tabs button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.animation-slot-tabs button[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: var(--line-2);
+  background: var(--paper-3);
+}
+
+.animation-slot-tabs i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--line-2);
+}
+
+.animation-slot-tabs i[data-filled='true'] {
+  background: var(--moss);
+}
+
+.animation-more-slots {
+  margin-top: 10px;
+}
+
+.animation-more-slots > summary {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.animation-more-slots > summary:hover {
+  color: var(--ink);
+}
+
+.animation-more-slots > summary span {
+  margin-left: 6px;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.animation-extra-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.animation-extra-slots button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font: 11.5px var(--sans);
+  cursor: pointer;
+}
+
+.animation-extra-slots button[data-filled='true']::after {
+  content: '';
+  display: block;
+  width: 5px;
+  height: 5px;
+  background: var(--moss);
+  border-radius: 50%;
+}
+
+.animation-extra-slots button[aria-pressed='true'] {
+  border-color: var(--line-2);
+  color: var(--ink);
+  background: var(--paper-3);
+  font-weight: 500;
+}
+
+.animation-slot-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.animation-slot-head h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.animation-slot-head > span {
+  color: var(--ink-3);
+  font: 11.5px var(--mono);
+  white-space: nowrap;
+}
+
+.animation-media-search {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.animation-media-options {
+  display: grid;
+  gap: 6px;
+  max-height: 248px;
+  min-height: 132px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+  border-radius: 8px;
+  transition: background-color 120ms var(--ease);
+}
+
+.animation-media-options[data-dragging='true'] {
+  background: var(--persimmon-tint);
+  outline: 1.5px dashed var(--persimmon);
+  outline-offset: 2px;
+}
+
+.animation-media-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--paper);
+  transition: border-color 120ms var(--ease), background-color 120ms var(--ease);
+}
+
+.animation-media-option:hover {
+  background: var(--paper-2);
+}
+
+.animation-media-option[data-selected='true'] {
+  border-color: var(--ink);
+  background: var(--paper-2);
+}
+
+.animation-media-option input {
+  flex-shrink: 0;
+  accent-color: var(--ink);
+}
+
+.animation-media-option img {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+
+.animation-media-option > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.animation-media-option b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.animation-media-option small {
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.animation-media-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 24px 16px;
+  text-align: center;
+  border: 1px dashed var(--line-2);
+  border-radius: 9px;
+  background: var(--paper-2);
+  color: var(--ink-3);
+}
+
+.animation-import-symbol {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink-2);
+  background: var(--paper);
+}
+
+.animation-media-empty > b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.animation-media-empty > span:not(.animation-import-symbol) {
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.animation-import-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.animation-import-list > .btn {
+  justify-self: end;
+}
+
+.animation-import-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper-2);
+}
+
+.animation-import-row > svg {
+  color: var(--saffron-ink);
+  flex-shrink: 0;
+}
+
+.animation-import-row[data-status='succeeded'] > svg {
+  color: var(--moss-ink);
+}
+
+.animation-import-row[data-status='failed'] > svg {
+  color: var(--brick);
+}
+
+.animation-import-row > div {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.animation-import-row b {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.animation-import-row span {
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.animation-import-row small {
+  color: var(--brick);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.animation-clip-controls {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 14px 0 0;
+  padding: 14px 0 0;
+}
+
+.animation-clip-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: end;
+  gap: 10px;
+}
+
+.animation-clip-row > .check {
+  padding-bottom: 8px;
+  font-size: 12px;
+}
+
+.animation-two-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.animation-two-fields input[type='range'] {
+  width: 100%;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.animation-timing {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.anim-studio-notices {
+  display: grid;
+  gap: 8px;
+  padding: 0 22px 16px;
+}
+
+/* ---------- Studio Save & Apply Footer Bar ---------- */
+.animation-savebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 55%, var(--paper));
+}
+
+.animation-savebar > div {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.animation-savebar b {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.animation-savebar span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+/* ---------- Card 3: Governance & Library ---------- */
+.animation-library-details {
+  display: grid;
+  min-width: 0;
+}
+
+.animation-library-details > details {
+  padding: 13px 22px;
+}
+
+.animation-library-details > details + details {
+  border-top: 1px solid var(--line);
+}
+
+.animation-library-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.animation-library-details summary > span {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.animation-detail-body {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.animation-usage-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.animation-usage-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.animation-usage-row > b {
+  font: 11.5px var(--mono);
+  color: var(--plum-ink);
+}
+
+.animation-usage-row > small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.animation-history-row,
+.animation-manage-media {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.animation-history-row > b {
+  color: var(--plum-ink);
+  font: 11.5px var(--mono);
+}
+
+.animation-history-row > span,
+.animation-manage-media > span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.animation-history-row small,
+.animation-manage-media small {
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.animation-manage-media img {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+
+.animation-manage-media b {
+  font-weight: 500;
+}
+
+.animation-archive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 22px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 45%, var(--paper));
+}
+
+.animation-archive > span {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Used inside member profile sheet */
+.animation-editor-entry {
+  display: grid;
+  gap: 12px;
+}
+
+.animation-editor-entry > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--paper-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.animation-editor-entry > summary::-webkit-details-marker {
+  display: none;
+}
+
+.animation-editor-entry > summary::before {
+  content: '›';
+  color: var(--ink-3);
+  font-size: 18px;
+}
+
+.animation-editor-entry[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.animation-editor-entry > summary b {
+  font-size: 13px;
+}
+
+.animation-editor-entry > summary span {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.animation-editor-entry[open] > summary {
+  margin-bottom: 12px;
+}
+
+@container (max-width: 720px) {
+  .anim-binding-top {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .animation-definition-fields,
+  .animation-definition-fields[data-builtin='1'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px 16px;
+  }
+
+  .animation-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    padding: 16px;
+  }
+
+  .animation-pack-toolbar,
+  .animation-savebar,
+  .animation-library-details > details,
+  .animation-archive {
+    padding-inline: 16px;
+  }
+}
+
+@container (max-width: 460px) {
+  .animation-definition-fields,
+  .animation-definition-fields[data-builtin='1'],
+  .animation-binding-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .animation-slot-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .anim-pack-controls > .field {
+    width: 100%;
+  }
+
+  .animation-current,
+  .animation-archive {
+    flex-wrap: wrap;
+  }
+
+  .animation-timing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animation-editor *,
+  .animation-editor-entry > summary::before {
+    transition: none !important;
+    animation: none !important;
+  }
+}

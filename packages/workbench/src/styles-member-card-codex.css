@@ -1,0 +1,550 @@
+/* Codex's member card (member-card-codex.tsx): "GPT celestial series".
+   Overrides the shared card in styles-member-card.css, scoped to data-member='codex'.
+   Like the others, the card keeps fixed colors in every theme; only the backdrop follows the app.
+   --glow / --accent (the featured line's light and its text-safe hue) are set on the card box. */
+
+.mcard-overlay[data-member='codex'] {
+  --cx-night-1: #1e2a78;
+  --cx-night-2: #6e7bff;
+  --cx-surface: #fff;
+  --cx-ink: #0d0d0d;
+  --cx-ink-2: #3c3c43;
+  --cx-muted: #6e6e80;
+  --cx-sans: 'OpenAI Sans', 'Söhne', var(--sans);
+  --cx-mono: 'Söhne Mono', var(--mono);
+  /* a cool night-sky wash instead of the app's (warm) background */
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(110 123 255 / 0.13), transparent 70%),
+    radial-gradient(50% 45% at 64% 52%, rgb(30 42 120 / 0.1), transparent 72%),
+    rgb(244 245 248 / 0.95);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='codex'] {
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(110 123 255 / 0.2), transparent 70%),
+    radial-gradient(50% 45% at 64% 52%, rgb(30 42 120 / 0.3), transparent 72%),
+    rgb(12 14 28 / 0.95);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='codex'] {
+    background:
+      radial-gradient(55% 45% at 38% 40%, rgb(110 123 255 / 0.2), transparent 70%),
+      radial-gradient(50% 45% at 64% 52%, rgb(30 42 120 / 0.3), transparent 72%),
+      rgb(12 14 28 / 0.95);
+  }
+}
+/* faint star-chart dots instead of paper grain */
+.mcard-overlay[data-member='codex']::before {
+  opacity: 0.55;
+  mix-blend-mode: normal;
+  background-image: radial-gradient(rgb(13 13 13 / 0.16) 1px, transparent 1.4px);
+  background-size: 28px 28px;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+  mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='codex']::before {
+  opacity: 0.55;
+  mix-blend-mode: normal;
+  background-image: radial-gradient(rgb(255 255 255 / 0.14) 1px, transparent 1.4px);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='codex']::before {
+    opacity: 0.55;
+    mix-blend-mode: normal;
+    background-image: radial-gradient(rgb(255 255 255 / 0.14) 1px, transparent 1.4px);
+  }
+}
+
+[data-member='codex'] .mcard-box:focus-visible .mcard-face {
+  box-shadow: 0 0 0 3px var(--cx-surface), 0 0 0 5px var(--cx-night-2);
+}
+[data-member='codex'] .mcard-shadow {
+  background: rgb(20 28 90 / 0.42);
+}
+
+/* ---------- Face ---------- */
+[data-member='codex'] .mcard-front {
+  background: var(--cx-surface);
+  box-shadow: inset 0 0 0 1px rgb(13 13 13 / 0.08);
+}
+/* night-sky ring around the illustration, ending in the featured line's light */
+[data-member='codex'] .mcard-front::before {
+  content: '';
+  position: absolute;
+  inset: 2.95cqw;
+  border-radius: 3.4cqw;
+  background: linear-gradient(calc(135deg + var(--px, 0) * 50deg), var(--cx-night-1), var(--cx-night-2) 50%, var(--glow));
+}
+[data-member='codex'] .mcard-art {
+  background: #1b2468;
+}
+[data-member='codex'] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgb(8 12 48 / 0.45) 0%, rgb(8 12 48 / 0) 14%),
+    linear-gradient(0deg, rgb(10 14 52 / 0.55) 0%, rgb(10 14 52 / 0.16) 30%, rgb(10 14 52 / 0) 46%);
+}
+[data-member='codex'] .mcard-art::after {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5);
+}
+[data-member='codex'] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #9fb4ff 0%, #c9b6ff 5%, #f3d3ff 10%, #fff1c9 15%, #bff3e2 20%, #a8e4ff 25%, #9fb4ff 30%);
+  opacity: calc(0.05 + var(--engage, 0) * 0.22);
+}
+/* moon-pearl foil with fine star-chart dots, on the frame only */
+[data-member='codex'] .mcard-frame-foil {
+  background:
+    radial-gradient(rgb(13 13 13 / 0.13) 0.12cqw, transparent 0.22cqw) 0 0 / 1.8cqw 1.8cqw,
+    conic-gradient(from calc(var(--px, 0) * 140deg + var(--py, 0) * 70deg + 200deg) at var(--mx, 50%) var(--my, 30%),
+      #cfd8ff, #e2d6ff, #f6dcf0, #fdf0d2, #d6f2e6, #cfeaff, #cfd8ff);
+  opacity: calc(0.32 + var(--engage, 0) * 0.35);
+}
+[data-member='codex'] .mcard-sheen {
+  background-image: linear-gradient(115deg, transparent 37%, rgb(200 215 255 / 0.42) 45%, rgb(255 255 255 / 0.5) 50%, rgb(220 205 255 / 0.34) 55%, transparent 63%);
+}
+[data-member='codex'] .mcard-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(250 252 255 / 0.85) 0%, rgb(250 252 255 / 0.26) 19%, rgb(128 128 128 / 0) 47%, rgb(8 12 52 / 0.38) 100%);
+}
+
+[data-member='codex'] .mcard-hdr {
+  top: 6.4cqw;
+  color: #fff;
+  text-shadow: 0 1px 6px rgb(6 10 44 / 0.7);
+}
+[data-member='codex'] .mcard-hdr-brand {
+  gap: 1.5cqw;
+  font: 600 3.4cqw var(--cx-sans);
+  letter-spacing: -0.01em;
+  text-transform: none;
+}
+[data-member='codex'] .mcard-hdr-brand svg {
+  width: 5.4cqw;
+  height: 5.4cqw;
+  color: #fff;
+  filter: drop-shadow(0 0.2cqw 0.8cqw rgb(6 10 44 / 0.6));
+}
+[data-member='codex'] .mcard-hdr-no {
+  font: 500 2.4cqw var(--cx-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.95;
+}
+
+[data-member='codex'] .mcard-panel {
+  height: 37cqw;
+  padding: 4cqw 4.4cqw 3.8cqw;
+  border-radius: 4cqw;
+  color: var(--cx-ink);
+  background: rgb(255 255 255 / 0.965);
+  box-shadow: 0 1.4cqw 4.4cqw rgb(10 16 70 / 0.36), 0 0.3cqw 0.8cqw rgb(10 16 70 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.7);
+}
+[data-member='codex'] .mcard-panel::after {
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.75) 48%, rgb(206 212 255 / 0.5) 53%, transparent 64%);
+  background-size: 320% 320%;
+  background-position: calc(50% - var(--px, 0) * 70%) calc(50% - var(--py, 0) * 70%);
+}
+[data-member='codex'] .mcard-title {
+  font: 600 8.4cqw/1 var(--cx-sans);
+  letter-spacing: -0.035em;
+  color: var(--cx-ink);
+}
+[data-member='codex'] .mcard-by {
+  letter-spacing: 0.14em;
+  color: var(--cx-muted);
+}
+[data-member='codex'] .mcard-tag {
+  font: 400 3.3cqw/1.3 var(--cx-sans);
+  color: var(--cx-ink-2);
+}
+[data-member='codex'] .mcard-tag b {
+  font-weight: 600;
+  color: var(--accent);
+}
+.mcard-cx-meta {
+  margin-top: 1.3cqw;
+  display: flex;
+  align-items: center;
+  gap: 1.6cqw;
+  white-space: nowrap;
+}
+.mcard-cx-chips {
+  display: flex;
+  gap: 0.7cqw;
+}
+.mcard-cx-chips i {
+  display: grid;
+  place-items: center;
+  width: 4.8cqw;
+  height: 3.5cqw;
+  border-radius: 0.9cqw;
+  color: var(--cx-muted);
+  box-shadow: inset 0 0 0 1px rgb(13 13 13 / 0.16);
+}
+.mcard-cx-chips svg {
+  width: 2.3cqw;
+  height: 2.3cqw;
+}
+.mcard-cx-chips i.on {
+  color: var(--glow);
+  background: var(--cx-ink);
+  box-shadow: none;
+}
+.mcard-cx-role {
+  font: 500 2.45cqw var(--cx-mono);
+  letter-spacing: 0.01em;
+  color: var(--cx-muted);
+}
+
+/* The Codex composer is the way into the conversation. */
+[data-member='codex'] .mcard-start {
+  gap: 2cqw;
+  padding: 0 1.2cqw 0 1.4cqw;
+  border-radius: 99px;
+  border: 0.3cqw solid transparent;
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(calc(90deg + var(--px, 0) * 90deg), rgb(13 13 13 / 0.14), rgb(110 123 255 / 0.55), var(--glow), rgb(13 13 13 / 0.14)) border-box;
+  box-shadow: 0 0.6cqw 2cqw rgb(30 42 120 / 0.16);
+  color: var(--cx-ink-2);
+  font: 400 3.1cqw var(--cx-sans);
+}
+[data-member='codex'] .mcard-start:hover:not(:disabled) {
+  border-color: transparent;
+  box-shadow: 0 0.6cqw 2cqw rgb(30 42 120 / 0.16), 0 0 0 0.6cqw rgb(110 123 255 / 0.14);
+}
+[data-member='codex'] .mcard-start:focus-visible {
+  outline-color: var(--cx-night-2);
+}
+[data-member='codex'] .mcard-start:disabled {
+  color: var(--cx-muted);
+}
+.mcard-cx-prompt {
+  flex: none;
+  width: 7cqw;
+  height: 7cqw;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--cx-ink);
+  color: #fff;
+  font: 700 2.7cqw/1 var(--cx-mono);
+  letter-spacing: -0.06em;
+}
+[data-member='codex'] .mcard-send {
+  width: 7cqw;
+  height: 7cqw;
+  border-radius: 50%;
+  background: var(--cx-ink);
+  box-shadow: none;
+}
+[data-member='codex'] .mcard-start:hover:not(:disabled) .mcard-send {
+  background: #2b2b33;
+  transform: translateY(-0.4cqw);
+}
+[data-member='codex'] .mcard-send svg {
+  stroke: #fff;
+}
+
+/* Celestial tile introducing the featured line, floating above the panel */
+.mcard-cx-tile {
+  right: 8cqw;
+  bottom: 39.5cqw;
+  width: 19.5cqw;
+  height: 23cqw;
+  padding: 0.75cqw;
+  border-radius: 2.8cqw;
+  background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #dfe5ff, #a9b6ff, #f2e9ff, var(--glow), #fff, #c7d2ff, #dfe5ff);
+  box-shadow: 0 1.8cqw 3.6cqw rgb(6 10 50 / 0.5), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 60%, transparent);
+  transform: translateZ(42px);
+}
+.mcard-cx-tile.pop {
+  animation: mcard-cx-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+@keyframes mcard-cx-pop {
+  0% {
+    scale: 0.86;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.mcard-cx-tile-in {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 2.1cqw;
+  overflow: hidden;
+  color: #fff;
+  background: radial-gradient(130% 100% at 30% 15%, #2c3a96 0%, #17205e 55%, #0b0f33 100%);
+}
+.mcard-cx-tile-in::before {
+  /* a few fixed pinprick stars */
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0.8;
+  background:
+    radial-gradient(circle at 18% 64%, #fff 0.18cqw, transparent 0.3cqw),
+    radial-gradient(circle at 82% 30%, #fff 0.14cqw, transparent 0.26cqw),
+    radial-gradient(circle at 70% 78%, #cfd8ff 0.16cqw, transparent 0.28cqw),
+    radial-gradient(circle at 30% 26%, #cfd8ff 0.12cqw, transparent 0.24cqw);
+}
+.mcard-cx-tile-in::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgb(255 255 255 / 0.55) 46%, rgb(200 190 255 / 0.3) 52%, transparent 66%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 80%) calc(50% - var(--py, 0) * 80%);
+  mix-blend-mode: soft-light;
+  opacity: calc(0.3 + var(--engage, 0) * 0.7);
+}
+.mcard-cx-t-no {
+  position: absolute;
+  left: 1.6cqw;
+  top: 1.1cqw;
+  font: 600 2.5cqw var(--cx-mono);
+}
+.mcard-cx-t-body {
+  position: absolute;
+  right: 1.5cqw;
+  top: 1.35cqw;
+  font: 500 1.75cqw var(--cx-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgb(255 255 255 / 0.66);
+}
+.mcard-cx-t-sym {
+  position: absolute;
+  left: 50%;
+  top: 5.6cqw;
+  width: 9.6cqw;
+  height: 9.6cqw;
+  margin-left: -4.8cqw;
+  color: var(--glow);
+  filter: drop-shadow(0 0 1.2cqw color-mix(in srgb, var(--glow) 80%, transparent));
+}
+.mcard-cx-t-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2.4cqw;
+  text-align: center;
+  font: 600 2.3cqw var(--cx-sans);
+  letter-spacing: 0.02em;
+}
+.mcard-cx-t-line {
+  position: absolute;
+  left: 3cqw;
+  right: 3cqw;
+  bottom: 1.3cqw;
+  height: 0.45cqw;
+  border-radius: 9px;
+  background: linear-gradient(90deg, transparent, var(--glow) 30%, var(--glow) 70%, transparent);
+  box-shadow: 0 0 1.2cqw var(--glow);
+}
+
+/* ---------- Back ---------- */
+[data-member='codex'] .mcard-back {
+  background: radial-gradient(120% 90% at 28% 14%, #4a63d6 0%, #26338f 34%, #141b5c 70%, #080b2e 100%);
+}
+.mcard-cx-stars {
+  background-size: 100% 100%;
+  mix-blend-mode: screen;
+  opacity: 0.5;
+}
+[data-member='codex'] .mcard-back-rule {
+  border-color: rgb(255 255 255 / 0.5);
+  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.06);
+}
+[data-member='codex'] .mcard-back-top,
+[data-member='codex'] .mcard-back-bottom {
+  color: #fff;
+}
+[data-member='codex'] .mcard-back-top {
+  font: 500 2.2cqw var(--cx-mono);
+  letter-spacing: 0.16em;
+}
+[data-member='codex'] .mcard-back-name {
+  top: 52cqw;
+  color: #fff;
+  font: 600 10.6cqw/1 var(--cx-sans);
+  letter-spacing: -0.035em;
+}
+[data-member='codex'] .mcard-back-name span {
+  margin-right: 0.18em;
+  font: 700 0.62em var(--cx-mono);
+  letter-spacing: -0.06em;
+  opacity: 0.8;
+}
+[data-member='codex'] .mcard-back-line {
+  left: 12cqw;
+  right: 12cqw;
+  top: 64.6cqw;
+  color: rgb(255 255 255 / 0.82);
+  font: 400 2.9cqw/1.35 var(--cx-sans);
+  text-wrap: balance;
+}
+[data-member='codex'] .mcard-back-bottom {
+  bottom: 8.2cqw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5cqw;
+  font: 600 3.1cqw var(--cx-sans);
+  letter-spacing: -0.005em;
+  text-transform: none;
+}
+[data-member='codex'] .mcard-back-bottom svg {
+  width: 4.4cqw;
+  height: 4.4cqw;
+}
+/* series index: one row per line, the featured one lit */
+.mcard-cx-index {
+  position: absolute;
+  left: 13cqw;
+  right: 13cqw;
+  top: 77cqw;
+  display: grid;
+  gap: 1cqw;
+}
+.mcard-cx-ix {
+  display: grid;
+  grid-template-columns: 3.4cqw 11cqw 8cqw 1fr;
+  align-items: center;
+  column-gap: 1.8cqw;
+  height: 6.2cqw;
+  padding: 0 2.2cqw;
+  border-radius: 1.4cqw;
+  color: #fff;
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+}
+.mcard-cx-ix svg {
+  width: 3cqw;
+  height: 3cqw;
+}
+.mcard-cx-ix b {
+  font: 600 2.2cqw var(--cx-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.mcard-cx-ix em {
+  font: 500 1.8cqw var(--cx-mono);
+  font-style: normal;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+.mcard-cx-ix span {
+  font: 400 2.1cqw var(--cx-sans);
+  text-align: right;
+  white-space: nowrap;
+  opacity: 0.82;
+}
+.mcard-cx-ix.on {
+  position: relative;
+  z-index: 2;
+  color: var(--accent);
+  background: #fff;
+  transform: scale(1.04);
+  box-shadow: 0 0 0 0.3cqw rgb(255 255 255 / 0.3), 0 0 3.4cqw var(--glow);
+}
+.mcard-cx-ix.on em,
+.mcard-cx-ix.on span {
+  color: var(--cx-ink-2);
+  opacity: 1;
+}
+[data-member='codex'] .mcard-back-sheen {
+  background-image: linear-gradient(115deg, transparent 36%, rgb(200 215 255 / 0.36) 46%, rgb(255 255 255 / 0.42) 50%, rgb(220 200 255 / 0.3) 55%, transparent 64%);
+}
+[data-member='codex'] .mcard-back-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(245 248 255 / 0.8) 0%, rgb(245 248 255 / 0.22) 20%, rgb(128 128 128 / 0) 48%, rgb(6 8 40 / 0.42) 100%);
+}
+.mcard-cx-orrery {
+  left: 30cqw;
+  top: 14cqw;
+  width: 40cqw;
+  height: 40cqw;
+  transform: rotateY(180deg) translateZ(30px);
+  filter: drop-shadow(0 1.2cqw 2cqw rgb(4 6 40 / 0.45));
+}
+.mcard-cx-orrery > svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: rotate(calc(var(--px, 0) * -24deg + var(--py, 0) * 10deg));
+}
+
+/* ---------- Caption: browse the four lines ---------- */
+.mcard-cx-picker {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mcard-cx-picker button {
+  width: 58px;
+  height: 60px;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 5px 6px 6px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--cx-ink);
+  text-align: left;
+  font-family: var(--cx-sans);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(13 13 13 / 0.12), 0 1px 2px rgb(13 13 13 / 0.06);
+  transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.mcard-cx-picker button:hover {
+  transform: translateY(-2px);
+}
+.mcard-cx-picker button:focus-visible {
+  outline: 2px solid var(--cx-night-2);
+  outline-offset: 2px;
+}
+.mcard-cx-picker .n {
+  font: 600 10px var(--cx-mono);
+  color: var(--cx-muted);
+}
+.mcard-cx-picker .s {
+  display: grid;
+  place-items: center;
+}
+.mcard-cx-picker .s svg {
+  width: 19px;
+  height: 19px;
+}
+.mcard-cx-picker .nm {
+  text-align: center;
+  font: 500 9.5px var(--cx-sans);
+  color: var(--cx-muted);
+}
+/* each button carries its own --glow / --accent (the caption sits outside the card box) */
+.mcard-cx-picker button[aria-pressed='true'] {
+  padding: 3px 4px 4px;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(120deg, var(--cx-night-1) 0%, var(--cx-night-2) 48%, var(--glow) 100%) border-box;
+  box-shadow: 0 4px 14px rgb(30 42 120 / 0.22);
+}
+.mcard-cx-picker button[aria-pressed='true'] .s svg {
+  color: var(--accent);
+}
+.mcard-cx-picker button[aria-pressed='true'] .nm {
+  color: var(--cx-ink);
+}
+[data-member='codex'] .mcard-blurb {
+  font: 400 14.5px/1.6 var(--cx-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcard-cx-tile.pop {
+    animation: none;
+  }
+  .mcard-cx-picker button {
+    transition: none;
+  }
+}

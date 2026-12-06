@@ -1,0 +1,31 @@
+{
+  "$comment": "ImageUserInput branch and its ImageDetail definition copied from codex-cli 0.164.0-alpha.11.1 generated v2/TurnStartParams.json (2026-10-24). This is a turn/start user input, not a dynamic tool result.",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ImageDetail": { "enum": ["auto", "low", "high", "original"], "type": "string" }
+  },
+  "anyOf": [
+    {
+      "properties": { "url": { "type": "string" } },
+      "required": ["url"],
+      "title": "UrlUserInput",
+      "type": "object"
+    },
+    {
+      "properties": { "fileId": { "type": "string" } },
+      "required": ["fileId"],
+      "title": "FileIdUserInput",
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "detail": {
+      "anyOf": [{ "$ref": "#/definitions/ImageDetail" }, { "type": "null" }],
+      "default": null
+    },
+    "type": { "enum": ["image"], "title": "ImageUserInputType", "type": "string" }
+  },
+  "required": ["type"],
+  "title": "ImageUserInput",
+  "type": "object"
+}

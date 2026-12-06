@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-browser-dock"
+description = "Enables the set_browser_dock command without any pre-configured scope."
+commands.allow = ["set_browser_dock"]
+
+[[permission]]
+identifier = "deny-set-browser-dock"
+description = "Denies the set_browser_dock command without any pre-configured scope."
+commands.deny = ["set_browser_dock"]

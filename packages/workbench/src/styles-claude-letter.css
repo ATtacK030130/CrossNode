@@ -1,0 +1,524 @@
+/* Claude — "a letter on warm paper".
+   Antigravity floats; Claude writes. The account sits on a card of warm, uncoated paper. The spark is pressed
+   into a clay wax seal and turns a quarter at a time, as if pausing to think. The status mark is the Claude Code
+   spinner glyph (· ✢ ✳ ✶ ✻ ✽), which cycles only while reading. Notes are set in serif, and the plan is a
+   bookplate: paper with a clay double rule for Pro, kiln-fired clay with a cream rule for Max, and a hand-drawn
+   stroke inked under the tier word. Codex keeps its own card in styles-claude-account.css. */
+
+.cl-account {
+  --cl-clay: #d97757;
+  --cl-clay-deep: #c15f3c;
+  --cl-paper: #faf9f5;
+  --cl-paper-2: #f4f2ec;
+  --cl-edge: rgba(31, 30, 29, 0.1);
+  --cl-lip: rgba(255, 255, 255, 0.85);
+  --cl-ink: #141413;
+  --cl-ink-2: #3d3d3a;
+  --cl-ink-3: #85837c;
+  --cl-pro-ink: #c15f3c;
+  --cl-lift: 0 10px 22px -16px rgba(140, 80, 45, 0.5), 0 1px 3px -1px rgba(31, 30, 29, 0.1);
+  --cl-serif: var(
+    --serif,
+    'Source Serif 4 Variable',
+    Georgia,
+    'Songti SC',
+    'Noto Serif CJK SC',
+    serif
+  );
+  gap: 6px;
+}
+
+:root[data-theme='dark'] .cl-account {
+  --cl-paper: #262624;
+  --cl-paper-2: #30302e;
+  --cl-edge: rgba(250, 249, 245, 0.1);
+  --cl-lip: rgba(250, 249, 245, 0.06);
+  --cl-ink: #faf9f5;
+  --cl-ink-2: #d8d6ce;
+  --cl-ink-3: #9d9b93;
+  --cl-pro-ink: #e9a385;
+  --cl-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.65), 0 1px 3px -1px rgba(0, 0, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .cl-account {
+    --cl-paper: #262624;
+    --cl-paper-2: #30302e;
+    --cl-edge: rgba(250, 249, 245, 0.1);
+    --cl-lip: rgba(250, 249, 245, 0.06);
+    --cl-ink: #faf9f5;
+    --cl-ink-2: #d8d6ce;
+    --cl-ink-3: #9d9b93;
+    --cl-pro-ink: #e9a385;
+    --cl-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.65), 0 1px 3px -1px rgba(0, 0, 0, 0.4);
+  }
+}
+
+/* ---------- card ---------- */
+
+/* Slot geometry is shared with .agy-capsule (styles-antigravity-account.css): a fixed 400 × 42 slot, 30px
+   leading mark and badge, 16px + 14px text lines. Switching provider then swaps only the skin; the card's
+   edges, the badge and the refresh button stay where they were. Keep the two in step. */
+.cl-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 400px;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 16px 0 5px;
+  border: 1px solid var(--cl-edge);
+  border-radius: 13px;
+  background:
+    radial-gradient(120px 60px at 0 50%, rgba(217, 119, 87, 0.08), transparent 70%), var(--cl-paper);
+  box-shadow:
+    inset 0 1px 0 var(--cl-lip),
+    var(--cl-lift);
+}
+
+.cl-card[data-badge='true'] {
+  padding-inline-end: 5px;
+}
+
+/* ---------- seal ---------- */
+
+.cl-seal {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #e8957a, var(--cl-clay) 52%, var(--cl-clay-deep));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 224, 0.45),
+    inset 0 -1.5px 2px rgba(110, 45, 20, 0.35),
+    0 2px 4px -1px rgba(140, 70, 40, 0.45);
+  transition: filter 0.4s ease;
+}
+
+/* The pressed rim of the seal. */
+.cl-seal::after {
+  content: '';
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 244, 236, 0.32);
+}
+
+.cl-seal-spark {
+  width: 15px;
+  height: 15px;
+  fill: #fff8f1;
+  filter: drop-shadow(0 0.5px 0 rgba(110, 45, 20, 0.45));
+  animation: cl-think 16s cubic-bezier(0.6, 0, 0.25, 1) infinite;
+  transition: opacity 0.18s ease;
+}
+
+/* The seal is also the refresh control: on hover the spark lifts out and the refresh arrow is pressed in. */
+button.cl-seal {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    filter 0.4s ease,
+    transform 0.12s ease;
+}
+
+.cl-seal > .cl-seal-spark,
+.cl-seal > .cl-seal-refresh {
+  grid-area: 1 / 1;
+}
+
+.cl-seal-refresh {
+  display: grid;
+  place-items: center;
+  color: #fff8f1;
+  filter: drop-shadow(0 0.5px 0 rgba(110, 45, 20, 0.45));
+  opacity: 0;
+  transform: rotate(-120deg) scale(0.7);
+  transition:
+    opacity 0.18s ease,
+    transform 0.32s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.cl-seal:not(:disabled):is(:hover, :focus-visible) .cl-seal-spark {
+  opacity: 0;
+}
+
+.cl-seal:not(:disabled):is(:hover, :focus-visible) .cl-seal-refresh {
+  opacity: 1;
+  transform: none;
+}
+
+.cl-seal:not(:disabled):active {
+  transform: translateY(0.5px) scale(0.95);
+}
+
+.cl-seal:focus-visible {
+  outline: 2px solid var(--cl-clay-deep);
+  outline-offset: 2px;
+}
+
+.cl-seal:disabled {
+  cursor: progress;
+}
+
+.cl-account[data-state='loading'] .cl-seal-spark {
+  animation: cl-spin 1.6s linear infinite;
+}
+
+/* Signed out, unsupported or runtime-only: the wax goes cold. */
+.cl-account[data-state='grounded'] .cl-seal {
+  filter: grayscale(1) brightness(1.05);
+  opacity: 0.8;
+}
+
+.cl-account[data-state='grounded'] .cl-seal-spark {
+  animation: none;
+}
+
+/* ---------- copy ---------- */
+
+.cl-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cl-email {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  line-height: 16px;
+  color: var(--cl-ink);
+}
+
+.cl-account[data-unauthenticated='true'] .cl-email {
+  color: var(--cl-clay-deep);
+}
+
+.cl-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 14px;
+  font: 400 11.5px/14px var(--cl-serif);
+  letter-spacing: 0.01em;
+  color: var(--cl-ink-3);
+}
+
+.cl-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cl-glyph {
+  flex: none;
+  width: 10px;
+  text-align: center;
+  font:
+    600 11px/1 'Segoe UI Symbol',
+    'Apple Symbols',
+    system-ui,
+    sans-serif;
+  color: var(--cl-clay);
+}
+
+.cl-glyph::before {
+  content: '\273B';
+}
+
+.cl-account[data-state='loading'] .cl-glyph::before {
+  animation: cl-spinner 1.2s steps(1, end) infinite;
+}
+
+.cl-account[data-state='stale'] .cl-glyph,
+.cl-account[data-state='grounded'] .cl-glyph {
+  color: var(--cl-ink-3);
+}
+
+.cl-account[data-unauthenticated='true'] .cl-glyph {
+  color: var(--cl-clay-deep);
+}
+
+/* ---------- plan bookplate ---------- */
+
+.cl-plan {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--cl-edge);
+  border-radius: 9px;
+  background: var(--cl-paper-2);
+  color: var(--cl-ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  /* Same lift as the Antigravity badge: rise and stay while hovered, sink slowly after. */
+  will-change: transform;
+  transition: transform 0.9s cubic-bezier(0.45, 0, 0.25, 1);
+}
+
+.cl-plan[data-tier='other'] {
+  padding: 0 12px;
+}
+
+/* The inner rule of a bookplate. */
+.cl-plan:not([data-tier='other'])::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--cl-rule);
+  pointer-events: none;
+}
+
+.cl-plan-spark {
+  position: relative;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: var(--cl-clay);
+  transition: transform 0.6s cubic-bezier(0.5, 0, 0.3, 1);
+}
+
+.cl-plan-label {
+  position: relative;
+  font: italic 500 13px/1 var(--cl-serif);
+  letter-spacing: 0.005em;
+}
+
+.cl-plan[data-tier='other'] .cl-plan-label {
+  font: inherit;
+}
+
+.cl-plan-tier {
+  position: relative;
+  display: inline-block;
+  font-weight: 650;
+  color: var(--cl-tier);
+}
+
+/* A hand-drawn stroke, inked once when the plan first appears and again for a newer reading. */
+.cl-plan-stroke {
+  position: absolute;
+  left: -3%;
+  bottom: -5px;
+  width: 106%;
+  height: 5px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--cl-stroke);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+/* Pro: paper with a clay double rule. */
+.cl-plan[data-tier='pro'] {
+  --cl-rule: rgba(217, 119, 87, 0.22);
+  --cl-tier: var(--cl-pro-ink);
+  --cl-stroke: var(--cl-clay);
+  border-color: rgba(217, 119, 87, 0.5);
+  background: var(--cl-paper);
+  color: var(--cl-ink);
+  box-shadow: inset 0 1px 0 var(--cl-lip);
+}
+
+/* Max / Ultra: kiln-fired clay with a cream rule and a slow warm glint. */
+.cl-plan[data-tier='max'],
+.cl-plan[data-tier='ultra'] {
+  --cl-rule: rgba(255, 244, 236, 0.4);
+  --cl-tier: #ffffff;
+  --cl-stroke: #ffe6d8;
+  border-color: rgba(120, 48, 22, 0.35);
+  background: linear-gradient(165deg, #e4936f, var(--cl-clay) 45%, #bd5935);
+  color: #fff8f1;
+  text-shadow: 0 0.5px 0 rgba(110, 40, 15, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 224, 0.42),
+    inset 0 -1px 0 rgba(110, 40, 15, 0.25),
+    0 6px 14px -8px rgba(193, 95, 60, 0.75);
+}
+
+.cl-plan[data-tier='max'] .cl-plan-spark,
+.cl-plan[data-tier='ultra'] .cl-plan-spark {
+  fill: #fff8f1;
+  filter: drop-shadow(0 0.5px 0 rgba(110, 40, 15, 0.4));
+}
+
+.cl-plan[data-tier='max']::before,
+.cl-plan[data-tier='ultra']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+      105deg,
+      transparent 40%,
+      rgba(255, 240, 228, 0.38) 50%,
+      transparent 60%
+    )
+    120% 0 / 260% 100% no-repeat;
+  pointer-events: none;
+  animation: cl-glint 7s cubic-bezier(0.45, 0, 0.55, 1) 2s infinite;
+}
+
+.cl-plan:not([data-tier='other']):hover {
+  transform: translateY(-2px);
+  transition-duration: 0.6s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cl-plan:not([data-tier='other']):hover .cl-plan-spark {
+  transform: rotate(90deg);
+}
+
+.cl-plan[data-sweep='true'] .cl-plan-spark {
+  animation: cl-plan-spin 0.9s cubic-bezier(0.5, 0, 0.3, 1);
+}
+
+/* Inked only for a newer reading, never on mount, so switching conversations doesn't animate. */
+.cl-plan[data-sweep='true'] .cl-plan-stroke {
+  animation: cl-redraw 0.9s cubic-bezier(0.6, 0, 0.2, 1) 0.2s both;
+}
+
+/* ---------- motion ---------- */
+
+/* A quarter turn, then a long pause to think. */
+@keyframes cl-think {
+  0%,
+  21% {
+    transform: rotate(0deg);
+  }
+  25%,
+  46% {
+    transform: rotate(90deg);
+  }
+  50%,
+  71% {
+    transform: rotate(180deg);
+  }
+  75%,
+  96% {
+    transform: rotate(270deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cl-plan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The Claude Code spinner. */
+@keyframes cl-spinner {
+  0% {
+    content: '\00B7';
+  }
+  16.66% {
+    content: '\2722';
+  }
+  33.33% {
+    content: '\2733';
+  }
+  50% {
+    content: '\2736';
+  }
+  66.66% {
+    content: '\273B';
+  }
+  83.33% {
+    content: '\273D';
+  }
+}
+
+@keyframes cl-card-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes cl-redraw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* The glint takes the first fifth of each cycle and rests for the remainder. */
+@keyframes cl-glint {
+  0% {
+    background-position: 120% 0;
+  }
+  20%,
+  100% {
+    background-position: -20% 0;
+  }
+}
+
+.cl-account[data-visible='false'] .cl-seal-spark,
+.cl-account[data-visible='false'] .cl-glyph::before,
+.cl-account[data-visible='false'] .cl-plan::before {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .cl-card,
+  :root .cl-seal-spark,
+  :root .cl-glyph::before,
+  :root .cl-plan::before,
+  :root .cl-plan-spark {
+    animation: none;
+  }
+
+  :root .cl-seal-refresh {
+    transition: opacity 0.18s ease;
+    transform: none;
+  }
+
+  :root .cl-plan-stroke {
+    animation: none;
+  }
+}
+
+@container (max-width: 500px) {
+  .cl-account {
+    gap: 6px;
+  }
+
+  .cl-card {
+    flex: 1 1 auto;
+  }
+}

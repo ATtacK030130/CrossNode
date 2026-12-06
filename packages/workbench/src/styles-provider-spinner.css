@@ -1,0 +1,274 @@
+/* Live status line for Codex (an ink point that reshapes with the work) and DeepSeek (a halftone
+   whale in the deepseek.com blues). */
+.pv-spinner {
+  --pv-lo: var(--ink-3);
+  --pv-hi: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 0 4px;
+  line-height: 1.45;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.pv-spinner[data-provider='dsh'] {
+  --pv-d1: #4d6bfe;
+  --pv-d2: #3982ff;
+  --pv-d3: #2498ff;
+  --pv-lo: var(--pv-d1);
+  --pv-hi: #1c3ccf;
+}
+
+:root[data-theme='dark'] .pv-spinner[data-provider='dsh'] {
+  --pv-d1: #7b93ff;
+  --pv-d2: #66a3ff;
+  --pv-d3: #55bcff;
+  --pv-hi: #dbe6ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .pv-spinner[data-provider='dsh'] {
+    --pv-d1: #7b93ff;
+    --pv-d2: #66a3ff;
+    --pv-d3: #55bcff;
+    --pv-hi: #dbe6ff;
+  }
+}
+
+.pv-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 22px;
+  font-weight: 500;
+  color: transparent;
+  background-color: var(--pv-lo);
+  background-image: linear-gradient(100deg, transparent 38%, var(--pv-hi) 50%, transparent 62%);
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: pv-label-in 340ms cubic-bezier(0.2, 0.9, 0.25, 1) both, pv-shimmer 2s linear infinite;
+}
+
+@keyframes pv-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@keyframes pv-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+.pv-meta {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-whale {
+  flex: none;
+  display: block;
+  width: 27px;
+  height: 21px;
+}
+
+/* ---------- ink point: all three parts coincide as one dot until the work gives them a shape ---------- */
+.pv-point {
+  position: relative;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  font-size: 18px;
+  color: var(--ink);
+}
+
+.pv-point i {
+  position: absolute;
+  left: 0.22em;
+  top: 0.22em;
+  display: block;
+  width: 0.56em;
+  height: 0.56em;
+  border-radius: 1em;
+  background: currentColor;
+  transition:
+    left 300ms cubic-bezier(0.3, 1.35, 0.4, 1),
+    top 300ms cubic-bezier(0.3, 1.35, 0.4, 1),
+    width 300ms cubic-bezier(0.3, 1.35, 0.4, 1),
+    height 300ms cubic-bezier(0.3, 1.35, 0.4, 1),
+    transform 300ms,
+    opacity 200ms;
+}
+
+.pv-point[data-shape='think'] i {
+  animation: pv-breathe 1.7s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+/* reading: a dot scanning between two lines of text */
+.pv-point[data-shape='read'] i:nth-child(1) {
+  left: 0.04em;
+  top: 0.12em;
+  width: 0.92em;
+  height: 0.1em;
+  opacity: 0.28;
+}
+.pv-point[data-shape='read'] i:nth-child(2) {
+  left: 0.04em;
+  top: 0.37em;
+  width: 0.26em;
+  height: 0.26em;
+  animation: pv-scan 1.5s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+.pv-point[data-shape='read'] i:nth-child(3) {
+  left: 0.04em;
+  top: 0.78em;
+  width: 0.62em;
+  height: 0.1em;
+  opacity: 0.28;
+}
+
+/* running: >_ */
+.pv-point[data-shape='run'] i {
+  height: 0.13em;
+}
+.pv-point[data-shape='run'] i:nth-child(1) {
+  left: 0.03em;
+  top: 0.26em;
+  width: 0.46em;
+  transform: rotate(40deg);
+}
+.pv-point[data-shape='run'] i:nth-child(2) {
+  left: 0.55em;
+  top: 0.74em;
+  width: 0.43em;
+  animation: pv-blink 1s steps(1) infinite;
+}
+.pv-point[data-shape='run'] i:nth-child(3) {
+  left: 0.03em;
+  top: 0.54em;
+  width: 0.46em;
+  transform: rotate(-40deg);
+}
+
+/* editing: two lines being typed beside a caret */
+.pv-point[data-shape='edit'] i:nth-child(1),
+.pv-point[data-shape='edit'] i:nth-child(3) {
+  left: 0.02em;
+  height: 0.13em;
+  opacity: 0.75;
+  transform-origin: left;
+  animation: pv-type 1.6s ease-in-out infinite;
+}
+.pv-point[data-shape='edit'] i:nth-child(1) {
+  top: 0.26em;
+  width: 0.54em;
+}
+.pv-point[data-shape='edit'] i:nth-child(3) {
+  top: 0.6em;
+  width: 0.4em;
+  animation-delay: 350ms;
+}
+.pv-point[data-shape='edit'] i:nth-child(2) {
+  left: 0.7em;
+  top: 0.1em;
+  width: 0.12em;
+  height: 0.8em;
+  animation: pv-blink 1s steps(1) infinite;
+}
+
+/* replying: voice bars */
+.pv-point[data-shape='reply'] i {
+  top: 0.14em;
+  width: 0.2em;
+  height: 0.72em;
+  animation: pv-voice 0.9s ease-in-out infinite;
+}
+.pv-point[data-shape='reply'] i:nth-child(1) {
+  left: 0.1em;
+  animation-delay: -0.6s;
+}
+.pv-point[data-shape='reply'] i:nth-child(2) {
+  left: 0.4em;
+  animation-delay: -0.3s;
+}
+.pv-point[data-shape='reply'] i:nth-child(3) {
+  left: 0.7em;
+}
+
+@keyframes pv-breathe {
+  0%,
+  100% {
+    scale: 0.68;
+  }
+  50% {
+    scale: 1.12;
+  }
+}
+@keyframes pv-scan {
+  0%,
+  100% {
+    translate: 0 0;
+    scale: 1 1;
+  }
+  25%,
+  75% {
+    scale: 1.55 0.78;
+  }
+  50% {
+    translate: 0.66em 0;
+    scale: 1 1;
+  }
+}
+@keyframes pv-blink {
+  50% {
+    opacity: 0.12;
+  }
+}
+@keyframes pv-type {
+  0%,
+  100% {
+    scale: 0.4 1;
+  }
+  55%,
+  85% {
+    scale: 1 1;
+  }
+}
+@keyframes pv-voice {
+  0%,
+  100% {
+    scale: 1 0.3;
+  }
+  50% {
+    scale: 1 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-label {
+    color: var(--pv-lo);
+    background: none;
+    animation: none;
+  }
+  .pv-spinner .pv-point i {
+    animation: none;
+    transition: none;
+  }
+}

@@ -1,0 +1,56 @@
+# Dependencies and generated builds
+node_modules/
+/dist/
+**/target/
+coverage/
+*.tsbuildinfo
+
+# Private local work, runtime state and generated evidence
+/.crossnode/
+/.scratch/
+/.test-output/
+/output/
+/previews/
+/delivery/
+/.agents/
+/.codex/
+/.claude/
+/.dsh/
+/.vscode/
+/.idea/
+*.log
+
+# Local credentials/configuration (sample fixtures remain trackable)
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local.json
+*.local.yml
+*.local.yaml
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa
+id_ed25519
+credentials.json
+
+# Runtime databases; intentionally committed test fixtures are allowed below
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db-shm
+*.db-wal
+!tests/fixtures/**/*.sqlite
+!tests/fixtures/**/*.pem
+!tests/fixtures/**/*.key
+!tests/fixtures/**/.env*
+!tests/fixtures/**/credentials.json
+
+# OS/editor leftovers
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp

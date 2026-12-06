@@ -1,0 +1,312 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { CrossnodeError } from '../../contracts/src/error.ts';
+import type { NativeControls, NativeProvider } from './native-controls.ts';
+
+export const DSH_CONTROLLED_HOME_MARKER = 'crossnode-dsh-controlled-home-v1\n';
+
+export const SWARM_UNATTENDED_DENY_MESSAGE =
+  'Unattended Swarm worker cannot prompt the user; report blockers to @coordinator on the Swarm board.';
+
+export const swarmRuntimeControlsSchema = z
+  .object({
+    role: z.enum(['coordinator', 'worker']),
+    depth: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+    unattended: z.boolean(),
+    worktree_jailed_writes: z.boolean().default(false),
+    ephemeral_dsh_home: z.string().min(1).max(4096).optional(),
+  })
+  .strict();
+
+export type SwarmRuntimeControls = z.infer<typeof swarmRuntimeControlsSchema>;
+
+/** Native Claude orchestration/worktree/cron tools disabled for every Swarm member (including Coordinator). */
+export const CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS = [
+  'SendMessage',
+  'ListAgents',
+  'EnterWorktree',
+  'ExitWorktree',
+  'Workflow',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'Monitor',
+  'RemoteTrigger',
+] as const;
+
+/** Full native Claude multi-agent/orchestration disable list enforced on Swarm workers (includes `Agent`). */
+export const CLAUDE_SWARM_DISALLOWED_TOOLS = [
+  'Agent',
+  ...CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS,
+] as const;
+
+export const CLAUDE_SWARM_WORKER_UNATTENDED_DISALLOWED_TOOLS = [
+  'AskUserQuestion',
+  'EnterPlanMode',
+  'ExitPlanMode',
+] as const;
+
+export const CLAUDE_SWARM_WORKTREE_WRITE_DISALLOWED_TOOLS = [
+  'Edit',
+  'Write',
+  'NotebookEdit',
+  'Bash',
+] as const;
+
+export function clampSwarmNativeControls(
+  provider: NativeProvider,
+  controls: NativeControls,
+  swarm: SwarmRuntimeControls,
+  permission: 'read_only' | 'workspace_full',
+): NativeControls {
+  if (permission === 'read_only') {
+    if (provider === 'claude') {
+      return { provider: 'claude', permission_mode: 'plan' };
+    }
+    if (provider === 'codex') {
+      return {
+        provider: 'codex',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+    if (provider === 'dsh') {
+      return {
+        provider: 'dsh',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+    return { provider: 'antigravity', permission_mode: 'read_only' };
+  }
+  if (swarm.worktree_jailed_writes) {
+    if (provider === 'codex') {
+      return {
+        provider: 'codex',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+    if (provider === 'dsh') {
+      return {
+        provider: 'dsh',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+  }
+  return controls;
+}
+
+export function claudeDisallowedToolsForOptions(options: {
+  webSearch?: 'disabled' | 'live' | 'cached';
+  swarm?: SwarmRuntimeControls;
+}): string[] {
+  const disallowed: string[] = [];
+  const seen = new Set<string>();
+  const add = (tool: string) => {
+    if (!seen.has(tool)) {
+      seen.add(tool);
+      disallowed.push(tool);
+    }
+  };
+  if (options.webSearch === 'disabled') {
+    add('WebSearch');
+    add('WebFetch');
+  }
+  if (options.swarm) {
+    const baseDisallowed =
+      options.swarm.role === 'coordinator'
+        ? CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS
+        : CLAUDE_SWARM_DISALLOWED_TOOLS;
+    for (const tool of baseDisallowed) add(tool);
+    if (options.swarm.unattended) {
+      for (const tool of CLAUDE_SWARM_WORKER_UNATTENDED_DISALLOWED_TOOLS) add(tool);
+    }
+    if (options.swarm.worktree_jailed_writes) {
+      for (const tool of CLAUDE_SWARM_WORKTREE_WRITE_DISALLOWED_TOOLS) add(tool);
+    }
+  }
+  return disallowed;
+}
+
+export function codexSwarmConfigOverrides(
+  swarm?: SwarmRuntimeControls,
+): Record<string, unknown> {
+  if (!swarm) return {};
+  return {
+    ...(swarm.role === 'worker' ? { 'features.multi_agent': false } : {}),
+    ...(swarm.unattended ? { 'features.default_mode_request_user_input': false } : {}),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function assertCodexMultiAgentDisabled(configReadResult: unknown): void {
+  if (!isRecord(configReadResult)) return;
+  const config = isRecord(configReadResult.config) ? configReadResult.config : configReadResult;
+  const features = isRecord(config.features) ? config.features : undefined;
+  if (features?.multi_agent === true || config['features.multi_agent'] === true) {
+    throw new CrossnodeError(
+      'INVALID_CONFIG',
+      'Codex features.multi_agent remained enabled in Swarm mode (check user config.toml override).',
+    );
+  }
+}
+
+export function antigravitySwarmPolicyContext(
+  swarm: SwarmRuntimeControls,
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
+): string {
+  const isCoordinator = swarm.role === 'coordinator';
+  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
+    ? 'off'
+    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
+      ? subagentPolicy
+      : 'balanced';
+  const constraintLine = isCoordinator
+    ? effectiveNativePolicy === 'off'
+      ? 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools are disabled in Crossnode Swarm mode, and native `invoke_subagent` is disabled by your current subagent policy (`off`; only `image-generator` is permitted). '
+      : 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools (`define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`) are disabled in Crossnode Swarm mode. Lightweight `invoke_subagent` (`TypeName="self"` — never `"research"`, `"DeepInvestigator"`, or `"DeepCoder"` which lack Crossnode MCP; prefer `Model="flash"` for read-only scouts; `image-generator` also allowed) IS permitted for lightweight/non-Swarm follow-ups without spawning Swarm workers or rewriting the Swarm Overview panel. '
+    : 'Hard constraint (enforced by hook): native Antigravity subagent, workflow, schedule, and built-in swarm tools are disabled in Crossnode Swarm mode (only `image-generator` is permitted when image generation is needed). ';
+  const roleLine = isCoordinator
+    ? 'Triage each turn before acting (user-explicit instructions always take precedence): for lightweight/non-Swarm follow-ups (quick Q&A, read-only or external-path exploration, small single-file edits), solve directly in `@coordinator` (optionally using lightweight `invoke_subagent` when permitted) without spawning Swarm workers or rewriting the Swarm Overview; for formal Swarm work (multi-module implementation, parallel disjoint edits, cross-vendor slots, or structured multi-track design/verification), act as a hands-on Swarm lead (combine orchestration and direct implementation — avoid both pure hands-off delegation and solo bottlenecks): update the Overview tasks via `swarm_overview_update`, handle small/tightly coupled edits, shared contracts, core wiring, integration, and verification directly (and optionally own one core track while workers run in parallel), and use `swarm_spawn` (omitting `authorized_slot_id` for same-provider helper workers, or passing `authorized_slot_id` for cross-vendor slots) for >=2 genuinely independent tracks. Coordinate all Swarm members exclusively through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.).'
+    : swarm.depth < 2
+      ? 'Do not use native Antigravity subagents (`invoke_subagent`, `define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`). Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+      : 'Do not use native Antigravity subagents (`invoke_subagent`, `define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`). Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+  const unattendedLine = swarm.unattended
+    ? ' Unattended Swarm mode is active: never call `ask_question` or wait for interactive user approval; post blockers to `@coordinator` on the Swarm board.'
+    : '';
+  const worktreeLine = swarm.worktree_jailed_writes
+    ? ' All file edits and commands must execute via Crossnode MCP tools inside the assigned isolated worktree.'
+    : '';
+  return (
+    '\n\n[Crossnode subagent policy]\n' +
+    JSON.stringify({
+      mode: 'swarm',
+      role: swarm.role,
+      depth: swarm.depth,
+      unattended: swarm.unattended,
+      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+    }) +
+    '\n' +
+    constraintLine +
+    roleLine +
+    unattendedLine +
+    worktreeLine
+  );
+}
+
+function assertValidEphemeralDshHomePath(dir: string): string {
+  if (!dir || !path.isAbsolute(dir)) {
+    throw new CrossnodeError('INVALID_CONFIG', 'Ephemeral DSH home path must be absolute.');
+  }
+  const resolved = path.resolve(dir);
+  if (resolved === path.parse(resolved).root) {
+    throw new CrossnodeError('INVALID_CONFIG', 'Ephemeral DSH home cannot be a filesystem root.');
+  }
+  return resolved;
+}
+
+async function assertAbsentFile(target: string): Promise<void> {
+  const existing = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existing) {
+    throw new CrossnodeError(
+      'SCOPE_DENIED',
+      'Ephemeral DSH home must not contain external credentials, patches, or environment files.',
+    );
+  }
+}
+
+async function verifyOwnedMarker(dir: string): Promise<void> {
+  const marker = path.join(dir, '.crossnode-home');
+  const markerStat = await fs.lstat(marker).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (
+    !markerStat?.isFile() ||
+    markerStat.isSymbolicLink() ||
+    (await fs.readFile(marker, 'utf8')) !== DSH_CONTROLLED_HOME_MARKER
+  ) {
+    throw new CrossnodeError(
+      'SCOPE_DENIED',
+      'Ephemeral DSH home is non-empty and not owned by Crossnode.',
+    );
+  }
+}
+
+/**
+ * Safely prepares an isolated empty (or already Crossnode-owned) directory as an ephemeral
+ * DSH home with the controlled `.crossnode-home` marker and zero credential copying.
+ */
+export async function prepareEphemeralDshHome(dir: string): Promise<string> {
+  const resolved = assertValidEphemeralDshHomePath(dir);
+  const existing = await fs.lstat(resolved).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existing) {
+    if (!existing.isDirectory() || existing.isSymbolicLink()) {
+      throw new CrossnodeError(
+        'SCOPE_DENIED',
+        'Ephemeral DSH home must be an ordinary private directory.',
+      );
+    }
+  } else {
+    await fs.mkdir(resolved, { recursive: true, mode: 0o700 });
+    const created = await fs.lstat(resolved);
+    if (!created.isDirectory() || created.isSymbolicLink()) {
+      throw new CrossnodeError(
+        'SCOPE_DENIED',
+        'Ephemeral DSH home must be an ordinary private directory.',
+      );
+    }
+  }
+
+  const marker = path.join(resolved, '.crossnode-home');
+  const entries = await fs.readdir(resolved);
+  if (entries.length === 0) {
+    await fs.writeFile(marker, DSH_CONTROLLED_HOME_MARKER, { flag: 'wx', mode: 0o600 });
+  } else {
+    await verifyOwnedMarker(resolved);
+  }
+
+  for (const forbidden of ['.credentials.yaml', '.env', 'cordis.patch.yml']) {
+    await assertAbsentFile(path.join(resolved, forbidden));
+  }
+
+  return resolved;
+}
+
+/**
+ * Safely removes an ephemeral DSH home directory only after confirming it is a non-symlink
+ * directory carrying Crossnode's `.crossnode-home` marker.
+ */
+export async function cleanupEphemeralDshHome(dir: string): Promise<void> {
+  const resolved = assertValidEphemeralDshHomePath(dir);
+  const stat = await fs.lstat(resolved).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat) return;
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new CrossnodeError(
+      'SCOPE_DENIED',
+      'Refusing to remove non-directory or symlink ephemeral DSH home.',
+    );
+  }
+  await verifyOwnedMarker(resolved);
+  await fs.rm(resolved, { recursive: true, force: true });
+}

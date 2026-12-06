@@ -1,0 +1,77 @@
+import { catalogProfileSchema, type CatalogProfile } from './model-catalog.ts';
+import { runtimeSettingsSchema } from './runtime-settings.ts';
+import { readNativeQuota } from './quota-native.ts';
+import { readDshQuota } from './quota-dsh.ts';
+import { readAntigravityQuota } from './quota-antigravity.ts';
+import {
+  quotaReaderResultSchema,
+  unavailableQuota,
+  type QuotaReaderResult,
+} from './quota-reader-contract.ts';
+import { quotaExecutable } from './quota-executable.ts';
+
+export async function readQuotaProfile(
+  input: CatalogProfile,
+  signal?: AbortSignal,
+  force = false,
+): Promise<QuotaReaderResult> {
+  const profile = catalogProfileSchema.parse(input);
+  const runtime = runtimeSettingsSchema.parse({
+    web_search: profile.web_search,
+    reasoning_effort: profile.reasoning_effort,
+    max_turns: profile.max_turns,
+    environment_keys: profile.environment_keys,
+    native_config: profile.native_config,
+    model_provider: profile.model_provider,
+    dsh: profile.dsh,
+  });
+  try {
+    signal?.throwIfAborted();
+    if (profile.provider === 'antigravity') {
+      return await readAntigravityQuota(
+        {
+          executable: (await quotaExecutable(profile)) ?? 'agy',
+          executable_args: profile.executable_args,
+          runtime,
+          timeout_ms: 40000,
+        },
+        signal,
+      );
+    }
+    if (profile.provider === 'dsh') {
+      let retryAfter: number | undefined;
+      const update = await readDshQuota(runtime, signal, {
+        force,
+        onRetryAfter: (milliseconds) => {
+          retryAfter = milliseconds;
+        },
+      });
+      return quotaReaderResultSchema.parse({
+        update: {
+          version: 1,
+          provider: 'dsh',
+          observed_at: update.observed_at,
+          quota: update.quota,
+        },
+        source: 'dsh_provider_quota',
+        model_called: false,
+        ...(retryAfter === undefined ? {} : { retry_after_ms: retryAfter }),
+      });
+    }
+    return quotaReaderResultSchema.parse(
+      await readNativeQuota(
+        {
+          provider: profile.provider,
+          executable:
+            (await quotaExecutable(profile)) ?? (profile.provider === 'codex' ? 'codex' : 'claude'),
+          executable_args: profile.executable_args,
+          runtime,
+          timeout_ms: profile.provider === 'claude' ? 20000 : 15000,
+        },
+        signal,
+      ),
+    );
+  } catch {
+    return unavailableQuota(profile.provider, 'read_failed');
+  }
+}

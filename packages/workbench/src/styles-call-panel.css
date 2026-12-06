@@ -1,0 +1,117 @@
+/* The collaborator panel: one collaborator's calls beside the conversation. Docked as a column
+   when the layout is wide enough, laid over the transcript otherwise; the audience stays outside
+   it either way, so switching collaborators never needs closing first. */
+.call-audience-layout { position: relative; }
+.call-panel {
+  display: flex;
+  flex: 0 0 380px;
+  flex-direction: column;
+  width: 380px;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+  animation: call-panel-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.call-panel[data-docked='0'] {
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(400px, 100%);
+  box-shadow: var(--shadow-lift);
+}
+.call-audience-layout:has(> .call-audience) > .call-panel[data-docked='0'] { right: 56px; width: min(400px, calc(100% - 56px)); }
+.call-audience-layout:has(> .call-audience[data-theme='claude-code']) > .call-panel[data-docked='0'] { right: 64px; width: min(400px, calc(100% - 64px)); }
+
+.call-panel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.call-panel-who { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr); min-width: 0; font-family: var(--sans); }
+.call-panel-who b,
+.call-panel-who > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.call-panel-who b { color: var(--ink); font-size: 14px; font-weight: 600; line-height: 19px; }
+.call-panel-who > span { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 17px; }
+.call-panel-who .msg-time { color: inherit; font: inherit; }
+.call-panel-link {
+  flex: none;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 12px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.call-panel-link:hover { background: var(--paper-2); color: var(--ink); }
+.call-panel-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.call-panel-close:hover { background: var(--paper-2); color: var(--ink); }
+.call-panel-link:focus-visible,
+.call-panel-close:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 1px; }
+
+.call-panel-body { flex: 1 1 0; min-height: 0; padding: 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.call-panel-calls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.call-panel-call { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.call-panel-call + .call-panel-call { padding-top: 16px; border-top: 1px solid var(--line); }
+.call-panel .msg-user-bubble { max-width: 92%; }
+.call-panel-call-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
+.call-panel-call-foot .msg-actions { opacity: 1; }
+.call-panel-include {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-3);
+  font: 400 12px var(--sans);
+  cursor: pointer;
+}
+.call-panel-include input { margin: 0; accent-color: var(--persimmon); cursor: inherit; }
+.call-panel-include[data-disabled] { cursor: default; opacity: 0.75; }
+
+.call-panel-foot { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.call-panel-share { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--ink-3); font: 400 12px var(--sans); }
+.call-panel-follow { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
+.call-panel-input {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 34px;
+  max-height: 132px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 13px/18px var(--sans);
+  resize: none;
+  field-sizing: content;
+}
+.call-panel-input:focus-visible { border-color: var(--line-2); outline: 2px solid var(--persimmon); outline-offset: 1px; }
+.call-panel-input:disabled { background: var(--paper-2); color: var(--ink-3); cursor: default; }
+.call-panel-settings { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; color: var(--ink-3); font: 400 11.5px var(--sans); }
+.call-panel-settings > span { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+.call-panel-settings .call-panel-link { font-size: 11.5px; }
+
+@keyframes call-panel-in { from { opacity: 0; transform: translateX(12px); } }
+@media (prefers-reduced-motion: reduce) {
+  .call-panel { animation: none; }
+}

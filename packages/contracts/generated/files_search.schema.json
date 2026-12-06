@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "path": {
+      "default": "",
+      "type": "string",
+      "maxLength": 4096
+    },
+    "case_sensitive": {
+      "default": true,
+      "type": "boolean"
+    },
+    "regex": {
+      "type": "boolean"
+    },
+    "glob": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "context_lines": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
+    },
+    "include_ignored": {
+      "type": "boolean"
+    },
+    "limit": {
+      "default": 30,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "cursor": {
+      "description": "Opaque next_cursor returned by a previous truncated files_search with identical query options.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    }
+  },
+  "required": [
+    "query",
+    "path",
+    "case_sensitive",
+    "limit"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,520 @@
+/* Antigravity's member card (member-card-antigravity.tsx): "Gemini 4 element series".
+   Overrides the shared card in styles-member-card.css, scoped to data-member='antigravity'.
+   Like Claude's, the card keeps fixed colors in every theme; only the backdrop follows the app. */
+
+.mcard-overlay[data-member='antigravity'] {
+  --ag-1: #4796e3;
+  --ag-2: #9177c7;
+  --ag-3: #ca6673;
+  --ag-surface: #f8fafd;
+  --ag-ink: #1f1f1f;
+  --ag-ink-2: #444746;
+  --ag-muted: #5f6368;
+  --ag-action: #0b57d0;
+  --ag-gradient: linear-gradient(120deg, var(--ag-1) 0%, var(--ag-2) 52%, var(--ag-3) 100%);
+  --ag-sans: 'Google Sans Flex', 'Google Sans', 'Product Sans', var(--sans);
+  --ag-mono: 'Google Sans Mono', 'Roboto Mono', var(--mono);
+  /* Antigravity's own cool surface instead of the app's (warm) background */
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(66 133 244 / 0.14), transparent 70%),
+    radial-gradient(50% 45% at 64% 52%, rgb(145 119 199 / 0.16), transparent 72%),
+    rgb(240 244 249 / 0.95);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='antigravity'] {
+  background:
+    radial-gradient(55% 45% at 38% 40%, rgb(66 133 244 / 0.2), transparent 70%),
+    radial-gradient(50% 45% at 64% 52%, rgb(145 119 199 / 0.2), transparent 72%),
+    rgb(16 19 30 / 0.95);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='antigravity'] {
+    background:
+      radial-gradient(55% 45% at 38% 40%, rgb(66 133 244 / 0.2), transparent 70%),
+      radial-gradient(50% 45% at 64% 52%, rgb(145 119 199 / 0.2), transparent 72%),
+      rgb(16 19 30 / 0.95);
+  }
+}
+/* faint periodic grid instead of paper grain */
+.mcard-overlay[data-member='antigravity']::before {
+  opacity: 0.5;
+  mix-blend-mode: normal;
+  background-image:
+    linear-gradient(rgb(31 31 31 / 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(31 31 31 / 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+  mask-image: radial-gradient(60% 60% at 50% 45%, #000, transparent);
+}
+:root[data-theme='dark'] .mcard-overlay[data-member='antigravity']::before {
+  opacity: 0.5;
+  mix-blend-mode: normal;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mcard-overlay[data-member='antigravity']::before {
+    opacity: 0.5;
+    mix-blend-mode: normal;
+    background-image:
+      linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  }
+}
+
+[data-member='antigravity'] .mcard-box:focus-visible .mcard-face {
+  box-shadow: 0 0 0 3px var(--ag-surface), 0 0 0 5px var(--ag-1);
+}
+[data-member='antigravity'] .mcard-shadow {
+  background: rgb(48 52 140 / 0.4);
+}
+
+/* ---------- Face ---------- */
+[data-member='antigravity'] .mcard-front {
+  background: var(--ag-surface);
+  box-shadow: inset 0 0 0 1px rgb(31 31 31 / 0.08);
+}
+/* Gemini gradient ring around the illustration */
+[data-member='antigravity'] .mcard-front::before {
+  content: '';
+  position: absolute;
+  inset: 2.95cqw;
+  border-radius: 3.4cqw;
+  background: linear-gradient(calc(135deg + var(--px, 0) * 50deg), var(--ag-1), var(--ag-2) 50%, var(--ag-3));
+}
+[data-member='antigravity'] .mcard-art {
+  background: #4b5bc4;
+}
+[data-member='antigravity'] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgb(14 22 74 / 0.5) 0%, rgb(14 22 74 / 0) 15%),
+    linear-gradient(0deg, rgb(24 20 80 / 0.55) 0%, rgb(24 20 80 / 0.16) 30%, rgb(24 20 80 / 0) 46%);
+}
+[data-member='antigravity'] .mcard-art::after {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5);
+}
+[data-member='antigravity'] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #8ab4f8 0%, #c58af9 5%, #f6aea9 10%, #fde293 15%, #81c995 20%, #78d9ec 25%, #8ab4f8 30%);
+  opacity: calc(0.05 + var(--engage, 0) * 0.22);
+}
+[data-member='antigravity'] .mcard-frame-foil {
+  background:
+    linear-gradient(rgb(31 31 31 / 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    linear-gradient(90deg, rgb(31 31 31 / 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    conic-gradient(from calc(var(--px, 0) * 140deg + var(--py, 0) * 70deg + 200deg) at var(--mx, 50%) var(--my, 30%),
+      #c6dafc, #dccbf7, #f6d3d0, #fbe9b5, #cdebd5, #c4e8f2, #c6dafc);
+  opacity: calc(0.32 + var(--engage, 0) * 0.35);
+}
+[data-member='antigravity'] .mcard-sheen {
+  background-image: linear-gradient(115deg, transparent 37%, rgb(200 220 255 / 0.42) 45%, rgb(255 255 255 / 0.5) 50%, rgb(225 200 255 / 0.34) 55%, transparent 63%);
+}
+[data-member='antigravity'] .mcard-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(250 252 255 / 0.85) 0%, rgb(250 252 255 / 0.26) 19%, rgb(128 128 128 / 0) 47%, rgb(14 18 64 / 0.38) 100%);
+}
+
+[data-member='antigravity'] .mcard-hdr {
+  top: 6.4cqw;
+  color: #fff;
+  text-shadow: 0 1px 6px rgb(10 16 60 / 0.6);
+}
+[data-member='antigravity'] .mcard-hdr-brand {
+  font: 500 3.2cqw var(--ag-sans);
+  letter-spacing: 0.005em;
+  text-transform: none;
+}
+.mcard-ag-mark {
+  width: 6.6cqw;
+  height: 6.6cqw;
+  padding: 0.7cqw;
+  border-radius: 1.7cqw;
+  background: #fff;
+  box-shadow: 0 0.3cqw 1cqw rgb(10 16 60 / 0.35);
+}
+[data-member='antigravity'] .mcard-hdr-no {
+  letter-spacing: 0.06em;
+  opacity: 0.95;
+}
+
+[data-member='antigravity'] .mcard-panel {
+  height: 37cqw;
+  padding: 4cqw 4.4cqw 3.8cqw;
+  border-radius: 4cqw;
+  color: var(--ag-ink);
+  background: rgb(248 250 253 / 0.965);
+  box-shadow: 0 1.4cqw 4.4cqw rgb(20 24 90 / 0.34), 0 0.3cqw 0.8cqw rgb(20 24 90 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.7);
+}
+[data-member='antigravity'] .mcard-panel::after {
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.75) 48%, rgb(214 206 255 / 0.5) 53%, transparent 64%);
+  background-size: 320% 320%;
+  background-position: calc(50% - var(--px, 0) * 70%) calc(50% - var(--py, 0) * 70%);
+}
+[data-member='antigravity'] .mcard-title {
+  font: 500 8.4cqw/1 var(--ag-sans);
+  letter-spacing: -0.03em;
+  color: var(--ag-ink);
+}
+[data-member='antigravity'] .mcard-by {
+  letter-spacing: 0.14em;
+  color: var(--ag-muted);
+}
+[data-member='antigravity'] .mcard-tag {
+  font: 400 3.3cqw/1.3 var(--ag-sans);
+  color: var(--ag-ink-2);
+}
+[data-member='antigravity'] .mcard-tag b {
+  font-weight: 500;
+  background: var(--ag-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.mcard-ag-meta {
+  margin-top: 1.3cqw;
+  display: flex;
+  align-items: center;
+  gap: 1.6cqw;
+  white-space: nowrap;
+}
+.mcard-ag-chips {
+  display: flex;
+  gap: 0.7cqw;
+}
+.mcard-ag-chips i {
+  min-width: 4.6cqw;
+  padding: 0.55cqw 0.9cqw;
+  border-radius: 0.9cqw;
+  text-align: center;
+  font: 600 2.1cqw/1 var(--ag-mono);
+  font-style: normal;
+  color: var(--ag-muted);
+  box-shadow: inset 0 0 0 1px rgb(31 31 31 / 0.16);
+}
+.mcard-ag-chips i.on {
+  color: #fff;
+  background: var(--ag-gradient);
+  box-shadow: none;
+}
+.mcard-ag-meta-text {
+  font: 500 2.45cqw var(--ag-sans);
+  letter-spacing: 0.01em;
+  color: var(--ag-muted);
+}
+
+/* The prompt box is the way into the conversation. */
+[data-member='antigravity'] .mcard-start {
+  gap: 2cqw;
+  padding: 0 1.2cqw 0 2.8cqw;
+  border-radius: 99px;
+  border: 0.35cqw solid transparent;
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(calc(90deg + var(--px, 0) * 90deg), var(--ag-1), var(--ag-2), var(--ag-3), var(--ag-1)) border-box;
+  box-shadow: 0 0.6cqw 2cqw rgb(145 119 199 / 0.22);
+  color: var(--ag-ink-2);
+  font: 400 3.1cqw var(--ag-sans);
+}
+[data-member='antigravity'] .mcard-start:hover:not(:disabled) {
+  border-color: transparent;
+  box-shadow: 0 0.6cqw 2cqw rgb(145 119 199 / 0.22), 0 0 0 0.6cqw rgb(71 150 227 / 0.14);
+}
+[data-member='antigravity'] .mcard-start:focus-visible {
+  outline-color: var(--ag-1);
+}
+[data-member='antigravity'] .mcard-start:disabled {
+  color: var(--ag-muted);
+}
+.mcard-ag-start-gem {
+  flex: none;
+  width: 4.4cqw;
+  height: 4.4cqw;
+}
+[data-member='antigravity'] .mcard-send {
+  width: 7cqw;
+  height: 7cqw;
+  border-radius: 50%;
+  background: var(--ag-action);
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.15);
+}
+[data-member='antigravity'] .mcard-start:hover:not(:disabled) .mcard-send {
+  background: #0842a0;
+  transform: translateY(-0.4cqw);
+}
+[data-member='antigravity'] .mcard-send svg {
+  stroke: #fff;
+}
+
+/* Periodic-table tile introducing the series' element, floating above the panel */
+.mcard-ag-tile {
+  right: 8cqw;
+  bottom: 39.5cqw;
+  width: 19.5cqw;
+  height: 23cqw;
+  padding: 0.75cqw;
+  border-radius: 2.8cqw;
+  background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), var(--ag-1), var(--ag-2), var(--ag-3), #fbe9b5, #81c995, var(--ag-1));
+  box-shadow: 0 1.8cqw 3.6cqw rgb(20 24 90 / 0.45), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 55%, transparent);
+  transform: translateZ(42px);
+}
+.mcard-ag-tile.pop {
+  animation: mcard-ag-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+@keyframes mcard-ag-pop {
+  0% {
+    scale: 0.86;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.mcard-ag-tile-in {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 2.1cqw;
+  overflow: hidden;
+  background: radial-gradient(130% 100% at 30% 15%, #fff 0%, #f2f5ff 55%, #e6e9fb 100%);
+}
+.mcard-ag-tile-in::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgb(255 255 255 / 0.95) 46%, rgb(220 210 255 / 0.5) 52%, transparent 66%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 80%) calc(50% - var(--py, 0) * 80%);
+  mix-blend-mode: soft-light;
+  opacity: calc(0.3 + var(--engage, 0) * 0.7);
+}
+.mcard-ag-t-num {
+  position: absolute;
+  left: 1.6cqw;
+  top: 1.1cqw;
+  font: 600 2.7cqw var(--ag-mono);
+  color: var(--ag-ink);
+}
+.mcard-ag-t-mass {
+  position: absolute;
+  right: 1.5cqw;
+  top: 1.4cqw;
+  font: 500 1.75cqw var(--ag-mono);
+  color: var(--ag-muted);
+}
+.mcard-ag-t-sym {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5cqw;
+  text-align: center;
+  font: 600 9.6cqw/1 var(--ag-sans);
+  letter-spacing: -0.04em;
+  background: linear-gradient(calc(120deg + var(--px, 0) * 60deg), var(--ag-1), var(--ag-2) 55%, var(--ag-3));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.mcard-ag-t-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2.4cqw;
+  text-align: center;
+  font: 500 2.2cqw var(--ag-sans);
+  letter-spacing: 0.01em;
+  color: var(--ag-ink-2);
+}
+.mcard-ag-t-line {
+  position: absolute;
+  left: 3cqw;
+  right: 3cqw;
+  bottom: 1.3cqw;
+  height: 0.45cqw;
+  border-radius: 9px;
+  background: linear-gradient(90deg, transparent, var(--glow) 30%, var(--glow) 70%, transparent);
+  box-shadow: 0 0 1.2cqw var(--glow);
+}
+
+/* ---------- Back ---------- */
+[data-member='antigravity'] .mcard-back {
+  background: radial-gradient(120% 90% at 28% 14%, #6a8bff 0%, #4b55d9 34%, #3a2e9e 70%, #22195f 100%);
+}
+.mcard-ag-stars {
+  background-size: 100% 100%;
+  mix-blend-mode: screen;
+  opacity: 0.42;
+}
+[data-member='antigravity'] .mcard-back-rule {
+  border-color: rgb(255 255 255 / 0.5);
+  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.06);
+}
+[data-member='antigravity'] .mcard-back-top,
+[data-member='antigravity'] .mcard-back-bottom {
+  color: #fff;
+}
+[data-member='antigravity'] .mcard-back-top {
+  font: 500 2.3cqw var(--ag-mono);
+  letter-spacing: 0.16em;
+}
+[data-member='antigravity'] .mcard-back-name {
+  top: 52cqw;
+  color: #fff;
+  font: 500 10.6cqw/1 var(--ag-sans);
+  letter-spacing: -0.03em;
+}
+[data-member='antigravity'] .mcard-back-line {
+  top: 65.5cqw;
+  color: rgb(255 255 255 / 0.82);
+  font: 400 3.3cqw var(--ag-sans);
+}
+[data-member='antigravity'] .mcard-back-bottom {
+  bottom: 8.2cqw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.6cqw;
+  font: 500 3.1cqw var(--ag-sans);
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+[data-member='antigravity'] .mcard-back-bottom img {
+  width: 4.6cqw;
+  height: 4.6cqw;
+}
+.mcard-ag-ptable {
+  position: absolute;
+  left: 50%;
+  top: 75cqw;
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: repeat(18, 3.7cqw);
+  grid-template-rows: repeat(7, 3.7cqw) 1.1cqw repeat(2, 3.7cqw);
+  gap: 0.45cqw;
+}
+.mcard-ag-pc {
+  display: grid;
+  place-items: center;
+  border-radius: 0.7cqw;
+  background: rgb(255 255 255 / 0.1);
+  font: 700 1.55cqw/1 var(--ag-sans);
+  font-style: normal;
+  color: #fff;
+}
+.mcard-ag-pc.s { background: rgb(66 133 244 / 0.42); }
+.mcard-ag-pc.p { background: rgb(52 168 83 / 0.4); }
+.mcard-ag-pc.d { background: rgb(251 188 5 / 0.36); }
+.mcard-ag-pc.f { background: rgb(234 67 53 / 0.4); }
+.mcard-ag-pc.ref {
+  background: none;
+  border: 1px dashed rgb(255 255 255 / 0.4);
+}
+.mcard-ag-pc.series {
+  background: rgb(255 255 255 / 0.34);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6);
+}
+.mcard-ag-pc.on {
+  position: relative;
+  z-index: 2;
+  background: #fff;
+  color: #3a2e9e;
+  font-size: 1.8cqw;
+  transform: scale(1.25);
+  box-shadow: 0 0 0 0.3cqw rgb(255 255 255 / 0.35), 0 0 3cqw var(--glow);
+}
+[data-member='antigravity'] .mcard-back-sheen {
+  background-image: linear-gradient(115deg, transparent 36%, rgb(200 220 255 / 0.36) 46%, rgb(255 255 255 / 0.42) 50%, rgb(230 200 255 / 0.3) 55%, transparent 64%);
+}
+[data-member='antigravity'] .mcard-back-glare {
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(245 248 255 / 0.8) 0%, rgb(245 248 255 / 0.22) 20%, rgb(128 128 128 / 0) 48%, rgb(10 6 50 / 0.42) 100%);
+}
+.mcard-ag-atom {
+  left: 30cqw;
+  top: 14.5cqw;
+  width: 40cqw;
+  height: 40cqw;
+  transform: rotateY(180deg) translateZ(30px);
+  filter: drop-shadow(0 1.2cqw 2cqw rgb(10 6 60 / 0.4));
+}
+.mcard-ag-atom > svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: rotate(calc(var(--px, 0) * -24deg + var(--py, 0) * 10deg));
+}
+.mcard-ag-orbit {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  animation: mcard-ag-spin var(--dur, 40s) linear infinite;
+}
+@keyframes mcard-ag-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- Caption: browse the element series ---------- */
+.mcard-ag-picker {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mcard-ag-picker button {
+  width: 52px;
+  height: 58px;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 5px 6px 6px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ag-ink);
+  text-align: left;
+  font-family: var(--ag-sans);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(31 31 31 / 0.12), 0 1px 2px rgb(31 31 31 / 0.06);
+  transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.mcard-ag-picker button:hover {
+  transform: translateY(-2px);
+}
+.mcard-ag-picker button:focus-visible {
+  outline: 2px solid var(--ag-1);
+  outline-offset: 2px;
+}
+.mcard-ag-picker .n {
+  font: 600 10px var(--ag-mono);
+  color: var(--ag-muted);
+}
+.mcard-ag-picker .s {
+  align-self: center;
+  text-align: center;
+  font: 600 20px/1 var(--ag-sans);
+}
+.mcard-ag-picker .nm {
+  text-align: center;
+  font: 500 9px var(--ag-sans);
+  color: var(--ag-muted);
+}
+.mcard-ag-picker button[aria-pressed='true'] {
+  padding: 3px 4px 4px;
+  border: 2px solid transparent;
+  background: linear-gradient(#fff, #fff) padding-box, var(--ag-gradient) border-box;
+  box-shadow: 0 4px 14px rgb(145 119 199 / 0.3);
+}
+.mcard-ag-picker button[aria-pressed='true'] .s {
+  background: var(--ag-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+[data-member='antigravity'] .mcard-blurb {
+  font: 400 14.5px/1.6 var(--ag-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcard-ag-orbit,
+  .mcard-ag-tile.pop {
+    animation: none;
+  }
+  .mcard-ag-picker button {
+    transition: none;
+  }
+}

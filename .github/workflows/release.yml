@@ -1,0 +1,86 @@
+name: Windows installer draft
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    uses: ./.github/workflows/update-acceptance.yml
+  build:
+    needs: acceptance
+    if: github.repository == 'ATtacK030130/CrossNode'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+      - name: Require signing and matching version
+        env:
+          UPDATE_PUBLIC_KEY: ${{ secrets.CROSSNODE_UPDATE_PUBKEY }}
+          UPDATE_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if (-not $env:UPDATE_PUBLIC_KEY -or -not $env:UPDATE_PRIVATE_KEY) { throw 'Signed release keys are required; no unsigned release artifact will be published.' }
+          $release = Get-Content release.json -Raw | ConvertFrom-Json
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne ('v' + $release.version)) { throw 'Tag differs from release.json' }
+      - name: Install locked build dependencies
+        run: npm ci --ignore-scripts
+      - name: Select Rust MSVC
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - name: Type check and validate release version
+        run: |
+          npm run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run validate:release
+      - name: Packaging regression checks
+        run: node --test --test-concurrency=1 tests/installed-runtime.test.ts
+      - name: Build isolated install runtime
+        run: npm run build:installed-runtime
+      - name: Validate bundled runtime
+        run: npm run validate:release -- --runtime dist/installed/runtime --smoke
+      - name: Create signed NSIS installer
+        env:
+          CROSSNODE_UPDATE_PUBKEY: ${{ secrets.CROSSNODE_UPDATE_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run build:installer -- --runtime dist/installed/runtime --out dist/release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows-release
+          path: dist/release-assets/*
+          if-no-files-found: error
+  draft:
+    needs: build
+    if: github.repository == 'ATtacK030130/CrossNode'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-windows-release
+          path: release-assets
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./release.json').version")
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('release-assets/build-report.json'));if(!r.signed_for_updater||!r.updates_enabled||r.acceptance_fixture)process.exit(1);const m=JSON.parse(fs.readFileSync('release-assets/latest.json'));if(m.version!==r.version)process.exit(1)"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version already exists; preserving its reviewed assets."
+            exit 0
+          fi
+          gh release create "v$version" release-assets/* --draft --title "Crossnode $version" --generate-notes --target "$GITHUB_SHA"

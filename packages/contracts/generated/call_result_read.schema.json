@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "call_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "offset": {
+      "default": 0,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "limit": {
+      "default": 12000,
+      "type": "integer",
+      "minimum": 200,
+      "maximum": 32000
+    }
+  },
+  "required": [
+    "call_id",
+    "offset",
+    "limit"
+  ],
+  "additionalProperties": false
+}

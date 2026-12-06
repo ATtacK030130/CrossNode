@@ -1,0 +1,278 @@
+{
+  "description": "Sanitized lifecycle notifications from isolated official App Server with loopback inference; no external model or user task.",
+  "version": "codex-cli 0.165.0",
+  "root": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+  "child": "01a1d2ba-d9fb-7d63-b728-c0293713a19c",
+  "recording_sha256": "8b11664ac45d7f893ccd7a51c0343394998893617f64161966bd0bced921984e",
+  "events": [
+    {
+      "index": 7,
+      "event": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-d782-7630-a0d6-72a166a212b9",
+            "status": "inProgress"
+          }
+        }
+      }
+    },
+    {
+      "index": 10,
+      "event": {
+        "method": "item/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-d782-7630-a0d6-72a166a212b9",
+          "item": {
+            "id": "call_child_1",
+            "type": "collabAgentToolCall",
+            "tool": "spawnAgent",
+            "status": "inProgress",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [],
+            "agentsStates": {}
+          }
+        }
+      }
+    },
+    {
+      "index": 13,
+      "event": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-d782-7630-a0d6-72a166a212b9",
+          "item": {
+            "id": "call_child_1",
+            "type": "collabAgentToolCall",
+            "tool": "spawnAgent",
+            "status": "completed",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c"
+            ],
+            "agentsStates": {
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c": {
+                "status": "pendingInit",
+                "message": null
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "index": 17,
+      "event": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "01a1d2ba-d9fb-7d63-b728-c0293713a19c",
+          "turn": {
+            "id": "01a1d2ba-db9b-7fc2-bfb3-9bdac755174c",
+            "status": "inProgress"
+          }
+        }
+      }
+    },
+    {
+      "index": 26,
+      "event": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-d782-7630-a0d6-72a166a212b9",
+            "status": "completed"
+          }
+        }
+      }
+    },
+    {
+      "index": 32,
+      "event": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a1d2ba-d9fb-7d63-b728-c0293713a19c",
+          "turn": {
+            "id": "01a1d2ba-db9b-7fc2-bfb3-9bdac755174c",
+            "status": "completed"
+          }
+        }
+      }
+    },
+    {
+      "index": 36,
+      "event": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-df38-7f82-9242-6e99550bfa2f",
+            "status": "inProgress"
+          }
+        }
+      }
+    },
+    {
+      "index": 39,
+      "event": {
+        "method": "item/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-df38-7f82-9242-6e99550bfa2f",
+          "item": {
+            "id": "call_child_4",
+            "type": "collabAgentToolCall",
+            "tool": "sendInput",
+            "status": "inProgress",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c"
+            ],
+            "agentsStates": {}
+          }
+        }
+      }
+    },
+    {
+      "index": 42,
+      "event": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "01a1d2ba-d9fb-7d63-b728-c0293713a19c",
+          "turn": {
+            "id": "01a1d2ba-e013-7aa0-a2d3-48157a226982",
+            "status": "inProgress"
+          }
+        }
+      }
+    },
+    {
+      "index": 43,
+      "event": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-df38-7f82-9242-6e99550bfa2f",
+          "item": {
+            "id": "call_child_4",
+            "type": "collabAgentToolCall",
+            "tool": "sendInput",
+            "status": "completed",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c"
+            ],
+            "agentsStates": {
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c": {
+                "status": "completed",
+                "message": "CHILD_FIXTURE_DONE"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "index": 54,
+      "event": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-df38-7f82-9242-6e99550bfa2f",
+            "status": "completed"
+          }
+        }
+      }
+    },
+    {
+      "index": 58,
+      "event": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-e1a1-7ff1-ae04-e557a9092abd",
+            "status": "inProgress"
+          }
+        }
+      }
+    },
+    {
+      "index": 61,
+      "event": {
+        "method": "item/started",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-e1a1-7ff1-ae04-e557a9092abd",
+          "item": {
+            "id": "call_child_7",
+            "type": "collabAgentToolCall",
+            "tool": "closeAgent",
+            "status": "inProgress",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c"
+            ],
+            "agentsStates": {}
+          }
+        }
+      }
+    },
+    {
+      "index": 65,
+      "event": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a1d2ba-d9fb-7d63-b728-c0293713a19c",
+          "turn": {
+            "id": "01a1d2ba-e013-7aa0-a2d3-48157a226982",
+            "status": "interrupted"
+          }
+        }
+      }
+    },
+    {
+      "index": 67,
+      "event": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turnId": "01a1d2ba-e1a1-7ff1-ae04-e557a9092abd",
+          "item": {
+            "id": "call_child_7",
+            "type": "collabAgentToolCall",
+            "tool": "closeAgent",
+            "status": "completed",
+            "senderThreadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+            "receiverThreadIds": [
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c"
+            ],
+            "agentsStates": {
+              "01a1d2ba-d9fb-7d63-b728-c0293713a19c": {
+                "status": "running",
+                "message": null
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "index": 76,
+      "event": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a1d2ba-d625-71d0-8e71-da160a03f752",
+          "turn": {
+            "id": "01a1d2ba-e1a1-7ff1-ae04-e557a9092abd",
+            "status": "completed"
+          }
+        }
+      }
+    }
+  ]
+}

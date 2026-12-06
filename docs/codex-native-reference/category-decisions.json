@@ -1,0 +1,103 @@
+{
+  "captured_date": "2026-11-13",
+  "categories": {
+    "connection_lifecycle": {
+      "priority": "P0",
+      "product_relation": "当前主链路",
+      "decision": "核对握手、消息归属、子进程拥有与退出；server/diagnostics作为诊断增益评估，不为连接添加新前置限制。",
+      "pending": "冷启动/复用/断线与进程退出验收",
+      "method_count": 3
+    },
+    "conversation_execution": {
+      "priority": "P0",
+      "product_relation": "当前主链路及其原生替代",
+      "decision": "现有聊天、续聊、分支、停止、输出和历史读取必须逐项复盘；独立队列、持久附件管理及原生删除/回滚先比对本地产品语义，不能等同本地记录操作。",
+      "pending": "原生interrupt贯通、恢复响应减负、实时设置、上下文与输出归属、远端耐久恢复",
+      "method_count": 88
+    },
+    "permissions_approval": {
+      "priority": "P0",
+      "product_relation": "当前执行授权边界",
+      "decision": "原审批实现及新permissions请求需核对实际请求范围、返回子集和期限；原生permissionProfile目录可替代硬编码，但不可默认扩大grant。",
+      "pending": "新permissions request、permissionProfile及不同版决定集合",
+      "method_count": 6
+    },
+    "interactive_requests": {
+      "priority": "P0",
+      "product_relation": "当前MCP/问题交互承诺",
+      "decision": "覆盖用户问题、form/url elicitation、取消和serverRequest/resolved；相同UI可复用，原请求身份与迟到结果必须分别核实。",
+      "pending": "MCP请求端到端、浏览器完成回执、取消/恢复",
+      "method_count": 5
+    },
+    "configuration_models": {
+      "priority": "P1",
+      "product_relation": "当前配置和模型选择",
+      "decision": "完整分页目录、描述、推理选项、requirements和配置层级应准确反映。配置写API不必取代现有profile文件管理，但不能遗漏native有效配置变化。",
+      "pending": "共享schema探测、项目/managed配置指纹、常驻metadata与运行中model/effort",
+      "method_count": 23
+    },
+    "authentication_account": {
+      "priority": "P1",
+      "product_relation": "账号诊断/额度为现有能力；账号管理为可选表面",
+      "decision": "account/read/rateLimits与外部token刷新核对生命周期；登录切换、Bedrock/GCP配置、消费重置额度及发邮件属于显式用户账号动作，复盘记录但本目标不自动执行或顺带新增产品按钮。",
+      "pending": "账号metadata复用、声明能力与token刷新职责核实；非账号动作不触发认证变更",
+      "method_count": 29
+    },
+    "goals": {
+      "priority": "P1",
+      "product_relation": "现有持续执行功能的原生优化",
+      "decision": "必须核实native set/get/clear与自主轮次、目标终态、Host grant和恢复合同。只检测字段不等于已迁移；当前Crossnode目标控制不能静默替换。",
+      "pending": "原生goal元数据、原生持续执行与暂停/重启/核对",
+      "method_count": 5
+    },
+    "mcp": {
+      "priority": "P1",
+      "product_relation": "现有第三方MCP及项目工具",
+      "decision": "诊断、重连、OAuth及elicitation相关路径应复盘。资源/tool直接RPC是可复用接入能力，不自动把Crossnode执行端工具改成云端执行。",
+      "pending": "MCP状态/定向重连/缓存/取消与工具目录生命周期",
+      "method_count": 9
+    },
+    "skills_plugins_apps": {
+      "priority": "P2",
+      "product_relation": "既有扩展需兼容；原生商店管理可选",
+      "decision": "核对既有native技能/钩子/插件加载与权限、工具schema、刷新。安装、分享、远端商店管理属于新产品操作，不因清单存在就自动启用或改用户配置。",
+      "pending": "原生配置保真、工具schema曝光、可选目录和变更通知",
+      "method_count": 25
+    },
+    "execution_files": {
+      "priority": "P2",
+      "product_relation": "项目执行已有本地工具边界",
+      "decision": "Crossnode文件/命令/浏览器工具继续在选定执行节点授权。原生fs、process、command直调可服务终端产品，但不能用更高权限通路绕过现有tools。",
+      "pending": "本地替代与native执行语义、输出/图片/后台任务、确需复用的API",
+      "method_count": 27
+    },
+    "environment_transport": {
+      "priority": "P2",
+      "product_relation": "现有CNS/SSH连接；官方remote-control为可选替代",
+      "decision": "本目标核对本地/云端运行与Windows准备。官方remoteControl和environment管理不自动替换CNS节点注册、认证和恢复；需要明确迁移收益与验收。",
+      "pending": "平台实际支持、SSH恢复和可选native远程运行比较",
+      "method_count": 15
+    },
+    "project_organization": {
+      "priority": "P3",
+      "product_relation": "Crossnode已有独立项目/分支目录",
+      "decision": "将所有原生project/section方法归档并核对身份；本轮不把两个产品的项目数据库自动同步，也不添加重复项目管理入口。",
+      "pending": "无实现承诺；已有会话/项目标识交叉影响仍须测试",
+      "method_count": 12
+    },
+    "realtime": {
+      "priority": "P3",
+      "product_relation": "当前无音频/Realtime产品承诺",
+      "decision": "完整归档原生Realtime方法/通知；音频输入输出、SDP和voice等属于新产品表面，不为编码会话兼容任务新增。",
+      "pending": "仅记录公开接口与边界，不标为已支持",
+      "method_count": 17
+    },
+    "diagnostics_misc": {
+      "priority": "P2",
+      "product_relation": "部分为现有诊断，部分为独立功能",
+      "decision": "原生错误、warning、弃用和currentTime如影响当前调用应正确处理；反馈上传、实验mock与独立服务不作为实现清单强行启用。",
+      "pending": "准确失败原因、敏感内容过滤、版本弃用提示、显式主机请求",
+      "method_count": 16
+    }
+  }
+}

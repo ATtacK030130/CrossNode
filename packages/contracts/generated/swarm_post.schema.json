@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "brief",
+        "directive",
+        "handoff",
+        "question",
+        "blocker",
+        "review_request",
+        "result",
+        "ack",
+        "status_update"
+      ]
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16000
+    },
+    "mentions": {
+      "default": [],
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      }
+    },
+    "priority": {
+      "default": "normal",
+      "type": "string",
+      "enum": [
+        "normal",
+        "urgent"
+      ]
+    },
+    "reply_to_seq": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "evidence_op_ids": {
+      "default": [],
+      "maxItems": 50,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+      }
+    },
+    "artifact_ids": {
+      "default": [],
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+      }
+    },
+    "interrupt_if_unsteerable": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "idempotency_key",
+    "kind",
+    "body",
+    "mentions",
+    "priority",
+    "evidence_op_ids",
+    "artifact_ids",
+    "interrupt_if_unsteerable"
+  ],
+  "additionalProperties": false
+}

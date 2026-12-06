@@ -1,0 +1,1130 @@
+/* Shared type scale for both the inline surface and its portalled panels. */
+.session-dashboard,
+.dashboard-popover {
+  --dashboard-text: 13px;
+  --dashboard-caption: 12px;
+  --dashboard-title: 14px;
+  /* Clawd keeps Claude Code's own orange in both themes; his eyes are always dark. */
+  --clawd: #d97757;
+  --clawd-eye: #141413;
+  --clawd-tint: rgb(217 119 87 / 0.14);
+  /* The DeepSeek whale keeps the composer plush's palette in both themes. */
+  --whale: #2f6bd8;
+  --whale-shade: #1d47a6;
+  --whale-belly: #c4daff;
+  --whale-eye: #000000;
+  --whale-spout: #6fb1ff;
+  --whale-tint: rgb(47 107 216 / 0.14);
+  /* The Antigravity prism cat: violet with a lilac chest and a prism-cyan tail tip, in both themes. */
+  --cat: #8f72ff;
+  --cat-shade: #6a4fe0;
+  --cat-light: #f2eeff;
+  --cat-outline: #2b2060;
+  --cat-pink: #ff9fbb;
+  --cat-eye: #170f33;
+  --cat-whisker: #d8cfff;
+  --cat-tip: #38bdf8;
+  --cat-tint: rgb(124 92 255 / 0.13);
+  /* The GPT white dragon is painted in its own pearl-and-lilac palette; the trail takes its lilac. */
+  --dragon: #a59ad8;
+  --dragon-tint: rgb(165 154 216 / 0.18);
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: normal;
+}
+
+.session-dashboard {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  flex: none;
+  color: var(--ink-2);
+}
+/* Follow the actual composer width, including narrow panes in a wide window. */
+.chat-composer-bar:has(.session-dashboard) {
+  flex-wrap: wrap;
+}
+/* The composer toolbar never wraps: useToolbarFit raises data-fit on .chat-composer-toolbar
+   (0 = full … 4 = tightest) until the row fits the pane's own width. Each level only drops detail:
+     1  speed number and reset times
+     2  quota numbers (a warning dot stays when quota is high or unavailable)
+     3  context percentage (the ring and tooltips remain) — every number is gone by here
+     4  "Call" label; remaining labels shrink with an ellipsis */
+.chat-composer-toolbar {
+  flex-wrap: nowrap;
+  /* Its width comes from the pane, never from its own content. Without this the unwrapped row's
+     min-content width props the composer open, so the pane can't shrink and the overflow is never seen. */
+  contain: inline-size;
+}
+.chat-composer-toolbar[data-fit] > .chat-composer-start,
+.chat-composer-toolbar[data-fit] > .chat-composer-end {
+  flex: none;
+}
+.chat-composer-end:has(.session-dashboard) {
+  justify-content: flex-end;
+}
+.chat-composer-toolbar .session-dashboard,
+.chat-composer-toolbar .dashboard-usage {
+  flex-wrap: nowrap;
+}
+.chat-composer-toolbar .dashboard-usage-quota {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.chat-composer-toolbar .native-permission-label {
+  white-space: nowrap;
+}
+.dashboard-quota-dot {
+  display: none;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--saffron);
+}
+.dashboard-quota-dot[data-level='full'] {
+  background: var(--brick);
+}
+:is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4'])
+  :is(.dashboard-speed-value, .dashboard-compact-reset) {
+  display: none;
+}
+/* An exhausted chip reads `5h ↻3h22m`; once the countdown is hidden it falls back to `5h 100%`. */
+.dashboard-compact-narrow {
+  display: none;
+}
+[data-fit='1'] .dashboard-compact-narrow {
+  display: inline;
+}
+:is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4']) .dashboard-usage-speed {
+  min-width: 0;
+}
+:is([data-fit='2'], [data-fit='3'], [data-fit='4'])
+  :is(.dashboard-usage-quota, .dashboard-usage-sep[data-after='context']) {
+  display: none;
+}
+:is([data-fit='2'], [data-fit='3'], [data-fit='4']) .dashboard-quota-dot {
+  display: inline-block;
+}
+:is([data-fit='3'], [data-fit='4']) .dashboard-usage-percent {
+  display: none;
+}
+[data-fit='4'] :is(.model-trigger-muted, .worktree-toggle-label) {
+  display: none;
+}
+.chat-composer-toolbar[data-fit='4'] > .chat-composer-start,
+.chat-composer-toolbar[data-fit='4'] > .chat-composer-end {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.chat-composer-toolbar[data-fit='4'] .chat-composer-end > :not(.session-dashboard) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.chat-composer-toolbar[data-fit='4'] .native-permission-trigger {
+  min-width: 0;
+  overflow: hidden;
+}
+.chat-composer-toolbar[data-fit='4'] .native-permission-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The model trigger is inline-level, so it has to be told to follow its shrunken wrapper. */
+.chat-composer-toolbar[data-fit='4'] .chat-composer-end .menu-trigger {
+  max-width: 100%;
+}
+.chat-composer-toolbar[data-fit='4'] .chat-composer-end .model-trigger-inline {
+  display: flex;
+}
+
+.dashboard-metric,
+.dashboard-popover,
+.dashboard-icon-button {
+  box-sizing: border-box;
+}
+.dashboard-metric {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 var(--dashboard-caption)/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dashboard-metric:hover,
+.dashboard-metric[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.dashboard-metric:focus-visible,
+.dashboard-member-option:focus-visible,
+.dashboard-icon-button:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+/* One capsule for context, quota and speed: values only, grouped by hairlines. */
+.dashboard-usage {
+  gap: 5px 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 10px;
+  color: var(--ink-2);
+}
+.dashboard-usage-percent {
+  color: var(--ink);
+  font-weight: inherit;
+}
+.dashboard-usage-percent[data-empty='true'] {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.dashboard-usage-sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--line-2);
+}
+.dashboard-compact-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dashboard-usage-quota {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-weight: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dashboard-compact-reset {
+  color: var(--ink-2);
+  font-size: inherit;
+}
+.dashboard-usage-quota[data-level='high'] {
+  color: var(--saffron-ink);
+}
+.dashboard-usage-quota[data-level='full'] {
+  color: var(--brick);
+}
+.dashboard-usage-speed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 57px;
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.dashboard-usage[data-provider='antigravity'] .dashboard-usage-speed[data-empty='true'],
+.dashboard-usage[data-compact-empty='true'] .dashboard-usage-speed {
+  min-width: 0;
+  justify-content: center;
+}
+.dashboard-usage[data-compact-empty='true'] {
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 8px;
+}
+.dashboard-usage[data-compact-empty='true'] .dashboard-ring {
+  width: 15px;
+  height: 15px;
+}
+.dashboard-usage[data-compact-empty='true'] .dashboard-ring circle {
+  stroke-width: 2.8px;
+}
+.dashboard-usage[data-expanding='spring'] {
+  animation: dashboard-spring-capsule 440ms cubic-bezier(0.26, 1.52, 0.5, 1);
+}
+.dashboard-usage[data-expanding='spring'] > .dashboard-usage-sep,
+.dashboard-usage[data-expanding='spring'] > .dashboard-usage-quota,
+.dashboard-usage[data-expanding='spring'] > .dashboard-usage-chevron,
+.dashboard-usage[data-expanding='spring'] .dashboard-usage-percent {
+  animation: dashboard-spring-reveal 360ms cubic-bezier(0.26, 1.52, 0.5, 1) both;
+}
+@keyframes dashboard-spring-capsule {
+  0% {
+    background: var(--cat-tint);
+    transform: scale(0.94);
+  }
+  55% {
+    background: var(--cat-tint);
+  }
+  100% {
+    background: transparent;
+    transform: scale(1);
+  }
+}
+@keyframes dashboard-spring-reveal {
+  0% {
+    opacity: 0;
+    transform: translateX(-6px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+.dashboard-usage-chevron {
+  display: inline-flex;
+  margin-left: 2px;
+  color: var(--ink-3);
+}
+.dashboard-usage-percent[data-stale='true'],
+.dashboard-usage-quota[data-stale='true'] {
+  text-decoration: underline dotted var(--ink-2);
+  text-underline-offset: 3px;
+}
+
+.dashboard-ring {
+  display: block;
+  overflow: visible;
+  flex: none;
+}
+.dashboard-ring circle {
+  fill: none;
+  stroke-width: 2.5px;
+}
+.dashboard-ring-track {
+  stroke: var(--line-2);
+}
+.dashboard-ring-value {
+  stroke: var(--ink-2);
+  stroke-linecap: round;
+}
+.dashboard-ring[data-level='high'] .dashboard-ring-value {
+  stroke: var(--saffron);
+}
+.dashboard-ring[data-level='full'] .dashboard-ring-value {
+  stroke: var(--brick);
+}
+.dashboard-ring[data-level='unknown'] {
+  color: var(--ink-2);
+}
+/* Keep the warning hue when data is old; only reduce its weight. */
+.dashboard-ring[data-stale='true'] .dashboard-ring-value {
+  opacity: 0.5;
+}
+
+.dashboard-member {
+  padding: 3px 5px;
+}
+.dashboard-member-name {
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-popover {
+  position: fixed;
+  z-index: 1300;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 16px));
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+  font: 400 var(--dashboard-text)/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.dashboard-usage-popover {
+  box-sizing: border-box;
+  width: 330px;
+  max-height: min(600px, calc(100vh - 24px));
+}
+.dashboard-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.dashboard-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.dashboard-icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.dashboard-icon-button:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.dashboard-icon-button[aria-busy='true'] svg {
+  animation: dashboard-spin 900ms linear infinite;
+}
+@keyframes dashboard-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dashboard-provider {
+  margin: 2px 0 10px;
+  color: var(--ink-2);
+  font-size: var(--dashboard-caption);
+  overflow-wrap: anywhere;
+}
+.dashboard-shared-tag {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.dashboard-shared-tag::before {
+  content: '·';
+  margin: 0 5px;
+  color: var(--line-2);
+}
+
+/* One grid for the whole panel: every row lines up as name · bar · used · aside,
+   across sections, so values can be compared down a single column. */
+.dashboard-panel-body {
+  display: grid;
+  grid-template-columns: max-content minmax(40px, 1fr) max-content max-content;
+  column-gap: 10px;
+}
+.dashboard-panel-body > .dashboard-section {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.dashboard-panel-body > .dashboard-section:first-child {
+  margin-top: 8px;
+  padding-top: 0;
+  border-top: 0;
+}
+.dashboard-panel-body > .dashboard-section > * {
+  grid-column: 1 / -1;
+}
+.dashboard-panel-body > .dashboard-section > .dashboard-quota-rows,
+.dashboard-panel-body > .dashboard-section > .dashboard-quota-rows > .smooth-height-content {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0;
+}
+.dashboard-panel-body > .dashboard-section > .dashboard-quota-rows > .smooth-height-content > * {
+  grid-column: 1 / -1;
+}
+.dashboard-panel-body > .dashboard-section > .dashboard-usage-row,
+.dashboard-panel-body > .dashboard-section > .dashboard-quota-rows > .smooth-height-content > .dashboard-usage-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 26px;
+}
+.dashboard-usage-row-label {
+  grid-column: 1;
+  max-width: 9.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+.dashboard-usage-row-meta,
+.dashboard-quota-reset {
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  text-align: right;
+  white-space: nowrap;
+}
+.dashboard-usage-row-value {
+  color: var(--ink);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+.dashboard-usage-row-value[data-level='high'] {
+  color: var(--saffron-ink);
+}
+.dashboard-usage-row-value[data-level='full'] {
+  color: var(--brick);
+}
+.dashboard-value-label {
+  margin-right: 3px;
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  font-weight: 400;
+}
+/* Money and spend caps have no ratio: the value takes the bar's place. */
+.dashboard-quota-row:not(.dashboard-amount-row) + .dashboard-amount-row {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.dashboard-amount-row > .dashboard-usage-row-value {
+  grid-column: 2 / -1;
+  font-weight: 500;
+}
+.dashboard-quota-detail {
+  grid-column: 1 / -1;
+  margin: -2px 0 2px;
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  text-align: right;
+}
+.dashboard-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--brick-tint);
+  color: var(--brick);
+  font-size: var(--dashboard-caption);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.dashboard-track {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+.dashboard-track-empty {
+  height: 4px;
+}
+.dashboard-track i {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ink-2);
+}
+.dashboard-track[data-level='high'] i {
+  background: var(--saffron);
+}
+.dashboard-track[data-level='full'] i {
+  background: var(--brick);
+}
+.dashboard-track[data-stale='true'] i {
+  opacity: 0.5;
+}
+
+/* Antigravity: a quiet heading per model family over the panel's ordinary rows. */
+.ag-quota-group {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dashboard-section-head + .ag-quota-group,
+.dashboard-quota-rows .ag-quota-group:first-child {
+  margin-top: 2px;
+}
+.ag-quota-group[data-current='true'] {
+  color: var(--ink-2);
+}
+.ag-quota-current {
+  flex: none;
+  color: var(--cat-shade);
+}
+.ag-quota-current::before {
+  content: '\00b7';
+  margin-right: 6px;
+  color: var(--line-2);
+}
+
+.dashboard-note {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: var(--dashboard-caption);
+  line-height: 1.5;
+}
+.dashboard-stale-note {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.dashboard-member-popover {
+  min-width: 170px;
+  padding: 5px;
+}
+.dashboard-members {
+  display: grid;
+  gap: 2px;
+}
+.dashboard-member-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.dashboard-member-option:hover,
+.dashboard-member-option[aria-pressed='true'] {
+  background: var(--hover);
+}
+.dashboard-member-option > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 800px) {
+  .dashboard-member-name {
+    max-width: 68px;
+  }
+}
+
+.dashboard-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 22px;
+  margin-bottom: 2px;
+}
+.dashboard-section-head h4 {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.dashboard-quota-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.dashboard-quota-status[data-visible='true'] {
+  opacity: 1;
+}
+.dashboard-quota-status[data-busy='true'] svg {
+  animation: dashboard-spin 900ms linear infinite;
+}
+.dashboard-empty-value {
+  margin: 8px 0;
+}
+
+/* Speed: the newest call large, recent calls as pixel steps with Clawd on the latest. */
+.dashboard-speed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 10px;
+}
+.dashboard-speed-main {
+  min-width: 0;
+}
+.dashboard-speed-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dashboard-speed-value {
+  margin-top: 2px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.dashboard-speed-value strong {
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.dashboard-speed-value small {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.dashboard-speed-value[data-empty='true'] strong {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.dashboard-speed-trail {
+  --speed-ink: var(--clawd);
+  --speed-tint: var(--clawd-tint);
+  display: block;
+  overflow: visible;
+}
+.dashboard-speed-trail[data-mascot='whale'] {
+  --speed-ink: var(--whale);
+  --speed-tint: var(--whale-tint);
+}
+.dashboard-speed-trail[data-mascot='cat'] {
+  --speed-ink: var(--cat);
+  --speed-tint: var(--cat-tint);
+}
+.dashboard-speed-trail[data-mascot='dragon'] {
+  --speed-ink: var(--dragon);
+  --speed-tint: var(--dragon-tint);
+}
+/* The dragon's canvas reaches past its 32 x 20 box for raised wings, z's and speed lines. */
+.dashboard-dragon {
+  overflow: visible;
+  pointer-events: none;
+}
+.dashboard-dragon-canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+.dashboard-speed-base {
+  stroke: var(--line-2);
+}
+.dashboard-speed-peak {
+  stroke: var(--ink-3);
+  stroke-dasharray: 2 2;
+}
+.dashboard-speed-line {
+  fill: none;
+  stroke: var(--speed-ink);
+  stroke-width: 2;
+  shape-rendering: crispEdges;
+}
+.dashboard-speed-area {
+  fill: var(--speed-tint);
+  shape-rendering: crispEdges;
+}
+.dashboard-speed-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 0;
+}
+.dashboard-speed-stats > div {
+  min-width: 0;
+}
+.dashboard-speed-stats dt {
+  color: var(--ink-3);
+  font-size: var(--dashboard-caption);
+}
+.dashboard-speed-stats dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.dashboard-speed-stats dd small {
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+/* Clawd. Idle: he stands and blinks. Generating: he walks, at a stride set by how fast
+   the newest call ran against the recent ones, and dashes with speed lines when
+   clearly faster. Long unused: he sleeps. */
+.dashboard-clawd-badge {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+.dashboard-clawd rect,
+.dashboard-whale rect,
+.dashboard-cat rect,
+.dashboard-cat path {
+  shape-rendering: crispEdges;
+}
+.dashboard-clawd-body {
+  fill: var(--clawd);
+}
+.dashboard-clawd-eyes {
+  fill: var(--clawd-eye);
+}
+.dashboard-clawd-eyes rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dashboard-clawd-blink 4.2s steps(1) infinite;
+}
+.dashboard-clawd[data-mood='sleep'] .dashboard-clawd-eyes rect {
+  animation: none;
+  transform: scaleY(0.25);
+}
+.dashboard-clawd-legs[data-step='b'] {
+  opacity: 0;
+}
+.dashboard-clawd:is([data-mood='run'], [data-mood='dash']) .dashboard-clawd-legs[data-step='a'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-clawd:is([data-mood='run'], [data-mood='dash']) .dashboard-clawd-legs[data-step='b'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) calc(var(--clawd-stride, 0.36s) / -2) infinite;
+}
+.dashboard-clawd:is([data-mood='run'], [data-mood='dash']) .dashboard-clawd-bob {
+  animation: dashboard-clawd-bob var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-clawd-streaks line {
+  stroke: var(--ink-3);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  animation: dashboard-clawd-streak calc(var(--clawd-stride, 0.36s) * 1.4) linear infinite;
+}
+.dashboard-clawd-z {
+  fill: var(--ink-3);
+  animation: dashboard-clawd-z 2.4s ease-in-out infinite;
+}
+
+/* The whale: idle it floats and blinks; generating it swims, its tail flapping at the same
+   relative stride; faster than usual it spouts like the composer plush when clicked; long
+   unused it sleeps under rising bubbles. */
+.dashboard-whale-body {
+  fill: var(--whale);
+}
+.dashboard-whale-shade {
+  fill: var(--whale-shade);
+}
+.dashboard-whale-belly {
+  fill: var(--whale-belly);
+}
+.dashboard-whale-eye {
+  fill: var(--whale-eye);
+}
+.dashboard-whale-eye rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dashboard-clawd-blink 4.2s steps(1) infinite;
+}
+.dashboard-whale[data-mood='sleep'] .dashboard-whale-eye rect {
+  animation: none;
+  transform: scaleY(0.25);
+}
+.dashboard-whale-tail[data-flap='down'] {
+  opacity: 0;
+}
+.dashboard-whale:is([data-mood='run'], [data-mood='dash']) .dashboard-whale-tail[data-flap='up'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-whale:is([data-mood='run'], [data-mood='dash']) .dashboard-whale-tail[data-flap='down'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) calc(var(--clawd-stride, 0.36s) / -2) infinite;
+}
+.dashboard-whale:is([data-mood='run'], [data-mood='dash']) .dashboard-whale-bob {
+  animation: dashboard-clawd-bob var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-whale-spout {
+  fill: var(--whale-spout);
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: dashboard-whale-spout calc(var(--clawd-stride, 0.36s) * 2) steps(2) infinite;
+}
+.dashboard-whale-bubble {
+  fill: var(--whale-spout);
+  animation: dashboard-clawd-z 2.7s ease-in-out infinite;
+}
+/* The prism cat: each mood's frames are stacked and shown one at a time. Walking and galloping
+   cycle at a pace set by the stride; idle follows a 7s timeline (sit, blink, tilt the head,
+   hold, blink, tilt back); asleep it breathes. */
+.dashboard-cat-body {
+  fill: var(--cat);
+}
+.dashboard-cat-shade {
+  fill: var(--cat-shade);
+}
+.dashboard-cat-light {
+  fill: var(--cat-light);
+}
+.dashboard-cat-outline {
+  fill: var(--cat-outline);
+}
+.dashboard-cat-pink {
+  fill: var(--cat-pink);
+}
+.dashboard-cat-eye {
+  fill: var(--cat-eye);
+}
+.dashboard-cat-hl {
+  fill: #ffffff;
+}
+.dashboard-cat-whisker {
+  fill: var(--cat-whisker);
+}
+.dashboard-cat-tip {
+  fill: var(--cat-tip);
+}
+.dashboard-cat-badge-eyes rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dashboard-clawd-blink 4.2s steps(1) infinite;
+}
+.dashboard-cat[data-mood='sleep'] .dashboard-cat-badge-eyes rect {
+  animation: none;
+  transform: scaleY(0.5);
+}
+.dashboard-cat-frame {
+  opacity: 0;
+}
+.dashboard-cat[data-mood='run'] {
+  --cat-cycle: calc(var(--clawd-stride, 0.36s) * 3);
+}
+.dashboard-cat[data-mood='dash'] {
+  --cat-cycle: calc(var(--clawd-stride, 0.36s) * 1.5);
+}
+.dashboard-cat[data-mood='sleep'] {
+  --cat-cycle: 3.2s;
+}
+.dashboard-cat[data-mood='run'] .dashboard-cat-frame {
+  animation: dashboard-cat-frame-8 var(--cat-cycle) step-end infinite;
+}
+.dashboard-cat[data-mood='dash'] .dashboard-cat-frame {
+  animation: dashboard-cat-frame-6 var(--cat-cycle) step-end infinite;
+}
+.dashboard-cat[data-mood='sleep'] .dashboard-cat-frame {
+  animation: dashboard-cat-frame-2 var(--cat-cycle) step-end infinite;
+}
+.dashboard-cat[data-mood='idle'] .dashboard-cat-frame {
+  animation: 7s step-end infinite;
+}
+.dashboard-cat-frame[data-pose='upright'] {
+  animation-name: dashboard-cat-upright !important;
+}
+.dashboard-cat-frame[data-pose='blink'] {
+  animation-name: dashboard-cat-blink !important;
+}
+.dashboard-cat-frame[data-pose='tilting'] {
+  animation-name: dashboard-cat-tilting !important;
+}
+.dashboard-cat-frame[data-pose='tilted'] {
+  animation-name: dashboard-cat-tilted !important;
+}
+.dashboard-cat-frame[data-pose='tiltedBlink'] {
+  animation-name: dashboard-cat-tilted-blink !important;
+}
+.dashboard-cat .dashboard-clawd-streaks line:nth-child(1) {
+  stroke: var(--cat-tip);
+}
+.dashboard-cat .dashboard-clawd-streaks line:nth-child(2) {
+  stroke: #f472b6;
+}
+.dashboard-cat .dashboard-clawd-streaks line:nth-child(3) {
+  stroke: #facc15;
+}
+.dashboard-cat-sparkle {
+  animation: dashboard-clawd-z 2.6s ease-in-out infinite;
+}
+.dashboard-cat-sparkle[data-tone='cyan'] {
+  fill: var(--cat-tip);
+}
+.dashboard-cat-sparkle[data-tone='pink'] {
+  fill: #f472b6;
+}
+.dashboard-cat-sparkle .dashboard-cat-sparkle-core {
+  fill: #facc15;
+}
+@keyframes dashboard-cat-frame-8 {
+  0% {
+    opacity: 1;
+  }
+  12.5%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-frame-6 {
+  0% {
+    opacity: 1;
+  }
+  16.667%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-frame-2 {
+  0% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+/* Idle timeline, 7s: 0 sit, 1.2 blink, 1.33 sit, 2.2 tilting, 2.35 tilted, 3.4 blink, 3.52 tilted,
+   4.6 tilting back, 4.75 sit, 5.6 blink, 5.73 sit. */
+@keyframes dashboard-cat-upright {
+  0%,
+  19%,
+  67.857%,
+  81.857% {
+    opacity: 1;
+  }
+  17.143%,
+  31.429%,
+  80% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-blink {
+  17.143%,
+  80% {
+    opacity: 1;
+  }
+  0%,
+  19%,
+  81.857% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-tilting {
+  31.429%,
+  65.714% {
+    opacity: 1;
+  }
+  0%,
+  33.571%,
+  67.857% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-tilted {
+  33.571%,
+  50.286% {
+    opacity: 1;
+  }
+  0%,
+  48.571%,
+  65.714% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-cat-tilted-blink {
+  48.571% {
+    opacity: 1;
+  }
+  0%,
+  50.286% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-whale-spout {
+  0% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.6);
+  }
+}
+@keyframes dashboard-clawd-blink {
+  0%,
+  93% {
+    transform: none;
+  }
+  94%,
+  97% {
+    transform: scaleY(0.2);
+  }
+}
+@keyframes dashboard-clawd-step {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes dashboard-clawd-bob {
+  50% {
+    transform: translateY(-1px);
+  }
+}
+@keyframes dashboard-clawd-streak {
+  from {
+    transform: translateX(3px);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-5px);
+    opacity: 0;
+  }
+}
+@keyframes dashboard-clawd-z {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(4px, -8px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-icon-button[aria-busy='true'] svg,
+  .dashboard-usage[data-expanding='spring'],
+  .dashboard-usage[data-expanding='spring'] > *,
+  .dashboard-usage[data-expanding='spring'] .dashboard-usage-percent,
+  .dashboard-clawd *,
+  .dashboard-whale *,
+  .dashboard-cat * {
+    animation: none !important;
+  }
+  .dashboard-cat .dashboard-cat-frame:is([data-first], [data-pose='upright']) {
+    opacity: 1;
+  }
+  .dashboard-whale .dashboard-whale-tail[data-flap='up'] {
+    opacity: 1;
+  }
+  .dashboard-whale .dashboard-whale-tail[data-flap='down'] {
+    opacity: 0;
+  }
+  .dashboard-clawd .dashboard-clawd-legs[data-step='a'] {
+    opacity: 1;
+  }
+  .dashboard-clawd .dashboard-clawd-legs[data-step='b'] {
+    opacity: 0;
+  }
+}
+@media (max-width: 380px) {
+  .dashboard-panel-body {
+    column-gap: 6px;
+  }
+  .dashboard-popover {
+    padding: 10px;
+  }
+}

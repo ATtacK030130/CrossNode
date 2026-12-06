@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { Files } from '../packages/p0-host/src/files.ts';
+import { gitStatus, gitDiff } from '../packages/p0-host/src/git.ts';
+const run = promisify(execFile);
+test('Git queries stay within a subproject and disable external diff/textconv and fsmonitor', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-git-'));
+  t.after(async () => {
+    assert.equal(await fs.realpath(root), path.resolve(root));
+    assert.equal(path.dirname(root), await fs.realpath(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('crossnode-git-'));
+    await fs.rm(root, { recursive: true });
+  });
+  const git = (args: string[]) => run('git', args, { cwd: root, windowsHide: true });
+  await git(['init']);
+  await git(['config', 'user.name', 'Crossnode Test']);
+  await git(['config', 'user.email', 'fixture@example.invalid']);
+  await fs.mkdir(path.join(root, 'project'));
+  await fs.writeFile(path.join(root, 'project', 'test.txt'), 'before\n');
+  await fs.writeFile(path.join(root, 'outside.txt'), 'outside\n');
+  await fs.writeFile(path.join(root, 'project', '.env'), 'PRIVATE_FIXTURE_ORIGINAL\n');
+  await git(['add', '.']);
+  await git(['-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'fixture']);
+  await fs.writeFile(path.join(root, 'project', 'test.txt'), 'after\n');
+  await fs.writeFile(path.join(root, 'outside.txt'), 'private external change\n');
+  await fs.writeFile(path.join(root, 'project', '.env'), 'PRIVATE_FIXTURE_REPLACEMENT\n');
+  await git(['config', 'diff.external', 'crossnode_command_that_must_not_execute']);
+  await git(['config', 'core.fsmonitor', 'crossnode_command_that_must_not_execute']);
+  const files = await Files.open(path.join(root, 'project'));
+  const status = await gitStatus(files),
+    diff = await gitDiff(files, undefined, false);
+  assert.ok(status.text.includes('test.txt'));
+  assert.ok(!status.text.includes('outside.txt'));
+  assert.ok(diff.text.includes('+after'));
+  assert.ok(!diff.text.includes('private external change'));
+  assert.ok(!diff.text.includes('PRIVATE_FIXTURE'));
+  assert.ok(!status.text.includes('.env'));
+  assert.equal(diff.omitted_paths, 1);
+  await assert.rejects(gitDiff(files, '../outside.txt', false), { code: 'SCOPE_DENIED' });
+});

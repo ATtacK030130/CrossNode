@@ -1,0 +1,406 @@
+/* ChatGPT — "monochrome, like the app itself".
+   Claude writes on warm paper; ChatGPT is ink on white. The account sits in the same 400 × 42 slot as the
+   Claude letter and the Antigravity capsule (see styles-claude-letter.css), so switching provider swaps only the
+   skin. The OpenAI blossom sits in an ink token that is also the refresh control. The status mark is a dot that
+   breathes like ChatGPT's streaming cursor and turns OpenAI green when the account is confirmed.
+   Plans are pills. Personal plans climb in weight: Free/Go outlined, Plus/Pro Lite soft grey, Pro/Max/Ultra
+   solid ink. Workspace plans (Team, Business, Enterprise, Edu) seat the blossom in an ink disc, and the note line
+   names the workspace and any seat or billing modifier instead of "current server account". */
+
+.gx-account {
+  --gx-card: #ffffff;
+  --gx-soft: #f3f3f3;
+  --gx-edge: rgba(13, 13, 13, 0.1);
+  --gx-ink: #0d0d0d;
+  --gx-ink-2: #5d5d5d;
+  --gx-ink-3: #8f8f8f;
+  --gx-token: #0d0d0d;
+  --gx-on-token: #ffffff;
+  --gx-green: #10a37f;
+  --gx-red: #e02e2a;
+  --gx-lift: 0 8px 20px -16px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --gx-sans: ui-sans-serif, -apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  gap: 6px;
+}
+
+:root[data-theme='dark'] .gx-account {
+  --gx-card: #2a2a2a;
+  --gx-soft: #383838;
+  --gx-edge: rgba(255, 255, 255, 0.1);
+  --gx-ink: #ececec;
+  --gx-ink-2: #b4b4b4;
+  --gx-ink-3: #8a8a8a;
+  --gx-token: #f9f9f9;
+  --gx-on-token: #0d0d0d;
+  --gx-lift: 0 10px 24px -16px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .gx-account {
+    --gx-card: #2a2a2a;
+    --gx-soft: #383838;
+    --gx-edge: rgba(255, 255, 255, 0.1);
+    --gx-ink: #ececec;
+    --gx-ink-2: #b4b4b4;
+    --gx-ink-3: #8a8a8a;
+    --gx-token: #f9f9f9;
+    --gx-on-token: #0d0d0d;
+    --gx-lift: 0 10px 24px -16px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* ---------- card ---------- */
+
+.gx-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 400px;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 16px 0 5px;
+  border: 1px solid var(--gx-edge);
+  border-radius: 21px;
+  background: var(--gx-card);
+  box-shadow: var(--gx-lift);
+  font-family: var(--gx-sans);
+}
+
+.gx-card[data-badge='true'] {
+  padding-inline-end: 5px;
+}
+
+/* ---------- token ---------- */
+
+.gx-token {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--gx-token);
+  color: var(--gx-on-token);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.3s ease,
+    transform 0.12s ease;
+}
+
+.gx-token > * {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+}
+
+.gx-token .provider-mark {
+  color: inherit;
+}
+
+.gx-token-mark {
+  transition: opacity 0.18s ease;
+}
+
+.gx-token-refresh {
+  opacity: 0;
+  transform: rotate(-120deg) scale(0.7);
+  transition:
+    opacity 0.18s ease,
+    transform 0.32s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.gx-token:not(:disabled):is(:hover, :focus-visible) .gx-token-mark {
+  opacity: 0;
+}
+
+.gx-token:not(:disabled):is(:hover, :focus-visible) .gx-token-refresh {
+  opacity: 1;
+  transform: none;
+}
+
+.gx-token:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+.gx-token:focus-visible {
+  outline: 2px solid var(--gx-ink);
+  outline-offset: 2px;
+}
+
+.gx-token:disabled {
+  cursor: progress;
+}
+
+.gx-account[data-state='loading'] .gx-token-mark {
+  animation: gx-spin 1.1s linear infinite;
+}
+
+/* Signed out, unsupported or runtime-only: the token empties to an outline. */
+.gx-account[data-state='grounded'] .gx-token {
+  background: transparent;
+  color: var(--gx-ink-3);
+  box-shadow: inset 0 0 0 1px var(--gx-edge);
+}
+
+/* ---------- copy ---------- */
+
+.gx-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.gx-email {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  line-height: 16px;
+  color: var(--gx-ink);
+}
+
+.gx-account[data-unauthenticated='true'] .gx-email {
+  color: var(--gx-red);
+}
+
+.gx-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 14px;
+  font-size: 11.5px;
+  line-height: 14px;
+  color: var(--gx-ink-3);
+}
+
+.gx-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ChatGPT's streaming cursor: a filled dot. Green once the account is confirmed, breathing while reading. */
+.gx-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px;
+  border-radius: 50%;
+  background: var(--gx-ink-3);
+}
+
+.gx-account[data-state='available'] .gx-dot {
+  background: var(--gx-green);
+}
+
+.gx-account[data-state='loading'] .gx-dot {
+  background: var(--gx-ink);
+  animation: gx-breathe 1.2s ease-in-out infinite;
+}
+
+.gx-account[data-state='stale'] .gx-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.2px var(--gx-ink-3);
+}
+
+.gx-account[data-unauthenticated='true'] .gx-dot {
+  background: var(--gx-red);
+}
+
+.gx-note-org {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: var(--gx-ink-2);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.gx-account .gx-note:has(.gx-note-org) {
+  color: var(--gx-ink-2);
+}
+
+/* ---------- plan pill ---------- */
+
+.gx-plan {
+  position: relative;
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 180px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px 0 10px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 15px;
+  background: var(--gx-soft);
+  color: var(--gx-ink);
+  font: 400 12.5px/1 var(--gx-sans);
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  will-change: transform;
+  transition: transform 0.9s cubic-bezier(0.45, 0, 0.25, 1);
+}
+
+.gx-plan[data-tier='other'] {
+  padding: 0 12px;
+  color: var(--gx-ink-2);
+}
+
+.gx-plan-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.gx-plan .provider-mark {
+  color: inherit;
+}
+
+.gx-plan-label {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gx-plan-brand {
+  opacity: 0.62;
+}
+
+.gx-plan-tier {
+  font-weight: 650;
+}
+
+/* Free / Go: an outline that follows the theme. */
+.gx-plan[data-rank='entry'] {
+  border-color: var(--gx-edge);
+  background: transparent;
+}
+
+/* Pro / Max / Ultra: solid ink with a slow sheen. */
+.gx-plan[data-rank='premium'] {
+  background: var(--gx-token);
+  color: var(--gx-on-token);
+}
+
+.gx-plan[data-rank='premium']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.22) 50%, transparent 60%) 120% 0 / 260%
+    100% no-repeat;
+  pointer-events: none;
+  animation: gx-sheen 7s cubic-bezier(0.45, 0, 0.55, 1) 2s infinite;
+}
+
+:root[data-theme='dark'] .gx-plan[data-rank='premium']::before {
+  background-image: linear-gradient(105deg, transparent 40%, rgba(0, 0, 0, 0.12) 50%, transparent 60%);
+}
+
+/* Team / Business / Enterprise / Edu: a keycard — the blossom in an ink disc on a white pill. */
+.gx-plan[data-rank='workspace'] {
+  padding-inline-start: 4px;
+  border-color: var(--gx-edge);
+  background: var(--gx-card);
+}
+
+.gx-plan[data-rank='workspace'] .gx-plan-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--gx-token);
+  color: var(--gx-on-token);
+}
+
+.gx-plan:not([data-tier='other']):hover {
+  transform: translateY(-2px);
+  transition-duration: 0.6s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-plan:not([data-tier='other']):hover .provider-mark,
+.gx-plan[data-sweep='true'] .provider-mark {
+  animation: gx-plan-spin 0.9s cubic-bezier(0.5, 0, 0.3, 1);
+}
+
+/* ---------- motion ---------- */
+
+@keyframes gx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gx-plan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gx-breathe {
+  0%,
+  100% {
+    transform: scale(0.7);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+
+/* The sheen takes the first fifth of each cycle and rests for the remainder. */
+@keyframes gx-sheen {
+  0% {
+    background-position: 120% 0;
+  }
+  20%,
+  100% {
+    background-position: -20% 0;
+  }
+}
+
+.gx-account[data-visible='false'] .gx-token-mark,
+.gx-account[data-visible='false'] .gx-dot,
+.gx-account[data-visible='false'] .gx-plan::before {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .gx-token-mark,
+  :root .gx-dot,
+  :root .gx-plan::before,
+  :root .gx-plan .provider-mark {
+    animation: none;
+  }
+
+  :root .gx-token-refresh {
+    transition: opacity 0.18s ease;
+    transform: none;
+  }
+}
+
+@container (max-width: 500px) {
+  .gx-card {
+    flex: 1 1 auto;
+  }
+}

@@ -1,0 +1,37 @@
+.tip-trigger {
+  display: inline-flex;
+}
+
+.tip-pop {
+  position: fixed;
+  z-index: 2000;
+  max-width: 240px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1a1a19;
+  color: #fff;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
+
+.tip-pop[data-wide='true'] {
+  max-width: min(520px, calc(100vw - 16px));
+  padding: 5px 9px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.tip-pop b {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.tip-pop span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.75;
+}

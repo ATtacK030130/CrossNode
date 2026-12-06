@@ -1,0 +1,391 @@
+/* ---------- Claude Code style unified Select ---------- */
+
+.cselect,
+.select.cselect,
+.input.cselect {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-h, 34px);
+  padding: 0 var(--control-px, 10px);
+  border: 1px solid var(--line-2);
+  border-radius: var(--control-radius, var(--r-m));
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--control-fs, var(--fs-body, 14px));
+  line-height: 1.4;
+  box-sizing: border-box;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: none;
+  transition:
+    border-color 120ms var(--ease),
+    background-color 120ms var(--ease),
+    box-shadow 120ms var(--ease);
+}
+
+.cselect:hover:not(:has(.cselect-native:disabled)):not([data-disabled='true']) {
+  border-color: color-mix(in srgb, var(--ink-3) 72%, var(--line-2));
+  background: color-mix(in srgb, var(--paper-2) 55%, var(--paper));
+}
+
+.cselect[data-open='true'] {
+  border-color: var(--ink-3);
+  background: var(--paper);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.cselect:not([data-open='true']):has(.cselect-native:focus-visible) {
+  border-color: var(--persimmon);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--persimmon) 20%, transparent);
+}
+
+.cselect:has(.cselect-native[aria-invalid='true']) {
+  border-color: color-mix(in srgb, var(--brick) 68%, var(--line-2));
+}
+
+.cselect:has(.cselect-native:disabled),
+.cselect[data-disabled='true'] {
+  background: var(--control-disabled-bg);
+  border-color: var(--control-disabled-bd);
+  color: var(--control-disabled-fg);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.cselect > .cselect-native {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: inherit !important;
+  background: transparent !important;
+  color: transparent !important;
+  opacity: 0 !important;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.cselect > .cselect-native:disabled {
+  cursor: not-allowed;
+}
+
+.cselect > .cselect-native:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.cselect-value {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  pointer-events: none;
+}
+
+.cselect-value > .cselect-label-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-weight: 400;
+}
+
+.cselect-value > .cselect-label-sep,
+.cselect-opt-copy > .cselect-label-sep {
+  flex: none;
+  white-space: pre;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cselect-value > .cselect-label-sub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cselect:has(.cselect-native:disabled) .cselect-label-sep,
+.cselect:has(.cselect-native:disabled) .cselect-label-sub,
+.cselect[data-disabled='true'] .cselect-label-sep,
+.cselect[data-disabled='true'] .cselect-label-sub {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.cselect-chev {
+  flex: none;
+  color: var(--ink-3);
+  transform: rotate(90deg);
+  transition: transform 100ms var(--ease), color 100ms var(--ease);
+  pointer-events: none;
+}
+
+.cselect:has(.cselect-native:disabled) .cselect-chev,
+.cselect[data-disabled='true'] .cselect-chev {
+  color: inherit;
+  opacity: 0.6;
+}
+
+.cselect:hover:not(:has(.cselect-native:disabled)):not([data-disabled='true']) .cselect-chev {
+  color: var(--ink-2);
+}
+
+.cselect[data-open='true'] .cselect-chev {
+  color: var(--ink);
+  transform: rotate(-90deg);
+}
+
+/* ---------- Floating Claude Code Popover ---------- */
+
+.cselect-pop {
+  position: fixed;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 0;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--line-2) 85%, var(--ink-3));
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.55) inset,
+    0 4px 12px -2px rgb(28 22 14 / 0.08),
+    0 18px 38px -10px rgb(28 22 14 / 0.16);
+  overflow: hidden;
+}
+
+:root[data-theme='dark'] .cselect-pop {
+  border-color: var(--line-2);
+  background: var(--paper-2);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.04) inset,
+    0 6px 16px -2px rgb(0 0 0 / 0.42),
+    0 22px 48px -10px rgb(0 0 0 / 0.72);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .cselect-pop {
+    border-color: var(--line-2);
+    background: var(--paper-2);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.04) inset,
+      0 6px 16px -2px rgb(0 0 0 / 0.42),
+      0 22px 48px -10px rgb(0 0 0 / 0.72);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cselect-pop[data-ready='true'] {
+    animation: cselect-pop-in 75ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes cselect-pop-in {
+  from {
+    opacity: 0.96;
+    transform: translateY(-2px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cselect-list {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: auto;
+}
+
+.cselect-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.cselect-list::-webkit-scrollbar-button {
+  display: none;
+}
+
+.cselect-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cselect-list::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ink) 16%, transparent);
+  background-clip: padding-box;
+}
+
+.cselect-list::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+.cselect-group + .cselect-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.cselect-group-label {
+  padding: 5px 10px 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.cselect-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+.cselect-option[data-active='true']:not([aria-disabled='true']) {
+  background: var(--hover, var(--paper-2));
+}
+
+:root[data-theme='dark'] .cselect-option[data-active='true']:not([aria-disabled='true']) {
+  background: var(--paper-3);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .cselect-option[data-active='true']:not([aria-disabled='true']) {
+    background: var(--paper-3);
+  }
+}
+
+.cselect-option[aria-selected='true'] .cselect-label-main {
+  font-weight: 560;
+}
+
+.cselect-option[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cselect-opt-copy {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cselect-opt-copy > .cselect-label-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cselect-opt-copy > .cselect-label-sub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cselect-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  color: var(--persimmon);
+}
+
+:root[data-theme='dark'] .cselect-check {
+  color: var(--persimmon-ink);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .cselect-check {
+    color: var(--persimmon-ink);
+  }
+}
+
+/* ---------- Compact toolbar overrides ---------- */
+
+.terminal-toolbar .cselect {
+  width: auto;
+  min-width: 68px;
+  max-width: 156px;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.native-subagent-filters .cselect {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 108px;
+  height: 27px;
+  padding: 0 7px 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.sf-filters .cselect {
+  width: auto;
+  min-width: 112px;
+  max-width: 196px;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 620px) {
+  .sf-filters .cselect {
+    flex: 1 1 140px;
+    max-width: none;
+  }
+}

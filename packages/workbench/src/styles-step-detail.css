@@ -1,0 +1,528 @@
+/*
+ * Expanded operations as a quiet timeline: no card, no row rules. Each row is a line glyph,
+ * the verb, then what it acted on; a hairline threads the glyphs together. Weight comes
+ * from ink steps (name > verb > folder > status), never from bold CJK, which Windows fonts
+ * can only fake. Opening a row shows what it did — the command and its output, the diff,
+ * the matches — instead of the raw request and response.
+ *
+ * Geometry: rows are 30px, padded 8px; the 16px glyph box centres at x=16, so the thread
+ * runs at 15.5px from just below one glyph to just above the next.
+ */
+.turn-timeline .turn-steps .steps-body,
+.turn-steps .steps-body {
+  margin: 4px 0 2px;
+  margin-inline-start: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.turn-steps .steps-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+/* A group of one row stands in for its heading, on the same inset as an expanded row. */
+.turn-steps > .steps-single {
+  margin-inline-start: -6px;
+}
+.turn-steps .step {
+  position: relative;
+  min-width: 0;
+}
+.turn-steps .steps-list > .step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 15.5px;
+  top: 24px;
+  bottom: -6px;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.turn-steps .step-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--ink-2);
+  font: 13px/20px var(--sans);
+}
+.turn-steps .step-line:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.turn-steps .step-line:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: -2px;
+}
+.turn-steps .step-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-3);
+}
+.turn-steps .step-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Work status dot (as in Claude CLI): shown only while the work runs, breathing; finished work
+   carries no dot. */
+/* Each agent's running dot wears that agent's colour; the warm orange belongs to Claude. */
+:is(.turn-timeline, .turn-steps)[data-provider='claude'] {
+  --agent-dot: var(--persimmon, #d97757);
+}
+/* Codex: OpenAI's teal green, cooler than a plain or "success" green. */
+:is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+  --agent-dot: #10a37f;
+}
+:is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+  --agent-dot: #4d6bfe;
+}
+/* Antigravity: the violet of its command accent, apart from DeepSeek's blue. */
+:is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+  --agent-dot: #6d4ee0;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+  --agent-dot: #3fcf9f;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+  --agent-dot: #7b93ff;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+  --agent-dot: #b49cff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+    --agent-dot: #3fcf9f;
+  }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+    --agent-dot: #7b93ff;
+  }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+    --agent-dot: #b49cff;
+  }
+}
+.status-dot {
+  /* A slow, calm breath; one place to tune the rhythm. */
+  --status-dot-period: 2s;
+  display: inline-block;
+  flex: none;
+  /* The size of the narrative dot before progress text, so the rail reads as one column. */
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.status-dot[data-state='running'] {
+  /* Unknown agents fall back to a neutral ink rather than borrowing Claude's orange. */
+  background: var(--agent-dot, var(--ink-2));
+}
+/* In a turn the live dot sits on the left rail, in the column of the narrative dots
+   (styles-conversation-motion.css), so the line never moves when the dot comes or goes. */
+.turn-timeline > .turn-steps > .steps-heading,
+.turn-timeline > .timeline-thinking {
+  position: relative;
+}
+.turn-timeline > .turn-steps > .steps-heading > .status-dot {
+  position: absolute;
+  inset-inline-start: -14px;
+  top: 50%;
+  margin-top: -3px;
+}
+.turn-timeline > .timeline-thinking > .status-dot {
+  position: absolute;
+  inset-inline-start: 2px;
+  top: 9px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .status-dot[data-state='running'] {
+    animation: status-dot-blink var(--status-dot-period) ease-in-out infinite;
+  }
+}
+@keyframes status-dot-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+.turn-steps .step[data-status='failed'] .step-icon,
+.turn-steps .step[data-status='failed'] .step-status {
+  color: var(--brick-ink, var(--brick));
+}
+.turn-steps .step[data-status='running'] .step-verb {
+  color: var(--ink);
+}
+.turn-steps .step-verb {
+  flex: none;
+  color: inherit;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.turn-steps .step-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The title gives way first; a short status stays whole, a long reason truncates. */
+.turn-steps .step-target {
+  flex: 0 3 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font: 12px/20px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-steps .step-target:empty {
+  display: none;
+}
+.turn-steps .step-path + .step-path {
+  margin-inline-start: 12px;
+}
+.turn-steps .step-path-dir {
+  color: var(--ink-3);
+}
+.turn-steps .step-path-base {
+  color: var(--ink);
+}
+.turn-steps .step-more {
+  margin-inline-start: 8px;
+  color: var(--ink-3);
+  font: 12px var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.turn-steps .step-cluster-targets > span + span::before {
+  content: '·';
+  margin: 0 7px;
+  color: var(--ink-3);
+}
+.step-fill {
+  flex: 1 1 0;
+  min-width: 8px;
+}
+/* A short status ("Exit code 0") never gives way; the target truncates first. Long
+   failure reasons still stop at 45% and ellipsize. */
+.turn-steps .step-status {
+  /* Block, not the legacy inline-flex: ellipsis only applies to block text. */
+  display: block;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--ink-3);
+  font: 12px/20px var(--sans);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-steps .step-status:empty {
+  display: none;
+}
+.step-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* The disclosure arrow sits at the row end and appears only when the row is engaged. */
+.step-chev {
+  flex: none;
+  color: var(--ink-3);
+}
+.turn-steps .step-line .step-chev {
+  opacity: 0;
+}
+.turn-steps .step-line:is(:hover, :focus-visible, [aria-expanded='true']) .step-chev {
+  opacity: 1;
+}
+@media (hover: none) {
+  .turn-steps .step-line .step-chev {
+    opacity: 0.6;
+  }
+}
+.step-line[aria-expanded='true'] .step-chev {
+  transform: rotate(90deg);
+}
+.turn-steps .step-cluster-list {
+  padding-inline-start: 24px;
+}
+.turn-steps .step-record {
+  margin: 2px 0 8px 32px;
+}
+/* ---------- concise rows (lib-step-presentation) ----------
+   Names and phrases read in the body face; only command summaries and selectors stay mono. */
+.turn-steps .step-target.step-obj {
+  color: var(--ink);
+  font: 13px/20px var(--sans);
+}
+.turn-steps .step-target.step-obj-code {
+  font: 12px/20px var(--mono);
+}
+.turn-steps .step-obj .step-obj-file + .step-obj-file::before,
+.turn-steps .step-cluster-targets.step-obj-list > span + span::before {
+  content: ', ';
+  margin: 0;
+  color: var(--ink-3);
+}
+.turn-steps .step-obj-muted {
+  color: var(--ink-3);
+}
+.turn-steps .step-verb:empty,
+.turn-steps .steps-current-verb:empty {
+  display: none;
+}
+.turn-steps[data-presentation='concise'] .steps-current-target {
+  font-family: var(--sans);
+  font-size: inherit;
+}
+.turn-steps[data-presentation='concise'] .steps-current-target[data-object='code'] {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+/* ", 1 failed" continues the heading sentence, so it shares its size and baseline. */
+.turn-steps .steps-head .steps-badge[data-tone='bad'] {
+  color: var(--brick-ink, var(--brick));
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* ---------- expanded detail ---------- */
+.turn-steps .step-detail {
+  gap: 10px;
+  margin: 0;
+  padding: 4px 8px 12px 32px;
+}
+.step-view {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.step-detail .step-view pre {
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.step-code {
+  position: relative;
+  padding: 9px 38px 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.step-detail .step-code pre {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.step-code-prompt {
+  color: var(--ink-3);
+  user-select: none;
+}
+.step-code-program {
+  color: color-mix(in srgb, #2f6fdb 72%, var(--ink));
+}
+.step-detail .step-view .step-output {
+  max-height: 320px;
+  overflow: auto;
+  color: var(--ink-2);
+}
+.step-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.step-copy:hover,
+.step-copy[data-copied='1'] {
+  color: var(--ink);
+}
+.step-copy:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 1px;
+}
+.step-query {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  padding-right: 32px;
+}
+.step-query .step-copy {
+  top: -2px;
+  right: 0;
+}
+.step-query-text {
+  color: var(--ink);
+  font: 13px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.step-query-scope {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.step-query-scope code {
+  color: var(--ink-2);
+  font: 12px var(--mono);
+}
+/* ---------- search matches and file reads: one bordered, scrolling well ----------
+   File headings stick while their lines scroll; code lines never wrap, the well scrolls
+   sideways instead, so line numbers stay in one column. */
+.step-view-meta {
+  color: var(--ink-3);
+  font: 12px/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.step-results {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  overscroll-behavior: contain;
+}
+.step-result-file {
+  min-width: max-content;
+}
+.step-result-file + .step-result-file {
+  border-top: 1px solid var(--line);
+}
+.step-file-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+  font: 500 12px/1.5 var(--sans);
+}
+.step-results .step-file-head {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-2);
+}
+.step-diff > .step-file-head {
+  margin-bottom: 6px;
+}
+.step-file-dir {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-detail .step-view .step-results .step-lines {
+  max-height: none;
+  overflow: visible;
+  padding: 6px 12px 8px 0;
+  color: var(--ink-2);
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.step-detail .step-view .step-results .step-lines-plain {
+  padding-left: 12px;
+}
+.step-line-no {
+  display: inline-block;
+  width: 4.2em;
+  padding-right: 1.2em;
+  color: var(--ink-3);
+  text-align: right;
+  user-select: none;
+}
+.step-results .step-view-more {
+  padding: 0 12px 8px;
+}
+.step-detail .step-view .step-diff-hunk {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.step-detail .step-view .step-diff-hunk + .step-diff-hunk {
+  margin-top: 6px;
+}
+.step-diff-line {
+  display: block;
+  padding: 0 10px 0 0;
+  color: var(--ink-2);
+}
+.step-diff-line[data-op='add'] {
+  background: var(--moss-tint);
+  color: var(--ink);
+}
+.step-diff-line[data-op='del'] {
+  background: var(--brick-tint);
+  color: var(--ink);
+}
+.step-diff-sign {
+  display: inline-block;
+  width: 2em;
+  color: var(--ink-3);
+  text-align: center;
+  user-select: none;
+}
+.step-view-more {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+/* The raw request and response of a successful call, and a command's launch receipt,
+   folded away behind the same quiet disclosure. */
+.step-raw > summary,
+.step-initial-receipt > summary {
+  width: fit-content;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.step-raw > summary:hover,
+.step-initial-receipt > summary:hover {
+  color: var(--ink);
+}
+.step-raw-body {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .step-chev {
+    transition: transform 150ms var(--ease), opacity 150ms var(--ease);
+  }
+  .turn-steps .step-line {
+    transition: background-color 150ms var(--ease), color 150ms var(--ease);
+  }
+}

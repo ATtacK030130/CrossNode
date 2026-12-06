@@ -1,0 +1,49 @@
+/* .chat-foot scrolls and so clips its children: leave headroom for the crab's 24px. */
+.chat-foot:has(.clawd-laptop-slot) {
+  padding-top: 34px;
+}
+/* Zero-height strip on the composer's outer top edge; only the crab's own pixels take clicks. */
+.clawd-laptop-slot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  left: -1px;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+}
+/* The 2750x1850 canvas letterboxes inside the square, leaving 144/11px under the feet. */
+.clawd-laptop {
+  position: absolute;
+  right: -13px;
+  bottom: calc(-144px / 11);
+  width: 80px;
+  height: 80px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  cursor: default;
+  pointer-events: none;
+  transform: scaleX(-1);
+}
+.clawd-laptop path:not([fill-opacity='0']) {
+  pointer-events: auto;
+}
+.clawd-laptop-player {
+  width: 100%;
+  height: 100%;
+}
+.clawd-laptop-player > svg {
+  animation: clawd-laptop-fade-in 0.3s cubic-bezier(0.25, 0.1, 0.35, 1);
+}
+@keyframes clawd-laptop-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clawd-laptop-player > svg {
+    animation: none;
+  }
+}

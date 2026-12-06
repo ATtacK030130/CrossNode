@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "wait_ms": {
+      "default": 0,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000
+    },
+    "response_detail": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
+      ]
+    }
+  },
+  "required": [
+    "profile_id",
+    "idempotency_key",
+    "wait_ms"
+  ],
+  "additionalProperties": false
+}

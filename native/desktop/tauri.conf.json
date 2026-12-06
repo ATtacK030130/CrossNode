@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Crossnode",
+  "version": "0.1.0",
+  "identifier": "dev.crossnode.workstation",
+  "build": { "frontendDist": "empty-dist" },
+  "app": { "windows": [], "security": { "capabilities": [] } },
+  "plugins": { "updater": { "pubkey": "", "requireSignedVersion": true } },
+  "bundle": { "active": false, "icon": [] }
+}
