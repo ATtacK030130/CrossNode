@@ -151,7 +151,7 @@ export function AntigravityAccount({
           : tr('未能读取账号', 'Account lookup unavailable')
         : isLocal
           ? tr('本机 · Antigravity CLI', 'Local · Antigravity CLI')
-          : tr('远端 Windows · Antigravity CLI', 'Remote Windows · Antigravity CLI');
+          : tr('远端节点 · Antigravity CLI', 'Remote · Antigravity CLI');
 
   const grounded = unauthenticated || networkDown || data?.status === 'unsupported';
   const hasBadge = unauthenticated ? true : !!plan || data?.status === 'available';

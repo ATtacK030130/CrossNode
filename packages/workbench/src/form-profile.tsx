@@ -122,10 +122,8 @@ function fromProfile(p: Profile | null): Draft {
 }
 
 /** Field problems shared by saving and testing. Identity (ID/name) is checked separately. */
-function configProblems(d: Draft, remotePlatform?: string | null): string[] {
+function configProblems(d: Draft): string[] {
   const out: string[] = [];
-  if (d.provider === 'antigravity' && d.node_id !== 'local' && remotePlatform !== 'windows')
-    out.push(agentT('Antigravity 目前仅支持 Windows 节点（本机或 Windows 远端）', 'Antigravity currently supports Windows nodes (local or remote Windows) only'));
   if (
     d.executable &&
     !(
@@ -191,7 +189,7 @@ function configProblems(d: Draft, remotePlatform?: string | null): string[] {
     }
     if (d.provider === "claude" && !isAbsolutePath(d.claude_dir))
       out.push(agentT("Claude 配置目录须为绝对路径", "Claude configuration directory must be an absolute path"));
-    // Antigravity supports local Windows and remote Windows nodes; non-Windows remote nodes are checked when loading/saving.
+    // Antigravity supports local and remote Windows/Linux nodes.
   if (d.provider === "dsh") {
       if (
         d.dsh_native_home
@@ -213,13 +211,13 @@ function configProblems(d: Draft, remotePlatform?: string | null): string[] {
   return out;
 }
 
-function problemsOf(d: Draft, creating: boolean, remotePlatform?: string | null): string[] {
+function problemsOf(d: Draft, creating: boolean): string[] {
   const out: string[] = [];
   if (creating && !ID_PATTERN.test(d.id))
     out.push(agentT("档案 ID 只能包含字母、数字、_ 和 -", "Profile ID may contain letters, numbers, _ and - only"));
   if (!d.name.trim() || d.name.trim().length > 100 || !CLEAN.test(d.name))
     out.push(agentT("名称 1–100 字，不含控制字符", "Name must contain 1–100 characters without control characters"));
-  return [...out, ...configProblems(d, remotePlatform)];
+  return [...out, ...configProblems(d)];
 }
 
 function toProfile(d: Draft): Params<"agent_profiles.create"> {
@@ -337,7 +335,7 @@ function AdvancedProfileEditor({
   const action = useAction();
   const remote = draft.node_id !== "local";
   const node = remote ? nodes.data?.find((n) => n.id === draft.node_id) : null;
-  const problems = problemsOf(draft, !profile, node?.remote_platform);
+  const problems = problemsOf(draft, !profile);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
     setDraft({ ...draft, [key]: value });
   const text = (key: keyof Draft) => ({
@@ -423,7 +421,7 @@ function AdvancedProfileEditor({
           },
     );
   };
-  const testProblem = configProblems(draft, node?.remote_platform)[0] ?? null;
+  const testProblem = configProblems(draft)[0] ?? null;
   return (
     <Dialog
       open
@@ -581,6 +579,7 @@ function AdvancedProfileEditor({
       <div className="stack">
         <ModelOptions
           profile={toDraftProfile(draft)}
+          remotePlatform={node?.remote_platform}
           model={draft.model}
           modelProvider={draft.model_provider || undefined}
           effort={draft.reasoning_effort}

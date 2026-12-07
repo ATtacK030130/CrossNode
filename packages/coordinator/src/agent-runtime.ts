@@ -41,7 +41,7 @@ export function previewAgentProfile(
   const caps = providerCapabilities(profile.provider);
   const targetPlatform = node ? (node.remote_platform ?? 'linux') : process.platform;
   if (!providerSupportsPlatform(profile.provider, targetPlatform))
-    fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity ACP currently supports Windows nodes only.');
+    fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
   const executable =
     (options.resolveExecutable === false ? profile.executable : resolveAgentExecutable(profile)) ??
     resolveRemoteProviderExecutable(profile.provider, node);
@@ -392,6 +392,7 @@ export async function probeAgentProfile(
     (node.execution_user && node.execution_user !== node.username
       ? 'runuser -u ' + shellQuote(node.execution_user) + ' -- '
       : '') +
+    (profile.provider === 'antigravity' ? 'env AGY_CLI_DISABLE_AUTO_UPDATE=true ' : '') +
     [preview.executable, ...preview.executable_args, '--version'].map(shellQuote).join(' ');
   let probeBundle: string | undefined;
   if (

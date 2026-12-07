@@ -557,8 +557,8 @@ async function create(
     });
   }
   if (input.provider === 'antigravity') {
-    if (process.platform !== 'win32' || preparing)
-      throw Object.assign(new Error('Antigravity ACP requires its verified Windows runtime; prewarm is unavailable.'), {code:'AGENT_PLATFORM_UNSUPPORTED'});
+    if (preparing)
+      throw Object.assign(new Error('Antigravity ACP prewarm is unavailable.'), {code:'AGENT_PLATFORM_UNSUPPORTED'});
     const { createAntigravityRuntime } = await import('./antigravity-runtime.ts');
     if (base.nativeConfig && base.nativeConfig.kind !== 'antigravity')
       throw Object.assign(new Error('Antigravity requires its own native configuration reference.'), {code:'INVALID_CONFIG'});

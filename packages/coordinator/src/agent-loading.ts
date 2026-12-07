@@ -59,13 +59,9 @@ function withLoadDeadline<T>(work: (signal: AbortSignal) => Promise<T>, options:
 async function loadAgentMetadata(input: unknown, nodes: Nodes, signal: AbortSignal) {
   const args = agentLoadSchema.parse(input);
   if (args.profile.node_id === 'local') {
-    if (args.profile.provider === 'antigravity' && process.platform !== 'win32')
-      throw new CrossnodeError('UNSUPPORTED_PLATFORM','Antigravity ACP currently supports Windows nodes only.');
     return loadLocalAgent(args);
   }
   const node = nodes.config(args.profile.node_id);
-  if (args.profile.provider === 'antigravity' && node.remote_platform !== 'windows')
-    throw new CrossnodeError('UNSUPPORTED_PLATFORM','Antigravity ACP currently supports Windows nodes only.');
   await nodes.ensureConnected(node.id, signal);
   signal.throwIfAborted();
   const executable =

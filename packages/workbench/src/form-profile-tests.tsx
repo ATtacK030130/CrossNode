@@ -931,6 +931,7 @@ export function DraftTestPanel({
                 ...modelCatalogLookupProfile(profile as unknown as Parameters<typeof modelCatalogLookupProfile>[0]),
                 executable: r.resolved_executable,
               } as Parameters<typeof AntigravityAccess>[0]["profile"]}
+              remotePlatform={node?.remote_platform}
               disabled={busy !== null}
               onReload={() => start("configuration")}
             />

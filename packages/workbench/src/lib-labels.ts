@@ -391,7 +391,7 @@ export const testReason: Record<string, string> = liveMessages(() => ({
 }));
 
 export const discoveryReason: Record<string, string> = liveMessages(() => ({
-  UNSUPPORTED_PLATFORM: t('当前适配仅支持本机 Windows', 'This adapter currently supports local Windows only'),
+  UNSUPPORTED_PLATFORM: t('当前适配不支持此节点平台', 'This adapter is not supported on this node platform'),
   NATIVE_FILENAME_ONLY: t("按文件名和格式识别；未验证版本、账号或模型", "Identified by filename and format; version, account, and model not verified"),
   KNOWN_NODE_PACKAGE: t("按 npm 包元数据识别，用 Node 直接启动入口脚本", "Identified from npm metadata; Node launches the entry script directly"),
   UNSUPPORTED_WRAPPER: t("是无法安全解析的包装脚本，不猜测启动参数", "Wrapper script could not be safely parsed; launch arguments were not guessed"),

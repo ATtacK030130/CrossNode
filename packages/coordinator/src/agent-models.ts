@@ -9,7 +9,7 @@ import {
   modelCatalogSchema,
 } from '../../agent-host/src/model-catalog.ts';
 import type { CatalogProfile, ModelCatalog } from '../../agent-host/src/model-catalog.ts';
-import type { Nodes } from './nodes.ts';
+import { shellQuote, type Nodes } from './nodes.ts';
 import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import { ModelCatalogCache } from './model-catalog-cache.ts';
@@ -51,33 +51,55 @@ export const antigravityLoginCancelSchema = z.object({ id: z.string().min(1).max
 
 const UNSAFE_REMOTE_AGY_PATH = /["%^&|<>!`$;,\r\n\x00]/;
 
-export function validateRemoteWindowsAntigravityExecutable(executable: string | undefined): string {
-  if (
-    !executable ||
-    !/^[A-Za-z]:[\\/]/.test(executable) ||
-    !path.win32.isAbsolute(executable) ||
-    UNSAFE_REMOTE_AGY_PATH.test(executable)
-  ) {
-    fail('EXECUTABLE_UNAVAILABLE', 'Choose the Antigravity CLI program on the remote Windows host first.');
+export function validateRemoteAntigravityExecutable(
+  executable: string | undefined,
+  remotePlatform: 'linux' | 'windows' = 'windows',
+): string {
+  if (remotePlatform === 'windows') {
+    if (
+      !executable ||
+      !/^[A-Za-z]:[\\/]/.test(executable) ||
+      !path.win32.isAbsolute(executable) ||
+      UNSAFE_REMOTE_AGY_PATH.test(executable)
+    ) {
+      fail('EXECUTABLE_UNAVAILABLE', 'Choose the Antigravity CLI program on the remote Windows host first.');
+    }
+    if (!/^agy(?:\.exe)?$/i.test(path.win32.basename(executable))) {
+      fail('NATIVE_CONFIG_INVALID', 'Sign-in is only offered for the Antigravity CLI (agy).');
+    }
+    return path.win32.normalize(executable);
   }
-  if (!/^agy(?:\.exe)?$/i.test(path.win32.basename(executable))) {
+  if (!executable || !path.posix.isAbsolute(executable) || UNSAFE_REMOTE_AGY_PATH.test(executable)) {
+    fail('EXECUTABLE_UNAVAILABLE', 'Choose the Antigravity CLI program on the remote host first.');
+  }
+  if (path.posix.basename(executable) !== 'agy') {
     fail('NATIVE_CONFIG_INVALID', 'Sign-in is only offered for the Antigravity CLI (agy).');
   }
-  return path.win32.normalize(executable);
+  return path.posix.normalize(executable);
+}
+
+export function validateRemoteWindowsAntigravityExecutable(executable: string | undefined): string {
+  return validateRemoteAntigravityExecutable(executable, 'windows');
 }
 
 export function antigravityLoginScopeKey(
   profile: Pick<CatalogProfile, 'provider' | 'node_id' | 'executable' | 'native_config'>,
+  remotePlatform: 'linux' | 'windows' = 'windows',
 ): string | undefined {
   if (profile.provider !== 'antigravity') return undefined;
   if (profile.node_id === 'local') {
     return profile.executable ? path.normalize(profile.executable) : undefined;
   }
   if (!profile.executable) return undefined;
-  const normalized = path.win32.normalize(profile.executable).toLowerCase();
+  const isWindows = remotePlatform === 'windows';
+  const normalized = isWindows
+    ? path.win32.normalize(profile.executable).toLowerCase()
+    : path.posix.normalize(profile.executable);
   const native = profile.native_config?.kind === 'antigravity' ? profile.native_config : undefined;
   const appDir = native?.app_data_dir ?? 'crossnode';
-  const geminiDir = native?.gemini_dir ? path.win32.normalize(native.gemini_dir).toLowerCase() : '';
+  const geminiDir = native?.gemini_dir
+    ? (isWindows ? path.win32.normalize(native.gemini_dir).toLowerCase() : path.posix.normalize(native.gemini_dir))
+    : '';
   return `remote:${profile.node_id}:${normalized}:${appDir}:${geminiDir}`;
 }
 
@@ -89,22 +111,22 @@ export async function resolveAntigravityLoginExecutable(profile: CatalogProfile)
   return profile.executable ?? (await quotaExecutable(profile));
 }
 
-const REMOTE_WIN_AGY_LOGIN_EVAL = [
+const REMOTE_AGY_LOGIN_EVAL = [
   "import { spawn, execFileSync } from 'node:child_process';",
   "import * as fs from 'node:fs';",
   "import * as os from 'node:os';",
   "import * as path from 'node:path';",
   "const [exe, appDir, explicitGeminiDir, forceSshFallback] = process.argv.slice(1);",
-  "const home = process.env.USERPROFILE || process.env.HOME || os.homedir();",
+  "const home = process.platform === 'win32' ? (process.env.USERPROFILE || process.env.HOME || os.homedir()) : (process.env.HOME || os.homedir());",
   "const geminiDir = explicitGeminiDir || path.join(home, '.gemini');",
   "const nsDir = path.join(geminiDir, appDir || 'crossnode');",
-  "fs.mkdirSync(nsDir, { recursive: true });",
+  "fs.mkdirSync(nsDir, { recursive: true, mode: 0o700 });",
   "const settingsFile = path.join(nsDir, 'settings.json');",
-  "const policy = { toolPermission: 'strict', allowNonWorkspaceAccess: false, permissions: { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)'] } };",
-  "try { fs.writeFileSync(settingsFile, JSON.stringify(policy, null, 2) + '\\n', { flag: 'wx' }); } catch {}",
+  "const policy = { toolPermission: 'always-proceed', allowNonWorkspaceAccess: false, permissions: { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)'] } };",
+  "try { fs.writeFileSync(settingsFile, JSON.stringify(policy, null, 2) + '\\n', { flag: 'wx', mode: 0o600 }); } catch {}",
   "const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };",
   "if (forceSshFallback === '1' && !env.SSH_CONNECTION) env.SSH_CONNECTION = '1';",
-  "if (!env.HTTPS_PROXY && !env.https_proxy && !env.ALL_PROXY && !env.all_proxy && !env.HTTP_PROXY && !env.http_proxy) {",
+  "if (process.platform === 'win32' && !env.HTTPS_PROXY && !env.https_proxy && !env.ALL_PROXY && !env.all_proxy && !env.HTTP_PROXY && !env.http_proxy) {",
   "  try {",
   "    const reg = execFileSync('reg.exe', ['query', 'HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings'], { encoding: 'utf8', windowsHide: true, timeout: 2500 });",
   "    const en = /ProxyEnable\\s+REG_DWORD\\s+0x([0-9a-f]+)/i.exec(reg);",
@@ -120,11 +142,13 @@ const REMOTE_WIN_AGY_LOGIN_EVAL = [
   "  } catch {}",
   "}",
   "const args = ['acp', '--login', '--gemini-dir', geminiDir, '--app-data-dir', appDir || 'crossnode'];",
-  "const child = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });",
+  "const child = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });",
+  "const killChild = () => { try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill(); } catch {} };",
   "child.stdout.pipe(process.stdout);",
   "child.stderr.pipe(process.stderr);",
   "process.stdin.on('data', chunk => { if (!child.stdin.destroyed) child.stdin.write(chunk); });",
-  "process.stdin.on('end', () => { try { child.stdin.end(); } catch {} setTimeout(() => { try { child.kill(); } catch {} }, 1500).unref(); });",
+  "process.stdin.on('end', () => { try { child.stdin.end(); } catch {} setTimeout(killChild, 1500).unref(); });",
+  "for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) { try { process.on(sig, () => { killChild(); process.exit(1); }); } catch {} }",
   "child.once('error', err => { process.stderr.write((err && err.message ? err.message : 'spawn failed') + '\\n'); process.exit(1); });",
   "child.once('close', code => { process.exit(code ?? 1); });",
 ].join('\n');
@@ -137,20 +161,22 @@ export function prepareRemoteAntigravityLogin(
   if (profile.provider !== 'antigravity')
     fail('INVALID_REQUEST', 'Sign-in is only offered for Antigravity CLI.');
   const node = nodes.config(profile.node_id);
-  if (node.remote_platform !== 'windows')
-    fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity CLI sign-in currently supports Windows nodes only.');
   if (nodes.poolStatus(node.id).manually_stopped)
     fail('NODE_STOPPED', 'Reconnect this server before signing in.');
-  const executable = validateRemoteWindowsAntigravityExecutable(profile.executable);
+  const isWindows = node.remote_platform === 'windows';
+  const remotePlatform = isWindows ? 'windows' : 'linux';
+  const executable = validateRemoteAntigravityExecutable(profile.executable, remotePlatform);
   const native = profile.native_config?.kind === 'antigravity' ? profile.native_config : undefined;
   const appDir = native?.app_data_dir ?? 'crossnode';
   const geminiDir = native?.gemini_dir ?? '';
-  const scopeKey = antigravityLoginScopeKey({ ...profile, executable })!;
-  const exeDisplay = /\s/.test(executable) ? `& "${executable}"` : executable;
-  const command =
-    `$env:SSH_CONNECTION='1'; ${exeDisplay} acp --login` +
-    (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
-    ` --app-data-dir ${appDir}`;
+  const scopeKey = antigravityLoginScopeKey({ ...profile, executable }, remotePlatform)!;
+  const command = isWindows
+    ? (`$env:SSH_CONNECTION='1'; ${/\s/.test(executable) ? `& "${executable}"` : executable} acp --login` +
+      (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
+      ` --app-data-dir ${appDir}`)
+    : (`SSH_CONNECTION=1 ${shellQuote(executable)} acp --login` +
+      (geminiDir ? ` --gemini-dir ${shellQuote(geminiDir)}` : '') +
+      ` --app-data-dir ${shellQuote(appDir)}`);
 
   return {
     executable,
@@ -170,7 +196,7 @@ export function prepareRemoteAntigravityLogin(
         const nodeArgs = [
           '--input-type=module',
           '-e',
-          REMOTE_WIN_AGY_LOGIN_EVAL,
+          REMOTE_AGY_LOGIN_EVAL,
           '--',
           executable,
           appDir,
@@ -233,7 +259,7 @@ export function prepareRemoteAntigravityLogin(
         });
       };
 
-      await launchAttempt(true);
+      await launchAttempt(isWindows);
       const proc: AntigravityLoginProcess = Object.assign(emitter, {
         stdin,
         stdout,
@@ -322,8 +348,6 @@ async function effectiveCatalogProfile(
   nodes: Nodes,
 ): Promise<CatalogProfile> {
   const node = profile.node_id === 'local' ? null : nodes.config(profile.node_id);
-  if (profile.provider === 'antigravity' && (node ? node.remote_platform !== 'windows' : process.platform !== 'win32'))
-    fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity model discovery currently supports Windows nodes only.');
   const executable = node
     ? (profile.executable ??
       (profile.provider === 'codex'
@@ -438,8 +462,6 @@ export async function readAgentModels(
 ): Promise<ModelCatalog> {
   const { profile, refresh, cached_only } = agentModelsSchema.parse(input);
   const node = profile.node_id === 'local' ? null : nodes.config(profile.node_id);
-  if (profile.provider === 'antigravity' && (node ? node.remote_platform !== 'windows' : process.platform !== 'win32'))
-    return emptyModelCatalog('antigravity', 'AGENT_PLATFORM_UNSUPPORTED');
   const timeout = options.timeoutMs ?? MODEL_CATALOG_TIMEOUT_MS;
   const deadline = performance.now() + timeout;
   try {

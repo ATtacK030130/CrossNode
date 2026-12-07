@@ -319,8 +319,8 @@ export function AntigravityReloginBanner({
                 'Preparing sign-in link and opening your browser…',
               )
             : tr(
-                '正在远端 Windows 启动登录并准备 Google 授权链接，请稍候…',
-                'Starting sign-in on remote Windows and preparing your Google auth link…',
+                '正在远端主机启动登录并准备 Google 授权链接，请稍候…',
+                'Starting sign-in on remote host and preparing your Google auth link…',
               )
           : awaitingCode
             ? isLocal

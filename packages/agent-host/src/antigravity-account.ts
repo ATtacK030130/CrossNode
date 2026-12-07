@@ -202,12 +202,6 @@ export async function readAntigravityAccount(
   if (profile.provider !== 'antigravity') {
     return { ...unavailableAntigravityAccount('PROVIDER_UNSUPPORTED'), status: 'unsupported' };
   }
-  if (process.platform !== 'win32') {
-    return {
-      ...unavailableAntigravityAccount('AGENT_PLATFORM_UNSUPPORTED'),
-      status: 'unsupported',
-    };
-  }
   if (!profile.executable) return unavailableAntigravityAccount('EXECUTABLE_REQUIRED');
   if (profile.native_config && profile.native_config.kind !== 'antigravity') {
     return unavailableAntigravityAccount('NATIVE_CONFIG_INVALID');
@@ -232,6 +226,8 @@ export async function readAntigravityAccount(
     const env = await prepareAntigravityChildEnvironment(
       tempRoot,
       agentEnvironment(profile.environment_keys),
+      {},
+      { policy: resolvedPolicy },
     );
     const logDirectory = path.join(resolvedPolicy.geminiDir, resolvedPolicy.appDataDir, 'log');
     const probe =
@@ -260,6 +256,7 @@ export async function readAntigravityAccount(
         env,
         shell: false,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );

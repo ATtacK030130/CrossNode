@@ -72,8 +72,6 @@ export async function readRemoteModelCatalog(
   const started = performance.now();
   const deadline = started + 32000;
   const node = nodes.config(profile.node_id);
-  if (profile.provider === 'antigravity' && node.remote_platform !== 'windows')
-    return emptyModelCatalog('antigravity', 'AGENT_PLATFORM_UNSUPPORTED');
   const executable =
     profile.executable ??
     (profile.provider === 'codex'

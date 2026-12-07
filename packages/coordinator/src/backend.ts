@@ -287,12 +287,29 @@ export class Backend {
     this.dshCommandSupport.set(profile.id + ':' + profile.revision, support);
     return support;
   }
+  private remotePlatformOf(nodeId: string): 'linux' | 'windows' | undefined {
+    if (nodeId === 'local') return undefined;
+    try {
+      return this.nodes.config(nodeId).remote_platform ?? 'linux';
+    } catch {
+      return undefined;
+    }
+  }
+  private normalizeAntigravityExecutable(nodeId: string, value: string): string {
+    if (nodeId === 'local') {
+      return process.platform === 'win32' ? path.win32.normalize(value).toLowerCase() : path.normalize(value);
+    }
+    if (this.remotePlatformOf(nodeId) === 'windows') {
+      return path.win32.normalize(value).toLowerCase();
+    }
+    return path.posix.normalize(value);
+  }
   /** Strictly passive read of Antigravity ACP advertised commands; never spawns `agy` or calls `session/new`. */
   async readAntigravityCommandSupport(
     profile: AgentProfileRecord,
   ): Promise<{ available_commands?: AntigravityAdvertisedCommand[] }> {
     if (profile.provider !== 'antigravity') return {};
-    const expectedExe = profile.executable ? path.win32.normalize(profile.executable).toLowerCase() : null;
+    const expectedExe = profile.executable ? this.normalizeAntigravityExecutable(profile.node_id, profile.executable) : null;
     const cacheKey = `${profile.id}:${profile.revision}:${profile.node_id}:${expectedExe ?? ''}`;
     const cached = this.antigravityCommandSupportCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -333,7 +350,7 @@ export class Backend {
         if (
           expectedExe &&
           typeof snapshot.executable === 'string' &&
-          path.win32.normalize(snapshot.executable).toLowerCase() !== expectedExe
+          this.normalizeAntigravityExecutable(profile.node_id, snapshot.executable) !== expectedExe
         ) {
           continue;
         }
@@ -1807,7 +1824,7 @@ export class Backend {
       eligible: async profile=>{
         if(this.closing||this.updates.gated)return false;
         if(profile.node_id!=='local'&&!this.nodes.get(profile.node_id).connected)return false;
-        if(profile.provider==='antigravity'&&this.antigravityLogins.hasActive(profile.executable,antigravityLoginScopeKey(profile)))return false;
+        if(profile.provider==='antigravity'&&this.antigravityLogins.hasActive(profile.executable,antigravityLoginScopeKey(profile,this.remotePlatformOf(profile.node_id))))return false;
         const scope=agentAccountScope(profile,this.nodes);
         await this.reconcileAccountCredentials(profile,scope);
         return this.agentAccounts.needsRefresh(scope);
@@ -1837,7 +1854,7 @@ export class Backend {
   }
   private isAntigravityAuthBlocked(profile: Pick<AgentProfile, 'provider' | 'node_id' | 'executable' | 'executable_args' | 'environment_keys' | 'native_config'>): boolean {
     if (profile.provider !== 'antigravity') return false;
-    if (this.antigravityLogins.hasActive(profile.executable, antigravityLoginScopeKey(profile))) return true;
+    if (this.antigravityLogins.hasActive(profile.executable, antigravityLoginScopeKey(profile, this.remotePlatformOf(profile.node_id)))) return true;
     try {
       const key = agentAccountScope(profile as Parameters<typeof agentAccountScope>[0], this.nodes);
       const snapshot = this.agentAccounts.snapshot('antigravity-gate', key, 'antigravity');
@@ -1882,8 +1899,7 @@ export class Backend {
     nodeId = 'local',
   ): void {
     if (this.closing) return;
-    const normalize = (value: string) =>
-      nodeId === 'local' ? path.normalize(value) : path.win32.normalize(value).toLowerCase();
+    const normalize = (value: string) => this.normalizeAntigravityExecutable(nodeId, value);
     const normalized = normalize(executable);
     const profiles = this.antigravityProfilesMatching(
       (profile) =>
@@ -1917,10 +1933,11 @@ export class Backend {
     }
     if (profile.provider !== 'antigravity')
       fail('INVALID_REQUEST', 'Sign-in is only offered for Antigravity CLI.');
-    const node = this.nodes.config(profile.node_id);
-    if (node.remote_platform !== 'windows')
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity CLI sign-in currently supports Windows nodes only.');
-    return this.antigravityLogins.activeFor(profile.executable, antigravityLoginScopeKey(profile));
+    this.nodes.config(profile.node_id);
+    return this.antigravityLogins.activeFor(
+      profile.executable,
+      antigravityLoginScopeKey(profile, this.remotePlatformOf(profile.node_id)),
+    );
   }
   accountChanged(scope:string,profileIds?:string[]) {
     if(this.closing||!this.agentProfiles)return;

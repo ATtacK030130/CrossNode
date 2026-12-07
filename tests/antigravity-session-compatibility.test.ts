@@ -28,7 +28,11 @@ import {
   antigravityLiveRuntimeHash,
   previewAgentProfile,
 } from '../packages/coordinator/src/agent-runtime.ts';
-import { prepareRemoteAntigravityLogin } from '../packages/coordinator/src/agent-models.ts';
+import {
+  antigravityLoginScopeKey,
+  prepareRemoteAntigravityLogin,
+  validateRemoteAntigravityExecutable,
+} from '../packages/coordinator/src/agent-models.ts';
 import { ConversationBranches } from '../packages/coordinator/src/conversation-branches.ts';
 import { Nodes, nodeRuntimeHash } from '../packages/coordinator/src/nodes.ts';
 import { deriveNativeRecoveryEffects } from '../packages/coordinator/src/session-recovery.ts';
@@ -1103,22 +1107,96 @@ test('prepareRemoteAntigravityLogin falls back from Windows logon exit 197 to SS
     db.close();
   });
 
-  // Reject Linux remote nodes and non-absolute Windows paths.
+  // Reject non-absolute Linux/Windows paths and non-agy binaries, while accepting remote Linux agy.
   assert.throws(
     () =>
       prepareRemoteAntigravityLogin(
         {
           node_id: 'linux-node',
           provider: 'antigravity',
-          executable: '/usr/bin/agy',
+          executable: 'agy',
           executable_args: [],
           web_search: 'disabled',
           environment_keys: [],
         },
         nodes,
       ),
-    { code: 'AGENT_PLATFORM_UNSUPPORTED' },
+    { code: 'EXECUTABLE_UNAVAILABLE' },
   );
+  assert.throws(
+    () => validateRemoteAntigravityExecutable('/usr/bin/bash', 'linux'),
+    { code: 'NATIVE_CONFIG_INVALID' },
+  );
+  assert.equal(
+    validateRemoteAntigravityExecutable('/home/crossnode/.local/bin/agy', 'linux'),
+    '/home/crossnode/.local/bin/agy',
+  );
+  assert.equal(
+    antigravityLoginScopeKey(
+      {
+        node_id: 'linux-node',
+        provider: 'antigravity',
+        executable: '/Home/Crossnode/.local/bin/agy',
+      },
+      'linux',
+    ),
+    'remote:linux-node:/Home/Crossnode/.local/bin/agy:crossnode:',
+  );
+  const linuxAttempts: Array<{ useWindowsLogon?: boolean; forceSshArg: string }> = [];
+  const linuxLaunch = prepareRemoteAntigravityLogin(
+    {
+      node_id: 'linux-node',
+      provider: 'antigravity',
+      executable: '/home/crossnode/.local/bin/agy',
+      executable_args: [],
+      web_search: 'disabled',
+      environment_keys: [],
+      native_config: { kind: 'antigravity', app_data_dir: 'crossnode' },
+    },
+    nodes,
+    {
+      execChannel: async (_nodes, _nodeId, nodeArgs, options) => {
+        linuxAttempts.push({ useWindowsLogon: options?.useWindowsLogon, forceSshArg: nodeArgs.at(-1) ?? '' });
+        const ch = Object.assign(new EventEmitter(), {
+          stderr: new PassThrough(),
+          write: () => true,
+          end: () => {},
+          close: () => {},
+        });
+        setImmediate(() => {
+          ch.emit('exit', 0);
+          ch.emit('close', 0);
+        });
+        return { channel: ch as never, usedWindowsLogon: false };
+      },
+    },
+  );
+  assert.equal(
+    linuxLaunch.command,
+    "SSH_CONNECTION=1 '/home/crossnode/.local/bin/agy' acp --login --app-data-dir 'crossnode'",
+  );
+  const linuxProc = await linuxLaunch.spawn();
+  await new Promise<void>((resolve) => linuxProc.once('close', () => resolve()));
+  assert.deepEqual(linuxAttempts, [{ useWindowsLogon: false, forceSshArg: '1' }]);
+  const linuxPreview = previewAgentProfile(
+    {
+      id: 'agy-linux',
+      name: 'Linux Antigravity',
+      node_id: 'linux-node',
+      provider: 'antigravity',
+      executable: '/home/crossnode/.local/bin/agy',
+      executable_args: [],
+      environment_keys: [],
+      web_search: 'disabled',
+      native_config: { kind: 'antigravity', app_data_dir: 'crossnode' },
+      revision: 1,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      archived_at: null,
+    },
+    nodes,
+  );
+  assert.equal(linuxPreview.executable, '/home/crossnode/.local/bin/agy');
   assert.throws(
     () =>
       prepareRemoteAntigravityLogin(

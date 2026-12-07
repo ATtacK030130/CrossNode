@@ -41,12 +41,7 @@ export async function discoverRemoteAgents(
   const request = agentDiscoverySchema.parse(input);
   if (!request.node_id || request.node_id === 'local') throw discoveryError('AGENT_DISCOVERY_NODE_INVALID');
   const node = nodes.config(request.node_id);
-  const windowsRemote = node.remote_platform === 'windows';
-  if (request.providers?.includes('antigravity') && !windowsRemote)
-    throw new CrossnodeError('UNSUPPORTED_PROVIDER','Antigravity discovery currently supports Windows nodes only.');
-  const defaultProviders: AgentDiscoveryOptions['providers'] = windowsRemote
-    ? ['claude', 'codex', 'dsh', 'antigravity']
-    : ['claude', 'codex', 'dsh'];
+  const defaultProviders: AgentDiscoveryOptions['providers'] = ['claude', 'codex', 'dsh', 'antigravity'];
   const executionUser = node.execution_user ?? node.username;
   const sameUser = (user: string) => {
     if (node.remote_platform !== 'windows') return user === executionUser;

@@ -35,7 +35,7 @@ import {publishCnsInstallation} from './cns-installation-manifest.ts';
 import type { RemoteRuntimeLayout } from './remote-runtime-layout.ts';
 import type { RemoteControlHello } from './remote-control-client.ts';
 import { RuntimeBundleVersion, snapshotFromBundleFiles, type RuntimeBundleSnapshot } from './runtime-bundle-version.ts';
-import { providerCapabilitiesFor } from './provider-capabilities.ts';
+import { providerCapabilitiesFor, providerSupportsPlatform } from './provider-capabilities.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 import { catalogProfileSchema, modelCatalogSchema } from '../../agent-host/src/model-catalog.ts';
 import type { CatalogProfile, ModelCatalog } from '../../agent-host/src/model-catalog.ts';
@@ -2265,8 +2265,9 @@ export class ConversationRuntimes {
   }
 
   async run(options: ConversationRun) {
-    if (options.args.provider === 'antigravity' && (options.args.node_id === 'local' ? process.platform !== 'win32' : this.nodes.config(options.args.node_id).remote_platform !== 'windows'))
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity ACP currently requires a Windows runtime node.');
+    const targetPlatform = options.args.node_id === 'local' ? process.platform : (this.nodes.config(options.args.node_id).remote_platform ?? 'linux');
+    if (!providerSupportsPlatform(options.args.provider, targetPlatform))
+      fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
     if (this.admissions.has(options.conversationId))
       fail('BUSY', 'This conversation runtime is still executing.');
     this.admissions.add(options.conversationId);

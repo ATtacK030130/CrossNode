@@ -285,7 +285,8 @@ test('Wave 3C: provider capability snapshot is immutable, complete, and surfaced
   assert.equal(providerCapabilities('antigravity').idle_retirement, true);
   assert.equal(providerCapabilities('dsh').native_web_search, 'unsupported');
   assert.equal(providerCapabilities('dsh').requires_exclusive_home, true);
-  assert.equal(providerSupportsPlatform('antigravity', 'linux'), false);
+  assert.equal(providerSupportsPlatform('antigravity', 'linux'), true);
+  assert.equal(providerSupportsPlatform('antigravity', 'darwin'), true);
   assert.equal(providerSupportsPlatform('antigravity', 'windows'), true);
   assert.equal(providerSupportsPlatform('antigravity', 'win32'), true);
   assert.equal(providerSupportsPlatform('claude', 'linux'), true);

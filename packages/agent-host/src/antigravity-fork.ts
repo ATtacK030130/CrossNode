@@ -42,7 +42,7 @@ export const antigravityForkResultSchema = z
 export type AntigravityForkResult = z.infer<typeof antigravityForkResultSchema>;
 
 /**
- * Eagerly materialize an Antigravity ACP `session/fork` on the local Windows host
+ * Eagerly materialize an Antigravity ACP `session/fork` on the local host
  * without invoking model inference. The spawned ACP process is closed immediately
  * after confirming a distinct child `sessionId`; subsequent turns load it via `session/load`.
  */

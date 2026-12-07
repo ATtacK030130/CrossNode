@@ -217,6 +217,7 @@ export function useModelCatalog(
 
 export function ModelOptions({
   profile,
+  remotePlatform,
   model,
   modelProvider,
   effort,
@@ -226,6 +227,7 @@ export function ModelOptions({
   onReload,
 }: {
   profile: CatalogProfile;
+  remotePlatform?: 'linux' | 'windows' | null;
   model: string;
   modelProvider?: string;
   effort: string;
@@ -433,6 +435,7 @@ export function ModelOptions({
         <AntigravityAccess
           reason={access}
           profile={JSON.parse(key)}
+          remotePlatform={remotePlatform}
           disabled={disabled}
           onReload={() => { reload(); onReload?.(); }}
         />

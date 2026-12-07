@@ -12,8 +12,10 @@ import {
   type AntigravityForkInput,
   type AntigravityForkResult,
 } from '../../agent-host/src/antigravity-fork.ts';
+import { executionRuntimeRoot } from '../../agent-host/src/runtime-layout.ts';
 import type { AgentProfileRecord } from './agent-profiles.ts';
 import { previewAgentProfile } from './agent-runtime.ts';
+import { providerSupportsPlatform } from './provider-capabilities.ts';
 import type { Nodes } from './nodes.ts';
 import { execRemoteNodeChannel, WINDOWS_LOGON_EXEC_FAILED_EXIT } from './windows-logon-exec.ts';
 
@@ -41,6 +43,7 @@ async function runRemoteAntigravityFork(
   nodeId: string,
   nodes: Nodes,
   payload: AntigravityForkInput,
+  useWindowsLogon: boolean,
   signal?: AbortSignal,
 ): Promise<AntigravityForkResult> {
   const timeoutMs = payload.timeout_ms + 7000;
@@ -181,7 +184,7 @@ async function runRemoteAntigravityFork(
       );
     });
 
-  let reply = await execute(true);
+  let reply = await execute(useWindowsLogon);
   if (reply === LOGON_FALLBACK) {
     reply = await execute(false);
   }
@@ -222,8 +225,8 @@ export async function materializeAntigravityFork(input: {
     profile.native_config?.kind === 'antigravity' ? profile.native_config : undefined;
 
   if (profile.node_id === 'local') {
-    if (process.platform !== 'win32') {
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Local Antigravity requires Windows.');
+    if (!providerSupportsPlatform('antigravity', process.platform)) {
+      fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
     }
     const runtimeDirectory = path.join(host.config.state_dir, 'agent-runs', 'fork-' + forkId);
     return await materializeLocalAntigravityFork(
@@ -242,11 +245,15 @@ export async function materializeAntigravityFork(input: {
 
   await nodes.ensureConnected(profile.node_id, signal);
   const node = nodes.config(profile.node_id);
-  if (node.remote_platform !== 'windows') {
-    fail('AGENT_PLATFORM_UNSUPPORTED', 'Remote Antigravity requires a Windows node.');
+  if (!providerSupportsPlatform('antigravity', node.remote_platform ?? 'linux')) {
+    fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
   }
+  const runtimeRoot =
+    node.remote_platform === 'windows' || path.posix.normalize(node.remote_root) !== node.remote_root
+      ? node.remote_root
+      : executionRuntimeRoot(node.remote_root, node.execution_user ?? node.username);
   const runtimeDirectory =
-    node.remote_root + '/fork-' + forkId + '-' + randomBytes(4).toString('hex');
+    runtimeRoot + '/fork-' + forkId + '-' + randomBytes(4).toString('hex');
   return await runRemoteAntigravityFork(
     profile.node_id,
     nodes,
@@ -259,6 +266,7 @@ export async function materializeAntigravityFork(input: {
       environment_keys: profile.environment_keys,
       timeout_ms: 25000,
     },
+    node.remote_platform === 'windows',
     signal,
   );
 }

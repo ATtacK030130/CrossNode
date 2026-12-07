@@ -11,13 +11,29 @@ export const isAgentAccessReason = (value: unknown): value is AgentAccessReason 
 
 type LoginProfile = Params<'agent_profiles.antigravity_login'>['profile'];
 
-const displayCommand = (executable: string, local: boolean, appDir = 'crossnode', geminiDir?: string) => {
+const posixQuote = (value: string) =>
+  /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+const displayCommand = (
+  executable: string,
+  local: boolean,
+  isRemoteWindows: boolean,
+  appDir = 'crossnode',
+  geminiDir?: string,
+) => {
   const exe = /\s/.test(executable) ? `& "${executable}"` : executable;
   if (local) return `${exe} acp --login`;
+  if (isRemoteWindows) {
+    return (
+      `$env:SSH_CONNECTION='1'; ${exe} acp --login` +
+      (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
+      ` --app-data-dir ${appDir}`
+    );
+  }
   return (
-    `$env:SSH_CONNECTION='1'; ${exe} acp --login` +
-    (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
-    ` --app-data-dir ${appDir}`
+    `SSH_CONNECTION=1 ${posixQuote(executable)} acp --login` +
+    (geminiDir ? ` --gemini-dir ${posixQuote(geminiDir)}` : '') +
+    ` --app-data-dir ${posixQuote(appDir)}`
   );
 };
 
@@ -29,11 +45,13 @@ const displayCommand = (executable: string, local: boolean, appDir = 'crossnode'
 export function AntigravityAccess({
   reason,
   profile,
+  remotePlatform,
   onReload,
   disabled = false,
 }: {
   reason: AgentAccessReason;
   profile: LoginProfile;
+  remotePlatform?: 'linux' | 'windows' | null;
   onReload: () => void;
   disabled?: boolean;
 }) {
@@ -45,6 +63,7 @@ export function AntigravityAccess({
   reload.current = onReload;
   const executable = typeof profile.executable === 'string' ? profile.executable : '';
   const local = profile.node_id === 'local';
+  const isRemoteWindows = !local && (remotePlatform ? remotePlatform === 'windows' : !executable.startsWith('/'));
   const nativeAgy = profile.native_config?.kind === 'antigravity' ? profile.native_config : undefined;
 
   const login = useAntigravityLoginSession(profile, {
@@ -54,7 +73,9 @@ export function AntigravityAccess({
   });
   const command =
     login.session?.command ||
-    (executable ? displayCommand(executable, local, nativeAgy?.app_data_dir || 'crossnode', nativeAgy?.gemini_dir) : '');
+    (executable
+      ? displayCommand(executable, local, isRemoteWindows, nativeAgy?.app_data_dir || 'crossnode', nativeAgy?.gemini_dir)
+      : '');
 
   const resetLogin = login.reset;
   useEffect(() => {
@@ -86,16 +107,22 @@ export function AntigravityAccess({
             <p>{local
               ? tr('Antigravity CLI 自己不读 Windows 系统代理；Crossnode 会把本机开启的系统代理转交给它，但现在仍连不上 Google。',
                   'Antigravity CLI ignores the Windows system proxy on its own. Crossnode hands it the local system proxy when one is on, but Google is still unreachable.')
-              : tr('Antigravity CLI 自己不读 Windows 系统代理；Crossnode 会把远端 Windows 主机开启的系统代理转交给它，但现在仍连不上 Google。',
-                  'Antigravity CLI ignores the Windows system proxy on its own. Crossnode hands it the remote Windows host’s system proxy when one is on, but Google is still unreachable.')}</p>
+              : isRemoteWindows
+                ? tr('Antigravity CLI 自己不读 Windows 系统代理；Crossnode 会把远端 Windows 主机开启的系统代理转交给它，但现在仍连不上 Google。',
+                    'Antigravity CLI ignores the Windows system proxy on its own. Crossnode hands it the remote Windows host’s system proxy when one is on, but Google is still unreachable.')
+                : tr('远端 Linux 主机上的 Antigravity CLI 当前无法连接 Google 服务；请检查远端主机的网络连接或 HTTP(S)_PROXY 代理配置。',
+                    'Antigravity CLI on the remote Linux host cannot reach Google services. Check the remote Linux host’s network connectivity or HTTP(S)_PROXY configuration.')}</p>
           </div>
         </header>
         <ol className="agent-access-steps">
           <li><span>1</span>{local
             ? tr('在 Clash 等代理软件中开启「系统代理」（无需 TUN），并确认规则让 Google 走代理',
                 'Turn on "System proxy" in Clash or your proxy app (TUN is not required) and make sure Google is routed through it')
-            : tr('在远端 Windows 主机的 Clash 等代理软件中开启「系统代理」（或配置 HTTP(S)_PROXY），并确认规则让 Google 走代理',
-                'Turn on "System proxy" (or configure HTTP(S)_PROXY) on the remote Windows host and make sure Google is routed through it')}</li>
+            : isRemoteWindows
+              ? tr('在远端 Windows 主机的 Clash 等代理软件中开启「系统代理」（或配置 HTTP(S)_PROXY），并确认规则让 Google 走代理',
+                  'Turn on "System proxy" (or configure HTTP(S)_PROXY) on the remote Windows host and make sure Google is routed through it')
+              : tr('在远端 Linux 主机上检查网络连通性，或配置 HTTP(S)_PROXY / HTTPS_PROXY 环境变量让 Google 走代理',
+                  'Check network connectivity on the remote Linux host, or configure HTTP(S)_PROXY / HTTPS_PROXY so Google traffic routes through your proxy')}</li>
           <li><span>2</span>{tr('回到这里重新检测', 'Come back and check again')}</li>
         </ol>
         <div className="agent-access-actions">
@@ -115,21 +142,32 @@ export function AntigravityAccess({
       <header className="agent-access-head">
         <span className="agent-access-glyph" aria-hidden="true">✻</span>
         <div>
-          <strong>{local ? tr('登录 Antigravity CLI', 'Sign in to Antigravity CLI') : tr('在远端 Windows 主机登录 Antigravity CLI', 'Sign in on the remote Windows host')}</strong>
+          <strong>{local
+            ? tr('登录 Antigravity CLI', 'Sign in to Antigravity CLI')
+            : isRemoteWindows
+              ? tr('在远端 Windows 主机登录 Antigravity CLI', 'Sign in on the remote Windows host')
+              : tr('在远端 Linux 主机登录 Antigravity CLI', 'Sign in on the remote Linux host')}</strong>
           <p>{local
             ? tr('点击后将在后台自动拉起 Google 网页认证，无需打开终端窗口；凭据由 CLI 保存在系统凭据管理器中，Crossnode 不会保存。',
                 'Crossnode starts Google sign-in in the background without opening a console window. The CLI stores credentials in the OS keyring.')
-            : tr('云端/远端 Agent 应在远端主机本身完成登录，不在本机浏览器授权。使用 SSH 密码认证时 Crossnode 会自动尝试解锁远端 Windows 凭据管理器以复用桌面登录；若远端尚未登录或使用 SSH 私钥认证，请在远端 PowerShell 运行下方命令完成登录，再点击「我已登录，重新读取」。',
-                'Sign in directly on the remote Windows host rather than your local browser. With SSH password auth, Crossnode automatically unlocks the remote Windows Credential Manager to reuse your desktop sign-in; if not yet signed in or using SSH key auth, run the command below in PowerShell on the remote host, then reload here.')}</p>
+            : isRemoteWindows
+              ? tr('云端/远端 Agent 应在远端主机本身完成登录，不在本机浏览器授权。使用 SSH 密码认证时 Crossnode 会自动尝试解锁远端 Windows 凭据管理器以复用桌面登录；若远端尚未登录或使用 SSH 私钥认证，请在远端 PowerShell 运行下方命令完成登录，再点击「我已登录，重新读取」。',
+                  'Sign in directly on the remote Windows host rather than your local browser. With SSH password auth, Crossnode automatically unlocks the remote Windows Credential Manager to reuse your desktop sign-in; if not yet signed in or using SSH key auth, run the command below in PowerShell on the remote host, then reload here.')
+              : tr('可以点击「立即登录」，通过 Crossnode 在本机浏览器打开 Google 授权链接并粘贴授权码完成远端登录；也可以直接在远端 Linux 终端运行下方命令完成登录后，再点击「我已登录，重新读取」。',
+                  'Click "Sign in now" to open the Google sign-in link in your local browser via Crossnode and paste the authorization code, or run the command below in a shell on the remote Linux host and then reload here.')}</p>
         </div>
       </header>
       <ol className="agent-access-steps">
         <li><span>1</span>{local
           ? tr('点击「立即登录」，在浏览器中完成 Google 账号授权', 'Click "Sign in now" and approve with Google in your browser')
-          : tr('在远端 Windows 主机的 PowerShell 中运行下方命令，并在远端完成 Google 账号登录', 'Run the command below in PowerShell on the remote Windows host and finish Google sign-in there')}</li>
+          : isRemoteWindows
+            ? tr('在远端 Windows 主机的 PowerShell 中运行下方命令，并在远端完成 Google 账号登录', 'Run the command below in PowerShell on the remote Windows host and finish Google sign-in there')
+            : tr('点击「立即登录」，打开 Google 授权链接完成登录并粘贴授权码；或在远端 Linux 终端运行下方命令', 'Click "Sign in now", open the Google auth link and paste the code below — or run the command below in the remote Linux shell')}</li>
         <li><span>2</span>{local
           ? tr('将浏览器页面返回的授权码（如 4/0A...）粘贴到下方输入框提交', 'Paste the authorization code shown on the browser page below')
-          : tr('远端登录成功后，回到这里点击「我已登录，重新读取」', 'Once signed in on the remote host, click "I’ve signed in, reload" below')}</li>
+          : isRemoteWindows
+            ? tr('远端登录成功后，回到这里点击「我已登录，重新读取」', 'Once signed in on the remote host, click "I’ve signed in, reload" below')
+            : tr('提交授权码，或在远端 Linux 终端完成登录后点击「我已登录，重新读取」', 'Submit the authorization code, or after signing in via the remote Linux shell click "I’ve signed in, reload" below')}</li>
       </ol>
       {showCodeForm ? (
         <div className="agy-relogin-form" style={{ marginLeft: 28 }}>

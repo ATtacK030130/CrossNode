@@ -16,7 +16,7 @@ import {
 } from './native-interjection.ts';
 import { normalizeNativeQuestions, nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
 import { classifyAntigravityText, readAntigravityServerLog } from './antigravity-diagnostics.ts';
-import { resolveAntigravityProxy, type ProxyDependencies } from './antigravity-proxy.ts';
+import { hasExplicitProxy, resolveAntigravityProxy, type ProxyDependencies } from './antigravity-proxy.ts';
 import { AntigravityDashboardCollector } from './dashboard-antigravity.ts';
 import { OutputImageCollector } from './output-images.ts';
 import { AntigravityGeneratedImages, antigravityBrainDirectory, isAntigravityImageGeneration } from './antigravity-output-images.ts';
@@ -142,7 +142,9 @@ export async function prepareAntigravityCrossnodePolicy(options: Pick<Antigravit
   const app = native?.app_data_dir ?? 'crossnode';
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(app) || app === '.' || app === '..')
     throw error('INVALID_CONFIG', 'Antigravity requires a single app namespace.');
-  const home = options.env?.USERPROFILE ?? options.env?.HOME ?? os.homedir();
+  const home = process.platform === 'win32'
+    ? (options.env?.USERPROFILE ?? options.env?.HOME ?? os.homedir())
+    : (options.env?.HOME ?? options.env?.USERPROFILE ?? os.homedir());
   const gemini = native?.gemini_dir ?? path.join(home, '.gemini');
   if (!path.isAbsolute(gemini)) throw error('INVALID_CONFIG', 'Antigravity configuration must use an absolute directory.');
   const directory = path.join(gemini, app), file = path.join(directory, 'settings.json');
@@ -189,11 +191,68 @@ export interface AntigravityRuntime {
   close(): Promise<void>;
 }
 
+const MAX_ANTIGRAVITY_TOKEN_FILE_BYTES = 65536;
+const LINUX_SESSION_ENV_KEYS = [
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_RUNTIME_DIR',
+  'WSL_DISTRO_NAME',
+  'WSL_INTEROP',
+  'SSH_CONNECTION',
+  'SSH_CLIENT',
+  'SSH_TTY',
+] as const;
+const POSIX_PROXY_ENV_KEYS = [
+  'HTTPS_PROXY',
+  'https_proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'NO_PROXY',
+  'no_proxy',
+] as const;
+
+async function isValidAntigravityTokenFile(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(filePath);
+    return stat.isFile() && !stat.isSymbolicLink() && stat.size > 0 && stat.size <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+async function hasValidLinuxDbus(env: NodeJS.ProcessEnv): Promise<boolean> {
+  const addr = env.DBUS_SESSION_BUS_ADDRESS?.trim();
+  if (addr) {
+    const pathMatch = addr.match(/(?:^|[,;])unix:path=([^,;]+)/);
+    if (pathMatch) {
+      try {
+        await fs.stat(pathMatch[1]!);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return !/^disabled:?$/i.test(addr);
+  }
+  const runtimeDir =
+    env.XDG_RUNTIME_DIR?.trim() ||
+    (typeof process.getuid === 'function' ? `/run/user/${process.getuid()}` : '');
+  if (!runtimeDir) return false;
+  try {
+    const stat = await fs.stat(path.join(runtimeDir, 'bus'));
+    return stat.isSocket();
+  } catch {
+    return false;
+  }
+}
+
 /** Isolate native HOME-based hooks/customizations without changing the user's
  * login or copying credentials. gemini_dir is resolved before this is applied. */
 export async function prepareAntigravityChildEnvironment(cwd: string, source: NodeJS.ProcessEnv,
   /** `false` disables adopting the owner's system proxy (tests). */
-  proxy: ProxyDependencies | false = {}): Promise<
+  proxy: ProxyDependencies | false = {},
+  auth?: { policy?: { geminiDir: string; appDataDir: string }; hostEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }): Promise<
   NodeJS.ProcessEnv & Record<'HOME' | 'USERPROFILE' | 'APPDATA' | 'LOCALAPPDATA' | 'AGY_CLI_DISABLE_AUTO_UPDATE', string>
 > {
   if (!path.isAbsolute(cwd)) throw error('INVALID_CONFIG', 'Antigravity requires an absolute owned runtime directory.');
@@ -207,10 +266,80 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
   await directory(root);
   const home = path.join(root, 'home'), appdata = path.join(root, 'appdata'), localappdata = path.join(root, 'localappdata');
   await Promise.all([directory(home), directory(appdata), directory(localappdata)]);
+  const platform = auth?.platform ?? process.platform;
+  const hostEnv = auth?.hostEnv ?? process.env;
   // agy ignores the Windows system proxy; pass the owner's local one explicitly.
-  const network = proxy === false ? {} : (await resolveAntigravityProxy(source, proxy)).env;
+  const network: Record<string, string> = proxy === false ? {} : { ...(await resolveAntigravityProxy(source, { platform, ...proxy })).env };
+  if (platform !== 'win32' && proxy !== false && !hasExplicitProxy(source)) {
+    for (const key of POSIX_PROXY_ENV_KEYS) {
+      const value = hostEnv[key];
+      if (value && !source[key] && !network[key]) network[key] = value;
+    }
+  }
+  const linuxAuthEnv: Record<string, string> = {};
+  if (platform === 'linux') {
+    for (const key of LINUX_SESSION_ENV_KEYS) {
+      const value = hostEnv[key];
+      if (value && !source[key]) linuxAuthEnv[key] = value;
+    }
+    const sshOrWsl = Boolean(
+      source.SSH_CONNECTION || hostEnv.SSH_CONNECTION ||
+      source.SSH_CLIENT || hostEnv.SSH_CLIENT ||
+      source.SSH_TTY || hostEnv.SSH_TTY ||
+      source.WSL_DISTRO_NAME || hostEnv.WSL_DISTRO_NAME ||
+      source.WSL_INTEROP || hostEnv.WSL_INTEROP,
+    );
+    const dbusEnv = source.DBUS_SESSION_BUS_ADDRESS || source.XDG_RUNTIME_DIR ? { ...hostEnv, ...source } : hostEnv;
+    const headlessOrSsh = sshOrWsl || !(await hasValidLinuxDbus(dbusEnv));
+    if (headlessOrSsh) {
+      if (!source.SSH_CONNECTION) {
+        linuxAuthEnv.SSH_CONNECTION = hostEnv.SSH_CONNECTION || 'crossnode-file-token';
+      }
+      if (auth?.policy) {
+        const ownerHome = hostEnv.HOME || os.homedir();
+        const policyTokenPath = path.join(auth.policy.geminiDir, auth.policy.appDataDir, 'antigravity-oauth-token');
+        const candidates: string[] = [];
+        const pushUnique = (target: string) => {
+          const resolved = path.resolve(target);
+          if (!candidates.includes(resolved)) candidates.push(resolved);
+        };
+        pushUnique(policyTokenPath);
+        pushUnique(path.join(auth.policy.geminiDir, 'antigravity-cli', 'antigravity-oauth-token'));
+        pushUnique(path.join(ownerHome, '.gemini', 'crossnode', 'antigravity-oauth-token'));
+        pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+        let tokenFile: string | undefined;
+        for (const candidate of candidates) {
+          if (await isValidAntigravityTokenFile(candidate)) {
+            tokenFile = candidate;
+            break;
+          }
+        }
+        if (tokenFile) {
+          let tokenBytes: Buffer | undefined;
+          try { tokenBytes = await fs.readFile(tokenFile); } catch { tokenBytes = undefined; }
+          if (tokenBytes && tokenBytes.length > 0 && tokenBytes.length <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES) {
+            try {
+              const stagedDir = path.join(home, '.gemini', 'antigravity-cli');
+              await fs.mkdir(stagedDir, { recursive: true, mode: 0o700 });
+              await fs.writeFile(path.join(stagedDir, 'antigravity-oauth-token'), tokenBytes, { mode: 0o600 });
+            } catch {
+              // Non-fatal: let agy proceed and report auth state cleanly.
+            }
+            if (path.resolve(tokenFile) !== path.resolve(policyTokenPath)) {
+              try {
+                await fs.mkdir(path.dirname(policyTokenPath), { recursive: true, mode: 0o700 });
+                await fs.writeFile(policyTokenPath, tokenBytes, { flag: 'wx', mode: 0o600 });
+              } catch {
+                // Non-fatal (including EEXIST when policy token already exists).
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   // agy requires literal lowercase "true" to skip --bg-updater (which spawns a visible console window and replaces agy.exe).
-  return { ...source, ...network, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: localappdata, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+  return { ...source, ...linuxAuthEnv, ...network, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: localappdata, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
 }
 
 /** Convert only the owned stdio bridge config; arbitrary HTTP/MCP auth is not inferred. */
@@ -334,7 +463,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
   if (options.resume !== undefined && !id(options.resume)) throw error('INVALID_CONFIG', 'Invalid Antigravity session identity.');
   const mcpServers = await servers(options);
   const policy = await prepareAntigravityCrossnodePolicy(options);
-  const environment = await prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env);
+  const environment = await prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env, {}, { policy });
   await prepareAntigravityCrossnodeHook(options.cwd, mcpServers.map(server => server.name), {
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
     ...(options.swarm ? { swarm: options.swarm } : {}),
@@ -347,8 +476,19 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
   const logDirectory = path.join(policy.geminiDir, policy.appDataDir, 'log');
   const child = spawn(options.executable, [...(options.executableArgs ?? []), 'acp', '--gemini-dir', policy.geminiDir,
     '--app-data-dir', policy.appDataDir, '--include-default-customizations=false', '--disable-telemetry'], {
-    cwd: options.cwd, env: environment, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    cwd: options.cwd, env: environment, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
+  const killChild = () => {
+    if (process.platform !== 'win32' && child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+        return;
+      } catch {
+        // Fall through to direct child.kill() if process group cannot be signalled.
+      }
+    }
+    try { child.kill(); } catch {}
+  };
   const pending = new Map<number, { resolve(value: unknown): void; reject(reason: unknown): void; timer?: ReturnType<typeof setTimeout> }>();
   const permissionReplies = new Map<string | number, { cancel(): void }>();
   let sequence = 0, closed = false, poisoned = false, closing: Promise<void> | undefined;
@@ -793,7 +933,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
     } catch (cause) {
       poisoned = true;
       finishPending(cause instanceof SyntaxError ? error('ACP_PROTOCOL_ERROR', 'Antigravity ACP emitted non-JSON output.') : cause);
-      child.kill();
+      killChild();
     }
   });
   const close = () => closing ??= (async () => {
@@ -807,7 +947,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
     poisoned = true;
     finishPending(error('RUNTIME_CLOSED', 'Antigravity runtime was closed.'));
     child.stdin.end();
-    const timer = setTimeout(() => child.kill(), 1000);
+    const timer = setTimeout(() => killChild(), 1000);
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const bounded = new Promise<never>((_resolve, reject) => {
       deadline = setTimeout(() => reject(error('RUNTIME_TERMINATION_UNCONFIRMED', 'Antigravity owned process termination could not be confirmed.')), 3000);

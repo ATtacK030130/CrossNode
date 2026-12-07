@@ -47,6 +47,7 @@ import { agentEnvironment } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
 import { previewAgentProfile, sameRuntimeAfterCodexUpdate } from './agent-runtime.ts';
+import { providerSupportsPlatform } from './provider-capabilities.ts';
 import { buildResumeCompatibility, compareRuntimeCompatibility, explicitDshProviderChange } from './runtime-compatibility.ts';
 import { readRuntimeResumeEvidence } from './runtime-compatibility-reader.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
@@ -2235,8 +2236,9 @@ export class Sessions {
         fail('INVALID_CONFIG', 'This Agent requires a controlled Agent profile.');
     }
     if (requestThreadTitle && args.provider === 'codex') args.request_thread_title = true;
-    if (args.provider === 'antigravity' && (args.node_id === 'local' ? process.platform !== 'win32' : this.nodes.config(args.node_id).remote_platform !== 'windows'))
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity ACP currently requires a Windows runtime node.');
+    const targetPlatform = args.node_id === 'local' ? process.platform : (this.nodes.config(args.node_id).remote_platform ?? 'linux');
+    if (!providerSupportsPlatform(args.provider, targetPlatform))
+      fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
     if (args.node_id !== 'local' && !agentProfile?.executable) {
       const config = this.nodes.config(args.node_id);
       if (

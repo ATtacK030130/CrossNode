@@ -49,8 +49,6 @@ export type AgentLoadResult = z.infer<typeof agentLoadResultSchema>;
 export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
   const args = agentLoadSchema.parse(input);
   let profile = { ...args.profile };
-  if (profile.provider === 'antigravity' && process.platform !== 'win32')
-    fail('UNSUPPORTED_PLATFORM','Antigravity ACP currently supports Windows nodes only.');
   const location = args.location ?? profile.executable_args[0] ?? profile.executable;
   if (!location) fail('EXECUTABLE_REQUIRED', 'Choose the Agent program or installation directory.');
   // Follow the same verified installer-managed updates used by runtime launches

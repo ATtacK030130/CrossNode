@@ -286,6 +286,7 @@ export class AntigravityLoginSessionManager {
       cwd: home,
       shell: false,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...network, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     });

@@ -121,7 +121,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
   }),
   antigravity: Object.freeze({
     provider: 'antigravity',
-    supported_platforms: Object.freeze(['win32'] as const),
+    supported_platforms: Object.freeze(['linux', 'darwin', 'win32'] as const),
     native_web_search: 'adapter_configurable',
     live_inference_update: true,
     idle_retirement: true,

@@ -11,6 +11,8 @@ import {loadLocalAgent} from '../packages/agent-host/src/agent-loader.ts';
 import {readQuotaProfile} from '../packages/agent-host/src/quota-reader.ts';
 import {readRemoteQuota} from '../packages/coordinator/src/remote-quota-reader.ts';
 import {discoverLocalAgents} from '../packages/coordinator/src/agent-discovery.ts';
+import {discoverySeeds} from '../packages/coordinator/src/agent-discovery-sources.ts';
+import {prepareAntigravityChildEnvironment} from '../packages/agent-host/src/antigravity-runtime.ts';
 import {ExtensionRegistry} from '../packages/extensions/src/registry.ts';
 import {ManagedExtensions} from '../packages/coordinator/src/extensions.ts';
 import {skillDefinitionSchema} from '../packages/extensions/src/contracts.ts';
@@ -90,5 +92,43 @@ test('Discovery recognizes agy CLI independently of the Antigravity IDE and gate
   const remoteWin=await discoverLocalAgents({providers:['antigravity'],node_id:'remote'},context);
   assert.equal(remoteWin.candidates[0].supported,true);assert.equal(remoteWin.candidates[0].profile_draft?.node_id,'remote');
   const remoteLinux=await discoverLocalAgents({providers:['antigravity'],node_id:'remote'},{...context,platform:'linux'});
-  assert.equal(remoteLinux.candidates.length,0);
+  assert.equal(remoteLinux.providers[0].provider,'antigravity');
+  assert.notEqual(remoteLinux.providers[0].manual_reason,'UNSUPPORTED_PLATFORM');
+  const linuxSeeds=discoverySeeds({
+    platform:'linux',environment:{PATH:'/usr/bin'},home:'/home/crossnode',
+    defaults:true,expanded:false,additional:[],projects:[],providers:new Set(['antigravity']),
+  }).map(seed=>seed.directory.replace(/\\/g,'/'));
+  assert.equal(linuxSeeds.includes('/home/crossnode/.local/bin'),true);
+  assert.equal(linuxSeeds.includes('/home/crossnode/.local/share/agy/bin'),true);
+  assert.equal(linuxSeeds.includes('/home/crossnode/.agy/bin'),true);
+});
+
+test('prepareAntigravityChildEnvironment preserves headless Linux auth, proxy, and stages oauth token',async(t)=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-linux-env-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const ownerHome=path.join(root,'owner-home');
+  const geminiDir=path.join(ownerHome,'.gemini');
+  const cliDir=path.join(geminiDir,'antigravity-cli');
+  const policyDir=path.join(geminiDir,'crossnode');
+  const cwd=path.join(root,'run-cwd');
+  await fs.mkdir(cliDir,{recursive:true});
+  await fs.mkdir(policyDir,{recursive:true});
+  await fs.mkdir(cwd,{recursive:true});
+  await fs.writeFile(path.join(cliDir,'antigravity-oauth-token'),'synthetic-oauth-token-payload');
+  const env=await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'/usr/bin'},
+    {},
+    {
+      platform:'linux',
+      policy:{geminiDir,appDataDir:'crossnode'},
+      hostEnv:{HOME:ownerHome,HTTPS_PROXY:'http://127.0.0.1:7890',DBUS_SESSION_BUS_ADDRESS:'disabled:'},
+    },
+  );
+  assert.equal(env.SSH_CONNECTION,'crossnode-file-token');
+  assert.equal(env.HTTPS_PROXY,'http://127.0.0.1:7890');
+  const staged=await fs.readFile(path.join(env.HOME,'.gemini','antigravity-cli','antigravity-oauth-token'),'utf8');
+  assert.equal(staged,'synthetic-oauth-token-payload');
+  const seededPolicy=await fs.readFile(path.join(policyDir,'antigravity-oauth-token'),'utf8');
+  assert.equal(seededPolicy,'synthetic-oauth-token-payload');
 });

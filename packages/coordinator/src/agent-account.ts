@@ -322,7 +322,6 @@ export async function readAgentAccount(profile:AgentProfileRecord,nodes:Nodes,si
   // Viewing account details must never reconnect a deliberately disconnected node.
   if(!nodes.get(profile.node_id).connected)return unavailable('NODE_NOT_CONNECTED');
   const config=nodes.config(profile.node_id);
-  if(provider==='antigravity'&&config.remote_platform!=='windows')return {...unavailable('AGENT_PLATFORM_UNSUPPORTED'),status:'unsupported'};
   const bundle=await readRemoteBundleText('crossnode-agent-diagnostics.mjs',new URL('../../../dist/remote/crossnode-agent-diagnostics.mjs',import.meta.url));
   if(Buffer.byteLength(bundle)>4*1024*1024)return unavailable('ACCOUNT_READER_UNAVAILABLE');
   const digest=createHash('sha256').update(bundle).digest('hex');

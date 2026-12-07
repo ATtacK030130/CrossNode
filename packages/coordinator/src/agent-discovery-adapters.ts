@@ -144,12 +144,18 @@ const antigravityAdapter: AgentDiscoveryAdapter = {
   packages: new Set(),
   directScriptEntries: [],
   requiresConfiguration: [],
-  supportsPlatform: (platform) => platform === 'win32',
-  knownSeeds({ platform, environment }) {
-    if (platform === 'win32' && environment.LOCALAPPDATA) {
-      return [{ directory: path.join(environment.LOCALAPPDATA, 'agy', 'bin'), source: 'known_location' }];
+  supportsPlatform: () => true,
+  knownSeeds({ platform, environment, home }) {
+    if (platform === 'win32') {
+      return environment.LOCALAPPDATA
+        ? [{ directory: path.join(environment.LOCALAPPDATA, 'agy', 'bin'), source: 'known_location' }]
+        : [];
     }
-    return [];
+    return [
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.local', 'share', 'agy', 'bin'),
+      path.join(home, '.agy', 'bin'),
+    ].map((directory) => ({ directory, source: 'known_location' as const }));
   },
   managedNativeRoot: () => null,
   versionFromPath: () => null,

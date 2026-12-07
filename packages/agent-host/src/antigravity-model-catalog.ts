@@ -194,7 +194,7 @@ export async function readAntigravityModelCatalog(
       env: process.env,
     });
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-models-'));
-    const env = await prepareAntigravityChildEnvironment(tempRoot, agentEnvironment(profile.environment_keys));
+    const env = await prepareAntigravityChildEnvironment(tempRoot, agentEnvironment(profile.environment_keys), {}, { policy });
     const logDirectory = path.join(policy.geminiDir, policy.appDataDir, 'log');
     const probe = dependencies.probe ?? (hasProxyEnvironment(env) ? undefined
       : (probeSignal: AbortSignal) => probeAntigravityService(5000, undefined, probeSignal));
@@ -202,7 +202,7 @@ export async function readAntigravityModelCatalog(
     const startedAt = Date.now();
     const child = spawn(profile.executable, [...executableArgs, 'acp', '--gemini-dir', policy.geminiDir,
       '--app-data-dir', policy.appDataDir, '--include-default-customizations=false', '--disable-telemetry'], {
-      cwd: tempRoot, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: tempRoot, env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
     });
     return await new Promise<ModelCatalog>(resolve => {
       let settled = false, diagnosing = false, sequence = 0, buffer = '', bytes = 0, networkDown = false;

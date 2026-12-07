@@ -112,7 +112,6 @@ export function AgentLoaderEditor({
   );
   const remote = nodeId !== "local";
   const node = remote ? nodes.data?.find((n) => n.id === nodeId) : null;
-  const remoteAntigravity = remote && provider === "antigravity" && node?.remote_platform !== "windows";
   const nodeDefaultLocation =
     provider === "claude"
       ? node?.remote_claude
@@ -138,7 +137,6 @@ export function AgentLoaderEditor({
     profile,
     provider,
     remote,
-    remoteAntigravity,
   });
   loadInputsRef.current = {
     identity,
@@ -148,7 +146,6 @@ export function AgentLoaderEditor({
     profile,
     provider,
     remote,
-    remoteAntigravity,
   };
 
   useEffect(() => {
@@ -170,7 +167,7 @@ export function AgentLoaderEditor({
       setTestRoute(undefined);
     }
     const trimmedLocation = inputs.location.trim();
-    const ready = !inputs.remoteAntigravity && (!!trimmedLocation || (inputs.remote && !!inputs.nodeDefaultLocation));
+    const ready = !!trimmedLocation || (inputs.remote && !!inputs.nodeDefaultLocation);
     setLoading(!!ready);
     if (!ready) return () => { controller.abort(); };
     const timer = setTimeout(() => {
@@ -412,25 +409,6 @@ export function AgentLoaderEditor({
           />
         </Field>
       </div>
-      {remoteAntigravity && (
-        <Notice
-          tone="muted"
-          title={agentT("Antigravity 目前仅支持 Windows 节点（本机或 Windows 远端）", "Antigravity currently supports Windows nodes (local or remote Windows) only")}
-          action={
-            <Button
-              small
-              onClick={() => {
-                setNodeId("local");
-                setLocation("");
-              }}
-            >
-              {agentT("切到这台电脑", "Switch to this computer")}
-            </Button>
-          }
-        >
-          {agentT("当前已保留所选远端节点，切换其他 Agent 类型不会跳转。", "Your selected remote node is preserved; switching to another Agent type keeps this node.")}
-        </Notice>
-      )}
       <Field label={agentT("名称", "Name")}>
         <input
           className="input"
@@ -441,22 +419,20 @@ export function AgentLoaderEditor({
         />
       </Field>
       {!profile && !loaded?.existing_profile && <AgentAnimationSelect provider={provider} draft={animation} disabled={testing || !!action.busy} />}
-      {!remoteAntigravity && (
-        <LocalDiscovery
-          compact
-          disabled={testing}
-          nodeId={nodeId}
-          nodeName={node?.name}
-          remotePlatform={node?.remote_platform}
-          provider={provider}
-          knownProfiles={knownProfiles}
-          autoRun={!profile && !location.trim()}
-          autoAdopt={!profile && !location.trim() && !loadStopped}
-          adopted={(candidate) => candidate.node_id === nodeId &&
-            (candidate.executable_args[0] ?? candidate.executable) === location.trim()}
-          onAdopt={adopt}
-        />
-      )}
+      <LocalDiscovery
+        compact
+        disabled={testing}
+        nodeId={nodeId}
+        nodeName={node?.name}
+        remotePlatform={node?.remote_platform}
+        provider={provider}
+        knownProfiles={knownProfiles}
+        autoRun={!profile && !location.trim()}
+        autoAdopt={!profile && !location.trim() && !loadStopped}
+        adopted={(candidate) => candidate.node_id === nodeId &&
+          (candidate.executable_args[0] ?? candidate.executable) === location.trim()}
+        onAdopt={adopt}
+      />
       <Field label={agentT("Agent 位置", "Agent location")}>
         <input
           className="input mono"
@@ -490,7 +466,7 @@ export function AgentLoaderEditor({
         <Button
           small
           variant="quiet"
-          disabled={testing || loading || remoteAntigravity || (!location.trim() && !nodeDefaultLocation)}
+          disabled={testing || loading || (!location.trim() && !nodeDefaultLocation)}
           onClick={() => setRefresh((n) => n + 1)}
         >{agentT("重新加载", "Reload")}</Button>
         <span className="grow" />
@@ -557,6 +533,7 @@ export function AgentLoaderEditor({
           </div>
           <ModelOptions
             profile={loaded.profile}
+            remotePlatform={node?.remote_platform}
             model={testModel}
             modelProvider={testRoute}
             effort={testEffort}
