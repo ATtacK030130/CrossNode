@@ -17,7 +17,7 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
   <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="Tech Stack" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="Protocols: MCP, SSH2, CDP" />
-  <img src="https://img.shields.io/badge/version-v0.1.0-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.1.0" />
+  <img src="https://img.shields.io/badge/version-v0.1.2-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.1.2" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT License" /></a>
 </p>
 
@@ -130,7 +130,22 @@ Built around **The Graphite Dispatch Desk** aesthetic — calm Warm Ivory (`#f0e
 
 Download the latest installer from [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest). Existing source-build users should review the [data adoption instructions](docs/APP_UPDATES.md) before their first installed launch.
 
-### Option B · Build from Source (Windows)
+### Option B · macOS Preview (`arm64` & `x64`, macOS 13.5+)
+
+Download `Crossnode_<version>_arm64.app.zip` (Apple Silicon M1–M4) or `Crossnode_<version>_x64.app.zip` (Intel) from [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest), unzip it, and move `Crossnode.app` into `/Applications`.
+
+> [!WARNING]
+> **First-launch Gatekeeper notice (macOS):** Preview builds are **ad-hoc signed** and not yet Apple-notarized. After unzipping, macOS may block launch with **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"** — this is expected Gatekeeper quarantine behavior, not a corrupted download. Allow **only** `Crossnode.app` without disabling Gatekeeper globally:
+>
+> 1. **Terminal (recommended, also resolves the "damaged" prompt on macOS 15 Sequoia+):**
+>    ```sh
+>    xattr -dr com.apple.quarantine /Applications/Crossnode.app
+>    ```
+> 2. **Or via System Settings:** Double-click `Crossnode.app` once to trigger the prompt, then open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+>
+> See [docs/MACOS.md](docs/MACOS.md) for full macOS details.
+
+### Option C · Build from Source (Windows)
 
 ```powershell
 git clone https://github.com/ATtacK030130/CrossNode.git

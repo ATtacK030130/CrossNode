@@ -34,7 +34,20 @@ Choose an unused output directory. The command stages a new runtime under `.cros
 - `Crossnode_<version>_arm64.app.zip` or `Crossnode_<version>_x64.app.zip`.
 - `build-report.json`, including archive size/hash, target architecture, and explicit `experimental: true`, `code_signing: "ad-hoc"`, `notarized: false`, `updates_enabled: false` fields.
 
-Unzip the archive using Archive Utility, or `ditto -x -k <archive> <new-directory>`. Keep the entire `Crossnode.app` bundle intact. Test moving it to a directory containing spaces before acceptance. Gatekeeper may require explicit approval in **System Settings → Privacy & Security** for an experimental downloaded application; ad-hoc signing is not Apple developer verification. Do not disable Gatekeeper globally.
+Unzip the archive using Archive Utility, or `ditto -x -k <archive> <new-directory>`. Keep the entire `Crossnode.app` bundle intact and move it to `/Applications` (or test moving it to a directory containing spaces before acceptance).
+
+### First launch & Gatekeeper notice
+
+Because preview builds are **ad-hoc signed** and not Apple-notarized, browsers attach `com.apple.quarantine` to the downloaded archive. On first launch, macOS (especially macOS 15 Sequoia and newer) may display **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"**. This is expected Gatekeeper behavior rather than a corrupt package. Approve **only** `Crossnode.app` without disabling Gatekeeper globally:
+
+- **Terminal (recommended, also clears the "damaged" prompt):**
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/Crossnode.app
+  ```
+  (Replace `/Applications/Crossnode.app` with the actual path if launched from another folder.)
+- **System Settings:** Double-click `Crossnode.app` once to trigger the prompt, then open **System Settings → Privacy & Security**, scroll to the Security section, and click **Open Anyway**.
+
+Do not disable Gatekeeper globally (`spctl --master-disable`).
 
 The bundle layout is:
 

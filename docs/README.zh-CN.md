@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity-7c5cc4?style=flat-square&labelColor=171717" alt="支持四大 Agent" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="技术栈" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="协议：MCP、SSH2、CDP" />
-  <img src="https://img.shields.io/badge/version-v0.1.0-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.1.0" />
+  <img src="https://img.shields.io/badge/version-v0.1.2-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.1.2" />
   <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT 开源协议" /></a>
 </p>
 
@@ -130,7 +130,23 @@
 
 前往 [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest) 下载最新 Windows 安装包。如果你此前使用源码构建版本，首次切换安装包前请先阅读 [数据迁移说明](./APP_UPDATES.md)。
 
-### 方式二 · Windows 源码构建
+### 方式二 · macOS 预览版（Apple Silicon `arm64` & Intel `x64`，macOS 13.5+）
+
+前往 [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest) 下载对应架构的压缩包——M 芯片 Mac 选择 `Crossnode_<version>_arm64.app.zip`，Intel Mac 选择 `Crossnode_<version>_x64.app.zip`——解压后将 `Crossnode.app` 拖入 `/Applications` 目录。
+
+> [!WARNING]
+> **macOS 首次打开提示“不受信任”或“已损坏”说明：** 当前 macOS 预览版仅使用 **ad-hoc 临时签名**，尚未进行 Apple Developer ID 公证。浏览器下载解压后会自带隔离属性，首次双击若提示 **“Apple 无法验证 / 不受信任”** 或 **“Crossnode 已损坏，无法打开”** 均属正常 Gatekeeper 拦截，并非文件损坏。请使用以下任一方式**仅放行本应用**（切勿全局关闭 Gatekeeper）：
+>
+> 1. **终端一行命令（推荐，遇到 macOS 15 Sequoia 及更新系统的“已损坏”提示时请直接用此方式）：**
+>    ```sh
+>    xattr -dr com.apple.quarantine /Applications/Crossnode.app
+>    ```
+>    （若未移入 `/Applications`，将路径替换为实际解压路径，如 `~/Downloads/Crossnode.app`。）
+> 2. **系统设置放行：** 先双击 `Crossnode.app` 一次触发提示 → 打开 **系统设置 → 隐私与安全性** → 滚到底部安全性区域点击 **“仍要打开”** 并输入密码确认。
+>
+> 更多说明详见 [macOS 适配与体验指南](./MACOS.md)。
+
+### 方式三 · Windows 源码构建
 
 ```powershell
 git clone https://github.com/ATtacK030130/CrossNode.git
