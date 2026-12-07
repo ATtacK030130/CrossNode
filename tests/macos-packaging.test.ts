@@ -5,9 +5,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Ajv } from 'ajv';
-import { installedRuntimeTarget, nodeArchive, officialNodeChecksum, sourceRoot, writeRuntimeManifest } from '../scripts/build-installed-runtime.ts';
+import {
+  installedRuntimeNpmArgs,
+  installedRuntimeTarget,
+  nodeArchive,
+  officialNodeChecksum,
+  playwrightDarwinHostPlatform,
+  sourceRoot,
+  writeRuntimeManifest,
+} from '../scripts/build-installed-runtime.ts';
+import { terminalCargoPlan } from '../scripts/build-terminal.ts';
 import { validateRuntime } from '../scripts/validate-release.ts';
-import { isMachO, macosBuildEnvironment, macosBundleConfiguration } from '../scripts/build-macos.ts';
+import {
+  isMachO,
+  machOArchitectures,
+  macosBuildEnvironment,
+  macosBundleConfiguration,
+  verifyAppMachOArchitecture,
+} from '../scripts/build-macos.ts';
 
 test('Mac runtime plans select the native official Node archive and preserve Windows targeting', () => {
   const arm = nodeArchive('24.19.0', 'darwin', 'arm64');
@@ -108,4 +123,60 @@ test('Mac runtime integrity covers executable permissions and rejects changed by
   await fs.writeFile(path.join(runtime, 'dist/native/connection-worker.mjs'), 'fixture');
   await fs.writeFile(path.join(runtime, 'unmanifested.txt'), 'unexpected');
   await assert.rejects(validateRuntime(runtime), /Unmanifested/);
+});
+
+test('macOS cross-arch build planning targets arm64 from Intel hosts cleanly', () => {
+  assert.deepEqual(installedRuntimeNpmArgs('darwin', 'arm64', 'x64'), [
+    'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-bin-links', '--cpu=arm64', '--os=darwin',
+  ]);
+  assert.deepEqual(installedRuntimeNpmArgs('darwin', 'x64', 'x64'), [
+    'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-bin-links',
+  ]);
+  assert.throws(() => installedRuntimeNpmArgs('win32', 'arm64', 'x64'), /only supported on macOS/);
+  assert.equal(playwrightDarwinHostPlatform('arm64'), 'mac15-arm64');
+  assert.equal(playwrightDarwinHostPlatform('x64'), 'mac15');
+  assert.throws(() => playwrightDarwinHostPlatform('ia32'), /Unsupported macOS target architecture/);
+
+  const crossTerminal = terminalCargoPlan('darwin', 'x64', 'arm64');
+  assert.equal(crossTerminal.args.includes('--target'), true);
+  assert.equal(crossTerminal.args.includes('aarch64-apple-darwin'), true);
+  assert.equal(crossTerminal.binaryRelativePath.replaceAll('\\', '/'), 'native/terminal-host/target/aarch64-apple-darwin/release/crossnode-terminal');
+
+  const nativeTerminal = terminalCargoPlan('darwin', 'x64', 'x64');
+  assert.equal(nativeTerminal.args.includes('--target'), false);
+  assert.equal(nativeTerminal.binaryRelativePath.replaceAll('\\', '/'), 'native/terminal-host/target/release/crossnode-terminal');
+});
+
+test('Mach-O architecture verification enforces target slice across bundled app binaries', async t => {
+  const arm64MachO = Buffer.from('cffaedfe0c00000100000000', 'hex');
+  const x64MachO = Buffer.from('cffaedfe0700000100000000', 'hex');
+  // FAT universal header with 2 slices: x64 (0x01000007) and arm64 (0x0100000c)
+  const fatUniversal = Buffer.alloc(8 + 2 * 20);
+  fatUniversal.writeUInt32BE(0xcafebabe, 0);
+  fatUniversal.writeUInt32BE(2, 4);
+  fatUniversal.writeUInt32BE(0x01000007, 8);
+  fatUniversal.writeUInt32BE(0x0100000c, 28);
+  // Java .class file shares 0xCAFEBABE magic but has major version 61 (0x0000003d) in bytes 4..7.
+  const javaClass = Buffer.from('cafebabe0000003d00000000', 'hex');
+
+  assert.deepEqual(machOArchitectures(arm64MachO), ['arm64']);
+  assert.deepEqual(machOArchitectures(x64MachO), ['x64']);
+  assert.deepEqual(machOArchitectures(fatUniversal), ['x64', 'arm64']);
+  assert.equal(isMachO(javaClass), false);
+  assert.deepEqual(machOArchitectures(javaClass), []);
+
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-macos-arch-'));
+  t.after(async () => { await fs.rm(parent, { recursive: true, force: true }); });
+  const app = path.join(parent, 'Crossnode.app');
+  await fs.mkdir(path.join(app, 'Contents/MacOS'), { recursive: true });
+  await fs.mkdir(path.join(app, 'Contents/Resources/runtime/dist/native/browser'), { recursive: true });
+  await fs.writeFile(path.join(app, 'Contents/MacOS/crossnode-desktop'), arm64MachO);
+  await fs.writeFile(path.join(app, 'Contents/Resources/runtime/node'), arm64MachO);
+  await fs.writeFile(path.join(app, 'Contents/Resources/runtime/dist/native/browser/chrome-headless-shell'), fatUniversal);
+  await fs.writeFile(path.join(app, 'Contents/Resources/runtime/readme.txt'), 'plain text');
+
+  assert.equal(await verifyAppMachOArchitecture(app, 'arm64'), 3);
+
+  await fs.writeFile(path.join(app, 'Contents/Resources/runtime/dist/native/wrong.node'), x64MachO);
+  await assert.rejects(verifyAppMachOArchitecture(app, 'arm64'), /Mach-O architecture mismatch.*wrong\.node.*expected arm64/);
 });

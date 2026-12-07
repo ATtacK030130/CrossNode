@@ -13,6 +13,23 @@ on:
         required: false
         default: ''
         type: string
+      arm64_mode:
+        description: 'How to build macOS arm64 (cross on macos-15-intel avoids GitHub arm64 runner queue timeouts)'
+        required: false
+        default: 'cross'
+        type: choice
+        options:
+          - cross
+          - native
+      archs:
+        description: 'Which macOS architectures to build'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - arm64
+          - x64
 
 permissions:
   contents: read
@@ -22,17 +39,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  native:
-    if: ${{ inputs.from_run_id == '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x64
-    runs-on: ${{ matrix.runner }}
+  build-arm64:
+    if: ${{ inputs.from_run_id == '' && (inputs.archs == 'both' || inputs.archs == 'arm64') }}
+    runs-on: ${{ inputs.arm64_mode == 'native' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 90
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.5'
@@ -47,7 +56,62 @@ jobs:
           cache: npm
       - name: Verify architecture, Rust toolchain, and canonical TMPDIR
         run: |
-          node -e 'if(process.arch!==process.argv[1])throw Error("Unexpected runner architecture: "+process.arch)' '${{ matrix.arch }}'
+          EXPECTED_HOST="${{ inputs.arm64_mode == 'native' && 'arm64' || 'x64' }}"
+          node -e 'if(process.arch!==process.argv[1])throw Error("Unexpected runner architecture: "+process.arch)' "$EXPECTED_HOST"
+          rustc --version
+          cargo --version
+          if [ "$EXPECTED_HOST" != "arm64" ]; then
+            rustup target add aarch64-apple-darwin
+          fi
+          node -e 'const fs=require("node:fs"),p=require("node:path");const d=p.join(process.env.RUNNER_TEMP,"crossnode-tests");fs.mkdirSync(d,{recursive:true});fs.appendFileSync(process.env.GITHUB_ENV,"TMPDIR="+fs.realpathSync(d)+"\n")'
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts
+      - name: Validate release metadata and TypeScript
+        run: |
+          npm run check
+          npm run validate:release
+      - uses: actions/cache/restore@v4
+        id: cargo-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: macos-arm64-${{ inputs.arm64_mode }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
+      - name: Build ad-hoc signed macOS preview app (.app.zip)
+        run: npm run build:macos -- --arch arm64 --out "$RUNNER_TEMP/crossnode-macos"
+      - uses: actions/cache/save@v4
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: macos-arm64-${{ inputs.arm64_mode }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-preview-arm64
+          path: |
+            ${{ runner.temp }}/crossnode-macos/*.zip
+            ${{ runner.temp }}/crossnode-macos/build-report.json
+          if-no-files-found: error
+
+  build-x64:
+    if: ${{ inputs.from_run_id == '' && (inputs.archs == 'both' || inputs.archs == 'x64') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+      - name: Verify architecture, Rust toolchain, and canonical TMPDIR
+        run: |
+          node -e 'if(process.arch!==process.argv[1])throw Error("Unexpected runner architecture: "+process.arch)' 'x64'
           rustc --version
           cargo --version
           node -e 'const fs=require("node:fs"),p=require("node:path");const d=p.join(process.env.RUNNER_TEMP,"crossnode-tests");fs.mkdirSync(d,{recursive:true});fs.appendFileSync(process.env.GITHUB_ENV,"TMPDIR="+fs.realpathSync(d)+"\n")'
@@ -63,27 +127,27 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
+          key: macos-x64-cargo-${{ hashFiles('native/**/Cargo.lock') }}
       - name: Build ad-hoc signed macOS preview app (.app.zip)
-        run: npm run build:macos -- --out "$RUNNER_TEMP/crossnode-macos"
+        run: npm run build:macos -- --arch x64 --out "$RUNNER_TEMP/crossnode-macos"
       - uses: actions/cache/save@v4
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
+          key: macos-x64-cargo-${{ hashFiles('native/**/Cargo.lock') }}
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-preview-${{ matrix.arch }}
+          name: macos-preview-x64
           path: |
             ${{ runner.temp }}/crossnode-macos/*.zip
             ${{ runner.temp }}/crossnode-macos/build-report.json
           if-no-files-found: error
 
   attach-release:
-    needs: native
-    if: ${{ !cancelled() && (needs.native.result == 'success' || (inputs.from_run_id != '' && needs.native.result == 'skipped')) && inputs.release_tag != '' && github.repository == 'ATtacK030130/CrossNode' }}
+    needs: [build-arm64, build-x64]
+    if: ${{ !cancelled() && inputs.release_tag != '' && github.repository == 'ATtacK030130/CrossNode' && ((inputs.from_run_id != '' && needs.build-arm64.result == 'skipped' && needs.build-x64.result == 'skipped') || (inputs.from_run_id == '' && (needs.build-arm64.result == 'success' || needs.build-x64.result == 'success') && needs.build-arm64.result != 'failure' && needs.build-x64.result != 'failure')) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read

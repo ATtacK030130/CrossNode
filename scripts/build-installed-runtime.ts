@@ -32,6 +32,28 @@ export function installedRuntimeTarget(platform: string = process.platform, arch
   };
   throw new Error('Installed runtimes support Windows x64 and macOS arm64/x64. Build on the matching operating system and architecture.');
 }
+export function playwrightDarwinHostPlatform(arch: string): string {
+  if (arch === 'arm64') return 'mac15-arm64';
+  if (arch === 'x64') return 'mac15';
+  throw new Error('Unsupported macOS target architecture for Playwright browser: ' + arch);
+}
+export function installedRuntimeNpmArgs(
+  platform: string = process.platform,
+  targetArch: string = process.arch,
+  hostArch: string = process.arch,
+): string[] {
+  const args = ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'];
+  if (platform === 'darwin') {
+    args.push('--no-bin-links');
+    if (targetArch !== hostArch) {
+      installedRuntimeTarget('darwin', targetArch);
+      args.push('--cpu=' + targetArch, '--os=darwin');
+    }
+  } else if (targetArch !== hostArch) {
+    throw new Error('Cross-architecture runtime builds are only supported on macOS.');
+  }
+  return args;
+}
 export function nodeArchive(version: string, platform: string, arch: string) {
   if (!/^24\.\d+\.\d+$/.test(version)) throw new Error('Installed runtime requires a pinned Node 24 version.');
   const target = installedRuntimeTarget(platform, arch);
@@ -82,8 +104,8 @@ async function download(url: string) {
     return await fs.readFile(temporary);
   } finally { await fs.rm(temporary, { force: true }); }
 }
-async function stageNode(runtime: string, version: string) {
-  if (process.platform === 'darwin') return stageDarwinNode(runtime, version);
+async function stageNode(runtime: string, version: string, targetArch: string = process.arch) {
+  if (process.platform === 'darwin') return stageDarwinNode(runtime, version, targetArch);
   const name = `node-v${version}-win-x64.zip`;
   const origin = `https://nodejs.org/dist/v${version}/`;
   console.log('Verifying official Node ' + version + ' distribution');
@@ -136,8 +158,8 @@ async function stageNode(runtime: string, version: string) {
   }, null, 2));
   return { version, sha256: sha256(await fs.readFile(path.join(runtime, 'node.exe'))) };
 }
-async function stageDarwinNode(runtime: string, version: string) {
-  const archive = nodeArchive(version, process.platform, process.arch);
+async function stageDarwinNode(runtime: string, version: string, targetArch: string = process.arch) {
+  const archive = nodeArchive(version, process.platform, targetArch);
   const sums = await download(archive.origin + 'SHASUMS256.txt');
   const expected = officialNodeChecksum(sums.toString('utf8'), archive.name);
   const cache = path.join(sourceRoot, '.crossnode/release-cache', `node-${version}`);
@@ -193,20 +215,24 @@ async function copyTreeDereference(source: string, target: string, accept: (rela
     }
   }
 }
-async function stageDarwinBrowser(runtime: string): Promise<boolean> {
+async function stageDarwinBrowser(runtime: string, targetArch: string = process.arch): Promise<boolean> {
   if (process.platform !== 'darwin' || process.env.CROSSNODE_MACOS_BUNDLE_BROWSER === '0') return false;
   const cacheDir = process.env.CROSSNODE_MACOS_BROWSER_CACHE
     ? path.resolve(process.env.CROSSNODE_MACOS_BROWSER_CACHE)
-    : path.join(sourceRoot, '.crossnode/release-cache', `pw-browsers-${process.arch}`);
+    : path.join(sourceRoot, '.crossnode/release-cache', `pw-browsers-${targetArch}`);
   await fs.mkdir(cacheDir, { recursive: true });
   let binary = await findHeadlessShellBinary(cacheDir);
   if (!binary) {
-    console.log('Downloading Playwright chromium-headless-shell for macOS ' + process.arch + '...');
+    console.log('Downloading Playwright chromium-headless-shell for macOS ' + targetArch + '...');
     const pwCli = path.join(sourceRoot, 'node_modules/playwright-core/cli.js');
-    await run(process.execPath, [pwCli, 'install', 'chromium-headless-shell'], sourceRoot, {
+    const pwEnv: NodeJS.ProcessEnv = {
       ...process.env,
       PLAYWRIGHT_BROWSERS_PATH: cacheDir,
-    });
+    };
+    if (targetArch !== process.arch) {
+      pwEnv.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE = playwrightDarwinHostPlatform(targetArch);
+    }
+    await run(process.execPath, [pwCli, 'install', 'chromium-headless-shell'], sourceRoot, pwEnv);
     binary = await findHeadlessShellBinary(cacheDir);
   }
   if (!binary) throw new Error('Playwright chromium-headless-shell binary not found in ' + cacheDir);
@@ -231,13 +257,12 @@ async function dependencyInventory(runtime: string) {
   }
   await fs.writeFile(path.join(runtime, 'licenses', 'npm-inventory.json'), JSON.stringify(inventory, null, 2));
 }
-async function nativeNotices(runtime: string) {
+async function nativeNotices(runtime: string, target = installedRuntimeTarget()) {
   const localCargo = path.join(sourceRoot, '.crossnode/toolchains/cargo/bin/cargo.exe');
   const local = await fs.access(localCargo).then(() => true, () => false);
   const env = { ...process.env, ...(local ? { CARGO_HOME: path.join(sourceRoot, '.crossnode/toolchains/cargo'),
     RUSTUP_HOME: path.join(sourceRoot, '.crossnode/toolchains/rustup') } : {}) };
   const inventory = new Map<string, { name: string; version: string; license: string | null; notices: string[] }>();
-  const target = installedRuntimeTarget();
   for (const crate of target.crates) {
     const manifest = path.join(sourceRoot, 'native', crate, 'Cargo.toml');
     const result = await promisify(execFile)(local ? localCargo : 'cargo', ['metadata', '--locked',
@@ -469,9 +494,13 @@ export async function refreshInstalledRuntime(runtime: string) {
 /** Builds a separate, immutable staged runtime; never overwrites the running development dist. */
 export async function buildInstalledRuntime(
   output: string,
-  options: ({ useBuild?: string; installDependencies?: boolean } & ProtectedBuildOptions) = {},
+  options: ({ useBuild?: string; installDependencies?: boolean; arch?: string } & ProtectedBuildOptions) = {},
 ) {
-  const target = installedRuntimeTarget();
+  const targetArch = options.arch?.trim() || process.arch;
+  if (targetArch !== process.arch && process.platform !== 'darwin') {
+    throw new Error('Cross-architecture runtime builds are only supported on macOS.');
+  }
+  const target = installedRuntimeTarget(process.platform, targetArch);
   const release = await releaseConfig();
   const runtime = path.resolve(output);
   if (await fs.lstat(runtime).then(() => true, () => false)) throw new Error('Choose a new runtime output directory: ' + runtime);
@@ -479,6 +508,9 @@ export async function buildInstalledRuntime(
   const isProtected = options.protected === true || process.env.CROSSNODE_PROTECTED === '1';
 
   if (isProtected) {
+    if (targetArch !== process.arch) {
+      throw new Error('Protected runtime builds compile V8 bytecode via bundled Node and require matching host architecture.');
+    }
     const masterKey = options.masterKeyHex
       ? Buffer.from(options.masterKeyHex.trim(), 'hex')
       : randomBytes(32);
@@ -717,7 +749,12 @@ export async function buildInstalledRuntime(
     }
   }
 
-  const buildEnv = { ...process.env, CROSSNODE_BUILD_OUTPUT: path.join(runtime, 'dist') };
+  const buildEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    CROSSNODE_BUILD_OUTPUT: path.join(runtime, 'dist'),
+    CROSSNODE_TARGET_ARCH: targetArch,
+    ...(process.platform === 'darwin' ? { MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET ?? '13.5' } : {}),
+  };
   if (options.useBuild) {
     await copyWorkbenchBuild(path.join(options.useBuild, 'workbench'), path.join(runtime, 'dist/workbench'));
     await copyTree(path.join(options.useBuild, 'remote'), path.join(runtime, 'dist/remote'), rel => !rel.endsWith('.map'));
@@ -734,16 +771,32 @@ export async function buildInstalledRuntime(
   await stageRuntimeSources(runtime);
   // Install only the lockfile's production dependency closure; do not copy local node_modules.
   if (options.installDependencies !== false) {
-    const npmArgs = ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'];
-    if (process.platform === 'darwin') npmArgs.push('--no-bin-links');
+    const npmArgs = installedRuntimeNpmArgs(process.platform, targetArch, process.arch);
+    const npmEnv: NodeJS.ProcessEnv =
+      process.platform === 'darwin' && targetArch !== process.arch
+        ? { ...process.env, npm_config_cpu: targetArch, npm_config_os: 'darwin' }
+        : process.env;
     if (process.platform === 'win32' || process.env.npm_execpath) {
       const npm = process.env.npm_execpath ?? path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
-      await run(process.execPath, [npm, ...npmArgs], runtime);
-    } else await run('npm', npmArgs, runtime);
+      await run(process.execPath, [npm, ...npmArgs], runtime, npmEnv);
+    } else await run('npm', npmArgs, runtime, npmEnv);
+    if (process.platform === 'darwin') {
+      const otherArch = targetArch === 'arm64' ? 'x64' : 'arm64';
+      for (const prefix of ['@napi-rs/canvas-darwin-', '@anthropic-ai/claude-agent-sdk-darwin-']) {
+        const expectedDir = path.join(runtime, 'node_modules', prefix + targetArch);
+        const foreignDir = path.join(runtime, 'node_modules', prefix + otherArch);
+        if (!(await fs.stat(expectedDir).then((s) => s.isDirectory(), () => false))) {
+          throw new Error('Expected target-architecture npm dependency missing: ' + prefix + targetArch);
+        }
+        if (await fs.stat(foreignDir).then(() => true, () => false)) {
+          throw new Error('Foreign-architecture npm dependency unexpectedly installed: ' + prefix + otherArch);
+        }
+      }
+    }
     await dependencyInventory(runtime);
   }
-  const node = await stageNode(runtime, release.node_version);
-  const bundledBrowser = options.installDependencies !== false ? await stageDarwinBrowser(runtime) : false;
+  const node = await stageNode(runtime, release.node_version, targetArch);
+  const bundledBrowser = options.installDependencies !== false ? await stageDarwinBrowser(runtime, targetArch) : false;
   await stageRuntimeBundles(runtime);
   // Media is optional and only copied when the distributor supplies explicit files and notices.
   for (const name of ['FFMPEG', 'FFPROBE']) {
@@ -756,12 +809,12 @@ export async function buildInstalledRuntime(
     if (process.platform !== 'win32') await fs.chmod(path.join(runtime, 'dist/native/media-tools', name.toLowerCase()), 0o755);
     await fs.copyFile(notice, path.join(runtime, 'licenses', name + '-NOTICE.txt'));
   }
-  await nativeNotices(runtime);
+  await nativeNotices(runtime, target);
   await fs.writeFile(path.join(runtime, 'licenses', 'runtime-components.json'), JSON.stringify({ node,
     external: ['User-installed Agent CLIs', 'Git/OpenSSH where used', process.platform === 'darwin' ? (bundledBrowser ? 'Bundled chromium-headless-shell (with Chrome/Edge/Arc/Brave fallback)' : 'Google Chrome or Microsoft Edge for embedded browser') : 'Microsoft Edge/WebView2'],
     bundled_browser: bundledBrowser,
     ffmpeg: !!process.env.CROSSNODE_RELEASE_FFMPEG_PATH, ffprobe: !!process.env.CROSSNODE_RELEASE_FFPROBE_PATH }, null, 2));
-  await writeRuntimeManifest(runtime, release);
+  await writeRuntimeManifest(runtime, release, target);
   return runtime;
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -771,6 +824,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     ? await refreshInstalledRuntime(output)
     : await buildInstalledRuntime(output, {
         useBuild: arg('--use-build'),
+        arch: arg('--arch'),
         protected: process.argv.includes('--protected') || process.env.CROSSNODE_PROTECTED === '1',
         keyOut: arg('--key-out'),
         buildId: arg('--build-id'),
