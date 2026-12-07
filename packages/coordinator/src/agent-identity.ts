@@ -59,6 +59,17 @@ export function agentConnectionIdentity(profile: AgentProfile, context: AgentIde
             ? location(process.env.CLAUDE_CONFIG_DIR ?? path.join(home, '.claude'))
             : null,
     };
+  } else if (profile.provider === 'antigravity') {
+    const selected = native?.kind === 'antigravity' ? native : undefined;
+    auth = {
+      kind: 'antigravity',
+      gemini_dir: selected?.gemini_dir
+        ? location(selected.gemini_dir)
+        : local
+          ? location(path.join(home, '.gemini'))
+          : null,
+      app_data_dir: selected?.app_data_dir ?? 'crossnode',
+    };
   } else {
     auth =
       native?.kind === 'dsh'

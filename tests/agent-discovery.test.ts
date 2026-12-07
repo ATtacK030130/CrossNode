@@ -9,6 +9,7 @@ import {
   discoverLocalAgents,
   resolveAgentLocation,
 } from '../packages/coordinator/src/agent-discovery.ts';
+import { discoverySeeds } from '../packages/coordinator/src/agent-discovery-sources.ts';
 import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
 
 async function setup(t: TestContext) {
@@ -683,4 +684,64 @@ test('Native npm shims deduplicate with registered binaries, exclude Desktop GUI
   assert.equal(await resolveAgentLocation('claude', path.join(guiDir, 'claude.exe')), null);
   assert.equal(await resolveAgentLocation('claude', path.join(sidecarDir, 'claude.exe')), null);
   assert.equal(await resolveAgentLocation('codex', path.join(storeCodexDir, 'codex.exe')), null);
+});
+
+test('Linux discovery resolves extensionless pnpm/POSIX shims for codex and dsh and includes cargo/linuxbrew seeds', async (t) => {
+  const f = await setup(t);
+  const pnpm = path.join(f.directory, 'pnpm');
+  const codexPkg = path.join(pnpm, 'global', '5', 'node_modules', '@openai', 'codex');
+  const dshPkg = path.join(pnpm, 'global', '5', 'node_modules', '@deepseek-ai', 'dsh');
+  await fs.mkdir(path.join(codexPkg, 'bin'), { recursive: true });
+  await fs.mkdir(dshPkg, { recursive: true });
+  await fs.writeFile(path.join(codexPkg, 'bin', 'codex.js'), '#!/usr/bin/env node\n');
+  await fs.writeFile(
+    path.join(codexPkg, 'package.json'),
+    JSON.stringify({ name: '@openai/codex', version: '0.153.4', bin: { codex: 'bin/codex.js' } }),
+  );
+  await fs.writeFile(path.join(dshPkg, 'bin.js'), '#!/usr/bin/env node\n');
+  await fs.writeFile(
+    path.join(dshPkg, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh', version: '1.2.3', bin: { dsh: 'bin.js' } }),
+  );
+  await fs.writeFile(
+    path.join(pnpm, 'codex'),
+    '#!/bin/sh\nbasedir=$(dirname "$0")\nexec node "$basedir/global/5/node_modules/@openai/codex/bin/codex.js" "$@"\n',
+  );
+  await fs.writeFile(
+    path.join(pnpm, 'dsh'),
+    '#!/bin/sh\nbasedir=$(dirname "$0")\nexec node "$basedir/global/5/node_modules/@deepseek-ai/dsh/bin.js" "$@"\n',
+  );
+
+  const report = await discoverLocalAgents(
+    { providers: ['codex', 'dsh'], additional_directories: [pnpm] },
+    {
+      platform: 'linux',
+      environment: {},
+      home: f.directory,
+      include_default_directories: false,
+      node_executable: f.node,
+    },
+  );
+  const codex = report.candidates.find((c) => c.provider === 'codex');
+  const dsh = report.candidates.find((c) => c.provider === 'dsh');
+  assert.ok(codex, 'Linux extensionless pnpm codex shim should be discovered');
+  assert.notEqual(codex.reason, 'UNSUPPORTED_WRAPPER');
+  assert.equal(codex.metadata?.package_name, '@openai/codex');
+  assert.equal(codex.version, '0.153.4');
+  assert.ok(dsh, 'Linux extensionless pnpm dsh shim should be discovered');
+  assert.notEqual(dsh.reason, 'UNSUPPORTED_WRAPPER');
+  assert.equal(dsh.metadata?.package_name, '@deepseek-ai/dsh');
+  assert.equal(dsh.version, '1.2.3');
+
+  const linuxSeeds = discoverySeeds({
+    platform: 'linux',
+    environment: { PATH: '/usr/bin' },
+    home: '/home/crossnode',
+    defaults: true,
+    expanded: false,
+    additional: [],
+    projects: [],
+  }).map((seed) => seed.directory.replace(/\\/g, '/'));
+  assert.equal(linuxSeeds.includes('/home/crossnode/.cargo/bin'), true);
+  assert.equal(linuxSeeds.includes('/home/linuxbrew/.linuxbrew/bin'), true);
 });

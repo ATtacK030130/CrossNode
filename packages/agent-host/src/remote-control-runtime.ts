@@ -109,8 +109,10 @@ export class RemoteControlRuntime {
     const directory=record.runtime_directory;
     if(prior.existing){
       if(expected!==prior.bootstrap_sha256||priorStopped!==true)fail('RUNTIME_RECOVERY_PENDING');
-      if(process.platform==='linux'&&await scanLinuxRuntimeProcesses({provider:'claude',runtime_directory:directory},{uid:uid()!,selfPid:process.pid}))fail('RUNTIME_RECOVERY_PENDING');
-      if(process.platform==='win32'&&await scanWindowsRuntimeProcesses({runtime_directory:directory},process.pid))fail('RUNTIME_RECOVERY_PENDING');
+      const priorDshHome=typeof prior.owner?.dsh_home==='string'&&prior.owner.dsh_home?prior.owner.dsh_home:undefined;
+      const priorProvider=typeof prior.owner?.provider==='string'&&prior.owner.provider?prior.owner.provider:'claude';
+      if(process.platform==='linux'&&await scanLinuxRuntimeProcesses({provider:priorProvider,runtime_directory:directory,...(priorDshHome?{dsh_home:priorDshHome}:{})},{uid:uid()!,selfPid:process.pid}))fail('RUNTIME_RECOVERY_PENDING');
+      if(process.platform==='win32'&&await scanWindowsRuntimeProcesses({runtime_directory:directory,...(priorDshHome?{dsh_home:priorDshHome}:{})},process.pid))fail('RUNTIME_RECOVERY_PENDING');
       const current=this.inspect(record);if(current.bootstrap_sha256!==expected||current.owner_sha256!==prior.owner_sha256)fail();
     }else if(expected!==undefined&&expected!==null)fail();
     const b=JSON.parse(bootstrap);

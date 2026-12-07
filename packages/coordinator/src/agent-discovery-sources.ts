@@ -53,7 +53,11 @@ export function discoverySeeds(options: {
     add(directory, 'path');
   if (!options.defaults) return seeds;
 
-  for (const directory of [path.join(home, '.local', 'bin'), path.join(home, 'bin')])
+  for (const directory of [
+    path.join(home, '.local', 'bin'),
+    path.join(home, 'bin'),
+    path.join(home, '.cargo', 'bin'),
+  ])
     add(directory, 'known_location');
   for (const prefix of [
     env.NPM_CONFIG_PREFIX,
@@ -114,7 +118,7 @@ export function discoverySeeds(options: {
     if (env.LOCALAPPDATA) add(path.join(env.LOCALAPPDATA, 'Programs', 'nodejs'), 'known_location');
     if (env.ProgramFiles) add(path.join(env.ProgramFiles, 'nodejs'), 'known_location');
   } else {
-    for (const prefix of ['/usr/local', '/usr', '/opt/homebrew']) {
+    for (const prefix of ['/usr/local', '/usr', '/opt/homebrew', '/home/linuxbrew/.linuxbrew']) {
       add(prefix, 'package_manager');
       add(path.join(prefix, 'bin'), 'known_location');
     }

@@ -512,6 +512,7 @@ function AdvancedProfileEditor({
       <LocalDiscovery
           nodeId={draft.node_id}
           nodeName={node?.name}
+          remotePlatform={node?.remote_platform}
           provider={draft.provider}
           knownProfiles={knownProfiles}
           autoRun

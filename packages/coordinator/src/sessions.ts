@@ -3647,7 +3647,7 @@ export class Sessions {
         const setupCommands = config.remote_platform === 'windows'
           ? windowsSessionDirectoryCommands(config, directory, args.resume_from ? 'existing' : 'create')
           : ['mkdir -p -- ' +
-            shellQuote(config.remote_root) +
+            shellQuote(path.posix.dirname(directory)) +
             (args.resume_from ? ' && test -d ' : ' && mkdir -m 700 -- ') +
             shellQuote(directory)];
         for (const command of setupCommands) await this.channelDone(await this.nodes.exec(

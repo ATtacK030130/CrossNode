@@ -300,9 +300,10 @@ async function wrapperTargetFromScript(filename: string, provider: AgentProvider
   const text = await boundedText(filename, 65536, io);
   if (!text) return null;
   const expression =
-    /["'](?:%dp0%|%~dp0|\$basedir)[\\/]?(node_modules[\\/][^"'\r\n]+?\.(?:mjs|cjs|js|exe))["']/gi;
+    /["'](?:%dp0%|%~dp0|\$basedir)[\\/]?(?:global[\\/]\d+[\\/])?(node_modules[\\/][^"'\r\n]+?\.(?:mjs|cjs|js|exe))["']/gi;
   for (const match of text.matchAll(expression)) {
-    const relative = match[1].replace(/[\\/]/g, path.sep);
+    const raw = match[0].slice(1, -1).replace(/^(?:%dp0%|%~dp0|\$basedir)[\\/]?/i, '');
+    const relative = raw.replace(/[\\/]/g, path.sep);
     if (relative.split(path.sep).some((part) => part === '..' || /[$%\x00-\x1f]/.test(part)))
       continue;
     const found = await packageForEntry(path.join(path.dirname(filename), relative), provider, io);
@@ -359,12 +360,14 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
     if (discoveryAdapter(provider).isExcludedBinary(native, siblings)) return null;
     return { executable: path.resolve(location), executable_args: [] as string[] };
   }
+  const extensionless = !/\.[^\\/]+$/.test(location);
   const wrapperLike =
     /\.(?:cmd|ps1|bat)$/i.test(location) ||
-    (process.platform === 'win32' && !/\.[^\\/]+$/.test(location));
+    (process.platform === 'win32' && extensionless);
   const found = wrapperLike
     ? await wrapperTargetFromScript(location, provider)
-    : await packageForScript(location, provider);
+    : (await packageForScript(location, provider)) ??
+      (extensionless ? await wrapperTargetFromScript(location, provider) : null);
   if (!found) return null;
   if (/\.(?:mjs|cjs|js)$/i.test(found.script))
     return { executable: process.execPath, executable_args: [found.script] };
@@ -938,12 +941,14 @@ export async function discoverLocalAgents(
       });
       return;
     }
+    const extensionless = !/\.[^\\/]+$/.test(filename);
     const wrapperLike =
       /\.(?:cmd|ps1|bat)$/i.test(filename) ||
-      (platform === 'win32' && !/\.[^\\/]+$/.test(filename));
+      (platform === 'win32' && extensionless);
     const match = wrapperLike
       ? await wrapperTargetFromScript(file.filename, provider, io)
-      : await packageForScript(file.filename, provider, io);
+      : (await packageForScript(file.filename, provider, io)) ??
+        (extensionless ? await wrapperTargetFromScript(file.filename, provider, io) : null);
     if (match) await inspectPackage(match.metadata, source, filename);
     else
       put(provider, path.dirname(file.filename), filename, source, {
