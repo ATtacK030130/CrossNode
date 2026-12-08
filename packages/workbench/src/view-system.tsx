@@ -264,6 +264,7 @@ function Preferences() {
                 onChange={event => void changeLanguage(event.target.value as Locale)}
               >
                 <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
                 <option value="en">English</option>
               </Select>
             </Field>

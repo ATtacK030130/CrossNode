@@ -5,7 +5,7 @@ import type { NativeSubagentRecord } from '../../contracts/src/native-subagents.
 import { mutate, read, toApiError, type ApiError } from './lib-api.ts';
 import { useLiveResource } from './lib-live-resource.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
-import { t as tr, useLocale } from './lib-i18n.ts';
+import { getLocale, t as tr, useLocale } from './lib-i18n.ts';
 import { buildSteps } from './lib-steps.ts';
 import { useSubagentItemTick, useSubagentScopeTick } from './lib-store.ts';
 import { useApp } from './view-shell.tsx';
@@ -49,7 +49,7 @@ type ViewState = { open: boolean; ended: boolean; filter: SubagentFilter; query:
 type DetailEventRow = { sequence: number; kind: string; payload: unknown; created_at: string };
 const views = new Map<string, ViewState>();
 const freshView = (): ViewState => ({open: true, ended: false, filter: 'all', query: '', scroll: 0});
-const providers = {codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity: 'Antigravity'};
+const providers = {codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity: 'Antigravity', minimax: 'MiniMax'};
 
 function subagentRefreshErrorLabel(error: ApiError, full: boolean): string {
   const base = full
@@ -891,7 +891,7 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
         </details>)}
       </div></section>}
       <ErrorNote error={detail.error} onRetry={() => detail.reload(true)} />
-      <div className="native-subagent-detail-footer">{providers[record.provider]}<span>{current.updated_at ? new Date(current.updated_at).toLocaleString() : ''}</span></div>
+      <div className="native-subagent-detail-footer">{providers[record.provider]}<span>{current.updated_at ? new Date(current.updated_at).toLocaleString(getLocale()) : ''}</span></div>
     </div>
   </Dialog>;
 }

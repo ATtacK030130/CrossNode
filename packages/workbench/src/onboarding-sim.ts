@@ -66,7 +66,7 @@ export function createSimulator(scenario: () => Scenario): OnboardingApi {
     if (s !== 'compatible' && s !== 'update') return null;
     return {
       id: 'node-sim-1',
-      name: '开发机（示例）',
+      name: t('开发机（示例）', 'Dev box (demo)'),
       host: target.host,
       port: target.port,
       username: target.username,

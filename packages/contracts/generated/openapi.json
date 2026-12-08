@@ -18388,6 +18388,7 @@
                 "type": "string",
                 "enum": [
                   "zh-CN",
+                  "zh-TW",
                   "en"
                 ]
               },

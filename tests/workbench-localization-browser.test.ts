@@ -84,7 +84,11 @@ test('actual workbench language setting switches, persists on a new origin, and 
  assert.equal(await fresh.locator('html').getAttribute('lang'),'en');
  await openSettings(fresh,'Settings');
  assert.equal(await fresh.getByRole('combobox',{name:'Interface language',exact:true}).inputValue(),'en');
- await fresh.getByRole('combobox',{name:'Interface language',exact:true}).selectOption('zh-CN');
+ await fresh.getByRole('combobox',{name:'Interface language',exact:true}).selectOption('zh-TW');
+ await fresh.getByRole('heading',{name:'外觀',exact:true}).waitFor();
+ assert.equal(await fresh.locator('html').getAttribute('lang'),'zh-TW');
+ assert.equal(server.backend.preferences.get().locale,'zh-TW');
+ await fresh.getByRole('combobox',{name:'介面語言',exact:true}).selectOption('zh-CN');
  await fresh.getByRole('heading',{name:'外观',exact:true}).waitFor();
  assert.equal(server.backend.preferences.get().locale,'zh-CN');
  assert.equal(calls.some(method=>/sessions\.(start|create)|agent_profiles\.test.start|conversations\.send/.test(method)),false);

@@ -46,6 +46,15 @@
   --spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+:root[lang='zh-TW'],
+:root[data-locale='zh-TW'] {
+  --sans: 'Figtree Variable', 'PingFang TC', 'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TC',
+    'Microsoft JhengHei UI', 'Microsoft JhengHei', 'PingFang SC', 'Microsoft YaHei', system-ui,
+    sans-serif;
+  --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti TC', 'Noto Serif CJK TC',
+    'Noto Serif TC', 'Source Han Serif TC', 'PMingLiU', 'PingFang TC', 'Microsoft JhengHei', serif;
+}
+
 :root[data-theme='dark'] {
   color-scheme: dark;
   --bg: #15130f;
@@ -1383,6 +1392,14 @@ summary {
   letter-spacing: 1px;
   line-height: 1;
 }
+:root[lang='zh-TW'] .flavor::before,
+:root[data-locale='zh-TW'] .flavor::before {
+  content: '台詞';
+}
+:root[lang='en'] .flavor::before,
+:root[data-locale='en'] .flavor::before {
+  content: 'Line';
+}
 .flavor::after {
   content: '';
   position: absolute;
@@ -1551,6 +1568,10 @@ summary {
   font-size: 12px;
   color: var(--saffron-ink);
   font-weight: 600;
+}
+:root[lang='en'] .ticket.cancel-req::after,
+:root[data-locale='en'] .ticket.cancel-req::after {
+  content: 'Stopping';
 }
 
 /* ---------- punch strip (evidence ladder) ---------- */

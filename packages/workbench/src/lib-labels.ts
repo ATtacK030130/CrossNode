@@ -1,4 +1,4 @@
-import { t, liveMessages, subscribeLocale } from './lib-i18n.ts';
+import { localizeZh, t, liveMessages, subscribeLocale } from './lib-i18n.ts';
 import type { PresenceState } from './lib-types.ts';
 
 /**
@@ -252,7 +252,7 @@ export function localizeBackendErrorMessage(code: string, message: string): stri
   }
   const branchExists = /^Git branch already exists:\s*(.+?)\.?$/i.exec(message);
   if (branchExists) {
-    return t(`Git 分支已存在：${branchExists[1]}。`, message);
+    return t("Git 分支已存在：{branch}。", message, { branch: branchExists[1] });
   }
   if (/Worktree has uncommitted changes/i.test(message)) {
     return t("该工作树还有未提交的改动，确认强制删除才会丢弃它们。", message);
@@ -289,7 +289,7 @@ export function localizeBackendErrorMessage(code: string, message: string): stri
   }
   const mergeConflict = /^Git (?:squash )?merge conflicted on (.+?)\. Merge was aborted cleanly\.$/i.exec(message);
   if (mergeConflict) {
-    return t(`Git 合并在 ${mergeConflict[1]} 上发生冲突，已自动中止以保护主目录。`, message);
+    return t("Git 合并在 {path} 上发生冲突，已自动中止以保护主目录。", message, { path: mergeConflict[1] });
   }
   if (/Binary or non-UTF-8 files cannot be integrated/i.test(message)) {
     return t("二进制或非 UTF-8 文件无法按文本复制带回，请取消勾选它们或改用「Git 提交与合并」。", message);
@@ -306,7 +306,7 @@ export function localizeBackendErrorMessage(code: string, message: string): stri
   if (code === "SSH_AUTH_FAILED" && /SSH server rejected the supplied credentials/i.test(message)) {
     return t("SSH 服务器拒绝了所提供的凭据。请核对密码以及服务器是否允许密码登录。", message);
   }
-  return message;
+  return localizeZh(message);
 }
 
 /** Scope denials inside the isolated acceptance fixture are a test boundary, not a bug. Shown under a 「验收范围限制」 title. */

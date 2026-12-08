@@ -12,7 +12,7 @@ import {
 import { mutate, newId, read, type Params } from './lib-api.ts';
 import { useAgentProfiles } from './lib-catalog-resources.ts';
 import { ago } from './lib-format.ts';
-import { t as tr, useLocale } from './lib-i18n.ts';
+import { getLocale, t as tr, useLocale } from './lib-i18n.ts';
 import { modelCatalogLookupProfile } from './lib-model-catalog-profile.ts';
 import { modelOptionDescription, modelOptionLabel } from './lib-model-display.ts';
 import {
@@ -84,7 +84,7 @@ function formatFullTime(iso: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
   try {
-    return new Date(ms).toLocaleString();
+    return new Date(ms).toLocaleString(getLocale());
   } catch {
     return iso;
   }

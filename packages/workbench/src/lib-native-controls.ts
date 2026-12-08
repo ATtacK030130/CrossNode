@@ -1,6 +1,6 @@
 /** Presentation contracts are intentionally provider-neutral: adapters own the choices. */
 export type NativeControls = {
-  provider?: 'claude' | 'codex' | 'dsh' | 'antigravity';
+  provider?: 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
   permission_mode?: string;
   approval_policy?: string;
   sandbox_mode?: string;
@@ -85,7 +85,7 @@ export function selectedNativePermission(
 ): NativePermissionOption | undefined {
   if (!capabilities || !controls || (controls.provider && controls.provider !== capabilities.provider)) return undefined;
   const selected=capabilities.permissions.find(option => {
-    if (workMode === 'plan' && (capabilities.provider === 'claude' || capabilities.provider === 'antigravity')) return option.controls.permission_mode === 'plan';
+    if (workMode === 'plan' && (capabilities.provider === 'claude' || capabilities.provider === 'antigravity' || capabilities.provider === 'minimax')) return option.controls.permission_mode === 'plan';
     return sameNativeControls(option.controls,controls);
   });
   if(selected)return selected;
@@ -121,7 +121,9 @@ export function nativePermissionPatch(option:NativePermissionOption, previous:{
   const planning=option.controls.permission_mode==='plan';
   const baseModes = option.controls.provider === 'antigravity'
     ? ['read_only', 'default', 'full_access']
-    : ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'];
+    : option.controls.provider === 'minimax'
+      ? ['read_only', 'default', 'auto', 'full_access']
+      : ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'];
   const restore=planning && previous.native_controls && baseModes.includes(previous.native_controls.permission_mode ?? '')
     && previous.native_controls.provider===option.controls.provider;
   const preservedModes = preservedModeFields(option.controls.provider, previous.native_controls);
@@ -218,6 +220,7 @@ const ANTIGRAVITY_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const ANTIGRAVITY_EFFORT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const ANTIGRAVITY_EFFORT_ALIASES: Record<string, string> = {
   关闭: 'none',
+  關閉: 'none',
   最低: 'minimal',
   低: 'low',
   中: 'medium',
@@ -225,6 +228,7 @@ const ANTIGRAVITY_EFFORT_ALIASES: Record<string, string> = {
   更高: 'xhigh',
   最高: 'max',
   极高: 'ultra',
+  極高: 'ultra',
 };
 
 export function resolveAntigravityModelSelection(
@@ -237,7 +241,7 @@ export function resolveAntigravityModelSelection(
   const raw = argument.trim();
   if (!raw) return { ok: false, reason: 'empty' };
   const lower = raw.toLowerCase();
-  if (lower === 'default' || lower === 'clear' || raw === '默认') {
+  if (lower === 'default' || lower === 'clear' || raw === '默认' || raw === '預設') {
     return { ok: true, model: null, effort: null, display: null };
   }
   const models = catalog?.models ?? [];
@@ -277,7 +281,7 @@ export function resolveAntigravityEffortSelection(
   const raw = argument.trim();
   if (!raw) return { ok: false, reason: 'empty' };
   const lower = raw.toLowerCase();
-  if (lower === 'default' || lower === 'clear' || raw === '默认') {
+  if (lower === 'default' || lower === 'clear' || raw === '默认' || raw === '預設') {
     return { ok: true, effort: null, display: null };
   }
   const normalized = ANTIGRAVITY_EFFORT_ALIASES[raw] ?? lower;

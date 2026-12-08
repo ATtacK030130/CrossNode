@@ -1,4 +1,4 @@
-import { t as tr, getLocale } from './lib-i18n.ts';
+import { localizeZh, t as tr, getLocale } from './lib-i18n.ts';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 
 export type QuotaWindow = DashboardSnapshot['quota']['windows'][number];
@@ -134,7 +134,7 @@ export function quotaWindowLabel(window: QuotaWindow, index = 0, count = 1): str
     return scope ? `${scope} · ${quotaWord(period)}` : quotaWord(period);
   }
   const label = window.label?.trim();
-  if (label) return label;
+  if (label) return localizeZh(label);
   if (window.unit === 'tokens') return 'Token';
   if (window.unit === 'requests') return tr('请求次数', 'Requests');
   return count > 1 ? tr('额度 {0}', 'Quota {0}', { 0: index + 1 }) : tr('额度', 'Quota');
@@ -157,7 +157,7 @@ export function quotaShortLabel(window: QuotaWindow): string {
   const period = periodCompactLabel(window);
   if (period) return period;
   const label = window.label?.trim();
-  if (label) return label;
+  if (label) return localizeZh(label);
   if (window.unit === 'tokens') return 'Token';
   if (window.unit === 'requests') return tr('次数', 'req');
   return tr('额度', 'Quota');

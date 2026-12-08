@@ -1,3 +1,5 @@
+import type { Locale } from './lib-i18n.ts';
+import { toTraditionalZh } from './lib-zh-tw.ts';
 import {
   composerSegmentsHasContent,
   composerSegmentsQuotes,
@@ -136,7 +138,7 @@ const SENT_SLASH_COMMAND_RE = /^[ \t]*\/([A-Za-z][A-Za-z0-9_:-]{0,63})(?:([ \t]+
 
 export function describeKnownSlashCommand(
   name: string,
-  locale: 'zh-CN' | 'en',
+  locale: Locale,
   customDescription?: string,
 ): string | undefined {
   const custom = customDescription?.trim();
@@ -144,7 +146,10 @@ export function describeKnownSlashCommand(
   if (locale === 'en') {
     return custom || known?.en;
   }
-  return known?.zh || custom;
+  if (known?.zh) {
+    return locale === 'zh-TW' ? toTraditionalZh(known.zh) : known.zh;
+  }
+  return custom;
 }
 
 /**
@@ -155,7 +160,7 @@ export function describeKnownSlashCommand(
 export function parseSentSlashCommand(
   text: string,
   commands?: readonly SentSlashCommandInfo[],
-  locale: 'zh-CN' | 'en' = 'zh-CN',
+  locale: Locale = 'zh-CN',
 ): ParsedSentSlashCommand | null {
   const match = text.match(SENT_SLASH_COMMAND_RE);
   if (!match) return null;

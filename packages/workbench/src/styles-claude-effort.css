@@ -29,6 +29,16 @@
     'Microsoft YaHei', system-ui, sans-serif;
   --ce-mono: 'Geist Mono Variable', 'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace;
 }
+:root[lang='zh-TW'] .ce-scope,
+:root[data-locale='zh-TW'] .ce-scope {
+  --ce-serif:
+    'Source Serif 4 Variable', 'Noto Serif TC', 'Source Han Serif TC', 'Songti TC', 'PMingLiU',
+    Georgia, serif;
+  --ce-sans:
+    'Figtree Variable', 'Segoe UI Variable Text', 'PingFang TC', 'Noto Sans TC',
+    'Microsoft JhengHei UI', 'Microsoft JhengHei', system-ui, sans-serif;
+  --ce-mono: 'Geist Mono Variable', 'Cascadia Code', Consolas, 'Microsoft JhengHei UI', monospace;
+}
 :root[data-theme='dark'] .ce-scope {
   --ce-paper: #262624;
   --ce-sunken: #1f1e1d;

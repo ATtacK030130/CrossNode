@@ -1,4 +1,4 @@
-import { t } from './lib-i18n.ts';
+import { localizeZh, t } from './lib-i18n.ts';
 const english: Record<string,string> = {
   "名称": "Name",
   "结果未确认": "Outcome unconfirmed",
@@ -165,6 +165,7 @@ const english: Record<string,string> = {
   "私钥文件": "Private key file",
   "Claude Code 路径": "Claude Code path",
   "DeepseekHarness 路径": "DeepSeek Harness path",
+  "MiniMax 路径": "MiniMax path",
   "等待工作台空位": "Waiting for a workbench slot",
   "等待节点空位": "Waiting for a node slot",
   "等待工作区空闲": "Waiting for workspace",
@@ -253,6 +254,6 @@ const english: Record<string,string> = {
 /** Lazy translation for static, application-owned label tables only. */
 export function agentLabels<T extends object>(value:T):T {
  const cache=new WeakMap<object,object>();
- const wrap=(source:object):object=>{const previous=cache.get(source);if(previous)return previous;const proxy=new Proxy(source,{get(target,key,receiver){const result=Reflect.get(target,key,receiver);if(typeof result==='string' && english[result])return t(result,english[result]!);return result && typeof result==='object'?wrap(result):result;}});cache.set(source,proxy);return proxy;};
+ const wrap=(source:object):object=>{const previous=cache.get(source);if(previous)return previous;const proxy=new Proxy(source,{get(target,key,receiver){const result=Reflect.get(target,key,receiver);if(typeof result==='string')return english[result]?t(result,english[result]!):localizeZh(result);return result && typeof result==='object'?wrap(result):result;}});cache.set(source,proxy);return proxy;};
  return wrap(value) as T;
 }

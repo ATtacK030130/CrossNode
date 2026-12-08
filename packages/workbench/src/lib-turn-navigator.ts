@@ -63,6 +63,8 @@ const TURN_NAV_REPLY_SLICE_LIMIT = 1000;
 const TURN_NAV_EDGE_EPSILON = 4;
 
 const ZH_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const ZH_TW_WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'] as const;
+const isTraditionalZhLocale = (locale: string) => /^zh-(?:tw|hk|mo|hant)(?:$|[-_])/i.test(locale);
 const EN_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const EN_MONTHS = [
   'Jan',
@@ -166,11 +168,14 @@ export function formatTurnNavBarHeading(
   const startDate = parseValidDate(first.createdAt);
   const endDate = parseValidDate(last.createdAt);
   const isEn = locale.startsWith('en');
+  const isZhTw = isTraditionalZhLocale(locale);
 
   if (!startDate || !endDate) {
     return isEn
       ? `Turns ${first.index}–${last.index}`
-      : `第 ${first.index} - ${last.index} 轮`;
+      : isZhTw
+        ? `第 ${first.index} - ${last.index} 輪`
+        : `第 ${first.index} - ${last.index} 轮`;
   }
 
   const sameDay = localDayKey(startDate) === localDayKey(endDate);
@@ -182,7 +187,8 @@ export function formatTurnNavBarHeading(
       const enRange = startHM === endHM ? startHM : `${startHM} – ${endHM}`;
       return `${EN_WEEKDAYS[startDate.getDay()]}, ${EN_MONTHS[startDate.getMonth()]} ${startDate.getDate()}, ${enRange}`;
     }
-    return `${startDate.getMonth() + 1}月${startDate.getDate()}日${ZH_WEEKDAYS[startDate.getDay()]}, ${range}`;
+    const weekdays = isZhTw ? ZH_TW_WEEKDAYS : ZH_WEEKDAYS;
+    return `${startDate.getMonth() + 1}月${startDate.getDate()}日${weekdays[startDate.getDay()]}, ${range}`;
   }
 
   const sameYear = startDate.getFullYear() === endDate.getFullYear();

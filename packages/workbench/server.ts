@@ -322,7 +322,11 @@ export class WorkbenchServer {
           if (!this.activationGate.isUnlocked()) {
             res.setHeader('X-Robots-Tag', 'noindex');
             if (url.pathname === '/' && req.method === 'GET') {
-              const html = Buffer.from(this.activationGate.renderActivationPageHtml(styleNonce), 'utf8');
+              const locale = this.backend.preferences.get().locale;
+              const html = Buffer.from(
+                this.activationGate.renderActivationPageHtml(styleNonce, locale),
+                'utf8',
+              );
               res.writeHead(200, {
                 'Content-Type': 'text/html; charset=utf-8',
                 'Content-Length': html.length,
@@ -331,7 +335,8 @@ export class WorkbenchServer {
               return;
             }
             if (url.pathname === '/__beta_gate.js' && req.method === 'GET') {
-              const js = Buffer.from(this.activationGate.activationPageScript(), 'utf8');
+              const locale = this.backend.preferences.get().locale;
+              const js = Buffer.from(this.activationGate.activationPageScript(locale), 'utf8');
               res.writeHead(200, {
                 'Content-Type': 'text/javascript; charset=utf-8',
                 'Content-Length': js.length,

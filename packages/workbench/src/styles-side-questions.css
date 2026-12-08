@@ -239,6 +239,11 @@
 .composer-mention-inline[data-provider='codex'] { --seg-tint: #10a37f; }
 .composer-mention-inline[data-provider='dsh'] { --seg-tint: #4d6bfe; }
 .composer-mention-inline[data-provider='antigravity'] { --seg-tint: #6d4ee0; }
+.composer-mention-inline[data-provider='minimax'] { --seg-tint: #eb2c6b; }
+:root[data-theme='dark'] .composer-mention-inline[data-provider='minimax'] { --seg-tint: #ff5c93; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .composer-mention-inline[data-provider='minimax'] { --seg-tint: #ff5c93; }
+}
 .composer-mention-face {
   flex: none;
   width: 16px;
@@ -478,7 +483,7 @@
   flex: none;
   height: 20px;
   color: var(--ink-3);
-  font-family: Georgia, 'Iowan Old Style', 'Songti SC', 'Times New Roman', serif;
+  font-family: Georgia, 'Iowan Old Style', 'Songti TC', 'Songti SC', 'Times New Roman', serif;
   font-size: 20px;
   font-weight: 400;
   line-height: 24px;
@@ -694,6 +699,7 @@
 .msg-user-mention[data-provider='codex'] { --seg-tint: #10a37f; }
 .msg-user-mention[data-provider='dsh'] { --seg-tint: #4d6bfe; }
 .msg-user-mention[data-provider='antigravity'] { --seg-tint: #6d4ee0; }
+.msg-user-mention[data-provider='minimax'] { --seg-tint: #eb2c6b; }
 
 .msg-user-mention:hover,
 .msg-user-mention:focus-visible {
@@ -845,6 +851,7 @@
 :root[data-theme='dark'] .msg-user-mention[data-provider='codex'] { --seg-tint: #3fcf9f; }
 :root[data-theme='dark'] .msg-user-mention[data-provider='dsh'] { --seg-tint: #7b93ff; }
 :root[data-theme='dark'] .msg-user-mention[data-provider='antigravity'] { --seg-tint: #b49cff; }
+:root[data-theme='dark'] .msg-user-mention[data-provider='minimax'] { --seg-tint: #ff5c93; }
 
 :root[data-theme='dark'] .msg-user-mention:hover,
 :root[data-theme='dark'] .msg-user-mention:focus-visible {
@@ -973,6 +980,7 @@
   :root[data-theme='auto'] .msg-user-mention[data-provider='codex'] { --seg-tint: #3fcf9f; }
   :root[data-theme='auto'] .msg-user-mention[data-provider='dsh'] { --seg-tint: #7b93ff; }
   :root[data-theme='auto'] .msg-user-mention[data-provider='antigravity'] { --seg-tint: #b49cff; }
+  :root[data-theme='auto'] .msg-user-mention[data-provider='minimax'] { --seg-tint: #ff5c93; }
 
   :root[data-theme='auto'] .msg-user-mention:hover,
   :root[data-theme='auto'] .msg-user-mention:focus-visible {

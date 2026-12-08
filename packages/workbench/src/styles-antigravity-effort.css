@@ -191,6 +191,16 @@
     'Google Sans Code', 'Google Sans Mono', 'Geist Mono Variable', 'Cascadia Code', Consolas,
     'Microsoft YaHei UI', monospace;
 }
+:root[lang='zh-TW'] .ge-scope,
+:root[data-locale='zh-TW'] .ge-scope {
+  --ge-font:
+    'Google Sans Flex', 'Google Sans', 'Product Sans', 'Figtree Variable', 'Segoe UI Variable Text',
+    'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', system-ui,
+    sans-serif;
+  --ge-mono:
+    'Google Sans Code', 'Google Sans Mono', 'Geist Mono Variable', 'Cascadia Code', Consolas,
+    'Microsoft JhengHei UI', monospace;
+}
 :root[data-theme='dark'] .ge-scope {
   --ge-surface: #1c1d20;
   --ge-tonal: #282a2f;

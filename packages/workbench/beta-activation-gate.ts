@@ -1,6 +1,8 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import type { WorkbenchLocale } from '../coordinator/src/preferences.ts';
+import { toTraditionalZh } from './src/lib-zh-tw.ts';
 import type { BetaPackPolicy } from '../platform/src/protected-pack.ts';
 import {
   computeMachineFingerprint,
@@ -315,8 +317,10 @@ export class BetaActivationGate {
     }
   }
 
-  renderActivationPageHtml(styleNonce: string): string {
-    const escapedReason = this.lockReason
+  renderActivationPageHtml(styleNonce: string, locale: WorkbenchLocale = 'zh-CN'): string {
+    const isZhTw = locale === 'zh-TW';
+    const zh = (text: string) => (isZhTw ? toTraditionalZh(text) : text);
+    const escapedReason = zh(this.lockReason)
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;');
@@ -328,17 +332,20 @@ export class BetaActivationGate {
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;');
+    const fontStack = isZhTw
+      ? 'system-ui,-apple-system,"Segoe UI",Roboto,"PingFang TC","Microsoft JhengHei","PingFang SC","Microsoft YaHei",sans-serif'
+      : 'system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif';
     return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${isZhTw ? 'zh-TW' : 'zh-CN'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Crossnode · 内测激活</title>
+<title>${zh('Crossnode · 内测激活')}</title>
 <style nonce="${styleNonce}">
 :root{color-scheme:dark light;--bg:#0d1016;--card:#151a24;--border:rgba(255,255,255,.1);--text:#eef2f7;--muted:#8f9bb3;--accent:#4f8cff;--accent-h:#3b7bf6;--err:#ff6b72;--ok:#3cd070;--inp:#0b0e14}
 @media(prefers-color-scheme:light){:root{--bg:#f4f6fa;--card:#ffffff;--border:rgba(15,23,42,.12);--text:#111827;--muted:#64748b;--accent:#2563eb;--accent-h:#1d4ed8;--err:#dc2626;--ok:#15803d;--inp:#f8fafc}}
 *{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;padding:24px}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font-family:${fontStack};padding:24px}
 .card{width:100%;max-width:460px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:30px 28px;box-shadow:0 20px 50px rgba(0,0,0,.22)}
 .badge{display:inline-block;font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--accent);background:rgba(79,140,255,.12);padding:4px 10px;border-radius:999px;margin-bottom:14px}
 h1{font-size:22px;font-weight:700;margin-bottom:8px}
@@ -362,23 +369,23 @@ textarea{margin-top:10px;min-height:92px;font-size:12px;resize:vertical}
 </head>
 <body>
 <main class="card">
-  <span class="badge">Crossnode 内测版 · ${escapedBuild}</span>
-  <h1>激活此设备</h1>
+  <span class="badge">${zh('Crossnode 内测版')} · ${escapedBuild}</span>
+  <h1>${zh('激活此设备')}</h1>
   <p class="sub">${escapedReason}</p>
   <form id="activate-form">
-    <label for="code-input">一次性内测激活码</label>
+    <label for="code-input">${zh('一次性内测激活码')}</label>
     <input id="code-input" name="code" autocomplete="off" spellcheck="false" placeholder="CN-XXXX-XXXX-XXXX" required>
-    <button id="submit-btn" type="submit">验证并绑定当前设备</button>
+    <button id="submit-btn" type="submit">${zh('验证并绑定当前设备')}</button>
   </form>
   <div id="status-msg" class="msg" role="alert"></div>
   <details>
-    <summary>使用离线授权文件（beta-license.json）</summary>
-    <textarea id="license-json" placeholder="粘贴管理员签发的 beta-license.json 内容..."></textarea>
-    <button id="import-btn" type="button">导入离线授权</button>
+    <summary>${zh('使用离线授权文件（beta-license.json）')}</summary>
+    <textarea id="license-json" placeholder="${zh('粘贴管理员签发的 beta-license.json 内容...')}"></textarea>
+    <button id="import-btn" type="button">${zh('导入离线授权')}</button>
   </details>
   <div class="meta">
-    <div>规则：每个激活码仅限使用一次，激活后立即作废且绑定本机硬件；已激活设备可离线长期使用。</div>
-    <div>设备指纹：<span class="fp" id="machine-fp">${escapedMachine}</span></div>
+    <div>${zh('规则：每个激活码仅限使用一次，激活后立即作废且绑定本机硬件；已激活设备可离线长期使用。')}</div>
+    <div>${zh('设备指纹：')}<span class="fp" id="machine-fp">${escapedMachine}</span></div>
   </div>
 </main>
 <script src="/__beta_gate.js"></script>
@@ -386,7 +393,8 @@ textarea{margin-top:10px;min-height:92px;font-size:12px;resize:vertical}
 </html>`;
   }
 
-  activationPageScript(): string {
+  activationPageScript(locale: WorkbenchLocale = 'zh-CN'): string {
+    const zh = (text: string) => (locale === 'zh-TW' ? toTraditionalZh(text) : text);
     return `'use strict';
 (function(){
   var form = document.getElementById('activate-form');
@@ -411,7 +419,7 @@ textarea{margin-top:10px;min-height:92px;font-size:12px;resize:vertical}
     });
     var data = await res.json().catch(function(){ return {}; });
     if(!res.ok || !data.ok){
-      var errText = (data && data.error && data.error.message) || (data && data.message) || '操作失败，请重试。';
+      var errText = (data && data.error && data.error.message) || (data && data.message) || ${JSON.stringify(zh('操作失败，请重试。'))};
       throw new Error(errText);
     }
     return data;
@@ -420,12 +428,12 @@ textarea{margin-top:10px;min-height:92px;font-size:12px;resize:vertical}
     form.addEventListener('submit', async function(ev){
       ev.preventDefault();
       var code = (input.value || '').trim();
-      if(!code){ show('请输入内测激活码。', 'err'); return; }
+      if(!code){ show(${JSON.stringify(zh('请输入内测激活码。'))}, 'err'); return; }
       submitBtn.disabled = true;
-      show('正在连接服务器验证并绑定设备...', '');
+      show(${JSON.stringify(zh('正在连接服务器验证并绑定设备...'))}, '');
       try{
         await postJson('/api/v1/beta/activate', { code: code });
-        show('激活成功！正在进入 Crossnode...', 'ok');
+        show(${JSON.stringify(zh('激活成功！正在进入 Crossnode...'))}, 'ok');
         window.location.replace('/');
       }catch(err){
         show(err instanceof Error ? err.message : String(err), 'err');
@@ -436,12 +444,12 @@ textarea{margin-top:10px;min-height:92px;font-size:12px;resize:vertical}
   if(importBtn){
     importBtn.addEventListener('click', async function(){
       var raw = (licenseBox.value || '').trim();
-      if(!raw){ show('请粘贴 beta-license.json 内容。', 'err'); return; }
+      if(!raw){ show(${JSON.stringify(zh('请粘贴 beta-license.json 内容。'))}, 'err'); return; }
       importBtn.disabled = true;
-      show('正在校验离线授权签名...', '');
+      show(${JSON.stringify(zh('正在校验离线授权签名...'))}, '');
       try{
         await postJson('/api/v1/beta/import-license', { license_json: raw });
-        show('授权验证通过！正在进入 Crossnode...', 'ok');
+        show(${JSON.stringify(zh('授权验证通过！正在进入 Crossnode...'))}, 'ok');
         window.location.replace('/');
       }catch(err){
         show(err instanceof Error ? err.message : String(err), 'err');

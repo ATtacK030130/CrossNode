@@ -24,6 +24,12 @@
   gap: 6px;
 }
 
+:root[lang='zh-TW'] .gx-account,
+:root[data-locale='zh-TW'] .gx-account {
+  --gx-sans: ui-sans-serif, -apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'PingFang TC',
+    'Noto Sans TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif;
+}
+
 :root[data-theme='dark'] .gx-account {
   --gx-card: #2a2a2a;
   --gx-soft: #383838;

@@ -1,8 +1,15 @@
 import { useSyncExternalStore } from 'react';
+import { toTraditionalZh } from './lib-zh-tw.ts';
 
-export type Locale = 'zh-CN' | 'en';
+export type Locale = 'zh-CN' | 'zh-TW' | 'en';
 const STORAGE_KEY = 'crossnode.locale';
-export const normalizeLocale = (value: unknown): Locale => value === 'en' ? 'en' : 'zh-CN';
+export const normalizeLocale = (value: unknown): Locale => {
+  if (value === 'en') return 'en';
+  if (typeof value === 'string' && /^zh-(?:tw|hk|mo|hant)(?:$|[-_])/i.test(value.trim())) {
+    return 'zh-TW';
+  }
+  return 'zh-CN';
+};
 function initialLocale(): Locale {
   // Owner preferences are embedded by the local server, so a changing desktop
   // port or a fresh browser profile cannot lose the saved language.
@@ -21,7 +28,7 @@ export function subscribeLocale(listener: () => void) {
 export function setLocale(value: Locale) {
   locale = normalizeLocale(value);
   if (typeof document !== 'undefined') {
-    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.lang = locale;
     document.documentElement.dataset.locale = locale;
   }
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(locale)); } catch { /* Owner preferences still persist. */ }
@@ -32,7 +39,12 @@ export function useLocale(): Locale {
 }
 /** Explicit app-owned messages only. Never feed user/model content into this function. */
 export function t(zh: string, en: string, values?: Record<string, string | number>): string {
-  return fill(locale === 'en' ? en : zh, values);
+  const template = locale === 'en' ? en : locale === 'zh-TW' ? toTraditionalZh(zh) : zh;
+  return fill(template, values);
+}
+/** Convert app-owned Chinese system text (errors, quota labels, notices) when in `zh-TW`. */
+export function localizeZh(text: string): string {
+  return locale === 'zh-TW' ? toTraditionalZh(text) : text;
 }
 function fill(text: string, values?: Record<string, string | number>) {
   return values ? text.replace(/\{([\w]+)\}/g, (match, key: string) =>

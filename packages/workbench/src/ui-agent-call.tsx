@@ -19,7 +19,7 @@ import { useCallMention, type CallMainSegmentApi, type CallMentionSource } from 
 import { CallSeatMenu, permissionText, type CallPermissionMode } from './ui-call-seat-menu.tsx';
 import { acceptsAttachmentDrag, readAttachmentTransfer } from './lib-attachment-drop.ts';
 import { callSeatAttachmentDraftKey } from './lib-call-seat-drafts.ts';
-import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
+import { getLocale, t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
 import { quotaUsedPercent } from './lib-quota-presentation.ts';
 import type { SessionEvent } from '../../client/src/index.ts';
@@ -61,7 +61,7 @@ function formatResetTooltip(resetsAt: string | null | undefined): string {
   return (
     ' · ' +
     tr('重置 ', 'Resets ') +
-    new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    new Date(ts).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
   );
 }
 

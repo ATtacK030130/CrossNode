@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { id } from '../../contracts/src/index.ts';
 
-export type WorkbenchLocale = 'zh-CN' | 'en';
+export type WorkbenchLocale = 'zh-CN' | 'zh-TW' | 'en';
 export const workbenchLastRouteSchema = z.object({
   project_id: id,
   view: z.enum(['sessions', 'team', 'squad-run']),
@@ -39,7 +39,7 @@ export class WorkbenchPreferences {
     const notify_mode: NotificationMode =
       mode?.value === 'never' || mode?.value === 'always' ? mode.value : 'background';
     return {
-      locale: row?.value === 'en' ? 'en' : 'zh-CN',
+      locale: row?.value === 'en' ? 'en' : row?.value === 'zh-TW' ? 'zh-TW' : 'zh-CN',
       notify_mode,
       notify_approvals: approvals?.value !== '0',
       memory_enabled: memory?.value !== '0',

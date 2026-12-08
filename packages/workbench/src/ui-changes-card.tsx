@@ -2,7 +2,7 @@ import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from 'react
 import {intents, newId, ownerToolMutation, read, replayIntent, toApiError, ApiError, type Data} from './lib-api.ts';
 import {useResource} from './lib-hooks.ts';
 import {useOnChange} from './lib-hooks2.ts';
-import {t, useLocale} from './lib-i18n.ts';
+import {getLocale, t, useLocale} from './lib-i18n.ts';
 import {toast} from './lib-store.ts';
 import {changeDiffLines, changePathParts, pendingRestoreIntent} from './lib-changes-card.ts';
 import type {FileRef} from './lib-file-refs.ts';
@@ -181,8 +181,8 @@ function ChangeFileDiffBody({
     <ErrorNote error={detail.error} onRetry={retry} />
     {data?.changes.map(change => <section className="conversation-change-patch" key={change.id}>
       <div className="conversation-change-patch-head">
-        <span>{({host: 'Crossnode', codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek'} as Record<string, string>)[change.source] ?? change.source}{change.diff_scope === 'fragment' ? ' · ' + t('编辑片段', 'Edit fragment') : ''}{change.restored ? ' · ' + t('已撤销', 'Undone') : ''}</span>
-        <time>{change.created_at ? new Date(change.created_at).toLocaleString() : ''}</time>
+        <span>{({host: 'Crossnode', codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity: 'Antigravity', minimax: 'MiniMax'} as Record<string, string>)[change.source] ?? change.source}{change.diff_scope === 'fragment' ? ' · ' + t('编辑片段', 'Edit fragment') : ''}{change.restored ? ' · ' + t('已撤销', 'Undone') : ''}</span>
+        <time>{change.created_at ? new Date(change.created_at).toLocaleString(getLocale()) : ''}</time>
       </div>
       {change.diff ? <pre className="conversation-change-diff" aria-label={t('文件差异', 'File diff')}>
         {changeDiffLines(change.diff, change.diff_scope === 'fragment').map((line, index) => <span className="conversation-change-diff-line" data-kind={line.kind} key={index}>

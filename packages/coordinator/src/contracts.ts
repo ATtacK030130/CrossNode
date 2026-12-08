@@ -200,7 +200,7 @@ export const procedures = {
   'system.preferences.get': z.object({}).strict(),
   'system.preferences.set': z
     .object({
-      locale: z.enum(['zh-CN', 'en']).optional(),
+      locale: z.enum(['zh-CN', 'zh-TW', 'en']).optional(),
       notify_mode: z.enum(['never', 'background', 'always']).optional(),
       notify_approvals: z.boolean().optional(),
       memory_enabled: z.boolean().optional(),

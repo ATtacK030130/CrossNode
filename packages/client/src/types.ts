@@ -438,7 +438,7 @@ type KnownResults = {
   };
   'system.capabilities': ReturnType<Backend['capabilities']>;
   'system.preferences.get': {
-    locale: 'zh-CN' | 'en';
+    locale: 'zh-CN' | 'zh-TW' | 'en';
     notify_mode: 'never' | 'background' | 'always';
     notify_approvals: boolean;
     memory_enabled: boolean;
@@ -446,7 +446,7 @@ type KnownResults = {
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
   };
   'system.preferences.set': {
-    locale: 'zh-CN' | 'en';
+    locale: 'zh-CN' | 'zh-TW' | 'en';
     notify_mode: 'never' | 'background' | 'always';
     notify_approvals: boolean;
     memory_enabled: boolean;

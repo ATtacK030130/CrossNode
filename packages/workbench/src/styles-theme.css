@@ -58,6 +58,15 @@
   --control-disabled-fg: color-mix(in srgb, var(--ink-3) 80%, var(--paper));
 }
 
+:root[lang='zh-TW'],
+:root[data-locale='zh-TW'] {
+  --sans: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang TC',
+    'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TC', 'Microsoft JhengHei UI',
+    'Microsoft JhengHei', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti TC', 'Noto Serif CJK TC',
+    'Noto Serif TC', 'Source Han Serif TC', 'PMingLiU', 'PingFang TC', 'Microsoft JhengHei', serif;
+}
+
 /* Classic white light palette: neutral graphite surfaces with pure-white panels, in the spirit
    of Claude Code's light theme. Applies only while the page is light (explicit light, or auto
    while the OS is light); dark mode never reads these tokens. Keep both blocks identical. */
