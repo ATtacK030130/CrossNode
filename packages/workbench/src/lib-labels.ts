@@ -378,6 +378,8 @@ export const testReason: Record<string, string> = liveMessages(() => ({
   ANTIGRAVITY_VERSION_UNVERIFIED: t("Antigravity CLI 版本未验证（支持 1.4.x / 1.5.x）", "Antigravity CLI version not verified (1.4.x / 1.5.x supported)"),
   INVALID_TEST_INPUT: t("测试程序拒绝了测试参数；可能是程序版本过旧，请重启 Crossnode", "The test program rejected its input; it may be outdated. Restart Crossnode."),
   CLI_ARGUMENTS_UNSUPPORTED: t("这个 CLI 版本不支持测试所需参数", "This CLI version does not support the test arguments"),
+  CODEX_CONFIG_UNREADABLE: t("当前所选 Codex CLI 无法读取本地配置（常见原因是选中的 CLI 版本过旧，与现有 config.toml 不兼容；请切换到较新版本的 Codex CLI 或检查配置）", "The selected Codex CLI could not read the local Codex configuration (often because an older CLI cannot parse the current config.toml; switch to a newer Codex CLI or check the config)"),
+  CLI_PROTOCOL_UNSUPPORTED: t("当前所选 CLI 版本过旧或不支持所需协议接口；请切换到较新版本的 CLI", "The selected CLI is too old or does not support the required protocol method; switch to a newer CLI"),
   NATIVE_CONFIG_UNPINNED: t("原生配置未固定摘要", "Native configuration digest not pinned"),
   NATIVE_CONFIG_CHANGED: t("原生配置与固定摘要不一致", "Native configuration differs from the pinned digest"),
   TEST_TIMEOUT: t("超过测试时限", "Test timed out"),

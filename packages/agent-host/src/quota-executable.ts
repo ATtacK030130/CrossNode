@@ -37,8 +37,11 @@ export function resolveAgentExecutable(
   const data = options.localAppData ?? process.env.LOCALAPPDATA;
   if (!data || !path.isAbsolute(data) || !path.isAbsolute(executable)) return executable;
   const root = path.resolve(data, 'OpenAI', 'Codex', 'bin');
+  const managedSegment = /^(?:[a-f0-9]{8,64}|v?\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?)$/i;
   const relative = path.relative(root, path.resolve(executable)).replaceAll('\\', '/');
-  if (!/^[a-f0-9]{8,64}\/codex\.exe$/i.test(relative)) return executable;
+  const relativeParts = relative.split('/');
+  if (relativeParts.length !== 2 || !managedSegment.test(relativeParts[0]) || relativeParts[1].toLowerCase() !== 'codex.exe')
+    return executable;
   try {
     // Do not follow a redirected installation or a version directory junction.
     if (fs.realpathSync(root).toLowerCase() !== root.toLowerCase()) return executable;
@@ -53,7 +56,7 @@ export function resolveAgentExecutable(
       .readdirSync(root, { withFileTypes: true })
       .filter(
         (entry) =>
-          entry.isDirectory() && !entry.isSymbolicLink() && /^[a-f0-9]{8,64}$/i.test(entry.name),
+          entry.isDirectory() && !entry.isSymbolicLink() && managedSegment.test(entry.name),
       );
     // A bounded scan must not mistake a truncated candidate set for a unique match.
     if (entries.length > 64) return executable;

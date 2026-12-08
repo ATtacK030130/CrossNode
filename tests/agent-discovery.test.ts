@@ -466,11 +466,13 @@ test('pnpm package aliases keep a stable launch path and installation ID across 
   assert.equal(after.candidates[0].executable_args[0], before.candidates[0].executable_args[0]);
 });
 
-test('Managed native Codex versions merge and the stable PATH launcher wins over an old registered version', async (t) => {
+test('Independent Windows Codex binaries under OpenAI\\Codex\\bin stay separate so a stale top-level CLI cannot hide a version subdirectory', async (t) => {
   const f = await setup(t);
   const local = path.join(f.directory, 'local');
   const root = path.join(local, 'OpenAI', 'Codex', 'bin');
-  for (const directory of [root, path.join(root, 'old-hash'), path.join(root, 'new-hash')]) {
+  const hashDir = path.join(root, '0ab0e7a8f3779036');
+  const semverDir = path.join(root, '0.167.0-alpha.4.1');
+  for (const directory of [root, hashDir, semverDir]) {
     await fs.mkdir(directory, { recursive: true });
     await fs.writeFile(path.join(directory, 'codex.exe'), 'MZnot-executed');
   }
@@ -481,14 +483,40 @@ test('Managed native Codex versions merge and the stable PATH launcher wins over
       include_default_directories: true,
       environment: { PATH: root, LOCALAPPDATA: local },
       known_locations: [
-        { provider: 'codex', executable: path.join(root, 'old-hash', 'codex.exe') },
+        { provider: 'codex', executable: path.join(hashDir, 'codex.exe') },
       ],
     },
   );
+  assert.equal(report.candidates.length, 3);
+  const byExecutable = new Map(report.candidates.map((c) => [c.executable, c]));
+  assert.equal(byExecutable.get(path.join(root, 'codex.exe'))?.installation_root, root);
+  assert.equal(byExecutable.get(path.join(root, 'codex.exe'))?.version, null);
+  assert.equal(byExecutable.get(path.join(hashDir, 'codex.exe'))?.installation_root, hashDir);
+  assert.equal(byExecutable.get(path.join(hashDir, 'codex.exe'))?.version, null);
+  assert.equal(byExecutable.get(path.join(semverDir, 'codex.exe'))?.installation_root, semverDir);
+  assert.equal(byExecutable.get(path.join(semverDir, 'codex.exe'))?.version, '0.167.0-alpha.4.1');
+});
+
+test('True symlink or junction Codex launcher merges with its target and wins even when the version directory is in PATH', async (t) => {
+  const f = await setup(t);
+  const local = path.join(f.directory, 'local');
+  const root = path.join(local, 'OpenAI', 'Codex', 'bin');
+  const versionDir = path.join(root, '0ab0e7a8f3779036');
+  const stableLink = path.join(root, 'current');
+  await fs.mkdir(versionDir, { recursive: true });
+  await fs.writeFile(path.join(versionDir, 'codex.exe'), 'MZnot-executed');
+  await fs.symlink(versionDir, stableLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const report = await discoverLocalAgents(
+    { providers: ['codex'], additional_directories: [stableLink] },
+    {
+      ...f.context,
+      include_default_directories: true,
+      environment: { PATH: versionDir, LOCALAPPDATA: local },
+    },
+  );
   assert.equal(report.candidates.length, 1);
-  assert.equal(report.candidates[0].installation_root, root);
-  assert.equal(report.candidates[0].executable, path.join(root, 'codex.exe'));
-  assert.equal(report.candidates[0].version, null);
+  assert.equal(report.candidates[0].executable, path.join(stableLink, 'codex.exe'));
+  assert.equal(report.candidates[0].installation_root, await fs.realpath(versionDir));
 });
 
 test('Claude stable launcher aliases survive managed version changes without pinning profiles to old binaries', async (t) => {

@@ -325,7 +325,13 @@ async function createRuntime(
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.stdin.on('error', () => {});
+  const codexConfigErrorPattern =
+    /(?:\bconfig\.toml\b|\bservice_tier\b|error loading configuration|failed to (?:load|parse|read) (?:codex )?config(?:uration)?|invalid config(?:uration)?)/i;
+  let initializing = true;
+  let startupStderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
+    if (initializing && startupStderr.length < 4096)
+      startupStderr += chunk.toString('utf8').slice(0, 4096 - startupStderr.length);
     try { options.stderr?.(chunk); }
     catch { failRuntime(new Error('Codex stderr consumer failed.')); }
   });
@@ -1193,7 +1199,27 @@ async function createRuntime(
       capabilities: { experimentalApi: true },
     });
     send({ method: 'initialized', params: {} });
-    const read = await readConfiguration();
+    let read: Record<string, any>;
+    try {
+      read = await readConfiguration();
+    } catch (error) {
+      const rpcCode =
+        error && typeof error === 'object' ? (error as { rpcCode?: unknown }).rpcCode : undefined;
+      if (typeof rpcCode === 'number') {
+        const unsupportedMethod = rpcCode === -32601;
+        const wrapped = new Error(
+          unsupportedMethod
+            ? 'Codex CLI does not support the required protocol method.'
+            : 'Codex CLI failed to read its configuration.',
+        );
+        Object.assign(wrapped, {
+          code: unsupportedMethod ? 'CLI_PROTOCOL_UNSUPPORTED' : 'CODEX_CONFIG_UNREADABLE',
+          rpcCode,
+        });
+        throw wrapped;
+      }
+      throw error;
+    }
     if (options.swarm?.role === 'worker') assertCodexMultiAgentDisabled(read);
     defaultModel=typeof read.config?.model==='string' && read.config.model ? read.config.model : undefined;
     defaultReasoningEffort=typeof read.config?.model_reasoning_effort==='string' ? read.config.model_reasoning_effort : null;
@@ -1344,8 +1370,18 @@ async function createRuntime(
       });
   } catch (error) {
     await close();
+    if (
+      !(error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') &&
+      codexConfigErrorPattern.test(startupStderr)
+    ) {
+      const wrapped = new Error('Codex CLI failed to read its configuration.');
+      Object.assign(wrapped, { code: 'CODEX_CONFIG_UNREADABLE' });
+      throw wrapped;
+    }
     throw error;
   } finally {
+    initializing = false;
+    startupStderr = '';
     options.signal?.removeEventListener('abort', abortInitialization);
   }
   async function executeTurn(turnOptions: CodexRuntimePrompt, control?: 'compact') {

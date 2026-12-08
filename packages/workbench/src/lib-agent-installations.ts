@@ -55,7 +55,11 @@ const sameArguments = (first: readonly string[], second: readonly string[]) =>
 function managedRoot(value: string, provider: Candidate['provider']) {
   const normalized = location(value);
   if (provider === 'codex')
-    return /^(.*\/OpenAI\/Codex\/bin)\/[a-f0-9]{8,64}\/codex\.exe$/i.exec(normalized)?.[1] ?? null;
+    return (
+      /^(.*\/OpenAI\/Codex\/bin)\/(?:[a-f0-9]{8,64}|v?\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?)\/codex\.exe$/i.exec(
+        normalized,
+      )?.[1] ?? null
+    );
   if (provider === 'claude')
     return (
       /^(.*\/(?:\.local\/share\/claude|\.claude))\/versions\/[^/]+(?:\/claude(?:\.exe)?)?$/.exec(
@@ -66,41 +70,51 @@ function managedRoot(value: string, provider: Candidate['provider']) {
 }
 
 /** Match launch locations only. It neither selects a stored account nor reuses its credentials. */
-function isRegistered(candidate: Candidate, profiles: readonly AgentInstallationProfile[]) {
-  if (!candidate.executable) return false;
+function registrationMatch(
+  candidate: Candidate,
+  profiles: readonly AgentInstallationProfile[],
+): 'exact' | 'managed' | null {
+  if (!candidate.executable) return null;
   const executable = location(candidate.executable);
   const args = candidate.executable_args ?? [];
-  return profiles.some((profile) => {
+  let managed = false;
+  for (const profile of profiles) {
     if (
       profile.archived_at ||
       profile.node_id !== candidate.node_id ||
       profile.provider !== candidate.provider ||
       !profile.executable
     )
-      return false;
+      continue;
     const previous = location(profile.executable);
     const previousArgs = profile.executable_args ?? [];
-    if (executable === previous && sameArguments(previousArgs, args)) return true;
+    if (executable === previous && sameArguments(previousArgs, args)) return 'exact';
     // Native launcher aliases are discovery evidence. Never treat a shared node.exe or
     // a neighbouring package/script as the same Agent installation.
-    if (args.length || previousArgs.length) return false;
+    if (args.length || previousArgs.length) continue;
     if (
       (candidate.detected_paths ?? []).some((alias) => {
         const normalized = location(alias);
         return normalized === previous && /(?:^|\/)[^/.]+(?:\.exe)?$/.test(normalized);
       })
     )
-      return true;
+      return 'exact';
     const oldRoot = managedRoot(previous, candidate.provider);
-    if (!oldRoot || oldRoot !== location(candidate.installation_root ?? '')) return false;
+    if (!oldRoot) continue;
     const currentRoot = managedRoot(executable, candidate.provider);
-    if (currentRoot === oldRoot) return true;
-    // Claude's stable launcher may resolve to the managed versions directory.
-    return (
-      candidate.provider === 'claude' &&
-      /\/(?:\.local\/bin|bin)\/claude(?:\.exe)?$/.test(executable)
-    );
-  });
+    if (candidate.provider === 'codex') {
+      if (currentRoot === oldRoot) managed = true;
+      continue;
+    }
+    if (oldRoot !== location(candidate.installation_root ?? '')) continue;
+    if (
+      currentRoot === oldRoot ||
+      // Claude's stable launcher may resolve to the managed versions directory.
+      (candidate.provider === 'claude' && /\/(?:\.local\/bin|bin)\/claude(?:\.exe)?$/.test(executable))
+    )
+      managed = true;
+  }
+  return managed ? 'managed' : null;
 }
 
 function installationOrigin(
@@ -136,13 +150,19 @@ function installationOrigin(
   if (
     candidate.provider === 'codex' &&
     paths.some((value) => /\/OpenAI\/Codex\/bin(?:\/|$)/i.test(value))
-  )
+  ) {
+    const inSubdir = paths.some((value) =>
+      /\/OpenAI\/Codex\/bin\/[^/]+\/codex(?:\.exe)?$/i.test(value),
+    );
     return {
       origin: 'desktop_app',
       originLabel: agentT("Codex 桌面端", "Codex desktop"),
-      detail: agentT("随 Codex 桌面端更新", "Updated with Codex desktop"),
+      detail: inSubdir
+        ? agentT("随 Codex 桌面端更新", "Updated with Codex desktop")
+        : agentT("顶层目录入口", "Top-level bin entry"),
       priority: 200,
     };
+  }
   const inNodeModules = paths.some((value) => /\/node_modules\//.test(value));
   if (inNodeModules) {
     const globalPackage = paths.some(
@@ -215,14 +235,31 @@ export function describeAgentInstallation(
   profiles: readonly AgentInstallationProfile[] = [],
 ): AgentInstallationDescription {
   const origin = installationOrigin(candidate);
-  const registered = isRegistered(candidate, profiles);
-  return { ...origin, registered, priority: registered ? 1000 : origin.priority };
+  const match = registrationMatch(candidate, profiles);
+  return {
+    ...origin,
+    registered: match !== null,
+    priority: match === 'exact' ? 1000 : match === 'managed' ? 900 : origin.priority,
+  };
+}
+
+function isCodexDesktopTopLevel(candidate: Candidate): boolean {
+  if (candidate.provider !== 'codex' || !candidate.executable || candidate.executable_args.length)
+    return false;
+  return /\/OpenAI\/Codex\/bin\/codex(?:\.exe)?$/i.test(location(candidate.executable));
+}
+
+function isCodexDesktopSubdir(candidate: Candidate): boolean {
+  if (candidate.provider !== 'codex' || !candidate.executable || candidate.executable_args.length)
+    return false;
+  return /\/OpenAI\/Codex\/bin\/[^/]+\/codex(?:\.exe)?$/i.test(location(candidate.executable));
 }
 
 /** Recommend only a unique, usable preference. Version strings never break a tie. */
 export function recommendAgentInstallations(
   candidates: readonly Candidate[],
   profiles: readonly AgentInstallationProfile[] = [],
+  options: { creating?: boolean } = {},
 ): {
   recommended: Candidate | null;
   others: Candidate[];
@@ -243,8 +280,18 @@ export function recommendAgentInstallations(
   const sameScope =
     new Set(candidates.map((candidate) => JSON.stringify([candidate.node_id, candidate.provider])))
       .size <= 1;
-  const recommended =
+  let recommended =
     sameScope && highest > 0 && choices.length === 1 ? choices[0].candidate : null;
+  // When creating a new Agent, do not auto-select a previously registered top-level
+  // Windows Codex binary when a version-subdirectory binary coexists beside it.
+  if (
+    options.creating &&
+    recommended &&
+    isCodexDesktopTopLevel(recommended) &&
+    usable.some(({ candidate }) => isCodexDesktopSubdir(candidate))
+  ) {
+    recommended = null;
+  }
   return {
     recommended,
     others: ranked.map((entry) => entry.candidate).filter((candidate) => candidate !== recommended),

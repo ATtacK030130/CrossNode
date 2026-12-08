@@ -320,3 +320,60 @@ test('standalone CLI installation outranks desktop-bundled Codex CLI and labels 
   assert.equal(codexRec.recommended, npmCodex, 'standalone CLI strictly outranks desktop-bundled CLI');
   assert.deepEqual(codexRec.others, [codexDesktop]);
 });
+
+test('top-level and version-subdir Windows Codex desktop binaries tie instead of auto-picking the top-level copy', () => {
+  const topLevel = native('C:/Users/A/AppData/Local/OpenAI/Codex/bin/codex.exe', {
+    installation_root: 'C:/Users/A/AppData/Local/OpenAI/Codex/bin',
+    sources: ['path', 'known_location'],
+  });
+  const versioned = native('C:/Users/A/AppData/Local/OpenAI/Codex/bin/0ab0e7a8f3779036/codex.exe', {
+    installation_root: 'C:/Users/A/AppData/Local/OpenAI/Codex/bin/0ab0e7a8f3779036',
+    sources: ['known_location'],
+  });
+  const topDesc = describeAgentInstallation(topLevel);
+  const verDesc = describeAgentInstallation(versioned);
+  assert.equal(topDesc.origin, 'desktop_app');
+  assert.equal(verDesc.origin, 'desktop_app');
+  assert.equal(topDesc.priority, verDesc.priority);
+  assert.notEqual(topDesc.detail, verDesc.detail);
+
+  const selection = recommendAgentInstallations([topLevel, versioned]);
+  assert.equal(selection.recommended, null);
+  assert.equal(selection.others.length, 2);
+
+  // An existing registered version-subdir profile follows the versioned directory, not the top-level copy.
+  const saved = profile(versioned, {
+    executable: 'C:\\Users\\A\\AppData\\Local\\OpenAI\\Codex\\bin\\2993767bd1dfb009\\codex.exe',
+  });
+  assert.equal(describeAgentInstallation(versioned, [saved]).registered, true);
+  assert.equal(describeAgentInstallation(topLevel, [saved]).registered, false);
+  assert.equal(recommendAgentInstallations([topLevel, versioned], [saved]).recommended, versioned);
+
+  // When the exact registered version directory still exists alongside another version directory,
+  // the exact match strictly outranks the sibling managed directory.
+  const exact = native('C:/Users/A/AppData/Local/OpenAI/Codex/bin/2993767bd1dfb009/codex.exe', {
+    installation_root: 'C:/Users/A/AppData/Local/OpenAI/Codex/bin/2993767bd1dfb009',
+    sources: ['known_location'],
+  });
+  const semver = native('C:/Users/A/AppData/Local/OpenAI/Codex/bin/0.167.0-alpha.4.1/codex.exe', {
+    installation_root: 'C:/Users/A/AppData/Local/OpenAI/Codex/bin/0.167.0-alpha.4.1',
+    sources: ['known_location'],
+    version: '0.167.0-alpha.4.1',
+  });
+  assert.equal(recommendAgentInstallations([versioned, exact, topLevel], [saved]).recommended, exact);
+  assert.equal(describeAgentInstallation(semver, [saved]).registered, true);
+  assert.equal(recommendAgentInstallations([topLevel, semver], [saved]).recommended, semver);
+
+  // When an existing profile points to top-level bin/codex.exe and a version subdirectory coexists,
+  // editing keeps the exact match while creating a new Agent shows both choices directly.
+  const savedTopLevel = profile(topLevel);
+  assert.equal(
+    recommendAgentInstallations([topLevel, versioned], [savedTopLevel]).recommended,
+    topLevel,
+  );
+  assert.equal(
+    recommendAgentInstallations([topLevel, versioned], [savedTopLevel], { creating: true })
+      .recommended,
+    null,
+  );
+});

@@ -288,6 +288,7 @@ export async function readLocalModelCatalog(
   profile: CatalogProfile,
   timeoutMs = profile.provider === 'antigravity' ? 22000 : profile.provider === 'minimax' ? 25000 : 15000,
   signal?: AbortSignal,
+  options: { configOnly?: boolean } = {},
 ): Promise<ModelCatalog> {
   signal?.throwIfAborted();
   // Antigravity only advertises selectable models through ACP session/new
@@ -394,9 +395,14 @@ export async function readLocalModelCatalog(
     signal?.addEventListener('abort', cancel, { once: true });
     if (signal?.aborted) { cancel(); return; }
     const send = (v: unknown) => child.stdin.write(JSON.stringify(v) + '\n');
+    const codexConfigErrorPattern =
+      /(?:\bconfig\.toml\b|\bservice_tier\b|error loading configuration|failed to (?:load|parse|read) (?:codex )?config(?:uration)?|invalid config(?:uration)?)/i;
+    let stderrText = '';
     child.stdin.on('error', () => {});
     child.stderr.on('data', (b: Buffer) => {
       bytes += b.length;
+      if (profile.provider === 'codex' && stderrText.length < 4096)
+        stderrText += b.toString('utf8').slice(0, 4096 - stderrText.length);
       if (bytes > 2 * 1024 * 1024)
         finish(emptyModelCatalog(profile.provider, 'MODEL_CATALOG_LIMIT'));
     });
@@ -434,7 +440,13 @@ export async function readLocalModelCatalog(
         }
         if (profile.provider === 'codex' && m.id === phase) {
           if (m.error) {
-            finish(emptyModelCatalog('codex', 'MODEL_CATALOG_REJECTED'));
+            const reason =
+              phase === 2
+                ? m.error?.code === -32601
+                  ? 'CLI_PROTOCOL_UNSUPPORTED'
+                  : 'CODEX_CONFIG_UNREADABLE'
+                : 'MODEL_CATALOG_REJECTED';
+            finish(emptyModelCatalog('codex', reason));
             return;
           }
           if (phase === 1) {
@@ -447,6 +459,10 @@ export async function readLocalModelCatalog(
             });
           } else if (phase === 2) {
             config = m.result;
+            if (options.configOnly) {
+              finish(emptyModelCatalog('codex', null));
+              return;
+            }
             phase = 3;
             send({ id: 3, method: 'model/list', params: { limit: 100, includeHidden: false } });
           } else {
@@ -484,6 +500,10 @@ export async function readLocalModelCatalog(
           );
           return;
         } catch {}
+      if (profile.provider === 'codex' && codexConfigErrorPattern.test(stderrText)) {
+        finish(emptyModelCatalog('codex', 'CODEX_CONFIG_UNREADABLE'));
+        return;
+      }
       finish(emptyModelCatalog(profile.provider, 'MODEL_CATALOG_UNAVAILABLE'));
     });
     if (profile.provider === 'codex')

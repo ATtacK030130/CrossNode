@@ -2,6 +2,7 @@ import { readLocalModelCatalog, catalogProfileSchema, emptyModelCatalog } from '
 import { quotaExecutable } from './quota-executable.ts';
 try {
   const input = process.argv.indexOf('--profile-base64');
+  const configOnly = process.argv.includes('--config-only');
   const profile = catalogProfileSchema.parse(
     JSON.parse(Buffer.from(process.argv[input + 1], 'base64').toString('utf8')),
   );
@@ -17,6 +18,8 @@ try {
           : profile.provider === 'minimax'
             ? 25000
             : 15000,
+        undefined,
+        { configOnly },
       ),
     ),
   );

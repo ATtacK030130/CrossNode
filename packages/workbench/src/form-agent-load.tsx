@@ -10,7 +10,7 @@ import {
   type Params,
 } from "./lib-api.ts";
 import { useResource } from "./lib-hooks.ts";
-import { providerLabel } from "./lib-labels.ts";
+import { providerLabel, testReason } from "./lib-labels.ts";
 import type { Profile } from "./lib-types.ts";
 import {
   Button,
@@ -91,6 +91,7 @@ export function AgentLoaderEditor({
   );
   const [name, setName] = useState(profile?.name ?? "");
   const [loadResult, setLoadResult] = useState<{ value: Loaded; identity: string } | null>(null);
+  const [backgroundCatalog, setBackgroundCatalog] = useState<Data<"agent_profiles.models"> | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadStopped, setLoadStopped] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
@@ -158,7 +159,10 @@ export function AgentLoaderEditor({
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const connectionChanged = loadedIdentity.current !== inputs.identity;
     loadedIdentity.current = inputs.identity;
-    if (connectionChanged) setLoadResult(null);
+    if (connectionChanged) {
+      setLoadResult(null);
+      setBackgroundCatalog(null);
+    }
     setLoadError(null);
     setLoadStopped(false);
     setTested(false);
@@ -429,6 +433,7 @@ export function AgentLoaderEditor({
         remotePlatform={node?.remote_platform}
         provider={provider}
         knownProfiles={knownProfiles}
+        creating={!profile}
         autoRun={!profile && !location.trim()}
         autoAdopt={!profile && !location.trim() && !loadStopped}
         adopted={(candidate) => candidate.node_id === nodeId &&
@@ -504,16 +509,47 @@ export function AgentLoaderEditor({
                   : agentT("待测试", "Not tested")}
             </Pill>
           </div>
-          <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
-            {loaded.catalog.reason === 'MODEL_CATALOG_DEFERRED'
-              ? agentT("模型列表在后台读取，不影响添加。", "Models load in the background; you can add this Agent now.")
-              : loaded.catalog.models.length
-              ? agentT("已读取 {0} 个模型", "Loaded {0} models", {"0": loaded.catalog.models.length})
-              : agentT("未读取到模型列表", "No model list available")}
-            {loaded.catalog.current_model
-              ? agentT(" · 当前默认 {0}", " · Current default: {0}", {"0": loaded.catalog.current_model})
-              : ""}
-          </p>
+          {(() => {
+            const effectiveCatalog =
+              loaded.catalog.reason === 'MODEL_CATALOG_DEFERRED'
+                ? (backgroundCatalog ?? loaded.catalog)
+                : loaded.catalog;
+            const catalogReason = effectiveCatalog.reason ?? effectiveCatalog.cache?.refresh_error;
+            const configIssue =
+              catalogReason === 'CODEX_CONFIG_UNREADABLE' ||
+              catalogReason === 'CLI_PROTOCOL_UNSUPPORTED'
+                ? catalogReason
+                : null;
+            return (
+              <>
+                <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>
+                  {effectiveCatalog.reason === 'MODEL_CATALOG_DEFERRED'
+                    ? agentT("模型列表在后台读取，不影响添加。", "Models load in the background; you can add this Agent now.")
+                    : effectiveCatalog.models.length
+                    ? agentT("已读取 {0} 个模型", "Loaded {0} models", {"0": effectiveCatalog.models.length})
+                    : agentT("未读取到模型列表", "No model list available")}
+                  {effectiveCatalog.current_model
+                    ? agentT(" · 当前默认 {0}", " · Current default: {0}", {"0": effectiveCatalog.current_model})
+                    : ""}
+                </p>
+                {configIssue && (
+                  <div style={{ marginTop: 10 }}>
+                    <Notice
+                      tone="bad"
+                      title={
+                        configIssue === 'CLI_PROTOCOL_UNSUPPORTED'
+                          ? agentT("当前所选 CLI 不支持所需协议", "Selected CLI protocol unsupported")
+                          : agentT("无法读取本地 Codex 配置", "Cannot read local Codex configuration")
+                      }
+                      detail={<span className="mono">{configIssue}</span>}
+                    >
+                      {testReason[configIssue]}
+                    </Notice>
+                  </div>
+                )}
+              </>
+            );
+          })()}
           <details style={{ marginTop: 12 }}>
             <summary>{agentT("启动详情", "Launch details")}</summary>
             <div className="stack" style={{ fontSize: 12, paddingTop: 8 }}>
@@ -540,6 +576,7 @@ export function AgentLoaderEditor({
             modelProvider={testRoute}
             effort={testEffort}
             initialCatalog={loaded.catalog.reason === 'MODEL_CATALOG_DEFERRED' ? undefined : loaded.catalog}
+            onCatalogChange={setBackgroundCatalog}
             disabled={testing}
             onChange={(model, effort, route) => {
               setTestRoute(route);

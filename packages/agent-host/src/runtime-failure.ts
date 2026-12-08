@@ -34,6 +34,8 @@ const causes: Record<string, {reason: string; message: string}> = {
   ANTIGRAVITY_POLICY_CONFLICT: {reason:'antigravity_policy_conflict',message:'Antigravity 的 Crossnode 专用配置与工具权限策略不同，已保留原文件并停止启动。请选择独立的数据目录。'},
   MINIMAX_VERSION_UNVERIFIED: {reason:'minimax_version_unverified',message:'当前 MiniMax Code CLI 版本尚未验证，本轮消息未发送；请检查或升级已安装的 mcode 版本。'},
   MINIMAX_MODELS_UNAVAILABLE: {reason:'minimax_models_unavailable',message:'MiniMax 启动会话时未加载到可用模型，请检查认证信息及执行节点的网络设置后重试。本轮消息未发送。'},
+  CODEX_CONFIG_UNREADABLE: {reason:'codex_config_unreadable',message:'当前所选 Codex CLI 无法读取本地 Codex 配置，本轮消息未发送。常见原因是选中的 CLI 版本过旧，与现有 config.toml 不兼容；请切换到较新版本的 Codex CLI 或检查配置文件。'},
+  CLI_PROTOCOL_UNSUPPORTED: {reason:'cli_protocol_unsupported',message:'当前所选 Codex CLI 版本过旧，不支持所需协议接口，本轮消息未发送；请切换到较新版本的 Codex CLI。'},
   AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 Antigravity CLI，再重试。本轮消息未发送。'},
   NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 Antigravity 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
   ANTIGRAVITY_MODELS_UNAVAILABLE: {reason:'antigravity_models_unavailable',message:'Antigravity 启动会话时未加载到可用模型，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},

@@ -99,7 +99,14 @@ const inputSchema = z
 type TestInput = z.infer<typeof inputSchema>;
 
 /** Untrusted CLI errors are classified locally; no source fragment is returned. */
-function errorCategory(hints: string): string | null {
+function errorCategory(hints: string, provider?: string): string | null {
+  if (
+    provider === 'codex' &&
+    /(?:\bconfig\.toml\b|\bservice_tier\b|error loading configuration|failed to (?:load|parse|read) (?:codex )?config(?:uration)?|invalid config(?:uration)?)/i.test(
+      hints,
+    )
+  )
+    return 'CODEX_CONFIG_UNREADABLE';
   if (/\b(?:unknown|unrecognized|unexpected|invalid)\s+(?:option|argument|flag)\b/i.test(hints))
     return 'CLI_ARGUMENTS_UNSUPPORTED';
   if (
@@ -501,6 +508,8 @@ async function testAgent(input: TestInput) {
         'NATIVE_CONFIG_UNAVAILABLE',
         'NATIVE_CONFIG_UNPINNED',
         'NATIVE_PROFILE_UNSUPPORTED',
+        'CODEX_CONFIG_UNREADABLE',
+        'CLI_PROTOCOL_UNSUPPORTED',
         'INVALID_CONFIG',
         'BUSY',
         'SCOPE_DENIED',
@@ -512,7 +521,7 @@ async function testAgent(input: TestInput) {
         'MINIMAX_MODELS_UNAVAILABLE',
       ]).has(code)
         ? code
-        : (errorCategory(errorHints) ?? 'AGENT_TEST_FAILED');
+        : (errorCategory(errorHints, input.profile.provider) ?? 'AGENT_TEST_FAILED');
   } finally {
     disposeDeadline();
     closed = true;
@@ -554,7 +563,7 @@ async function testAgent(input: TestInput) {
         : 'failed';
   const category =
     failure === null || failure === 'AGENT_TEST_FAILED' || failure === 'AGENT_PROCESS_FAILED'
-      ? errorCategory(errorHints)
+      ? errorCategory(errorHints, input.profile.provider)
       : null;
   output({
     kind: 'agent_test.result',

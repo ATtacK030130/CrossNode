@@ -68,6 +68,7 @@ export async function readRemoteModelCatalog(
   profile: CatalogProfile,
   nodes: Nodes,
   signal?: AbortSignal,
+  options: { configOnly?: boolean } = {},
 ): Promise<ModelCatalog> {
   const started = performance.now();
   const deadline = started + 32000;
@@ -96,6 +97,7 @@ export async function readRemoteModelCatalog(
     '-',
     '--profile-base64',
     Buffer.from(JSON.stringify({ ...profile, executable })).toString('base64'),
+    ...(options.configOnly ? ['--config-only'] : []),
   ];
   const useLogon = profile.provider === 'antigravity' && node.remote_platform === 'windows';
 

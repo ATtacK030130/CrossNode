@@ -92,6 +92,10 @@ function catalogError(value: Catalog): string {
     return tr('无法连接 Google 服务；请开启代理软件的系统代理后重新读取。', 'Cannot reach Google services. Turn on your proxy app\'s system proxy, then reload.');
   if (reason === 'ANTIGRAVITY_VERSION_UNVERIFIED')
     return tr('当前 Antigravity CLI 版本尚未验证（支持 1.4.x 和 1.5.x）。', 'This Antigravity CLI version is not verified (1.4.x and 1.5.x are supported).');
+  if (reason === 'CODEX_CONFIG_UNREADABLE')
+    return tr('当前所选 Codex CLI 无法读取本地配置（常见原因是选中的 CLI 版本过旧，与现有 config.toml 不兼容；请切换到较新版本的 Codex CLI 或检查配置）。', 'The selected Codex CLI could not read the local Codex configuration (often because an older CLI cannot parse the current config.toml; switch to a newer Codex CLI or check the config).');
+  if (reason === 'CLI_PROTOCOL_UNSUPPORTED')
+    return tr('当前所选 CLI 版本过旧或不支持所需协议接口；请切换到较新版本的 CLI。', 'The selected CLI is too old or does not support the required protocol method; switch to a newer CLI.');
   if (reason === 'EXECUTABLE_UNAVAILABLE' || reason === 'EXECUTABLE_REQUIRED')
     return tr("找不到 Agent 程序，请在成员档案中重新定位。", "Agent program not found. Locate it again in Agent profiles.");
   if (reason === 'MODEL_CATALOG_TIMEOUT')
@@ -271,6 +275,7 @@ export function ModelOptions({
   disabled = false,
   initialCatalog,
   onReload,
+  onCatalogChange,
 }: {
   profile: CatalogProfile;
   remotePlatform?: 'linux' | 'windows' | null;
@@ -281,6 +286,7 @@ export function ModelOptions({
   disabled?: boolean;
   initialCatalog?: Catalog;
   onReload?: () => void;
+  onCatalogChange?: (catalog: Catalog | null) => void;
 }) {
   useChatLocale();
   const [manual, setManual] = useState(false);
@@ -290,6 +296,11 @@ export function ModelOptions({
       initialCatalog,
     },
   );
+  const onCatalogChangeRef = useRef(onCatalogChange);
+  onCatalogChangeRef.current = onCatalogChange;
+  useEffect(() => {
+    onCatalogChangeRef.current?.(catalog);
+  }, [catalog]);
   const previousKey = useRef(key);
   useEffect(() => {
     if (previousKey.current !== key) setManual(false);

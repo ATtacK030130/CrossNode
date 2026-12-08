@@ -31,6 +31,7 @@ import { agentTestResponseDiagnosticsSchema } from '../../agent-host/src/agent-t
 import { readAntigravityModelCatalog } from '../../agent-host/src/antigravity-model-catalog.ts';
 import { readMinimaxModelCatalog } from '../../agent-host/src/minimax-model-catalog.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
+import { readLocalModelCatalog } from '../../agent-host/src/model-catalog.ts';
 import type { CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import type { AgentTestResponseDiagnostics } from '../../agent-host/src/agent-test-diagnostics.ts';
 
@@ -349,6 +350,30 @@ export class AgentConnectionTests {
             );
         if (state.abort.signal.aborted) throw new Error('Stopped');
         if (access.reason) {
+          record.state = 'failed';
+          record.reason = access.reason;
+          return;
+        }
+      }
+      if (record.mode === 'configuration' && draft.profile.provider === 'codex') {
+        const access = record.node_id === 'local'
+          ? await readLocalModelCatalog(
+              { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
+              Math.min(timeoutMs ?? 15000, 15000),
+              state.abort.signal,
+              { configOnly: true },
+            )
+          : await readRemoteModelCatalog(
+              { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
+              this.nodes,
+              state.abort.signal,
+              { configOnly: true },
+            );
+        if (state.abort.signal.aborted) throw new Error('Stopped');
+        if (
+          access.reason === 'CODEX_CONFIG_UNREADABLE' ||
+          access.reason === 'CLI_PROTOCOL_UNSUPPORTED'
+        ) {
           record.state = 'failed';
           record.reason = access.reason;
           return;

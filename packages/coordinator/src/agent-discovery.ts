@@ -841,14 +841,16 @@ export async function discoverLocalAgents(
           }
         : null,
     };
-    const stableNative =
+    const stableAlias = !details.metadata && !!details.stable;
+    const stableRoot =
       !details.metadata &&
-      (details.stable || key(path.dirname(detected), platform) === key(root, platform));
+      !stableAlias &&
+      key(path.dirname(detected), platform) === key(root, platform);
     const priority =
       (supported ? 100 : 0) +
+      (stableAlias ? 80 : stableRoot ? 40 : 0) +
       (source === 'path' ? 30 : source === 'registered_location' ? 20 : 0) +
-      (details.metadata ? 5 : 0) +
-      (stableNative ? 40 : 0);
+      (details.metadata ? 5 : 0);
     const prior = candidates.get(installationId);
     if (prior) {
       const replace = priority > (priorities.get(installationId) ?? 0);

@@ -85,6 +85,7 @@ export function LocalDiscovery({
   remotePlatform,
   autoRun,
   autoAdopt = false,
+  creating = false,
   adopted,
   onAdopt,
   compact = false,
@@ -97,6 +98,7 @@ export function LocalDiscovery({
   remotePlatform?: 'linux' | 'windows';
   autoRun: boolean;
   autoAdopt?: boolean;
+  creating?: boolean;
   adopted: (candidate: Candidate) => boolean;
   onAdopt: (candidate: Candidate) => void;
   compact?: boolean;
@@ -255,7 +257,7 @@ export function LocalDiscovery({
   const unusable = mine.filter((c) => !c.supported || !c.profile_draft);
   const complete = job?.state === 'completed' && !!result && result.scan.complete !== false && !result.scan.truncated;
   const incomplete = job?.state === 'completed' && !!result && !complete;
-  const ranked = recommendAgentInstallations(usable, knownProfiles);
+  const ranked = recommendAgentInstallations(usable, knownProfiles, { creating });
   // A partial scan is useful evidence, but it is not enough to recommend one installation.
   const recommended = complete && !busy && !error && !stopped ? ranked.recommended : null;
   const selectedInstallation = usable.find(candidate => adopted(candidate));

@@ -96,12 +96,16 @@ const codexAdapter: AgentDiscoveryAdapter = {
     }
     return [];
   },
-  managedNativeRoot(realPath) {
-    const normalized = realPath.replace(/\\/g, '/');
-    const codex = /^(.*\/OpenAI\/Codex\/bin)(?:\/[^/]+)?\/codex(?:\.exe)?$/i.exec(normalized);
-    return codex ? path.normalize(codex[1]) : null;
+  // Keep independent binaries under OpenAI/Codex/bin (e.g. a stale top-level codex.exe
+  // alongside a version subdirectory codex.exe) as separate candidates. True symlink/junction
+  // launchers still resolve to the same target via realpath and merge automatically.
+  managedNativeRoot: () => null,
+  versionFromPath(filePath) {
+    const normalized = filePath.replace(/\\/g, '/');
+    const managed = /\/OpenAI\/Codex\/bin\/([^/]+)\/codex(?:\.exe)?$/i.exec(normalized);
+    if (managed && semverSegment.test(managed[1])) return semverSegment.exec(managed[1])![1];
+    return null;
   },
-  versionFromPath: () => null,
   isExcludedBinary(realPath, siblingEntries) {
     const normalized = realPath.replace(/\\/g, '/');
     // Exclude Microsoft Store / Desktop app package internals; Crossnode targets CLI binaries.
