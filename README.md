@@ -14,10 +14,10 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
 
 <p>
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="Platform: Windows x64 and macOS Preview" />
-  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
+  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="Tech Stack" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="Protocols: MCP, SSH2, CDP" />
-  <img src="https://img.shields.io/badge/version-v0.1.2-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.1.2" />
+  <img src="https://img.shields.io/badge/version-v0.2.0-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.2.0" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT License" /></a>
 </p>
 
@@ -37,7 +37,7 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
 
 ## Highlights
 
-- **Four coding agents, one dispatch desk** — Run **Claude Code**, **Codex**, **DeepSeek Harness**, and **Antigravity** side-by-side with unified controls, 3D collectible member archive cards, and 37 semantic character animation states.
+- **Five coding agents, one dispatch desk** — Run **Claude Code**, **Codex**, **DeepSeek Harness**, **Antigravity**, and **MiniMax Code** side-by-side with unified controls, 3D collectible member archive cards, 37 semantic character animation states, and full **English / 简体中文 / 繁體中文** UI localization.
 - **Local & SSH remote execution over one MCP bridge** — Separate where an agent runs from where code executes, with pinned `SHA256` SSH host-key verification, optional HTTP CONNECT proxy routing, and strict credential-vault isolation.
 - **Multi-agent Swarm in isolated Git worktrees** — Spawn cross-vendor workers into isolated worktrees, coordinate over a shared `@mention` board, inspect live topology and evidence before landing cleanly on `main`.
 - **Interactive embedded task browser** — Live CDP screencast (`1x`–`3x` HiDPI), compact ARIA snapshots (`e1`/`e2` refs), atomic `browser_batch` steps, a non-destructive **Element Picker**, and OS-verified local preview ownership.
@@ -50,7 +50,7 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
 
 ### 1. Collectible 3D Member Archive Cards
 
-Every onboarded agent unlocks an interactive 3D collectible archive card driven by 240Hz spring tilt physics, holographic foil, Canvas sparkle particles, live series switches, and a collector backface — **Ginkgo** (Claude), **Celestial `Sol / Astra / Terra / Luna`** + animated Orrery (Codex), **DeepThink `Off / Low / High / Max`** + animated Sonar (DeepSeek Harness), and **Elements `H / C / Ne / Ar`** + 118-element periodic table & Bohr atom (Antigravity).
+Every onboarded agent unlocks an interactive 3D collectible archive card driven by 240Hz spring tilt physics, holographic foil, Canvas sparkle particles, live series switches, and a collector backface — **Ginkgo** (Claude), **Celestial `Sol / Astra / Terra / Luna`** + animated Orrery (Codex), **DeepThink `Off / Low / High / Max`** + animated Sonar (DeepSeek Harness), **Elements `H / C / Ne / Ar`** + 118-element periodic table & Bohr atom (Antigravity), and **Channels `M / Speech / Hailuo / Music`** + live voiceprint signature (MiniMax Code).
 
 <p align="center">
   <picture>
@@ -60,7 +60,7 @@ Every onboarded agent unlocks an interactive 3D collectible archive card driven 
   </picture>
 </p>
 
-### 2. Four Agents, Live Presence
+### 2. Five Agents, Live Presence
 
 Each supported CLI runs through its own native session adapter while sharing one calm workspace. Original character packs react dynamically to live tool states (`Thinking`, `Editing`, `Testing`, `Reviewing`, `Milestone`) — and custom packs can be imported directly.
 
@@ -78,6 +78,7 @@ Each supported CLI runs through its own native session adapter while sharing one
 | **Codex** | `codex` · App Server | Reasoning effort tiers, fast parallel read-only scouts, live quota tracking |
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max thinking tiers, full MCP & browser workspace recovery |
 | **Antigravity** | `antigravity` · ACP Bridge | Model catalog & quota sync, native steering & subagent compatibility |
+| **MiniMax Code** | `minimax` · ACP (`mcode`) | Native steering, `/compact`, voiceprint account card, `~/.minimax` Skills/MCP import |
 
 <sub>Agent CLIs, provider accounts, and model subscriptions are configured separately. Crossnode never bundles credentials; character illustrations and collectible card artwork are original project assets under MIT and do not imply vendor endorsement.</sub>
 

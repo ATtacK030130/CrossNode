@@ -14,10 +14,10 @@
 
 <p>
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="支持平台：Windows x64 与 macOS 预览版" />
-  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity-7c5cc4?style=flat-square&labelColor=171717" alt="支持四大 Agent" />
+  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax-7c5cc4?style=flat-square&labelColor=171717" alt="支持五大 Agent" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="技术栈" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="协议：MCP、SSH2、CDP" />
-  <img src="https://img.shields.io/badge/version-v0.1.2-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.1.2" />
+  <img src="https://img.shields.io/badge/version-v0.2.0-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.2.0" />
   <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT 开源协议" /></a>
 </p>
 
@@ -37,7 +37,7 @@
 
 ## 核心亮点
 
-- **四大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness** 与 **Antigravity**，统一交互体验，配备 3D 收藏级人物档案卡与 37 个语义角色动画状态。
+- **五大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness**、**Antigravity** 与 **MiniMax Code**，统一交互体验，配备 3D 收藏级人物档案卡与 37 个语义角色动画状态，完整支持 **简体中文 / 繁體中文 / English** 三语界面。
 - **本地 + SSH 远端执行节点统一 MCP 桥接** — 将“Agent 思考位置”与“代码执行位置”彻底解耦，内置 `SHA256` 主机指纹固定校验、HTTP CONNECT 代理隧道支持与凭据库严格隔离。
 - **多 Agent Swarm 与独立 Git Worktree 协同** — 跨厂商并发派发 Worker 到独立 Worktree，在共享 `@mention` 讨论板、成员列表与实时拓扑图中协同推进，完成证据校验后干净合入 `main`。
 - **内嵌实时交互任务浏览器** — 基于 CDP 实时推流（支持 `1x`–`3x` HiDPI）、紧凑 ARIA 语义树快照（`e1`/`e2` 精准引用）、原子化 `browser_batch` 编排、无误触 **元素拾取器（Element Picker）** 以及基于进程归属校验的本地预览识别。
@@ -48,9 +48,9 @@
 
 ## 动态视觉总览
 
-### 1. 四张收藏级 3D 人物档案卡（真组件实录）
+### 1. 收藏级 3D 人物档案卡（真组件实录）
 
-每位接入的成员都拥有专属交互式 3D 收藏档案卡，内置 240Hz 弹簧倾斜物理、全息镭射箔、Canvas 闪粉粒子、实时系列切换与精致卡背——**Claude（银杏 Ginkgo 版）**、**Codex（`Sol / Astra / Terra / Luna` 星体系列 + 动态星盘）**、**DeepSeek Harness（`Off / Low / High / Max` 思考深度系列 + 动态声呐）** 与 **Antigravity（`H / C / Ne / Ar` 四元素系列 + 118 号元素周期表与玻尔原子轨道）**。
+每位接入的成员都拥有专属交互式 3D 收藏档案卡，内置 240Hz 弹簧倾斜物理、全息镭射箔、Canvas 闪粉粒子、实时系列切换与精致卡背——**Claude（银杏 Ginkgo 版）**、**Codex（`Sol / Astra / Terra / Luna` 星体系列 + 动态星盘）**、**DeepSeek Harness（`Off / Low / High / Max` 思考深度系列 + 动态声呐）**、**Antigravity（`H / C / Ne / Ar` 四元素系列 + 118 号元素周期表与玻尔原子轨道）** 与 **MiniMax Code（`M / Speech / Hailuo / Music` 四频道系列 + 声纹签名）**。
 
 <p align="center">
   <picture>
@@ -60,7 +60,7 @@
   </picture>
 </p>
 
-### 2. 四大 Agent 实时状态动画与原生适配
+### 2. 五大 Agent 实时状态动画与原生适配
 
 每个 Agent 都通过专属原生适配器运行，同时共享同一套克制、高效的工作台界面。四位原创角色会根据实时执行状态（`Thinking`、`Editing`、`Testing`、`Reviewing`、`Milestone` 等）呈现丝滑动态反馈，同时支持导入自定义角色动画包。
 
@@ -78,6 +78,7 @@
 | **Codex** | `codex` · App Server | 多档推理深度、高速只读侦察并发、实时额度监控 |
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
 | **Antigravity** | `antigravity` · ACP Bridge | 模型目录与额度同步、原生引导控制与子代理兼容 |
+| **MiniMax Code** | `minimax` · ACP (`mcode`) | 原生插话与 `/compact`、声纹签名账号卡、`~/.minimax` Skill/MCP 导入 |
 
 <sub>各 Agent CLI、账号与模型订阅需由用户自行配置。Crossnode 不内置或分发任何模型凭据；角色插画、状态动画与档案卡素材为本项目基于 MIT 协议发布的原创作品，不代表对应厂商官方背书。</sub>
 
