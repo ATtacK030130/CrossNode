@@ -21,6 +21,7 @@ mod updater;
 #[cfg(windows)]
 mod win_frame;
 mod closing_handoff;
+mod single_instance;
 #[cfg(any(windows, target_os = "macos"))]
 mod external_links;
 mod protected;
@@ -489,6 +490,45 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
     if !smoke && !native_test {
         closing_handoff::wait_if_closing(&control_root);
     }
+    let single_instance_guard = if !smoke && !native_test {
+        let scope = explicit_config.as_deref().unwrap_or(control_root.as_path());
+        match single_instance::acquire_or_activate(scope) {
+            single_instance::AcquireOutcome::Primary(guard) => Some(Arc::new(guard)),
+            single_instance::AcquireOutcome::ActivatedExisting => {
+                return Ok(());
+            }
+            single_instance::AcquireOutcome::ExistingClosing => {
+                closing_handoff::wait_if_closing(&control_root);
+                match single_instance::acquire_or_activate(scope) {
+                    single_instance::AcquireOutcome::Primary(guard) => Some(Arc::new(guard)),
+                    single_instance::AcquireOutcome::ActivatedExisting => return Ok(()),
+                    single_instance::AcquireOutcome::ExistingClosing
+                    | single_instance::AcquireOutcome::LockUnavailable => None,
+                }
+            }
+            single_instance::AcquireOutcome::LockUnavailable => None,
+        }
+    } else {
+        None
+    };
+    let wake_app: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
+    let wake_pending = Arc::new(AtomicBool::new(false));
+    if let Some(guard) = &single_instance_guard {
+        let wake_app_listener = wake_app.clone();
+        let wake_pending_listener = wake_pending.clone();
+        guard.start_listener(move || {
+            if let Some(handle) = wake_app_listener.get() {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    win_frame::restore_and_focus(&h, "main");
+                });
+            } else {
+                wake_pending_listener.store(true, Ordering::Release);
+            }
+        });
+    }
+    let setup_single_instance = single_instance_guard.clone();
+    let exit_single_instance = single_instance_guard;
     let wait_closing_ms = wait_closing_started.elapsed().as_millis() as u64;
     if !smoke
         && !native_test
@@ -542,11 +582,13 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke])
         .setup(move |app| {
+        let _ = wake_app.set(app.handle().clone());
         let window_state_file = match &explicit_config {
             Some(config) => config.parent().ok_or("Invalid configuration directory")?.join("desktop-window-state.json"),
             None => app.path().app_local_data_dir()?.join("window-state.json"),
         };
         let saved_size = if smoke || native_test { None } else { window_state::load(&window_state_file) };
+        let initial_bg = window_state::initial_background_color(saved_size);
         app.manage(browser_dock::ShellWindows::default());
         let monitor = app.cursor_position().ok()
             .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
@@ -561,6 +603,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         let smoke_started = AtomicBool::new(false);
         let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
             .title(if native_test {"Crossnode · 原生浏览器验收"}else if packaged{"Crossnode"}else{"Crossnode · 开发工作台"}).inner_size(1360.0, 720.0).min_inner_size(780.0, 640.0)
+            .background_color(initial_bg)
             .data_directory(data_directory.clone()).visible(false)
             .initialization_script(browser_dock::bridge_script("main"))
             // WebView2's native handler otherwise consumes OS file drops before the
@@ -683,6 +726,13 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         }
         let _ = allowed_origin.set(origin);
         browser_dock::watch_main(&window);
+        if !smoke {
+            win_frame::install_process_failed_recovery(
+                &window,
+                launch.clone(),
+                setup_state.log.clone(),
+            );
+        }
         window.navigate(launch.clone())?;
         if !smoke {
             // Showing the normal bounds first lets Windows retain the restored
@@ -691,6 +741,9 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             if saved_size.is_some_and(|size| size.maximized) { window.maximize()?; }
             window.set_focus()?;
             win_frame::ensure_owner_focus(app.handle(), "main");
+            if wake_pending.swap(false, Ordering::AcqRel) {
+                win_frame::restore_and_focus(app.handle(), "main");
+            }
         }
         // Records actual native bounds and startup timings off the main thread
         // so diagnostic disk writes never delay showing the window.
@@ -722,6 +775,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         });
         let handle = app.handle().clone(); let close_state = setup_state.clone();
         let close_control_root = control_root.clone();
+        let close_single_instance = setup_single_instance.clone();
         let closing = AtomicBool::new(false);
         let last_maximized = Arc::new(AtomicBool::new(saved_size.is_some_and(|size| size.maximized)));
         let last_state = Arc::new(Mutex::new((
@@ -769,6 +823,13 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                     }
                 }
             }
+            if let tauri::WindowEvent::ThemeChanged(theme) = event {
+                if let Some(window) = browser_dock::shell_window(&handle, "main") {
+                    let _ = window.set_background_color(Some(
+                        window_state::background_color_for_theme(*theme),
+                    ));
+                }
+            }
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 win_frame::ensure_owner_focus(&handle, "main");
             }
@@ -789,6 +850,9 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                     None
                 };
                 if !smoke && !native_test {
+                    if let Some(guard) = &close_single_instance {
+                        guard.mark_closing();
+                    }
                     closing_handoff::mark_closing(&close_control_root);
                 }
                 if let Some(viewer) = browser_dock::shell_window(&handle,"browser-dock") {
@@ -825,6 +889,9 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
     }).build(tauri::generate_context!())?;
     app.run(move |_, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(guard) = &exit_single_instance {
+                guard.mark_closing();
+            }
             state.stop();
             if !smoke && !native_test {
                 closing_handoff::clear_closing(&exit_control_root);

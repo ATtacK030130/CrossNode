@@ -208,8 +208,14 @@ impl BrowserDock {
         state.viewer_generation += 1;
         let generation = state.viewer_generation;
         let origin = self.owner_url.origin();
+        let bg = main
+            .theme()
+            .ok()
+            .map(crate::window_state::background_color_for_theme)
+            .unwrap_or(crate::window_state::DARK_BG);
         let viewer = WebviewWindowBuilder::new(app, VIEWER, WebviewUrl::External(url))
             .title("Crossnode · 工具").visible(false).focused(false)
+            .background_color(bg)
             .inner_size(panel_width, 800.0).min_inner_size(320.0, 320.0)
             .data_directory(self.data_directory.clone()).owner(main).map_err(error)?
             .initialization_script(bridge_script(VIEWER))
@@ -225,15 +231,25 @@ impl BrowserDock {
         register_shell(app,&viewer);
         let handle = app.clone();
         viewer.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                // Never block the window event thread while another command is
-                // waiting for WebView2 creation or a geometry update.
-                let handle = handle.clone();
-                std::thread::spawn(move || {
-                    let dock = handle.state::<BrowserDock>();
-                    let _ = dock.close_viewer(&handle, Some(generation));
-                });
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    // Never block the window event thread while another command is
+                    // waiting for WebView2 creation or a geometry update.
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        let dock = handle.state::<BrowserDock>();
+                        let _ = dock.close_viewer(&handle, Some(generation));
+                    });
+                }
+                tauri::WindowEvent::ThemeChanged(theme) => {
+                    if let Some(win) = shell_window(&handle, VIEWER) {
+                        let _ = win.set_background_color(Some(
+                            crate::window_state::background_color_for_theme(*theme),
+                        ));
+                    }
+                }
+                _ => {}
             }
         });
         let placed = (|| {
@@ -533,7 +549,7 @@ mod tests {
     #[test] fn restored_size_excludes_expansion_even_after_maximize_or_detach() {
         let original=base();let expanded=expansion(original,work(),480.0).unwrap();
         for maximized in [false,true] {
-            let normal=crate::window_state::SavedSize{width:f64::from(expanded.outer_width),height:f64::from(expanded.outer_height),maximized};
+            let normal=crate::window_state::SavedSize{width:f64::from(expanded.outer_width),height:f64::from(expanded.outer_height),maximized,theme:None};
             assert_eq!(preferred_size(Some((original,expanded)),normal),Some((1216.0,839.0)));
             assert_eq!(preferred_size(Some((original,expanded)),crate::window_state::SavedSize{width:normal.width-40.0,..normal}),None);
         }
