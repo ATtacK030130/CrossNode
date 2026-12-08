@@ -1713,7 +1713,8 @@
                   "codex",
                   "claude",
                   "dsh",
-                  "antigravity"
+                  "antigravity",
+                  "minimax"
                 ]
               },
               "model": {
@@ -4355,7 +4356,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -5122,7 +5124,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -6017,7 +6020,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -6803,7 +6807,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -7265,7 +7270,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -7806,7 +7812,8 @@
                             "claude",
                             "codex",
                             "dsh",
-                            "antigravity"
+                            "antigravity",
+                            "minimax"
                           ]
                         },
                         "permission_mode": {
@@ -8695,7 +8702,8 @@
                         "claude",
                         "codex",
                         "antigravity",
-                        "dsh"
+                        "dsh",
+                        "minimax"
                       ]
                     },
                     "node_id": {
@@ -8851,7 +8859,8 @@
                         "claude",
                         "codex",
                         "antigravity",
-                        "dsh"
+                        "dsh",
+                        "minimax"
                       ]
                     },
                     "node_id": {
@@ -10513,6 +10522,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1024
+                  },
+                  "remote_minimax": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
                   }
                 },
                 "required": [
@@ -10770,6 +10784,11 @@
                         "maxLength": 1024
                       },
                       "remote_dsh": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      "remote_minimax": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 1024
@@ -11431,7 +11450,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       }
                     },
@@ -11465,7 +11485,7 @@
                 ]
               },
               "providers": {
-                "maxItems": 4,
+                "maxItems": 5,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -11473,7 +11493,8 @@
                     "claude",
                     "codex",
                     "dsh",
-                    "antigravity"
+                    "antigravity",
+                    "minimax"
                   ]
                 }
               }
@@ -11684,10 +11705,11 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ],
                         "minItems": 1,
-                        "maxItems": 4,
+                        "maxItems": 5,
                         "type": "array",
                         "items": {
                           "type": "string",
@@ -11695,7 +11717,8 @@
                             "claude",
                             "codex",
                             "dsh",
-                            "antigravity"
+                            "antigravity",
+                            "minimax"
                           ]
                         }
                       },
@@ -12064,10 +12087,11 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ],
                             "minItems": 1,
-                            "maxItems": 4,
+                            "maxItems": 5,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -12075,7 +12099,8 @@
                                 "claude",
                                 "codex",
                                 "dsh",
-                                "antigravity"
+                                "antigravity",
+                                "minimax"
                               ]
                             }
                           },
@@ -12425,7 +12450,8 @@
                   "claude",
                   "codex",
                   "dsh",
-                  "antigravity"
+                  "antigravity",
+                  "minimax"
                 ]
               },
               "extension_ids": {
@@ -12563,7 +12589,7 @@
                   },
                   "providers": {
                     "default": [],
-                    "maxItems": 4,
+                    "maxItems": 5,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -12571,7 +12597,8 @@
                         "claude",
                         "codex",
                         "dsh",
-                        "antigravity"
+                        "antigravity",
+                        "minimax"
                       ]
                     }
                   }
@@ -12720,7 +12747,7 @@
                   },
                   "providers": {
                     "default": [],
-                    "maxItems": 4,
+                    "maxItems": 5,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -12728,7 +12755,8 @@
                         "claude",
                         "codex",
                         "dsh",
-                        "antigravity"
+                        "antigravity",
+                        "minimax"
                       ]
                     }
                   },
@@ -12778,7 +12806,7 @@
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               },
               "providers": {
-                "maxItems": 4,
+                "maxItems": 5,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -12786,7 +12814,8 @@
                     "claude",
                     "codex",
                     "dsh",
-                    "antigravity"
+                    "antigravity",
+                    "minimax"
                   ]
                 }
               }
@@ -13077,7 +13106,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       }
                     },
@@ -13317,7 +13347,8 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ]
                           }
                         },
@@ -14035,6 +14066,7 @@
                           "claude",
                           "dsh",
                           "antigravity",
+                          "minimax",
                           "default"
                         ]
                       },
@@ -14840,7 +14872,8 @@
                   "claude",
                   "codex",
                   "dsh",
-                  "antigravity"
+                  "antigravity",
+                  "minimax"
                 ]
               },
               "executable": {
@@ -14968,6 +15001,29 @@
                         "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                       },
                       "app_data_dir": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "minimax"
+                      },
+                      "data_dir": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                      },
+                      "profile": {
                         "type": "string",
                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                       }
@@ -15117,7 +15173,7 @@
             "properties": {
               "providers": {
                 "minItems": 1,
-                "maxItems": 4,
+                "maxItems": 5,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -15125,7 +15181,8 @@
                     "claude",
                     "codex",
                     "dsh",
-                    "antigravity"
+                    "antigravity",
+                    "minimax"
                   ]
                 }
               },
@@ -15183,7 +15240,7 @@
             "properties": {
               "providers": {
                 "minItems": 1,
-                "maxItems": 4,
+                "maxItems": 5,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -15191,7 +15248,8 @@
                     "claude",
                     "codex",
                     "dsh",
-                    "antigravity"
+                    "antigravity",
+                    "minimax"
                   ]
                 }
               },
@@ -15342,7 +15400,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -15470,6 +15529,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -15635,7 +15717,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -15763,6 +15846,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -15918,7 +16024,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -16046,6 +16153,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -16206,7 +16336,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -16334,6 +16465,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -16566,7 +16720,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -16694,6 +16849,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -16906,7 +17084,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -17034,6 +17213,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -17460,7 +17662,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "executable": {
@@ -17588,6 +17791,29 @@
                             "pattern": "^[^\\x00-\\x1f\\x7f]+$"
                           },
                           "app_data_dir": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "minimax"
+                          },
+                          "data_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "profile": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                           }
@@ -21223,6 +21449,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 1024
+              },
+              "remote_minimax": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
               }
             },
             "required": [
@@ -21322,6 +21553,11 @@
                 "maxLength": 1024
               },
               "remote_dsh": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "remote_minimax": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 1024
@@ -21898,7 +22134,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -21999,7 +22236,8 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ]
                           },
                           "permission_mode": {
@@ -22109,7 +22347,8 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ]
                           },
                           "permission_mode": {
@@ -22258,6 +22497,31 @@
                     },
                     "required": [
                       "session_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "materialized_fork": {
+                    "type": "object",
+                    "properties": {
+                      "source_session_id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+                      },
+                      "native_session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "runtime_directory": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      }
+                    },
+                    "required": [
+                      "source_session_id",
+                      "native_session_id",
+                      "runtime_directory"
                     ],
                     "additionalProperties": false
                   },
@@ -22483,7 +22747,8 @@
                       "claude",
                       "codex",
                       "dsh",
-                      "antigravity"
+                      "antigravity",
+                      "minimax"
                     ]
                   },
                   "prompt": {
@@ -22510,7 +22775,8 @@
                           "claude",
                           "codex",
                           "dsh",
-                          "antigravity"
+                          "antigravity",
+                          "minimax"
                         ]
                       },
                       "permission_mode": {
@@ -22611,7 +22877,8 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ]
                           },
                           "permission_mode": {
@@ -22721,7 +22988,8 @@
                               "claude",
                               "codex",
                               "dsh",
-                              "antigravity"
+                              "antigravity",
+                              "minimax"
                             ]
                           },
                           "permission_mode": {
@@ -22875,6 +23143,31 @@
                     },
                     "required": [
                       "session_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "materialized_fork": {
+                    "type": "object",
+                    "properties": {
+                      "source_session_id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+                      },
+                      "native_session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "runtime_directory": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      }
+                    },
+                    "required": [
+                      "source_session_id",
+                      "native_session_id",
+                      "runtime_directory"
                     ],
                     "additionalProperties": false
                   },

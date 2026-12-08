@@ -8,7 +8,7 @@ import { Icon } from './ui-icons.tsx';
 import { ProviderMark } from './ui-provider-mark.tsx';
 import './styles-extensions.css';
 
-export const AGENT_PROVIDERS = ['claude', 'codex', 'dsh', 'antigravity'] as const;
+export const AGENT_PROVIDERS = ['claude', 'codex', 'dsh', 'antigravity', 'minimax'] as const;
 export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
 
 type ExtensionRecord = Data<'extensions.list'>[number];
@@ -513,8 +513,8 @@ export function LocalExtensionImportDialog({
         !filteredSkills.length ? (
           <Empty title={agentT('未在本机发现 Skill', 'No local Skills found')}>
             {agentT(
-              '已扫描 ~/.agents/skills、Claude Code、Codex、DeepSeek Harness、Antigravity 与当前项目目录。',
-              'Scanned ~/.agents/skills, Claude Code, Codex, DeepSeek Harness, Antigravity, and the active project.',
+              '已扫描 ~/.agents/skills、Claude Code、Codex、DeepSeek Harness、Antigravity、MiniMax 与当前项目目录。',
+              'Scanned ~/.agents/skills, Claude Code, Codex, DeepSeek Harness, Antigravity, MiniMax, and the active project.',
             )}
           </Empty>
         ) : (
@@ -540,8 +540,8 @@ export function LocalExtensionImportDialog({
         !filteredMcps.length ? (
           <Empty title={agentT('未在本机发现 MCP 配置', 'No local MCP configs found')}>
             {agentT(
-              '已扫描 Claude Code (~/.claude.json)、Codex (~/.codex/config.toml)、Antigravity、Cursor 与项目 .mcp.json。也可以切换到「粘贴 MCP JSON」导入。',
-              'Scanned Claude Code, Codex, Antigravity, Cursor, and project .mcp.json. You can also switch to Paste MCP JSON.',
+              '已扫描 Claude Code (~/.claude.json)、Codex (~/.codex/config.toml)、Antigravity、MiniMax、Cursor 与项目 .mcp.json。也可以切换到「粘贴 MCP JSON」导入。',
+              'Scanned Claude Code, Codex, Antigravity, MiniMax, Cursor, and project .mcp.json. You can also switch to Paste MCP JSON.',
             )}
           </Empty>
         ) : (

@@ -1,5 +1,5 @@
 import { t as tr, getLocale, useLocale as useChatLocale } from './lib-i18n.ts';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { read, mutate, type Params, type Data } from "./lib-api.ts";
 import { Button, Field, ErrorNote, useAction } from "./ui-kit.tsx";
 import { useResource } from "./lib-hooks.ts";
@@ -37,6 +37,50 @@ export function effortName(
 
 const catalogCache = sharedModelCatalogCache as unknown as ModelCatalogCache<Catalog>;
 export { invalidateModelCatalogs, handleModelCatalogEvent };
+
+/** Strip synthetic `'default'` stops (e.g. older cached MiniMax catalogs) so only real levels appear. */
+function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
+  if (!catalog) return null;
+  const hasSyntheticDefault =
+    catalog.current_reasoning_effort?.toLowerCase() === 'default' ||
+    catalog.models.some(
+      (m) =>
+        m.default_reasoning_effort?.toLowerCase() === 'default' ||
+        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default'),
+    );
+  if (!hasSyntheticDefault) return catalog;
+  const pickDefault = (
+    efforts: ReadonlyArray<{ id: string; name: string }>,
+    candidate: string | null | undefined,
+  ): string | null => {
+    if (candidate && candidate.toLowerCase() !== 'default' && efforts.some((e) => e.id === candidate)) {
+      return candidate;
+    }
+    if (!efforts.length) return null;
+    return (
+      efforts.find((e) => e.id === 'high')?.id ??
+      efforts.find((e) => e.id === 'medium')?.id ??
+      efforts[Math.floor(efforts.length / 2)]!.id
+    );
+  };
+  const models = catalog.models.map((m) => {
+    const efforts = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const nextDefault = pickDefault(efforts, m.default_reasoning_effort);
+    if (efforts.length === m.reasoning_efforts.length && nextDefault === m.default_reasoning_effort) {
+      return m;
+    }
+    return { ...m, reasoning_efforts: efforts, default_reasoning_effort: nextDefault };
+  });
+  const activeModel =
+    models.find((m) => m.id === catalog.current_model) ??
+    models.find((m) => m.is_default) ??
+    models[0];
+  const currentEffort =
+    catalog.current_reasoning_effort?.toLowerCase() === 'default'
+      ? (activeModel?.default_reasoning_effort ?? null)
+      : catalog.current_reasoning_effort;
+  return { ...catalog, models, current_reasoning_effort: currentEffort };
+}
 
 function catalogError(value: Catalog): string {
   const reason = value.reason ?? value.cache?.refresh_error;
@@ -200,8 +244,10 @@ export function useModelCatalog(
           error: "",
           loading: false,
         };
+  const rawCatalog = (cache ? catalogCache.peek(key)?.value : null) ?? current.catalog;
+  const normalizedCatalog = useMemo(() => normalizeCatalogEfforts(rawCatalog), [rawCatalog]);
   return {
-    catalog: (cache ? catalogCache.peek(key)?.value : null) ?? current.catalog,
+    catalog: normalizedCatalog,
     error: current.error || (cache && catalogCache.peek(key)?.value?.cache?.refresh_error
       ? catalogError(catalogCache.peek(key)!.value) : ''),
     loading: current.loading,

@@ -89,6 +89,10 @@
 :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
   --agent-dot: #6d4ee0;
 }
+/* MiniMax: coral-magenta brand accent. */
+:is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+  --agent-dot: #eb2c6b;
+}
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
   --agent-dot: #3fcf9f;
 }
@@ -97,6 +101,9 @@
 }
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
   --agent-dot: #b49cff;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+  --agent-dot: #ff5c93;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
@@ -107,6 +114,9 @@
   }
   :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
     --agent-dot: #b49cff;
+  }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+    --agent-dot: #ff5c93;
   }
 }
 .status-dot {

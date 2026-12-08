@@ -1,6 +1,6 @@
 export interface DiscoveryRequest {
   node_id: string;
-  providers?: ('claude' | 'codex' | 'dsh' | 'antigravity')[];
+  providers?: ('claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax')[];
   additional_directories?: string[];
   search?: 'standard' | 'expanded';
   refresh?: boolean;

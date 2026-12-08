@@ -115,6 +115,7 @@ import type { CallMainSegmentApi, CallMentionSource } from '../ui-call-mention.t
 import { CompactTurn, ConversationControls } from '../ui-session-controls.tsx';
 import { ClaudeAccount } from '../ui-claude-account.tsx';
 import { AntigravityAccount } from '../ui-antigravity-account.tsx';
+import { MinimaxAccount } from '../ui-minimax-account.tsx';
 import { AntigravityReloginBanner } from '../ui-antigravity-relogin.tsx';
 import { modelCatalogLookupProfile } from '../lib-model-catalog-profile.ts';
 import { goalReplyOutput, goalReplyText } from '../lib-goal-presentation.ts';
@@ -159,6 +160,7 @@ const ClawdLaptop = lazyOptional(async () => ({ default: (await import('../ui-cl
 const CodexTibo = lazyOptional(async () => ({ default: (await import('../ui-codex-tibo.tsx')).CodexTibo }));
 const DeepseekWhale = lazyOptional(async () => ({ default: (await import('../ui-deepseek-whale.tsx')).DeepseekWhale }));
 const AntigravityCat = lazyOptional(async () => ({ default: (await import('../ui-antigravity-cat.tsx')).AntigravityCat }));
+const MinimaxWaveMascot = lazyOptional(async () => ({ default: (await import('../ui-minimax-wave.tsx')).MinimaxWaveMascot }));
 // Multi-agent call UI loads on demand so 1-on-1 chats open faster.
 const CallAgentPicker = lazyView(
   async () => ({ default: (await import('../ui-agent-call.tsx')).CallAgentPicker }),
@@ -3177,7 +3179,9 @@ export function ConversationDetail({
               ? <ClaudeAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} provider={c.agent_profile.provider==='codex'?'codex':'claude'}/>
               : c.agent_profile.provider === 'antigravity'
                 ? <AntigravityAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} isLocal={c.agent_profile.node_id === 'local'} onRelogin={() => setAntigravityReloginOpen(true)} />
-                : undefined
+                : c.agent_profile.provider === 'minimax'
+                  ? <MinimaxAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} nodeId={c.agent_profile.node_id} turn={latestTurn && `${latestTurn.id}:${latestTurn.status}`} />
+                  : undefined
             : undefined}
           provider={currentTurn?.session?.provider ?? c.agent_profile?.provider}
           name={agentName}
@@ -4359,7 +4363,9 @@ export function ConversationDetail({
                             ? <CodexTibo />
                             : c.agent_profile?.provider === 'antigravity'
                               ? <AntigravityCat />
-                              : null
+                              : c.agent_profile?.provider === 'minimax'
+                                ? <MinimaxWaveMascot />
+                                : null
                   }
                 attachmentLimits={attachmentLimitsForProvider(
                   c.agent_profile?.provider,

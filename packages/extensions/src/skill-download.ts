@@ -709,7 +709,7 @@ async function ready(
         /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/.test(declaredVersion)
           ? declaredVersion
           : `import-${digest.slice(0, 12)}`),
-      providers: ['claude', 'codex', 'dsh', 'antigravity'],
+      providers: ['claude', 'codex', 'dsh', 'antigravity', 'minimax'],
       required_mcp_ids: [],
     },
     files,

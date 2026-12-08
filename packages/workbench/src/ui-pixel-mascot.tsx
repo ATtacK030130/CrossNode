@@ -1,9 +1,9 @@
 import { Avatar } from './ui-avatar.tsx';
 
 /**
- * Pixel-art faces for called agents: Clawd (Claude), the Codex cloud, the Antigravity arch and
- * the DeepSeek whale. Each sprite is a square colour grid rasterised once into a hard-edged
- * 320px PNG, so it stays crisp when shown large and downsamples cleanly at 20px.
+ * Pixel-art faces for called agents: Clawd (Claude), the Codex cloud, the Antigravity arch,
+ * the DeepSeek whale, and the MiniMax waveform M. Each sprite is a square colour grid rasterised
+ * once into a hard-edged 320px PNG, so it stays crisp when shown large and downsamples cleanly at 20px.
  */
 
 type Grid = (string | null)[][];
@@ -114,6 +114,33 @@ const SPRITES: Record<string, () => Grid> = {
       '...###..........########........', '...####.........#######.........', '....###....###...######.........', '.....####...###...#####.........', '......###########..######.......',
       '.......############.............', '.........########...............', '................................',
     ], () => '#4d6bfe'),
+  // MiniMax: crisp 20×20 continuous waveform M emblem in the brand coral-magenta → tangerine gradient.
+  minimax: () =>
+    fromMask([
+      '....................',
+      '....................',
+      '.....###....###.....',
+      '....#####..#####....',
+      '....##.##..##.##....',
+      '....##.##..##.##....',
+      '..####.##..##.####..',
+      '.#####.##..##.#####.',
+      '.##.##.##..##.##.##.',
+      '.##.##.##..##.##.##.',
+      '.##.##.##..##.##.##.',
+      '.##.##.##..##.##.##.',
+      '.##.##.##..##.##.##.',
+      '.###...##..##...###.',
+      '..##...######...##..',
+      '.......######.......',
+      '........####........',
+      '....................',
+      '....................',
+      '....................',
+    ], (x, y) => {
+      const base = mix('#eb2c6b', '#fb5a45', band((x - 1) / 17, 6));
+      return y <= 3 ? mix(base, '#ff9bb3', 0.22) : base;
+    }),
 };
 
 const urls = new Map<string, string>();

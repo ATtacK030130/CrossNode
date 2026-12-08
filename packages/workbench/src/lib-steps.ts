@@ -877,7 +877,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     const payload = isRec(event.payload) ? event.payload : {};
     const native: Rec = isRec(payload.native) ? payload.native : {};
     const id = 'e' + event.sequence;
-    if (provider === 'antigravity' && native.method === 'session/update') {
+    if ((provider === 'antigravity' || provider === 'minimax') && native.method === 'session/update') {
       const params = isRec(native.params) ? native.params : {};
       const update = isRec(params.update) ? params.update : {};
       if (native.crossnode?.replay === true) continue;
@@ -912,7 +912,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       const input = payload.input;
       const result = payload.result;
       const imageReceipt = tool === 'images_read' ? toolReceiptImages(payload.projection) : undefined;
-      if (imageReceipt && provider === 'antigravity') {
+      if (imageReceipt && (provider === 'antigravity' || provider === 'minimax')) {
         // ACP does not expose MCP image blocks or this transport's request ID.
         // Display only the Host's actual returned bytes; never guess a native call by path.
         const step = addTool('host:' + imageReceipt.receiptId, tool, input);

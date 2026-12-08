@@ -21,6 +21,7 @@ import { RuntimeBridgeGate } from './runtime-bridge-gate.ts';
 import { runtimeConfigurationSnapshot } from './runtime-config-stamp.ts';
 import { claudeCatalogScopeStamp, readResidentClaudeCatalog, codexCatalogScopeStamp, readResidentCodexCatalog } from './resident-model-catalog.ts';
 import { buildAntigravityResidentCatalog } from './antigravity-model-catalog.ts';
+import { buildMinimaxResidentCatalog } from './minimax-model-catalog.ts';
 import { nativeTitleEvent } from './native-title.ts';
 import type { CodexConfigurationEvidence } from './codex-config-scope.ts';
 import type { ModelCatalog } from './model-catalog.ts';
@@ -101,7 +102,7 @@ const commandSchema = z
     id: commandIdSchema,
     input: z
       .object({
-        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity']),
+        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity', 'minimax']),
         executable: z.string().min(1),
         executable_args: z.array(z.string()).max(10).default([]),
         mcp_config: absolutePath,
@@ -592,6 +593,33 @@ async function create(
     });
     return createdRuntime;
   }
+  if (input.provider === 'minimax') {
+    if (preparing)
+      throw Object.assign(new Error('MiniMax ACP prewarm is unavailable.'), { code: 'AGENT_PLATFORM_UNSUPPORTED' });
+    const { createMinimaxRuntime } = await import('./minimax-runtime.ts');
+    if (base.nativeConfig && base.nativeConfig.kind !== 'minimax')
+      throw Object.assign(new Error('MiniMax requires its own native configuration reference.'), { code: 'INVALID_CONFIG' });
+    return createMinimaxRuntime({
+      ...base,
+      nativeConfig: base.nativeConfig,
+      mcpConfig: bridgeGate.mcpConfig,
+      env: environment,
+      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      onSessionInfo: (info) => {
+        if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
+        const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
+        if (!title) return;
+        write({
+          type: 'crossnode.runtime.native_title',
+          lease: bootstrap.control_lease,
+          id: dashboardSessionId,
+          native_session_id: title.native_session_id,
+          title: title.title,
+          native_title_source: 'provider',
+        });
+      },
+    });
+  }
   const createRuntime = preparing
     ? (await import('./claude-sdk-runtime.ts')).prepareClaudeSdkRuntime
     : (await import('./claude-runtime.ts')).createClaudeRuntime;
@@ -739,6 +767,30 @@ async function execute(command: Command): Promise<void> {
       });
       seedInitializedCatalog(command.id);
     }
+    if (
+      command.input.provider === 'minimax' &&
+      event.method === 'crossnode/minimax' &&
+      (event.params?.event === 'turn_started' || event.params?.event === 'session_started')
+    ) {
+      if (
+        !command.input.control &&
+        typeof event.params.sessionId === 'string' &&
+        event.params.sessionId.length > 0 &&
+        typeof event.params.nativeInputId === 'string' &&
+        event.params.nativeInputId.length > 0
+      ) {
+        emitNative({
+          method: 'crossnode/promptAnchor',
+          params: {
+            provider: 'minimax',
+            native_session_id: event.params.sessionId,
+            message_id: event.params.nativeInputId,
+            prompt_sha256: 'sha256:' + createHash('sha256').update(command.input.prompt).digest('hex'),
+          },
+        });
+      }
+      seedInitializedCatalog(command.id);
+    }
     // An SDK spare has no session metadata before claim(). Its first confirmed
     // input anchor is a natural point to collect the now-initialized directory.
     if (event.method === 'crossnode/promptAnchor') seedInitializedCatalog(command.id);
@@ -826,6 +878,16 @@ async function execute(command: Command): Promise<void> {
           const current=await runtimeConfigurationSnapshot(catalogInput).catch(()=>null);
           if(!current||current.stamp!==stamp||runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
           return buildAntigravityResidentCatalog(owner.nativeSession);
+        };
+        seedInitializedCatalog(command.id);
+        return;
+      }
+      if(command.input.provider==='minimax') {
+        catalogReader=async()=>{
+          if(runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          const current=await runtimeConfigurationSnapshot(catalogInput).catch(()=>null);
+          if(!current||current.stamp!==stamp||runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          return buildMinimaxResidentCatalog(owner.nativeSession);
         };
         seedInitializedCatalog(command.id);
         return;
@@ -954,6 +1016,28 @@ async function execute(command: Command): Promise<void> {
         });
       }
     }
+    if (command.input.provider === 'minimax' && runtime?.alive && runtime.configureTurn &&
+        !command.input.fork && runtimeStamp !== nextStamp && runtimeInferenceInvariant === nextInvariant &&
+        runtime.sessionId && command.input.resume === runtime.sessionId) {
+      catalogReader = undefined;
+      const configured = await runtime.configureTurn({
+        model: command.input.model,
+        reasoningEffort: command.input.runtime?.reasoning_effort,
+        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+      }, abort.signal).catch(() => false);
+      abort.signal.throwIfAborted();
+      const after = await runtimeConfigurationSnapshot(command.input);
+      if (after.stamp !== nextStamp)
+        throw Object.assign(new Error('MiniMax configuration changed during inference preparation.'), { code: 'NATIVE_CONFIGURATION_CHANGED' });
+      if (configured && runtime.alive) {
+        runtimeStamp = nextStamp;
+        bindCatalog(runtime, nextStamp, 'minimax');
+        emit({
+          method: 'crossnode/runtimeDecision',
+          params: { decision: 'reconfigure', provider: 'minimax', reason: 'inference_settings_changed' },
+        });
+      }
+    }
     if (command.input.provider === 'dsh' && runtime?.alive && runtime.configureTurn &&
         !command.input.fork && runtimeStamp !== nextStamp && runtimeInferenceInvariant === nextInvariant &&
         runtime.sessionId && command.input.resume === runtime.sessionId) {
@@ -1024,6 +1108,9 @@ async function execute(command: Command): Promise<void> {
       if (command.input.provider === 'antigravity') {
         bindCatalog(runtime, nextStamp, 'antigravity');
       }
+      if (command.input.provider === 'minimax') {
+        bindCatalog(runtime, nextStamp, 'minimax');
+      }
     }
     runtimeStamp = nextStamp;
     runtimeInferenceInvariant = nextInvariant;
@@ -1055,8 +1142,8 @@ async function execute(command: Command): Promise<void> {
         typeof runtime.capabilities === 'function'
           ? await runtime.capabilities()
           : runtime.capabilities;
-      // ACP command announcements are asynchronous. Antigravity's control method owns its preflight.
-      if (command.input.control ? !runtime.control || (command.input.provider !== 'antigravity' && !caps?.compact) : !caps?.plan)
+      // ACP command announcements are asynchronous. Antigravity and MiniMax control methods own their preflight.
+      if (command.input.control ? !runtime.control || (command.input.provider !== 'antigravity' && command.input.provider !== 'minimax' && !caps?.compact) : !caps?.plan)
         throw Object.assign(
           new Error('This installed Agent version does not expose the requested session control.'),
           { code: 'SESSION_CONTROL_UNSUPPORTED' },
@@ -1065,7 +1152,7 @@ async function execute(command: Command): Promise<void> {
     // Claude confirms the actual stdin boundary after image/permission preflight.
     // Other adapters retain their conservative delivery accounting until they
     // expose the same boundary; no accepted user prompt is automatically replayed.
-    submitted = !['claude', 'codex', 'antigravity'].includes(command.input.provider);
+    submitted = !['claude', 'codex', 'antigravity', 'minimax'].includes(command.input.provider);
     // Ensure a reused resident CLI has observed the refreshed MCP tool catalog
     // before admitting the next prompt (bounded by a short timeout fallback).
     if (reusedRuntime && !command.input.control && command.input.provider !== 'codex') {
@@ -1220,7 +1307,7 @@ const commandChanges = new RuntimeDirectorySignal(bootstrap.runtime_directory, [
 write({
   type: 'crossnode.runtime.ready',
   ...(bootstrap.protocol_version === 3
-    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, claude_initial_context:true, idle_retirement:true, quota_read: true }
+    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, claude_initial_context:true, idle_retirement:true, quota_read: true }
     : {}),
 });
 controls?.start();

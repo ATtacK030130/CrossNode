@@ -119,7 +119,9 @@ export function AgentLoaderEditor({
         ? node?.remote_codex
         : provider === "dsh"
           ? node?.remote_dsh
-          : undefined;
+          : provider === "minimax"
+            ? node?.remote_minimax
+            : undefined;
   // Only execution inputs may reload the Agent; the display name is independent.
   const identity = JSON.stringify({
     provider,

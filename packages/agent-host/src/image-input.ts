@@ -58,8 +58,14 @@ const defaultProviderImageLimits: AgentImageLimits = {
   maxMessageImageBytes: attachmentTransportLimits.imageTotalBytes,
   mediaTypes: rasterMediaTypes,
 };
-export const agentImageLimits: Record<'dsh' | 'codex' | 'claude' | 'antigravity', AgentImageLimits> = {
+export const agentImageLimits: Record<'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax', AgentImageLimits> = {
   antigravity: defaultProviderImageLimits,
+  minimax: {
+    maxImages: 20,
+    maxImageBytes: 20 * 1024 * 1024,
+    maxMessageImageBytes: 100 * 1024 * 1024,
+    mediaTypes: rasterMediaTypes,
+  },
   dsh: defaultProviderImageLimits,
   codex: defaultProviderImageLimits,
   claude: defaultProviderImageLimits,
@@ -154,16 +160,16 @@ function verifyCanonicalBase64Image(
   return decodedBytes;
 }
 
-export function imageLimitsForProvider(provider: 'dsh' | 'codex' | 'claude' | 'antigravity'): AgentImageLimits {
+export function imageLimitsForProvider(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax'): AgentImageLimits {
   return agentImageLimits[provider];
 }
 
-export function attachmentLimitSources(provider: 'dsh' | 'codex' | 'claude' | 'antigravity') {
+export function attachmentLimitSources(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax') {
   const limits = imageLimitsForProvider(provider);
   const agent = limits;
   return { agent, transport: attachmentTransportLimits };
 }
-export function effectiveAttachmentLimits(provider: 'dsh' | 'codex' | 'claude' | 'antigravity') {
+export function effectiveAttachmentLimits(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax') {
   const native = imageLimitsForProvider(provider);
   return {
     count: attachmentTransportLimits.count,

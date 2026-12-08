@@ -1,8 +1,8 @@
 import type { AgentProvider } from '../../agent-host/src/profile.ts';
 import type { NodeConfig } from './nodes.ts';
 
-export type ProviderRemoteExecutableField = 'remote_claude' | 'remote_codex' | 'remote_dsh';
-export type ProviderAccountProbeSource = 'claude_auth_status' | 'codex_account_read' | 'antigravity_acp';
+export type ProviderRemoteExecutableField = 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax';
+export type ProviderAccountProbeSource = 'claude_auth_status' | 'codex_account_read' | 'antigravity_acp' | 'minimax_acp';
 export type ProviderPlatform = 'linux' | 'darwin' | 'win32';
 export type ProviderNativeForkScope = 'turn_cut' | 'head_only' | 'unsupported';
 
@@ -144,6 +144,31 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
       notes: 'Fuses ACP invoke_subagent/send_message/manage_subagents with brain/ subagent metadata and transcript steps, supports per-child session/cancel, cold-resume continuity, fail-closed PreToolUse MCP allowlist, and image-generator observation; Gemini CLI and Antigravity Python SDK are archive-only references.',
     }),
   }),
+  minimax: Object.freeze({
+    provider: 'minimax',
+    supported_platforms: Object.freeze(['linux', 'darwin', 'win32'] as const),
+    native_web_search: 'unsupported',
+    live_inference_update: true,
+    idle_retirement: true,
+    prompt_anchor_receipt: true,
+    native_fork: false,
+    native_fork_scope: 'unsupported',
+    native_compact: true,
+    native_goal: false,
+    native_interjection: true,
+    max_turns_enforced: false,
+    requires_exclusive_home: false,
+    dsh_restrictions: Object.freeze([] as const),
+    account_probe_source: 'minimax_acp',
+    remote_executable_field: 'remote_minimax',
+    subagents: Object.freeze({
+      status: 'pending_runtime_verification',
+      runtime_surface: 'MiniMax Code CLI ACP',
+      per_task_stop: false,
+      native_attempt_tracking: false,
+      notes: 'ACP session transport wired; native subagent runtime tracking pending CLI verification.',
+    }),
+  }),
 });
 
 export function providerCapabilities(provider: AgentProvider): Readonly<ProviderCapabilitySnapshot> {
@@ -170,7 +195,7 @@ export function providerSupportsPlatform(
 
 export function resolveRemoteProviderExecutable(
   provider: AgentProvider,
-  node: Pick<NodeConfig, 'remote_claude' | 'remote_codex' | 'remote_dsh'> | null | undefined,
+  node: Pick<NodeConfig, 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax'> | null | undefined,
 ): string | undefined {
   const field = PROVIDER_CAPABILITIES[provider].remote_executable_field;
   return field && node ? node[field] : undefined;

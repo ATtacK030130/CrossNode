@@ -23,7 +23,7 @@ export type UsageLimitAutoContinueState =
 export interface ConversationUsageLimitContinueState {
   /** Failed turn / session ID that triggered the usage-limit cut. */
   source_session_id: string;
-  /** Provider identifier ('claude' | 'codex' | 'antigravity' | 'dsh' | ...). */
+  /** Provider identifier ('claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | ...). */
   provider: string;
   state: UsageLimitAutoContinueState;
   window: UsageLimitWindow | null;
@@ -66,6 +66,7 @@ export const USAGE_LIMIT_ERROR_CODES = new Set([
   'CLAUDE_RATE_LIMITED',
   'CODEX_USAGE_LIMIT',
   'ANTIGRAVITY_RATE_LIMITED',
+  'MINIMAX_RATE_LIMITED',
   'RATE_LIMIT',
 ]);
 

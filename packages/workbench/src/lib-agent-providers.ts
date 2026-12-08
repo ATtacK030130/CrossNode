@@ -15,6 +15,7 @@ export const agentProviderOptions: readonly AgentProviderOption[] = [
   { id: 'antigravity', label: 'Antigravity', vendor: 'Google', aliases: ['agy', 'antigravity'], badge: 'AG' },
   { id: 'codex', label: 'Codex', vendor: 'OpenAI', aliases: ['codex', 'openai', 'gpt'], badge: 'CX' },
   { id: 'dsh', label: 'DeepSeek Harness', vendor: 'DeepSeek', aliases: ['dsh', 'ds', 'deepseek', 'deepseekharness'], badge: 'DS' },
+  { id: 'minimax', label: 'MiniMax', vendor: 'MiniMax', aliases: ['minimax', 'mcode', 'mm', 'minimax-code'], badge: 'MM' },
 ];
 
 const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase().replace(/[\s_-]+/g, '');

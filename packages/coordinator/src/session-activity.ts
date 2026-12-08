@@ -232,11 +232,11 @@ export function nativeSessionActivity(
   )
     return activityHint('waiting_model');
   if (kind === 'message.delta') return activityHint('responding');
-  if (provider === 'antigravity') {
+  if (provider === 'antigravity' || provider === 'minimax') {
     if (native.crossnode?.replay === true) return;
     if (kind === 'reasoning.delta') return activityHint('thinking');
     if (
-      native.method === 'crossnode/antigravity' &&
+      (native.method === 'crossnode/antigravity' || native.method === 'crossnode/minimax') &&
       (params.event === 'awaiting_subagents' || params.event === 'awaiting_generated_images')
     )
       return activityHint('finishing', 'lifecycle');

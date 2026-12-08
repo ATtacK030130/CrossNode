@@ -116,7 +116,7 @@ export function classifySessionInterruption(
 function nativeReadOnly(provider: string, name: unknown): boolean {
   if (typeof name !== 'string') return false;
   if (name.startsWith('mcp__crossnode__')) return readOnlyOperations.has(name.slice(16));
-  if (provider === 'antigravity' && name.startsWith('mcp_crossnode_'))
+  if ((provider === 'antigravity' || provider === 'minimax') && name.startsWith('mcp_crossnode_'))
     return readOnlyOperations.has(name.slice(14));
   if (provider === 'codex' && name.startsWith('crossnode_'))
     return readOnlyOperations.has(name.slice(10));
@@ -199,7 +199,10 @@ export function deriveNativeRecoveryEffects(
       else begin(scope, params.native_id, 'subagent');
       continue;
     }
-    if (provider === 'antigravity' && native.method === 'crossnode/antigravity') {
+    if (
+      (provider === 'antigravity' && native.method === 'crossnode/antigravity') ||
+      (provider === 'minimax' && native.method === 'crossnode/minimax')
+    ) {
       if (
         ['native_permission_blocked', 'native_permission_cancelled'].includes(String(params.event))
       ) {
@@ -211,7 +214,7 @@ export function deriveNativeRecoveryEffects(
       }
       continue;
     }
-    if (provider === 'antigravity' && native.method === 'session/update') {
+    if ((provider === 'antigravity' || provider === 'minimax') && native.method === 'session/update') {
       if (native.crossnode?.replay === true) continue;
       const update = params.update;
       if (!object(update)) return 'unconfirmed';
@@ -286,7 +289,7 @@ export function deriveNativeRecoveryEffects(
   return pending.size ? 'read_only' : 'settled';
 }
 
-const providers = new Set(['codex', 'claude', 'dsh', 'antigravity']);
+const providers = new Set(['codex', 'claude', 'dsh', 'antigravity', 'minimax']);
 const interruptions = new Set([
   'host_restart',
   'runtime_transport_lost',

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from './lib-i18n.ts';
 import { formatClaudeDuration, formatClaudeTokens } from './lib-claude-spinner.ts';
 import {
   CODEX_SPINNER_VERBS,
   DSH_SPINNER_VERBS,
+  MINIMAX_SPINNER_VERBS,
   resolveProviderSpinnerText,
   spinnerShape,
   type ProviderTurnTokens,
@@ -179,7 +180,55 @@ function useTokenReadout(tokens: ProviderTurnTokens | undefined, seed: string, r
   return arrow ? `${arrow} ${formatClaudeTokens(displayed)}` : null;
 }
 
-function SpinnerLine({ provider, glyph, text, meta }: { provider: 'codex' | 'dsh'; glyph: ReactNode; text: string; meta: string | null }) {
+const MINIMAX_WAVE_BARS: ReadonlyArray<{ x: number; y: number; h: number }> = [
+  { x: 1.6, y: 7.0, h: 6.0 },
+  { x: 5.0, y: 4.0, h: 12.0 },
+  { x: 8.4, y: 1.5, h: 17.0 },
+  { x: 11.8, y: 5.0, h: 10.0 },
+  { x: 15.2, y: 1.5, h: 17.0 },
+  { x: 18.6, y: 4.0, h: 12.0 },
+  { x: 22.0, y: 7.0, h: 6.0 },
+];
+
+/** MiniMax: a 7-bar coral-magenta-to-orange waveform emblem echoing the official M wave,
+ *  animated distinctly across think / read / run / edit / reply phases. */
+function MinimaxWaveGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+  const gradId = `pv-mm-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return (
+    <svg
+      className="pv-minimax-wave"
+      data-shape={shape}
+      data-reduced={reducedMotion ? '1' : undefined}
+      width="26"
+      height="20"
+      viewBox="0 0 26 20"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="30%" x2="100%" y2="70%">
+          <stop className="pv-mm-stop-start" offset="0%" stopColor="#EB2C6B" />
+          <stop className="pv-mm-stop-mid" offset="52%" stopColor="#F4425B" />
+          <stop className="pv-mm-stop-end" offset="100%" stopColor="#FB5A45" />
+        </linearGradient>
+      </defs>
+      {MINIMAX_WAVE_BARS.map((bar, index) => (
+        <rect
+          key={index}
+          className="pv-mm-bar"
+          x={bar.x}
+          y={bar.y}
+          width="2.4"
+          height={bar.h}
+          rx="1.2"
+          fill={`url(#${gradId})`}
+        />
+      ))}
+    </svg>
+  );
+}
+
+function SpinnerLine({ provider, glyph, text, meta }: { provider: 'codex' | 'dsh' | 'minimax'; glyph: ReactNode; text: string; meta: string | null }) {
   return (
     <div className="pv-spinner" data-provider={provider} role="status" aria-live="polite">
       {glyph}
@@ -219,6 +268,22 @@ export function DshLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed 
       glyph={<HalftoneWhale shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
       text={resolveProviderSpinnerText(DSH_SPINNER_VERBS, seed, activity)}
       meta={meta}
+    />
+  );
+}
+
+export function MinimaxLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
+  useLocale();
+  const reducedMotion = useReducedMotion();
+  const elapsed = useElapsedSeconds(startedAt);
+  const readout = useTokenReadout(tokens, seed, reducedMotion);
+  const meta = [hideElapsed ? null : formatClaudeDuration(elapsed), readout].filter(Boolean).join(' · ');
+  return (
+    <SpinnerLine
+      provider="minimax"
+      glyph={<MinimaxWaveGlyph shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
+      text={resolveProviderSpinnerText(MINIMAX_SPINNER_VERBS, seed, activity)}
+      meta={meta || null}
     />
   );
 }

@@ -13,7 +13,8 @@
         "claude",
         "codex",
         "dsh",
-        "antigravity"
+        "antigravity",
+        "minimax"
       ]
     },
     "native_tool": {

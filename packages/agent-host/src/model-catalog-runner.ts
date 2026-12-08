@@ -12,7 +12,11 @@ try {
     JSON.stringify(
       await readLocalModelCatalog(
         { ...profile, executable },
-        profile.provider === 'antigravity' ? 22000 : 15000,
+        profile.provider === 'antigravity'
+          ? 22000
+          : profile.provider === 'minimax'
+            ? 25000
+            : 15000,
       ),
     ),
   );

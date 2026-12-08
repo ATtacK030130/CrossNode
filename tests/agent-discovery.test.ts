@@ -95,6 +95,7 @@ test('Local Agent discovery finds native files and npm shims without executing o
       ['codex', true, false],
       ['dsh', false, true],
       ['antigravity', false, true],
+      ['minimax', false, true],
     ],
   );
 });

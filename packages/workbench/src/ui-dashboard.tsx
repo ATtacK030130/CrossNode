@@ -157,6 +157,7 @@ const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   dsh: 'DeepSeek',
+  minimax: 'MiniMax',
 };
 
 /** Initial-context wording names the conversation's own agent instead of assuming Claude. */

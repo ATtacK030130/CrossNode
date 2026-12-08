@@ -1,5 +1,5 @@
-/* Live status line for Codex (an ink point that reshapes with the work) and DeepSeek (a halftone
-   whale in the deepseek.com blues). */
+/* Live status line for Codex (an ink point that reshapes with the work), DeepSeek (a halftone
+   whale in the deepseek.com blues), and MiniMax (a 7-bar coral-magenta-to-orange waveform emblem). */
 .pv-spinner {
   --pv-lo: var(--ink-3);
   --pv-hi: var(--ink);
@@ -34,6 +34,32 @@
     --pv-d2: #66a3ff;
     --pv-d3: #55bcff;
     --pv-hi: #dbe6ff;
+  }
+}
+
+.pv-spinner[data-provider='minimax'] {
+  --pv-mm-1: #eb2c6b;
+  --pv-mm-2: #f4425b;
+  --pv-mm-3: #fb5a45;
+  --pv-lo: #d92662;
+  --pv-hi: #fb6a45;
+}
+
+:root[data-theme='dark'] .pv-spinner[data-provider='minimax'] {
+  --pv-mm-1: #ff5c93;
+  --pv-mm-2: #ff717f;
+  --pv-mm-3: #ff866b;
+  --pv-lo: #ff6b98;
+  --pv-hi: #ffd5c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .pv-spinner[data-provider='minimax'] {
+    --pv-mm-1: #ff5c93;
+    --pv-mm-2: #ff717f;
+    --pv-mm-3: #ff866b;
+    --pv-lo: #ff6b98;
+    --pv-hi: #ffd5c7;
   }
 }
 
@@ -261,13 +287,180 @@
   }
 }
 
+/* ---------- MiniMax: 7-bar waveform emblem shaped by phase ---------- */
+.pv-minimax-wave {
+  flex: none;
+  display: block;
+  width: 26px;
+  height: 20px;
+  overflow: visible;
+}
+.pv-mm-stop-start {
+  stop-color: var(--pv-mm-1, #eb2c6b);
+}
+.pv-mm-stop-mid {
+  stop-color: var(--pv-mm-2, #f4425b);
+}
+.pv-mm-stop-end {
+  stop-color: var(--pv-mm-3, #fb5a45);
+}
+.pv-minimax-wave .pv-mm-bar {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* think: smooth sinusoidal breathing wave rippling outward from the center peak */
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar {
+  animation: pv-mm-think 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(4) { animation-delay: 0ms; }
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(3),
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(5) { animation-delay: 110ms; }
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(2),
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(6) { animation-delay: 220ms; }
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(1),
+.pv-minimax-wave[data-shape='think'] .pv-mm-bar:nth-of-type(7) { animation-delay: 330ms; }
+
+/* read: crisp left-to-right scanning highlight sweep across the 7 bars */
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar {
+  animation: pv-mm-read 1.35s ease-in-out infinite;
+}
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(1) { animation-delay: 0ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(2) { animation-delay: 95ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(3) { animation-delay: 190ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(4) { animation-delay: 285ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(5) { animation-delay: 380ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(6) { animation-delay: 475ms; }
+.pv-minimax-wave[data-shape='read'] .pv-mm-bar:nth-of-type(7) { animation-delay: 570ms; }
+
+/* run: energetic staggered equalizer pulses */
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar {
+  animation: pv-mm-run 0.86s cubic-bezier(0.34, 1.2, 0.64, 1) infinite;
+}
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(1) { animation-delay: 0ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(2) { animation-delay: -450ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(3) { animation-delay: -180ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(4) { animation-delay: -620ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(5) { animation-delay: -300ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(6) { animation-delay: -520ms; }
+.pv-minimax-wave[data-shape='run'] .pv-mm-bar:nth-of-type(7) { animation-delay: -120ms; }
+
+/* edit: rhythmic staccato writing cadence */
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar {
+  animation: pv-mm-edit 1.1s ease-out infinite;
+}
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(1) { animation-delay: 0ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(2) { animation-delay: 75ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(3) { animation-delay: 240ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(4) { animation-delay: 315ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(5) { animation-delay: 480ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(6) { animation-delay: 555ms; }
+.pv-minimax-wave[data-shape='edit'] .pv-mm-bar:nth-of-type(7) { animation-delay: 700ms; }
+
+/* reply: fluid flowing coral-magenta-to-orange harmonic wave */
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar {
+  animation: pv-mm-reply 1.05s ease-in-out infinite;
+}
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(1) { animation-delay: -780ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(2) { animation-delay: -650ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(3) { animation-delay: -520ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(4) { animation-delay: -390ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(5) { animation-delay: -260ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(6) { animation-delay: -130ms; }
+.pv-minimax-wave[data-shape='reply'] .pv-mm-bar:nth-of-type(7) { animation-delay: 0ms; }
+
+.pv-minimax-wave[data-reduced='1'] .pv-mm-bar {
+  animation: none !important;
+  transform: none;
+  opacity: 1;
+}
+
+@keyframes pv-mm-think {
+  0%,
+  100% {
+    transform: scaleY(0.6);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scaleY(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes pv-mm-read {
+  0%,
+  55%,
+  100% {
+    transform: scaleY(0.72);
+    opacity: 0.42;
+  }
+  22% {
+    transform: scaleY(1.16);
+    opacity: 1;
+  }
+}
+
+@keyframes pv-mm-run {
+  0%,
+  100% {
+    transform: scaleY(0.36);
+    opacity: 0.72;
+  }
+  30% {
+    transform: scaleY(1.14);
+    opacity: 1;
+  }
+  62% {
+    transform: scaleY(0.56);
+    opacity: 0.82;
+  }
+  80% {
+    transform: scaleY(0.96);
+    opacity: 0.96;
+  }
+}
+
+@keyframes pv-mm-edit {
+  0%,
+  100% {
+    transform: scaleY(0.46);
+    opacity: 0.62;
+  }
+  16% {
+    transform: scaleY(1.1);
+    opacity: 1;
+  }
+  34% {
+    transform: scaleY(0.82);
+    opacity: 0.9;
+  }
+  52% {
+    transform: scaleY(0.52);
+    opacity: 0.68;
+  }
+}
+
+@keyframes pv-mm-reply {
+  0%,
+  100% {
+    transform: translateY(0.5px) scaleY(0.52);
+    opacity: 0.76;
+  }
+  50% {
+    transform: translateY(-0.6px) scaleY(1.14);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pv-label {
     color: var(--pv-lo);
     background: none;
     animation: none;
   }
-  .pv-spinner .pv-point i {
+  .pv-spinner .pv-point i,
+  .pv-spinner .pv-minimax-wave .pv-mm-bar {
     animation: none;
     transition: none;
   }

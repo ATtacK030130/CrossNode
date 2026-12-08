@@ -32,7 +32,7 @@ import { Select } from './ui-select.tsx';
 import { AntigravityAccess, isAgentAccessReason } from './ui-agent-access.tsx';
 import { modelCatalogLookupProfile } from './lib-model-catalog-profile.ts';
 
-type Provider = "claude" | "codex" | "dsh" | "antigravity";
+type Provider = "claude" | "codex" | "dsh" | "antigravity" | "minimax";
 export type Discovery = Data<"agent_profiles.discover">;
 export type Candidate = Discovery["candidates"][number];
 export type DraftProfile = Params<"agent_profiles.test.start">["profile"];
@@ -475,7 +475,11 @@ export function InheritedExecutable({
       ? node.remote_claude
       : provider === "codex"
         ? node.remote_codex
-        : provider === 'dsh' ? node.remote_dsh : undefined;
+        : provider === 'dsh'
+          ? node.remote_dsh
+          : provider === 'minimax'
+            ? node.remote_minimax
+            : undefined;
   const user = node.execution_user ?? node.username;
   if (!path)
     return (

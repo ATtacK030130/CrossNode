@@ -143,6 +143,7 @@ export const sharedNodeSchema = z
     remote_claude: z.string().min(1).max(1024).nullable(),
     remote_codex: z.string().min(1).max(1024).nullable(),
     remote_dsh: z.string().min(1).max(1024).nullable(),
+    remote_minimax: z.string().min(1).max(1024).nullable().optional(),
     auth_hint: z.enum(['password', 'private_key']),
     private_key_name: privateKeyNameSchema.nullable(),
   })
@@ -169,6 +170,7 @@ export const sharedNodeSchema = z
       ...(node.remote_claude !== null ? { remote_claude: node.remote_claude } : {}),
       ...(node.remote_codex !== null ? { remote_codex: node.remote_codex } : {}),
       ...(node.remote_dsh !== null ? { remote_dsh: node.remote_dsh } : {}),
+      ...(node.remote_minimax ? { remote_minimax: node.remote_minimax } : {}),
     });
     if (!candidate.success) {
       for (const issue of candidate.error.issues) {
@@ -843,6 +845,7 @@ function extractSharedNode(config: NodeConfig): SharedNode {
     remote_claude: config.remote_claude ?? null,
     remote_codex: config.remote_codex ?? null,
     remote_dsh: config.remote_dsh ?? null,
+    ...(config.remote_minimax !== undefined ? { remote_minimax: config.remote_minimax } : {}),
     auth_hint: authHint,
     private_key_name: authHint === 'private_key' ? safePrivateKeyBasename(config.private_key_file) : null,
   });
@@ -886,6 +889,7 @@ function sharedNodeToConfigFields(
     ...(shared.remote_claude !== null ? { remote_claude: shared.remote_claude } : {}),
     ...(shared.remote_codex !== null ? { remote_codex: shared.remote_codex } : {}),
     ...(shared.remote_dsh !== null ? { remote_dsh: shared.remote_dsh } : {}),
+    ...(shared.remote_minimax ? { remote_minimax: shared.remote_minimax } : {}),
   };
 }
 
@@ -910,6 +914,7 @@ function computeDiffFields(existing: NodeConfig, shared: SharedNode): string[] {
   if ((existing.remote_claude ?? null) !== shared.remote_claude) diffs.push('remote_claude');
   if ((existing.remote_codex ?? null) !== shared.remote_codex) diffs.push('remote_codex');
   if ((existing.remote_dsh ?? null) !== shared.remote_dsh) diffs.push('remote_dsh');
+  if ((existing.remote_minimax ?? null) !== (shared.remote_minimax ?? null)) diffs.push('remote_minimax');
   return diffs;
 }
 

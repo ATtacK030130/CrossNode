@@ -1,6 +1,6 @@
 import type { AgentProvider, SubagentPolicy } from './profile.ts';
 import { antigravitySubagentPolicyContext } from './antigravity-subagents.ts';
-import type { SwarmRuntimeControls } from './swarm-controls.ts';
+import { minimaxSwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
 
 export const SUBAGENT_POLICY_OFF_DENY_REASON =
   'Subagent delegation is disabled by the current Crossnode subagent policy (off); complete the task directly using batched parallel Crossnode MCP tools.';
@@ -23,6 +23,35 @@ export function providerSubagentPolicyContext(
 ): string {
   if (provider === 'antigravity') {
     return antigravitySubagentPolicyContext(policy, swarm);
+  }
+  if (provider === 'minimax') {
+    if (swarm) return minimaxSwarmPolicyContext(swarm, policy);
+    const mode = normalizeSubagentPolicy(policy);
+    if (mode === 'off') {
+      return (
+        '\n\n[Crossnode subagent policy]\n' +
+        '{"mode":"off"}\n' +
+        'Hard constraint: do not invoke native subagent tools. Complete the task directly in this turn, batching all independent read/search/edit Crossnode MCP tool calls in parallel within each turn for minimum latency.'
+      );
+    }
+    if (mode === 'aggressive') {
+      return (
+        '\n\n[Crossnode subagent policy]\n' +
+        '{"mode":"aggressive"}\n' +
+        'User-explicit instructions on whether or how many subagents to spawn always take precedence over this default policy. ' +
+        'When the user does not specify a count: before executing, check if the task contains >=2 independent items, modules, review angles, or strictly disjoint file sets; if native subagent tools are available, launch parallel subagents (typically 2-4 by default) on the very first action instead of serially reading everything in the parent first. ' +
+        'For parallel edits assign strictly non-overlapping file ownership in each brief and keep shared global builds, port-binding tests, and final integration in the parent agent. ' +
+        'For single-file or tightly coupled steps handled directly in the parent, batch all independent Crossnode MCP tool calls in parallel within a single turn.'
+      );
+    }
+    return (
+      '\n\n[Crossnode subagent policy]\n' +
+      '{"mode":"balanced"}\n' +
+      'User-explicit instructions on whether or how many subagents to spawn always take precedence over this default policy. ' +
+      'When the user does not specify: handle small or linear tasks (<=3 known files or 1-2 tool rounds) directly in the parent using parallel Crossnode MCP tool batches in one turn. ' +
+      'For independent read-only exploration across >=2 modules, multi-angle reviews, or multi-step checks, spawn parallel subagents (typically 2-3) when native subagent tools are available. ' +
+      'Keep file edits, shared builds, and final verification serialized in the parent agent unless the user asks otherwise.'
+    );
   }
   if (swarm) return '';
   const mode = normalizeSubagentPolicy(policy);

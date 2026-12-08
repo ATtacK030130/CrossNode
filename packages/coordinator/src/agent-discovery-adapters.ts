@@ -162,11 +162,51 @@ const antigravityAdapter: AgentDiscoveryAdapter = {
   isExcludedBinary: () => false,
 };
 
+const minimaxAdapter: AgentDiscoveryAdapter = {
+  provider: 'minimax',
+  label: 'MiniMax Code',
+  binaries: ['mcode'],
+  packages: new Set(['@minimax-ai/code']),
+  directScriptEntries: ['cli.js'],
+  requiresConfiguration: [],
+  supportsPlatform: () => true,
+  knownSeeds({ platform, environment, home }) {
+    const roots = new Set<string>();
+    const envRoot = environment.MCODE_INSTALL_ROOT?.trim();
+    if (envRoot) roots.add(envRoot);
+    if (platform === 'win32') {
+      roots.add('D:\\MiniMaxCLI');
+      if (environment.LOCALAPPDATA) {
+        roots.add(path.join(environment.LOCALAPPDATA, 'MinimaxCode'));
+      }
+    }
+    roots.add(path.join(home, '.minimax-code'));
+    roots.add(path.join(home, '.local', 'share', 'minimax-code'));
+    const seeds: DiscoverySeed[] = [];
+    for (const root of roots) {
+      seeds.push({ directory: root, source: 'known_location' });
+      seeds.push({ directory: path.join(root, 'bin'), source: 'known_location' });
+      seeds.push({ directory: path.join(root, 'current'), source: 'known_location' });
+      seeds.push({ directory: path.join(root, 'releases'), source: 'known_location', pattern: '*' });
+    }
+    return seeds;
+  },
+  managedNativeRoot: () => null,
+  versionFromPath(filePath) {
+    const normalized = filePath.replace(/\\/g, '/');
+    const release = /\/releases\/([^/]+)(?:\/|$)/i.exec(normalized);
+    if (release && semverSegment.test(release[1])) return semverSegment.exec(release[1])![1];
+    return null;
+  },
+  isExcludedBinary: () => false,
+};
+
 export const DISCOVERY_ADAPTERS: readonly AgentDiscoveryAdapter[] = [
   claudeAdapter,
   codexAdapter,
   dshAdapter,
   antigravityAdapter,
+  minimaxAdapter,
 ];
 
 export const DISCOVERY_PROVIDERS: readonly AgentProvider[] = DISCOVERY_ADAPTERS.map(

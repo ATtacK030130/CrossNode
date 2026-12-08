@@ -60,13 +60,14 @@ export type OverviewPaneProps = {
 type InspectData = Data<'projects.inspect'>;
 type McpStatusData = Data<'conversations.mcp.status'>;
 type ExtensionPreviewData = Data<'extensions.preview'>;
-type ExtensionProvider = 'claude' | 'codex' | 'dsh' | 'antigravity';
+type ExtensionProvider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
 
 const VALID_EXTENSION_PROVIDERS = new Set<ExtensionProvider>([
   'claude',
   'codex',
   'dsh',
   'antigravity',
+  'minimax',
 ]);
 
 export const OVERVIEW_CACHE_MAX_ENTRIES = 64;

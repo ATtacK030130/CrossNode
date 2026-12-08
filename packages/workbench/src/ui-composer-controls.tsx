@@ -10,7 +10,7 @@ import { ClaudeEffortControl } from "./ui-claude-effort.tsx";
 import { AntigravityEffortControl } from "./ui-antigravity-effort.tsx";
 import { useAdvancedEffort } from './lib-effort-style.ts';
 import { Button, Dialog, Field } from "./ui-kit.tsx";
-import { codexFastChoice, modelOptionDescription, selectedCatalogModel } from './lib-model-display.ts';
+import { codexFastChoice, formatDisplayModel, modelOptionDescription, selectedCatalogModel } from './lib-model-display.ts';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import type { Profile } from './lib-types.ts';
 import type { ClaudeModeCapabilities, CodexModeCapabilities, NativeControls } from './lib-native-controls.ts';
@@ -204,7 +204,10 @@ export function ModelMenu({
   ) => m.id === id && (!route || !m.provider || m.provider === route);
   const current = selectedCatalogModel(catalog, model ?? profile.model, modelProvider) ??
     (!model && profile.provider !== 'codex' ? choices.find(entry => entry.is_default) : undefined);
-  const efforts = useMemo(() => current?.reasoning_efforts ?? [], [current?.reasoning_efforts]);
+  const efforts = useMemo(
+    () => (current?.reasoning_efforts ?? []).filter((e) => e.id.toLowerCase() !== 'default'),
+    [current?.reasoning_efforts],
+  );
   const effortText = (id: string) => effortName(id, efforts);
   const effortDescription = (id: string) => {
     switch (id) {
@@ -260,13 +263,18 @@ export function ModelMenu({
   // With no explicit pick the conversation launches with the profile's saved model first,
   // then the Agent's native current model; show that effective model by name.
   const modelText = model
-    ? (current?.name ?? model)
-    : (current?.name ?? profile.model ?? catalog?.current_model ?? tr("默认模型", "Default model"));
+    ? (current?.name ?? formatDisplayModel(model, profile.provider) ?? model)
+    : (current?.name ??
+        formatDisplayModel(profile.model ?? catalog?.current_model, profile.provider) ??
+        tr("默认模型", "Default model"));
+  const realEffort = (id: string | null | undefined): string | null =>
+    id && id.toLowerCase() !== 'default' ? id : null;
   // What "Default" resolves to: the profile / Agent current level when no model is picked,
   // otherwise the picked model's own default.
+  const modelDefault = realEffort(current?.default_reasoning_effort);
   const defaultEffort =
-    (!model ? (profile.reasoning_effort ?? catalog?.current_reasoning_effort) : null) ??
-    current?.default_reasoning_effort ??
+    (!model ? (realEffort(profile.reasoning_effort) ?? realEffort(catalog?.current_reasoning_effort)) : null) ??
+    modelDefault ??
     null;
   const triggerTitleParts = [
     tr("模型：", "Model: ") + modelText,
@@ -299,10 +307,21 @@ export function ModelMenu({
   const providerLabels: Record<string, string> = {
     "deepseek-official": tr("DeepSeek 官方 API", "DeepSeek official API"),
     "deepseek-account": tr("DeepSeek 账号", "DeepSeek account"),
+    minimax: "MiniMax",
     opencodego: "OpenCode Go",
   };
   const routeLabel = (provider: string) =>
-    providerLabels[provider] ?? (provider || (profile.provider === "codex" ? "Codex" : profile.provider === "claude" ? "Claude Code" : "Agent"));
+    providerLabels[provider] ??
+    (provider ||
+      (profile.provider === "codex"
+        ? "Codex"
+        : profile.provider === "claude"
+          ? "Claude Code"
+          : profile.provider === "antigravity"
+            ? "Antigravity"
+            : profile.provider === "minimax"
+              ? "MiniMax"
+              : "Agent"));
 
   const groups = useMemo(() => {
     const groups = new Map<string, MenuItem[]>();
@@ -434,9 +453,9 @@ export function ModelMenu({
     efforts.length > 0 || !!effort || !!fastToggle || !!ultracodeToggle || (!catalog && !!defaultEffort);
   const effortProps = {
     stops: effortStops,
-    value: effort,
+    value: realEffort(effort),
     defaultEffort,
-    modelDefault: current?.default_reasoning_effort ?? null,
+    modelDefault,
     labelOf: effortText,
     modelName: modelText,
     placeholder: effortPlaceholder,

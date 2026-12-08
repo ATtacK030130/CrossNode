@@ -66,7 +66,9 @@ export function previewAgentProfile(
           ? (profile.native_config.provider_file ?? profile.native_config.home)
           : profile.native_config?.kind === 'antigravity'
             ? profile.native_config.gemini_dir
-          : undefined;
+            : profile.native_config?.kind === 'minimax'
+              ? profile.native_config.data_dir
+              : undefined;
   if (nativePath && !absoluteOnNode(nativePath))
     fail(
       'INVALID_CONFIG',
@@ -163,6 +165,11 @@ export function codexLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | u
 
 export function antigravityLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
   if (snapshot.provider !== 'antigravity') return undefined;
+  return liveInferenceRuntimeHash(snapshot);
+}
+
+export function minimaxLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
+  if (snapshot.provider !== 'minimax') return undefined;
   return liveInferenceRuntimeHash(snapshot);
 }
 
@@ -345,7 +352,16 @@ export async function probeAgentProfile(
       environment =
         profile.native_config?.kind === 'dsh'
           ? await nativeAgentEnvironment('dsh', runtimeSettings(profile))
-          : agentEnvironment(profile.environment_keys);
+          : profile.provider === 'minimax'
+            ? {
+                ...agentEnvironment(profile.environment_keys),
+                ...(profile.native_config?.kind === 'minimax' && profile.native_config.data_dir
+                  ? { MINIMAX_DATA_DIR: profile.native_config.data_dir }
+                  : {}),
+                MCODE_DISABLE_TELEMETRY: '1',
+                DO_NOT_TRACK: '1',
+              }
+            : agentEnvironment(profile.environment_keys);
       nativeResolved = profile.native_config?.kind === 'dsh';
     } catch {
       environment = {};
@@ -392,7 +408,11 @@ export async function probeAgentProfile(
     (node.execution_user && node.execution_user !== node.username
       ? 'runuser -u ' + shellQuote(node.execution_user) + ' -- '
       : '') +
-    (profile.provider === 'antigravity' ? 'env AGY_CLI_DISABLE_AUTO_UPDATE=true ' : '') +
+    (profile.provider === 'antigravity'
+      ? 'env AGY_CLI_DISABLE_AUTO_UPDATE=true '
+      : profile.provider === 'minimax'
+        ? 'env MCODE_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 '
+        : '') +
     [preview.executable, ...preview.executable_args, '--version'].map(shellQuote).join(' ');
   let probeBundle: string | undefined;
   if (

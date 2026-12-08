@@ -25,6 +25,7 @@ export const SIDE_QUESTION_SUPPORTED_PROVIDERS = new Set<AgentProvider>([
   'claude',
   'codex',
   'dsh',
+  'minimax',
 ]);
 
 export function supportsSideQuestions(provider: AgentProvider | null | undefined): boolean {

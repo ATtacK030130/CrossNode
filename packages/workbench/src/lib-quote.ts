@@ -55,9 +55,10 @@ export const QUOTE_AND_SIDE_QUESTION_PROVIDERS = new Set([
   'claude',
   'codex',
   'dsh',
+  'minimax',
 ]);
 
-/** Enabled for all primary Crossnode Agent providers (Antigravity, Claude, Codex, DeepSeek). */
+/** Enabled for all primary Crossnode Agent providers (Antigravity, Claude, Codex, DeepSeek, MiniMax). */
 export function supportsQuoteAndSideQuestion(provider: string | null | undefined): boolean {
   return Boolean(provider && QUOTE_AND_SIDE_QUESTION_PROVIDERS.has(provider));
 }

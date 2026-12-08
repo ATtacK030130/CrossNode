@@ -27,6 +27,9 @@ export async function readQuotaProfile(
   });
   try {
     signal?.throwIfAborted();
+    if (profile.provider === 'minimax') {
+      return unavailableQuota('minimax', 'unsupported_provider');
+    }
     if (profile.provider === 'antigravity') {
       return await readAntigravityQuota(
         {

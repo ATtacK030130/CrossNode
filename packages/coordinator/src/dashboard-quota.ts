@@ -5,6 +5,7 @@ import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { catalogProfileSchema, type CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import { readQuotaProfile } from '../../agent-host/src/quota-reader.ts';
+import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { quotaReaderResultSchema, unavailableQuota, type QuotaReaderResult } from '../../agent-host/src/quota-reader-contract.ts';
 import type { DashboardQuota, DashboardSnapshot, DashboardUpdate } from '../../contracts/src/dashboard.ts';
@@ -212,7 +213,7 @@ export class DashboardQuotas {
     // projection compatible with existing cached readings.
     const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
     const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : undefined);
+      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : undefined);
     const binding = { ...source, executable, web_search: 'disabled', environment_keys: [...source.environment_keys].sort() };
     // Invalidate a local cached account immediately after native sign-in changes.
     const files: string[] = [];
@@ -237,6 +238,10 @@ export class DashboardQuotas {
       }
     }
     if (!node && profile.native_config?.kind === 'dsh' && profile.native_config.home) files.push(path.join(profile.native_config.home,'credentials.json'));
+    if (!node && profile.provider === 'minimax') {
+      const dataDir = minimaxDataDirectory(profile.native_config?.kind === 'minimax' ? profile.native_config : { kind: 'minimax' }, process.env);
+      files.push(path.join(dataDir, 'auth.json'), path.join(dataDir, 'config.json'));
+    }
     const stamps = await Promise.all(files.map(async filename => {try{const stat=await fs.stat(filename);return [filename,stat.mtimeMs,stat.size];}catch{return [filename,null];}}));
     // Projection changes must re-read old numeric caches without rewriting their history.
     return hash(canonical({reader_projection_version:2,binding,node:node?nodeRuntimeHash(node):null,stamps}));
@@ -257,7 +262,7 @@ export class DashboardQuotas {
       if (!parsed.success) return false;
       const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
       const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-        : profile.provider === 'claude' ? node?.remote_claude : node?.remote_dsh);
+        : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : undefined);
       return canonical(quotaBinding(profile, executable, node ? nodeRuntimeHash(node) : null)) ===
         canonical(quotaBinding(parsed.data, frozen.executable, frozen.node_runtime_hash));
     } catch { return false; }

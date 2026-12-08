@@ -22,6 +22,7 @@ export interface NodeDraft {
   remote_claude: string;
   remote_codex: string;
   remote_dsh: string;
+  remote_minimax: string;
 }
 
 export const IDENTITY_FIELDS: Array<keyof NodeDraft> = ['host', 'port', 'username', 'host_key_sha256', 'execution_user'];
@@ -42,6 +43,7 @@ export function emptyNode(): NodeDraft {
     remote_claude: '',
     remote_codex: '',
     remote_dsh: '',
+    remote_minimax: '',
   };
 }
 
@@ -62,6 +64,7 @@ export function nodeDraftFrom(node: Partial<NodeRecord> & Record<string, unknown
     remote_claude: s(node.remote_claude),
     remote_codex: s(node.remote_codex),
     remote_dsh: s(node.remote_dsh),
+    remote_minimax: s(node.remote_minimax),
   };
 }
 
@@ -87,6 +90,7 @@ export function nodeProblems(d: NodeDraft, withId = true) {
     [agentT("Claude 路径", "Claude path"), d.remote_claude, false],
     [agentT("Codex 路径", "Codex path"), d.remote_codex, false],
     [agentT("DSH 路径", "DSH path"), d.remote_dsh, false],
+    [agentT("MiniMax 路径", "MiniMax path"), d.remote_minimax, false],
   ] as const)
     if ((required || value) && !remoteOk(value, d.remote_platform)) out.push(label + agentT("必须是远端主机上的有效绝对路径", " must be a valid absolute path on the remote host"));
   return out;
@@ -109,6 +113,7 @@ export function nodeConfig(d: NodeDraft) {
     ...(d.remote_claude.trim() ? { remote_claude: remotePath(d.remote_claude) } : {}),
     ...(d.remote_codex.trim() ? { remote_codex: remotePath(d.remote_codex) } : {}),
     ...(d.remote_dsh.trim() ? { remote_dsh: remotePath(d.remote_dsh) } : {}),
+    ...(d.remote_minimax.trim() ? { remote_minimax: remotePath(d.remote_minimax) } : {}),
   };
 }
 
@@ -256,6 +261,9 @@ export function NodeFields({
         </Field>
         <Field label={agentT("DeepseekHarness（可选）", "DeepSeek Harness (optional)")}>
           <input className="input mono" value={draft.remote_dsh} onChange={set('remote_dsh')} />
+        </Field>
+        <Field label={agentT("MiniMax（可选）", "MiniMax (optional)")}>
+          <input className="input mono" value={draft.remote_minimax} onChange={set('remote_minimax')} />
         </Field>
       </div>
     </div>

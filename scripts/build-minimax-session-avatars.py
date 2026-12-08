@@ -28,6 +28,12 @@ CHARACTERS = {
         'idle': ['日常状态'], 'working': ['工作状态1', '工作状态2'],
         'waiting-user': ['等待回复状态'], 'long-idle': ['睡觉状态'],
         'milestone-a': ['庆祝状态1'], 'milestone-b': ['庆祝状态2']}},
+    'minimax': {'dir': 'minimax', 'source': r'D:\PythonCode\MiniMax\pink_chibi_typing', 'daily_poster': 'non-session-idle-poster.jpg', 'squad': True, 'clips': {
+        'idle': ['日常状态'],
+        'working-a': ['工作状态1_一直敲键盘'], 'working-b': ['工作状态2_敲键盘带小动作'],
+        'waiting-user-a': ['等待回复状态1_挥手打招呼'], 'waiting-user-b': ['等待回复状态2_歪头期待'],
+        'long-idle': ['睡觉状态'],
+        'milestone-a': ['庆祝状态1_欢呼小跳胜利手势'], 'milestone-b': ['庆祝状态2_开心鼓掌摇摆庆功']}},
 }
 UPPER_CLIPS = {'idle', 'milestone-a', 'milestone-b'}
 ORIGINAL_PX, SESSION_PX, HALF_PX = 444, 148, 74

@@ -66,7 +66,7 @@ test('Antigravity extension preview resolves skills and provider-scoped bindings
     const preview=extensions.preview(context);assert.equal(preview.blocking_issues.length,0);assert.ok(preview.effective_hash);
     const snapshot=extensions.prepare(context,preview.effective_hash!);assert.equal(snapshot.extensions.length,0);registry.validateSnapshot(snapshot);
     const skill=skillDefinitionSchema.parse({id:'fixture-skill',kind:'skill',metadata:{name:'Fixture',description:'Synthetic',version:'1'},files:[{path:'SKILL.md',content:'Synthetic',encoding:'utf8'}]});
-    assert.deepEqual(skill.metadata.providers,['claude','codex','dsh','antigravity']);
+    assert.deepEqual(skill.metadata.providers,['claude','codex','dsh','antigravity','minimax']);
     registry.create(skill);
     registry.setExtensionProviders('fixture-skill',['antigravity']);
     const agPreview=extensions.preview(context);assert.equal(agPreview.blocking_issues.length,0);

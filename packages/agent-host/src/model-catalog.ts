@@ -60,7 +60,7 @@ export interface ModelCatalog {
 }
 export const modelCatalogSchema = z
   .object({
-    provider: z.enum(['claude', 'codex', 'dsh', 'antigravity']),
+    provider: z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax']),
     models: z
       .array(
         z
@@ -286,7 +286,7 @@ export function dshModels(input: unknown, selectedProvider?: string): ModelCatal
 /** Metadata-only subprocesses: never create a thread, send a prompt or boot a DSH profile. */
 export async function readLocalModelCatalog(
   profile: CatalogProfile,
-  timeoutMs = profile.provider === 'antigravity' ? 22000 : 15000,
+  timeoutMs = profile.provider === 'antigravity' ? 22000 : profile.provider === 'minimax' ? 25000 : 15000,
   signal?: AbortSignal,
 ): Promise<ModelCatalog> {
   signal?.throwIfAborted();
@@ -295,6 +295,10 @@ export async function readLocalModelCatalog(
   if (profile.provider === 'antigravity') {
     const { readAntigravityModelCatalog } = await import('./antigravity-model-catalog.ts');
     return readAntigravityModelCatalog(profile, timeoutMs, signal);
+  }
+  if (profile.provider === 'minimax') {
+    const { readMinimaxModelCatalog } = await import('./minimax-model-catalog.ts');
+    return readMinimaxModelCatalog(profile, timeoutMs, signal);
   }
   if (!profile.executable) return emptyModelCatalog(profile.provider, 'EXECUTABLE_REQUIRED');
   if (profile.native_config && profile.native_config.kind !== profile.provider)

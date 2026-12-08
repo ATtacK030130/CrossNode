@@ -1,6 +1,77 @@
+import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
+
+async function isRegularFile(target: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(target);
+    return stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Lightweight Windows `.cmd` wrapper unwrapper for `mcode.cmd` / `.mcode-launcher.cmd`
+ * without pulling heavy runtime/schema modules into the SSH version-probe bundle. */
+async function resolveMinimaxCmdLaunch(
+  executable: string,
+  executableArgs: string[],
+  depth = 0,
+): Promise<{ executable: string; executableArgs: string[] }> {
+  if (depth > 3 || !/\.cmd$/i.test(executable)) return { executable, executableArgs };
+  const dir = path.dirname(executable);
+  let text = '';
+  try {
+    const stat = await fs.lstat(executable);
+    if (!stat.isFile() || stat.size > 65536) return { executable, executableArgs };
+    text = await fs.readFile(executable, 'utf8');
+  } catch {
+    return { executable, executableArgs };
+  }
+  const expand = (raw: string) => {
+    const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+    if (!cleaned) return null;
+    const expanded = cleaned.replace(/^(?:%~dp0|%dp0%)[\\/]?/i, dir + path.sep);
+    if (/[%$*\x00-\x1f]/.test(expanded)) return null;
+    return path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(dir, expanded);
+  };
+  const jsMatch = text.match(/["']((?:%~dp0|%dp0%|[A-Za-z]:[\\/])[^"'\r\n]+?\.(?:mjs|cjs|js))["']/i);
+  if (jsMatch) {
+    const script = expand(jsMatch[1]!);
+    if (script && (await isRegularFile(script))) {
+      return { executable: process.execPath, executableArgs: [script] };
+    }
+  }
+  const exeMatches = text.matchAll(/["']((?:%~dp0|%dp0%|[A-Za-z]:[\\/])[^"'\r\n]+?\.exe)["']/gi);
+  for (const match of exeMatches) {
+    const target = expand(match[1]!);
+    if (
+      target &&
+      !/^(?:cmd|node|nodejs|powershell|pwsh)\.exe$/i.test(path.basename(target)) &&
+      (await isRegularFile(target))
+    ) {
+      return { executable: target, executableArgs };
+    }
+  }
+  const cmdMatches = text.matchAll(/["']((?:%~dp0|%dp0%|[A-Za-z]:[\\/])[^"'\r\n]+?\.cmd)["']/gi);
+  for (const match of cmdMatches) {
+    const nextCmd = expand(match[1]!);
+    if (nextCmd && nextCmd.toLowerCase() !== executable.toLowerCase() && (await isRegularFile(nextCmd))) {
+      const nested = await resolveMinimaxCmdLaunch(nextCmd, executableArgs, depth + 1);
+      if (nested.executable !== nextCmd) return nested;
+    }
+  }
+  for (const candidate of [
+    path.join(dir, 'mcode.exe'),
+    path.join(dir, 'current', 'mcode.exe'),
+    path.join(dir, '..', 'current', 'mcode.exe'),
+    path.join(dir, '..', 'mcode.exe'),
+  ]) {
+    if (await isRegularFile(candidate)) return { executable: path.resolve(candidate), executableArgs };
+  }
+  return { executable, executableArgs };
+}
 
 // Keep this entry dependency-light: a settings version check must not transfer account/config code.
 try {
@@ -20,7 +91,7 @@ try {
     Object.keys(input).some(
       (key) => !['provider', 'executable', 'executable_args'].includes(key),
     ) ||
-    !['claude', 'codex', 'dsh', 'antigravity'].includes(input.provider) ||
+    !['claude', 'codex', 'dsh', 'antigravity', 'minimax'].includes(input.provider) ||
     !absolute(input.executable) ||
     !Array.isArray(input.executable_args) ||
     input.executable_args.length > 1 ||
@@ -28,10 +99,14 @@ try {
   )
     throw new Error('Invalid version input.');
   const selected = await resolveAgentExecutableUpdate(input);
+  const launch =
+    input.provider === 'minimax' && /\.cmd$/i.test(selected.executable)
+      ? await resolveMinimaxCmdLaunch(selected.executable, input.executable_args)
+      : { executable: selected.executable, executableArgs: input.executable_args };
   await new Promise<void>((resolve) => {
     execFile(
-      selected.executable,
-      [...input.executable_args, '--version'],
+      launch.executable,
+      [...launch.executableArgs, '--version'],
       {
         timeout: 10000,
         maxBuffer: 16384,
@@ -39,7 +114,9 @@ try {
         encoding: 'utf8',
         ...(input.provider === 'antigravity'
           ? { env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } }
-          : {}),
+          : input.provider === 'minimax'
+            ? { env: { ...process.env, MCODE_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' } }
+            : {}),
       },
       (error, stdout) => {
         const version = stdout?.match(

@@ -45,6 +45,8 @@ interface Draft {
   claude_dir: string;
   agy_gemini_dir: string;
   agy_app_data_dir: string;
+  minimax_data_dir: string;
+  minimax_profile: string;
   dsh_provider_file: string;
   dsh_native_home: string;
   dsh_native_profile: string;
@@ -105,6 +107,8 @@ function fromProfile(p: Profile | null): Draft {
     claude_dir: native?.kind === "claude" ? native.config_dir : "",
     agy_gemini_dir: native?.kind === "antigravity" ? (native.gemini_dir ?? "") : "",
     agy_app_data_dir: native?.kind === "antigravity" ? (native.app_data_dir ?? "crossnode") : "crossnode",
+    minimax_data_dir: native?.kind === "minimax" ? (native.data_dir ?? "") : "",
+    minimax_profile: native?.kind === "minimax" ? (native.profile ?? "") : "",
     dsh_provider_file:
       native?.kind === "dsh" ? (native.provider_file ?? "") : "",
     dsh_native_home: native?.kind === "dsh" ? (native.home ?? "") : "",
@@ -177,6 +181,12 @@ function configProblems(d: Draft): string[] {
       if (d.agy_gemini_dir && !isAbsolutePath(d.agy_gemini_dir)) out.push(agentT('Antigravity 配置目录须为绝对路径', 'Antigravity configuration directory must be absolute'));
       if (d.agy_app_data_dir && !CONFIG_NAME.test(d.agy_app_data_dir)) out.push(agentT('Antigravity 应用目录请填写单个名称', 'Antigravity app directory must be a single directory name'));
     }
+    if (d.provider === 'minimax') {
+      if (d.minimax_data_dir && !isAbsolutePath(d.minimax_data_dir))
+        out.push(agentT('MiniMax 数据目录须为绝对路径', 'MiniMax data directory must be an absolute path'));
+      if (d.minimax_profile && !CONFIG_NAME.test(d.minimax_profile))
+        out.push(agentT('MiniMax 配置名格式不对', 'Invalid MiniMax profile name'));
+    }
     if (d.provider === "codex") {
       if (!d.codex_home && !d.codex_profile)
         out.push(agentT("Codex 原生配置至少指定目录或配置名", "Specify a Codex configuration directory or profile name"));
@@ -208,6 +218,8 @@ function configProblems(d: Draft): string[] {
     if (!CONFIG_NAME.test(d.dsh_provider))
       out.push(agentT("DSH provider 名称格式不对", "Invalid DSH provider name"));
   }
+  if (d.provider === "minimax" && d.web_search !== "disabled")
+    out.push(agentT("MiniMax 不支持联网搜索", "MiniMax does not support web search"));
   return out;
 }
 
@@ -243,6 +255,10 @@ function toProfile(d: Draft): Params<"agent_profiles.create"> {
             kind:'antigravity' as const,
             ...(d.agy_gemini_dir ? {gemini_dir:d.agy_gemini_dir} : {}),
             app_data_dir:d.agy_app_data_dir || 'crossnode',
+          } : d.provider === 'minimax' ? {
+            kind: 'minimax' as const,
+            ...(d.minimax_data_dir.trim() ? { data_dir: d.minimax_data_dir.trim() } : {}),
+            ...(d.minimax_profile.trim() ? { profile: d.minimax_profile.trim() } : {}),
           } : {
             kind: "dsh" as const,
             ...(d.dsh_native_home
@@ -348,7 +364,7 @@ function AdvancedProfileEditor({
     ...base,
     provider,
         web_search:
-      provider === "dsh" || provider === 'antigravity'
+      provider === "dsh" || provider === 'antigravity' || provider === 'minimax'
         ? "disabled"
         : provider === "claude" && base.web_search === "cached"
           ? "disabled"
@@ -557,7 +573,7 @@ function AdvancedProfileEditor({
           <Select
             className="select"
             value={draft.web_search}
-            disabled={draft.provider === "dsh" || draft.provider === 'antigravity'}
+            disabled={draft.provider === "dsh" || draft.provider === 'antigravity' || draft.provider === 'minimax'}
             onChange={(e) => set("web_search", e.target.value as WebSearch)}
           >
             <option value="disabled">{agentT("关闭", "Off")}</option>
@@ -650,6 +666,15 @@ function AdvancedProfileEditor({
               <>
                 <Field label={agentT('Antigravity 配置目录（可选）', 'Antigravity configuration directory (optional)')}><input className="input mono" {...text('agy_gemini_dir')} /></Field>
                 <Field label={agentT('应用目录名称', 'App directory name')} hint={agentT('使用独立目录；默认 crossnode', 'Uses an independent app directory; default crossnode')}><input className="input mono" {...text('agy_app_data_dir')} /></Field>
+              </>
+            ) : draft.provider === 'minimax' ? (
+              <>
+                <Field label={agentT('MiniMax 数据目录（可选）', 'MiniMax data directory (optional)')}>
+                  <input className="input mono" {...text('minimax_data_dir')} />
+                </Field>
+                <Field label={agentT('原生配置名（可选）', 'Native profile name (optional)')}>
+                  <input className="input mono" {...text('minimax_profile')} />
+                </Field>
               </>
             ) : (
               <>

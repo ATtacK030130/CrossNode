@@ -1,0 +1,412 @@
+/* MiniMax — "a voice on white".
+   The brand is a single rounded waveform running rose to orange (#F52C6B → #FF7045, as on minimax.io) beside
+   heavy ink type (#181E25). The card is white with that gradient washing in from the left; the mark sits in a
+   gradient tile that is also the refresh control; the status glyph is a three-bar level meter that moves while
+   reading and falls silent when signed out. A signed-in card ends in the login's voiceprint: a fixed wave
+   made from node, profile and site, played back once on hover. Slot geometry matches the other account cards (styles-claude-letter.css):
+   400 × 42, 30px leading mark and badge, 16px + 14px text lines.
+   Nothing loops at rest: a running transform animation turns these hairline shapes soft. */
+
+.mmx-account {
+  --mmx-rose: #f52c6b;
+  --mmx-orange: #ff7045;
+  --mmx-card: #ffffff;
+  --mmx-edge: rgba(24, 30, 37, 0.09);
+  --mmx-edge-strong: rgba(24, 30, 37, 0.18);
+  --mmx-ink: #181e25;
+  --mmx-ink-3: #86909c;
+  --mmx-warn: #c81e4f;
+  --mmx-wash: 0.1;
+  --mmx-lift: 0 10px 22px -16px rgba(245, 44, 107, 0.5), 0 1px 2px rgba(24, 30, 37, 0.07);
+  --mmx-sans: 'DM Sans', 'Outfit', 'MiSans', ui-sans-serif, 'Segoe UI Variable Text', 'Segoe UI', system-ui,
+    'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: var(--mmx-sans);
+  color: var(--mmx-ink);
+}
+
+:root[lang='zh-TW'] .mmx-account,
+:root[data-locale='zh-TW'] .mmx-account {
+  --mmx-sans: 'DM Sans', 'Outfit', ui-sans-serif, 'Segoe UI Variable Text', 'Segoe UI', system-ui,
+    'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif;
+}
+
+:root[data-theme='dark'] .mmx-account {
+  --mmx-card: #1d222a;
+  --mmx-edge: rgba(255, 255, 255, 0.1);
+  --mmx-edge-strong: rgba(255, 255, 255, 0.22);
+  --mmx-ink: #f5f6f8;
+  --mmx-ink-3: #929cab;
+  --mmx-warn: #ff7396;
+  --mmx-wash: 0.16;
+  --mmx-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mmx-account {
+    --mmx-card: #1d222a;
+    --mmx-edge: rgba(255, 255, 255, 0.1);
+    --mmx-edge-strong: rgba(255, 255, 255, 0.22);
+    --mmx-ink: #f5f6f8;
+    --mmx-ink-3: #929cab;
+    --mmx-warn: #ff7396;
+    --mmx-wash: 0.16;
+    --mmx-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+}
+
+.mmx-account {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 240px;
+  min-width: 0;
+  margin-inline-start: 16px;
+}
+
+/* ---------- card ---------- */
+
+.mmx-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 400px;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 16px 0 5px;
+  border: 1px solid var(--mmx-edge);
+  border-radius: 15px;
+  background: var(--mmx-card);
+  box-shadow: var(--mmx-lift);
+}
+
+/* The gradient washes in from the mark and fades to white, like the hero on minimax.io. */
+.mmx-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--mmx-rose), var(--mmx-orange) 30%, transparent 62%);
+  opacity: var(--mmx-wash);
+  pointer-events: none;
+}
+
+.mmx-card > * {
+  position: relative;
+}
+
+.mmx-card[data-badge='true'] {
+  padding-inline-end: 5px;
+}
+
+/* ---------- token ---------- */
+
+.mmx-token {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(115deg, var(--mmx-rose), var(--mmx-orange));
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    filter 0.4s ease,
+    transform 0.12s ease;
+}
+
+.mmx-token > * {
+  grid-area: 1 / 1;
+}
+
+.mmx-token-mark {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 0.35;
+  transition: opacity 0.18s ease;
+}
+
+.mmx-token-wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mmx-token-wave i {
+  width: 2.5px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.mmx-account[data-state='loading'] .mmx-token-mark {
+  opacity: 0;
+}
+
+.mmx-account[data-state='loading'] .mmx-token-wave {
+  opacity: 1;
+}
+
+.mmx-account[data-state='loading'] .mmx-token-wave i {
+  animation: mmx-level 0.8s ease-in-out infinite;
+}
+
+.mmx-token-wave i:nth-child(2) {
+  animation-delay: -0.6s !important;
+}
+
+.mmx-token-wave i:nth-child(3) {
+  animation-delay: -0.4s !important;
+}
+
+.mmx-token-wave i:nth-child(4) {
+  animation-delay: -0.2s !important;
+}
+
+.mmx-token-refresh {
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: rotate(-120deg) scale(0.7);
+  transition:
+    opacity 0.18s ease,
+    transform 0.32s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.mmx-token:not(:disabled):is(:hover, :focus-visible) .mmx-token-mark {
+  opacity: 0;
+}
+
+.mmx-token:not(:disabled):is(:hover, :focus-visible) .mmx-token-refresh {
+  opacity: 1;
+  transform: none;
+}
+
+.mmx-token:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+.mmx-token:focus-visible {
+  outline: 2px solid var(--mmx-rose);
+  outline-offset: 2px;
+}
+
+.mmx-token:disabled {
+  cursor: progress;
+}
+
+/* Muted: signed out, unreachable or unsupported. */
+.mmx-account[data-state='grounded'] .mmx-token {
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+
+.mmx-account[data-state='grounded'] .mmx-card {
+  box-shadow: 0 1px 2px rgba(24, 30, 37, 0.07);
+}
+
+.mmx-account[data-state='grounded'] .mmx-card::before {
+  opacity: 0;
+}
+
+/* ---------- copy ---------- */
+
+.mmx-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mmx-headline {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 16px;
+}
+
+.mmx-account[data-unauthenticated='true'] .mmx-headline {
+  color: var(--mmx-warn);
+}
+
+.mmx-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 14px;
+  font-size: 11.5px;
+  line-height: 14px;
+  color: var(--mmx-ink-3);
+}
+
+.mmx-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- status meter ---------- */
+
+.mmx-eq {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1.5px;
+  width: 10px;
+  height: 10px;
+}
+
+.mmx-eq i {
+  width: 2.2px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--mmx-ink-3);
+}
+
+.mmx-account:is([data-state='available'], [data-state='loading']) .mmx-eq i:nth-child(1) {
+  height: 6px;
+  background: var(--mmx-rose);
+}
+
+.mmx-account:is([data-state='available'], [data-state='loading']) .mmx-eq i:nth-child(2) {
+  height: 10px;
+  background: #fa4e58;
+}
+
+.mmx-account:is([data-state='available'], [data-state='loading']) .mmx-eq i:nth-child(3) {
+  height: 7px;
+  background: var(--mmx-orange);
+}
+
+.mmx-account[data-state='loading'] .mmx-eq i {
+  animation: mmx-level 0.8s ease-in-out infinite;
+}
+
+.mmx-account .mmx-eq i:nth-child(2) {
+  animation-delay: -0.5s;
+}
+
+.mmx-account .mmx-eq i:nth-child(3) {
+  animation-delay: -0.25s;
+}
+
+.mmx-account[data-unauthenticated='true'] .mmx-eq i {
+  background: var(--mmx-warn);
+}
+
+/* ---------- trailing badge ---------- */
+
+.mmx-voiceprint,
+.mmx-signedout {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 15px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mmx-voiceprint {
+  gap: 2px;
+  border-color: color-mix(in srgb, var(--mmx-rose) 20%, transparent);
+  background: color-mix(in srgb, var(--mmx-rose) 5%, var(--mmx-card));
+}
+
+/* Heights and colours come inline from the seed. */
+.mmx-voiceprint i {
+  flex: none;
+  width: 3px;
+  border-radius: 2px;
+}
+
+/* Hover plays the clip back once. It animates height, not transform, so no bar gets its own layer. */
+.mmx-voiceprint:hover i {
+  animation: mmx-playback 0.5s cubic-bezier(0.3, 0.9, 0.4, 1) both;
+  animation-delay: calc(var(--mmx-vp-i) * 28ms);
+}
+
+.mmx-signedout {
+  border-color: color-mix(in srgb, var(--mmx-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--mmx-warn) 9%, var(--mmx-card));
+  color: var(--mmx-warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ---------- motion ---------- */
+
+@keyframes mmx-playback {
+  0% {
+    height: 4px;
+  }
+  55% {
+    height: calc(var(--mmx-vp-h) + 4px);
+  }
+  100% {
+    height: var(--mmx-vp-h);
+  }
+}
+
+@keyframes mmx-level {
+  0%,
+  100% {
+    transform: scaleY(0.6);
+  }
+  50% {
+    transform: scaleY(1.5);
+  }
+}
+
+.mmx-account[data-visible='false'] .mmx-token-wave i,
+.mmx-account[data-visible='false'] .mmx-eq i {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .mmx-token-wave i,
+  :root .mmx-eq i {
+    animation: none !important;
+  }
+
+  :root .mmx-token-refresh {
+    transition: opacity 0.18s ease;
+    transform: none;
+  }
+
+  :root .mmx-voiceprint i {
+    animation: none !important;
+  }
+}
+
+@container (max-width: 500px) {
+  .mmx-account {
+    margin-inline-start: 0;
+    flex-basis: 100%;
+    padding-block: 4px;
+  }
+
+  .mmx-card {
+    flex: 1 1 auto;
+  }
+}

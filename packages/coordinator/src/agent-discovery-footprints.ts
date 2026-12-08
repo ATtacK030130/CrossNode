@@ -22,13 +22,13 @@ function Inspect-Arguments([string]$value) {
     Emit-Program $file
   }
 }
-foreach ($entry in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'claude.exe' OR Name = 'codex.exe' OR Name = 'dsh.exe' OR Name = 'agy.exe' OR Name = 'bun.exe'") {
-  if ($entry.Name -in @('claude.exe','codex.exe','dsh.exe','agy.exe')) { Emit-Program $entry.ExecutablePath }
+foreach ($entry in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'claude.exe' OR Name = 'codex.exe' OR Name = 'dsh.exe' OR Name = 'agy.exe' OR Name = 'mcode.exe' OR Name = 'bun.exe'") {
+  if ($entry.Name -in @('claude.exe','codex.exe','dsh.exe','agy.exe','mcode.exe')) { Emit-Program $entry.ExecutablePath }
   else { Inspect-Arguments $entry.CommandLine }
 }
 foreach ($base in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
   foreach ($entry in Get-ItemProperty -Path ($base + '\*')) {
-    if ($entry.DisplayName -match '(?i)codex|claude|deepseek|deep.seek.harness') { Emit-Directory $entry.InstallLocation }
+    if ($entry.DisplayName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode') { Emit-Directory $entry.InstallLocation }
   }
 }
 $shell = New-Object -ComObject WScript.Shell
@@ -37,9 +37,9 @@ foreach ($root in $roots) {
   foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse) {
     $link = $shell.CreateShortcut($file.FullName)
     $name = [IO.Path]::GetFileName($link.TargetPath)
-    if ($name -match '^(?i:codex|claude|dsh|deepseek-harness)\.exe$') { Emit-Program $link.TargetPath }
+    if ($name -match '^(?i:codex|claude|dsh|deepseek-harness|mcode)\.exe$') { Emit-Program $link.TargetPath }
     if ($name -match '^(?i:node|bun)\.exe$') { Inspect-Arguments $link.Arguments }
-    if ($file.BaseName -match '(?i)codex|claude|deepseek|deep.seek.harness') { Emit-Directory $link.WorkingDirectory }
+    if ($file.BaseName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode') { Emit-Directory $link.WorkingDirectory }
   }
 }
 `;

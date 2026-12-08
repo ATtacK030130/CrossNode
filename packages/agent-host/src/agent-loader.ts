@@ -45,6 +45,37 @@ export const agentLoadResultSchema = z
   .strict();
 export type AgentLoadResult = z.infer<typeof agentLoadResultSchema>;
 
+const MINIMAX_CMD_WRAPPER = /^(?:mcode|\.mcode-launcher)\.cmd$/i;
+
+function extractMinimaxLaunch(
+  value: unknown,
+  fallbackExecutable: string,
+  fallbackArgs: string[],
+): { executable: string; executable_args: string[] } | null {
+  if (typeof value === 'string' && value.length > 0) {
+    return { executable: value, executable_args: fallbackArgs };
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const executable =
+      typeof rec.executable === 'string' && rec.executable.length > 0
+        ? rec.executable
+        : fallbackExecutable;
+    const rawArgs = Array.isArray(rec.executableArgs)
+      ? rec.executableArgs
+      : Array.isArray(rec.executable_args)
+        ? rec.executable_args
+        : Array.isArray(rec.args)
+          ? rec.args
+          : fallbackArgs;
+    return {
+      executable,
+      executable_args: rawArgs.filter((item): item is string => typeof item === 'string'),
+    };
+  }
+  return null;
+}
+
 /** Load connection metadata, without saving a profile, launching inference or editing native files. */
 export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
   const args = agentLoadSchema.parse(input);
@@ -60,10 +91,28 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
     executable: location,
     executable_args: args.location ? [] : profile.executable_args,
   });
-  const resolved =
+  let resolved =
     (managedLocation && managedLocation !== location
       ? await resolveAgentLocation(profile.provider, managedLocation)
       : null) ?? (await resolveAgentLocation(profile.provider, location));
+  if (profile.provider === 'minimax') {
+    const candidate = resolved?.executable ?? location;
+    if (MINIMAX_CMD_WRAPPER.test(path.basename(candidate))) {
+      try {
+        const { resolveMinimaxLaunchExecutable } = await import('./minimax-runtime.ts');
+        const unwrapped = extractMinimaxLaunch(
+          await resolveMinimaxLaunchExecutable(candidate),
+          candidate,
+          resolved?.executable_args ?? [],
+        );
+        if (unwrapped && unwrapped.executable !== candidate) {
+          resolved =
+            (await resolveAgentLocation('minimax', unwrapped.executable)) ??
+            (path.isAbsolute(unwrapped.executable) ? unwrapped : null);
+        }
+      } catch {}
+    }
+  }
   if (!resolved)
     fail('AGENT_LOCATION_UNSUPPORTED', 'No supported Agent was found at this location.');
   if (
@@ -148,6 +197,12 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
     profile.native_config = profile.native_config?.kind === 'antigravity'
       ? {...profile.native_config,app_data_dir:profile.native_config.app_data_dir ?? 'crossnode'}
       : {kind:'antigravity',app_data_dir:'crossnode'};
+  } else if (profile.provider === 'minimax') {
+    profile.native_config =
+      profile.native_config?.kind === 'minimax'
+        ? { ...profile.native_config }
+        : { kind: 'minimax' };
+    profile.web_search = 'disabled';
   } else if (!profile.native_config) {
     const home = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
     if ((await fs.stat(home).catch(() => null))?.isDirectory())

@@ -5,7 +5,7 @@ import { mutate, read, type Params } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { forgetCachedLists } from './lib-list-cache.ts';
 import { hasAdvancedEffort, setAdvancedEffort, useAdvancedEffort } from './lib-effort-style.ts';
-import { modelOptionDescription } from './lib-model-display.ts';
+import { formatDisplayModel, modelOptionDescription } from './lib-model-display.ts';
 import { codexPermissionOption, selectedNativePermission, type NativeControlCapabilities, type NativePermissionOption } from './lib-native-controls.ts';
 import type { Profile } from './lib-types.ts';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
@@ -82,13 +82,21 @@ function permissionShortLabel(provider: string, option: NativePermissionOption):
       case 'dontAsk': return agentT('不询问', "Don't ask");
     }
   }
+  if (provider === 'minimax') {
+    switch (option.id) {
+      case 'read-only': case 'read_only': return agentT('只读', 'Read-only');
+      case 'default': return agentT('默认', 'Default');
+      case 'auto': return agentT('自动', 'Auto');
+      case 'full-access': case 'full_access': return agentT('完全访问', 'Full access');
+    }
+  }
   if (option.controls.codex_permissions?.mode === 'default') return agentT('跟随原生配置', 'Follow native config');
   if (option.controls.codex_permissions?.mode === 'profile') return option.controls.codex_permissions.id;
   switch (option.id) {
     case 'read-only': case 'read_only': return agentT('只读', 'Read-only');
     case 'workspace-untrusted': return agentT('工作区·原生', 'Workspace');
     case 'workspace-write': return agentT('工作区可写', 'Workspace write');
-    case 'danger-full-access': case 'full_access': return agentT('完全访问', 'Full access');
+    case 'danger-full-access': case 'full_access': case 'full-access': return agentT('完全访问', 'Full access');
     case 'default': return agentT('Crossnode 工具', 'Crossnode tools');
     default: return option.label;
   }
@@ -167,7 +175,7 @@ export function ProfileSessionDefaults({
       scroll: true,
       items: [
         ...(model && !choices.some((m) => matches(m, model, route))
-          ? [{ id: 'custom', label: model, description: agentT('手动指定', 'Custom'), checked: true, onSelect: () => {} }]
+          ? [{ id: 'custom', label: formatDisplayModel(model, profile.provider) ?? model, description: agentT('手动指定', 'Custom'), checked: true, onSelect: () => {} }]
           : []),
         ...choices.map<MenuItem>((m) => ({
           id: 'm:' + (m.provider ?? '') + ':' + m.id,
@@ -348,7 +356,9 @@ export function ProfileSessionDefaults({
     },
   ];
 
-  const modelText = (activeModel?.name ?? effectiveModel) || (loading ? agentT('读取中…', 'Loading…') : agentT('未读到模型', 'Unknown'));
+  const modelText =
+    (activeModel?.name ?? formatDisplayModel(effectiveModel, profile.provider)) ||
+    (loading ? agentT('读取中…', 'Loading…') : agentT('未读到模型', 'Unknown'));
   const effortValue = effectiveEffort ? effortText(effectiveEffort) : agentT('默认', 'Default');
   const storedCodexChoice = isCodex && storedPermission
     ? codexProfileDefaultChoices(storedPermission).find((option) => option.id === storedPermission)

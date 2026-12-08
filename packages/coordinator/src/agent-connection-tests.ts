@@ -29,6 +29,7 @@ import { agentTestTimeoutSchema } from '../../agent-host/src/agent-test-timeout.
 import { startSessionDeadline } from '../../agent-host/src/session-time-limit.ts';
 import { agentTestResponseDiagnosticsSchema } from '../../agent-host/src/agent-test-diagnostics.ts';
 import { readAntigravityModelCatalog } from '../../agent-host/src/antigravity-model-catalog.ts';
+import { readMinimaxModelCatalog } from '../../agent-host/src/minimax-model-catalog.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
 import type { CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import type { AgentTestResponseDiagnostics } from '../../agent-host/src/agent-test-diagnostics.ts';
@@ -326,15 +327,21 @@ export class AgentConnectionTests {
         record.reason = probe.reason ?? 'CLI_UNAVAILABLE';
         return;
       }
-      // agy starts and answers `initialize` without credentials; only a prompt-free
-      // `session/new` shows whether the CLI is signed in and Google is reachable.
-      if (record.mode === 'configuration' && draft.profile.provider === 'antigravity') {
+      // agy and mcode start and answer `initialize` without credentials; only a prompt-free
+      // `session/new` shows whether the CLI is authenticated and its API is reachable.
+      if (record.mode === 'configuration' && (draft.profile.provider === 'antigravity' || draft.profile.provider === 'minimax')) {
         const access = record.node_id === 'local'
-          ? await readAntigravityModelCatalog(
-              { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
-              Math.min(timeoutMs ?? 30000, 30000),
-              state.abort.signal,
-            )
+          ? draft.profile.provider === 'minimax'
+            ? await readMinimaxModelCatalog(
+                { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
+                Math.min(timeoutMs ?? 30000, 30000),
+                state.abort.signal,
+              )
+            : await readAntigravityModelCatalog(
+                { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
+                Math.min(timeoutMs ?? 30000, 30000),
+                state.abort.signal,
+              )
           : await readRemoteModelCatalog(
               { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
               this.nodes,

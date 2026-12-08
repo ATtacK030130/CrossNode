@@ -1,10 +1,11 @@
 import type { StepEvent } from './lib-steps.ts';
 import { resolveEnglishSpinnerLabel, type SpinnerActivityLike } from './lib-agent-activity.ts';
 
-/** The live status line of Codex (the ink point) and DeepSeek (the halftone whale). */
+/** The live status line of Codex (the ink point), DeepSeek (the halftone whale), and MiniMax (the waveform emblem). */
 
 export const CODEX_SPINNER_VERBS: readonly string[] = ['Thinking', 'Reasoning', 'Considering'];
 export const DSH_SPINNER_VERBS: readonly string[] = ['Surfacing', 'Plankton-sifting', 'Schooling'];
+export const MINIMAX_SPINNER_VERBS: readonly string[] = ['Resonating', 'Harmonizing', 'Modulating', 'Synthesizing'];
 
 /** What the glyph draws. Only recorded phases pick a shape; anything else reads as thinking. */
 export type SpinnerShape = 'think' | 'read' | 'run' | 'edit' | 'reply';
@@ -147,6 +148,92 @@ export function extractDshTurnTokens(sessionId: string, events: readonly StepEve
   for (const request of requests.values()) {
     inputTokens = Math.max(inputTokens, request.input);
     outputTokens += request.output;
+  }
+  return { inputTokens, outputTokens };
+}
+
+function readUsageCounts(usage: Record<string, unknown> | null): ProviderTurnTokens {
+  if (!usage) return { inputTokens: 0, outputTokens: 0 };
+  const inputTokens =
+    count(usage.input_tokens) +
+    count(usage.inputTokens) +
+    count(usage.prompt_tokens) +
+    count(usage.promptTokens) +
+    count(usage.cache_read_input_tokens) +
+    count(usage.cacheReadTokens) +
+    count(usage.cache_creation_input_tokens) +
+    count(usage.cacheWriteTokens);
+  const outputTokens =
+    count(usage.output_tokens) +
+    count(usage.outputTokens) +
+    count(usage.completion_tokens) +
+    count(usage.completionTokens);
+  return { inputTokens, outputTokens };
+}
+
+/** Reads token usage from MiniMax native notifications (`crossnode/minimax` `turn_finished.usage`,
+ *  ACP `session/update` `usage_update`, or generic `inputTokens`/`outputTokens` payloads). */
+export function readMinimaxUsage(payload: unknown): ProviderTurnTokens | null {
+  const root = record(payload);
+  if (!root) return null;
+  const native = record(root.native);
+  const params = record(native?.params);
+  const update = record(params?.update);
+  const candidates: Array<Record<string, unknown> | null> = [
+    record(root.usage),
+    record(native?.usage),
+    record(params?.usage),
+    record(record(params?.data)?.usage),
+    record(update?.usage),
+  ];
+  if (native?.method === 'session/update' && update?.sessionUpdate === 'usage_update') {
+    candidates.push(update);
+  }
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const candidate of candidates) {
+    const parsed = readUsageCounts(candidate);
+    if (parsed.inputTokens > inputTokens) inputTokens = parsed.inputTokens;
+    if (parsed.outputTokens > outputTokens) outputTokens = parsed.outputTokens;
+  }
+  if (!inputTokens && !outputTokens && native?.method === 'session/update' && update?.sessionUpdate === 'usage_update') {
+    const used = count(update.used);
+    if (used > 0) inputTokens = used;
+  }
+  if (!inputTokens && !outputTokens) return null;
+  return { inputTokens, outputTokens };
+}
+
+const minimaxStreamUsage = new Map<string, ProviderTurnTokens>();
+const MINIMAX_SESSION_LIMIT = 40;
+
+export function captureMinimaxUsage(sessionId: string, payload: unknown): boolean {
+  const usage = readMinimaxUsage(payload);
+  if (!usage) return false;
+  const prev = minimaxStreamUsage.get(sessionId);
+  const nextInput = Math.max(prev?.inputTokens ?? 0, usage.inputTokens);
+  const nextOutput = Math.max(prev?.outputTokens ?? 0, usage.outputTokens);
+  if (prev && prev.inputTokens === nextInput && prev.outputTokens === nextOutput) return false;
+  minimaxStreamUsage.set(sessionId, { inputTokens: nextInput, outputTokens: nextOutput });
+  if (minimaxStreamUsage.size > MINIMAX_SESSION_LIMIT) {
+    minimaxStreamUsage.delete(minimaxStreamUsage.keys().next().value!);
+  }
+  return true;
+}
+
+/** Extracts MiniMax turn token counters from step events and any captured live stream usage. */
+export function extractMinimaxTurnTokens(
+  events: readonly StepEvent[],
+  sessionId?: string,
+): ProviderTurnTokens {
+  const cached = sessionId ? minimaxStreamUsage.get(sessionId) : undefined;
+  let inputTokens = cached?.inputTokens ?? 0;
+  let outputTokens = cached?.outputTokens ?? 0;
+  for (const event of events) {
+    const usage = readMinimaxUsage(event.payload);
+    if (!usage) continue;
+    if (usage.inputTokens > inputTokens) inputTokens = usage.inputTokens;
+    if (usage.outputTokens > outputTokens) outputTokens = usage.outputTokens;
   }
   return { inputTokens, outputTokens };
 }

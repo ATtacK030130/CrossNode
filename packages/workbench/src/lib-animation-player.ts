@@ -3,18 +3,24 @@ import { agentLabels } from './lib-agent-localization.ts';
 import type { AnimationBinding, AnimationCatalogue, AnimationClip, AnimationMedia, AnimationPack, AnimationPackDefinition, AnimationSlot } from '../../teams/src/animation-contracts.ts';
 import type { PresenceState } from '../../teams/src/presence.ts';
 
-export type AnimationBuiltinProvider = 'codex' | 'claude' | 'dsh' | 'antigravity' | 'default';
+export type AnimationBuiltinProvider = NonNullable<AnimationPackDefinition['builtin_provider']>;
 export type PlayableAnimationPack = AnimationPackDefinition & { id?: string; revision?: number };
 
 export function animationProviderKey(provider?: string): AnimationBuiltinProvider {
-  return provider === 'codex' || provider === 'claude' || provider === 'dsh' || provider === 'antigravity' ? provider : 'default';
+  return provider === 'codex' || provider === 'claude' || provider === 'dsh' || provider === 'antigravity' || provider === 'minimax' ? provider : 'default';
+}
+
+export function animationProviderBindingTarget(provider?: string): string {
+  return provider === 'codex' || provider === 'claude' || provider === 'dsh' || provider === 'antigravity' || provider === 'minimax'
+    ? provider
+    : 'default';
 }
 
 /** A cleared override falls through. A pinned binding never silently follows a newer revision. */
 export function resolveAnimationBinding(catalogue: AnimationCatalogue | null | undefined, profileId: string, provider?: string): { binding: AnimationBinding; pack: AnimationPack } | null {
   if (!catalogue) return null;
   const scopes = [
-    ['profile', profileId], ['provider', animationProviderKey(provider)], ['global', '*'],
+    ['profile', profileId], ['provider', animationProviderBindingTarget(provider)], ['global', '*'],
   ] as const;
   for (const [scope, target] of scopes) {
     const binding = catalogue.bindings.find(item => item.scope === scope && item.target === target);

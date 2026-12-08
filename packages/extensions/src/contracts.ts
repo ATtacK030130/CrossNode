@@ -4,7 +4,7 @@ import { id } from '../../contracts/src/index.ts';
 export const MAX_SKILL_BYTES = 1024 * 1024;
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
 export const MAX_SKILL_FILES = 128;
-export const ALL_EXTENSION_PROVIDERS = ['claude', 'codex', 'dsh', 'antigravity'] as const;
+export const ALL_EXTENSION_PROVIDERS = ['claude', 'codex', 'dsh', 'antigravity', 'minimax'] as const;
 export const extensionProviderSchema = z.enum(ALL_EXTENSION_PROVIDERS);
 export type ExtensionProvider = z.infer<typeof extensionProviderSchema>;
 const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -149,7 +149,7 @@ export const skillDefinitionSchema = z
         providers: z
           .array(extensionProviderSchema)
           .min(1)
-          .max(4)
+          .max(ALL_EXTENSION_PROVIDERS.length)
           .refine((v) => new Set(v).size === v.length, 'Providers must be unique.')
           .default([...ALL_EXTENSION_PROVIDERS]),
         required_mcp_ids: uniqueIds.default([]),
@@ -385,7 +385,7 @@ const historySchema = z
   .strict();
 const uniqueProviders = z
   .array(extensionProviderSchema)
-  .max(4)
+  .max(ALL_EXTENSION_PROVIDERS.length)
   .refine((values) => new Set(values).size === values.length, 'Providers must be unique.');
 
 export const extensionDiscoverLocalSchema = z

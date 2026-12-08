@@ -19,7 +19,7 @@ const absolutePath = (value: string) =>
   (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) && !/[\x00-\x1f\x7f]/.test(value);
 export const agentDiscoverySchema = z
   .object({
-    providers: z.array(agentProviderSchema).min(1).max(4).optional(),
+    providers: z.array(agentProviderSchema).min(1).max(5).optional(),
     additional_directories: z
       .array(z.string().min(1).max(32768).refine(absolutePath, 'Use an absolute directory.'))
       .optional(),

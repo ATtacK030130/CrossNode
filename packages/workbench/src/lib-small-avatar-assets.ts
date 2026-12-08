@@ -15,9 +15,13 @@ import antigravityA80 from './assets/antigravity/small/daily-a-80.mp4';
 import antigravityA80Poster from './assets/antigravity/small/daily-a-80.webp';
 import antigravityA192 from './assets/antigravity/small/daily-a-192.mp4';
 import antigravityA192Poster from './assets/antigravity/small/daily-a-192.webp';
+import minimax80 from './assets/minimax/small/portrait-80.mp4';
+import minimax80Poster from './assets/minimax/small/portrait-80.webp';
+import minimax192 from './assets/minimax/small/portrait-192.mp4';
+import minimax192Poster from './assets/minimax/small/portrait-192.webp';
 
 /** Two-tier compact portraits (80px standard, 192px HiDPI). */
-export const smallAvatarSources: Record<'codex' | 'claude' | 'deepseek' | 'antigravityA', readonly PortraitSource[]> = {
+export const smallAvatarSources: Record<'codex' | 'claude' | 'deepseek' | 'antigravityA' | 'minimax', readonly PortraitSource[]> = {
   codex: [
     { width: 80, src: codex80, poster: codex80Poster },
     { width: 192, src: codex192, poster: codex192Poster },
@@ -33,5 +37,9 @@ export const smallAvatarSources: Record<'codex' | 'claude' | 'deepseek' | 'antig
   antigravityA: [
     { width: 80, src: antigravityA80, poster: antigravityA80Poster },
     { width: 192, src: antigravityA192, poster: antigravityA192Poster },
+  ],
+  minimax: [
+    { width: 80, src: minimax80, poster: minimax80Poster },
+    { width: 192, src: minimax192, poster: minimax192Poster },
   ],
 };

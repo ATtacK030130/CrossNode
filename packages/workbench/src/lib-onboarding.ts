@@ -208,6 +208,7 @@ const DIFF_FIELDS: Array<[string, string]> = agentLabels([
   ['remote_claude', 'Claude Code 路径'],
   ['remote_codex', 'Codex 路径'],
   ['remote_dsh', 'DeepseekHarness 路径'],
+  ['remote_minimax', 'MiniMax 路径'],
 ]);
 
 export interface DiffRow {

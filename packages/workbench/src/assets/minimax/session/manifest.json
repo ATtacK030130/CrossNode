@@ -1,0 +1,418 @@
+{
+  "version": 3,
+  "character": "minimax",
+  "generator": "scripts/build-minimax-session-avatars.py",
+  "ffmpeg": "ffmpeg version 2023-07-19-git-efa6cec759-essentials_build-www.gyan.dev Copyright (c) 2000-2023 the FFmpeg developers",
+  "target_session_pixels": 148,
+  "upper_crop": [
+    464,
+    464,
+    152,
+    0
+  ],
+  "sources": {
+    "日常状态": {
+      "file": "日常状态.mp4",
+      "sha256": "087f046bfc89444b4eb579a88b0642b32f80df54f036a2515f51f18ab3f87b08",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "工作状态1_一直敲键盘": {
+      "file": "工作状态1_一直敲键盘.mp4",
+      "sha256": "b09cbf765afd2f002ee006d53319023c58c598c27925670a44aea001c5e39e2b",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "工作状态2_敲键盘带小动作": {
+      "file": "工作状态2_敲键盘带小动作.mp4",
+      "sha256": "55ae6934883ab9cbbf26f5c15587ea0214f86ab709a174d1482e56b7f7ffafd2",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "等待回复状态1_挥手打招呼": {
+      "file": "等待回复状态1_挥手打招呼.mp4",
+      "sha256": "834a2711d0fab8aa5aad962bd9d13fe1b9532a09310ca7e607e2bbe26d75ed32",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "等待回复状态2_歪头期待": {
+      "file": "等待回复状态2_歪头期待.mp4",
+      "sha256": "ec2a0b0316b52998c74a2f90d017afef8beb9d9c4af31cd472cebcd9f85b64d8",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "睡觉状态": {
+      "file": "睡觉状态.mp4",
+      "sha256": "8e4e11b302788750c7b5d0d05ce89d3acc6930c1c5be8ea451979a22107e588e",
+      "width": 768,
+      "height": 768,
+      "frames": 124,
+      "trim": [
+        0,
+        124
+      ]
+    },
+    "庆祝状态1_欢呼小跳胜利手势": {
+      "file": "庆祝状态1_欢呼小跳胜利手势.mp4",
+      "sha256": "d5194112fae303af49a67ac3672ac14b5b076ea30fe5aa4eaf8b81972ad5a200",
+      "width": 768,
+      "height": 768,
+      "frames": 192,
+      "trim": [
+        0,
+        192
+      ]
+    },
+    "庆祝状态2_开心鼓掌摇摆庆功": {
+      "file": "庆祝状态2_开心鼓掌摇摆庆功.mp4",
+      "sha256": "e1ee95aafe849806e2c59e10cec079f4024a9ecb146ed0a295c2678fd27f67be",
+      "width": 768,
+      "height": 768,
+      "frames": 192,
+      "trim": [
+        0,
+        192
+      ]
+    }
+  },
+  "session": {
+    "idle": {
+      "video": "idle-148.mp4",
+      "poster": "idle-148.webp",
+      "px": 148,
+      "bytes": 219837,
+      "poster_bytes": 7048,
+      "sha256": "38de484b76cbb3846f78e47deb38d7086ae61164c03850432c610208b9c53869",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "working-a": {
+      "video": "working-a-148.mp4",
+      "poster": "working-a-148.webp",
+      "px": 148,
+      "bytes": 198372,
+      "poster_bytes": 6106,
+      "sha256": "53cb93993ee525893f11192d63a6d66b1c38577f9677387e9a034f27aba26d83",
+      "crop": null,
+      "filter": "scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "working-b": {
+      "video": "working-b-148.mp4",
+      "poster": "working-b-148.webp",
+      "px": 148,
+      "bytes": 142545,
+      "poster_bytes": 6088,
+      "sha256": "994a393e787f1a41812f08000e9ee2358c014a48d132334ea12a4342a5827dda",
+      "crop": null,
+      "filter": "scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "waiting-user-a": {
+      "video": "waiting-user-a-148.mp4",
+      "poster": "waiting-user-a-148.webp",
+      "px": 148,
+      "bytes": 200660,
+      "poster_bytes": 6016,
+      "sha256": "8665e2624719ff2acd50d2b2e48656f93ee0fb51c15420f5319da57f0f9f5f5e",
+      "crop": null,
+      "filter": "scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "waiting-user-b": {
+      "video": "waiting-user-b-148.mp4",
+      "poster": "waiting-user-b-148.webp",
+      "px": 148,
+      "bytes": 218017,
+      "poster_bytes": 6082,
+      "sha256": "db6c8a032e3a9e4de1466e4f5471ead85676d0e6191e40788ab9d963037b4334",
+      "crop": null,
+      "filter": "scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "long-idle": {
+      "video": "long-idle-148.mp4",
+      "poster": "long-idle-148.webp",
+      "px": 148,
+      "bytes": 134950,
+      "poster_bytes": 7734,
+      "sha256": "c91ffb06e158bc02c9fc2d01938750ccea9c53c1fb42f618cd21719e1fb70700",
+      "crop": null,
+      "filter": "scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "milestone-a": {
+      "video": "milestone-a-148.mp4",
+      "poster": "milestone-a-148.webp",
+      "px": 148,
+      "bytes": 615715,
+      "poster_bytes": 7150,
+      "sha256": "08952c57e3372c53b2a7779ffb1e1fde6769c510297732fa7dece783edf5f91f",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    },
+    "milestone-b": {
+      "video": "milestone-b-148.mp4",
+      "poster": "milestone-b-148.webp",
+      "px": 148,
+      "bytes": 655769,
+      "poster_bytes": 7278,
+      "sha256": "16786b2ccbb38c492496800b82415dfbf995c141a144e7c373475ccd4045e63e",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=148:148:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    }
+  },
+  "half": {
+    "idle": {
+      "video": "idle-74.mp4",
+      "poster": "idle-74.webp",
+      "px": 74,
+      "bytes": 82934,
+      "poster_bytes": 2356,
+      "sha256": "8da3acada824b78354b127748fc1f2fba52bd72582eaccf89a3410ab41220cca",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "working-a": {
+      "video": "working-a-74.mp4",
+      "poster": "working-a-74.webp",
+      "px": 74,
+      "bytes": 57408,
+      "poster_bytes": 2134,
+      "sha256": "a46d1b3f58ce79f3a766049ce00000a6b388be214b74d034477126d1e1012d7f",
+      "crop": null,
+      "filter": "scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "working-b": {
+      "video": "working-b-74.mp4",
+      "poster": "working-b-74.webp",
+      "px": 74,
+      "bytes": 42577,
+      "poster_bytes": 2140,
+      "sha256": "6d17500dbcb9359f725a2d3c7be5775b7d6ef3e0bbcb71b7ba51b140f954ea48",
+      "crop": null,
+      "filter": "scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "waiting-user-a": {
+      "video": "waiting-user-a-74.mp4",
+      "poster": "waiting-user-a-74.webp",
+      "px": 74,
+      "bytes": 60352,
+      "poster_bytes": 2102,
+      "sha256": "1fa644d9973c35b458562ac6c878d3b8c7a53c611b45a3cac1a82ccfddfe8506",
+      "crop": null,
+      "filter": "scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "waiting-user-b": {
+      "video": "waiting-user-b-74.mp4",
+      "poster": "waiting-user-b-74.webp",
+      "px": 74,
+      "bytes": 59798,
+      "poster_bytes": 2108,
+      "sha256": "ebfaebc2c7f3ba72e30ebd72bbd662e701a6ab8a26a808c74fe0c6fc851ee5b7",
+      "crop": null,
+      "filter": "scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "long-idle": {
+      "video": "long-idle-74.mp4",
+      "poster": "long-idle-74.webp",
+      "px": 74,
+      "bytes": 28927,
+      "poster_bytes": 2664,
+      "sha256": "94009318fafe8e0569f74e15b7ecdab093747e4c2661765eb2ae57cc9c87b0f0",
+      "crop": null,
+      "filter": "scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "milestone-a": {
+      "video": "milestone-a-74.mp4",
+      "poster": "milestone-a-74.webp",
+      "px": 74,
+      "bytes": 166356,
+      "poster_bytes": 2346,
+      "sha256": "5a4eaef8e09ade278599bd37a53713d6b49d8944d8fabd578cfcd8c8cb8cc91a",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    },
+    "milestone-b": {
+      "video": "milestone-b-74.mp4",
+      "poster": "milestone-b-74.webp",
+      "px": 74,
+      "bytes": 178723,
+      "poster_bytes": 2400,
+      "sha256": "6ae416c19ecbaf8f331cb05d6c0be4fbc56c9f6b0f5598e2d6c8840fcfa7efe2",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=74:74:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 15
+    }
+  },
+  "originals": {
+    "idle": {
+      "video": "idle.mp4",
+      "poster": "idle-poster.jpg",
+      "px": 444,
+      "bytes": 1022606,
+      "poster_bytes": 42200,
+      "sha256": "485a805b630b2310f0a7640deeaf3f9164821132ab0f42ab54402a92c89b225e",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "working-a": {
+      "video": "working-a.mp4",
+      "poster": "working-a-poster.jpg",
+      "px": 444,
+      "bytes": 789614,
+      "poster_bytes": 37157,
+      "sha256": "ad866acf840ce0818731187cee08b2943ce9cf920fb1ef1d585337fec4abddaa",
+      "crop": null,
+      "filter": "scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "working-b": {
+      "video": "working-b.mp4",
+      "poster": "working-b-poster.jpg",
+      "px": 444,
+      "bytes": 663508,
+      "poster_bytes": 37415,
+      "sha256": "7b819cc7247a8bff256a1496e8e162a8d664d805d55ff5d08b56969409f6ef66",
+      "crop": null,
+      "filter": "scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "waiting-user-a": {
+      "video": "waiting-user-a.mp4",
+      "poster": "waiting-user-a-poster.jpg",
+      "px": 444,
+      "bytes": 884511,
+      "poster_bytes": 36776,
+      "sha256": "d38894a3924c2cd7e32b5ee93a62707e08415da910114bafe11a2a6c1229b756",
+      "crop": null,
+      "filter": "scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "waiting-user-b": {
+      "video": "waiting-user-b.mp4",
+      "poster": "waiting-user-b-poster.jpg",
+      "px": 444,
+      "bytes": 930411,
+      "poster_bytes": 36920,
+      "sha256": "eb97cc9a7b9e3da8225a769a632294413fb0c90ce8e15289d483d8b69f3d6748",
+      "crop": null,
+      "filter": "scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "long-idle": {
+      "video": "long-idle.mp4",
+      "poster": "long-idle-poster.jpg",
+      "px": 444,
+      "bytes": 474092,
+      "poster_bytes": 45014,
+      "sha256": "4125352aff196b85581e1f3500870bab8059e66131514843b0917b076fb4cb88",
+      "crop": null,
+      "filter": "scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "milestone-a": {
+      "video": "milestone-a.mp4",
+      "poster": "milestone-a-poster.jpg",
+      "px": 444,
+      "bytes": 2578598,
+      "poster_bytes": 42977,
+      "sha256": "7f2c60a58d39e2b83bb7ac2c1d7a42dcc78cd0f1d2cfee92423b7ee3d6060b88",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    },
+    "milestone-b": {
+      "video": "milestone-b.mp4",
+      "poster": "milestone-b-poster.jpg",
+      "px": 444,
+      "bytes": 2721647,
+      "poster_bytes": 42677,
+      "sha256": "bdaab76f8cfeea7715cfddf27eb6ddae559fe34f50c47f840e11aa5bc43d94c8",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=444:444:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 18
+    }
+  }
+}

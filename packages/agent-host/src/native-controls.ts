@@ -37,7 +37,7 @@ const claudeWorkflowSlashCommands: NativeSlashCommandCapability[] = [
 ];
 
 export const nativeControlsSchema = z.object({
-  provider: z.enum(['claude', 'codex', 'dsh', 'antigravity']).optional(),
+  provider: z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax']).optional(),
   permission_mode: z.string().min(1).max(80).optional(),
   approval_policy: z.string().min(1).max(80).optional(),
   sandbox_mode: z.string().min(1).max(80).optional(),
@@ -63,15 +63,20 @@ export const nativeControlsSchema = z.object({
     ctx.addIssue({code:'custom',path:['codex_permissions'],message:'Choose a Codex permission profile or legacy sandbox settings, not both.'});
 });
 export type NativeControls = z.infer<typeof nativeControlsSchema>;
-export type NativeProvider = 'claude' | 'codex' | 'dsh' | 'antigravity';
+export type NativeProvider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
 export type NativeApprovalHandler = (request: {request_id:string;tool_name:string;input:unknown;requires_user_interaction?:boolean;source?:NativeAgentSource}, signal?:AbortSignal) => Promise<{behavior:'allow';updatedInput?:unknown}|{behavior:'deny';message:string}>;
 
 const ANTIGRAVITY_PERMISSION_MODES = ['read_only', 'default', 'plan', 'full_access'] as const;
+export const MINIMAX_PERMISSION_MODES = ['read_only', 'default', 'plan', 'auto', 'full_access'] as const;
 
 export function defaultNativeControls(provider: NativeProvider, mode: PermissionMode = 'ask'): NativeControls {
   if (provider === 'antigravity') return {
     provider,
     permission_mode: mode === 'read_only' ? 'read_only' : mode === 'full_access' ? 'full_access' : 'default',
+  };
+  if (provider === 'minimax') return {
+    provider,
+    permission_mode: mode === 'read_only' ? 'read_only' : mode === 'full_access' ? 'full_access' : mode === 'auto' ? 'auto' : 'default',
   };
   if (provider === 'claude') return {provider, permission_mode: mode === 'full_access' ? 'bypassPermissions' : mode === 'auto' ? 'acceptEdits' : mode === 'read_only' ? 'crossnode_read_only' : 'default'};
   const sandbox = mode === 'full_access' ? 'danger-full-access' : mode === 'read_only' ? 'read-only' : 'workspace-write';
@@ -98,6 +103,11 @@ export function resolveNativeControls(provider: NativeProvider, value: NativeCon
   if (provider === 'antigravity') {
     if (controls.sandbox_mode || controls.approval_policy || !(ANTIGRAVITY_PERMISSION_MODES as readonly string[]).includes(controls.permission_mode ?? ''))
       fail('NATIVE_PERMISSION_UNAVAILABLE', 'Antigravity ACP supports Crossnode tool scopes and native Plan mode only; native auto-approval and sandbox modes have not been validated.');
+    return {...controls,provider};
+  }
+  if (provider === 'minimax') {
+    if (controls.sandbox_mode || controls.approval_policy || !(MINIMAX_PERMISSION_MODES as readonly string[]).includes(controls.permission_mode ?? ''))
+      fail('NATIVE_PERMISSION_UNAVAILABLE', 'Unsupported MiniMax permission configuration.');
     return {...controls,provider};
   }
   if (provider === 'claude') {
@@ -131,6 +141,14 @@ export function nativeBridgePermission(controls: NativeControls, retainedMode:Pe
       default: return retainedMode === 'auto' ? 'auto' : 'ask';
     }
   }
+  if (controls.provider === 'minimax') {
+    switch (controls.permission_mode) {
+      case 'read_only': case 'plan': return 'read_only';
+      case 'auto': return 'auto';
+      case 'full_access': return 'full_access';
+      default: return 'ask';
+    }
+  }
   if (controls.provider === 'claude') {
     switch (controls.permission_mode) {
       case 'crossnode_read_only': case 'plan': return 'read_only';
@@ -148,6 +166,7 @@ export function nativeBridgePermission(controls: NativeControls, retainedMode:Pe
 export function nativeRequiresFullAccess(controls: NativeControls): boolean {
   if(controls.provider==='codex'&&controls.codex_permissions)return false;
   if (controls.provider === 'antigravity') return controls.permission_mode === 'full_access';
+  if (controls.provider === 'minimax') return controls.permission_mode === 'full_access';
   return controls.provider === 'claude' ? controls.permission_mode === 'bypassPermissions'
     : (controls.sandbox_mode ?? controls.permission_mode) === 'danger-full-access';
 }
@@ -249,6 +268,31 @@ export function agentControlCapabilities(
         // with deterministic pause/stop semantics.
         goal:{supported:true,implementation:'crossnode' as const,max_input_chars:20000},
         compact:{supported:agy.compact,implementation:'native' as const,accepts_instructions:false},
+      },
+    };
+  }
+  if (provider === 'minimax') {
+    const permissions = [
+      entry('read_only', 'Read-only', { provider, permission_mode: 'read_only' }, 'Read-only project tools through Crossnode; edits and commands are disabled'),
+      entry('default', 'Default', { provider, permission_mode: 'default' }, 'Native default policy; Crossnode handles execution requests automatically'),
+      entry('plan', 'Plan', { provider, permission_mode: 'plan' }, 'Explore and prepare a plan before implementation'),
+      entry('auto', 'Auto', { provider, permission_mode: 'auto' }, 'Auto-approve workspace edits and safe commands through Crossnode'),
+      entry('full_access', 'Full access', { provider, permission_mode: 'full_access' }, 'Node-wide Crossnode tool access with full execution permissions'),
+    ];
+    const preset = chosen(permissions);
+    return {
+      provider,
+      default_controls: preset?.controls ?? defaultNativeControls(provider),
+      default_permission_id: preset?.id ?? null as string | null,
+      permissions,
+      availability: 'validated_when_applied',
+      claude_modes: undefined as { fast_mode: { supported: boolean }; output_styles: string[]; advisor_models: string[] } | undefined,
+      codex_modes: undefined as { fast_mode: { supported: boolean } } | undefined,
+      slash_commands: undefined as NativeSlashCommandCapability[] | undefined,
+      functions: {
+        plan: { supported: true, implementation: 'native' as const },
+        goal: { supported: true, implementation: 'crossnode' as const, max_input_chars: 20000 },
+        compact: { supported: true, implementation: 'native' as const },
       },
     };
   }

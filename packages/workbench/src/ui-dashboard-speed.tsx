@@ -217,15 +217,73 @@ export function DragonSprite({ x, y, mood, stride }: { x: number; y: number; moo
   );
 }
 
+const MINIMAX_BARS: readonly number[] = [3.5, 6.5, 8.5, 5.0, 8.5, 6.5, 3.5];
+
+/** MiniMax speed companion: a 7-bar coral-magenta-to-orange waveform pulse standing on `y`. */
+export function MinimaxSprite({ x, y, size, mood }: { x: number; y: number; size: number; mood: ClawdMood }) {
+  const gradId = `mm-spd-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const barW = 1.3 * size;
+  const step = 2.0 * size;
+  const width = 6 * step + barW;
+  const left = x - width / 2;
+  return (
+    <g className="dashboard-minimax" data-mood={mood}>
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="30%" x2="100%" y2="70%">
+          <stop className="dashboard-minimax-stop-start" offset="0%" stopColor="#eb2c6b" />
+          <stop className="dashboard-minimax-stop-mid" offset="52%" stopColor="#f4425b" />
+          <stop className="dashboard-minimax-stop-end" offset="100%" stopColor="#fb5a45" />
+        </linearGradient>
+      </defs>
+      {mood === 'dash' && (
+        <Streaks
+          x={left - size * 0.5}
+          unit={size}
+          ys={[y - 7 * size, y - 4.5 * size, y - 2 * size]}
+        />
+      )}
+      {mood === 'sleep' &&
+        [0, 1].map((index) => (
+          <circle
+            key={index}
+            className="dashboard-minimax-dot"
+            cx={left + (index === 0 ? 4.5 : 8.8) * size}
+            cy={y - 5.5 * size}
+            r={Math.max(0.85, size * 0.65)}
+            style={{ animationDelay: `${-index * 1.25}s` }}
+          />
+        ))}
+      <g className="dashboard-minimax-bars">
+        {MINIMAX_BARS.map((heightUnits, index) => {
+          const barH = heightUnits * size;
+          return (
+            <rect
+              key={index}
+              className="dashboard-minimax-bar"
+              x={left + index * step}
+              y={y - barH}
+              width={barW}
+              height={barH}
+              rx={barW / 2}
+              fill={`url(#${gradId})`}
+            />
+          );
+        })}
+      </g>
+    </g>
+  );
+}
+
 function MascotSprite(props: { mascot: SpeedMascot; x: number; y: number; size: number; mood: ClawdMood; stride: number }) {
   const { mascot, stride, ...sprite } = props;
   if (mascot === 'cat') return <CatSprite x={sprite.x} y={sprite.y} mood={sprite.mood} />;
   if (mascot === 'dragon') return <DragonSprite x={sprite.x} y={sprite.y} mood={sprite.mood} stride={stride} />;
+  if (mascot === 'minimax') return <MinimaxSprite {...sprite} />;
   return mascot === 'whale' ? <WhaleSprite {...sprite} /> : <ClawdSprite {...sprite} />;
 }
 
 /** Pixel edge on the speed trail: the whale is shorter than Clawd, so its pixels are larger; the cat and dragon are drawn at their own scale. */
-const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1 };
+const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1, minimax: 2 };
 
 const strideStyle = (stride: number) => ({ '--clawd-stride': `${stride.toFixed(2)}s` }) as CSSProperties;
 
@@ -253,7 +311,9 @@ const W = 140, H = 54, TOP = 22, END = W - 18;
 export function SpeedTrail({ samples, mascot, mood, stride }: {
   samples: readonly number[]; mascot: SpeedMascot; mood: ClawdMood; stride: number;
 }) {
-  const prism = `${useId().replace(/[^a-zA-Z0-9_-]/g, '')}-prism`;
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const prism = `${uid}-prism`;
+  const minimaxGrad = `${uid}-minimax`;
   const snap = (value: number) => Math.round(value / 2) * 2;
   const floor = H - 2, pixel = TRAIL_PIXEL[mascot];
   let line = '', start = 0, peakY: number | null = null, endX = END, endY = floor;
@@ -269,7 +329,7 @@ export function SpeedTrail({ samples, mascot, mood, stride }: {
     samples.forEach((value, index) => { if (index) line += `H${x(index)}V${y(value)}`; });
     // The whale is wider than Clawd; keep its raised tail inside the chart. The cat's whiskers reach
     // well past its middle, so it stands a little further left.
-    endX = mascot === 'whale' ? Math.min(W - 20, END) : mascot === 'cat' ? END - 4 : END;
+    endX = mascot === 'whale' ? Math.min(W - 20, END) : mascot === 'cat' ? END - 4 : mascot === 'minimax' ? END - 2 : END;
     endY = y(samples.at(-1)!);
     line += `H${W - 4}`;
     if (samples.length > 1) peakY = y(Math.max(...samples));
@@ -285,10 +345,30 @@ export function SpeedTrail({ samples, mascot, mood, stride }: {
           </linearGradient>
         </defs>
       )}
+      {mascot === 'minimax' && (
+        <defs>
+          <linearGradient id={minimaxGrad} x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0" stopColor="#eb2c6b" /><stop offset="0.55" stopColor="#f4425b" />
+            <stop offset="1" stopColor="#fb5a45" />
+          </linearGradient>
+        </defs>
+      )}
       <line className="dashboard-speed-base" x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} />
       {peakY !== null && <line className="dashboard-speed-peak" x1="0" x2={W} y1={peakY} y2={peakY} />}
       {line && <path className="dashboard-speed-area" d={`${line}V${H}H${start}Z`} />}
-      {line && <path className="dashboard-speed-line" d={line} style={mascot === 'cat' ? { stroke: `url(#${prism})` } : undefined} />}
+      {line && (
+        <path
+          className="dashboard-speed-line"
+          d={line}
+          style={
+            mascot === 'cat'
+              ? { stroke: `url(#${prism})` }
+              : mascot === 'minimax'
+                ? { stroke: `url(#${minimaxGrad})` }
+                : undefined
+          }
+        />
+      )}
       <MascotSprite mascot={mascot} x={endX} y={endY - 1} size={pixel} mood={mood} stride={stride} />
     </svg>
   );

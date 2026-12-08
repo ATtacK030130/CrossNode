@@ -31,8 +31,9 @@ import { PRIMARY_CHECKOUT_ID } from './checkout-status-cache.ts';
 import { localAgentExecution, observeMacRuntime } from './local-agent-execution.ts';
 import { claudeNativeInputError, normalizeClaudeEvent } from '../../agent-host/src/claude.ts';
 import { normalizeAntigravityEvent } from '../../agent-host/src/antigravity-events.ts';
+import { normalizeMinimaxEvent } from '../../agent-host/src/minimax-events.ts';
 import { nativeTitleEvent } from '../../agent-host/src/native-title.ts';
-import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,retainedRuntimeContext,runtimeContextReceiptSchema} from '../../agent-host/src/runtime-context-receipt.ts';
+import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,retainedRuntimeContext,runtimeContextReceiptSchema} from '../../agent-host/src/runtime-context-receipt.ts';
 import { normalizeCodexEvent } from '../../agent-host/src/codex.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../contracts/src/codex-native-goal.ts';
 import { sessionTimeoutSchema } from '../../agent-host/src/session-time-limit.ts';
@@ -1010,7 +1011,7 @@ export class Sessions {
 
   private recordLateNativeTitle(sessionId: string, payload: { title: string; native_session_id: string; native_title_source?: 'provider' }): void {
     const row = this.db.prepare('SELECT provider,native_session_id FROM agent_sessions WHERE id=?').get(sessionId);
-    if (!row || (row.provider !== 'antigravity' && row.provider !== 'codex') || !row.native_session_id || row.native_session_id !== payload.native_session_id) return;
+    if (!row || (row.provider !== 'antigravity' && row.provider !== 'codex' && row.provider !== 'minimax') || !row.native_session_id || row.native_session_id !== payload.native_session_id) return;
     const event = nativeTitleEvent(payload.title, payload.native_session_id, payload.native_title_source ?? 'provider');
     if (!event) return;
     this.event(sessionId, 'title', event);
@@ -1119,15 +1120,15 @@ export class Sessions {
           if(accepted&&'turn_id'in accepted&&(native.params?.threadId!==accepted.native_session_id||native.params?.turn?.id!==accepted.turn_id))
             fail('NATIVE_SESSION_MISMATCH','The recovered Codex result belongs to another accepted turn.');
         }
-        const anchor=row.provider==='claude'?readClaudePromptAnchor(native):row.provider==='codex'?readCodexPromptAnchor(native):row.provider==='antigravity'?readAntigravityPromptAnchor(native):undefined;
-        const retained=['claude','codex','antigravity'].includes(String(row.provider))?retainedRuntimeContext(native,row.provider as 'claude'|'codex'|'antigravity'):undefined;
+        const anchor=row.provider==='claude'?readClaudePromptAnchor(native):row.provider==='codex'?readCodexPromptAnchor(native):row.provider==='antigravity'?readAntigravityPromptAnchor(native):row.provider==='minimax'?readMinimaxPromptAnchor(native):undefined;
+        const retained=['claude','codex','antigravity','minimax'].includes(String(row.provider))?retainedRuntimeContext(native,row.provider as 'claude'|'codex'|'antigravity'|'minimax'):undefined;
         if(retained&&(retained.command_id!==record.session_id||retained.lease_sha256!==record.lease_sha256))
           fail('NATIVE_SESSION_MISMATCH','The retained native context belongs to another runtime.');
         const context=anchor??retained;
         if(context&&record.expected_prompt_sha256&&context.prompt_sha256!==record.expected_prompt_sha256)
           fail('NATIVE_SESSION_MISMATCH','The native context anchor belongs to another input.');
         const event=context?{kind:'session.context_confirmed',native_session_id:context.native_session_id}:
-          row.provider==='codex'?this.codexSessionEvent(JSON.parse(String(row.request_json)),native):row.provider==='dsh'?normalizeDshEvent(native):row.provider==='antigravity'?normalizeAntigravityEvent(native):this.normalizeOwnedClaudeEvent(record.session_id,native);
+          row.provider==='codex'?this.codexSessionEvent(JSON.parse(String(row.request_json)),native):row.provider==='dsh'?normalizeDshEvent(native):row.provider==='antigravity'?normalizeAntigravityEvent(native):row.provider==='minimax'?normalizeMinimaxEvent(native):this.normalizeOwnedClaudeEvent(record.session_id,native);
         if(event.kind!=='title'&&'native_session_id'in event&&event.native_session_id){
           if((record.native_session_id&&record.native_session_id!==event.native_session_id)||
              (row.native_session_id&&row.native_session_id!==event.native_session_id))fail('NATIVE_SESSION_MISMATCH','Durable runtime returned another native context.');
@@ -1142,7 +1143,7 @@ export class Sessions {
           if(!last||!sameActivity(last,projected))this.event(record.session_id,'session.activity',{...projected,updated_at:new Date().toISOString()});
         }
       }else if(frame.type==='crossnode.runtime.native_title'){
-        if((row.provider==='antigravity'||row.provider==='codex')&&typeof frame.native_session_id==='string'&&typeof frame.title==='string'&&
+        if((row.provider==='antigravity'||row.provider==='codex'||row.provider==='minimax')&&typeof frame.native_session_id==='string'&&typeof frame.title==='string'&&
            (!row.native_session_id||row.native_session_id===frame.native_session_id)){
           const title=nativeTitleEvent(frame.title,frame.native_session_id,'provider');
           if(title)this.event(record.session_id,'title',title);
@@ -1197,7 +1198,7 @@ export class Sessions {
     const request=JSON.parse(String(row.request_json));
     const prior=request.resume_from?this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(request.resume_from)?.native_session_id:undefined;
     const source=request.fork_from?this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(request.fork_from.session_id)?.native_session_id:undefined;
-    if(!['claude','codex','antigravity'].includes(String(row.provider))||('provider'in receipt?receipt.provider:'claude')!==row.provider||receipt.command_id!==record.session_id||receipt.lease_sha256!==record.lease_sha256||
+    if(!['claude','codex','antigravity','minimax'].includes(String(row.provider))||('provider'in receipt?receipt.provider:'claude')!==row.provider||receipt.command_id!==record.session_id||receipt.lease_sha256!==record.lease_sha256||
         receipt.prompt_sha256!==record.expected_prompt_sha256||
         row.native_session_id&&row.native_session_id!==receipt.native_session_id||
         record.native_session_id&&record.native_session_id!==receipt.native_session_id||
@@ -1693,7 +1694,7 @@ export class Sessions {
    * this does not establish that compaction or any model work completed.
    */
   private interruptedCompactParent(row: Record<string, unknown>) {
-    if (row.native_session_id || !['claude', 'codex', 'dsh', 'antigravity'].includes(String(row.provider))) return null;
+    if (row.native_session_id || !['claude', 'codex', 'dsh', 'antigravity', 'minimax'].includes(String(row.provider))) return null;
     try {
       const request = JSON.parse(String(row.request_json));
       if (request.control !== 'compact' || typeof request.resume_from !== 'string' || request.fork_from)
@@ -2084,6 +2085,8 @@ export class Sessions {
   }
   private nativeFork(sessionId: string, boundary?: 'after'): NativeForkSpec {
     const source = this.get(sessionId);
+    if (source.provider === 'minimax')
+      fail('NATIVE_FORK_UNSUPPORTED', 'MiniMax 暂不支持原生会话分支。');
     if (source.provider === 'antigravity' && boundary !== 'after')
       fail('CONVERSATION_FORK_UNAVAILABLE', 'Antigravity 暂不支持回退或截断历史轮次，无法撤回后续已发送的对话；原会话上下文已保留。');
     if (!source.native_session_id || !['succeeded', 'failed', 'cancelled'].includes(source.status))
@@ -2116,7 +2119,7 @@ export class Sessions {
     const anchor = sessionForkAnchor(
       this.db,
       sessionId,
-      source.provider as 'codex' | 'claude' | 'dsh' | 'antigravity',
+      source.provider as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax',
       source.native_session_id,
       prompt,
       boundary,
@@ -2232,7 +2235,7 @@ export class Sessions {
       });
     } else {
       args = requested;
-      if (args.provider === 'dsh' || args.provider === 'antigravity')
+      if (args.provider === 'dsh' || args.provider === 'antigravity' || args.provider === 'minimax')
         fail('INVALID_CONFIG', 'This Agent requires a controlled Agent profile.');
     }
     if (requestThreadTitle && args.provider === 'codex') args.request_thread_title = true;
@@ -2248,7 +2251,9 @@ export class Sessions {
             ? config.remote_dsh
             : args.provider === 'claude'
               ? config.remote_claude
-              : undefined)
+              : args.provider === 'minimax'
+                ? config.remote_minimax
+                : undefined)
       )
         fail('INVALID_CONFIG', 'This node has no executable configured for the selected Agent.');
     }
@@ -3085,17 +3090,21 @@ export class Sessions {
         }
         if (native.type === 'crossnode.transport_lost' && !transportDiagnostic)
           transportDiagnostic = readRuntimeTransportDiagnostic(native);
-        const anchor=args.provider==='claude'?readClaudePromptAnchor(native):args.provider==='codex'?readCodexPromptAnchor(native):args.provider==='antigravity'?readAntigravityPromptAnchor(native):undefined;
-        const retained=args.provider==='claude'||args.provider==='codex'||args.provider==='antigravity'?retainedRuntimeContext(native,args.provider):undefined;
+        const anchor=args.provider==='claude'?readClaudePromptAnchor(native):args.provider==='codex'?readCodexPromptAnchor(native):args.provider==='antigravity'?readAntigravityPromptAnchor(native):args.provider==='minimax'?readMinimaxPromptAnchor(native):undefined;
+        const retained=args.provider==='claude'||args.provider==='codex'||args.provider==='antigravity'||args.provider==='minimax'?retainedRuntimeContext(native,args.provider):undefined;
         const context=anchor??retained;
         const event = context?{kind:'session.context_confirmed',native_session_id:context.native_session_id}:
           args.provider === 'codex'
             ? this.codexSessionEvent(args,native)
             : args.provider === 'dsh'
               ? normalizeDshEvent(native)
-              : args.provider === 'antigravity' ? normalizeAntigravityEvent(native) : this.normalizeOwnedClaudeEvent(args.id,native);
+              : args.provider === 'antigravity'
+                ? normalizeAntigravityEvent(native)
+                : args.provider === 'minimax'
+                  ? normalizeMinimaxEvent(native)
+                  : this.normalizeOwnedClaudeEvent(args.id,native);
         if (event.kind !== 'title' && 'native_session_id' in event && event.native_session_id) {
-          if(args.provider==='claude' || args.provider==='codex' || args.provider==='antigravity') {
+          if(args.provider==='claude' || args.provider==='codex' || args.provider==='antigravity' || args.provider==='minimax') {
             const saved=this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(args.id)?.native_session_id;
             const prior = args.resume_from
               ? this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(args.resume_from)?.native_session_id
@@ -3121,7 +3130,7 @@ export class Sessions {
           state.responseEnded = true;
           const terminal = event as { status?: unknown; error?: { code?: unknown; message?: unknown; usage_limit?: unknown } };
           const nativeError = terminal.error?.code;
-          if (((args.provider==='claude'||args.provider==='antigravity')&&terminal.status==='failed'||args.provider==='codex'&&['failed','cancelled'].includes(String(terminal.status))) && !commandError &&
+          if (((args.provider==='claude'||args.provider==='antigravity'||args.provider==='minimax')&&terminal.status==='failed'||args.provider==='codex'&&['failed','cancelled'].includes(String(terminal.status))) && !commandError &&
               typeof nativeError === 'string' && typeof terminal.error?.message === 'string')
             commandError = {
               code: nativeError,
@@ -3393,6 +3402,7 @@ export class Sessions {
       const agentCwdIsWorkspace =
         !agentHostIsRemote &&
         args.provider !== 'antigravity' &&
+        args.provider !== 'minimax' &&
         Boolean(args.native_controls) &&
         args.native_controls?.permission_mode !== 'crossnode_read_only';
       const permissionContext = turnPermissionContext(turnGrant, {
@@ -3439,7 +3449,7 @@ export class Sessions {
               swarm_role: turnGrant.swarm?.role ?? 'none',
             })
           : '';
-      if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity')) {
+      if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity' || args.provider === 'minimax')) {
         // Native team jobs need the same owned control channel as ordinary chats.
         // A job-only runtime is closed after this run; it never becomes another conversation.
         const runtimeKey = conversationId ?? 'native-session-' + args.id;
@@ -3735,7 +3745,7 @@ export class Sessions {
             provider: args.provider,
             executable:
               agentProfile?.executable ??
-              (args.provider === 'codex' ? config.remote_codex : config.remote_claude),
+              (args.provider === 'codex' ? config.remote_codex : args.provider === 'minimax' ? config.remote_minimax : config.remote_claude),
             executable_args: agentProfile?.executable_args ?? [],
             mcp_config: mcpFile,
             native_controls: args.native_controls,

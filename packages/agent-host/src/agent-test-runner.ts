@@ -414,6 +414,47 @@ async function testAgent(input: TestInput) {
         } finally {
           await runtime.close().catch(() => {});
         }
+      } else if (input.profile.provider === 'minimax') {
+        const { createMinimaxRuntime } = await import('./minimax-runtime.ts');
+        const runtime = await createMinimaxRuntime({
+          executable: input.profile.executable,
+          executableArgs: input.profile.executable_args,
+          cwd: directory,
+          env: environment,
+          nativeConfig: input.profile.native_config?.kind === 'minimax' ? input.profile.native_config : undefined,
+          nativeControls: { provider: 'minimax', permission_mode: 'read_only' },
+          model: input.profile.model,
+          reasoningEffort: input.profile.reasoning_effort,
+          nativeApproval: async () => {
+            toolAttempt();
+            return { behavior: 'deny', message: 'Connection tests cannot use tools.' };
+          },
+          signal: abort.signal,
+          stderr: (chunk) => hint(chunk.toString('utf8')),
+        });
+        try {
+          const result = await runtime.prompt({
+            prompt,
+            nativeControls: { provider: 'minimax', permission_mode: 'read_only' },
+            nativeApproval: async () => {
+              toolAttempt();
+              return { behavior: 'deny', message: 'Connection tests cannot use tools.' };
+            },
+            signal: abort.signal,
+            onSubmissionStarted: calling,
+            emit: (event) => {
+              if (event.method !== 'session/update' || !record(event.params) || !record(event.params.update)) return;
+              const update = event.params.update;
+              if (update.sessionUpdate === 'agent_message_chunk' && record(update.content) && update.content.type === 'text')
+                addText(update.content.text);
+              if (update.sessionUpdate === 'tool_call') toolAttempt();
+            },
+          });
+          normalFinish = result.status === 'completed';
+          exitCode = normalFinish ? 0 : 1;
+        } finally {
+          await runtime.close().catch(() => {});
+        }
       } else {
         if (!input.profile.dsh) throw new Error('INVALID_CONFIG');
         const result = await runDsh({
@@ -467,6 +508,8 @@ async function testAgent(input: TestInput) {
         'SESSION_CONTROL_UNSUPPORTED',
         'ANTIGRAVITY_VERSION_UNVERIFIED',
         'ANTIGRAVITY_POLICY_CONFLICT',
+        'MINIMAX_VERSION_UNVERIFIED',
+        'MINIMAX_MODELS_UNAVAILABLE',
       ]).has(code)
         ? code
         : (errorCategory(errorHints) ?? 'AGENT_TEST_FAILED');

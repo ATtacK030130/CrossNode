@@ -26,10 +26,37 @@ export function codexFastChoice(model: CatalogModel | undefined, controls: Nativ
   };
 }
 
+/**
+ * Format a native model ID for display. MiniMax-owned models omit the redundant
+ * `minimax/` prefix (e.g. `minimax/MiniMax-M4` -> `MiniMax-M4`), while third-party
+ * routed models keep their provider prefix intact.
+ */
+export function formatDisplayModel(
+  model: string | null | undefined,
+  provider?: string | null,
+): string | null {
+  if (!model) return null;
+  const trimmed = model.trim();
+  if (!trimmed) return null;
+  if (provider === 'minimax' || /^minimax\//i.test(trimmed)) {
+    const match = /^minimax\/(.+)$/i.exec(trimmed);
+    if (match) {
+      const bare = match[1]!.trim();
+      if (!bare) return trimmed;
+      return /^minimax(?=[-_\s.]|[A-Z0-9])/i.test(bare) ? bare : `MiniMax-${bare}`;
+    }
+  }
+  return trimmed;
+}
+
 /** Preserve the selectable native value; a resolved ID is display metadata only. */
 export function modelOptionDescription(model: CatalogModel): string {
   const identifiers = [
-    ...new Set([model.resolved_model, model.id].filter((id): id is string => !!id)),
+    ...new Set(
+      [model.resolved_model, model.id]
+        .filter((id): id is string => !!id)
+        .map((id) => formatDisplayModel(id, model.provider) ?? id),
+    ),
   ];
   return [...identifiers, model.description].filter(Boolean).join(' · ');
 }

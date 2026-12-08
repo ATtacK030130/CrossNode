@@ -72,7 +72,9 @@ async function loadAgentMetadata(input: unknown, nodes: Nodes, signal: AbortSign
         ? node.remote_claude
         : args.profile.provider === 'dsh'
           ? node.remote_dsh
-          : undefined);
+          : args.profile.provider === 'minimax'
+            ? node.remote_minimax
+            : undefined);
   const payload = { ...args, profile: { ...args.profile, executable } };
   const bundle = await readRemoteBundleText(
     'crossnode-agent-loader.mjs',

@@ -35,6 +35,7 @@ export interface ConversationOutputProjection {
   claude?: ClaudeOutputState;
   dsh?: DshOutputState;
   antigravity_session_id?: string;
+  minimax_session_id?: string;
 }
 
 function addInputAnchor(
@@ -50,7 +51,7 @@ function addInputAnchor(
   state.input_anchors = anchors.slice(-64);
 }
 
-type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity';
+type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
 
 function record(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -109,6 +110,8 @@ function initial(current: string | ConversationOutputProjection | null | undefin
       .filter((value: unknown): value is string => typeof value === 'string' && value.length > 0))];
   if (typeof source.antigravity_session_id === 'string' && source.antigravity_session_id.length > 0 && source.antigravity_session_id.length <= 512)
     state.antigravity_session_id = source.antigravity_session_id;
+  if (typeof source.minimax_session_id === 'string' && source.minimax_session_id.length > 0 && source.minimax_session_id.length <= 512)
+    state.minimax_session_id = source.minimax_session_id;
   const previous = source.claude;
   if (record(previous)) {
     const start =
@@ -326,6 +329,20 @@ export function projectConversationOutput(
     if (native?.method === 'crossnode/antigravity' && native.params.event === 'session_started')
       state.antigravity_session_id = sid;
     if (!state.antigravity_session_id) return state;
+    if (native?.crossnode?.replay !== true && native?.method === 'session/update' &&
+        native.params?.update?.sessionUpdate === 'agent_message_chunk' &&
+        native.params.update.content?.type === 'text' && payload.kind === 'message.delta' &&
+        typeof payload.text === 'string' && native.params.update.content.text === payload.text)
+      append(state, payload.text);
+    return state;
+  }
+  if (provider === 'minimax') {
+    const sid = native?.params?.sessionId;
+    if (typeof sid !== 'string' || !sid || sid.length > 512 || native?.crossnode?.replay === true ||
+        (state.minimax_session_id && state.minimax_session_id !== sid)) return state;
+    if (native?.method === 'crossnode/minimax' && native.params.event === 'session_started')
+      state.minimax_session_id = sid;
+    if (!state.minimax_session_id) return state;
     if (native?.crossnode?.replay !== true && native?.method === 'session/update' &&
         native.params?.update?.sessionUpdate === 'agent_message_chunk' &&
         native.params.update.content?.type === 'text' && payload.kind === 'message.delta' &&

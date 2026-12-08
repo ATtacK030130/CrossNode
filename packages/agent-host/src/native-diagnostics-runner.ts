@@ -3,6 +3,7 @@ import { diagnoseLocalAgent, checkNativeExecutable } from './native-diagnostics.
 import { readClaudeAccount } from './claude-account.ts';
 import { readCodexAccount } from './codex-account.ts';
 import { readAntigravityAccount } from './antigravity-account.ts';
+import { readMinimaxAccount } from './minimax-account.ts';
 
 // Profile references only, never environment values or credentials. No disk input/output file.
 try {
@@ -24,7 +25,9 @@ try {
       ? await readCodexAccount(profile)
       : profile.provider === 'antigravity'
         ? await readAntigravityAccount(profile)
-        : await readClaudeAccount(profile);
+        : profile.provider === 'minimax'
+          ? await readMinimaxAccount(profile)
+          : await readClaudeAccount(profile);
     process.stdout.write(JSON.stringify(account) + '\n');
   } else if (process.argv.includes('--executable-only')) {
     const result = await checkNativeExecutable(profile);

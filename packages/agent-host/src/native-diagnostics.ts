@@ -105,7 +105,7 @@ export const nativeDiagnosticResultSchema = z
       .max(128),
     native_configuration: z
       .object({
-        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'implicit']),
+        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'implicit']),
         reference: z.string().max(4096).nullable(),
         profile: z.string().max(100).nullable(),
         status: z.enum(['valid', 'unavailable', 'invalid', 'unknown']),
@@ -493,11 +493,39 @@ export async function checkNativeExecutable(
   if (options.signal?.aborted) return { available: false, version: null, reason: 'CANCELLED' };
   const baseEnv = options.environment ?? agentEnvironment(profile.environment_keys);
   const env =
-    profile.provider === 'antigravity' ? disableAntigravityAutoUpdate(baseEnv) : baseEnv;
+    profile.provider === 'antigravity'
+      ? disableAntigravityAutoUpdate(baseEnv)
+      : profile.provider === 'minimax'
+        ? { ...baseEnv, MCODE_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' }
+        : baseEnv;
+  let launchExecutable = selected.executable;
+  let launchArgs: string[] = [...profile.executable_args];
+  if (profile.provider === 'minimax' && /\.cmd$/i.test(launchExecutable)) {
+    try {
+      const { resolveMinimaxLaunchExecutable } = await import('./minimax-runtime.ts');
+      const resolved: unknown = await resolveMinimaxLaunchExecutable(launchExecutable);
+      if (typeof resolved === 'string' && resolved.length > 0) {
+        launchExecutable = resolved;
+      } else if (resolved && typeof resolved === 'object' && !Array.isArray(resolved)) {
+        const rec = resolved as Record<string, unknown>;
+        if (typeof rec.executable === 'string' && rec.executable.length > 0)
+          launchExecutable = rec.executable;
+        const rawArgs = Array.isArray(rec.executableArgs)
+          ? rec.executableArgs
+          : Array.isArray(rec.executable_args)
+            ? rec.executable_args
+            : Array.isArray(rec.args)
+              ? rec.args
+              : null;
+        if (rawArgs)
+          launchArgs = rawArgs.filter((item): item is string => typeof item === 'string');
+      }
+    } catch {}
+  }
   return new Promise((resolve) => {
     execFile(
-      selected.executable,
-      [...profile.executable_args, '--version'],
+      launchExecutable,
+      [...launchArgs, '--version'],
       {
         env,
         timeout: options.timeoutMs ?? 10000,

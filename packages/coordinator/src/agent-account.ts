@@ -10,6 +10,7 @@ import type { CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import type { AgentProfileRecord } from '../../agent-host/src/profile.ts';
 import { agentProfileSchema } from '../../agent-host/src/profile.ts';
 import { readAntigravityAccount } from '../../agent-host/src/antigravity-account.ts';
+import { minimaxDataDirectory, readMinimaxAccount } from '../../agent-host/src/minimax-account.ts';
 import { readClaudeAccount } from '../../agent-host/src/claude-account.ts';
 import { readCodexAccount } from '../../agent-host/src/codex-account.ts';
 import { agentAccountSchema, unavailableAgentAccount, type AgentAccount, type AccountProvider } from '../../agent-host/src/agent-account-contracts.ts';
@@ -46,13 +47,15 @@ const expectedSource = (provider: AccountProvider) =>
     ? 'codex_account_read'
     : provider === 'antigravity'
       ? 'antigravity_acp'
-      : 'claude_auth_status';
+      : provider === 'minimax'
+        ? 'minimax_acp'
+        : 'claude_auth_status';
 
 /** Login location, not a conversation/model/display-profile revision. No remote probe. */
 export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string {
   const remote=profile.node_id==='local'?null:nodes.config(profile.node_id);
   const execution=remote?.execution_user??remote?.username;
-  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:undefined)??'';
+  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:profile.provider==='minimax'?remote?.remote_minimax:undefined)??'';
   const selectedKeys=[...(profile.environment_keys??[])].sort();
   const managedExecutable = profile.provider === 'codex' || profile.provider === 'claude'
     ? managedAgentInstallation(profile.provider, executable)?.installationRoot ?? executable
@@ -64,9 +67,13 @@ export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string
       ?profile.native_config?.kind==='codex'?profile.native_config.home??'execution-home/.codex':'execution-home/.codex'
       :profile.provider==='antigravity'
         ?profile.native_config?.kind==='antigravity'?profile.native_config.gemini_dir??'execution-home/.gemini':'execution-home/.gemini'
-        :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
+        :profile.provider==='minimax'
+          ?profile.native_config?.kind==='minimax'?profile.native_config.data_dir??'execution-home/.minimax':'execution-home/.minimax'
+          :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
     ...(profile.provider==='codex'&&profile.native_config?.kind==='codex'
       ?{config_profile:profile.native_config.profile??null,config_generation:profile.native_config.config_sha256??null}:{}),
+    ...(profile.provider==='minimax'&&profile.native_config?.kind==='minimax'
+      ?{config_profile:profile.native_config.profile??null}:{}),
     executable:managedExecutable,
     executable_args:profile.executable_args??[],
     environment_keys:selectedKeys,
@@ -105,6 +112,19 @@ function localAccountCredentialFiles(profile: CatalogProfile): string[] {
     }
     return [...files].sort();
   }
+  if (profile.provider === 'minimax') {
+    const dataDir = minimaxDataDirectory(
+      profile.native_config?.kind === 'minimax' ? profile.native_config : { kind: 'minimax' },
+      process.env,
+    );
+    return [
+      path.join(dataDir, 'local-runtime.auth.json'),
+      path.join(dataDir, 'config.yaml'),
+      path.join(dataDir, 'preferences', 'mcode-region.json'),
+      path.join(dataDir, 'auth', 'prod', 'cn', 'mcode-public', 'auth.json'),
+      path.join(dataDir, 'auth', 'prod', 'en', 'mcode-public', 'auth.json'),
+    ];
+  }
   return [];
 }
 
@@ -132,10 +152,12 @@ const publicAccount=(value:AgentAccount)=>agentAccountSchema.parse({status:value
   subscription:value.subscription,auth_method:value.auth_method,observed_at:value.observed_at,checked_at:value.checked_at,
   stale:value.stale,source:value.source,...(value.reason?{reason:value.reason}:{}),
   ...(value.source==='codex_account_read'?{workspace_name:value.workspace_name,requires_openai_auth:value.requires_openai_auth}:{}),
-  ...(value.source==='antigravity_acp'?{tier_id:value.tier_id}:{})});
+  ...(value.source==='antigravity_acp'?{tier_id:value.tier_id}:{}),
+  ...(value.source==='minimax_acp'?{signed_in:value.signed_in,plan:value.plan,region:value.region,profile:value.profile,message:value.message}:{})});
 const content=(value:AgentAccount|undefined)=>value?JSON.stringify([value.status,value.email,value.subscription,value.auth_method,value.stale,value.reason??null,
   ...(value.source==='codex_account_read'?[value.workspace_name,value.requires_openai_auth]:[]),
-  ...(value.source==='antigravity_acp'?[value.tier_id]:[])]):'';
+  ...(value.source==='antigravity_acp'?[value.tier_id]:[]),
+  ...(value.source==='minimax_acp'?[value.signed_in,value.plan,value.region,value.profile,value.message]:[])]):'';
 
 /** Display snapshots only. This cache never authenticates or authorizes work. */
 export class AgentAccounts {
@@ -264,7 +286,9 @@ export class AgentAccounts {
             ...(result.source==='codex_account_read'&&owned.value.source==='codex_account_read'
               ?{workspace_name:owned.value.workspace_name,requires_openai_auth:owned.value.requires_openai_auth}:{}),
             ...(result.source==='antigravity_acp'&&owned.value.source==='antigravity_acp'
-              ?{tier_id:owned.value.tier_id}:{})};
+              ?{tier_id:owned.value.tier_id}:{}),
+            ...(result.source==='minimax_acp'&&owned.value.source==='minimax_acp'&&'tier_id'in owned.value
+              ?{tier_id:(owned.value as {tier_id:string|null}).tier_id}:{})};
         }
         const before=content(owned.value);
         if(before===content(result)&&owned.value?.observed_at)result={...result,observed_at:owned.value.observed_at};
@@ -312,13 +336,13 @@ await import(pathToFileURL(file).href);
 }
 
 export async function readAgentAccount(profile:AgentProfileRecord,nodes:Nodes,signal?:AbortSignal):Promise<AgentAccount> {
-  const provider:AccountProvider=profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':'claude';
+  const provider:AccountProvider=profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':'claude';
   const unavailable=(reason:string)=>unavailableAgentAccount(provider,reason);
-  if(!['claude','codex','antigravity'].includes(profile.provider))return {...unavailable('PROVIDER_UNSUPPORTED'),status:'unsupported'};
+  if(!['claude','codex','antigravity','minimax'].includes(profile.provider))return {...unavailable('PROVIDER_UNSUPPORTED'),status:'unsupported'};
   const preview=previewAgentProfile(profile,nodes);
   const {revision:_revision,created_at:_createdAt,updated_at:_updatedAt,archived_at:_archivedAt,...input}=profile;
   const selected=agentProfileSchema.parse({...input,executable:preview.executable});
-  if(profile.node_id==='local')return provider==='antigravity'?readAntigravityAccount(selected,signal):provider==='codex'?readCodexAccount(selected,signal):readClaudeAccount(selected,signal);
+  if(profile.node_id==='local')return provider==='antigravity'?readAntigravityAccount(selected,signal):provider==='minimax'?readMinimaxAccount(selected,signal):provider==='codex'?readCodexAccount(selected,signal):readClaudeAccount(selected,signal);
   // Viewing account details must never reconnect a deliberately disconnected node.
   if(!nodes.get(profile.node_id).connected)return unavailable('NODE_NOT_CONNECTED');
   const config=nodes.config(profile.node_id);
@@ -363,7 +387,7 @@ child.stdin.on('error',()=>{});child.stdin.end(source);`;
           const raw=JSON.parse(output);
           if(raw?.cache_status==='missing'||raw?.cache_status==='unavailable')return finish({cache_status:raw.cache_status});
           const value=agentAccountSchema.parse(raw);
-          const expectedSource=provider==='codex'?'codex_account_read':provider==='antigravity'?'antigravity_acp':'claude_auth_status';
+          const expectedSource=provider==='codex'?'codex_account_read':provider==='antigravity'?'antigravity_acp':provider==='minimax'?'minimax_acp':'claude_auth_status';
           finish(value.source===expectedSource?value:unavailable('ACCOUNT_PROVIDER_CHANGED'));
         }catch{finish(unavailable('ACCOUNT_READ_INVALID'));}
       });

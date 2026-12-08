@@ -12,6 +12,9 @@ export const codexPromptAnchorSchema=z.object({
 export const antigravityPromptAnchorSchema=z.object({
   native_session_id:identity,message_id:identity,prompt_sha256:z.string().regex(/^sha256:[a-f0-9]{64}$/),
 }).strict();
+export const minimaxPromptAnchorSchema=z.object({
+  native_session_id:identity,message_id:identity,prompt_sha256:z.string().regex(/^sha256:[a-f0-9]{64}$/),
+}).strict();
 const receiptFields={
   version: z.literal(1),
   lease_sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -22,10 +25,12 @@ export const runtimeContextReceiptSchema = z.union([
   claudePromptAnchorSchema.extend(receiptFields).strict(),
   codexPromptAnchorSchema.extend({...receiptFields,provider:z.literal('codex')}).strict(),
   antigravityPromptAnchorSchema.extend({...receiptFields,provider:z.literal('antigravity')}).strict(),
+  minimaxPromptAnchorSchema.extend({...receiptFields,provider:z.literal('minimax')}).strict(),
 ]);
 export type ClaudePromptAnchor = z.infer<typeof claudePromptAnchorSchema>;
 export type CodexPromptAnchor = z.infer<typeof codexPromptAnchorSchema>;
 export type AntigravityPromptAnchor = z.infer<typeof antigravityPromptAnchorSchema>;
+export type MinimaxPromptAnchor = z.infer<typeof minimaxPromptAnchorSchema>;
 export type RuntimeContextReceipt = z.infer<typeof runtimeContextReceiptSchema>;
 export function readRuntimeOwnerContext(owner:unknown,leaseDigest:string):RuntimeContextReceipt|undefined {
   const value=owner as Record<string,unknown>|null;
@@ -65,9 +70,19 @@ export function readAntigravityPromptAnchor(event:unknown):AntigravityPromptAnch
   return parsed.success?parsed.data:undefined;
 }
 
+/** MiniMax ACP acknowledges submission against its exact native session and prompt request ID. */
+export function readMinimaxPromptAnchor(event:unknown):MinimaxPromptAnchor|undefined {
+  const value=event as Record<string,any>|null;
+  if(!value||value.method!=='crossnode/promptAnchor'||value.params?.provider!=='minimax'||
+    value.parent_tool_use_id||value.agent_id||value.params.parent_tool_use_id||value.params.agent_id)return;
+  const parsed=minimaxPromptAnchorSchema.safeParse({native_session_id:value.params.native_session_id,
+    message_id:value.params.message_id,prompt_sha256:value.params.prompt_sha256});
+  return parsed.success?parsed.data:undefined;
+}
+
 /** A terminal owner receipt establishes context only. It is not a model result,
  * input replay, journal cursor advancement or proof of completed execution. */
-export function retainedRuntimeContext(event:unknown,provider:'claude'|'codex'|'antigravity'='claude'): RuntimeContextReceipt | undefined {
+export function retainedRuntimeContext(event:unknown,provider:'claude'|'codex'|'antigravity'|'minimax'='claude'): RuntimeContextReceipt | undefined {
   const value=event as Record<string,any>|null;
   if(!value || value.method!=='crossnode/runtimeContextRetained' || value.params?.provider!==provider ||
       value.params.source!=='owned_terminal_prompt_anchor')return;

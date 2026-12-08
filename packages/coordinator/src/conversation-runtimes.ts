@@ -24,7 +24,7 @@ import { releaseDshLease } from '../../agent-host/src/dsh.ts';
 import { runtimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
-import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash } from './agent-runtime.ts';
+import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash } from './agent-runtime.ts';
 import type { SessionInput } from './sessions.ts';
 import { Nodes, durableNodeRuntimeMatches, nodeControlBinding, nodeRuntimeHash, remoteCommand, sameRemoteExecutionUser, shellQuote, windowsFramedNodeStdinCommand } from './nodes.ts';
 import { isClientInstanceId } from './client-instance.ts';
@@ -54,7 +54,7 @@ import type { RuntimePrewarm } from '../../agent-host/src/runtime-prewarm.ts';
 import type { NativeControls } from '../../agent-host/src/native-controls.ts';
 import { z } from 'zod';
 import { dashboardContextSchema, type DashboardContext } from '../../contracts/src/dashboard.ts';
-import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
+import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
 import { runtimeTransportLoss } from './runtime-transport-loss.ts';
 import type { RuntimeTransportClose } from './runtime-transport-loss.ts';
 import { writeRemoteRuntimeFile, writeRemoteRuntimeBatch, RemoteRuntimeFileError } from './remote-runtime-files.ts';
@@ -90,17 +90,17 @@ const ownerFilename = 'runtime-owner.json';
 /** Model choices do not identify the catalogue; all launch/configuration references do. */
 function residentCatalogKey(input: unknown): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax'].includes(parsed.data.provider)) return undefined;
   const { id: _id, name: _name, model: _model, reasoning_effort: _effort, subagent_policy: _subagentPolicy, ...profile } = parsed.data;
   return hash(canonical({ ...profile, environment_keys: [...profile.environment_keys].sort() }));
 }
 /** Billing-source binding for resident quota reuse; mirrors DashboardQuotas key rules. */
 function residentQuotaKey(
   input: unknown,
-  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string } | null,
+  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string; remote_minimax?: string } | null,
 ): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax'].includes(parsed.data.provider)) return undefined;
   const {
     id: _id,
     name: _name,
@@ -119,7 +119,9 @@ function residentQuotaKey(
         ? node?.remote_claude
         : parsed.data.provider === 'dsh'
           ? node?.remote_dsh
-          : undefined);
+          : parsed.data.provider === 'minimax'
+            ? node?.remote_minimax
+            : undefined);
   return hash(
     canonical({
       ...source,
@@ -1772,7 +1774,7 @@ export class ConversationRuntimes {
 
   async readNativeMetadata(conversationId:string,sessionId:string,nativeId:string,title=false,signal=AbortSignal.timeout(5000)):Promise<NativeMetadata|null>{
     const entry=this.nativeMcpEntry(conversationId,sessionId,nativeId);
-    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&entry.provider==='codex'))return null;
+    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&(entry.provider==='codex'||entry.provider==='minimax')))return null;
     const transport=entry.transport;
     const id = 'catalog-' + randomBytes(16).toString('hex');
     const filename = controlFilename(entry.lease, id), expires = Date.now() + 5000;
@@ -2200,7 +2202,7 @@ export class ConversationRuntimes {
   }
 
   canInterruptSession(sessionId: string): boolean {
-    return [...this.entries.values()].some(entry => ['claude','codex','antigravity'].includes(entry.provider) && entry.alive &&
+    return [...this.entries.values()].some(entry => ['claude','codex','antigravity','minimax'].includes(entry.provider) && entry.alive &&
       !entry.closing && !entry.preparing && entry.interruptSupported && entry.controlVersion === 3 &&
       entry.active?.id === sessionId && !entry.active.controlAction && !!entry.active.nativeInputId &&
       !entry.active.signal?.aborted && !!entry.transport);
@@ -2353,7 +2355,7 @@ export class ConversationRuntimes {
         ...checkoutBinding,
     };
     const binding = hash(canonical({ ...runtimeBinding, ...(options.fork ? { fork: options.fork } : {}) }));
-    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile);
+    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile);
     const liveSettingsBinding = inferenceIndependent
       ? hash(canonical({ ...runtimeBinding, runtime: inferenceIndependent })) : undefined;
     const effectiveDshHome =
@@ -2515,7 +2517,7 @@ export class ConversationRuntimes {
     current.lastRuntimePhase = 'preparing_bridge';
     current.lastFrameAt = undefined;
     current.active = {
-      ...(['claude','codex','antigravity'].includes(args.provider) ? {
+      ...(['claude','codex','antigravity','minimax'].includes(args.provider) ? {
         ...(!args.control ? { expectedPromptHash: hash(args.native_goal === undefined ? options.prompt : '/goal ' + args.native_goal) } : {}),
         ...(options.resume ? {expectedNativeId:options.resume} : {})} : {}),
       id: args.id,
@@ -2526,14 +2528,14 @@ export class ConversationRuntimes {
       signal: options.signal,
       validateInterjection: options.validateInterjection,
       controlAction: args.control,
-      ...(['claude','codex','antigravity'].includes(args.provider) ? { nativeIdentity: {
+      ...(['claude','codex','antigravity','minimax'].includes(args.provider) ? { nativeIdentity: {
         ...(!options.resume&&!options.fork&&current.initialContext
           ? {id:current.initialContext.native_session_id} : {}),
         conflict: false, completed: false } } : {}),
       ...(liveSettingsBinding ? { liveSettingsBinding: {
         exact: hash(canonical(runtimeBinding)), reusable: liveSettingsBinding,
       } } : {}),
-      ...(['claude','codex','antigravity'].includes(args.provider) && options.fork ? { forkReuse: {
+      ...(['claude','codex','antigravity','minimax'].includes(args.provider) && options.fork ? { forkReuse: {
         binding: hash(canonical(runtimeBinding)), source: options.fork.source_native_session_id,
         completed: false, conflicting: false,
       } } : {}),
@@ -2701,7 +2703,8 @@ export class ConversationRuntimes {
           entry.liveSettingsSupported = entry.controlVersion === 3 &&
             (entry.provider==='claude' ? frame.claude_live_settings===true
               : entry.provider==='codex' ? frame.codex_live_settings===true
-              : entry.provider==='antigravity' && frame.antigravity_live_settings===true);
+              : entry.provider==='antigravity' ? frame.antigravity_live_settings===true
+              : entry.provider==='minimax' && frame.minimax_live_settings===true);
           entry.interruptSupported = entry.controlVersion === 3 && frame.native_interrupt === true;
           entry.nativeMcpSupported = entry.controlVersion === 3 && frame.native_mcp === true;
           entry.metadataSupported=entry.controlVersion===3&&frame.native_metadata===true;
@@ -3004,11 +3007,12 @@ export class ConversationRuntimes {
             if(parsed.data.goal)turn.nativeGoalCreatedAt=parsed.data.goal.createdAt;
             turn.nativeGoalState=parsed.data;
           }
-          if (['claude','codex','antigravity'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
+          if (['claude','codex','antigravity','minimax'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
             const codex=entry.provider==='codex'?readCodexPromptAnchor(frame.event):undefined;
             const antigravity=entry.provider==='antigravity'?readAntigravityPromptAnchor(frame.event):undefined;
+            const minimax=entry.provider==='minimax'?readMinimaxPromptAnchor(frame.event):undefined;
             const anchor=entry.provider==='claude'?readClaudePromptAnchor(frame.event):codex?{
-              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity;
+              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity??minimax;
             try {
               if(!anchor)throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The native input anchor is invalid.');
               this.acceptContextAnchor(turn,anchor,entry.provider==='codex'?frame.event.params?.goal_id:undefined);
@@ -3047,7 +3051,7 @@ export class ConversationRuntimes {
               if(fork)fork.completed=native.completed && !fork.conflicting && fork.nativeId===native.id;
             }
           }
-          if(entry.provider==='antigravity' && native && event?.method==='crossnode/antigravity' && event.params && typeof event.params==='object') {
+          if(((entry.provider==='antigravity' && event?.method==='crossnode/antigravity') || (entry.provider==='minimax' && event?.method==='crossnode/minimax')) && native && event.params && typeof event.params==='object') {
             const agyEvent=event.params.event;
             if(agyEvent==='session_started' || agyEvent==='turn_started' || agyEvent==='turn_finished') {
               const id=event.params.sessionId;
@@ -3108,7 +3112,7 @@ export class ConversationRuntimes {
             codexInterrupt.data.request_id===turn.interruptRequestId && codexInterrupt.data.native_turn_id===turn.nativeInputId &&
             codexInterrupt.data.native_session_id===turn.nativeIdentity?.id;
           const cancelledReusable = frame.status === 'cancelled' && frame.reusable === true &&
-            entry.interruptSupported && (codexStopped || ['claude','antigravity'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
+            entry.interruptSupported && (codexStopped || ['claude','antigravity','minimax'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
             interrupt.data.request_id === turn.interruptRequestId &&
             interrupt.data.native_input_id === turn.nativeInputId &&
             interrupt.data.native_session_id === turn.nativeIdentity?.id) &&
@@ -3797,7 +3801,7 @@ export class ConversationRuntimes {
             record.lease_sha256 === createHash('sha256').update(entry.lease).digest('hex'))
           this.onOwnedDurableRuntimeStopped?.(record);
         if (turn && entry.active === turn) {
-          if(['claude','codex','antigravity'].includes(entry.provider) && stopped?.context){
+          if(['claude','codex','antigravity','minimax'].includes(entry.provider) && stopped?.context){
             const receipt=runtimeContextReceiptSchema.parse(stopped.context);
             if(('provider'in receipt?receipt.provider:'claude')!==entry.provider||receipt.command_id!==turn.id || receipt.lease_sha256!==createHash('sha256').update(entry.lease).digest('hex'))
               throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The stopped runtime context belongs to another input.');

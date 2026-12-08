@@ -28,6 +28,11 @@
   /* The GPT white dragon is painted in its own pearl-and-lilac palette; the trail takes its lilac. */
   --dragon: #a59ad8;
   --dragon-tint: rgb(165 154 216 / 0.18);
+  /* MiniMax waveform pulse: coral-magenta to tangerine. */
+  --minimax: #eb2c6b;
+  --minimax-mid: #f4425b;
+  --minimax-end: #fb5a45;
+  --minimax-tint: rgb(235 44 107 / 0.14);
   font-variant-numeric: lining-nums tabular-nums;
   letter-spacing: normal;
 }
@@ -706,6 +711,10 @@
   --speed-ink: var(--dragon);
   --speed-tint: var(--dragon-tint);
 }
+.dashboard-speed-trail[data-mascot='minimax'] {
+  --speed-ink: var(--minimax);
+  --speed-tint: var(--minimax-tint);
+}
 /* The dragon's canvas reaches past its 32 x 20 box for raised wings, z's and speed lines. */
 .dashboard-dragon {
   overflow: visible;
@@ -1094,6 +1103,118 @@
   }
 }
 
+/* MiniMax speed waveform sprite (idle / run / dash / sleep). */
+.dashboard-minimax-stop-start {
+  stop-color: var(--minimax, #eb2c6b);
+}
+.dashboard-minimax-stop-mid {
+  stop-color: var(--minimax-mid, #f4425b);
+}
+.dashboard-minimax-stop-end {
+  stop-color: var(--minimax-end, #fb5a45);
+}
+:root[data-theme='dark'] .dashboard-minimax {
+  --minimax: #ff5c93;
+  --minimax-mid: #ff717f;
+  --minimax-end: #ff866b;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .dashboard-minimax {
+    --minimax: #ff5c93;
+    --minimax-mid: #ff717f;
+    --minimax-end: #ff866b;
+  }
+}
+.dashboard-minimax-bar {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar {
+  animation: dashboard-mm-idle 2.8s ease-in-out infinite;
+}
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(1) { animation-delay: 0ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(2) { animation-delay: -220ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(3) { animation-delay: -440ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(4) { animation-delay: -660ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(5) { animation-delay: -880ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(6) { animation-delay: -1100ms; }
+.dashboard-minimax[data-mood='idle'] .dashboard-minimax-bar:nth-of-type(7) { animation-delay: -1320ms; }
+
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar {
+  animation: dashboard-mm-run calc(var(--clawd-stride, 0.36s) * 2.2) ease-in-out infinite;
+}
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(1) { animation-delay: 0ms; }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(2) { animation-delay: calc(var(--clawd-stride, 0.36s) * -0.35); }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(3) { animation-delay: calc(var(--clawd-stride, 0.36s) * -0.7); }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(4) { animation-delay: calc(var(--clawd-stride, 0.36s) * -1.05); }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(5) { animation-delay: calc(var(--clawd-stride, 0.36s) * -1.4); }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(6) { animation-delay: calc(var(--clawd-stride, 0.36s) * -1.75); }
+.dashboard-minimax[data-mood='run'] .dashboard-minimax-bar:nth-of-type(7) { animation-delay: calc(var(--clawd-stride, 0.36s) * -2.1); }
+
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar {
+  animation: dashboard-mm-dash calc(var(--clawd-stride, 0.36s) * 1.4) cubic-bezier(0.34, 1.25, 0.64, 1) infinite;
+}
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(1) { animation-delay: 0ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(2) { animation-delay: -180ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(3) { animation-delay: -90ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(4) { animation-delay: -270ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(5) { animation-delay: -140ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(6) { animation-delay: -230ms; }
+.dashboard-minimax[data-mood='dash'] .dashboard-minimax-bar:nth-of-type(7) { animation-delay: -60ms; }
+
+.dashboard-minimax[data-mood='dash'] .dashboard-clawd-streaks line:nth-child(1) { stroke: var(--minimax); }
+.dashboard-minimax[data-mood='dash'] .dashboard-clawd-streaks line:nth-child(2) { stroke: var(--minimax-mid); }
+.dashboard-minimax[data-mood='dash'] .dashboard-clawd-streaks line:nth-child(3) { stroke: var(--minimax-end); }
+
+.dashboard-minimax[data-mood='sleep'] .dashboard-minimax-bar {
+  transform: scaleY(0.36);
+  opacity: 0.6;
+  animation: dashboard-mm-sleep 3.2s ease-in-out infinite;
+}
+.dashboard-minimax-dot {
+  fill: var(--minimax-end);
+  animation: dashboard-clawd-z 2.6s ease-in-out infinite;
+}
+
+@keyframes dashboard-mm-idle {
+  0%,
+  100% {
+    transform: scaleY(0.84);
+  }
+  50% {
+    transform: scaleY(1.06);
+  }
+}
+@keyframes dashboard-mm-run {
+  0%,
+  100% {
+    transform: scaleY(0.42);
+  }
+  50% {
+    transform: scaleY(1.12);
+  }
+}
+@keyframes dashboard-mm-dash {
+  0%,
+  100% {
+    transform: scaleY(0.34);
+  }
+  45% {
+    transform: scaleY(1.22);
+  }
+}
+@keyframes dashboard-mm-sleep {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.52;
+  }
+  50% {
+    transform: scaleY(0.46);
+    opacity: 0.72;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dashboard-icon-button[aria-busy='true'] svg,
   .dashboard-usage[data-expanding='spring'],
@@ -1101,7 +1222,8 @@
   .dashboard-usage[data-expanding='spring'] .dashboard-usage-percent,
   .dashboard-clawd *,
   .dashboard-whale *,
-  .dashboard-cat * {
+  .dashboard-cat *,
+  .dashboard-minimax * {
     animation: none !important;
   }
   .dashboard-cat .dashboard-cat-frame:is([data-first], [data-pose='upright']) {

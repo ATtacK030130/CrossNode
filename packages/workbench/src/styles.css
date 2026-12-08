@@ -2362,6 +2362,9 @@ summary {
 /* Antigravity assets are preframed (upper 3/5 on standing clips, full composition on desk/long-idle). */
 .character-video-antigravity[data-framing="portrait"] [data-clip] { transform: none; }
 
+/* MiniMax assets follow the same preframing (scripts/build-minimax-session-avatars.py). */
+.character-video-minimax[data-framing="portrait"] [data-clip] { transform: none; }
+
 /* Session variants already contain the clip-specific crop. Do not scale the decoded surface again. */
 .character-video[data-framing="portrait"] > .character-video-layer[data-preframed="true"] {
   transform: none;

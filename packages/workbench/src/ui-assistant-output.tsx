@@ -10,7 +10,7 @@ import './styles-assistant-output.css';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { ClaudeLiveSpinner } from './ui-claude-spinner.tsx';
 import { AntigravityLiveSpinner } from './ui-antigravity-spinner.tsx';
-import { CodexLiveSpinner, DshLiveSpinner } from './ui-provider-spinner.tsx';
+import { CodexLiveSpinner, DshLiveSpinner, MinimaxLiveSpinner } from './ui-provider-spinner.tsx';
 import { englishPendingLabel, type SpinnerActivityLike } from './lib-agent-activity.ts';
 
 const ReplyMarkdown = memo(Markdown);
@@ -140,6 +140,8 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
         <CodexLiveSpinner seed={pendingSeed ?? 'codex'} startedAt={pendingStartedAt} activity={pendingActivity} />
       ) : provider === 'dsh' ? (
         <DshLiveSpinner seed={pendingSeed ?? 'dsh'} startedAt={pendingStartedAt} activity={pendingActivity} />
+      ) : provider === 'minimax' ? (
+        <MinimaxLiveSpinner seed={pendingSeed ?? 'minimax'} startedAt={pendingStartedAt} activity={pendingActivity} />
       ) : (
         <p className="msg-pending">
           {englishPendingLabel(pendingActivity ?? { label: pendingLabel })}<span className="dots" aria-hidden="true"><i /><i /><i /></span>

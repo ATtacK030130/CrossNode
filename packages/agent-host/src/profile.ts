@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { id } from '../../contracts/src/index.ts';
 import { modelIdentifierSchema } from '../../contracts/src/model-identifier.ts';
 
-export const agentProviderSchema = z.enum(['claude', 'codex', 'dsh', 'antigravity']);
+export const agentProviderSchema = z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax']);
 export type AgentProvider = z.infer<typeof agentProviderSchema>;
 export const subagentPolicySchema = z.enum(['off', 'balanced', 'aggressive']);
 export type SubagentPolicy = z.infer<typeof subagentPolicySchema>;
@@ -80,6 +80,11 @@ export const nativeConfigSchema = z.discriminatedUnion('kind', [
     gemini_dir: absolutePath.optional(),
     // Native CLI accepts an app namespace, not an absolute filesystem path.
     app_data_dir: configurationName.optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('minimax'),
+    data_dir: absolutePath.optional(),
+    profile: configurationName.optional(),
   }).strict(),
   z
     .object({
@@ -179,6 +184,14 @@ export const agentProfileSchema = z
       if (profile.web_search !== 'disabled') context.addIssue({code:'custom',path:['web_search'],message:'Antigravity native web search is not exposed by this adapter.'});
       // reasoning_effort maps to ACP `thought_level`; the runtime accepts it only
       // when the selected model advertises that value.
+    }
+    if (profile.provider === 'minimax') {
+      if (profile.web_search !== 'disabled')
+        context.addIssue({
+          code: 'custom',
+          path: ['web_search'],
+          message: 'MiniMax native web search is not exposed by this adapter.',
+        });
     }
     if (profile.provider === 'dsh') {
       if (

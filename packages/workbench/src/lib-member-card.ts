@@ -2,6 +2,7 @@ import claudeCardArt from './assets/claude/collectible-card.webp';
 import antigravityCardArt from './assets/antigravity/collectible-card.webp';
 import codexCardArt from './assets/codex/collectible-card.webp';
 import deepseekCardArt from './assets/deepseek/collectible-card.webp';
+import minimaxCardArt from './assets/minimax/collectible-card.webp';
 import { t } from './lib-i18n.ts';
 import type { Profile, Project } from './lib-types.ts';
 
@@ -9,7 +10,7 @@ import type { Profile, Project } from './lib-types.ts';
  * Member collectible cards: a one-time reveal shown right after a new member profile is
  * registered. Each member type brings its own card; members without one skip the reveal.
  */
-export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek';
+export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek' | 'minimax';
 
 export type MemberCardArt = {
   /** Which printed design the reveal uses (member-card-*.tsx and its styles). */
@@ -72,6 +73,18 @@ const CARD_ART: Partial<Record<Profile['provider'], MemberCardArt>> = {
       t(
         'DeepSeek Harness 来自 DeepSeek，是开源的智能体框架，一切皆插件，可以按需深入思考再动手。从今天起，它是你在 Crossnode 里的一位成员。',
         'From DeepSeek, DeepSeek Harness is an open-source agent harness where everything is a plugin, thinking as deep as the task needs before it acts. From today, it is a member of your Crossnode crew.',
+      ),
+  },
+  minimax: {
+    theme: 'minimax',
+    src: minimaxCardArt,
+    title: 'MiniMax Code',
+    house: 'MiniMax',
+    maker: 'by MiniMax',
+    blurb: () =>
+      t(
+        'MiniMax Code 来自 MiniMax，是能读懂代码库、动手修改并运行验证的编程智能体。从今天起，它是你在 Crossnode 里的一位成员。',
+        'From MiniMax, MiniMax Code is a coding agent that reads your codebase, makes the change and runs it to check. From today, it is a member of your Crossnode crew.',
       ),
   },
 };

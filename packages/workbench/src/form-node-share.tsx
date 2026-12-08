@@ -101,6 +101,8 @@ function diffFieldLabel(field: string): string {
       return agentT('Codex 路径', 'Codex path');
     case 'remote_dsh':
       return agentT('DSH 路径', 'DSH path');
+    case 'remote_minimax':
+      return agentT('MiniMax 路径', 'MiniMax path');
     case 'private_key_file':
       return agentT('私钥路径', 'Private key path');
     default:

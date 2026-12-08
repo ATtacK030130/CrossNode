@@ -15,6 +15,7 @@ import { hash, canonical } from '../../p0-host/src/hash.ts';
 import { ModelCatalogCache } from './model-catalog-cache.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
 import { readDshNativeProfile } from '../../agent-host/src/dsh-native.ts';
+import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { quotaExecutable } from '../../agent-host/src/quota-executable.ts';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -356,7 +357,9 @@ async function effectiveCatalogProfile(
           ? node.remote_dsh
           : profile.provider === 'claude'
             ? node.remote_claude
-            : undefined))
+            : profile.provider === 'minimax'
+              ? node.remote_minimax
+              : undefined))
     : await quotaExecutable(profile);
   return { ...profile, executable };
 }
@@ -394,6 +397,14 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
       const configDirectory = native?.kind === 'claude' ? native.config_dir : process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
       localFiles.push(path.join(configDirectory, 'settings.json'), path.join(configDirectory, '.credentials.json'));
     }
+    if (profile.provider === 'minimax') {
+      const dataDir = minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env);
+      localFiles.push(
+        path.join(dataDir, 'auth.json'),
+        path.join(dataDir, 'config.json'),
+        path.join(dataDir, 'settings.json'),
+      );
+    }
     if (native?.kind === 'dsh') {
       if (native.provider_file) localFiles.push(native.provider_file);
       else if (native.home) {
@@ -429,7 +440,8 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
       node: node ? { ...node, name: undefined } : null,
       local_environment: !node ? hash(canonical(Object.fromEntries(
         [...new Set([...profile.environment_keys, 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY',
-          'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'])]
+          'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
+          ...(profile.provider === 'minimax' ? ['MINIMAX_DATA_DIR', 'MINIMAX_API_KEY'] : [])])]
           .sort().map(key => [key, process.env[key] ?? null]),
       ))) : null,
       versions,
@@ -493,9 +505,9 @@ export async function readAgentModels(
                 await nodes.beforeAutomaticConnect?.(node.id, signal);
               }
               signal.throwIfAborted();
-              // Claude and Antigravity share their resident session catalog for cold display;
+              // Claude, Antigravity, and MiniMax share their resident session catalog for cold display;
               // Codex's resident reader performs a fresh model/list, including refreshes.
-              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity')) && options.readResident) {
+              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity' || effectiveProfile.provider==='minimax')) && options.readResident) {
                 let reads = residentReads.get(nodes);
                 if (!reads) { reads = new Map(); residentReads.set(nodes, reads); }
                 let pending = reads.get(key);

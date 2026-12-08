@@ -5,6 +5,7 @@ import { canonical } from '../../p0-host/src/hash.ts';
 import type { AgentProfile } from '../../agent-host/src/profile.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { managedAgentInstallation } from '../../agent-host/src/agent-executable-update.ts';
+import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 
 export type AgentIdentityContext = {
   executable?: (profile: AgentProfile) => string | undefined;
@@ -69,6 +70,17 @@ export function agentConnectionIdentity(profile: AgentProfile, context: AgentIde
           ? location(path.join(home, '.gemini'))
           : null,
       app_data_dir: selected?.app_data_dir ?? 'crossnode',
+    };
+  } else if (profile.provider === 'minimax') {
+    const selected = native?.kind === 'minimax' ? native : undefined;
+    auth = {
+      kind: 'minimax',
+      data_dir: selected?.data_dir
+        ? location(selected.data_dir)
+        : local
+          ? location(minimaxDataDirectory(selected ?? { kind: 'minimax' }, process.env))
+          : null,
+      profile: selected?.profile ?? null,
     };
   } else {
     auth =

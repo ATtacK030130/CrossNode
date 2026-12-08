@@ -128,6 +128,46 @@ import antigravity_long_idle_74 from './assets/antigravity/session/long-idle-74.
 import antigravity_long_idle_74_poster from './assets/antigravity/session/long-idle-74.webp';
 import antigravity_long_idle_148 from './assets/antigravity/session/long-idle-148.mp4';
 import antigravity_long_idle_148_poster from './assets/antigravity/session/long-idle-148.webp';
+import minimax_idle from './assets/minimax/idle.mp4';
+import minimax_idle_74 from './assets/minimax/session/idle-74.mp4';
+import minimax_idle_74_poster from './assets/minimax/session/idle-74.webp';
+import minimax_idle_148 from './assets/minimax/session/idle-148.mp4';
+import minimax_idle_148_poster from './assets/minimax/session/idle-148.webp';
+import minimax_working_a from './assets/minimax/working-a.mp4';
+import minimax_working_a_74 from './assets/minimax/session/working-a-74.mp4';
+import minimax_working_a_74_poster from './assets/minimax/session/working-a-74.webp';
+import minimax_working_a_148 from './assets/minimax/session/working-a-148.mp4';
+import minimax_working_a_148_poster from './assets/minimax/session/working-a-148.webp';
+import minimax_working_b from './assets/minimax/working-b.mp4';
+import minimax_working_b_74 from './assets/minimax/session/working-b-74.mp4';
+import minimax_working_b_74_poster from './assets/minimax/session/working-b-74.webp';
+import minimax_working_b_148 from './assets/minimax/session/working-b-148.mp4';
+import minimax_working_b_148_poster from './assets/minimax/session/working-b-148.webp';
+import minimax_waiting_user_a from './assets/minimax/waiting-user-a.mp4';
+import minimax_waiting_user_a_74 from './assets/minimax/session/waiting-user-a-74.mp4';
+import minimax_waiting_user_a_74_poster from './assets/minimax/session/waiting-user-a-74.webp';
+import minimax_waiting_user_a_148 from './assets/minimax/session/waiting-user-a-148.mp4';
+import minimax_waiting_user_a_148_poster from './assets/minimax/session/waiting-user-a-148.webp';
+import minimax_waiting_user_b from './assets/minimax/waiting-user-b.mp4';
+import minimax_waiting_user_b_74 from './assets/minimax/session/waiting-user-b-74.mp4';
+import minimax_waiting_user_b_74_poster from './assets/minimax/session/waiting-user-b-74.webp';
+import minimax_waiting_user_b_148 from './assets/minimax/session/waiting-user-b-148.mp4';
+import minimax_waiting_user_b_148_poster from './assets/minimax/session/waiting-user-b-148.webp';
+import minimax_long_idle from './assets/minimax/long-idle.mp4';
+import minimax_long_idle_74 from './assets/minimax/session/long-idle-74.mp4';
+import minimax_long_idle_74_poster from './assets/minimax/session/long-idle-74.webp';
+import minimax_long_idle_148 from './assets/minimax/session/long-idle-148.mp4';
+import minimax_long_idle_148_poster from './assets/minimax/session/long-idle-148.webp';
+import minimax_milestone_a from './assets/minimax/milestone-a.mp4';
+import minimax_milestone_a_74 from './assets/minimax/session/milestone-a-74.mp4';
+import minimax_milestone_a_74_poster from './assets/minimax/session/milestone-a-74.webp';
+import minimax_milestone_a_148 from './assets/minimax/session/milestone-a-148.mp4';
+import minimax_milestone_a_148_poster from './assets/minimax/session/milestone-a-148.webp';
+import minimax_milestone_b from './assets/minimax/milestone-b.mp4';
+import minimax_milestone_b_74 from './assets/minimax/session/milestone-b-74.mp4';
+import minimax_milestone_b_74_poster from './assets/minimax/session/milestone-b-74.webp';
+import minimax_milestone_b_148 from './assets/minimax/session/milestone-b-148.mp4';
+import minimax_milestone_b_148_poster from './assets/minimax/session/milestone-b-148.webp';
 
 /** Prepared session compositions: every built-in character uses 148px preframed variants (upper 3/5 on standing clips, full composition on scenes). */
 export interface SessionAvatarSource { src: string; poster: string; width: number }
@@ -158,6 +198,14 @@ export const sessionAvatarSources: Readonly<Record<string, readonly SessionAvata
   [antigravity_milestone_b]: [{ src: antigravity_milestone_b_148, poster: antigravity_milestone_b_148_poster, width: 148 }],
   [antigravity_waiting_user]: [{ src: antigravity_waiting_user_148, poster: antigravity_waiting_user_148_poster, width: 148 }],
   [antigravity_long_idle]: [{ src: antigravity_long_idle_148, poster: antigravity_long_idle_148_poster, width: 148 }],
+  [minimax_idle]: [{ src: minimax_idle_148, poster: minimax_idle_148_poster, width: 148 }],
+  [minimax_working_a]: [{ src: minimax_working_a_148, poster: minimax_working_a_148_poster, width: 148 }],
+  [minimax_working_b]: [{ src: minimax_working_b_148, poster: minimax_working_b_148_poster, width: 148 }],
+  [minimax_waiting_user_a]: [{ src: minimax_waiting_user_a_148, poster: minimax_waiting_user_a_148_poster, width: 148 }],
+  [minimax_waiting_user_b]: [{ src: minimax_waiting_user_b_148, poster: minimax_waiting_user_b_148_poster, width: 148 }],
+  [minimax_long_idle]: [{ src: minimax_long_idle_148, poster: minimax_long_idle_148_poster, width: 148 }],
+  [minimax_milestone_a]: [{ src: minimax_milestone_a_148, poster: minimax_milestone_a_148_poster, width: 148 }],
+  [minimax_milestone_b]: [{ src: minimax_milestone_b_148, poster: minimax_milestone_b_148_poster, width: 148 }],
 };
 
 /** Half-resolution session compositions for compact animated surfaces (e.g. Swarm board 52px): 74px for every built-in character. */
@@ -188,6 +236,14 @@ export const sessionAvatarHalfSources: Readonly<Record<string, SessionAvatarSour
   [antigravity_milestone_b]: { src: antigravity_milestone_b_74, poster: antigravity_milestone_b_74_poster, width: 74 },
   [antigravity_waiting_user]: { src: antigravity_waiting_user_74, poster: antigravity_waiting_user_74_poster, width: 74 },
   [antigravity_long_idle]: { src: antigravity_long_idle_74, poster: antigravity_long_idle_74_poster, width: 74 },
+  [minimax_idle]: { src: minimax_idle_74, poster: minimax_idle_74_poster, width: 74 },
+  [minimax_working_a]: { src: minimax_working_a_74, poster: minimax_working_a_74_poster, width: 74 },
+  [minimax_working_b]: { src: minimax_working_b_74, poster: minimax_working_b_74_poster, width: 74 },
+  [minimax_waiting_user_a]: { src: minimax_waiting_user_a_74, poster: minimax_waiting_user_a_74_poster, width: 74 },
+  [minimax_waiting_user_b]: { src: minimax_waiting_user_b_74, poster: minimax_waiting_user_b_74_poster, width: 74 },
+  [minimax_long_idle]: { src: minimax_long_idle_74, poster: minimax_long_idle_74_poster, width: 74 },
+  [minimax_milestone_a]: { src: minimax_milestone_a_74, poster: minimax_milestone_a_74_poster, width: 74 },
+  [minimax_milestone_b]: { src: minimax_milestone_b_74, poster: minimax_milestone_b_74_poster, width: 74 },
 };
 
 export function selectSessionAvatarSource(

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hash } from '../../p0-host/src/hash.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 
-type Provider = 'codex' | 'claude' | 'dsh' | 'antigravity';
+type Provider = 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax';
 type Rec = Record<string, any>;
 const record = (value: unknown): value is Rec =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -29,6 +29,7 @@ export function sessionForkAnchor(
   expectedPrompt: string,
   boundary?: 'after',
 ): NativeForkSpec | null {
+  if (provider === 'minimax') return null;
   if (provider === 'antigravity' && boundary !== 'after') return null;
   const expectedHash = hash(expectedPrompt);
   const events = db

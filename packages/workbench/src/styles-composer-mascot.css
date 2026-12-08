@@ -73,6 +73,237 @@
 .composer-cat-sparkle[data-tone='cyan'] { fill: var(--cat-tip); }
 .composer-cat-sparkle[data-tone='pink'] { fill: #f472b6; }
 .composer-cat-sparkle .composer-cat-sparkle-core { fill: #facc15; }
+/* The MiniMax doll: a rose-to-orange dumpling in headphones, ink by day and white by night (ui-minimax-wave.tsx). */
+.chat-foot:has(.composer-mascot-minimax) {
+  padding-top: 62px;
+}
+.composer-mascot-minimax {
+  --mm-rose: #f52c6b;
+  --mm-orange: #ff7045;
+  --mm-ink: #181e25;
+  --mm-phones: #181e25;
+  --mm-paw: #fff4f6;
+  right: 4px;
+  bottom: 0;
+  width: 96px;
+  height: 70px;
+}
+:root[data-theme='dark'] .composer-mascot-minimax {
+  --mm-rose: #ff4f86;
+  --mm-orange: #ff8a61;
+  --mm-phones: #eef0f4;
+  --mm-paw: #ffe3ea;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .composer-mascot-minimax {
+    --mm-rose: #ff4f86;
+    --mm-orange: #ff8a61;
+    --mm-phones: #eef0f4;
+    --mm-paw: #ffe3ea;
+  }
+}
+/* Clipped at the bottom edge on purpose: the doll rises from behind the composer. */
+.composer-mascot-minimax-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.composer-mm-stop-start { stop-color: var(--mm-rose); }
+.composer-mm-stop-end { stop-color: var(--mm-orange); }
+.composer-mm-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.composer-mm-gloss { fill: #ffffff; opacity: 0.42; }
+.composer-mm-blush { fill: #d1004a; opacity: 0.3; }
+.composer-mm-ink { fill: var(--mm-ink); }
+.composer-mm-glint { fill: #ffffff; }
+.composer-mm-tongue { fill: #ff8fab; }
+.composer-mm-line {
+  fill: none;
+  stroke: var(--mm-ink);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.composer-mm-paw {
+  fill: var(--mm-paw);
+  stroke: var(--mm-rose);
+  stroke-width: 1;
+}
+.composer-mm-toe {
+  fill: none;
+  stroke: var(--mm-rose);
+  stroke-width: 0.9;
+  stroke-linecap: round;
+  opacity: 0.6;
+}
+.composer-mm-cup { fill: var(--mm-phones); }
+.composer-mm-band {
+  fill: none;
+  stroke: var(--mm-phones);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+.composer-mm-patch {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.composer-mm-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.composer-mm-doll {
+  transform-origin: 48px 64px;
+}
+.composer-mm-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.composer-mm-eyes-shut,
+.composer-mm-eyes-happy,
+.composer-mm-mouth-open {
+  display: none;
+}
+.composer-mascot-minimax[data-blink] .composer-mm-eyes {
+  display: none;
+}
+.composer-mascot-minimax[data-blink] .composer-mm-eyes-shut {
+  display: inline;
+}
+.composer-mascot-minimax[data-phase='sing'] :is(.composer-mm-eyes, .composer-mm-mouth) {
+  display: none;
+}
+.composer-mascot-minimax[data-phase='sing'] :is(.composer-mm-eyes-happy, .composer-mm-mouth-open) {
+  display: inline;
+}
+
+.composer-mascot-minimax[data-phase='arrive'] .composer-mm-paws {
+  animation: composer-mm-grab 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.composer-mascot-minimax[data-phase='arrive'] .composer-mm-doll {
+  animation: composer-mm-rise 640ms cubic-bezier(0.3, 1.35, 0.45, 1) 180ms both;
+}
+.composer-mascot-minimax[data-phase='arrive'] .composer-mm-bar {
+  animation: composer-mm-bloom 340ms cubic-bezier(0.3, 1.5, 0.45, 1) both;
+  animation-delay: calc(640ms + var(--ring) * 110ms);
+}
+.composer-mascot-minimax[data-phase='arrive'] .composer-mm-eyes {
+  animation: composer-mm-wink 240ms ease-in-out 900ms both;
+}
+
+/* No rules for data-phase='idle': a looping transform at rest makes the doll look soft. */
+
+.composer-mascot-minimax[data-phase='sing'] .composer-mm-doll {
+  animation: composer-mm-hop 720ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+.composer-mascot-minimax[data-phase='sing'] .composer-mm-bar {
+  animation: composer-mm-sing 760ms ease-in-out both;
+  animation-delay: calc(var(--i) * 60ms);
+}
+.composer-mm-note {
+  transform-box: fill-box;
+  transform-origin: center;
+  fill: var(--mm-rose);
+  animation: composer-mm-note 780ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.composer-mm-note path {
+  fill: none;
+  stroke: var(--mm-rose);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.composer-mm-note-a { animation-delay: 40ms; }
+.composer-mm-note-b { fill: var(--mm-orange); animation-delay: 120ms; }
+.composer-mm-note-c { animation-delay: 200ms; }
+
+.composer-mascot-minimax[data-reduced='1'] * {
+  animation: none !important;
+}
+
+@keyframes composer-mm-grab {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes composer-mm-rise {
+  from {
+    transform: translateY(58px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes composer-mm-bloom {
+  from {
+    opacity: 0;
+    transform: scaleY(0.1);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+@keyframes composer-mm-wink {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  45% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes composer-mm-hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  16% {
+    transform: translateY(0) scale(1.07, 0.91);
+  }
+  46% {
+    transform: translateY(-6px) scale(0.96, 1.04);
+  }
+  72% {
+    transform: translateY(0) scale(1.05, 0.95);
+  }
+}
+@keyframes composer-mm-sing {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  25% {
+    transform: scaleY(1.55);
+  }
+  50% {
+    transform: scaleY(0.6);
+  }
+  75% {
+    transform: scaleY(1.3);
+  }
+}
+@keyframes composer-mm-note {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.5);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(0) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.85);
+  }
+}
 .composer-mascot path:not([fill-opacity='0']) {
   pointer-events: auto;
 }
@@ -91,5 +322,8 @@
 @media (prefers-reduced-motion: reduce) {
   .composer-mascot-player > svg {
     animation: none;
+  }
+  .composer-mascot-minimax * {
+    animation: none !important;
   }
 }

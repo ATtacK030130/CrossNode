@@ -16,7 +16,7 @@ export type RuntimeFailurePhase =
   | 'waiting_model'
   | 'running';
 
-export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity';
+export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax';
 const phases = new Set<RuntimeFailurePhase>([
   'preparing_bridge', 'forking_session', 'checking_configuration', 'preparing_agent', 'starting_cli',
   'initializing_agent', 'restoring_session', 'validating_message', 'configuring_permissions', 'submitting_message', 'waiting_model', 'running',
@@ -32,6 +32,8 @@ const causes: Record<string, {reason: string; message: string}> = {
   ...claudeStartupCauses,
   ANTIGRAVITY_VERSION_UNVERIFIED: {reason:'antigravity_version_unverified',message:'当前 Antigravity CLI 版本尚未验证。此接入支持 1.4.x 和 1.5.x，本轮消息未发送；请为成员选择已验证的 CLI。'},
   ANTIGRAVITY_POLICY_CONFLICT: {reason:'antigravity_policy_conflict',message:'Antigravity 的 Crossnode 专用配置与工具权限策略不同，已保留原文件并停止启动。请选择独立的数据目录。'},
+  MINIMAX_VERSION_UNVERIFIED: {reason:'minimax_version_unverified',message:'当前 MiniMax Code CLI 版本尚未验证，本轮消息未发送；请检查或升级已安装的 mcode 版本。'},
+  MINIMAX_MODELS_UNAVAILABLE: {reason:'minimax_models_unavailable',message:'MiniMax 启动会话时未加载到可用模型，请检查认证信息及执行节点的网络设置后重试。本轮消息未发送。'},
   AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 Antigravity CLI，再重试。本轮消息未发送。'},
   NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 Antigravity 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
   ANTIGRAVITY_MODELS_UNAVAILABLE: {reason:'antigravity_models_unavailable',message:'Antigravity 启动会话时未加载到可用模型，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
@@ -79,8 +81,17 @@ const causes: Record<string, {reason: string; message: string}> = {
   GRANT_REVOKED: {reason: 'authorization_unavailable', message: '本轮会话的授权已结束。'},
   ETIMEDOUT: {reason: 'runtime_timeout', message: '等待 Agent 响应超时。'},
 };
+const minimaxCauses: Record<string, {reason: string; message: string}> = {
+  AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 MiniMax Code CLI（mcode）或配置认证信息，再重试。本轮消息未发送。'},
+  NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 MiniMax 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  ACP_PROTOCOL_UNSUPPORTED: {reason:'acp_protocol_unsupported',message:'MiniMax Code CLI 未提供已验证的 ACP 协议，本轮消息未发送。'},
+  ACP_PROTOCOL_ERROR: {reason:'acp_protocol_invalid',message:'MiniMax Code CLI 返回了无效的 ACP 消息，本轮交付状态需要核实；不会自动重发。'},
+  ACP_FRAME_LIMIT: {reason:'acp_frame_limit',message:'MiniMax Code CLI 返回的单条 ACP 消息体积超出传输上限，连接已中断。'},
+  ACP_REQUEST_TIMEOUT: {reason:'acp_request_timeout',message:'等待 MiniMax Code CLI 响应超时。'},
+  RUNTIME_TRANSPORT_LOST: {reason:'runtime_transport_lost',message:'MiniMax Code CLI 进程在完成当前步骤前意外退出或断开连接。'},
+};
 const unavailable = new Set([
-  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.',
+  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.', 'MiniMax executable unavailable.',
 ]);
 const busyReasons: Record<string, {reason: string; message: string}> = {
   lease_in_use: {reason: 'lease_in_use', message: 'DSH 运行目录仍被占用，暂时无法启动。'},
@@ -135,7 +146,7 @@ export function runtimeFailure(error: unknown, context: {
     ...(fork && typeof record.stage === 'string' && forkStages.has(record.stage) ? {fork_stage: record.stage} : {}),
     ...(context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
       && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
-      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : code ? causes[code] : fallback[context.phase]),
+      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : code ? causes[code] : fallback[context.phase]),
     ...dsh,
   };
 }

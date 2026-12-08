@@ -2,15 +2,32 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { parseWindowsInspection, windowsInspectionCommand } from '../packages/coordinator/src/node-onboarding.ts';
+import { inspectionScript, parseRemoteInspection } from '../packages/coordinator/src/onboarding-remote.ts';
 
 test('Windows inspection preserves Unicode and spaces and rejects shell shims', () => {
   const result = parseWindowsInspection(JSON.stringify({ platform: 'Windows', architecture: 'AMD64', user: 'Alice',
     home: 'C:/Users/测试 User', executables: { node: 'C:/Program Files/nodejs/node.exe',
-      claude: 'C:/Users/测试 User/AppData/Roaming/npm/claude.cmd', codex: 'C:/Tools/codex.exe' } }));
+      claude: 'C:/Users/测试 User/AppData/Roaming/npm/claude.cmd', codex: 'C:/Tools/codex.exe',
+      mcode: 'D:/MiniMaxCLI/mcode.cmd' } }));
   assert.equal(result.home, 'C:/Users/测试 User');
   assert.equal(result.executables.node, 'C:/Program Files/nodejs/node.exe');
   assert.equal(result.executables.codex, 'C:/Tools/codex.exe');
+  assert.equal(result.executables.mcode, 'D:/MiniMaxCLI/mcode.cmd');
   assert.equal(result.executables.claude, undefined);
+});
+
+test('POSIX onboarding inspection probes mcode including macOS Homebrew and ~/.minimax-code paths', () => {
+  assert.match(inspectionScript, /\bmcode\b/);
+  assert.match(inspectionScript, /\/opt\/homebrew\/bin/);
+  assert.match(inspectionScript, /\.minimax-code\/bin/);
+  const macInfo = parseRemoteInspection(
+    'platform\tDarwin\narchitecture\tarm64\nuser\tdev\nhome\t/Users/dev\nexecutable:node\t/opt/homebrew/bin/node\nexecutable:mcode\t/opt/homebrew/bin/mcode\n',
+  );
+  assert.equal(macInfo.executables.mcode, '/opt/homebrew/bin/mcode');
+  const linuxInfo = parseRemoteInspection(
+    'platform\tLinux\narchitecture\tx86_64\nuser\tdev\nhome\t/home/dev\nexecutable:mcode\t/home/dev/.minimax-code/bin/mcode\n',
+  );
+  assert.equal(linuxInfo.executables.mcode, '/home/dev/.minimax-code/bin/mcode');
 });
 
 test('Windows inspection rejects unsafe or nonabsolute home paths', () => {

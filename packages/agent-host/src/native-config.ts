@@ -10,6 +10,7 @@ import type { AgentProvider, NativeConfig } from './profile.ts';
 import { agentEnvironment } from './runtime-settings.ts';
 import { readDshNativeProfile, readDshNativeCredential } from './dsh-native.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
+import { minimaxDataDirectory } from './minimax-account.ts';
 
 export const nativeContentHash = (bytes: string | Buffer) =>
   'sha256:' + createHash('sha256').update(bytes).digest('hex');
@@ -394,6 +395,18 @@ export async function inspectNativeConfiguration(
     return {...base, reference: directory, profile: native.app_data_dir ?? 'crossnode',
       status: 'valid', binding_status: 'not_applicable', reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE'};
   }
+  if (native.kind === 'minimax') {
+    if (native.data_dir) await existingDirectory(native.data_dir);
+    const directory = minimaxDataDirectory(native, source);
+    return {
+      ...base,
+      reference: directory,
+      profile: native.profile ?? null,
+      status: 'valid',
+      binding_status: 'not_applicable',
+      reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
+    };
+  }
   if (native.kind === 'dsh') {
     const { provider: selected, contentHash } = await readDshProviderReference(
       native,
@@ -485,6 +498,11 @@ export async function nativeAgentEnvironment(
   const inspected = await inspectNativeConfiguration(provider, native, source, true);
   if (native?.kind === 'codex') environment.CODEX_HOME = inspected.reference!;
   if (native?.kind === 'claude') environment.CLAUDE_CONFIG_DIR = native.config_dir;
+  if (provider === 'minimax') {
+    if (native?.kind === 'minimax' && native.data_dir) environment.MINIMAX_DATA_DIR = native.data_dir;
+    environment.MCODE_DISABLE_TELEMETRY = '1';
+    environment.DO_NOT_TRACK = '1';
+  }
   for (const name of inspected.environment_keys)
     if (!runtime.environment_keys.includes(name) || !environment[name])
       fail(

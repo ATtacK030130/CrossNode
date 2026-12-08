@@ -50,6 +50,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   dsh: 'DSH',
+  minimax: 'MiniMax',
 };
 
 export function usageLimitProviderName(provider: string | null | undefined): string {

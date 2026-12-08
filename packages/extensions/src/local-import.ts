@@ -27,6 +27,7 @@ export type DiscoverySourceApp =
   | 'codex'
   | 'dsh'
   | 'antigravity'
+  | 'minimax'
   | 'cursor'
   | 'project'
   | 'json';
@@ -352,6 +353,7 @@ export async function discoverLocalSkills(
   const claudeDir = env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude');
   const codexDir = env.CODEX_HOME?.trim() || path.join(home, '.codex');
   const dshDir = env.DSH_HOME?.trim() || path.join(home, '.dsh');
+  const minimaxDir = env.MINIMAX_DATA_DIR?.trim() || path.join(home, '.minimax');
 
   const roots: Array<{ dir: string; app: DiscoverySourceApp; label: string }> = [
     { dir: path.join(home, '.agents', 'skills'), app: 'agents', label: '~/.agents/skills' },
@@ -361,6 +363,7 @@ export async function discoverLocalSkills(
     { dir: path.join(home, '.gemini', 'antigravity', 'skills'), app: 'antigravity', label: 'Antigravity' },
     { dir: path.join(home, '.gemini', 'antigravity-cli', 'skills'), app: 'antigravity', label: 'Antigravity' },
     { dir: path.join(home, '.gemini', 'skills'), app: 'antigravity', label: 'Antigravity' },
+    { dir: path.join(minimaxDir, 'skills'), app: 'minimax', label: 'MiniMax Code' },
   ];
 
   if (options.projectRoot) {
@@ -368,6 +371,7 @@ export async function discoverLocalSkills(
       { dir: path.join(options.projectRoot, '.claude', 'skills'), app: 'project', label: 'Project (.claude/skills)' },
       { dir: path.join(options.projectRoot, '.agents', 'skills'), app: 'project', label: 'Project (.agents/skills)' },
       { dir: path.join(options.projectRoot, '.codex', 'skills'), app: 'project', label: 'Project (.codex/skills)' },
+      { dir: path.join(options.projectRoot, '.minimax', 'skills'), app: 'project', label: 'Project (.minimax/skills)' },
     );
   }
 
@@ -1054,6 +1058,7 @@ export async function discoverLocalMcps(
 
   const claudeDir = env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude');
   const codexDir = env.CODEX_HOME?.trim() || path.join(home, '.codex');
+  const minimaxDir = env.MINIMAX_DATA_DIR?.trim() || path.join(home, '.minimax');
 
   const jsonSources: Array<{
     file: string;
@@ -1065,6 +1070,7 @@ export async function discoverLocalMcps(
     { file: path.join(claudeDir, 'settings.json'), app: 'claude', label: 'Claude Code' },
     { file: path.join(home, '.gemini', 'config', 'mcp_config.json'), app: 'antigravity', label: 'Antigravity' },
     { file: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), app: 'antigravity', label: 'Antigravity' },
+    { file: path.join(minimaxDir, 'mcp.json'), app: 'minimax', label: 'MiniMax Code' },
     { file: path.join(home, '.cursor', 'mcp.json'), app: 'cursor', label: 'Cursor' },
   ];
 

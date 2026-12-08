@@ -114,6 +114,7 @@ export const providerLabel: Record<string, string> = {
   antigravity: 'Antigravity',
   codex: 'Codex',
   dsh: 'DeepseekHarness',
+  minimax: 'MiniMax',
 };
 
 export const sessionStatus: Record<string, [string, Tone]> = liveMessages(() => ({

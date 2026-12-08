@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto';
 import { executionHome } from './native-config.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 import { codexConfigurationScopeSnapshot } from './codex-config-scope.ts';
+import { minimaxDataDirectory } from './minimax-account.ts';
 
 type RuntimeConfigurationInput = {
-  provider: 'codex' | 'claude' | 'dsh' | 'antigravity';
+  provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax';
   executable: string;
   executable_args?: string[];
   model?: string;
@@ -101,6 +102,9 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
     const directory = native?.kind === 'antigravity' && native.gemini_dir ? native.gemini_dir : path.join(home, '.gemini');
     const application = native?.kind === 'antigravity' ? native.app_data_dir ?? 'crossnode' : 'crossnode';
     files.add(path.join(directory, application, 'settings.json'));
+  } else if (input.provider === 'minimax') {
+    const directory = minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env);
+    files.add(path.join(directory, 'config.yaml'));
   } else if (native?.kind === 'dsh') {
     if (native.provider_file) files.add(native.provider_file);
     if (native.home) {
@@ -146,7 +150,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   const full = stamp(metadata);
   return {
     stamp: full,
-    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh'].includes(input.provider)
+    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax'].includes(input.provider)
       ? stamp(metadata, true)
       : full,
     startupInvariantStamp: claudeCredentials

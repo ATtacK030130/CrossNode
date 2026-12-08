@@ -21,6 +21,7 @@ const PROVIDER_COLORS: Record<string, string> = {
   codex: 'var(--moss)',
   dsh: 'var(--plum)',
   antigravity: 'var(--saffron)',
+  minimax: '#eb2c6b',
 };
 
 function providerColor(provider: string) {
@@ -57,7 +58,7 @@ export function UsageView() {
       tz_offset_minutes: tzOffset,
       ...(projectId ? { project_id: projectId } : {}),
       ...(providerFilter
-        ? { provider: providerFilter as 'codex' | 'claude' | 'dsh' | 'antigravity' }
+        ? { provider: providerFilter as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' }
         : {}),
       ...(modelFilter ? { model: modelFilter } : {}),
       ...(nodeFilter ? { node_id: nodeFilter } : {}),

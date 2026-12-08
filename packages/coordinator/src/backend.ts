@@ -62,6 +62,8 @@ import {
   availableAntigravityAccount,
   unauthenticatedAntigravityAccount,
 } from '../../agent-host/src/antigravity-account.ts';
+import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
+import { readMinimaxSessionTitle } from '../../agent-host/src/minimax-runtime.ts';
 import { ModelCatalogRefreshLoop } from './model-catalog-refresh.ts';
 import { loadAgent } from './agent-loading.ts';
 import { SwarmStore } from '../../swarm/src/index.ts';
@@ -998,7 +1000,7 @@ export class Backend {
     this.extensions.onElicitation = async (grant,request,signal) => {
       const projectHost = this.requireOpen(grant.workspace_id);
       const session = this.db.prepare('SELECT provider,node_id FROM agent_sessions WHERE id=? AND project_id=? AND grant_id=?').get(grant.session_id,grant.workspace_id,grant.id);
-      if (!session || session.provider === 'antigravity') return {action:'cancel'};
+      if (!session || session.provider === 'antigravity' || session.provider === 'minimax') return {action:'cancel'};
       const parent = projectHost.store.lookup(grant.id,request.parent_key);
       if (!parent || parent.tool !== 'mcp_call' || !['accepted','running'].includes(parent.status)) return {action:'cancel'};
       const intent = projectHost.store.operationRequest(parent.id) as {extension_id?:string;tool?:string};
@@ -1137,7 +1139,8 @@ export class Backend {
           provider === 'dsh' ||
           provider === 'codex' ||
           provider === 'claude' ||
-          provider === 'antigravity'
+          provider === 'antigravity' ||
+          provider === 'minimax'
             ? provider
             : 'claude';
         validateSessionAttachments(infos, imageLimitsForProvider(normalizedProvider));
@@ -1829,7 +1832,7 @@ export class Backend {
       startupDelayMs: 8_000,
       intervalMs:60_000,
       profiles: () => this.agentProfiles.list().filter(profile=>
-        ['claude','codex','antigravity'].includes(profile.provider)),
+        ['claude','codex','antigravity','minimax'].includes(profile.provider)),
       identity: async profile=>{const key=agentAccountScope(profile,this.nodes);return key+':'+this.agentAccounts.revision(key);},
       eligible: async profile=>{
         if(this.closing||this.updates.gated)return false;
@@ -1952,7 +1955,7 @@ export class Backend {
   accountChanged(scope:string,profileIds?:string[]) {
     if(this.closing||!this.agentProfiles)return;
     const profiles=this.agentProfiles.list().filter(profile=>{
-      try{return ['claude','codex','antigravity'].includes(profile.provider)&&agentAccountScope(profile,this.nodes)===scope;}catch{return false;}
+      try{return ['claude','codex','antigravity','minimax'].includes(profile.provider)&&agentAccountScope(profile,this.nodes)===scope;}catch{return false;}
     });
     this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
       .run('agent_account.updated',JSON.stringify({scope_key:scope,node_id:profiles[0]?.node_id??null,
@@ -1965,7 +1968,7 @@ export class Backend {
   }
   refreshAccount(profile:AgentProfileRecord,force:boolean) {
     const key=agentAccountScope(profile,this.nodes);
-    const provider = profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':'claude';
+    const provider = profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':'claude';
     const credentialStamp = profile.node_id==='local' ? () => localAccountCredentialStamp(profile) : undefined;
     return this.agentAccounts.read(profile.id,key,()=>agentAccountScope(this.agentProfiles.get(profile.id),this.nodes),
       async()=>{
@@ -3787,6 +3790,8 @@ export class Backend {
     if (profile.provider === 'antigravity')
       references.push(native?.kind === 'antigravity' && native.gemini_dir
         ? native.gemini_dir : path.join(executionHome().directory, '.gemini'));
+    if (profile.provider === 'minimax')
+      references.push(minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env));
     return Promise.all(references.map((location) => prospectiveDirectory(location)));
   }
   async dispatchProject(method: keyof typeof procedures, p: any, requestId?: string): Promise<unknown> {
@@ -3817,16 +3822,36 @@ export class Backend {
     this.requireOpen(conversation.project_id);
     const completedCleanup=!!expectedSession&&conversation.active_session_id===expectedSession&&conversation.last_session_id===expectedSession&&this.sessions.get(expectedSession).status==='succeeded';
     const provider = conversation.agent_profile?.provider;
-    if (provider !== 'claude' && !(title && provider === 'codex')) return null;
+    if (provider !== 'claude' && !(title && (provider === 'codex' || provider === 'minimax'))) return null;
     if(conversation.deleted||conversation.archived||conversation.active_session_id&&!completedCleanup||!conversation.last_session_id)return null;
     const sessionId=conversation.last_session_id;
     if(expectedSession&&sessionId!==expectedSession)return null;
     const session=this.sessions.get(sessionId),profile=this.agentProfiles.get(conversation.agent_profile_id);
     if(session.project_id!==conversation.project_id||!session.native_session_id||profile.archived_at||
        !session.agent_profile||session.agent_profile.profile_id!==profile.id||!this.agentProfiles.matchesExecutionRevision(profile,session.agent_profile.profile_revision))return null;
-    const metadata=await this.sessions.conversationRuntimes.readNativeMetadata(
-      id,sessionId,session.native_session_id,title,AbortSignal.any([AbortSignal.timeout(5000),this.shutdownAbort.signal]),
+    const metadataSignal = AbortSignal.any([AbortSignal.timeout(5000),this.shutdownAbort.signal]);
+    let metadata=await this.sessions.conversationRuntimes.readNativeMetadata(
+      id,sessionId,session.native_session_id,title,metadataSignal,
     );
+    if (!metadata?.title && title && provider === 'minimax' && profile.node_id === 'local') {
+      const nativeConfig =
+        profile.native_config && profile.native_config.kind === 'minimax'
+          ? profile.native_config
+          : undefined;
+      const localTitle = await readMinimaxSessionTitle(
+        session.native_session_id,
+        nativeConfig,
+        process.env,
+        metadataSignal,
+      );
+      if (localTitle) {
+        metadata = {
+          source: 'minimax_session_store',
+          native_session_id: session.native_session_id,
+          title: localTitle,
+        };
+      }
+    }
     const current=this.conversations.get(id);
     return current.revision===conversation.revision&&this.agentProfiles.get(profile.id).revision===profile.revision&&(!current.active_session_id||completedCleanup&&current.active_session_id===sessionId&&this.sessions.get(sessionId).status==='succeeded')&&current.last_session_id===sessionId&&!current.deleted&&!current.archived?metadata:null;
   }

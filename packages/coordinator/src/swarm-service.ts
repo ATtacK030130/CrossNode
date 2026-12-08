@@ -280,7 +280,8 @@ function normalizeProvider(provider: string): SwarmProvider {
     provider === 'claude' ||
     provider === 'codex' ||
     provider === 'antigravity' ||
-    provider === 'dsh'
+    provider === 'dsh' ||
+    provider === 'minimax'
   ) {
     return provider;
   }
