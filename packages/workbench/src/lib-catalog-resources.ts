@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { read, toApiError } from './lib-api.ts';
 import { takeBootstrap } from './lib-bootstrap.ts';
 import type { Resource } from './lib-hooks.ts';
+import type { Profile } from './lib-types.ts';
 import { SharedReadResource } from './lib-resource-cache.ts';
 
 // Fixed, page-lifetime owner metadata only: separate identities for archived
@@ -42,6 +43,29 @@ export function useAgentProfiles(includeArchived: boolean) {
 
 function reloadProfiles() {
   for (const resource of profiles) resource.reload();
+}
+
+/** Update one saved profile in both active/archived caches in place without a list reload flash. */
+export function patchAgentProfile(updated: Profile) {
+  profiles[0]!.patch((list) => {
+    if (updated.archived_at) return list.filter((item) => item.id !== updated.id);
+    let changed = false;
+    const next = list.map((item) => {
+      if (item.id !== updated.id) return item;
+      changed = true;
+      return updated;
+    });
+    return changed ? next : list;
+  });
+  profiles[1]!.patch((list) => {
+    let changed = false;
+    const next = list.map((item) => {
+      if (item.id !== updated.id) return item;
+      changed = true;
+      return updated;
+    });
+    return changed ? next : list;
+  });
 }
 
 export function useAppearances() {

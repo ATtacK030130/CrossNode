@@ -133,8 +133,13 @@ test(
                 data = { locale: 'zh-CN', notify_mode: 'background', last_project_id: 'work' };
                 break;
               case 'conversations.unread_counts':
-              case 'agent_profiles.list':
                 data = [];
+                break;
+              case 'agent_profiles.list':
+                data = [
+                  { id: 'prof-claude', name: 'Claude', provider: 'claude', node_id: 'local', created_at: now, updated_at: now },
+                  { id: 'prof-minimax', name: 'MiniMax', provider: 'minimax', node_id: 'local', created_at: now, updated_at: now },
+                ];
                 break;
               case 'character_animations.catalogue':
                 data = { packs: [], bindings: [] };
@@ -175,7 +180,7 @@ test(
               case 'extensions.set_providers': {
                 const extId = req.params.id;
                 const wanted = new Set(req.params.providers);
-                for (const p of ['claude', 'codex', 'dsh', 'antigravity']) {
+                for (const p of ['claude', 'codex', 'dsh', 'antigravity', 'minimax']) {
                   const bid = 'provider-' + p;
                   let b = bindings.find((x) => x.definition.id === bid);
                   if (!b && wanted.has(p)) {
@@ -292,8 +297,60 @@ test(
     await page.getByText('导入后在这些 Agent 里启用').waitFor();
     await page.getByRole('button', { name: '取消', exact: true }).click();
 
-    // Agent matrix header + checkboxes toggle per-Agent enablement
-    assert.equal(await page.locator('.ext-matrix-agent-col').count(), 4);
+    // Header actions fit on one clean row and Register menu opens cleanly
+    const headerTops = await page.locator('.ext-head-actions > button, .ext-head-actions > .ext-head-menu-wrap > button').evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().top)),
+    );
+    assert.ok(headerTops.length >= 3, 'Expected header action buttons');
+    assert.ok(Math.max(...headerTops) - Math.min(...headerTops) <= 2, 'Header actions should stay on one row: ' + JSON.stringify(headerTops));
+
+    await page.getByRole('button', { name: '手动登记', exact: true }).click();
+    await page.getByRole('menuitem', { name: /登记 Skill/ }).waitFor();
+    await page.getByRole('menuitem', { name: /登记 MCP/ }).waitFor();
+    await page.getByRole('menuitem', { name: /粘贴 MCP JSON/ }).waitFor();
+    await page.keyboard.press('Escape');
+
+    // Agent matrix header + checkboxes render all 5 providers on a single horizontal row (no wrapping)
+    assert.equal(await page.locator('.ext-matrix-agent-col').count(), 5);
+    const headColTops = await page.locator('.ext-matrix-agent-col').evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().top)),
+    );
+    assert.ok(Math.max(...headColTops) - Math.min(...headColTops) <= 1, 'Matrix header icons must stay on one row: ' + JSON.stringify(headColTops));
+    const rowCellTops = await page.locator('.ext-row').first().locator('.ext-agent-cell').evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().top)),
+    );
+    assert.equal(rowCellTops.length, 5);
+    assert.ok(Math.max(...rowCellTops) - Math.min(...rowCellTops) <= 1, 'Matrix row checkboxes must stay on one row: ' + JSON.stringify(rowCellTops));
+
+    // Verify pixel-perfect column alignment between header provider icons and row checkboxes
+    const headCenterXs = await page.locator('.ext-matrix-agent-col').evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.round(r.left + r.width / 2);
+      }),
+    );
+    const rowCenterXs = await page.locator('.ext-row').first().locator('.ext-agent-cell').evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.round(r.left + r.width / 2);
+      }),
+    );
+    for (let i = 0; i < headCenterXs.length; i++) {
+      assert.ok(
+        Math.abs(headCenterXs[i]! - rowCenterXs[i]!) <= 1,
+        `Column ${i} center mismatch: head=${headCenterXs[i]} row=${rowCenterXs[i]}`,
+      );
+    }
+
+    // Toggle configured-only Agent scope when a subset of providers is configured
+    const scopeBtn = page.locator('.ext-agent-scope-btn');
+    await scopeBtn.waitFor();
+    await scopeBtn.click();
+    const configuredColCount = await page.locator('.ext-matrix-agent-col').count();
+    assert.ok(configuredColCount < 5 && configuredColCount >= 2, 'Configured-only toggle should narrow provider columns: ' + configuredColCount);
+    await scopeBtn.click();
+    assert.equal(await page.locator('.ext-matrix-agent-col').count(), 5);
+
     const claudeBox = page.getByLabel('Context7 文档检索 · Claude Code', { exact: true });
     assert.equal(await claudeBox.isChecked(), false);
     await claudeBox.click();

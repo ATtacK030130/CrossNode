@@ -6,6 +6,9 @@ import './styles-step-image-viewer.css';
 
 /** Copies a decoded picture (not its URL/path) as PNG, which desktop apps accept from the clipboard. */
 export async function copyImageToClipboard(image: HTMLImageElement) {
+  if ((!image.complete || !image.naturalWidth || !image.naturalHeight) && image.src) {
+    await image.decode();
+  }
   if (!image.naturalWidth || !image.naturalHeight) throw new Error('empty');
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
@@ -90,6 +93,7 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
     : subtitle ?? null;
 
   return <dialog ref={dialog} id={id} className="step-image-viewer" aria-modal="true" aria-label={t('查看大图', 'Image viewer')}
+    onContextMenu={event => event.stopPropagation()}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => {
       if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); onIndexChange(index - 1); }

@@ -212,10 +212,13 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  overflow: hidden;
   font: 500 10.5px/14px var(--mono);
   letter-spacing: 0.02em;
   color: var(--ink-3);
+}
+.effort-pop-model-name {
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from './ui-icons.tsx';
 import { t as agentT, useLocale } from './lib-i18n.ts';
 import { mutate, read, type Params } from './lib-api.ts';
@@ -102,6 +102,8 @@ function permissionShortLabel(provider: string, option: NativePermissionOption):
   }
 }
 
+type InferenceField = 'model' | 'effort' | 'subagent_policy';
+
 /**
  * New-conversation defaults edited in place on the profile overview. Model and effort
  * are saved as a profile revision (new sessions only); the permission preset is stored
@@ -112,7 +114,7 @@ export function ProfileSessionDefaults({
   onSaved,
 }: {
   profile: Profile;
-  onSaved: () => void;
+  onSaved: (updated?: Profile) => void;
 }) {
   useLocale();
   const archived = !!profile.archived_at;
@@ -120,15 +122,39 @@ export function ProfileSessionDefaults({
   const [catalogOpened, setCatalogOpened] = useState(false);
   const [manual, setManual] = useState(false);
   const [manualProfile, setManualProfile] = useState(false);
+  const [pendingInference, setPendingInference] = useState<{
+    model: string | null;
+    route: string | null;
+    effort: string | null;
+    subagentPolicy?: SubagentPolicy | null;
+  } | null>(null);
+  const [pendingPermission, setPendingPermission] = useState<NativePermissionOption | null | undefined>(undefined);
   const { catalog, loading, error, reload } = useModelCatalog(profile, { enabled: catalogOpened, cache: true });
-  const controls = useResource('profile-controls:' + profile.id + ':' + profile.revision, (signal) =>
+  const controls = useResource('profile-controls:' + profile.id, (signal) =>
     read('agent_profiles.controls', { agent_profile_id: profile.id }, signal) as Promise<Capabilities>,
   );
+  const controlsDepsKey = [
+    profile.provider,
+    profile.node_id,
+    profile.executable ?? '',
+    (profile.executable_args ?? []).join('\x1f'),
+  ].join('\0');
+  const lastControlsScope = useRef({ id: profile.id, deps: controlsDepsKey });
+  useEffect(() => {
+    const prev = lastControlsScope.current;
+    lastControlsScope.current = { id: profile.id, deps: controlsDepsKey };
+    if (prev.id !== profile.id) {
+      setPendingInference(null);
+      setPendingPermission(undefined);
+    } else if (prev.deps !== controlsDepsKey) {
+      controls.reload();
+    }
+  }, [profile.id, controlsDepsKey, controls.reload]);
 
   const choices = catalog?.models ?? [];
-  const model = profile.model ?? null;
-  const route = profile.model_provider ?? null;
-  const effort = profile.reasoning_effort ?? null;
+  const model = pendingInference ? pendingInference.model : (profile.model ?? null);
+  const route = pendingInference ? pendingInference.route : (profile.model_provider ?? null);
+  const effort = pendingInference ? pendingInference.effort : (profile.reasoning_effort ?? null);
   const matches = (m: (typeof choices)[number], id: string | null | undefined, wanted: string | null) =>
     m.id === id && (!wanted || !m.provider || m.provider === wanted);
   const activeModel = model
@@ -144,13 +170,15 @@ export function ProfileSessionDefaults({
     effort ?? activeModel?.default_reasoning_effort ?? (!model ? (catalog?.current_reasoning_effort ?? null) : null);
 
   const saveInference = (
+    field: InferenceField,
     next: { model: string | null; route: string | null; effort: string | null; subagentPolicy?: SubagentPolicy | null },
     what: string,
   ) => {
     if (archived || action.busy) return;
+    setPendingInference(next);
     void action
       .run(
-        'inference',
+        field,
         () =>
           mutate(
             'agent_profiles.update',
@@ -159,14 +187,17 @@ export function ProfileSessionDefaults({
           ),
         agentT('已保存，新会话生效', 'Saved for new conversations'),
       )
-      .then((result) => result && onSaved());
+      .then((result) => {
+        if (result) onSaved(result);
+        setPendingInference(null);
+      });
   };
 
   const chooseModel = (id: string | null, provider: string | null) => {
     const target = id ? choices.find((m) => matches(m, id, provider)) : undefined;
     // Keep the effort only when the newly selected model still offers it.
     const keepEffort = effort && (!target || target.reasoning_efforts?.some((e) => e.id === effort)) ? effort : null;
-    saveInference({ model: id, route: provider, effort: id ? keepEffort : null }, agentT('模型', 'model'));
+    saveInference('model', { model: id, route: provider, effort: id ? keepEffort : null }, agentT('模型', 'model'));
   };
 
   const modelSections: MenuSection[] = [
@@ -214,7 +245,7 @@ export function ProfileSessionDefaults({
       id: 'e:' + e.id,
       label: effortText(e.id),
       checked: effectiveEffort === e.id,
-      onSelect: () => effort !== e.id && saveInference({ model, route, effort: e.id }, agentT('思考强度', 'effort')),
+      onSelect: () => effort !== e.id && saveInference('effort', { model, route, effort: e.id }, agentT('思考强度', 'effort')),
     })),
     ...(!efforts.length
       ? [
@@ -234,9 +265,22 @@ export function ProfileSessionDefaults({
 
   const caps = controls.data;
   const permissionChoices = profileDefaultPermissionChoices(caps);
-  const storedPermission = caps?.default_permission_id ?? null;
-  const effectivePermission = caps ? selectedNativePermission(caps, caps.default_controls) : undefined;
+  const storedPermission =
+    pendingPermission !== undefined ? (pendingPermission?.id ?? null) : (caps?.default_permission_id ?? null);
+  const effectivePermission =
+    pendingPermission !== undefined
+      ? (pendingPermission ?? (caps ? selectedNativePermission(caps, caps.default_controls) : undefined))
+      : caps
+        ? selectedNativePermission(caps, caps.default_controls)
+        : undefined;
   const permissionAction = useAction();
+  useEffect(() => {
+    if (pendingPermission === undefined) return;
+    const savedId = caps?.default_permission_id ?? null;
+    if (savedId === (pendingPermission?.id ?? null) && !permissionAction.busy) {
+      setPendingPermission(undefined);
+    }
+  }, [caps?.default_permission_id, pendingPermission, permissionAction.busy]);
   const savePermission = (option: NativePermissionOption | null) => {
     if (archived || permissionAction.busy) return;
     if ((option?.id ?? null) === storedPermission) return;
@@ -252,6 +296,7 @@ export function ProfileSessionDefaults({
       )
     )
       return;
+    setPendingPermission(option);
     void permissionAction
       .run(
         'permission',
@@ -264,7 +309,10 @@ export function ProfileSessionDefaults({
         agentT('已保存，新会话生效', 'Saved for new conversations'),
       )
       .then((result) => {
-        if (!result) return;
+        if (!result) {
+          setPendingPermission(undefined);
+          return;
+        }
         // New-conversation dialogs read this through a cached controls list.
         forgetCachedLists('native-controls:' + profile.id + ':');
         controls.reload();
@@ -310,9 +358,13 @@ export function ProfileSessionDefaults({
       ];
 
   const isAntigravity = profile.provider === 'antigravity';
+  const rawSubagentPolicy =
+    pendingInference && pendingInference.subagentPolicy !== undefined
+      ? pendingInference.subagentPolicy
+      : profile.subagent_policy;
   const storedSubagentPolicy: SubagentPolicy =
-    profile.subagent_policy === 'off' || profile.subagent_policy === 'aggressive'
-      ? profile.subagent_policy
+    rawSubagentPolicy === 'off' || rawSubagentPolicy === 'aggressive'
+      ? rawSubagentPolicy
       : 'balanced';
   const subagentPolicyLabel = (mode: SubagentPolicy) =>
     mode === 'off'
@@ -332,7 +384,7 @@ export function ProfileSessionDefaults({
       checked: storedSubagentPolicy === 'off',
       onSelect: () =>
         storedSubagentPolicy !== 'off' &&
-        saveInference({ model, route, effort, subagentPolicy: 'off' }, agentT('子任务策略', 'subagent strategy')),
+        saveInference('subagent_policy', { model, route, effort, subagentPolicy: 'off' }, agentT('子任务策略', 'subagent strategy')),
     },
     {
       id: 'sub:balanced',
@@ -343,7 +395,7 @@ export function ProfileSessionDefaults({
       checked: storedSubagentPolicy === 'balanced',
       onSelect: () =>
         storedSubagentPolicy !== 'balanced' &&
-        saveInference({ model, route, effort, subagentPolicy: 'balanced' }, agentT('子任务策略', 'subagent strategy')),
+        saveInference('subagent_policy', { model, route, effort, subagentPolicy: 'balanced' }, agentT('子任务策略', 'subagent strategy')),
     },
     {
       id: 'sub:aggressive',
@@ -352,7 +404,7 @@ export function ProfileSessionDefaults({
       checked: storedSubagentPolicy === 'aggressive',
       onSelect: () =>
         storedSubagentPolicy !== 'aggressive' &&
-        saveInference({ model, route, effort, subagentPolicy: 'aggressive' }, agentT('子任务策略', 'subagent strategy')),
+        saveInference('subagent_policy', { model, route, effort, subagentPolicy: 'aggressive' }, agentT('子任务策略', 'subagent strategy')),
     },
   ];
 
@@ -394,7 +446,7 @@ export function ProfileSessionDefaults({
             </span>
           }
           disabled={archived}
-          busy={action.busy === 'inference'}
+          busy={action.busy === 'model'}
           menuClassName="menu-pop-model"
           onOpen={() => setCatalogOpened(true)}
           sections={modelSections}
@@ -411,7 +463,7 @@ export function ProfileSessionDefaults({
             </span>
           }
           disabled={archived}
-          busy={action.busy === 'inference'}
+          busy={action.busy === 'effort'}
           onOpen={() => setCatalogOpened(true)}
           sections={[{ id: 'efforts', items: effortItems }]}
         />
@@ -444,14 +496,14 @@ export function ProfileSessionDefaults({
             </span>
           }
           disabled={archived}
-          busy={action.busy === 'inference'}
+          busy={action.busy === 'subagent_policy'}
           sections={[{ id: 'subagent-policy', items: subagentPolicyItems }]}
         />
       </div>
       </div>
       {action.error || permissionAction.error ? (
         <div className="agents-defaults-error">
-          <ErrorNote error={action.error ?? permissionAction.error} onRetry={onSaved} />
+          <ErrorNote error={action.error ?? permissionAction.error} onRetry={() => onSaved()} />
         </div>
       ) : null}
       {manualProfile ? (
@@ -470,7 +522,7 @@ export function ProfileSessionDefaults({
           onClose={() => setManual(false)}
           onSave={(value) => {
             setManual(false);
-            if (value !== model) saveInference({ model: value, route: null, effort: null }, agentT('模型', 'model'));
+            if (value !== model) saveInference('model', { model: value, route: null, effort: null }, agentT('模型', 'model'));
           }}
         />
       ) : null}

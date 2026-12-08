@@ -1,11 +1,13 @@
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { useNow } from './lib-hooks.ts';
+import { toast } from './lib-store.ts';
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import type { AssistantImageAsset, AssistantOutputImage } from '../../contracts/src/assistant-output.ts';
 import { responseDuration } from './lib-conversation-timing.ts';
+import { useMenu } from './ui-file-refs.tsx';
 import { Button } from './ui-kit.tsx';
 import { Icon } from './ui-icons.tsx';
-import { StepImageViewer } from './ui-step-image-viewer.tsx';
+import { copyImageToClipboard, StepImageViewer } from './ui-step-image-viewer.tsx';
 import './styles-assistant-images.css';
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -137,6 +139,13 @@ function imageDownloadName(asset: AssistantImageAsset, index: number) {
   return 'image-' + (index + 1) + '.' + extension;
 }
 
+function triggerImageDownload(url: string, name: string) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+}
+
 function SaveImage({ url, asset, index }: { url: string; asset: AssistantImageAsset; index: number }) {
   useChatLocale();
   return <a className="btn quiet sm assistant-image-save" href={url + '&download=1'} download={imageDownloadName(asset, index)}>
@@ -147,6 +156,10 @@ function SaveImage({ url, asset, index }: { url: string; asset: AssistantImageAs
 function AssistantImageCard({ image, index, onExpand }: { image: AssistantOutputImage; index: number; onExpand: (opener: HTMLElement) => void }) {
   useChatLocale();
   const { ref, visible, activated } = useImageVisibility();
+  const originalImgRef = useRef<HTMLImageElement | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const openButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menu = useMenu();
   const [retry, setRetry] = useState(0);
   const generating = image.status === 'generating';
   const [sawGenerating, setSawGenerating] = useState(generating);
@@ -188,10 +201,25 @@ function AssistantImageCard({ image, index, onExpand }: { image: AssistantOutput
     '--assistant-image-blur': assistantImageDevelopingBlur(generating ? elapsed : null),
     '--assistant-image-stagger': assistantImageStagger(image.id, index),
   } as CSSProperties;
-  return <figure ref={ref} className="assistant-image-card" data-status={image.status} data-phase={placeholderPhase}
+  const copyCurrentImage = () => {
+    const target = originalImgRef.current ?? previewImgRef.current;
+    if (!target) return;
+    void copyImageToClipboard(target).then(
+      () => toast(tr('已复制图片', 'Image copied'), 'ok'),
+      () => toast(tr('无法复制图片', 'Could not copy the image'), 'bad'),
+    );
+  };
+  const canSave = image.status === 'completed' && !!original.url && !!image.asset;
+  return <><figure ref={ref} className="assistant-image-card" data-status={image.status} data-phase={placeholderPhase}
     data-visible={visible} data-load-error={original.failed || unavailable} data-freshly-generated={freshlyGenerated}
     data-agent-source={image.agent_source?.native_id} style={cardStyle}>
-    <div className="assistant-image-stage" data-ready={!!shown} data-phase={placeholderPhase} aria-busy={loading || generating}>
+    <div className="assistant-image-stage" data-ready={!!shown} data-phase={placeholderPhase} aria-busy={loading || generating}
+      data-menu-open={menu.open ? '' : undefined}
+      onContextMenu={event => {
+        if (event.shiftKey || !shown) return;
+        event.stopPropagation();
+        menu.show(event);
+      }}>
       <div className="assistant-image-placeholder" data-loading={loading} data-phase={placeholderPhase} aria-hidden="true">
         <div className="assistant-image-aura">
           <span className="assistant-image-blob is-a" />
@@ -210,13 +238,13 @@ function AssistantImageCard({ image, index, onExpand }: { image: AssistantOutput
           </span>
         </div>
       </div>
-      {preview.image ? <img key={preview.image.url} className="assistant-image-layer assistant-image-preview" src={preview.image.url}
+      {preview.image ? <img ref={previewImgRef} key={preview.image.url} className="assistant-image-layer assistant-image-preview" src={preview.image.url}
         width={preview.image.width} height={preview.image.height} alt={completed ? '' : tr("生成中的图片预览 ", "Image generation preview ") + (index + 1)} aria-hidden={!!completed} /> : null}
-      {completed ? <img key={completed.url} className="assistant-image-layer assistant-image-original" src={completed.url}
+      {completed ? <img ref={originalImgRef} key={completed.url} className="assistant-image-layer assistant-image-original" src={completed.url}
         width={completed.width} height={completed.height} alt={tr("生成的图片 ", "Generated image ") + (index + 1)} /> : null}
       {freshlyGenerated ? <div className="assistant-image-reveal-flash" aria-hidden="true" /> : null}
       {shown && !completed ? <span className="assistant-image-preview-label">{tr("预览", "Preview")}</span> : null}
-      {completed ? <button type="button" className="assistant-image-open" aria-label={tr("放大图片 ", "Enlarge image ") + (index + 1)} aria-haspopup="dialog" onClick={event => onExpand(event.currentTarget)}>
+      {completed ? <button ref={openButtonRef} type="button" className="assistant-image-open" aria-label={tr("放大图片 ", "Enlarge image ") + (index + 1)} aria-haspopup="dialog" onClick={event => onExpand(event.currentTarget)}>
         <span><Icon name="eye" size={17} />{tr("放大", "Enlarge")}</span>
       </button> : null}
     </div>
@@ -236,12 +264,40 @@ function AssistantImageCard({ image, index, onExpand }: { image: AssistantOutput
       </div>
       {detail ? <p className="assistant-image-error">{detail}</p> : null}
       {original.failed || preview.failed ? <Button small variant="quiet" onClick={() => setRetry(value => value + 1)}>{tr("重新加载", "Reload")}</Button> : null}
-      {image.status === 'completed' && original.url && image.asset ? <div className="assistant-image-actions">
+      {canSave && original.url && image.asset ? <div className="assistant-image-actions">
         {completed ? <Button small variant="quiet" icon="eye" onClick={event => onExpand(event.currentTarget)}>{tr("放大", "Enlarge")}</Button> : null}
+        {completed ? <Button small variant="quiet" icon="copy" onClick={copyCurrentImage}>{tr("复制图片", "Copy image")}</Button> : null}
         <SaveImage url={original.url} asset={image.asset} index={index} />
       </div> : null}
     </figcaption>
-  </figure>;
+  </figure>
+  {shown ? menu.render(tr('图片', 'Image'), [
+    ...(completed ? [[
+      {
+        id: 'view',
+        label: tr('查看大图', 'View image'),
+        icon: <Icon name="eye" size={14} />,
+        onSelect: () => {
+          const opener = openButtonRef.current ?? ref.current;
+          if (opener) onExpand(opener);
+        },
+      },
+    ]] : []),
+    [
+      {
+        id: 'copy-image',
+        label: tr('复制图片', 'Copy image'),
+        icon: <Icon name="image" size={14} />,
+        onSelect: copyCurrentImage,
+      },
+      ...(canSave && original.url && image.asset ? [{
+        id: 'save-image',
+        label: tr('保存图片', 'Save image'),
+        icon: <Icon name="download" size={14} />,
+        onSelect: () => triggerImageDownload(original.url! + '&download=1', imageDownloadName(image.asset!, index)),
+      }] : []),
+    ],
+  ]) : null}</>;
 }
 
 export function AssistantImages({ images }: { images: AssistantOutputImage[] }) {

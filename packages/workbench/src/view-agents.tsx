@@ -1,7 +1,7 @@
-import { useAgentProfiles, useAppearances } from './lib-catalog-resources.ts';
+import { patchAgentProfile, useAgentProfiles, useAppearances } from './lib-catalog-resources.ts';
 import { t as agentT, useLocale } from './lib-i18n.ts';
 import { agentLabels } from './lib-agent-localization.ts';
-import { startTransition, useEffect, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { mutate, read, type Params } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { ago, clock, pretty } from './lib-format.ts';
@@ -276,13 +276,16 @@ export function AgentsView() {
           </aside>
           {current ? (
             <ProfileDetail
-              key={current.id + ':' + current.revision}
+              key={current.id}
               profile={current}
               appearance={currentAppearance}
               node={currentNode}
               onAppearanceSaved={appearances.reload}
               onEdit={() => setEditing(current)}
-              onChanged={profiles.reload}
+              onChanged={(updated) => {
+                if (updated) patchAgentProfile(updated);
+                else profiles.reload();
+              }}
               onDeleted={() => {
                 setSelected(null);
                 profiles.reload();
@@ -343,7 +346,7 @@ function ProfileDetail({
   node?: NodeRecord | null;
   onAppearanceSaved: () => void;
   onEdit: () => void;
-  onChanged: () => void;
+  onChanged: (updated?: Profile) => void;
   onDeleted: () => void;
 }) {
   useLocale();
@@ -476,7 +479,7 @@ function ProfileDetail({
       ) : null}
       {action.error ? (
         <div className="agents-detail-error">
-          <ErrorNote error={action.error} onRetry={onChanged} />
+          <ErrorNote error={action.error} onRetry={() => onChanged()} />
         </div>
       ) : null}
       <Tabs
@@ -495,7 +498,7 @@ function ProfileDetail({
         {tab === 'info' ? (
           <ProfileInfo profile={profile} node={node} onChanged={onChanged} />
         ) : tab === 'diagnose' ? (
-          <Diagnose profile={profile} />
+          <Diagnose key={profile.id + ':' + profile.revision} profile={profile} />
         ) : tab === 'look' ? (
           <AppearanceEditor profile={profile} onSaved={onAppearanceSaved} />
         ) : tab === 'memories' ? (
@@ -510,9 +513,16 @@ function ProfileDetail({
 
 function ProfileHistory({ profile }: { profile: Profile }) {
   useLocale();
-  const history = useResource('profile-history:' + profile.id + ':' + profile.revision, (signal) =>
+  const history = useResource('profile-history:' + profile.id, (signal) =>
     read('agent_profiles.history', { id: profile.id, limit: 20 }, signal),
   );
+  const lastRev = useRef(profile.revision);
+  useEffect(() => {
+    if (lastRev.current !== profile.revision) {
+      lastRev.current = profile.revision;
+      history.reload();
+    }
+  }, [profile.revision, history.reload]);
   const rows = (Array.isArray(history.data) ? history.data : []) as Array<Record<string, unknown>>;
   if (!history.data) return history.error ? <ErrorNote error={history.error} onRetry={history.reload} /> : <Loading />;
   return (
@@ -551,11 +561,18 @@ function ProfileHistory({ profile }: { profile: Profile }) {
   );
 }
 
-function ProfileInfo({ profile, node, onChanged }: { profile: Profile; node?: NodeRecord | null; onChanged: () => void }) {
+function ProfileInfo({ profile, node, onChanged }: { profile: Profile; node?: NodeRecord | null; onChanged: (updated?: Profile) => void }) {
   useLocale();
-  const preview = useResource(profile.archived_at ? null : 'preview:' + profile.id + ':' + profile.revision, (signal) =>
+  const preview = useResource(profile.archived_at ? null : 'preview:' + profile.id, (signal) =>
     read('agent_profiles.preview', { id: profile.id }, signal),
   );
+  const lastPreviewRev = useRef(profile.revision);
+  useEffect(() => {
+    if (lastPreviewRev.current !== profile.revision) {
+      lastPreviewRev.current = profile.revision;
+      if (!profile.archived_at) preview.reload();
+    }
+  }, [profile.revision, profile.archived_at, preview.reload]);
 
   const nodeName =
     profile.node_id === 'local' ? agentT('本机', 'This computer') : (node?.name ?? profile.node_id);

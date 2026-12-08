@@ -200,3 +200,123 @@ test('assistant image cards distinguish generating, fetching, live reveal, termi
 
   assert.deepEqual(errors, []);
 });
+
+test('generated assistant images support right-click copy menu, inline copy button, and do not bubble to parent reply menu', { timeout: 25000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+
+  const source = path.resolve('packages/workbench/src').replaceAll('\\', '/');
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { AssistantImages } from ${JSON.stringify(source + '/ui-assistant-images.tsx')};
+        import ${JSON.stringify(source + '/styles.css')};
+        import ${JSON.stringify(source + '/styles-theme.css')};
+
+        window.__parentMenuCount = 0;
+        window.__copiedBlobs = [];
+        window.ClipboardItem = class MockClipboardItem {
+          constructor(items) { this.items = items; }
+        };
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            write: async (items) => {
+              for (const item of items) {
+                const blob = item.items['image/png'];
+                window.__copiedBlobs.push({ type: blob?.type ?? null, size: blob?.size ?? 0 });
+              }
+            },
+          },
+        });
+
+        const now = new Date().toISOString();
+        const images = [{
+          id: 'done-1',
+          status: 'completed',
+          started_at: now,
+          updated_at: now,
+          asset: {
+            artifact_id: 'artifact_copy_1',
+            asset_url: '/api/v1/attachments/artifact_copy_1?project_id=fixture',
+            mime_type: 'image/png',
+            bytes: 67,
+            width: 400,
+            height: 300,
+          },
+        }];
+
+        createRoot(document.getElementById('root')).render(
+          <div className="msg-agent" onContextMenu={(e) => { if (!e.defaultPrevented) window.__parentMenuCount++; }}>
+            <AssistantImages images={images} />
+          </div>
+        );
+      `,
+    },
+    bundle: true,
+    write: false,
+    outdir: 'memory',
+    format: 'esm',
+    jsx: 'automatic',
+    loader: { '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.mp4': 'empty', '.svg': 'empty', '.woff': 'empty', '.woff2': 'empty' },
+  });
+
+  const server = createServer((request, response) => {
+    if (request.url === '/app.js' || request.url === '/app.css') {
+      const extension = request.url.endsWith('.js') ? '.js' : '.css';
+      response.setHeader('Content-Type', extension === '.js' ? 'text/javascript' : 'text/css');
+      response.end(bundle.outputFiles.find(file => file.path.endsWith(extension))!.contents);
+      return;
+    }
+    if (request.url?.startsWith('/api/v1/attachments/')) {
+      response.writeHead(200, { 'Content-Type': 'image/png' }).end(testPng());
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(
+      '<!doctype html><html data-theme="light"><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script></html>',
+    );
+  });
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
+  const stage = page.locator('.assistant-image-stage');
+  await page.locator('.assistant-image-original').waitFor();
+
+  // 1. Right-clicking on the image opens the image menu (not parent reply menu) and copies PNG.
+  await stage.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '查看大图' }).waitFor();
+  await page.getByRole('menuitem', { name: '保存图片' }).waitFor();
+  await page.getByRole('menuitem', { name: '复制图片' }).click();
+  await page.waitForFunction(() => (window as any).__copiedBlobs.length === 1);
+  assert.equal(await page.evaluate(() => (window as any).__parentMenuCount), 0);
+
+  // 2. Clicking the inline "复制图片" button below the image also copies PNG directly.
+  await page.locator('.assistant-image-actions').getByRole('button', { name: '复制图片' }).click();
+  await page.waitForFunction(() => (window as any).__copiedBlobs.length === 2);
+
+  // 3. Opening the viewer from the right-click menu and right-clicking inside it does not leak to parent menu.
+  await stage.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '查看大图' }).click();
+  const viewer = page.locator('dialog.step-image-viewer');
+  await viewer.waitFor({ state: 'visible' });
+  await viewer.locator('img').click({ button: 'right' });
+  assert.equal(await page.evaluate(() => (window as any).__parentMenuCount), 0);
+
+  const copied = await page.evaluate(() => (window as any).__copiedBlobs as Array<{ type: string; size: number }>);
+  assert.equal(copied.length, 2);
+  assert.equal(copied[0]?.type, 'image/png');
+  assert.ok((copied[0]?.size ?? 0) > 0);
+  assert.equal(copied[1]?.type, 'image/png');
+  assert.ok((copied[1]?.size ?? 0) > 0);
+  assert.deepEqual(errors, []);
+});

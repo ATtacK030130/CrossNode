@@ -955,7 +955,7 @@ export function EffortControl({
                 </span>
                 <span className="effort-pop-model" title={modelName}>
                   <span className="es-signal" aria-hidden="true" />
-                  {modelName}
+                  <span className="effort-pop-model-name">{modelName}</span>
                 </span>
               </div>
               {sliderOn ? (

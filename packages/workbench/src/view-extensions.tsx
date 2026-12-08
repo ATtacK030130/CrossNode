@@ -1,6 +1,7 @@
 import { t as agentT, useLocale } from "./lib-i18n.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { mutate, read, type Data } from "./lib-api.ts";
+import { useAgentProfiles } from "./lib-catalog-resources.ts";
 import { useResource, useRoute } from "./lib-hooks.ts";
 import { ago, clock, field, pretty, shortHash } from "./lib-format.ts";
 import { providerLabel } from "./lib-labels.ts";
@@ -32,6 +33,19 @@ type ProbeReport = Data<"extensions.probe">;
 type ProbeCacheMap = Data<"extensions.probe_cache">;
 type DiscoveryData = Data<"extensions.discover_local">;
 type KindFilter = "all" | "skill" | "mcp";
+type AgentScope = "all" | "configured";
+
+const AGENT_SCOPE_STORAGE_KEY = "crossnode.ext.agentScope";
+const AGENT_PROVIDER_SET = new Set<string>(AGENT_PROVIDERS);
+
+function readStoredAgentScope(): AgentScope | null {
+  try {
+    const raw = window.localStorage.getItem(AGENT_SCOPE_STORAGE_KEY);
+    return raw === "all" || raw === "configured" ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 export function ExtensionsView() {
   useLocale();
@@ -40,6 +54,8 @@ export function ExtensionsView() {
   const [filter, setFilter] = useState<KindFilter>("all");
   const [installing, setInstalling] = useState(false);
   const [importing, setImporting] = useState<"skill" | "mcp" | "json" | null>(null);
+  const [registerMenuOpen, setRegisterMenuOpen] = useState(false);
+  const registerMenuRef = useRef<HTMLDivElement | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [discovery, setDiscovery] = useState<DiscoveryData | null>(null);
   const [probeCache, setProbeCache] = useState<ProbeCacheMap>({});
@@ -54,6 +70,38 @@ export function ExtensionsView() {
     BindingRecord | "new" | null
   >(null);
   const headerAction = useAction();
+  const profiles = useAgentProfiles(false);
+
+  const configuredProviders = useMemo(() => {
+    const set = new Set<AgentProviderId>();
+    for (const profile of profiles.data ?? []) {
+      if (!profile.archived_at && AGENT_PROVIDER_SET.has(profile.provider)) {
+        set.add(profile.provider as AgentProviderId);
+      }
+    }
+    return set;
+  }, [profiles.data]);
+
+  useEffect(() => {
+    if (!registerMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        registerMenuRef.current &&
+        !registerMenuRef.current.contains(e.target as Node)
+      ) {
+        setRegisterMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setRegisterMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [registerMenuOpen]);
 
   const extensions = useResource(
     tab === "extensions" ? "extensions" : null,
@@ -63,7 +111,7 @@ export function ExtensionsView() {
     read("extension_bindings.list", { include_archived: false }, signal),
   );
 
-  const loadAuxData = async (signal?: AbortSignal) => {
+  const loadAuxData = useCallback(async (signal?: AbortSignal) => {
     const [disc, cache] = await Promise.allSettled([
       read(
         "extensions.discover_local",
@@ -79,7 +127,7 @@ export function ExtensionsView() {
     if (cache.status === "fulfilled" && cache.value && typeof cache.value === "object") {
       setProbeCache(cache.value);
     }
-  };
+  }, [route.project]);
 
   const reloadAll = () => {
     extensions.reload();
@@ -91,7 +139,7 @@ export function ExtensionsView() {
     const controller = new AbortController();
     void loadAuxData(controller.signal);
     return () => controller.abort();
-  }, [route.project]);
+  }, [loadAuxData]);
 
   const availableLocalSkills = (discovery?.skills ?? []).filter(
     (s) => s.status === "available",
@@ -145,7 +193,7 @@ export function ExtensionsView() {
 
   return (
     <div className="page extensions-page">
-      <header className="page-head">
+      <header className="page-head ext-page-head">
         <div className="titles">
           <h1 className="h1">{agentT("扩展", "Extensions")}</h1>
           <p className="lede">
@@ -155,61 +203,120 @@ export function ExtensionsView() {
             )}
           </p>
         </div>
-        {tab === "extensions" ? (
-          <>
-            {hasMcps && (
+        <div className="ext-head-actions">
+          {tab === "extensions" ? (
+            <>
+              {hasMcps && (
+                <Button
+                  variant="quiet"
+                  icon="link"
+                  busy={headerAction.busy === "probe-all"}
+                  onClick={probeAllMcps}
+                >
+                  {agentT("检查连通性", "Check connectivity")}
+                </Button>
+              )}
               <Button
                 variant="quiet"
-                icon="link"
-                busy={headerAction.busy === "probe-all"}
-                onClick={probeAllMcps}
+                icon="download"
+                onClick={() => setImporting(filter === "mcp" ? "mcp" : "skill")}
               >
-                {agentT("检查连通性", "Check connectivity")}
+                {agentT("从本机导入", "Import local")}
               </Button>
-            )}
-            <Button
-              variant="quiet"
-              icon="download"
-              onClick={() => setImporting(filter === "mcp" ? "mcp" : "skill")}
-            >
-              {agentT("从本机导入", "Import local")}
-            </Button>
-            <Button
-              variant="quiet"
-              icon="plus"
-              onClick={() => setEditingExt({ kind: "skill", record: null })}
-            >
-              {agentT("登记 Skill", "Register Skill")}
-            </Button>
-            <Button
-              variant="quiet"
-              icon="plus"
-              onClick={() => setEditingExt({ kind: "mcp", record: null })}
-            >
-              {agentT("登记 MCP", "Register MCP")}
-            </Button>
-            <Button
-              variant="primary"
-              icon="link"
-              onClick={() => setInstalling(true)}
-            >
-              {agentT("从链接安装", "Install from a link")}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="quiet" icon="refresh" onClick={bindings.reload}>
-              {agentT("刷新", "Refresh")}
-            </Button>
-            <Button
-              variant="primary"
-              icon="plus"
-              onClick={() => setEditingBinding("new")}
-            >
-              {agentT("新建规则", "New rule")}
-            </Button>
-          </>
-        )}
+              <div className="ext-head-menu-wrap" ref={registerMenuRef}>
+                <Button
+                  variant="quiet"
+                  icon="plus"
+                  aria-haspopup="menu"
+                  aria-expanded={registerMenuOpen}
+                  onClick={() => setRegisterMenuOpen((v) => !v)}
+                >
+                  <span>{agentT("手动登记", "Register")}</span>
+                  <Icon
+                    name="chev"
+                    size={12}
+                    className="ext-head-menu-caret"
+                    data-open={registerMenuOpen ? "1" : "0"}
+                  />
+                </Button>
+                {registerMenuOpen && (
+                  <div
+                    className="ext-head-menu"
+                    role="menu"
+                    aria-label={agentT("手动登记扩展", "Register extension")}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ext-head-menu-item"
+                      onClick={() => {
+                        setRegisterMenuOpen(false);
+                        setEditingExt({ kind: "skill", record: null });
+                      }}
+                    >
+                      <Icon name="file" size={14} />
+                      <span className="ext-head-menu-item-body">
+                        <b>{agentT("登记 Skill", "Register Skill")}</b>
+                        <small>{agentT("手动编写或挂载技能文件", "Create or register a Skill")}</small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ext-head-menu-item"
+                      onClick={() => {
+                        setRegisterMenuOpen(false);
+                        setEditingExt({ kind: "mcp", record: null });
+                      }}
+                    >
+                      <Icon name="extensions" size={14} />
+                      <span className="ext-head-menu-item-body">
+                        <b>{agentT("登记 MCP", "Register MCP")}</b>
+                        <small>{agentT("填写 stdio 命令或 HTTP 端点", "Add stdio command or HTTP endpoint")}</small>
+                      </span>
+                    </button>
+                    <div className="ext-head-menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ext-head-menu-item"
+                      onClick={() => {
+                        setRegisterMenuOpen(false);
+                        setImporting("json");
+                      }}
+                    >
+                      <Icon name="code" size={14} />
+                      <span className="ext-head-menu-item-body">
+                        <b>{agentT("粘贴 MCP JSON", "Paste MCP JSON")}</b>
+                        <small>{agentT("批量解析 Claude / Cursor 配置", "Import mcpServers JSON config")}</small>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <Button
+                variant="primary"
+                icon="link"
+                onClick={() => setInstalling(true)}
+              >
+                {agentT("从链接安装", "Install from a link")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="quiet" icon="refresh" onClick={bindings.reload}>
+                {agentT("刷新", "Refresh")}
+              </Button>
+              <Button
+                variant="primary"
+                icon="plus"
+                onClick={() => setEditingBinding("new")}
+              >
+                {agentT("新建规则", "New rule")}
+              </Button>
+            </>
+          )}
+        </div>
       </header>
       <div className="panel" style={{ marginBottom: 16 }}>
         <Tabs
@@ -272,6 +379,7 @@ export function ExtensionsView() {
         <ExtensionList
           list={extensions}
           bindings={bindings.data ?? []}
+          configuredProviders={configuredProviders}
           filter={filter}
           onFilterChange={setFilter}
           probes={probes}
@@ -342,6 +450,7 @@ export function ExtensionsView() {
 function ExtensionList({
   list,
   bindings,
+  configuredProviders,
   filter,
   onFilterChange,
   probes,
@@ -353,6 +462,7 @@ function ExtensionList({
 }: {
   list: ReturnType<typeof useResource<Data<"extensions.list">>>;
   bindings: readonly BindingRecord[];
+  configuredProviders: ReadonlySet<AgentProviderId>;
   filter: KindFilter;
   onFilterChange: (next: KindFilter) => void;
   probes: Record<string, { at: string; report: ProbeReport }>;
@@ -366,11 +476,19 @@ function ExtensionList({
   const action = useAction();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [hoveredProvider, setHoveredProvider] = useState<AgentProviderId | null>(null);
+  const [storedScope, setStoredScope] = useState<AgentScope | null>(readStoredAgentScope);
   const [optimisticProviders, setOptimisticProviders] = useState<
     Record<string, AgentProviderId[]>
   >({});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMeta, setScrollMeta] = useState({
+    canLeft: false,
+    canRight: false,
+    viewportW: 0,
+  });
 
-  const items = list.data ?? [];
+  const items = useMemo(() => list.data ?? [], [list.data]);
   const skillCount = items.filter((r) => r.definition.kind === "skill").length;
   const mcpCount = items.filter((r) => r.definition.kind === "mcp").length;
   const q = query.trim().toLowerCase();
@@ -407,12 +525,9 @@ function ExtensionList({
   }, [items, bindings, optimisticProviders]);
 
   const providerCounts = useMemo(() => {
-    const counts: Record<AgentProviderId, number> = {
-      claude: 0,
-      codex: 0,
-      dsh: 0,
-      antigravity: 0,
-    };
+    const counts = Object.fromEntries(
+      AGENT_PROVIDERS.map((p) => [p, 0]),
+    ) as Record<AgentProviderId, number>;
     for (const record of filtered) {
       const set = providerMapByExt.get(record.definition.id);
       if (!set) continue;
@@ -422,6 +537,76 @@ function ExtensionList({
     }
     return counts;
   }, [filtered, providerMapByExt]);
+
+  const activeProviderSet = useMemo(() => {
+    const set = new Set<AgentProviderId>(configuredProviders);
+    for (const active of providerMapByExt.values()) {
+      for (const p of active) set.add(p);
+    }
+    return set;
+  }, [configuredProviders, providerMapByExt]);
+
+  const hasConfiguredSubset =
+    configuredProviders.size > 0 && activeProviderSet.size < AGENT_PROVIDERS.length;
+
+  const effectiveScope: AgentScope =
+    hasConfiguredSubset
+      ? storedScope ?? (AGENT_PROVIDERS.length > 6 ? "configured" : "all")
+      : "all";
+
+  const visibleProviders = useMemo(
+    () =>
+      effectiveScope === "configured" && hasConfiguredSubset
+        ? AGENT_PROVIDERS.filter((p) => activeProviderSet.has(p))
+        : [...AGENT_PROVIDERS],
+    [effectiveScope, hasConfiguredSubset, activeProviderSet],
+  );
+
+  const toggleAgentScope = () => {
+    const next: AgentScope = effectiveScope === "configured" ? "all" : "configured";
+    setStoredScope(next);
+    try {
+      window.localStorage.setItem(AGENT_SCOPE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+  };
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const sync = () => {
+      const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+      setScrollMeta((prev) => {
+        const next = {
+          canLeft: el.scrollLeft > 2,
+          canRight: maxScroll - el.scrollLeft > 2,
+          viewportW: el.clientWidth,
+        };
+        if (
+          prev.canLeft === next.canLeft &&
+          prev.canRight === next.canRight &&
+          prev.viewportW === next.viewportW
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(sync);
+      observer.observe(el);
+    }
+    window.addEventListener("resize", sync);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+      observer?.disconnect();
+    };
+  }, [visibleProviders.length, filtered.length]);
 
   if (!list.data) {
     return (
@@ -569,9 +754,37 @@ function ExtensionList({
           ))}
         </div>
         <div className="ext-toolbar-right">
-          <span className="ext-managed-hint">
-            {agentT("勾选即在对应 Agent 会话生效", "Check to enable per Agent")}
-          </span>
+          {hasConfiguredSubset && (
+            <button
+              type="button"
+              className="ext-agent-scope-btn"
+              aria-pressed={effectiveScope === "configured"}
+              onClick={toggleAgentScope}
+              title={
+                effectiveScope === "configured"
+                  ? agentT(
+                      "当前仅展示已配置或已启用的 Agent，点击展开全部",
+                      "Showing configured or enabled Agents only; click to show all",
+                    )
+                  : agentT(
+                      "点击仅展示已配置或已启用的 Agent，减少列数",
+                      "Show only configured or enabled Agents",
+                    )
+              }
+            >
+              <Icon name="agents" size={13} />
+              <span>
+                {effectiveScope === "configured"
+                  ? agentT("仅已配置", "Configured only")
+                  : agentT("全部 Agent", "All Agents")}
+              </span>
+              <small>
+                {effectiveScope === "configured"
+                  ? `${visibleProviders.length}/${AGENT_PROVIDERS.length}`
+                  : AGENT_PROVIDERS.length}
+              </small>
+            </button>
+          )}
           <div className="ext-search-box">
             <Icon name="search" size={14} />
             <input
@@ -615,32 +828,53 @@ function ExtensionList({
           </Button>
         </div>
       ) : (
-        <div className="ext-matrix-shell">
-          <div className="ext-matrix-head" aria-hidden="true">
-            <span>{agentT("名称", "Name")}</span>
-            <div className="ext-matrix-head-agents">
-              {AGENT_PROVIDERS.map((p) => (
-                <div
-                  key={p}
-                  className="ext-matrix-agent-col"
-                  title={providerLabel[p] ?? p}
-                >
-                  <ProviderMark provider={p} size={16} />
-                  <span className="ext-matrix-agent-count">
-                    {providerCounts[p]}
-                  </span>
+        <div
+          className="ext-matrix-shell"
+          data-can-scroll-left={scrollMeta.canLeft ? "1" : "0"}
+          data-can-scroll-right={scrollMeta.canRight ? "1" : "0"}
+          style={
+            {
+              "--ext-agent-count": visibleProviders.length,
+              ...(scrollMeta.viewportW > 0
+                ? { "--ext-viewport-w": `${scrollMeta.viewportW}px` }
+                : {}),
+            } as CSSProperties
+          }
+        >
+          <div className="ext-matrix-scroll" ref={scrollRef}>
+            <div className="ext-matrix-inner">
+              <div className="ext-matrix-head" aria-hidden="true">
+                <span className="ext-matrix-head-name">
+                  {agentT("名称", "Name")}
+                </span>
+                <div className="ext-matrix-head-agents">
+                  {visibleProviders.map((p) => (
+                    <div
+                      key={p}
+                      className="ext-matrix-agent-col"
+                      data-hovered={hoveredProvider === p ? "1" : "0"}
+                      title={providerLabel[p] ?? p}
+                      onMouseEnter={() => setHoveredProvider(p)}
+                      onMouseLeave={() =>
+                        setHoveredProvider((cur) => (cur === p ? null : cur))
+                      }
+                    >
+                      <ProviderMark provider={p} size={16} />
+                      <span className="ext-matrix-agent-count">
+                        {providerCounts[p]}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <span className="ext-matrix-head-actions">
-              {agentT("操作", "Actions")}
-            </span>
-          </div>
-          <div
-            className="ext-list"
-            role="list"
-            aria-label={agentT("已登记扩展", "Registered extensions")}
-          >
+                <span className="ext-matrix-head-actions">
+                  {agentT("操作", "Actions")}
+                </span>
+              </div>
+              <div
+                className="ext-list"
+                role="list"
+                aria-label={agentT("已登记扩展", "Registered extensions")}
+              >
             {filtered.map((record) => {
               const def = record.definition;
               const isMcp = def.kind === "mcp";
@@ -736,7 +970,7 @@ function ExtensionList({
                       role="group"
                       aria-label={agentT(`${name} 启用的 Agent`, `Enabled Agents for ${name}`)}
                     >
-                      {AGENT_PROVIDERS.map((provider) => {
+                      {visibleProviders.map((provider) => {
                         const checked = activeProviders.has(provider);
                         const busyKey = `prov:${def.id}:${provider}`;
                         const isBusy = action.busy === busyKey;
@@ -746,6 +980,13 @@ function ExtensionList({
                             key={provider}
                             className="ext-agent-cell"
                             data-busy={isBusy ? "1" : "0"}
+                            data-hovered={hoveredProvider === provider ? "1" : "0"}
+                            onMouseEnter={() => setHoveredProvider(provider)}
+                            onMouseLeave={() =>
+                              setHoveredProvider((cur) =>
+                                cur === provider ? null : cur,
+                              )
+                            }
                             title={
                               checked
                                 ? agentT(`已在 ${label} 启用（点击取消）`, `Enabled for ${label} (click to disable)`)
@@ -773,7 +1014,11 @@ function ExtensionList({
                       {isMcp && (
                         <Button
                           small
+                          variant="quiet"
                           icon="link"
+                          iconOnly
+                          className="ext-icon-btn"
+                          title={agentT("探测连接", "Probe connection")}
                           disabled={!def.enabled}
                           busy={action.busy === "probe:" + def.id}
                           onClick={() => {
@@ -792,6 +1037,10 @@ function ExtensionList({
                       <Button
                         small
                         variant="quiet"
+                        icon="rename"
+                        iconOnly
+                        className="ext-icon-btn"
+                        title={agentT("编辑", "Edit")}
                         onClick={() => onEdit(def.kind, record)}
                       >
                         {agentT("编辑", "Edit")}
@@ -800,6 +1049,11 @@ function ExtensionList({
                         type="button"
                         className="node-expand-btn"
                         aria-expanded={expanded}
+                        title={
+                          expanded
+                            ? agentT("收起详情", "Collapse details")
+                            : agentT("展开详情", "Expand details")
+                        }
                         aria-label={
                           expanded
                             ? agentT("收起详情", "Collapse details")
@@ -993,6 +1247,8 @@ function ExtensionList({
               </article>
             );
           })}
+              </div>
+            </div>
           </div>
         </div>
       )}

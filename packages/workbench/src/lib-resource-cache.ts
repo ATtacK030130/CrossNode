@@ -61,6 +61,15 @@ export class SharedReadResource<T> {
     };
   };
 
+  /** Apply a confirmed mutation result in place without triggering a loading flash. */
+  patch = (updater: (current: T) => T) => {
+    if (this.snapshot.data === undefined) return;
+    const next = updater(this.snapshot.data);
+    if (next === this.snapshot.data) return;
+    this.updatedAt = this.now();
+    this.publish({ ...this.snapshot, data: next });
+  };
+
   /** A mutation/event during a read requires one trailing read, not its old reply. */
   reload = () => {
     this.seededUntil = 0;

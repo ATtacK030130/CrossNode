@@ -140,3 +140,29 @@ test('invalidating unmounted catalog clears snapshot without making an extra req
   assert.equal(calls, 2);
   stop();
 });
+
+test('patching a loaded resource updates listeners in place without reloading or flipping loading', async () => {
+  let calls = 0;
+  const cache = new SharedReadResource(async () => {
+    calls++;
+    return [{ id: 'a', revision: 1 }, { id: 'b', revision: 1 }];
+  });
+  const snapshots: Array<{ loading: boolean; revA?: number }> = [];
+  const stop = cache.subscribe(() => {
+    const snap = cache.getSnapshot();
+    snapshots.push({ loading: snap.loading, revA: snap.data?.find((item) => item.id === 'a')?.revision });
+  });
+  await tick();
+  assert.equal(calls, 1);
+  snapshots.length = 0;
+
+  cache.patch((list) => list.map((item) => (item.id === 'a' ? { ...item, revision: 2 } : item)));
+  assert.equal(calls, 1);
+  assert.deepEqual(snapshots, [{ loading: false, revA: 2 }]);
+  assert.deepEqual(cache.getSnapshot().data, [{ id: 'a', revision: 2 }, { id: 'b', revision: 1 }]);
+
+  // Returning the same reference is a no-op and does not notify listeners.
+  cache.patch((list) => list);
+  assert.equal(snapshots.length, 1);
+  stop();
+});
