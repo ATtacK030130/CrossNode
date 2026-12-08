@@ -509,3 +509,88 @@ test('running turn disables model and effort controls (other agents), closes ope
   await f.page.waitForTimeout(350);
   assert.equal(JSON.parse(await f.page.getByTestId('selection').innerText()).effort, null);
 });
+
+// Custom ACP levels exercise the catalog order and labels without relying on built-in effort names.
+const CATALOG_LEVELS = [
+  { id: 'tier-1', name: 'Tier One' },
+  { id: 'tier-2', name: 'Tier Two' },
+  { id: 'tier-3', name: 'Tier Three' },
+  { id: 'tier-4', name: 'Tier Four' },
+];
+function customEffortDirectory(levels = CATALOG_LEVELS): ModelCatalog {
+  const catalog = directory(['Auto', 'Pro']);
+  catalog.provider = 'grok';
+  catalog.current_model = 'auto';
+  catalog.models = catalog.models.map(model => ({
+    ...model, is_default: model.id === 'auto', reasoning_efforts: levels,
+    default_reasoning_effort: levels.at(-1)?.id ?? null,
+  }));
+  return catalog;
+}
+
+test('the effort slider shows catalog-specific levels and saves the selected ID', { timeout: 30000 }, async t => {
+  const f = await fixture(t, customEffortDirectory(), { provider: 'grok' }); if (!f) return;
+  await f.page.goto(f.url);
+  await f.page.getByTestId('snapshot').filter({ hasText: 'Auto,Pro' }).waitFor();
+  await f.open();
+  await f.page.getByRole('menuitemradio', { name: /^Auto/ }).waitFor();
+  await f.page.keyboard.press('Escape');
+  // Level names and IDs come from the catalog.
+  const chip = f.page.getByRole('button', { name: /^Effort: / });
+  await chip.waitFor();
+  assert.match(await chip.getAttribute('aria-label') ?? '', /^Effort: Tier Four \(default\)/);
+  await chip.click();
+  const stops = f.page.getByRole('dialog').getByRole('button');
+  await stops.last().waitFor();
+  assert.deepEqual(await stops.allTextContents(), ['Tier One', 'Tier Two', 'Tier Three', 'Tier Four']);
+  await f.page.getByRole('dialog').getByRole('button', { name: 'Tier Two', exact: true }).click();
+  await f.page.getByTestId('selection').filter({ hasText: '"effort":"tier-2"' }).waitFor();
+  assert.match(await chip.getAttribute('aria-label') ?? '', /^Effort: Tier Two$/);
+});
+
+test('a catalog without reasoning levels hides the effort slider across model changes', { timeout: 30000 }, async t => {
+  const f = await fixture(t, customEffortDirectory([]), { provider: 'grok' }); if (!f) return;
+  await f.page.goto(f.url);
+  await f.page.getByTestId('snapshot').filter({ hasText: 'Auto,Pro' }).waitFor();
+  // The menu must remain usable even when the chip is hidden.
+  assert.equal(await f.page.getByRole('button', { name: /^Effort: / }).count(), 0);
+  await f.open();
+  await f.page.getByRole('menuitemradio', { name: /^Pro/ }).click();
+  await f.page.getByTestId('selection').filter({ hasText: '"model":"pro"' }).waitFor();
+  assert.equal(await f.page.getByRole('button', { name: /^Effort: / }).count(), 0);
+});
+
+test('model settings show only advertised effort levels and disable the selector when none are available', { timeout: 30000 }, async t => {
+  const catalogs = { 'node-with': customEffortDirectory(), 'node-without': customEffortDirectory([]) };
+  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+    import {useState} from 'react';import {createRoot} from 'react-dom/client';
+    import {ModelOptions} from './packages/workbench/src/ui-model-options.tsx';
+    const catalogs=${JSON.stringify(catalogs)};
+    window.fetch=async(url,init)=>{const q=JSON.parse(init.body);return new Response(JSON.stringify({api_version:'1',ok:true,request_id:q.request_id,data:catalogs[q.params.profile.node_id]}),{headers:{'Content-Type':'application/json'}})};
+    function Picker({nodeId}){const catalog=catalogs[nodeId];const[effort,setEffort]=useState('');
+      return <section data-testid={nodeId}><output>{effort}</output><ModelOptions
+        profile={{provider:'grok',node_id:nodeId,executable:'/fixture/grok',executable_args:[],environment_keys:[],web_search:'disabled'}}
+        initialCatalog={catalog} model={catalog.models[0].id} effort={effort} onChange={(model,next)=>setEffort(next)}/></section>}
+    createRoot(document.getElementById('root')).render(<><Picker nodeId="node-with"/><Picker nodeId="node-without"/></>);
+  ` }, bundle: true, write: false, outdir: 'memory', format: 'esm', jsx: 'automatic', loader: { '.css': 'empty', '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.mp4': 'empty', '.svg': 'empty', '.woff': 'empty', '.woff2': 'empty' } });
+  const server = createServer((req, res) => {
+    if (req.url === '/app.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].contents); return; }
+    res.end('<html data-locale="en"><div id="root"></div><script type="module" src="/app.js"></script></html>');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const browser = await testBrowser(t); if (!browser) return;
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
+  const withLevels = page.getByTestId('node-with').locator('select').nth(1);
+  const withoutLevels = page.getByTestId('node-without').locator('select').nth(1);
+  await withLevels.locator('option[value="tier-4"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await withLevels.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)), ['', 'tier-1', 'tier-2', 'tier-3', 'tier-4']);
+  assert.equal(await withLevels.isDisabled(), false);
+  await withLevels.selectOption('tier-3');
+  assert.equal(await page.getByTestId('node-with').locator('output').innerText(), 'tier-3');
+  // The disabled picker explains why no levels are available.
+  assert.equal(await withoutLevels.isDisabled(), true);
+  assert.deepEqual(await withoutLevels.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)), ['']);
+  assert.match(await withoutLevels.locator('option').first().textContent() ?? '', /Agent provides no reasoning levels|Agent 未提供强度选项/);
+});

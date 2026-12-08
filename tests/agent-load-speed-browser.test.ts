@@ -5,11 +5,11 @@ import { createServer } from 'node:http';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
 
-async function fixture({ holdLoad = false, holdReload = false, clock = false } = {}) {
+async function fixture({ holdLoad = false, holdReload = false, clock = false, profile = null }: { holdLoad?: boolean; holdReload?: boolean; clock?: boolean; profile?: unknown } = {}) {
   const src = path.resolve('packages/workbench/src').replaceAll('\\', '/');
   const bundle = await build({ stdin: { contents: `import React,{useState}from'react';import{createRoot}from'react-dom/client';
     import{AgentLoaderEditor}from ${JSON.stringify(src + '/form-agent-load.tsx')};
-    function App(){const[open,setOpen]=useState(true);return open?<AgentLoaderEditor profile={null} onClose={()=>setOpen(false)} onDone={()=>setOpen(false)} renderAdvanced={()=>null}/>:<output>已保存</output>};createRoot(document.getElementById('root')).render(<App/>);`,
+    function App(){const[open,setOpen]=useState(true);return open?<AgentLoaderEditor profile={${JSON.stringify(profile)}} onClose={()=>setOpen(false)} onDone={()=>setOpen(false)} renderAdvanced={()=>null}/>:<output>已保存</output>};createRoot(document.getElementById('root')).render(<App/>);`,
     resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, outdir: 'memory', format: 'esm', platform: 'browser', jsx: 'automatic',
     loader: { '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.mp4': 'empty', '.svg': 'empty', '.woff': 'empty', '.woff2': 'empty' } });
   const js = bundle.outputFiles.find(file => file.path.endsWith('.js'))!.contents;
@@ -45,6 +45,7 @@ async function fixture({ holdLoad = false, holdReload = false, clock = false } =
       }
       case 'agent_profiles.models': await modelGate; data = { ...empty, source: 'native_configuration', reason: null }; break;
       case 'agent_profiles.create': data = { ...request.params, revision: 1 }; break;
+      case 'agent_profiles.update': data = { ...request.params.profile, id: request.params.id, revision: request.params.expected_revision + 1 }; break;
       default: throw Error('Unexpected RPC ' + request.method);
     }
     try { await route.fulfill({ json: { api_version: '1', request_id: request.request_id, ok: true, data } }); } catch { /* An obsolete read was cancelled. */ }
@@ -121,5 +122,35 @@ test('a stalled metadata request times out after the backend allowance and relea
   await f.page.getByText('AGENT_LOAD_TIMEOUT', { exact: true }).waitFor();
   assert.equal(await f.page.getByRole('button', { name: '重新加载', exact: true }).first().isEnabled(), true);
   assert.equal(await f.page.getByRole('button', { name: '停止加载', exact: true }).count(), 0);
+  assert.deepEqual(f.errors, []);
+});
+
+test('editing a connection keeps the saved model and effort while the catalog is loading', { timeout: 30000 }, async t => {
+  const profile = { id: 'claude-local', name: 'Claude 成员', provider: 'claude', node_id: 'local', executable: 'C:/fixture/claude.exe',
+    executable_args: [], environment_keys: [], web_search: 'disabled', model: 'claude-sonnet-4-6', reasoning_effort: 'high',
+    revision: 7, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', archived_at: null };
+  const f = await fixture({ profile }); t.after(f.close);
+  const nextLocation = 'C:/fixture/updated/claude.exe';
+  await f.page.getByRole('textbox', { name: 'Agent 位置', exact: true }).fill(nextLocation);
+  await f.page.getByText('已加载，测试可选', { exact: true }).waitFor();
+  await f.page.getByRole('button', { name: '保存', exact: true }).click();
+  await f.page.getByText('已保存', { exact: true }).waitFor();
+  const load = f.calls.find(call => call.method === 'agent_profiles.load' && call.params.location === nextLocation)!;
+  assert.equal(load.params.include_catalog, false);
+  assert.equal('model' in load.params.profile, false);
+  assert.equal('reasoning_effort' in load.params.profile, false);
+  assert.equal(f.calls.some(call => call.method === 'agent_profiles.create'), false);
+  const updates = f.calls.filter(call => call.method === 'agent_profiles.update');
+  assert.equal(updates.length, 1);
+  const [update] = updates;
+  assert.equal(update.params.expected_revision, profile.revision);
+  assert.equal(update.params.id, profile.id);
+  assert.equal(update.params.profile.executable, nextLocation);
+  assert.equal(update.params.profile.provider, 'claude');
+  // The connection edit must not strip the new-conversation defaults chosen on the profile.
+  assert.equal(update.params.profile.model, 'claude-sonnet-4-6');
+  assert.equal(update.params.profile.reasoning_effort, 'high');
+  assert.equal('native_config' in update.params.profile, false);
+  assert.equal('subagent_policy' in update.params.profile, false);
   assert.deepEqual(f.errors, []);
 });
