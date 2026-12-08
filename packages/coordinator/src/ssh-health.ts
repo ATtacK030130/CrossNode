@@ -1,7 +1,7 @@
 import type { Client, ConnectConfig } from 'ssh2';
 
 export const SSH_KEEPALIVE_INTERVAL_MS = 10_000;
-export const SSH_PROGRESS_TIMEOUT_MS = 40_000;
+export const SSH_PROGRESS_TIMEOUT_MS = 90_000;
 
 /** ssh2's documented debug callback exposes packet names without accessing its
  * private protocol/socket. Only authenticated acknowledgements count here:
@@ -48,7 +48,7 @@ export class SshProgressHealth {
 }
 
 /** Keep protocol pings, but replace ssh2's count-only failure rule with the same
- * 40-second deadline on confirmed peer progress. A queued ping cannot kill a
+ * 90-second deadline on confirmed peer progress. A queued ping cannot kill a
  * slow upload that is still receiving window acknowledgements. Conversely,
  * downstream heartbeats alone never postpone a stalled upload indefinitely. */
 export function sshProgressConnectOptions(client: Client): Pick<ConnectConfig, 'debug' | 'keepaliveInterval' | 'keepaliveCountMax'> {

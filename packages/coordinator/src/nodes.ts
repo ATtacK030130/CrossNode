@@ -323,6 +323,32 @@ export function sshConnectionFailure(error: unknown, hostKeyMismatch = false) {
     'SSH connection closed or failed before authentication completed.',
   );
 }
+const RUNTIME_RECONNECT_RETRYABLE = new Set([
+  'SSH_TIMEOUT',
+  'SSH_CONNECTION_REFUSED',
+  'SSH_NETWORK_UNREACHABLE',
+  'SSH_CONNECTION_RESET',
+  'SSH_CONNECT_FAILED',
+  'SERVICE_UNAVAILABLE',
+  'DISCONNECTED',
+]);
+const DEFAULT_RUNTIME_RECONNECT_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
+const SAFE_DIAGNOSTIC_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+export type NodeTransportEvent = {
+  node_id: string;
+  kind:
+    | 'transport_error'
+    | 'unexpected_disconnect'
+    | 'reconnect_scheduled'
+    | 'reconnect_succeeded'
+    | 'reconnect_stopped';
+  phase?: string;
+  code?: string;
+  level?: string;
+  attempt?: number;
+  delay_ms?: number;
+};
+
 export class Nodes {
   readonly clientInstanceId: string;
   controlBinding(config: NodeConfig): string {
@@ -339,6 +365,7 @@ export class Nodes {
   isInUse: (id: string) => boolean = () => false;
   onDisconnect: (id: string) => void = () => {};
   onConnect: (id: string) => void = () => {};
+  onTransportEvent?: (event: NodeTransportEvent) => void;
   beforeAutomaticConnect?:(id:string,signal?:AbortSignal)=>Promise<void>;
   /** Only the local Owner's Coordinator opts into persistent authentication. */
   credentialVault?: CredentialVault;
@@ -353,11 +380,20 @@ export class Nodes {
   private closed=false;
   private recoveryAbort = new AbortController();
   private recovery?: Promise<void>;
-  constructor(db: DatabaseSync, options?: { clientInstanceId?: string }) {
+  private autoReconnectEnabled = false;
+  private readonly reconnectDelaysMs: number[];
+  private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private reconnectAborts = new Map<string, AbortController>();
+  private reconnectAttempts = new Map<string, number>();
+  constructor(db: DatabaseSync, options?: { clientInstanceId?: string; reconnectDelaysMs?: number[] }) {
     if (options?.clientInstanceId !== undefined && !isClientInstanceId(options.clientInstanceId)) {
       fail('INVALID_CONFIG', 'Client instance ID must be a valid UUID.');
     }
     this.clientInstanceId = options?.clientInstanceId?.toLowerCase() ?? randomUUID();
+    this.reconnectDelaysMs =
+      options?.reconnectDelaysMs?.length
+        ? options.reconnectDelaysMs.map((ms) => Math.max(10, Math.floor(ms)))
+        : DEFAULT_RUNTIME_RECONNECT_DELAYS_MS;
     this.db = db;
     db.exec(
       'CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,config_json TEXT NOT NULL,created_at TEXT NOT NULL)',
@@ -717,6 +753,7 @@ export class Nodes {
         let ready = false;
         let hostKeyMismatch = false;
         client.on('error', (error) => {
+          this.recordTransportError(id, error, ready ? 'transport' : 'connect');
           if (!ready) reject(sshConnectionFailure(error, hostKeyMismatch));
         });
         client.once('ready', () => {
@@ -734,7 +771,7 @@ export class Nodes {
           if (this.connectionGeneration(id) === generation && this.live.get(id) === client) {
             const replacement=this.pools.get(id)?.peek(client);
             if(replacement)this.live.set(id,replacement);
-            else {this.live.delete(id);this.onDisconnect(id);}
+            else {this.live.delete(id);this.handleUnexpectedDisconnect(id);}
           }
           if (!ready) reject(sshConnectionFailure(undefined, hostKeyMismatch));
         });
@@ -787,6 +824,8 @@ export class Nodes {
       }
       attempt.signal.throwIfAborted();
       this.disabled.delete(id);
+      this.clearRuntimeReconnectTimer(id);
+      this.reconnectAttempts.delete(id);
       this.db.prepare('DELETE FROM node_connection_intent WHERE node_id=?').run(id);
       this.poolSecrets.set(id,{...credentials});
       const previous=this.pools.get(id);this.pools.delete(id);previous?.close();
@@ -981,10 +1020,134 @@ export class Nodes {
   /** Begin once per backend lifetime; never delay showing the application. */
   startRecovery(): Promise<void> {
     if (this.closed || this.recoveryAbort.signal.aborted) return Promise.resolve();
+    this.autoReconnectEnabled = true;
     return (this.recovery ??= recoverNodes(this, this.recoveryAbort.signal));
   }
   stopRecovery() {
+    this.autoReconnectEnabled = false;
     this.recoveryAbort.abort();
+    for (const id of new Set([...this.reconnectTimers.keys(), ...this.reconnectAborts.keys()])) {
+      this.cancelRuntimeReconnect(id);
+    }
+  }
+  private emitTransportEvent(event: NodeTransportEvent) {
+    try {
+      this.onTransportEvent?.(event);
+    } catch {
+      /* Optional transport diagnostics must never disrupt SSH lifecycle. */
+    }
+  }
+  private recordTransportError(id: string, error: unknown, phase: string) {
+    const info = error as { code?: unknown; level?: unknown } | undefined;
+    const code =
+      typeof info?.code === 'string' && SAFE_DIAGNOSTIC_TOKEN.test(info.code) ? info.code : undefined;
+    const level =
+      typeof info?.level === 'string' && SAFE_DIAGNOSTIC_TOKEN.test(info.level) ? info.level : undefined;
+    this.emitTransportEvent({ node_id: id, kind: 'transport_error', phase, code, level });
+  }
+  private clearRuntimeReconnectTimer(id: string) {
+    const timer = this.reconnectTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.reconnectTimers.delete(id);
+    }
+  }
+  private cancelRuntimeReconnect(id: string) {
+    this.clearRuntimeReconnectTimer(id);
+    const abort = this.reconnectAborts.get(id);
+    if (abort) {
+      this.reconnectAborts.delete(id);
+      abort.abort();
+    }
+    this.reconnectAttempts.delete(id);
+  }
+  private handleUnexpectedDisconnect(id: string) {
+    this.emitTransportEvent({ node_id: id, kind: 'unexpected_disconnect' });
+    this.onDisconnect(id);
+    this.scheduleRuntimeReconnect(id);
+  }
+  private scheduleRuntimeReconnect(id: string) {
+    if (
+      this.closed ||
+      !this.autoReconnectEnabled ||
+      this.recoveryAbort.signal.aborted ||
+      this.disabled.has(id) ||
+      this.live.has(id) ||
+      this.connecting.has(id) ||
+      this.ensuring.has(id) ||
+      this.reconnectTimers.has(id) ||
+      this.reconnectAborts.has(id)
+    ) {
+      return;
+    }
+    if (!this.db.prepare('SELECT 1 FROM nodes WHERE id=?').get(id)) return;
+    const attempt = (this.reconnectAttempts.get(id) ?? 0) + 1;
+    const delayMs = this.reconnectDelaysMs[Math.min(attempt - 1, this.reconnectDelaysMs.length - 1)];
+    this.reconnectAttempts.set(id, attempt);
+    this.emitTransportEvent({ node_id: id, kind: 'reconnect_scheduled', attempt, delay_ms: delayMs });
+    const timer = setTimeout(() => {
+      if (this.reconnectTimers.get(id) === timer) this.reconnectTimers.delete(id);
+      void this.runRuntimeReconnect(id, attempt);
+    }, delayMs);
+    timer.unref();
+    this.reconnectTimers.set(id, timer);
+  }
+  private async runRuntimeReconnect(id: string, attempt: number) {
+    if (
+      this.closed ||
+      !this.autoReconnectEnabled ||
+      this.recoveryAbort.signal.aborted ||
+      this.disabled.has(id) ||
+      this.live.has(id) ||
+      this.connecting.has(id) ||
+      this.ensuring.has(id)
+    ) {
+      return;
+    }
+    let config: NodeConfig;
+    try {
+      config = this.config(id);
+    } catch {
+      this.cancelRuntimeReconnect(id);
+      return;
+    }
+    const hasMemoryCreds = Boolean(
+      this.poolSecrets.get(id)?.password || this.poolSecrets.get(id)?.passphrase,
+    );
+    const hasSavedCreds = config.private_key_file
+      ? true
+      : hasMemoryCreds || (await this.credentialStatus(id)).saved;
+    if (!hasSavedCreds) {
+      this.cancelRuntimeReconnect(id);
+      this.emitTransportEvent({ node_id: id, kind: 'reconnect_stopped', code: 'AUTH_REQUIRED', attempt });
+      return;
+    }
+    const abort = new AbortController();
+    this.reconnectAborts.set(id, abort);
+    const stopAll = () => abort.abort();
+    this.recoveryAbort.signal.addEventListener('abort', stopAll, { once: true });
+    try {
+      await this.ensureConnected(id, abort.signal);
+      if (this.reconnectAborts.get(id) === abort) this.reconnectAborts.delete(id);
+      this.reconnectAttempts.delete(id);
+      this.emitTransportEvent({ node_id: id, kind: 'reconnect_succeeded', attempt });
+    } catch (error) {
+      if (this.reconnectAborts.get(id) === abort) this.reconnectAborts.delete(id);
+      if (this.closed || !this.autoReconnectEnabled || this.disabled.has(id) || abort.signal.aborted) {
+        return;
+      }
+      const rawCode = (error as { code?: unknown })?.code;
+      const code =
+        typeof rawCode === 'string' && SAFE_DIAGNOSTIC_TOKEN.test(rawCode) ? rawCode : 'SSH_CONNECT_FAILED';
+      if (RUNTIME_RECONNECT_RETRYABLE.has(code)) {
+        this.scheduleRuntimeReconnect(id);
+      } else {
+        this.reconnectAttempts.delete(id);
+        this.emitTransportEvent({ node_id: id, kind: 'reconnect_stopped', code, attempt });
+      }
+    } finally {
+      this.recoveryAbort.signal.removeEventListener('abort', stopAll);
+    }
   }
   isConnecting(id: string) {
     return this.connecting.has(id) || this.ensuring.has(id);
@@ -1002,7 +1165,7 @@ export class Nodes {
     pool.onChange=()=>{
       if(this.pools.get(id)!==pool||this.connectionGeneration(id)!==generation)return;
       const client=pool.peek();if(client)this.live.set(id,client);
-      else if(!pool.snapshot().opening&&this.live.delete(id))this.onDisconnect(id);
+      else if(!pool.snapshot().opening&&this.live.delete(id))this.handleUnexpectedDisconnect(id);
     };
     this.pools.set(id,pool);return pool;
   }
@@ -1018,9 +1181,11 @@ export class Nodes {
       socket=await openConfiguredSshTunnel(config.host,config.port,signal);
       let mismatch=false;
       await new Promise<void>((resolve,reject)=>{
+        let ready=false;
         signal.addEventListener('abort',abort,{once:true});
-        client.once('ready',resolve);client.once('error',e=>reject(sshConnectionFailure(e,mismatch)));
-        client.once('close',()=>reject(sshConnectionFailure(undefined,mismatch)));
+        client.on('error',e=>{this.recordTransportError(id,e,ready?'transport':'dial_extra');if(!ready)reject(sshConnectionFailure(e,mismatch));});
+        client.once('ready',()=>{ready=true;resolve();});
+        client.once('close',()=>{if(!ready)reject(sshConnectionFailure(undefined,mismatch));});
         signal.throwIfAborted();
         client.connect({host:config.host,port:config.port,sock:socket,username:config.username,password:credentials.password,passphrase:credentials.passphrase,privateKey:key,readyTimeout:15000,...sshProgressConnectOptions(client),hostVerifier:(bytes:Buffer)=>{mismatch='SHA256:'+createHash('sha256').update(bytes).digest('base64').replace(/=+$/,'')!==config.host_key_sha256;return !mismatch;}});
         client.setNoDelay(true);
@@ -1043,12 +1208,13 @@ export class Nodes {
     if(secrets)this.poolSecrets.set(id,secrets);
     const generation=this.nextGeneration(id);
     this.pools.set(id,pool);this.live.set(id,client);this.disabled.delete(id);
+    this.cancelRuntimeReconnect(id);
     this.db.prepare('DELETE FROM node_connection_intent WHERE node_id=?').run(id);
     pool.onChange=()=>{
       if(this.pools.get(id)!==pool||this.connectionGeneration(id)!==generation)return;
       const replacement=pool.peek();
       if(replacement)this.live.set(id,replacement);
-      else if(!pool.snapshot().opening&&this.live.delete(id))this.onDisconnect(id);
+      else if(!pool.snapshot().opening&&this.live.delete(id))this.handleUnexpectedDisconnect(id);
     };
     this.onConnect(id);
   }
@@ -1060,6 +1226,7 @@ export class Nodes {
     client.setNoDelay(true);
     this.live.set(id, client);
     this.disabled.delete(id);
+    this.cancelRuntimeReconnect(id);
     this.db.prepare('DELETE FROM node_connection_intent WHERE node_id=?').run(id);
     const previous=this.pools.get(id);this.pools.delete(id);previous?.close();
     this.makePool(id,generation).adopt(client);
@@ -1067,7 +1234,7 @@ export class Nodes {
     client.once('close', () => {
       if (this.connectionGeneration(id) === generation && this.live.get(id) === client) {
         const replacement=this.pools.get(id)?.peek(client);
-        if(replacement)this.live.set(id,replacement);else {this.live.delete(id);this.onDisconnect(id);}
+        if(replacement)this.live.set(id,replacement);else {this.live.delete(id);this.handleUnexpectedDisconnect(id);}
       }
     });
   }
@@ -1372,6 +1539,7 @@ export class Nodes {
   }
   disconnect(id: string,manual=false) {
     this.nextGeneration(id);
+    this.cancelRuntimeReconnect(id);
     if(manual){this.disabled.add(id);this.db.prepare('INSERT INTO node_connection_intent VALUES(?,1) ON CONFLICT(node_id) DO UPDATE SET manually_stopped=1').run(id);}
     this.attempts.get(id)?.abort();
     const pool=this.pools.get(id);this.pools.delete(id);pool?.close();
@@ -1399,6 +1567,7 @@ export class Nodes {
   }
   remove(id: string) {
     this.assertRemovable(id);
+    this.cancelRuntimeReconnect(id);
     this.db.prepare('INSERT OR IGNORE INTO retired_nodes VALUES(?)').run(id);
     this.db.prepare('DELETE FROM node_pending_trust WHERE node_id=?').run(id);
     this.db.prepare('DELETE FROM nodes WHERE id=?').run(id);

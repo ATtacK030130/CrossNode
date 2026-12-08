@@ -311,7 +311,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       end:()=>deliver(()=>settle()),error:err=>deliver(()=>settle(err)),
     });
     off=client.onDisconnect(error=>settle(error));signal.addEventListener('abort',abort,{once:true});
-    const watchdog=setInterval(()=>{if(performance.now()-Math.max(last,client.lastReceivedAt)>8000){
+    const watchdog=setInterval(()=>{if(performance.now()-Math.max(last,client.lastReceivedAt)>25000){
       const channel=client.currentChannel;
       if(channel){const retire=(nodes as any).retireUnresponsiveChannel;retire?.call(nodes,record.node_id,channel);options.onObserverStalled?.(channel);}
       client.disconnect();settle(new CrossnodeError('DISCONNECTED','Cloud control heartbeat was lost.'));

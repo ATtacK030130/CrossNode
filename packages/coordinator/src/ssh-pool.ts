@@ -78,11 +78,14 @@ export class SshPool {
     // ssh2 publishes a connection error before its asynchronous close event.
     // Forward observers may already be rebinding in that interval: fence new
     // admissions now, retaining existing leases until their own cleanup ends.
-    client.on('error', () => this.retireUnresponsive(client));
+    client.on('error', (error) => {
+      this.recordError(error);
+      this.retireUnresponsive(client);
+    });
     client.once('close', () => {
       this.entries = this.entries.filter((e) => e !== entry);
-      this.onChange?.();
       this.pump();
+      this.onChange?.();
     });
     this.onChange?.();
     this.pump();
@@ -98,8 +101,8 @@ export class SshPool {
     entry.quarantined=true;
     entry.retiring=true;
     if(entry.active===0)this.destroyQuarantined(entry);
-    this.onChange?.();
     this.pump();
+    this.onChange?.();
     return true;
   }
   private destroyQuarantined(entry:Entry){

@@ -44,9 +44,9 @@ test('small acknowledged chunks and idle ping replies count without waiting for 
 
 test('outbound bytes, socket activity text, and malformed metadata are not peer acknowledgements', t => {
   let now=0,failures=0;
-  const health=new SshProgressHealth(()=>failures++,()=>now);t.after(()=>health.stop());health.start();now=39_999;
+  const health=new SshProgressHealth(()=>failures++,()=>now);t.after(()=>health.stop());health.start();now=SSH_PROGRESS_TIMEOUT_MS-1;
   for(const line of ['Outbound: Sending CHANNEL_DATA (r:1, 32768)','Socket connected','Inbound: CHANNEL_WINDOW_ADJUST (r:1, 0)','anything Inbound: REQUEST_SUCCESS','Inbound: CHANNEL_DATA (r:0, 10000)'])health.observe(line);
-  now=40_000;health.check();assert.equal(failures,1);
+  now=SSH_PROGRESS_TIMEOUT_MS;health.check();assert.equal(failures,1);
 });
 
 test('pinned ssh2 public debug metadata confirms real channel progress and keepalive replies', { timeout:10_000 }, async t => {

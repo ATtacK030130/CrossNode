@@ -983,6 +983,16 @@ export class Backend {
       void this.terminals?.closeNode(nodeId);
       void this.terminalPreviews?.closeNode(nodeId);
     };
+    this.nodes.onTransportEvent = (event) => {
+      if (this.closing) return;
+      try {
+        this.db
+          .prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
+          .run(`nodes.${event.kind}`, JSON.stringify(event), new Date().toISOString());
+      } catch {
+        /* Optional transport diagnostics must not affect node connection or shutdown. */
+      }
+    };
     this.extensionRegistry = new ExtensionRegistry(this.db);
     this.extensions = new ManagedExtensions(this.db, this.extensionRegistry);
     this.extensions.onElicitation = async (grant,request,signal) => {

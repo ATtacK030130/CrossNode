@@ -63,6 +63,9 @@ for (const [entry, filename] of entries) {
   await fs.writeFile(path.join(output, filename), ascii);
   const bytes = await fs.readFile(path.join(output, filename));
   if (bytes.some((byte) => byte > 127)) throw new Error('Remote bundle must be ASCII-only.');
+  if (/\bimport\s*(?:[{*\w][^;\n]*?\bfrom\s*)?['"]node:sqlite['"]/.test(ascii)) {
+    throw new Error(`Remote bundle ${filename} must not statically import node:sqlite (target is node18).`);
+  }
   artifacts.push({
     filename,
     bytes: bytes.length,

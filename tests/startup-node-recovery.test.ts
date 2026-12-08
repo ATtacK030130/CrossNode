@@ -145,13 +145,16 @@ async function fixture(t: TestContext) {
         nodes.disconnect(id);
       }
     },
-    reopen() {
+    reopen(options?: { reconnectDelaysMs?: number[] }) {
       nodes.close();
       db.close();
       db = new DatabaseSync(dbFile);
-      nodes = new Nodes(db);
+      nodes = new Nodes(db, options);
       nodes.credentialVault = vault;
       return nodes;
+    },
+    dropAllClients() {
+      for (const client of clients) client.end();
     },
   };
 }
@@ -392,5 +395,62 @@ test(
     assert.equal((await readAgentModels({ profile }, nodes)).reason, 'AUTH_REQUIRED');
     assert.equal(f.count('auth-needed'), 0);
     assert.equal(f.commands.length, 0);
+  },
+);
+
+test(
+  'Unexpected runtime disconnect automatically reconnects saved nodes while manual disconnect stops retries',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('runtime-drop');
+    const nodes = f.reopen({ reconnectDelaysMs: [30, 60] });
+    const events: string[] = [];
+    nodes.onTransportEvent = (event) => {
+      if (event.node_id === 'runtime-drop') events.push(event.kind);
+    };
+    await nodes.startRecovery();
+    assert.equal(nodes.live.has('runtime-drop'), true);
+    const beforeDrop = f.count('runtime-drop');
+    f.dropAllClients();
+    await until(() => !nodes.live.has('runtime-drop'), 'node never observed dropped SSH peer');
+    await until(() => nodes.live.has('runtime-drop'), 'node did not auto-reconnect after unexpected drop');
+    assert.equal(f.count('runtime-drop'), beforeDrop + 1);
+    assert.ok(events.includes('unexpected_disconnect'));
+    assert.ok(events.includes('reconnect_scheduled'));
+    assert.ok(events.includes('reconnect_succeeded'));
+
+    // Explicit disconnect must not trigger automatic reconnect.
+    const afterReconnect = f.count('runtime-drop');
+    nodes.disconnect('runtime-drop', true);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(nodes.live.has('runtime-drop'), false);
+    assert.equal(f.count('runtime-drop'), afterReconnect);
+  },
+);
+
+test(
+  'Runtime auto-reconnect stops cleanly on authentication rejection without looping',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('runtime-auth-fail');
+    const nodes = f.reopen({ reconnectDelaysMs: [25, 25] });
+    const stoppedCodes: string[] = [];
+    nodes.onTransportEvent = (event) => {
+      if (event.node_id === 'runtime-auth-fail' && event.kind === 'reconnect_stopped' && event.code) {
+        stoppedCodes.push(event.code);
+      }
+    };
+    await nodes.startRecovery();
+    assert.equal(nodes.live.has('runtime-auth-fail'), true);
+    const beforeDrop = f.count('runtime-auth-fail');
+    f.rejected.add('runtime-auth-fail');
+    f.dropAllClients();
+    await until(() => stoppedCodes.length > 0, 'runtime reconnect did not stop after auth failure');
+    assert.equal(stoppedCodes[0], 'SSH_AUTH_FAILED');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(f.count('runtime-auth-fail'), beforeDrop + 1);
+    assert.equal(nodes.live.has('runtime-auth-fail'), false);
   },
 );
