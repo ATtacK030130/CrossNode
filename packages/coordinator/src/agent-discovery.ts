@@ -311,6 +311,42 @@ async function wrapperTargetFromScript(filename: string, provider: AgentProvider
   }
   return null;
 }
+async function minimaxBundledNodeForScript(
+  scriptPath: string,
+  platform: NodeJS.Platform,
+  io?: IO,
+): Promise<string | null> {
+  const normalized = scriptPath.replace(/\\/g, '/');
+  if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) return null;
+  const releaseDir = path.resolve(scriptPath, '..', '..', '..', '..');
+  const launcherPath = path.join(releaseDir, '.mcode-launcher.cmd');
+  const text = await boundedText(launcherPath, 65536, io);
+  if (!text) return null;
+  const dirWithSep = releaseDir.endsWith(path.sep) ? releaseDir : releaseDir + path.sep;
+  const expand = (raw: string) =>
+    path.resolve(
+      raw
+        .replace(/%~dp0/gi, dirWithSep)
+        .replace(/%dp0%/gi, releaseDir)
+        .replace(/%CD%/gi, releaseDir)
+        .replace(/\\/g, path.sep),
+    );
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^@?echo\b/i.test(line) || /^rem\b/i.test(line) || /^setlocal\b/i.test(line)) {
+      continue;
+    }
+    const quotedMatch = /^"([^"]+)"\s+"([^"]+\.(?:js|mjs|cjs))"/i.exec(line);
+    if (!quotedMatch) continue;
+    const candidateNode = expand(quotedMatch[1]!);
+    const candidateCli = expand(quotedMatch[2]!);
+    if (key(candidateCli, platform) !== key(path.resolve(scriptPath), platform)) continue;
+    const verifiedNode = await nativeFile(candidateNode, platform, io);
+    if (verifiedNode) return verifiedNode;
+  }
+  return null;
+}
+
 /** Resolve an explicitly selected installation directory, executable or npm launcher. */
 export async function resolveAgentLocation(provider: AgentProvider, location: string) {
   if (!absolutePath(location)) return null;
@@ -369,8 +405,13 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
     : (await packageForScript(location, provider)) ??
       (extensionless ? await wrapperTargetFromScript(location, provider) : null);
   if (!found) return null;
-  if (/\.(?:mjs|cjs|js)$/i.test(found.script))
-    return { executable: process.execPath, executable_args: [found.script] };
+  if (/\.(?:mjs|cjs|js)$/i.test(found.script)) {
+    const runtimeNode =
+      provider === 'minimax'
+        ? (await minimaxBundledNodeForScript(found.script, process.platform)) ?? process.execPath
+        : process.execPath;
+    return { executable: runtimeNode, executable_args: [found.script] };
+  }
   const targetNative = await nativeFile(found.script, process.platform);
   return targetNative ? { executable: targetNative, executable_args: [] as string[] } : null;
 }
@@ -891,22 +932,26 @@ export async function discoverLocalAgents(
       const javascript = file && /\.(?:mjs|cjs|js)$/i.test(file.filename);
       const sourceOnly = file && /\.(?:mts|cts|ts)$/i.test(file.filename);
       const native = file && !javascript ? await nativeFile(file.filename, platform, io) : null;
-      const executable = javascript ? node : native;
       const workspace =
         root !== managedPackageRoot(metadata.root) &&
         !metadata.root.split(path.sep).includes('node_modules');
       const launchEntry = workspace
         ? entry
         : path.join(metadata.launch_root, path.relative(metadata.root, entry));
+      const runtimeNode =
+        javascript && provider === 'minimax'
+          ? (await minimaxBundledNodeForScript(launchEntry, platform, io)) ?? node
+          : node;
+      const executable = javascript ? runtimeNode : native;
       put(provider, root, detected ?? file?.filename ?? metadata.filename, source, {
         executable: executable || null,
-        args: javascript && node ? [launchEntry] : [],
+        args: javascript && runtimeNode ? [launchEntry] : [],
         metadata,
         reason:
           !file || sourceOnly
             ? 'BUILD_REQUIRED'
             : javascript
-              ? node
+              ? runtimeNode
                 ? 'KNOWN_NODE_PACKAGE'
                 : 'NODE_RUNTIME_UNAVAILABLE'
               : native

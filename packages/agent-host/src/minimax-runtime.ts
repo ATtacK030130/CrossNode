@@ -263,7 +263,8 @@ function expandCmdDp0(raw: string, cmdDir: string): string {
   const expanded = raw
     .replace(/%~dp0/gi, dirWithSep)
     .replace(/%dp0%/gi, cmdDir)
-    .replace(/%CD%/gi, cmdDir);
+    .replace(/%CD%/gi, cmdDir)
+    .replace(/\\/g, path.sep);
   return path.resolve(expanded);
 }
 
@@ -310,6 +311,23 @@ async function parseMinimaxLauncherCmd(
     return { nodePath: process.execPath, cliPath: fallbackCli };
   }
   return null;
+}
+
+async function resolveMinimaxBundledNodeForScript(scriptPath: string): Promise<string | null> {
+  const normalized = scriptPath.replace(/\\/g, '/');
+  if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) {
+    return null;
+  }
+  const releaseDir = path.resolve(scriptPath, '..', '..', '..', '..');
+  const launcherCmd = path.join(releaseDir, '.mcode-launcher.cmd');
+  const parsed = await parseMinimaxLauncherCmd(launcherCmd);
+  if (!parsed) return null;
+  const sameScript =
+    process.platform === 'win32'
+      ? path.resolve(parsed.cliPath).toLowerCase() === path.resolve(scriptPath).toLowerCase()
+      : path.resolve(parsed.cliPath) === path.resolve(scriptPath);
+  if (!sameScript) return null;
+  return (await isExistingFile(parsed.nodePath)) ? parsed.nodePath : null;
 }
 
 /**
@@ -380,10 +398,28 @@ export async function resolveMinimaxLaunchExecutable(
   }
 
   if (process.platform === 'win32' && /\.(?:js|mjs|cjs)$/i.test(resolvedPath)) {
+    const bundledNode = await resolveMinimaxBundledNodeForScript(resolvedPath);
     return {
-      executable: process.execPath,
+      executable: bundledNode ?? process.execPath,
       executableArgs: [resolvedPath, ...baseArgs],
     };
+  }
+
+  // When a saved/discovered profile pairs Crossnode's Node runtime with a managed
+  // MiniMax release `cli.js`, prefer the release's own bundled Node binary from
+  // `.mcode-launcher.cmd` so native addons (e.g. `better_sqlite3.node`) match ABI.
+  if (
+    baseArgs.length > 0 &&
+    /\.(?:js|mjs|cjs)$/i.test(baseArgs[0]!) &&
+    (resolvedPath === process.execPath || /^(?:node|nodejs)(?:\.exe)?$/i.test(path.basename(resolvedPath)))
+  ) {
+    const bundledNode = await resolveMinimaxBundledNodeForScript(baseArgs[0]!);
+    if (bundledNode) {
+      return {
+        executable: bundledNode,
+        executableArgs: baseArgs,
+      };
+    }
   }
 
   return {
@@ -511,7 +547,8 @@ export async function createMinimaxRuntime(
     options.nativeConfig,
   );
   const launch = await resolveMinimaxLaunchExecutable(options.executable, options.executableArgs);
-  const acpArgs = [...launch.executableArgs, 'acp', '--no-ptc'];
+  // Place `--no-ptc` before `acp` so both mcode <=0.8.2 (root option only) and >=0.8.5 (inherited root option) accept it.
+  const acpArgs = [...launch.executableArgs, '--no-ptc', 'acp'];
   if (options.nativeConfig?.profile?.trim()) {
     acpArgs.push('--profile', options.nativeConfig.profile.trim());
   }

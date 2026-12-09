@@ -109,9 +109,23 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
           resolved?.executable_args ?? [],
         );
         if (unwrapped && unwrapped.executable !== candidate) {
-          resolved =
-            (await resolveAgentLocation('minimax', unwrapped.executable)) ??
-            (path.isAbsolute(unwrapped.executable) ? unwrapped : null);
+          if (unwrapped.executable_args.length > 0) {
+            const scriptResolved = await resolveAgentLocation('minimax', unwrapped.executable_args[0]!);
+            if (scriptResolved) {
+              resolved = {
+                executable: path.isAbsolute(unwrapped.executable)
+                  ? unwrapped.executable
+                  : scriptResolved.executable,
+                executable_args: unwrapped.executable_args,
+              };
+            } else if (path.isAbsolute(unwrapped.executable)) {
+              resolved = unwrapped;
+            }
+          } else {
+            resolved =
+              (await resolveAgentLocation('minimax', unwrapped.executable)) ??
+              (path.isAbsolute(unwrapped.executable) ? unwrapped : null);
+          }
         }
       } catch {}
     }
