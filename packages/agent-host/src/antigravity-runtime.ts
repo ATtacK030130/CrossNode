@@ -339,6 +339,34 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
       }
     }
   }
+  if (platform === 'darwin') {
+    const ownerHome = hostEnv.HOME || os.homedir();
+    if (ownerHome && path.isAbsolute(ownerHome) && path.resolve(ownerHome) !== path.resolve(home)) {
+      const realKeychains = path.join(ownerHome, 'Library', 'Keychains');
+      try {
+        const stat = await fs.lstat(realKeychains);
+        const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
+        if (stat.isDirectory() && !stat.isSymbolicLink() && ownedByCurrentUser) {
+          const libraryDir = path.join(home, 'Library');
+          await directory(libraryDir);
+          const linkPath = path.join(libraryDir, 'Keychains');
+          let existingLink: string | undefined;
+          try {
+            const linkStat = await fs.lstat(linkPath);
+            existingLink = linkStat.isSymbolicLink() ? await fs.readlink(linkPath) : '__non_symlink__';
+          } catch (cause) {
+            if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+          }
+          if (existingLink !== realKeychains && existingLink !== '__non_symlink__') {
+            if (existingLink !== undefined) await fs.unlink(linkPath).catch(() => {});
+            await fs.symlink(realKeychains, linkPath, 'dir');
+          }
+        }
+      } catch {
+        // Non-fatal: let agy proceed and report auth state cleanly if Keychains is absent.
+      }
+    }
+  }
   // agy requires literal lowercase "true" to skip --bg-updater (which spawns a visible console window and replaces agy.exe).
   return { ...source, ...linuxAuthEnv, ...network, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: localappdata, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
 }
