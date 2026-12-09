@@ -48,6 +48,9 @@ export const swarmStatusSchema = z.enum([
 ]);
 export type SwarmStatus = z.infer<typeof swarmStatusSchema>;
 
+export const swarmWakeLimitModeSchema = z.enum(['adaptive', 'fixed', 'unlimited']);
+export type SwarmWakeLimitMode = z.infer<typeof swarmWakeLimitModeSchema>;
+
 export const swarmPermissionSchema = z.enum(['read_only', 'workspace_full']);
 export type SwarmPermission = z.infer<typeof swarmPermissionSchema>;
 
@@ -298,6 +301,8 @@ export const swarmCreateInputSchema = z
     write_ceiling_confirmed: z.boolean().optional(),
     base_oid: z.string().trim().min(1).max(128).nullable().optional(),
     base_mode: swarmBaseModeSchema.default('head'),
+    wake_limit_mode: swarmWakeLimitModeSchema.default('adaptive'),
+    epoch_wake_limit: z.number().int().min(1).max(10000).optional(),
     max_active_workers: z.number().int().min(1).max(32).default(SWARM_DEFAULT_MAX_ACTIVE_WORKERS),
     coordinator: swarmCoordinatorBootstrapSchema,
     authorized_slots: z.array(authorizedSlotInputSchema).max(16).default([]),
@@ -485,6 +490,8 @@ export interface SwarmRecord {
   epoch: number;
   epoch_wake_count: number;
   epoch_wake_limit: number;
+  wake_limit_mode: SwarmWakeLimitMode;
+  bootstrap_grant_id: string | null;
   max_active_workers: number;
   overview: SwarmOverview;
   board_head_seq: number;
@@ -611,6 +618,8 @@ export interface SwarmBudgetSummary {
   epoch: number;
   wake_count: number;
   wake_limit: number;
+  wake_limit_mode: SwarmWakeLimitMode;
+  unlimited: boolean;
   remaining: number;
   utilization_ratio: number;
   warning_80pct: boolean;
@@ -648,6 +657,8 @@ export const swarmOwnerProcedures = {
       permission_ceiling: swarmPermissionSchema,
       write_ceiling_confirmed: z.boolean().optional(),
       base_mode: swarmBaseModeSchema.default('head'),
+      wake_limit_mode: swarmWakeLimitModeSchema.default('adaptive'),
+      epoch_wake_limit: z.number().int().min(1).max(10000).optional(),
       max_active_workers: z
         .number()
         .int()
@@ -710,6 +721,15 @@ export const swarmOwnerProcedures = {
       swarm_id: id,
       extra_wakes: z.number().int().min(1).max(200).optional(),
       open_new_epoch: z.boolean().default(true),
+      wake_limit_mode: swarmWakeLimitModeSchema.optional(),
+      fixed_limit: z.number().int().min(1).max(10000).optional(),
+    })
+    .strict(),
+  'swarm.set_budget_mode': z
+    .object({
+      swarm_id: id,
+      wake_limit_mode: swarmWakeLimitModeSchema,
+      fixed_limit: z.number().int().min(1).max(10000).optional(),
     })
     .strict(),
   'swarm.reconcile_unknown': z
@@ -813,6 +833,23 @@ export const swarmOwnerProcedures = {
       stdout_offset: z.number().int().min(0).default(0),
       stderr_offset: z.number().int().min(0).default(0),
       limit: z.number().int().min(1).max(65536).default(16384),
+    })
+    .strict(),
+  'swarm.member_sessions': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      limit: z.number().int().min(1).max(100).default(20),
+    })
+    .strict(),
+  'swarm.member_message': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      text: z.string().trim().min(1).max(SWARM_MAX_BODY_CHARS),
+      priority: swarmMessagePrioritySchema.default('urgent'),
+      interrupt_if_unsteerable: z.boolean().default(false),
+      idempotency_key: id,
     })
     .strict(),
 } as const;

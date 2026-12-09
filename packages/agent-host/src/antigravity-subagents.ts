@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AntigravitySubagentPolicy } from './profile.ts';
+import { buildEmbeddedRedirectReasonMap } from './native-tool-redirects.ts';
 import { antigravitySwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
 import {
   subagentTerminal,
@@ -217,7 +218,12 @@ export async function prepareAntigravityCrossnodeHook(
     `const SWARM_UNATTENDED = ${JSON.stringify(swarmUnattended)};`,
     `const SWARM_DENIED_TOOLS = new Set(['define_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'schedule', 'swarm']);`,
     `const POLICY_FILE = ${JSON.stringify(policyFile)};`,
-    `const DENY = { decision: 'deny', reason: 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.' };`,
+    `const TOOL_REDIRECT_REASONS = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};`,
+    `const DENY_DEFAULT = 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.';`,
+    `const denyWithRedirect = (toolName) => {`,
+    `  const key = typeof toolName === 'string' ? toolName.trim().toLowerCase().replace(/[\\s-]+/g, '_') : '';`,
+    `  return { decision: 'deny', reason: TOOL_REDIRECT_REASONS[key] || DENY_DEFAULT };`,
+    `};`,
     `let raw = '';`,
     `try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(2); }`,
     `let input;`,
@@ -272,7 +278,7 @@ export async function prepareAntigravityCrossnodeHook(
     `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,128}$/.test(name.slice(prefix.length))) ||`,
     `  ((name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') &&`,
     `    typeof args.ServerName === 'string' && ALLOWED_SERVERS.has(args.ServerName));`,
-    `let out = DENY;`,
+    `let out = denyWithRedirect(name);`,
     `if (isOwnedMcp) {`,
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP bridge tool' };`,
     `} else if (isOwnedMcpSchemaRead()) {`,

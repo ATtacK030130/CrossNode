@@ -205,6 +205,7 @@ export const procedures = {
       notify_approvals: z.boolean().optional(),
       memory_enabled: z.boolean().optional(),
       usage_limit_auto_continue: z.boolean().optional(),
+      swarm_auto_bootstrap: z.enum(['on_user_request', 'always', 'manual_only']).optional(),
       last_route: workbenchLastRouteSchema.nullable().optional(),
     })
     .strict()
@@ -215,6 +216,7 @@ export const procedures = {
         value.notify_approvals !== undefined ||
         value.memory_enabled !== undefined ||
         value.usage_limit_auto_continue !== undefined ||
+        value.swarm_auto_bootstrap !== undefined ||
         value.last_route !== undefined,
       { message: 'Provide a preference to update.' },
     ),

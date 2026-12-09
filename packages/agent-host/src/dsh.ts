@@ -44,11 +44,18 @@ export interface DshConfiguration {
   patches: string[];
 }
 
+import { buildEmbeddedRedirectReasonMap } from './native-tool-redirects.ts';
+
 const HOME_MARKER = DSH_CONTROLLED_HOME_MARKER;
 
 /** This guard is an executor check, not a prompt or a tool visibility filter. */
 export function dshGuardSourceForMode(nativeEnabled = false, stateCommands = false) { return `export const name = 'crossnode-tool-guard';
 export const inject = ['tools', 'loader'];
+const TOOL_REDIRECT_REASONS = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};
+const denyReasonFor = toolName => {
+  const key = typeof toolName === 'string' ? toolName.trim().toLowerCase().replace(/[\\s-]+/g, '_') : '';
+  return TOOL_REDIRECT_REASONS[key] || 'Native tool permissions are not active for this turn.';
+};
 export function apply(ctx) {
   const tools = ctx.get('tools');
   const phases = new Map();
@@ -66,7 +73,7 @@ export function apply(ctx) {
     ? ${JSON.stringify(SUBAGENT_POLICY_OFF_DENY_REASON)}
     : crossnodeTool(exec.name)
     ? undefined : ${nativeEnabled} && ctx.get('crossnodeNativePolicy')?.allows(exec) === true
-      ? undefined : 'Native tool permissions are not active for this turn.');
+      ? undefined : denyReasonFor(exec.name));
   ctx.on('agent/pre-step', async (_step, next) => {
     const names = tools.schemas().map(tool => tool.name);
     if (!names.includes('mcp__crossnode__workspace_info') || !${nativeEnabled} && names.some(name => !crossnodeTool(name))) {

@@ -10,12 +10,14 @@ export const workbenchLastRouteSchema = z.object({
 }).strict();
 export type WorkbenchLastRoute = z.infer<typeof workbenchLastRouteSchema>;
 export type NotificationMode = 'never' | 'background' | 'always';
+export type SwarmAutoBootstrapMode = 'on_user_request' | 'always' | 'manual_only';
 export interface WorkbenchPreferenceValues {
   locale: WorkbenchLocale;
   notify_mode: NotificationMode;
   notify_approvals: boolean;
   memory_enabled: boolean;
   usage_limit_auto_continue: boolean;
+  swarm_auto_bootstrap: SwarmAutoBootstrapMode;
   last_route: WorkbenchLastRoute | null;
 }
 export class WorkbenchPreferences {
@@ -30,6 +32,7 @@ export class WorkbenchPreferences {
     const approvals = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('notify_approvals');
     const memory = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('memory_enabled');
     const usageLimitAutoContinue = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('usage_limit_auto_continue');
+    const swarmAutoBootstrapRow = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('swarm_auto_bootstrap');
     const saved = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('last_route');
     let last_route: WorkbenchLastRoute | null = null;
     if (saved) {
@@ -38,12 +41,17 @@ export class WorkbenchPreferences {
     }
     const notify_mode: NotificationMode =
       mode?.value === 'never' || mode?.value === 'always' ? mode.value : 'background';
+    const swarm_auto_bootstrap: SwarmAutoBootstrapMode =
+      swarmAutoBootstrapRow?.value === 'always' || swarmAutoBootstrapRow?.value === 'manual_only'
+        ? swarmAutoBootstrapRow.value
+        : 'on_user_request';
     return {
       locale: row?.value === 'en' ? 'en' : row?.value === 'zh-TW' ? 'zh-TW' : 'zh-CN',
       notify_mode,
       notify_approvals: approvals?.value !== '0',
       memory_enabled: memory?.value !== '0',
       usage_limit_auto_continue: usageLimitAutoContinue?.value !== '0',
+      swarm_auto_bootstrap,
       last_route,
     };
   }
@@ -54,6 +62,7 @@ export class WorkbenchPreferences {
     notifyApprovals?: boolean,
     memoryEnabled?: boolean,
     usageLimitAutoContinue?: boolean,
+    swarmAutoBootstrap?: SwarmAutoBootstrapMode,
   ) {
     this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('locale', locale);
     if (notifyMode !== undefined)
@@ -64,6 +73,8 @@ export class WorkbenchPreferences {
       this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('memory_enabled', memoryEnabled ? '1' : '0');
     if (usageLimitAutoContinue !== undefined)
       this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('usage_limit_auto_continue', usageLimitAutoContinue ? '1' : '0');
+    if (swarmAutoBootstrap !== undefined)
+      this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('swarm_auto_bootstrap', swarmAutoBootstrap);
     if (lastRoute === null) this.db.prepare('DELETE FROM workbench_preferences WHERE key=?').run('last_route');
     else if (lastRoute !== undefined)
       this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')

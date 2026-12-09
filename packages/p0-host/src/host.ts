@@ -177,6 +177,7 @@ export class Host {
       | 'has_mcp_extensions'
       | 'swarm_role'
       | 'swarm_depth'
+      | 'swarm_auto_bootstrap'
       | 'memory_enabled'
     >
   >;
@@ -1683,6 +1684,9 @@ export class Host {
                       profile.swarm_depth !== undefined
                         ? profile.swarm_depth
                         : (grant.swarm?.depth ?? null),
+                    ...(profile.swarm_auto_bootstrap !== undefined
+                      ? { swarm_auto_bootstrap: profile.swarm_auto_bootstrap }
+                      : {}),
                     memory_enabled: profile.memory_enabled ?? true,
                   };
                 })(),

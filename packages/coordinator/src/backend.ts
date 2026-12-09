@@ -1084,6 +1084,7 @@ export class Backend {
       sessions: this.sessions,
       workspaces: this.workspaces,
       checkoutLeases: this.checkoutLeases,
+      getSwarmAutoBootstrapMode: () => this.preferences.get().swarm_auto_bootstrap,
       scheduler: this.sessions.scheduler,
       issueGrant: async (input) =>
         (await this.dispatchProject('grants.issue', procedures['grants.issue'].parse(input))) as {
@@ -3157,14 +3158,28 @@ export class Backend {
       const hasMcpExtensions = Boolean(
         snapshot?.extensions.some((record) => record.definition.kind === 'mcp'),
       );
+      const prefs = this.preferences.get();
+      const bootstrappedSwarm = !grant.swarm
+        ? this.swarmService.findBootstrappedSwarmForGrant(grant.id)
+        : null;
+      const canAutoBootstrap =
+        !grant.swarm &&
+        !bootstrappedSwarm &&
+        Boolean(turnRow?.conversation_id) &&
+        !isCallSidecar &&
+        prefs.swarm_auto_bootstrap !== 'manual_only';
       return {
         is_call_sidecar: isCallSidecar,
         has_calls: hasCalls,
         has_mcp_extensions: hasMcpExtensions,
-        memory_enabled: this.preferences.get().memory_enabled,
+        memory_enabled: prefs.memory_enabled,
         ...(grant.swarm
           ? { swarm_role: grant.swarm.role, swarm_depth: grant.swarm.depth }
-          : {}),
+          : bootstrappedSwarm
+            ? { swarm_role: 'coordinator' as const, swarm_depth: 0 }
+            : canAutoBootstrap
+              ? { swarm_auto_bootstrap: true }
+              : {}),
       };
     };
     host.scopedResourcePolicy = (grant, tool, args) => {

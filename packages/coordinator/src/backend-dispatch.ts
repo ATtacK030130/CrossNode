@@ -225,6 +225,7 @@ export async function dispatchManagementProcedure(
       p.notify_approvals,
       p.memory_enabled,
       p.usage_limit_auto_continue,
+      p.swarm_auto_bootstrap,
     );
     if (
       p.usage_limit_auto_continue !== undefined &&

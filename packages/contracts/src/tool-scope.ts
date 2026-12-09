@@ -21,6 +21,7 @@ export interface ToolScope {
   has_artifacts: boolean;
   swarm_role?: SwarmToolRole;
   swarm_depth?: number | null;
+  swarm_auto_bootstrap?: boolean;
   memory_enabled?: boolean;
 }
 
@@ -147,6 +148,8 @@ export function parseToolScope(value: unknown): ToolScope | null {
           record.swarm_depth === 2
         ? record.swarm_depth
         : null;
+  const swarmAutoBootstrap: boolean | undefined =
+    typeof record.swarm_auto_bootstrap === 'boolean' ? record.swarm_auto_bootstrap : undefined;
   const memoryEnabled: boolean | undefined =
     typeof record.memory_enabled === 'boolean' ? record.memory_enabled : undefined;
   return {
@@ -163,6 +166,7 @@ export function parseToolScope(value: unknown): ToolScope | null {
     has_artifacts: record.has_artifacts,
     ...(swarmRole !== undefined ? { swarm_role: swarmRole } : {}),
     ...(swarmDepth !== undefined ? { swarm_depth: swarmDepth } : {}),
+    ...(swarmAutoBootstrap !== undefined ? { swarm_auto_bootstrap: swarmAutoBootstrap } : {}),
     ...(memoryEnabled !== undefined ? { memory_enabled: memoryEnabled } : {}),
   };
 }
@@ -181,6 +185,12 @@ export function filterAgentToolNames(
   const swarmDepth = scope.swarm_depth ?? null;
   const isSwarmCoordinator =
     swarmRole === 'coordinator' && (swarmDepth === null || swarmDepth === 0);
+  const canLazyBootstrapSwarm =
+    swarmRole === 'none' &&
+    scope.swarm_auto_bootstrap === true &&
+    policy.mode !== 'plan' &&
+    !scope.is_call_sidecar &&
+    scope.team_role === 'none';
 
   return toolNames.filter((name) => {
     if (RUNTIME_CONTROL_TOOLS.has(name)) return false;
@@ -214,14 +224,16 @@ export function filterAgentToolNames(
     }
 
     if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) {
-      return isSwarmCoordinator;
+      if (isSwarmCoordinator) return true;
+      if (canLazyBootstrapSwarm) return name === 'swarm_overview_update' || canEdit;
+      return false;
     }
     if (SWARM_WORKER_L1_TOOLS.has(name)) {
-      if (isSwarmCoordinator) return true;
+      if (isSwarmCoordinator || canLazyBootstrapSwarm) return true;
       return swarmRole === 'worker' && swarmDepth === 1;
     }
     if (SWARM_BASE_TOOLS.has(name)) {
-      return isSwarmCoordinator || swarmRole === 'worker';
+      return isSwarmCoordinator || swarmRole === 'worker' || canLazyBootstrapSwarm;
     }
 
     const memoryEnabled = scope.memory_enabled !== false;
