@@ -7,11 +7,18 @@ import { dashboardSpeedSchema, dashboardUpdateSchema } from '../../contracts/src
 import { normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
   DashboardSpeed,
   DashboardQuota,
   DashboardUpdate,
   DashboardSnapshot,
 } from '../../contracts/src/dashboard.ts';
+import type { AutoCompactOption } from '../../agent-host/src/inference-options.ts';
+import {
+  estimateContextBreakdown,
+  type ContextBreakdownMemoryItem,
+  type ContextBreakdownToolItem,
+} from './context-breakdown.ts';
 import type { Conversations } from './conversations.ts';
 import type { TeamConversations } from './team-conversations.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
@@ -38,6 +45,40 @@ interface Ports {
   profile: (id: string) => ReturnType<AgentProfiles['get']>;
   initialContext?: (id:string) => {phase:NonNullable<DashboardSnapshot['context_phase']>;identity:string;
     reading?:{context:DashboardContext;observed_at:string;model?:string}} | undefined;
+  contextBreakdownHints?: (input: {
+    project_id: string;
+    conversation_id: string | null;
+    session_id: string | null;
+    agent_profile_id: string | null;
+    provider: DashboardUpdate['provider'];
+    configured_auto_compact?: AutoCompactOption | null;
+    native_auto_compact?: DashboardContextBreakdown['auto_compact'];
+  }) => {
+    system_prompt_tokens?: number;
+    system_tools_tokens?: number;
+    mcp_tools?: ContextBreakdownToolItem[];
+    mcp_instructions_tokens?: number;
+    skills?: { total: number; included: number; tokens: number };
+    memory_files?: ContextBreakdownMemoryItem[];
+    auto_compact?: DashboardContextBreakdown['auto_compact'];
+  } | undefined;
+  swarmMembers?: (input: {
+    project_id: string;
+    conversation_id?: string;
+    swarm_id?: string;
+  }) => {
+    swarm_id: string;
+    project_id: string;
+    members: Array<{
+      member_name: string;
+      role: 'coordinator' | 'worker';
+      member_state: string;
+      agent_profile_id: string;
+      provider: string;
+      model: string | null;
+      session_id: string | null;
+    }>;
+  } | null;
 }
 const emptyContext = (): DashboardSnapshot['context'] => ({
   used_tokens: null,
@@ -144,7 +185,7 @@ export class Dashboard {
       model_requests: false,
       metric_details_in_model_context: false,
       event_transport: 'dashboard.events',
-      context_details: false,
+      context_details: true,
       independent_quota_read: true,
     };
   }
@@ -634,7 +675,15 @@ export class Dashboard {
         const inheritedWindow = update.context.window_tokens === null && update.context.reason !== 'model_changed'
           ? previous?.value.window_tokens ?? null : null;
         const window = update.context.window_tokens ?? inheritedWindow;
+        const preservedBreakdown =
+          update.context.breakdown ??
+          (usable &&
+          update.context.reason !== 'model_changed' &&
+          !compactedContext(update.context.reason)
+            ? previous?.value.breakdown
+            : undefined);
         state.context = sample({ ...update.context, window_tokens: window,
+          ...(preservedBreakdown ? { breakdown: preservedBreakdown } : {}),
           ...(!usable && update.context.reason !== 'model_changed' && !compactedContext(update.context.reason) &&
             compactedContext(previous?.value.reason) ? { reason: previous!.value.reason } : {}),
           used_percent: update.context.used_tokens !== null && window !== null
@@ -762,8 +811,42 @@ export class Dashboard {
     let expectedModel: string | null | undefined;
     let conversation: ReturnType<Conversations['get']> | undefined;
     let teamConversation: ReturnType<TeamConversations['get']> | undefined;
+    let swarmId: string | null = null;
+    let swarmMemberName: string | null = null;
+    let swarmWorkerSelected = false;
     const members: DashboardSnapshot['members'] = [];
-    if (input.conversation_id) {
+    if (input.swarm_id) {
+      const swarmInfo = this.ports.swarmMembers?.({
+        project_id: input.project_id,
+        swarm_id: input.swarm_id,
+      });
+      if (!swarmInfo) fail('NOT_FOUND', 'Swarm not found.');
+      if (swarmInfo.project_id !== input.project_id)
+        fail('SCOPE_DENIED', 'Swarm belongs to another project.');
+      const chosenName = input.swarm_member_name!;
+      const chosen = swarmInfo.members.find((m) => m.member_name === chosenName);
+      if (!chosen) fail('NOT_FOUND', `Swarm member @${chosenName} not found.`);
+      swarmId = swarmInfo.swarm_id;
+      swarmMemberName = chosen.member_name;
+      swarmWorkerSelected = chosen.role === 'worker';
+      for (const m of swarmInfo.members) {
+        if (m.member_state === 'killed' && m.member_name !== chosen.member_name) continue;
+        members.push({
+          agent_profile_id: m.agent_profile_id,
+          name: m.member_name,
+          provider: m.provider,
+          session_id: m.session_id,
+          selected: m.member_name === chosen.member_name,
+          swarm_member_name: m.member_name,
+          role: m.role,
+          member_state: m.member_state,
+          model: m.model,
+        });
+      }
+      sessionId = chosen.session_id;
+      profileId = chosen.agent_profile_id;
+      expectedModel = chosen.model ?? null;
+    } else if (input.conversation_id) {
       const chat = this.ports.conversation(input.conversation_id);
       conversation = chat;
       if (chat.project_id !== input.project_id)
@@ -772,6 +855,42 @@ export class Dashboard {
       profileId = chat.agent_profile_id;
       expectedModel =
         chat.runtime_options.model ?? chat.agent_profile?.model ?? null;
+      const swarmInfo = this.ports.swarmMembers?.({
+        project_id: input.project_id,
+        conversation_id: input.conversation_id,
+      });
+      if (swarmInfo && swarmInfo.members.length > 0) {
+        swarmId = swarmInfo.swarm_id;
+        const requestedName = input.swarm_member_name ?? 'coordinator';
+        const chosen =
+          swarmInfo.members.find((m) => m.member_name === requestedName) ??
+          (input.swarm_member_name
+            ? fail('NOT_FOUND', `Swarm member @${input.swarm_member_name} not found.`)
+            : swarmInfo.members[0]);
+        swarmMemberName = chosen.member_name;
+        swarmWorkerSelected = chosen.role === 'worker';
+        for (const m of swarmInfo.members) {
+          if (m.member_state === 'killed' && m.member_name !== chosen.member_name) continue;
+          const resolvedSession =
+            m.role === 'coordinator' ? (m.session_id ?? sessionId) : m.session_id;
+          members.push({
+            agent_profile_id: m.agent_profile_id,
+            name: m.member_name,
+            provider: m.provider,
+            session_id: resolvedSession,
+            selected: m.member_name === chosen.member_name,
+            swarm_member_name: m.member_name,
+            role: m.role,
+            member_state: m.member_state,
+            model: m.model,
+          });
+        }
+        if (swarmWorkerSelected) {
+          sessionId = chosen.session_id;
+          profileId = chosen.agent_profile_id;
+          expectedModel = chosen.model ?? null;
+        }
+      }
     } else if (input.team_conversation_id) {
       const chat = this.ports.teamConversation(input.team_conversation_id);
       teamConversation = chat;
@@ -835,6 +954,7 @@ export class Dashboard {
       project_id: input.project_id,
       conversation_id: input.conversation_id ?? null,
       team_conversation_id: input.team_conversation_id ?? null,
+      ...(swarmId ? { swarm_id: swarmId, swarm_member_name: swarmMemberName } : {}),
       session_id: sessionId,
       agent_profile_id: profileId,
       provider,
@@ -845,7 +965,7 @@ export class Dashboard {
       speed: emptySpeed(),
       quota: emptyQuota(),
     };
-    if(input.conversation_id&&!session&&provider==='claude'){
+    if(input.conversation_id&&!swarmWorkerSelected&&!session&&provider==='claude'){
       const initial=this.ports.initialContext?.(input.conversation_id);
       // An uninitialized empty chat has its own identity as well. Returning to
       // it after discarding a process must clear any retained initial reading.
@@ -898,7 +1018,7 @@ export class Dashboard {
       snapshot.speed = emptySpeed();
       snapshot.model = expectedModel ?? null;
     }
-    if (input.conversation_id && session) {
+    if (input.conversation_id && !swarmWorkerSelected && session) {
       const explicitContextBoundary = ['model_changed'].includes(
         snapshot.context.reason ?? '',
       );
@@ -967,6 +1087,38 @@ export class Dashboard {
           now - Math.min(Date.parse(quota.received_at), Date.parse(quota.observed_at)) > 120000,
         shared: !!stored.quota_key,
       };
+    }
+    if (provider && snapshot.context.used_tokens !== null && snapshot.context.quality !== 'unavailable') {
+      const hints = this.ports.contextBreakdownHints?.({
+        project_id: input.project_id,
+        conversation_id: input.conversation_id ?? null,
+        session_id: sessionId,
+        agent_profile_id: profileId,
+        provider,
+        configured_auto_compact: conversation?.runtime_options.auto_compact ?? null,
+        native_auto_compact: snapshot.context.breakdown?.auto_compact,
+      });
+      if (snapshot.context.breakdown) {
+        if (hints?.auto_compact) {
+          snapshot.context = {
+            ...snapshot.context,
+            breakdown: {
+              ...snapshot.context.breakdown,
+              auto_compact: hints.auto_compact,
+            },
+          };
+        }
+      } else {
+        snapshot.context = {
+          ...snapshot.context,
+          breakdown: estimateContextBreakdown({
+            provider,
+            used_tokens: snapshot.context.used_tokens,
+            window_tokens: snapshot.context.window_tokens,
+            ...(hints ?? {}),
+          }),
+        };
+      }
     }
     this.snapshotContext.set(snapshot, {
       ...(conversation ? { conversation } : {}),

@@ -10,7 +10,7 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqliteDatabase } from '../../platform/src/sqlite.ts';
@@ -72,7 +72,13 @@ import { SwarmService } from './swarm-service.ts';
 const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
 import { refreshDshAgentConfiguration } from './agent-configuration-refresh.ts';
 import { selectLocalFile } from './file-picker.ts';
-import { InferenceOptionsStore } from '../../agent-host/src/inference-options.ts';
+import { InferenceOptionsStore, inferenceOptionsSchema, type AutoCompactOption } from '../../agent-host/src/inference-options.ts';
+import { AutoCompactController } from './auto-compact.ts';
+import {
+  estimateTokensForText,
+  type ContextBreakdownMemoryItem,
+  type ContextBreakdownToolItem,
+} from './context-breakdown.ts';
 import { AgentConnectionTests } from './agent-connection-tests.ts';
 import { Sessions } from './sessions.ts';
 import { NativeSubagents } from './native-subagents.ts';
@@ -409,6 +415,7 @@ export class Backend {
   sessions: Sessions;
   subagents: NativeSubagents;
   dashboard: Dashboard;
+  autoCompact: AutoCompactController;
   dashboardQuotas?: DashboardQuotas;
   usage: TokenUsageStore;
   readonly agentAccounts: AgentAccounts;
@@ -461,6 +468,172 @@ export class Backend {
       .prepare('SELECT sidecar_of FROM conversations WHERE id=?')
       .get(conversationId);
     return row != null && row.sidecar_of != null;
+  }
+  private sessionAutoCompactOption(sessionId: string | null): AutoCompactOption | null {
+    if (!sessionId) return null;
+    try {
+      const row = this.db
+        .prepare('SELECT inference_options_json FROM agent_sessions WHERE id=?')
+        .get(sessionId);
+      if (!row?.inference_options_json) return null;
+      const parsed = inferenceOptionsSchema.safeParse(JSON.parse(String(row.inference_options_json)));
+      return parsed.success ? (parsed.data.auto_compact ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+  private buildContextBreakdownHints(input: {
+    project_id: string;
+    conversation_id: string | null;
+    session_id: string | null;
+    agent_profile_id: string | null;
+    provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax';
+    configured_auto_compact?: AutoCompactOption | null;
+    native_auto_compact?: import('../../contracts/src/dashboard.ts').DashboardContextBreakdown['auto_compact'];
+  }) {
+    const mcpTools: ContextBreakdownToolItem[] = [
+      { server: 'crossnode', name: 'core_tools', tokens: 4400 },
+    ];
+    let skillsTotal = 0;
+    let skillsTokens = 0;
+    try {
+      const snapshot = input.session_id ? this.extensions.sessionSnapshot(input.session_id) : null;
+      const extensions = snapshot?.extensions ?? [];
+      for (const record of extensions) {
+        if (record.definition.kind === 'skill') {
+          skillsTotal++;
+          const desc = `${record.definition.metadata.name} ${record.definition.metadata.description ?? ''}`;
+          skillsTokens += Math.max(40, estimateTokensForText(desc));
+        } else if (record.definition.kind === 'mcp') {
+          mcpTools.push({
+            server: record.definition.name,
+            name: record.definition.id,
+            tokens: 450,
+            deferred: true,
+          });
+        }
+      }
+    } catch {
+      /* Extension metadata is advisory only. */
+    }
+    const memoryFiles: ContextBreakdownMemoryItem[] = [];
+    try {
+      if (this.preferences.get().memory_enabled) {
+        const memoryText = this.memoryStore.buildPromptContext({
+          project_id: input.project_id,
+          agent_profile_id: input.agent_profile_id ?? undefined,
+        });
+        if (memoryText) {
+          memoryFiles.push({
+            path: 'Crossnode Memory Index',
+            tokens: estimateTokensForText(memoryText),
+          });
+        }
+      }
+    } catch {
+      /* Memory metadata is advisory only. */
+    }
+    const runtimeLaunchedWith = this.sessionAutoCompactOption(input.session_id);
+    const hasActiveRuntime = input.conversation_id
+      ? this.sessions.conversationRuntimes.hasResident(input.conversation_id)
+      : false;
+    const autoCompact = input.conversation_id
+      ? this.autoCompact.describe({
+          conversationId: input.conversation_id,
+          provider: input.provider,
+          configured: input.configured_auto_compact,
+          runtimeLaunchedWith,
+          hasActiveRuntime,
+          nativeReported: input.native_auto_compact,
+        })
+      : input.native_auto_compact;
+    return {
+      mcp_tools: mcpTools,
+      ...(skillsTotal > 0 ? { skills: { total: skillsTotal, included: skillsTotal, tokens: skillsTokens } } : {}),
+      ...(memoryFiles.length > 0 ? { memory_files: memoryFiles } : {}),
+      ...(autoCompact ? { auto_compact: autoCompact } : {}),
+    };
+  }
+  private resolveSwarmDashboardMembers(query: {
+    project_id: string;
+    conversation_id?: string;
+    swarm_id?: string;
+  }) {
+    const swarm = query.swarm_id
+      ? this.swarmService.store.getSwarm(query.swarm_id)
+      : query.conversation_id
+        ? this.swarmService.store.findActiveSwarmForConversation(query.conversation_id)
+        : null;
+    if (!swarm) return null;
+    const rawMembers = this.swarmService.store.listMembers(swarm.id);
+    const members = rawMembers.map((member) => {
+      const latestRow = this.db
+        .prepare(
+          `SELECT session_id FROM swarm_member_sessions
+           WHERE swarm_id = ? AND member_name = ?
+           ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(swarm.id, member.name);
+      return {
+        member_name: member.name,
+        role: member.role,
+        member_state: member.member_state,
+        agent_profile_id: member.agent_profile_id,
+        provider: member.provider,
+        model: member.model ?? null,
+        session_id: latestRow?.session_id ? String(latestRow.session_id) : null,
+      };
+    });
+    return {
+      swarm_id: swarm.id,
+      project_id: swarm.project_id,
+      members,
+    };
+  }
+  private maybeTriggerHostAutoCompact(sessionId: string): void {
+    try {
+      const turnRow = this.db
+        .prepare('SELECT conversation_id, kind FROM conversation_turns WHERE id=?')
+        .get(sessionId);
+      if (!turnRow?.conversation_id) return;
+      const conversationId = String(turnRow.conversation_id);
+      if (this.isSidecarConversationId(conversationId)) return;
+      const conv = this.conversations.get(conversationId);
+      const sessionRow = this.db
+        .prepare('SELECT control, provider FROM agent_sessions WHERE id=?')
+        .get(sessionId);
+      const isCompactTurn = sessionRow?.control === 'compact' || turnRow.kind === 'compact';
+      const rawProvider = String(sessionRow?.provider ?? conv.agent_profile?.provider ?? '');
+      const provider =
+        rawProvider === 'codex' ||
+        rawProvider === 'claude' ||
+        rawProvider === 'dsh' ||
+        rawProvider === 'antigravity' ||
+        rawProvider === 'minimax'
+          ? rawProvider
+          : null;
+      const snap = this.dashboard.get({ project_id: conv.project_id, conversation_id: conversationId });
+      const isIdle =
+        !conv.active_session_id &&
+        !this.conversations.interjections.hasOutstanding(conversationId);
+      const runtimeLaunchedWith = this.sessionAutoCompactOption(sessionId);
+      const hasActiveRuntime = this.sessions.conversationRuntimes.hasResident(conversationId);
+      void this.autoCompact
+        .onTurnSucceeded({
+          conversationId,
+          sessionId,
+          provider,
+          configured: conv.runtime_options.auto_compact ?? null,
+          runtimeLaunchedWith,
+          hasActiveRuntime,
+          usedTokens: snap.context.used_tokens,
+          isCompactTurn,
+          isIdle,
+        })
+        .catch(() => {});
+    } catch {
+      /* Auto-compact check must never disrupt turn completion. */
+    }
   }
   private reconcileSettledDurableRuntimes(nodeId:string){
     if(this.closing||nodeId==='local'||this.settledRetirements.has(nodeId))return;
@@ -1561,12 +1734,27 @@ export class Backend {
       this.dashboardQuotas?.peekCachedQuota(profile) ?? Promise.resolve(null);
     this.conversations.verifyQuotaAfterReset = (profile, resetsAtMs) =>
       this.dashboardQuotas?.verifyQuotaAfterReset(profile, resetsAtMs) ?? Promise.resolve({ status: 'clear' });
+    this.autoCompact = new AutoCompactController({
+      triggerCompact: async ({ conversation_id, idempotency_key }) => {
+        if (this.closing) return;
+        const conv = this.conversations.get(conversation_id);
+        if (conv.active_session_id) return;
+        await this.conversations.compact({
+          conversation_id,
+          id: `auto_compact_${randomUUID().slice(0, 12)}`,
+          expected_revision: conv.revision,
+          idempotency_key,
+        });
+      },
+    });
     this.dashboard = new Dashboard(this.db, {
       project: (id) => this.project(id),
       conversation: (id) => this.conversations.get(id),
       teamConversation: (id) => this.teamConversations.get(id),
       profile: (id) => this.agentProfiles.get(id),
       initialContext: (id) => this.sessions.conversationRuntimes.initialConversationContext(id),
+      contextBreakdownHints: (hintInput) => this.buildContextBreakdownHints(hintInput),
+      swarmMembers: (query) => this.resolveSwarmDashboardMembers(query),
     });
     if (options.allowQuotaReads !== false)
       this.dashboardQuotas = new DashboardQuotas(
@@ -1605,10 +1793,21 @@ export class Backend {
       if (!this.closing) {
         const receivedAt = new Date().toISOString();
         const observed = this.dashboard.observe(id, update, receivedAt);
+        const parsed = dashboardUpdateSchema.safeParse(update);
         if (observed && this.dashboardQuotas) {
-          const parsed = dashboardUpdateSchema.safeParse(update);
           if (parsed.success && parsed.data.quota?.windows.length) {
             void this.dashboardQuotas.observeNative(id, parsed.data, receivedAt).catch(() => {});
+          }
+        }
+        if (parsed.success && typeof parsed.data.context?.used_tokens === 'number') {
+          const turnRow = this.db
+            .prepare('SELECT conversation_id FROM conversation_turns WHERE id=?')
+            .get(id);
+          if (turnRow?.conversation_id) {
+            this.autoCompact.observePostCompactUsage(
+              String(turnRow.conversation_id),
+              parsed.data.context.used_tokens,
+            );
           }
         }
         try {
@@ -1661,6 +1860,9 @@ export class Backend {
       this.conversations.observe(id, kind, payload);
       if (kind === 'session.succeeded' || kind === 'session.failed') {
         this.historySearch?.enqueueTurn(id);
+      }
+      if (kind === 'session.succeeded' && !this.closing) {
+        this.maybeTriggerHostAutoCompact(id);
       }
       this.conversationCalls.observeSession(id, kind);
       this.conversationSideQuestions.observeSession(id, kind);

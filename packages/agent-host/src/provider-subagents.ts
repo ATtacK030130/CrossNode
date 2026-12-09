@@ -363,7 +363,9 @@ export class ProviderSubagents {
     if (event.method === 'item/completed' && item?.type === 'agentMessage' && typeof item.text === 'string') this.output(child, string(item.id) ?? 'message', item.text);
     if (event.method === 'item/started' && item && item.type !== 'reasoning' && item.type !== 'agentMessage')
       this.update(child.native_id, { activity: string(item.tool) ?? string(item.name) ?? item.type });
-    if (!event.method?.includes('reasoning')) this.detail(child, event);
+    if (!event.method?.includes('reasoning') || (event.method === 'item/completed' && item?.type === 'reasoning')) {
+      this.detail(child, event);
+    }
     return true;
   }
 

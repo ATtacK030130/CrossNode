@@ -12,6 +12,7 @@ import type { AgentImageInput } from './image-input.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
 import { OutputImageCollector } from './output-images.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
 import type { NativeControls, NativeApprovalHandler } from './native-controls.ts';
 import { normalizeNativeQuestions, type NativeUserInputHandler } from './native-user-input.ts';
@@ -181,6 +182,7 @@ export async function prepareDshProfile(options: {
   bootstrapModules?: DshProfileBootstrap;
   swarm?: SwarmRuntimeControls;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
 }): Promise<{ profile: string; home: string; bootstrap?: string; release: () => Promise<void> }> {
   if (options.swarm && options.controlModules) {
     options = {
@@ -302,7 +304,11 @@ export async function prepareDshProfile(options: {
         }),
         {flag:'wx', mode:0o600},
       );
-      await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction), {flag:'wx', mode:0o600});
+      const dshThreshold =
+        options.autoCompact?.mode === 'window' && typeof options.autoCompact.window_tokens === 'number'
+          ? options.autoCompact.window_tokens
+          : null;
+      await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction, dshThreshold), {flag:'wx', mode:0o600});
     }
     const row = (id: string, name: string, config?: Record<string, unknown>) => ({
       id,
@@ -522,6 +528,7 @@ export interface DshRuntimeOptions {
   modelProvider?: string;
   reasoningEffort?: string;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
   resume?: string;
   fork?: NativeForkSpec;
   dsh: DshConfiguration;
@@ -563,7 +570,7 @@ export interface DshRuntime {
   interject(input: NativeInterjectionInput): Promise<NativeInterjectionResult>;
   stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
   controlGoal(action:'pause'|'clear', signal?:AbortSignal): Promise<void>;
-  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: SubagentPolicy }, signal: AbortSignal): Promise<boolean>;
+  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: SubagentPolicy; autoCompact?: AutoCompactOption }, signal: AbortSignal): Promise<boolean>;
   readonly configuration: {
     provider: 'dsh';
     model: string;
@@ -1272,11 +1279,19 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         if (settings.reasoningEffort !== undefined && settings.reasoningEffort !== reasoningEffort) return false;
         const nextPolicy: SubagentPolicy =
           options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(settings.subagentPolicy);
-        if (nextPolicy === currentSubagentPolicy) return true;
-        if (initialized?.crossnodeControls?.version !== 1) return false;
-        const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
-        if (receipt?.policy !== nextPolicy) return false;
-        currentSubagentPolicy = nextPolicy;
+        const nextThreshold =
+          settings.autoCompact?.mode === 'window' && typeof settings.autoCompact.window_tokens === 'number'
+            ? Math.round(settings.autoCompact.window_tokens)
+            : null;
+        if (nextPolicy !== currentSubagentPolicy) {
+          if (initialized?.crossnodeControls?.version !== 1) return false;
+          const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
+          if (receipt?.policy !== nextPolicy) return false;
+          currentSubagentPolicy = nextPolicy;
+        }
+        if (settings.autoCompact !== undefined && initialized?.crossnodeControls?.version === 1) {
+          await rpc('crossnode/setAutoCompact', { threshold_tokens: nextThreshold }, 8000).catch(() => {});
+        }
         return true;
       },
       async prompt(turn) {

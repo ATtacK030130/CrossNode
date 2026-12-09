@@ -7,8 +7,15 @@ export const dashboardTargetSchema = z.object({
     team_conversation_id: id.optional(),
     session_id: id.optional(),
     agent_profile_id: id.optional(),
-  }).strict().refine(p => [p.conversation_id, p.team_conversation_id, p.session_id].filter(Boolean).length === 1,
-    'Choose exactly one conversation, team conversation, or session.');
+    swarm_id: id.optional(),
+    swarm_member_name: z.string().min(1).max(64).optional(),
+  }).strict().refine(
+    p => [p.conversation_id, p.team_conversation_id, p.session_id, p.swarm_id].filter(Boolean).length === 1,
+    'Choose exactly one conversation, team conversation, swarm, or session.',
+  ).refine(
+    p => !p.swarm_id || !!p.swarm_member_name,
+    'swarm_member_name is required when targeting a swarm.',
+  );
 
 export const dashboardProcedures = {
   'dashboard.get': dashboardTargetSchema,

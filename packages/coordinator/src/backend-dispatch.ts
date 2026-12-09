@@ -858,6 +858,12 @@ export async function dispatchManagementProcedure(
       }
     }
     const updated = backend.conversations.update(p);
+    if (p.runtime_options !== undefined) {
+      backend.autoCompact.onOptionsChanged(
+        p.conversation_id,
+        updated.runtime_options.auto_compact ?? null,
+      );
+    }
     if (
       p.settings &&
       (canonical(updated.settings.disabled_extension_ids) !==
@@ -893,6 +899,7 @@ export async function dispatchManagementProcedure(
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     await backend.refreshOwnerConversationConfiguration(p);
+    backend.autoCompact.onManualCompact(p.conversation_id);
     return backend.conversations.compact(p);
   }
   if (method === 'conversations.calls.list') return backend.conversationCalls.list(p);

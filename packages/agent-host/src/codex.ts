@@ -15,6 +15,7 @@ import { imageLimitsForProvider, validateNativeImageInputs } from './image-input
 import { OutputImageCollector } from './output-images.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import type { NativeControls, NativeApprovalHandler } from './native-controls.ts';
 import {prepareCodexPermissionsApproval, denyCodexPermissionsApproval} from './codex-permission-approval.ts';
 import { normalizeNativeQuestions, nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
@@ -168,6 +169,7 @@ export interface CodexRuntimeOptions {
   model?: string;
   reasoningEffort?: string;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
   webSearch?: 'disabled' | 'cached' | 'live';
   env?: NodeJS.ProcessEnv;
   nativeConfig?: NativeConfig;
@@ -1226,6 +1228,13 @@ async function createRuntime(
     if (typeof read.config?.service_tier === 'string') configuredServiceTier = read.config.service_tier;
     const config: Record<string, unknown> = { ...overrides };
     if (options.reasoningEffort) config.model_reasoning_effort = options.reasoningEffort;
+    if (
+      options.autoCompact?.mode === 'window' &&
+      typeof options.autoCompact.window_tokens === 'number' &&
+      options.autoCompact.window_tokens >= 16_000
+    ) {
+      config.model_auto_compact_token_limit = Math.round(options.autoCompact.window_tokens);
+    }
     if (!options.nativeControls) {
       for (const name of Object.keys(read.config?.mcp_servers ?? {}))
         config['mcp_servers.' + name + '.enabled'] = false;

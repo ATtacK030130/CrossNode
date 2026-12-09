@@ -139,6 +139,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
                 input.provider === 'codex'
                   ? (input.runtime.subagent_policy === 'off' ? 'off' : 'enabled')
                   : undefined,
+              auto_compact: undefined,
             }
           : input.runtime,
         metadata,

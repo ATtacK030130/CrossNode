@@ -676,6 +676,9 @@ export class ConversationRuntimes {
     this.onDurableRuntimeRetired?.(candidate.record);
     return true;
   }
+  hasResident(conversationId: string): boolean {
+    return this.entries.get(conversationId)?.alive === true;
+  }
   nodeResidentCapacity(nodeId: string): number {
     if (nodeId === 'local') return this.capacity;
     const mem = this.nodeMemoryBytes?.(nodeId);

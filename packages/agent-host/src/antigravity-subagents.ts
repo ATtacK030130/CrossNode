@@ -1432,6 +1432,31 @@ export class AntigravitySubagentTracker {
     }
 
     if (stepType === 'PLANNER_RESPONSE') {
+      const rawThought = step.thinking ?? step.thought ?? step.reasoning;
+      const thoughtText =
+        typeof rawThought === 'string'
+          ? cleanText(rawThought, 16000)
+          : Array.isArray(rawThought)
+            ? cleanText(
+                rawThought
+                  .map((part) =>
+                    typeof part === 'string'
+                      ? part
+                      : record(part) && typeof part.text === 'string'
+                        ? part.text
+                        : '',
+                  )
+                  .filter(Boolean)
+                  .join('\n'),
+                16000,
+              )
+            : undefined;
+      if (thoughtText) {
+        this.emitChildAcpUpdate(child, {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: thoughtText },
+        });
+      }
       const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls.filter(record) : [];
       if (toolCalls.length > 0) {
         for (let i = 0; i < toolCalls.length; i++) {

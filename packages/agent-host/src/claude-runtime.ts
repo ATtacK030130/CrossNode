@@ -13,6 +13,7 @@ import {ElicitationCompletions} from '../../contracts/src/elicitation-completion
 import { claudeImageMessage, imageLimitsForProvider } from './image-input.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
 import { inspectNativeConfiguration } from './native-config.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
@@ -56,6 +57,7 @@ export interface ClaudeRuntimeOptions {
   model?: string;
   reasoningEffort?: string;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
   webSearch?: 'disabled' | 'live';
   /** Deprecated compatibility field; ordinary executions ignore this limit. */
   maxTurns?: number;
@@ -210,7 +212,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   options.progress?.('starting_cli');
   options.signal?.throwIfAborted();
   if(nativeFork)await assertClaudeNativeForkSource(nativeFork,options.signal);
-  const launchEnvironment = { ...environment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: environment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
+  const launchEnvironment: NodeJS.ProcessEnv = { ...environment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: environment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
     // Print mode hides the checklist tools by default (verified on CLI 2.1.311). TodoWrite sends
     // the whole list on every update, which the workbench shows as the agent's plan; the Task*
     // tools that replace it when tasks are enabled only send increments.
@@ -220,6 +222,17 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
     CLAUDE_CODE_ENTRYPOINT: environment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
+  if (options.autoCompact?.mode === 'off') {
+    launchEnvironment.DISABLE_AUTO_COMPACT = '1';
+    delete launchEnvironment.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  } else if (
+    options.autoCompact?.mode === 'window' &&
+    typeof options.autoCompact.window_tokens === 'number' &&
+    options.autoCompact.window_tokens >= 16_000
+  ) {
+    launchEnvironment.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(Math.round(options.autoCompact.window_tokens));
+    delete launchEnvironment.DISABLE_AUTO_COMPACT;
+  }
   const child:ClaudeRuntimeTransport = transportFactory ? await transportFactory({executable:resolved.executable,
     args:[...(options.executableArgs??[]),...spec.args],cwd:options.cwd,env:launchEnvironment}) : spawn(resolved.executable, [...(options.executableArgs ?? []), ...spec.args], {
     cwd: options.cwd,

@@ -2208,6 +2208,23 @@ export class Sessions {
         { ...effective, revision, created_at, updated_at, archived_at },
         this.nodes,
       );
+      if (options?.auto_compact) {
+        const autoCompactRuntime = { ...agentProfile.runtime, auto_compact: options.auto_compact };
+        const autoCompactBinding = {
+          provider: agentProfile.provider,
+          node_id: agentProfile.node_id,
+          node_runtime_hash: agentProfile.node_runtime_hash,
+          executable: agentProfile.executable,
+          executable_args: agentProfile.executable_args,
+          model: agentProfile.model,
+          runtime: autoCompactRuntime,
+        };
+        agentProfile = {
+          ...agentProfile,
+          runtime: autoCompactRuntime,
+          runtime_hash: hash(canonical(autoCompactBinding)),
+        };
+      }
       if (task.swarm_controls) {
         const swarmRuntime = { ...agentProfile.runtime, swarm: task.swarm_controls };
         const swarmBinding = {

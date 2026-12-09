@@ -4,12 +4,69 @@ const count = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const percent = z.number().finite().min(0).max(100);
 const timestamp = z.string().datetime({ offset: true });
 export const dashboardQuality = z.enum(['reported', 'estimated', 'unavailable']);
+export const dashboardContextCategoryIdSchema = z.enum([
+  'system_prompt',
+  'system_tools',
+  'mcp_tools',
+  'mcp_instructions',
+  'skills',
+  'memory',
+  'messages',
+  'autocompact_buffer',
+  'free',
+  'deferred_mcp_tools',
+  'deferred_system_tools',
+  'other',
+]);
+export const dashboardContextCategorySchema = z.object({
+  id: dashboardContextCategoryIdSchema,
+  label: z.string().max(120).optional(),
+  tokens: count,
+  kind: z.enum(['used', 'free', 'buffer', 'deferred']),
+  quality: z.enum(['reported', 'estimated']),
+}).strict();
+export const dashboardContextBreakdownSchema = z.object({
+  basis: z.enum(['native', 'estimated']),
+  categories: z.array(dashboardContextCategorySchema).max(32),
+  details: z.object({
+    mcp_tools: z.array(z.object({
+      server: z.string().max(120),
+      name: z.string().max(160),
+      tokens: count,
+      deferred: z.boolean().optional(),
+    }).strict()).max(128).optional(),
+    memory_files: z.array(z.object({
+      path: z.string().max(400),
+      tokens: count,
+    }).strict()).max(64).optional(),
+    skills: z.object({
+      total: count,
+      included: count,
+      tokens: count,
+    }).strict().optional(),
+    message_breakdown: z.object({
+      tool_call_tokens: count,
+      tool_result_tokens: count,
+      attachment_tokens: count,
+      assistant_tokens: count,
+      user_tokens: count,
+    }).strict().optional(),
+  }).strict().optional(),
+  auto_compact: z.object({
+    enabled: z.boolean(),
+    threshold_tokens: count.nullable(),
+    source: z.enum(['native', 'host']),
+    ineffective: z.boolean().optional(),
+    pending_restart: z.boolean().optional(),
+  }).strict().optional(),
+}).strict();
 export const dashboardContextSchema = z.object({
   used_tokens: count.nullable(),
   window_tokens: count.positive().nullable(),
   used_percent: percent.nullable(),
   quality: dashboardQuality,
   reason: z.enum(['not_reported', 'compacting', 'compacted', 'model_changed', 'unsupported']).optional(),
+  breakdown: dashboardContextBreakdownSchema.optional(),
 }).strict();
 export const dashboardSpeedSchema = z.object({
   tokens_per_second: count.nullable(),
@@ -95,6 +152,9 @@ export const dashboardUpdateSchema = z.object({
   usage: dashboardUsageSchema.optional(),
 }).strict();
 export type DashboardUpdate = z.infer<typeof dashboardUpdateSchema>;
+export type DashboardContextCategoryId = z.infer<typeof dashboardContextCategoryIdSchema>;
+export type DashboardContextCategory = z.infer<typeof dashboardContextCategorySchema>;
+export type DashboardContextBreakdown = z.infer<typeof dashboardContextBreakdownSchema>;
 export type DashboardContext = z.infer<typeof dashboardContextSchema>;
 export type DashboardSpeed = z.infer<typeof dashboardSpeedSchema>;
 export type DashboardQuota = z.infer<typeof dashboardQuotaSchema>;
@@ -107,6 +167,8 @@ export interface DashboardSnapshot {
   project_id: string;
   conversation_id: string | null;
   team_conversation_id: string | null;
+  swarm_id?: string | null;
+  swarm_member_name?: string | null;
   session_id: string | null;
   agent_profile_id: string | null;
   provider: DashboardUpdate['provider'] | null;
@@ -122,6 +184,10 @@ export interface DashboardSnapshot {
     provider: string;
     session_id: string | null;
     selected: boolean;
+    swarm_member_name?: string;
+    role?: 'coordinator' | 'worker';
+    member_state?: string;
+    model?: string | null;
   }>;
   context: DashboardContext & Observation;
   speed: DashboardSpeed & Observation;
