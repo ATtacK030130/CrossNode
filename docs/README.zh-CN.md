@@ -133,16 +133,16 @@
 
 ### 方式二 · macOS 预览版（Apple Silicon `arm64` & Intel `x64`，macOS 13.5+）
 
-前往 [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest) 下载对应架构的压缩包——M 芯片 Mac 选择 `Crossnode_<version>_arm64.app.zip`，Intel Mac 选择 `Crossnode_<version>_x64.app.zip`——解压后将 `Crossnode.app` 拖入 `/Applications` 目录。
+从构建产物或已提供 DMG 的 [**Releases**](https://github.com/ATtacK030130/CrossNode/releases) 下载对应架构的磁盘映像：M 芯片 Mac 选 `Crossnode_<version>_arm64.dmg`，Intel Mac 选 `Crossnode_<version>_x64.dmg`。打开映像后，将 `Crossnode.app` 拖到「应用程序」。旧版本仍可能提供 `.app.zip` 压缩包。
 
 > [!WARNING]
-> **macOS 首次打开提示“不受信任”或“已损坏”说明：** 当前 macOS 预览版仅使用 **ad-hoc 临时签名**，尚未进行 Apple Developer ID 公证。浏览器下载解压后会自带隔离属性，首次双击若提示 **“Apple 无法验证 / 不受信任”** 或 **“Crossnode 已损坏，无法打开”** 均属正常 Gatekeeper 拦截，并非文件损坏。请使用以下任一方式**仅放行本应用**（切勿全局关闭 Gatekeeper）：
+> **macOS 首次打开提示“不受信任”或“已损坏”说明：** 当前 macOS 预览版仅使用 **ad-hoc 临时签名**，尚未进行 Apple Developer ID 公证。浏览器下载的磁盘映像可能带有隔离属性，首次双击若提示 **“Apple 无法验证 / 不受信任”** 或 **“Crossnode 已损坏，无法打开”** 均属正常 Gatekeeper 拦截，并非文件损坏。请使用以下任一方式**仅放行本应用**（切勿全局关闭 Gatekeeper）：
 >
 > 1. **终端一行命令（推荐，遇到 macOS 15 Sequoia 及更新系统的“已损坏”提示时请直接用此方式）：**
 >    ```sh
 >    xattr -dr com.apple.quarantine /Applications/Crossnode.app
 >    ```
->    （若未移入 `/Applications`，将路径替换为实际解压路径，如 `~/Downloads/Crossnode.app`。）
+>    （若未移入 `/Applications`，将路径替换为实际安装路径，如 `~/Downloads/Crossnode.app`。）
 > 2. **系统设置放行：** 先双击 `Crossnode.app` 一次触发提示 → 打开 **系统设置 → 隐私与安全性** → 滚到底部安全性区域点击 **“仍要打开”** 并输入密码确认。
 >
 > 更多说明详见 [macOS 适配与体验指南](./MACOS.md)。
@@ -226,7 +226,7 @@ npm test
 | `npm run build:desktop` | 构建桌面 Host（`dist/native/workbench-host.mjs`）与 Tauri 2 桌面壳 |
 | `npm run doctor` | 检查本机运行时与工具链就绪状态 |
 | `npm run smoke:desktop` | 在 Windows 或 macOS 上执行隔离桌面冒烟验证 |
-| `npm run build:macos` | 为当前 Mac 架构构建实验性 ad-hoc 签名 `.app.zip` |
+| `npm run build:macos` | 为当前 Mac 架构构建包含 ad-hoc 签名应用的实验性 `.dmg` |
 | `npm run contracts` | 重新生成工具与 API 契约产物 |
 
 > 修改前端后重新执行 `build:workbench`；修改后端/宿主代码后请重新执行 `build:desktop`（及按需 `build:native` / `build:remote`）并重启桌面端生效。
