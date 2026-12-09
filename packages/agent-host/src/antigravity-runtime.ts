@@ -342,6 +342,111 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
   return { ...source, ...linuxAuthEnv, ...network, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: localappdata, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
 }
 
+/** Host-trusted env flag injected only on Antigravity's owned Crossnode bridge launch path. */
+export const ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV = 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD';
+
+const normalizeMcpPrefixName = (name: string): string =>
+  name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+
+const mcpCollisionKeys = (name: string): string[] => {
+  const trimmed = name.trim().toLowerCase();
+  if (!trimmed) return [];
+  const underscored = trimmed.replace(/[^a-z0-9_]/g, '_');
+  const compact = trimmed.replace(/[^a-z0-9]/g, '');
+  return compact && compact !== underscored ? [underscored, compact] : [underscored];
+};
+
+function hasMcpNameOrPrefixCollision(externalName: string, ownedServerNames: readonly string[]): boolean {
+  const extKeys = mcpCollisionKeys(externalName);
+  const extPrefix = normalizeMcpPrefixName(externalName);
+  if (!extPrefix) return false;
+  for (const owned of ownedServerNames) {
+    const ownedKeys = mcpCollisionKeys(owned);
+    if (extKeys.some((k) => ownedKeys.includes(k))) return true;
+    const ownedPrefix = normalizeMcpPrefixName(owned);
+    if (!ownedPrefix) continue;
+    // PreToolUse authorizes eager MCP tools by `mcp_<owned>_` prefix, so an external
+    // server named `<owned>_*` (or `<owned>-*`) would inherit that prefix allowlist.
+    if (extPrefix.startsWith(ownedPrefix + '_') || ownedPrefix.startsWith(extPrefix + '_')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function inspectMcpConfigFile(filePath: string): Promise<string[]> {
+  let stat;
+  try {
+    stat = await fs.lstat(filePath);
+  } catch {
+    return [];
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 512 * 1024) {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await fs.readFile(filePath, 'utf8'));
+  } catch {
+    return [];
+  }
+  if (!record(parsed) || !record(parsed.mcpServers)) return [];
+  const enabled: string[] = [];
+  for (const [name, entry] of Object.entries(parsed.mcpServers)) {
+    if (!record(entry) || entry.disabled === true) continue;
+    enabled.push(name);
+  }
+  return enabled;
+}
+
+/**
+ * Guardrail verified against agy 1.5.25: a colliding `crossnode` (or `crossnode_*`)
+ * entry in user/workspace/plugin MCP config shadows Crossnode's ACP-provided bridge
+ * or inherits its `mcp_<owned>_` allowlist prefix. Block only colliding names;
+ * unrelated user MCP servers are allowed without blocking Swarm/Plan/Read-only.
+ */
+export async function assertAntigravityMcpIsolation(options: {
+  geminiDir: string;
+  cwd: string;
+  ownedServerNames: readonly string[];
+}): Promise<void> {
+  const candidates: Array<{ label: string; filePath: string }> = [
+    { label: 'global config', filePath: path.join(options.geminiDir, 'config', 'mcp_config.json') },
+    { label: 'workspace .agents config', filePath: path.join(options.cwd, '.agents', 'mcp_config.json') },
+    { label: 'workspace .gemini config', filePath: path.join(options.cwd, '.gemini', 'mcp_config.json') },
+  ];
+  const pluginRoots: Array<{ labelPrefix: string; root: string }> = [
+    { labelPrefix: 'global plugin', root: path.join(options.geminiDir, 'config', 'plugins') },
+    { labelPrefix: 'workspace plugin', root: path.join(options.cwd, '.agents', 'plugins') },
+  ];
+  for (const { labelPrefix, root } of pluginRoots) {
+    try {
+      const entries = await fs.readdir(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const pluginDir = path.join(root, entry.name);
+        for (const manifest of ['.mcp.json', 'mcp_config.json', 'mcp.json', 'plugin.json']) {
+          candidates.push({ label: `${labelPrefix} "${entry.name}"`, filePath: path.join(pluginDir, manifest) });
+        }
+      }
+    } catch {
+      // Missing or unreadable plugin directory is non-fatal.
+    }
+  }
+
+  for (const candidate of candidates) {
+    const enabled = await inspectMcpConfigFile(candidate.filePath);
+    if (!enabled.length) continue;
+    const collisions = enabled.filter((name) => hasMcpNameOrPrefixCollision(name, options.ownedServerNames));
+    if (collisions.length > 0) {
+      throw error(
+        'ANTIGRAVITY_MCP_CONFLICT',
+        `Antigravity ${candidate.label} (${candidate.filePath}) defines an enabled MCP server colliding with Crossnode's owned bridge (${collisions.join(', ')}). Disable it or configure a dedicated gemini_dir for Crossnode.`,
+      );
+    }
+  }
+}
+
 /** Convert only the owned stdio bridge config; arbitrary HTTP/MCP auth is not inferred. */
 async function servers(options: AntigravityRuntimeOptions): Promise<AntigravityMcpServer[]> {
   if (options.mcpServers) return options.mcpServers;
@@ -353,8 +458,15 @@ async function servers(options: AntigravityRuntimeOptions): Promise<AntigravityM
       !server.args.every(item => typeof item === 'string') || (server.env !== undefined &&
       (!record(server.env) || !Object.values(server.env).every(item => typeof item === 'string'))))
       throw error('INVALID_CONFIG', 'Antigravity requires an explicit stdio MCP launch configuration.');
+    const rawEnv: Record<string, string> = {};
+    for (const [envName, envValue] of Object.entries(server.env ?? {})) {
+      rawEnv[envName] = envValue as string;
+    }
+    if (typeof rawEnv.CROSSNODE_BRIDGE_CONFIG === 'string' && rawEnv.CROSSNODE_BRIDGE_CONFIG.length > 0) {
+      rawEnv[ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV] = '1';
+    }
     return { name, command: server.command, args: server.args as string[],
-      env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value: value as string })) };
+      env: Object.entries(rawEnv).map(([envName, envValue]) => ({ name: envName, value: envValue })) };
   });
 }
 
@@ -463,6 +575,11 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
   if (options.resume !== undefined && !id(options.resume)) throw error('INVALID_CONFIG', 'Invalid Antigravity session identity.');
   const mcpServers = await servers(options);
   const policy = await prepareAntigravityCrossnodePolicy(options);
+  await assertAntigravityMcpIsolation({
+    geminiDir: policy.geminiDir,
+    cwd: options.cwd,
+    ownedServerNames: mcpServers.map(server => server.name),
+  });
   const environment = await prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env, {}, { policy });
   await prepareAntigravityCrossnodeHook(options.cwd, mcpServers.map(server => server.name), {
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,

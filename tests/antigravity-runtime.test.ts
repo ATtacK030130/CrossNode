@@ -478,10 +478,18 @@ test('ACP owned app policy migrates legacy Crossnode strict config, installs fai
 
 test('ACP MCP config converts stdio env without leaking or altering values', async t => {
   const f = await fixture(t), config = path.join(f.directory, 'mcp.json');
-  await fs.writeFile(config, JSON.stringify({ mcpServers: { crossnode: { command: process.execPath, args: ['owned-bridge'], env: { CROSSNODE_BRIDGE_CONFIG: 'owned-path' } } } }));
+  await fs.writeFile(config, JSON.stringify({ mcpServers: {
+    crossnode: { command: process.execPath, args: ['owned-bridge'], env: { CROSSNODE_BRIDGE_CONFIG: 'owned-path' } },
+    plain: { command: process.execPath, args: ['plain-bridge'], env: { FOO: 'bar' } },
+  } }));
   const runtime = await createAntigravityRuntime({ ...f.options, mcpConfig: config });
-  try { await runtime.prompt(input()); assert.deepEqual((await f.wire()).find(frame => frame.method === 'session/new')?.params.mcpServers,
-    [{ name: 'crossnode', command: process.execPath, args: ['owned-bridge'], env: [{ name: 'CROSSNODE_BRIDGE_CONFIG', value: 'owned-path' }] }]); }
+  try { await runtime.prompt(input()); assert.deepEqual((await f.wire()).find(frame => frame.method === 'session/new')?.params.mcpServers, [
+    { name: 'crossnode', command: process.execPath, args: ['owned-bridge'], env: [
+      { name: 'CROSSNODE_BRIDGE_CONFIG', value: 'owned-path' },
+      { name: 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD', value: '1' },
+    ] },
+    { name: 'plain', command: process.execPath, args: ['plain-bridge'], env: [{ name: 'FOO', value: 'bar' }] },
+  ]); }
   finally { await runtime.close(); }
 });
 

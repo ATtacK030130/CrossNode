@@ -7,6 +7,7 @@ import {
   toolNames,
   agentToolSchemas,
   publicError,
+  CrossnodeError,
   SWARM_MUTATING_TOOL_NAMES,
   HISTORY_MEMORY_MUTATING_TOOL_NAMES,
 } from '../../contracts/src/index.ts';
@@ -16,6 +17,13 @@ import { toolMcpResult, mediaToolDescriptions } from './content.ts';
 import { replyLanguagePolicy } from '../../contracts/src/context-policy.ts';
 import {ScopedExtensionTools} from './scoped-extension-tools.ts';
 import {extensionToolPrefix} from './extension-tool-catalog.ts';
+import {
+  BridgeToolDiagnosticError,
+  buildToolInputError,
+  buildUnknownToolError,
+  decorateToolsForClient,
+  shouldDecorateAntigravityAlwaysLoad,
+} from './tool-diagnostics.ts';
 import type {ToolName} from '../../contracts/src/index.ts';
 
 const descriptions: Record<string, string> = {
@@ -215,18 +223,64 @@ try {
         },
       });
   }
+  const definitionsByName = new Map<string, Tool>(definitions.map((tool) => [tool.name, tool]));
+  const antigravityAlwaysLoad = shouldDecorateAntigravityAlwaysLoad(process.env);
+  const formatTools = (tools: readonly Tool[]) =>
+    decorateToolsForClient(tools, { antigravityAlwaysLoad });
+
   server.setRequestHandler(ListToolsRequestSchema,async(_request,extra)=>{
-    try{const discovered=await extensions.discover(extra.signal);const allowed=discovered.allowedBuiltinTools?new Set(discovered.allowedBuiltinTools):null;const builtins=allowed?definitions.filter(tool=>allowed.has(tool.name)):definitions;return {tools:[...builtins,...discovered.tools]};}
-    catch{
-      // Optional schema discovery must not break the original tool channel or
-      // turn a transport failure into a permanently cached empty capability.
-      return {tools:definitions.map(tool=>tool.name==='mcp_call'?{...tool,description:tool.description+
-        ' Exact extension definitions are temporarily unavailable; use extensions_list to read the current authorized catalog.'}:tool)};
+    try{
+      const discovered=await extensions.discover(extra.signal);
+      if(localGate&&discovered.active!==true){
+        // On Antigravity managed path, never advertise parked or prior-turn tools
+        // with alwaysLoad; wait for the active turn's list_changed refresh.
+        if(antigravityAlwaysLoad){
+          return {tools:[]};
+        }
+        const allowed=discovered.allowedBuiltinTools?new Set(discovered.allowedBuiltinTools):null;
+        const builtins=allowed?definitions.filter(tool=>allowed.has(tool.name)):definitions;
+        return {tools:[...builtins,...discovered.tools]};
+      }
+      if(discovered.allowedBuiltinTools!==undefined){
+        const allowed=new Set(discovered.allowedBuiltinTools);
+        const builtins=definitions.filter(tool=>allowed.has(tool.name));
+        return {tools:formatTools([...builtins,...discovered.tools])};
+      }
+      if(discovered.unscopedBuiltinTools===true){
+        return {tools:formatTools([...definitions,...discovered.tools])};
+      }
+      // Missing or invalid scope on the Antigravity managed path must fail closed
+      // rather than advertising the full unscoped built-in catalog as eager.
+      if(antigravityAlwaysLoad){
+        throw new CrossnodeError('TOOL_CATALOG_UNAVAILABLE','Authorized tool scope is unavailable; retry tools/list.');
+      }
+      return {tools:[...definitions,...discovered.tools]};
+    }catch(error){
+      if(error instanceof CrossnodeError&&error.code==='TOOL_CATALOG_UNAVAILABLE')throw error;
+      // Never reuse a stale cached scope in localGate mode (active turn may have changed).
+      if(localGate){
+        throw new CrossnodeError('TOOL_CATALOG_UNAVAILABLE','Authorized tool catalog is temporarily unavailable; retry tools/list.');
+      }
+      // Immutable one-shot bridge: reuse only a proven scoped builtin list from workspace_info,
+      // or legacy non-Antigravity p0-host where workspace_info succeeded without tool_scope.
+      const scope=extensions.currentAuthorizedScope();
+      if(scope.status==='scoped'){
+        const builtins=definitions.filter(tool=>scope.names.has(tool.name)).map(tool=>tool.name==='mcp_call'?{...tool,description:tool.description+
+          ' Exact extension definitions are temporarily unavailable; use extensions_list to read the current authorized catalog.'}:tool);
+        return {tools:formatTools(builtins)};
+      }
+      if(!antigravityAlwaysLoad&&extensions.isLegacyOneShotWorkspaceReady()){
+        const builtins=definitions.map(tool=>tool.name==='mcp_call'?{...tool,description:tool.description+
+          ' Exact extension definitions are temporarily unavailable; use extensions_list to read the current authorized catalog.'}:tool);
+        return {tools:builtins};
+      }
+      throw new CrossnodeError('TOOL_CATALOG_UNAVAILABLE','Authorized tool catalog is temporarily unavailable; retry tools/list.');
     }
   });
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
-        const alias=request.params.name.startsWith(extensionToolPrefix);
-        const name=(alias?'mcp_call':request.params.name) as ToolName;
+        const requestedName=request.params.name;
+        const alias=requestedName.startsWith(extensionToolPrefix);
+        const name=(alias?'mcp_call':requestedName) as ToolName;
         // MCP clients that request progress can renew their idle window without
         // mistaking a Windows-channel outage for a tool failure. This reports
         // elapsed waiting, never a fabricated percentage of task completion.
@@ -237,16 +291,45 @@ try {
             progress: Math.floor((Date.now() - waitingSince) / 1000), message:'Waiting for the original tool request'}}).catch(() => {});
         }, 10000) : undefined;
         try {
-          if(!alias&&!definitions.some(tool=>tool.name===name))throw new Error('Unknown tool.');
           const args=request.params.arguments??{};
           const source=extractAntigravitySource(extra._meta??(request.params as {_meta?:unknown})._meta);
-          const result = alias?await extensions.call(request.params.name,args,extra.signal,source):
-            await client.call(name,agentToolSchemas[name].parse(args),{signal:extra.signal,...(source?{source}:{})});
+          if(alias){
+            const result=await extensions.call(requestedName,args,extra.signal,source);
+            return toolMcpResult(name, result);
+          }
+          const definition=definitionsByName.get(name);
+          if(!definition){
+            const live=await extensions.verifyActiveScope(extra.signal);
+            const candidates=live.scope.status==='scoped'
+              ? [...live.scope.names,...live.extensionNames]
+              : live.scope.status==='unscoped'
+                ? [...definitionsByName.keys(),...live.extensionNames]
+                : [];
+            throw buildUnknownToolError(requestedName,candidates);
+          }
+          const parsed=agentToolSchemas[name].safeParse(args);
+          if(!parsed.success){
+            // Synchronously verify current active gate scope before returning
+            // any field/schema diagnostics or tool suggestions.
+            const live=await extensions.verifyActiveScope(extra.signal);
+            if(live.scope.status==='scoped'){
+              if(!live.scope.names.has(name)){
+                throw buildUnknownToolError(requestedName,[...live.scope.names,...live.extensionNames]);
+              }
+              throw buildToolInputError(name,parsed.error,definition.inputSchema,args);
+            }
+            if(live.scope.status==='unscoped'){
+              throw buildToolInputError(name,parsed.error,definition.inputSchema,args);
+            }
+            throw parsed.error;
+          }
+          const result=await client.call(name,parsed.data,{signal:extra.signal,...(source?{source}:{})});
           return toolMcpResult(name, result);
         } catch (error) {
+          const payload = error instanceof BridgeToolDiagnosticError ? error.payload : publicError(error);
           return {
             content: [
-              { type: 'text' as const, text: JSON.stringify({ error: publicError(error) }) },
+              { type: 'text' as const, text: JSON.stringify({ error: payload }) },
             ],
             isError: true,
           };

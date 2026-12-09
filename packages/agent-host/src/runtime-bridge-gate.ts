@@ -413,6 +413,27 @@ export class RuntimeBridgeGate {
       }catch(error){const safe=publicError(error);reject(403,safe.code,safe.message);}
       return;
     }
+    if(request.method==='POST'&&request.url==='/v1/tool-scope'){
+      request.resume();
+      // Read-only active-epoch scope check for bridge diagnostics. Must NOT
+      // mutate catalogClientSeen, advertised*, or catalogServedGeneration.
+      const epoch=this.active;
+      if(!epoch||epoch.controller.signal.aborted){
+        response.end(JSON.stringify({ok:true,result:{generation:this.generation,active:false}}));
+        return;
+      }
+      try{
+        const resolved=await this.catalog(epoch);
+        if(this.active!==epoch||epoch.controller.signal.aborted)fail('GRANT_REVOKED','Tool scope belongs to an ended turn.');
+        response.end(JSON.stringify({ok:true,result:{
+          generation:epoch.generation,
+          active:true,
+          tool_names:resolved.tools.map(item=>item.definition.name),
+          ...(resolved.allowedBuiltinTools!==undefined?{allowed_builtin_tools:resolved.allowedBuiltinTools}:{}),
+        }}));
+      }catch(error){const safe=publicError(error);reject(403,safe.code,safe.message);}
+      return;
+    }
     const aliasCall=request.url==='/v1/extension-tool';
     const aliasCheck=request.url==='/v1/tool-alias';
     if (request.method !== 'POST' || (request.url !== '/v1/invoke'&&!aliasCall&&!aliasCheck)) {

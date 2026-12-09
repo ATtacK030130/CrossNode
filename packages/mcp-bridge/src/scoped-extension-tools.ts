@@ -12,13 +12,23 @@ import type {NativeAgentSource} from '../../contracts/src/native-subagents.ts';
 export interface DiscoveredToolCatalog {
   tools: Tool[];
   allowedBuiltinTools?: string[];
+  active?: boolean;
+  unscopedBuiltinTools?: boolean;
 }
+
+export type AuthorizedBuiltinScope =
+  | { status: 'scoped'; names: ReadonlySet<string> }
+  | { status: 'unscoped' }
+  | { status: 'unknown' };
 
 /** Catalog state is local to this MCP connection and its owned gate epoch. */
 export class ScopedExtensionTools {
   private generation:number|undefined;
   private aliases=new Map<string,ExtensionToolAlias>();
   private advertised=new Set<string>();
+  private authorizedScope:AuthorizedBuiltinScope={status:'unknown'};
+  private authorizedRevision:number|undefined;
+  private legacyOneShotWorkspaceReady=false;
   private watcher?:FSWatcher;
   private pollTimer?:ReturnType<typeof setInterval>;
   private rewatchTimer?:ReturnType<typeof setTimeout>;
@@ -89,6 +99,7 @@ export class ScopedExtensionTools {
         if(!value||value===this.lastSignalValue)continue;
         this.lastSignalValue=value;
         this.revision++;this.generation=undefined;this.aliases.clear();this.advertised.clear();
+        this.authorizedScope={status:'unknown'};this.authorizedRevision=undefined;
         this.onChanged?.();
       }while(this.pollQueued&&!this.watchClosed);
     }finally{
@@ -127,25 +138,95 @@ export class ScopedExtensionTools {
         fail('GRANT_REVOKED','Tool scope changed during discovery; refresh the tool list.');
       }
       this.generation=result.generation;this.advertised=new Set(result.tools.map((tool:Tool)=>tool.name));
-      const allowedBuiltinTools=Array.isArray(result.allowed_builtin_tools)
-        ? result.allowed_builtin_tools.filter((name:unknown):name is string=>typeof name==='string')
+      const active=result.active===true;
+      const unscopedBuiltinTools=result.unscoped_builtin_tools===true;
+      const hasValidAllowed=Array.isArray(result.allowed_builtin_tools)&&
+        result.allowed_builtin_tools.every((name:unknown)=>typeof name==='string');
+      const allowedBuiltinTools=hasValidAllowed
+        ? (result.allowed_builtin_tools as string[])
         : undefined;
-      return {tools:result.tools,allowedBuiltinTools};
+      // Never accept parked (active !== true) or missing/invalid scope as current authorization.
+      if(active&&allowedBuiltinTools!==undefined){
+        this.authorizedScope={status:'scoped',names:new Set(allowedBuiltinTools)};
+        this.authorizedRevision=revision;
+      }else if(active&&unscopedBuiltinTools){
+        this.authorizedScope={status:'unscoped'};
+        this.authorizedRevision=revision;
+      }else{
+        this.authorizedScope={status:'unknown'};
+        this.authorizedRevision=undefined;
+      }
+      return {tools:result.tools,allowedBuiltinTools,active,unscopedBuiltinTools};
     }
     // Older one-shot bridges have one immutable capability for their lifetime.
-    const [aliases,allowedBuiltinTools]=await Promise.all([
+    // Resolve workspace_info and extension discovery independently so an
+    // unavailable extensions_list still preserves the proven builtin scope,
+    // while missing/invalid tool_scope stays 'unknown' (never elevated to unscoped).
+    const [aliasesResult, workspaceResult]=await Promise.allSettled([
       readExtensionTools(args=>this.client.call('extensions_list',args,{signal})),
-      this.client.call('workspace_info',{},{signal})
-        .then(result=>{
-          const data=(result as {data?:{tool_scope?:unknown}} | null)?.data;
-          const scope=parseToolScope(data?.tool_scope);
-          return scope?filterAgentToolNames(scope):undefined;
-        })
-        .catch(()=>undefined),
+      this.client.call('workspace_info',{},{signal}),
     ]);
+    if(workspaceResult.status!=='fulfilled'){
+      throw workspaceResult.reason;
+    }
+    this.legacyOneShotWorkspaceReady=true;
+    const workspaceData=(workspaceResult.value as {data?:{tool_scope?:unknown}} | null)?.data;
+    const parsedScope=parseToolScope(workspaceData?.tool_scope);
+    const allowedBuiltinTools=parsedScope?filterAgentToolNames(parsedScope):undefined;
+    if(allowedBuiltinTools!==undefined){
+      this.authorizedScope={status:'scoped',names:new Set(allowedBuiltinTools)};
+      this.authorizedRevision=revision;
+    }else{
+      this.authorizedScope={status:'unknown'};
+      this.authorizedRevision=undefined;
+    }
+    if(aliasesResult.status!=='fulfilled'){
+      throw aliasesResult.reason;
+    }
+    const aliases=aliasesResult.value;
     this.aliases=new Map(aliases.map(item=>[item.definition.name,item]));
     this.advertised=new Set(this.aliases.keys());
-    return {tools:aliases.map(item=>item.definition),allowedBuiltinTools};
+    return {tools:aliases.map(item=>item.definition),allowedBuiltinTools,active:true};
+  }
+  isLocalGate():boolean{return this.localGate;}
+  isLegacyOneShotWorkspaceReady():boolean{return !this.localGate&&this.legacyOneShotWorkspaceReady;}
+  currentAuthorizedScope():AuthorizedBuiltinScope{
+    if(this.authorizedRevision!==this.revision)return {status:'unknown'};
+    return this.authorizedScope;
+  }
+  advertisedExtensionNames():string[]{
+    if(this.authorizedRevision!==this.revision)return [];
+    return [...this.advertised];
+  }
+  /** Synchronously prove the active turn's authorized scope against the local gate
+   * via the side-effect-free `/v1/tool-scope` route (never confirms MCP tools/list
+   * refresh or mutates advertised catalog state). */
+  async verifyActiveScope(signal?:AbortSignal):Promise<{scope:AuthorizedBuiltinScope;extensionNames:string[]}>{
+    if(!this.localGate){
+      return {scope:this.currentAuthorizedScope(),extensionNames:this.advertisedExtensionNames()};
+    }
+    try{
+      const result=await this.request('/v1/tool-scope',{},signal,true);
+      if(!Number.isSafeInteger(result?.generation)||result.active!==true){
+        return {scope:{status:'unknown'},extensionNames:[]};
+      }
+      const extensionNames=Array.isArray(result.tool_names)
+        ? result.tool_names.filter((name:unknown):name is string=>typeof name==='string')
+        : [];
+      if(Array.isArray(result.allowed_builtin_tools)&&
+         result.allowed_builtin_tools.every((name:unknown)=>typeof name==='string')){
+        return {
+          scope:{status:'scoped',names:new Set(result.allowed_builtin_tools as string[])},
+          extensionNames,
+        };
+      }
+      if(result.unscoped_builtin_tools===true){
+        return {scope:{status:'unscoped'},extensionNames};
+      }
+      return {scope:{status:'unknown'},extensionNames:[]};
+    }catch{
+      return {scope:{status:'unknown'},extensionNames:[]};
+    }
   }
   async list(signal?:AbortSignal,retry=true):Promise<Tool[]>{
     return (await this.discover(signal,retry)).tools;
