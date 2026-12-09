@@ -95,9 +95,11 @@ export const nodeIdentityFields = [
   'host_key_sha256',
   'execution_user',
 ] as const;
+const definedEntries = <T extends Record<string, unknown>>(value: T) =>
+  Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 export function nodeRuntimeHash(config: NodeConfig) {
   const { id, name, private_key_file, ...runtime } = config;
-  return hash(canonical(runtime));
+  return hash(canonical(definedEntries(runtime)));
 }
 /** Per-client CNS control-service binding (`sha256:<64-hex>`). Isolates each
  * Coordinator installation onto its own remote CNS daemon/socket while leaving
@@ -130,7 +132,7 @@ export function sameNodeRuntimeIgnoringHostKey(
       for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
         if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
     }
-    return value;
+    return definedEntries(value);
   };
   return previous.id === current.id && canonical(runtime(previous)) === canonical(runtime(current));
 }
@@ -150,7 +152,7 @@ export function sameNodeRuntimeForProvider(
     const { id, name, private_key_file, ...value } = config;
     for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
       if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
-    return value;
+    return definedEntries(value);
   };
   return ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].includes(provider) &&
     previous.id === current.id && canonical(runtime(previous)) === canonical(runtime(current));

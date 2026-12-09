@@ -435,9 +435,9 @@ export class NodeOnboarding {
       host: record.host,
       port: record.port,
       username: record.username,
-      execution_user: request.execution_user,
+      ...(request.execution_user ? { execution_user: request.execution_user } : {}),
       host_key_sha256: record.host_key_sha256,
-      private_key_file: request.private_key_file,
+      ...(request.private_key_file ? { private_key_file: request.private_key_file } : {}),
       ...(request.remote_platform === 'windows' ? { remote_platform: 'windows' as const, remote_root: 'C:/crossnode-onboarding', remote_node: 'C:/node.exe' } : { remote_root: '/tmp/crossnode-onboarding' }),
     });
     this.db
@@ -838,9 +838,9 @@ export class NodeOnboarding {
       port: record.port,
       username: record.username,
       ...(windows ? { remote_platform: 'windows' } : {}),
-      execution_user: request.execution_user,
+      ...(request.execution_user ? { execution_user: request.execution_user } : {}),
       host_key_sha256: record.host_key_sha256,
-      private_key_file: request.private_key_file,
+      ...(request.private_key_file ? { private_key_file: request.private_key_file } : {}),
       remote_root: plan.directory,
       remote_node: node ?? plan.directory + (windows ? '/node.exe' : '/node/bin/node'),
       ...((inspection.executables.claude ?? prior?.remote_claude)
