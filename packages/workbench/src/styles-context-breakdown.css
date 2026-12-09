@@ -310,6 +310,21 @@
   font-size: 12px;
 }
 
+.ctx-hint[data-tone='muted'] {
+  color: var(--ink-3);
+}
+
+.ctx-hint[data-tone='info'] {
+  color: var(--ink-2);
+}
+
+/* A paused auto-compact needs to be seen, so it carries a hairline rule rather than colour alone. */
+.ctx-hint[data-tone='warn'] {
+  padding-left: 8px;
+  border-left: 2px solid var(--saffron);
+  color: var(--ink);
+}
+
 .ctx-empty {
   margin: 0;
   color: var(--ink-3);

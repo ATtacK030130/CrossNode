@@ -1867,6 +1867,195 @@
   color: var(--ink-2);
 }
 
+/* ---------- Session inspector: quick links, context body, quota, outputs ---------- */
+
+.overview-quick-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 8px -8px 0;
+  padding: 0 8px;
+}
+
+.overview-quick-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.overview-quick-link:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+
+.overview-quick-link:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+.overview-quick-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.overview-context-body,
+.overview-changes-body,
+.overview-quota-compact,
+.overview-outputs-list {
+  min-width: 0;
+}
+
+.overview-context-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.overview-context-body .ctx-breakdown {
+  min-width: 0;
+}
+
+.overview-quota-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.overview-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  min-width: 0;
+  padding: 3px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.overview-quota-label {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-quota-value {
+  flex: none;
+  color: var(--ink);
+  font-variant-numeric: lining-nums tabular-nums;
+  white-space: nowrap;
+}
+
+.overview-quota-reset {
+  flex: none;
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.overview-quota-empty {
+  min-height: 24px;
+  padding: 3px 8px;
+  margin: 0 -8px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.overview-outputs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 -8px;
+}
+
+.overview-output-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms var(--ease);
+}
+
+.overview-output-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.overview-output-row:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+.overview-output-row:disabled {
+  cursor: default;
+}
+
+.overview-output-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.overview-output-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-outputs-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  min-width: 0;
+  padding: 3px 8px;
+  margin: 0 -8px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* A 300px rail must never force a horizontal scrollbar: heads wrap instead of overflowing. */
+.overview-section-head {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-quick-link,
+  .overview-output-row {
+    transition: none;
+  }
+}
+
 /* ==================== Reduced Motion & Responsive ==================== */
 
 @media (prefers-reduced-motion: reduce) {

@@ -20,6 +20,7 @@ import { Markdown } from './ui-markdown.tsx';
 import { Select } from './ui-select.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
+import { SwarmMemberTelemetryButton, SwarmMemberTelemetryPopover } from './ui-swarm-member-telemetry.tsx';
 import './styles-swarm-member-chat.css';
 
 /**
@@ -323,6 +324,7 @@ export function SwarmMemberChat({
 }: SwarmMemberChatProps) {
   const action = useAction();
   const [briefOpen, setBriefOpen] = useState(false);
+  const [telemetry, setTelemetry] = useState<{ x: number; y: number } | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [receipt, setReceipt] = useState<string | null>(null);
@@ -450,6 +452,10 @@ export function SwarmMemberChat({
             ) : null}
           </div>
         </div>
+        <SwarmMemberTelemetryButton
+          label={tr(`查看 @${member.name} 的实时状态`, `Live status of @${member.name}`)}
+          onOpen={setTelemetry}
+        />
       </header>
 
       <div className='smc-body'>
@@ -555,6 +561,15 @@ export function SwarmMemberChat({
           </Button>
         </div>
       </footer>
+      {telemetry ? (
+        <SwarmMemberTelemetryPopover
+          projectId={projectId}
+          swarmId={swarmId}
+          member={member}
+          anchor={telemetry}
+          onClose={() => setTelemetry(null)}
+        />
+      ) : null}
     </section>
   );
 }

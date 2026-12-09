@@ -18,6 +18,8 @@ import { AntigravityQuota } from './ui-dashboard-antigravity.tsx';
 import { antigravityCompactQuotaSegments } from './lib-antigravity-quota.ts';
 import { QuotaRatioRow } from './ui-dashboard-quota-row.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
+import { useContextDisplayPref } from './lib-context-display-pref.ts';
+import { ContextBreakdownPanel } from './ui-context-breakdown.tsx';
 import { clawdMood, clawdRelativeSpeed, clawdStride, speedMascot } from './lib-clawd.ts';
 import {
   dashboardQuotaScopeChanged,
@@ -50,7 +52,7 @@ interface DashboardProps {
   /** The conversation view knows whether the current turn is still active. */
   active?: boolean;
 }
-type DashboardRequest = { project_id: string } & (
+type DashboardRequest = { project_id: string; swarm_member_name?: string } & (
   | { conversation_id: string }
   | { team_conversation_id: string; agent_profile_id?: string }
   | { session_id: string }
@@ -107,6 +109,34 @@ const tokens = (value: number | null | undefined) =>
       : `${number(value / 1000)}K`
     : '—';
 
+/**
+ * Swarm member state on the same tone scale the Swarm panel uses. The dashboard payload
+ * carries no runtime state, so a reconnecting member reads as attention.
+ */
+function memberStateTone(state: string | undefined): 'live' | 'ready' | 'idle' | 'attention' | 'bad' | 'off' {
+  switch (state) {
+    case 'working':
+    case 'spawning':
+    case 'queued':
+      return 'live';
+    case 'waiting_for_user':
+    case 'unknown':
+      return 'attention';
+    case 'failed':
+      return 'bad';
+    case 'killed':
+    case 'killing':
+      return 'off';
+    default:
+      return 'idle';
+  }
+}
+
+/** Asks the session inspector to open and scroll to its context section. */
+function openContextInSidebar() {
+  window.dispatchEvent(new CustomEvent('crossnode:open-overview-context'));
+}
+
 /** Canonical request key shared between SessionDashboard and right-sidebar Overview. */
 export function dashboardRequestKeyFor(input: {
   projectId: string;
@@ -114,18 +144,21 @@ export function dashboardRequestKeyFor(input: {
   teamConversationId?: string | null;
   sessionId?: string | null;
   agentProfileId?: string | null;
+  swarmMemberName?: string | null;
 }): string | null {
   if (!input.projectId) return null;
+  const member = input.swarmMemberName ? { swarm_member_name: input.swarmMemberName } : {};
   const params: DashboardRequest | null = input.conversationId
-    ? { project_id: input.projectId, conversation_id: input.conversationId }
+    ? { project_id: input.projectId, conversation_id: input.conversationId, ...member }
     : input.teamConversationId
       ? {
           project_id: input.projectId,
           team_conversation_id: input.teamConversationId,
           ...(input.agentProfileId ? { agent_profile_id: input.agentProfileId } : {}),
+          ...member,
         }
       : input.sessionId
-        ? { project_id: input.projectId, session_id: input.sessionId }
+        ? { project_id: input.projectId, session_id: input.sessionId, ...member }
         : null;
   return params ? JSON.stringify(params) : null;
 }
@@ -277,6 +310,9 @@ function DashboardSurface({
   const quotaRefreshCapability = useFeature('dashboard_quota_refresh');
   const root = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState(defaultProfileId ?? members[0]?.profileId ?? '');
+  // Which Swarm member the status bar reads; null = the conversation's own aggregate.
+  const [swarmMemberName, setSwarmMemberName] = useState<string | null>(null);
+  const displayPref = useContextDisplayPref();
   const [visible, setVisible] = useState(() => !document.hidden);
   const [onScreen, setOnScreen] = useState(true);
   const [reading, setReading] = useState<Reading>({ key: '', loading: false });
@@ -295,7 +331,11 @@ function DashboardSurface({
     choices.find((item) => item.profileId === defaultProfileId) ??
     choices[0];
   const params: DashboardRequest | null = conversationId
-    ? { project_id: projectId, conversation_id: conversationId }
+    ? {
+        project_id: projectId,
+        conversation_id: conversationId,
+        ...(swarmMemberName ? { swarm_member_name: swarmMemberName } : {}),
+      }
     : teamConversationId
       ? {
           project_id: projectId,
@@ -486,6 +526,22 @@ function DashboardSurface({
   const quotaStatus = quotaReading.key === requestKey ? quotaReading : undefined;
   const quota = data?.quota ?? quotaStatus?.quota;
   const stale = !!current?.error || !visible || !onScreen;
+
+  // A Swarm that ended must not keep the status bar pinned to a member that is gone.
+  useEffect(() => {
+    if (swarmMemberName && data && !data.swarm_id) setSwarmMemberName(null);
+  }, [data, swarmMemberName]);
+
+  const swarmMembers = useMemo(
+    () =>
+      data?.swarm_id
+        ? data.members
+            .filter((item) => !!item.swarm_member_name)
+            .sort((a, b) => Number(b.role === 'coordinator') - Number(a.role === 'coordinator'))
+        : [],
+    [data],
+  );
+  const activeSwarmMember = data?.swarm_member_name ?? swarmMemberName;
 
   const contextKnown = context?.quality !== 'unavailable';
   const reportedPercent =
@@ -1055,34 +1111,84 @@ function DashboardSurface({
             {() => (
               <div className="dashboard-usage-panel">
                 <div className="dashboard-panel-body">
+                  {swarmMembers.length > 1 ? (
+                    <div
+                      className="dashboard-swarm-strip"
+                      role="group"
+                      aria-label={tr('切换 Swarm 成员', 'Switch Swarm member')}
+                    >
+                      {swarmMembers.map((item) => {
+                        const name = item.swarm_member_name;
+                        if (!name) return null;
+                        return (
+                          <button
+                            type="button"
+                            key={name}
+                            className="dashboard-swarm-chip"
+                            aria-pressed={name === activeSwarmMember}
+                            title={tr('再点一次回到整个会话', 'Click again to return to the whole conversation')}
+                            onClick={() => setSwarmMemberName(name === activeSwarmMember ? null : name)}
+                          >
+                            <i
+                              className="dashboard-swarm-dot"
+                              data-tone={memberStateTone(item.member_state)}
+                              aria-hidden="true"
+                            />
+                            <span>@{name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                   <section
                     className="dashboard-section"
                     aria-label={tr('当前上下文', 'Current context')}
                   >
-                    <div className="dashboard-usage-row">
-                      <span className="dashboard-usage-row-label">{tr('上下文', 'Context')}</span>
-                      {contextPercent !== null ? (
-                        <div
-                          className="dashboard-track"
-                          data-level={contextLevel}
-                          data-stale={contextStale ? 'true' : undefined}
-                          aria-hidden="true"
-                        >
-                          <i style={{ width: `${contextPercent}%` }} />
+                    {displayPref.contextDisplayLocation === 'sidebar' ? (
+                      <>
+                        <div className="dashboard-usage-row">
+                          <span className="dashboard-usage-row-label">{tr('上下文', 'Context')}</span>
+                          {contextPercent !== null ? (
+                            <div
+                              className="dashboard-track"
+                              data-level={contextLevel}
+                              data-stale={contextStale ? 'true' : undefined}
+                              aria-hidden="true"
+                            >
+                              <i style={{ width: `${contextPercent}%` }} />
+                            </div>
+                          ) : (
+                            <span className="dashboard-track-empty" aria-hidden="true" />
+                          )}
+                          <strong
+                            className="dashboard-usage-row-value"
+                            data-level={contextLevel === 'unknown' ? undefined : contextLevel}
+                            title={tr('已用', 'Used')}
+                          >
+                            {contextPercentText}
+                          </strong>
+                          <span className="dashboard-usage-row-meta">{contextTokenText}</span>
                         </div>
-                      ) : (
-                        <span className="dashboard-track-empty" aria-hidden="true" />
-                      )}
-                      <strong
-                        className="dashboard-usage-row-value"
-                        data-level={contextLevel === 'unknown' ? undefined : contextLevel}
-                        title={tr('已用', 'Used')}
-                      >
-                        {contextPercentText}
-                      </strong>
-                      <span className="dashboard-usage-row-meta">{contextTokenText}</span>
-                    </div>
-                    {contextNote && <p className="dashboard-note">{contextNote}</p>}
+                        {contextNote && <p className="dashboard-note">{contextNote}</p>}
+                        <button
+                          type="button"
+                          className="dashboard-link-btn"
+                          onClick={openContextInSidebar}
+                        >
+                          {tr('在右侧栏查看完整明细', 'Open the full breakdown in the inspector')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <ContextBreakdownPanel
+                          variant="popover"
+                          breakdown={context?.breakdown ?? null}
+                          usedTokens={context?.used_tokens ?? null}
+                          windowTokens={context?.window_tokens ?? null}
+                        />
+                        {contextNote && <p className="dashboard-note">{contextNote}</p>}
+                      </>
+                    )}
                   </section>
                   {showQuota && (
                     <section
@@ -1131,6 +1237,23 @@ function DashboardSurface({
                           )}
                         </div>
                       </div>
+                      {displayPref.quotaDisplayLocation === 'sidebar' ? (
+                        <>
+                          <p className="dashboard-note">
+                            {tr(
+                              '完整额度在右侧栏「背景资讯」里显示。',
+                              'The full allowance is shown in the inspector.',
+                            )}
+                          </p>
+                          <button
+                            type="button"
+                            className="dashboard-link-btn"
+                            onClick={openContextInSidebar}
+                          >
+                            {tr('打开右侧栏', 'Open the inspector')}
+                          </button>
+                        </>
+                      ) : (
                       <SmoothHeight className="dashboard-quota-rows">
                         {antigravityQuota ? (
                           <AntigravityQuota
@@ -1181,6 +1304,7 @@ function DashboardSurface({
                           </>
                         )}
                       </SmoothHeight>
+                      )}
                       {quotaNoteText && (
                         <p className="dashboard-note" role="status">
                           {quotaNoteText}

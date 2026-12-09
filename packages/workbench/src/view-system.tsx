@@ -16,6 +16,7 @@ import './styles-settings.css';
 import { t, useLocale, setLocale, liveMessages, type Locale } from './lib-i18n.ts';
 import { Select } from './ui-select.tsx';
 import { usageLimitAutoContinuePreference } from './lib-usage-limit-continue.ts';
+import { setContextDisplayLocation, setQuotaDisplayLocation, useContextDisplayPref, type ContextDisplayLocation } from './lib-context-display-pref.ts';
 
 type SettingsSection = 'preferences' | 'animations' | 'archive' | 'data' | 'help' | 'updates';
 const sections: Array<{ id: SettingsSection; label: string }> = liveMessages(() => ([
@@ -109,6 +110,14 @@ const themeChoices: Array<{ id: ThemeChoiceId; title: string; description: strin
   { id: 'auto', title: t('跟随系统', 'System'), description: t('自动同步操作系统外观', 'Match your OS appearance'), icon: 'auto' },
 ]));
 const paletteTitle = (palette: LightPalette) => palette === 'classic' ? t('经典白', 'Classic white') : t('暖象牙', 'Warm ivory');
+// `system.preferences.get` already returns `swarm_auto_bootstrap`, but the SDK result type does
+// not declare it yet, so the value is read defensively instead of widening the shared type.
+type SwarmAutoBootstrapMode = 'on_user_request' | 'always' | 'manual_only';
+const swarmAutoBootstrapModes: readonly string[] = ['on_user_request', 'always', 'manual_only'];
+const readSwarmAutoBootstrap = (value: unknown): SwarmAutoBootstrapMode => {
+  const raw = isRecord(value) ? value.swarm_auto_bootstrap : undefined;
+  return typeof raw === 'string' && swarmAutoBootstrapModes.includes(raw) ? raw as SwarmAutoBootstrapMode : 'on_user_request';
+};
 
 function Preferences() {
   const { theme, setTheme, lightPalette, setLightPalette } = useApp();
@@ -126,6 +135,7 @@ function Preferences() {
   const notifyAction = useAction();
   const memoryAction = useAction();
   const autoContinueAction = useAction();
+  const swarmAction = useAction();
   const preferences = useResource('settings-preferences', signal =>
     read('system.preferences.get', {}, signal),
   );
@@ -197,6 +207,18 @@ function Preferences() {
       mutate('system.preferences.set', { locale: next }, t('切换界面语言', 'Change interface language')),
     );
     if (saved) setLocale(saved.locale);
+  };
+  const displayPref = useContextDisplayPref();
+  const swarmAutoBootstrap = readSwarmAutoBootstrap(preferences.data);
+  const changeSwarmAutoBootstrap = async (next: SwarmAutoBootstrapMode) => {
+    if (swarmAction.busy || preferences.loading || next === swarmAutoBootstrap) return;
+    const saved = await swarmAction.run('swarm-auto-bootstrap', () =>
+      mutate('system.preferences.set', { swarm_auto_bootstrap: next }, t('更新内部蜂群启动方式', 'Update internal swarm bootstrap')),
+    );
+    if (saved) {
+      preferences.reload();
+      window.dispatchEvent(new Event('crossnode:preferences-changed'));
+    }
   };
   return (
     <div className="settings-stack">
@@ -352,6 +374,83 @@ function Preferences() {
                 <span className="memory-switch-thumb" aria-hidden="true" />
               </button>
             </div>
+          </div>
+        </section>
+
+        <section className="settings-row" aria-labelledby="settings-context-display">
+          <div className="settings-row-copy">
+            <h2 className="h2" id="settings-context-display">{t('上下文详情显示位置', 'Context detail location')}</h2>
+            <p>
+              {t(
+                '选择上下文占用明细出现在哪里：右侧「会话检查器」的背景资讯、底栏状态弹窗，或两处都显示。',
+                'Choose where the context breakdown appears: the Background section of the session inspector, the status-bar popover, or both.',
+              )}
+            </p>
+          </div>
+          <div className="settings-row-control">
+            <Field label={t('上下文详情', 'Context detail')}>
+              <Select
+                className="select settings-row-select"
+                value={displayPref.contextDisplayLocation}
+                onChange={event => setContextDisplayLocation(event.target.value as ContextDisplayLocation)}
+              >
+                <option value="sidebar">{t('右侧栏', 'Right sidebar')}</option>
+                <option value="popover">{t('底栏弹窗', 'Status-bar popover')}</option>
+                <option value="both">{t('两处', 'Both')}</option>
+              </Select>
+            </Field>
+          </div>
+        </section>
+
+        <section className="settings-row" aria-labelledby="settings-quota-display">
+          <div className="settings-row-copy">
+            <h2 className="h2" id="settings-quota-display">{t('额度信息显示位置', 'Quota location')}</h2>
+            <p>
+              {t(
+                '选择模型额度与重置时间出现在哪里：右侧「会话检查器」、底栏状态弹窗，或两处都显示。',
+                'Choose where model quota and reset times appear: the session inspector, the status-bar popover, or both.',
+              )}
+            </p>
+          </div>
+          <div className="settings-row-control">
+            <Field label={t('额度信息', 'Quota')}>
+              <Select
+                className="select settings-row-select"
+                value={displayPref.quotaDisplayLocation}
+                onChange={event => setQuotaDisplayLocation(event.target.value as ContextDisplayLocation)}
+              >
+                <option value="sidebar">{t('右侧栏', 'Right sidebar')}</option>
+                <option value="popover">{t('底栏弹窗', 'Status-bar popover')}</option>
+                <option value="both">{t('两处', 'Both')}</option>
+              </Select>
+            </Field>
+          </div>
+        </section>
+
+        <section className="settings-row" aria-labelledby="settings-swarm-auto-bootstrap">
+          <div className="settings-row-copy">
+            <h2 className="h2" id="settings-swarm-auto-bootstrap">{t('普通对话自动开启内部蜂群', 'Auto-start internal swarm in ordinary chats')}</h2>
+            <p>
+              {t(
+                '普通对话里是否允许 Agent 自行拉起内部蜂群（Swarm）协作。「按指令开启」只在你明确要求时才启动；「始终开启」允许 Agent 自行判断；「仅手动 /swarm」只有输入 /swarm 才会启动。',
+                'Whether an agent may start an internal swarm on its own in an ordinary conversation. “On request” starts only when your instruction asks for it, “Always” lets the agent decide, and “Manual /swarm only” requires typing /swarm.',
+              )}
+            </p>
+            <ErrorNote error={swarmAction.error} />
+          </div>
+          <div className="settings-row-control">
+            <Field label={t('启动方式', 'Bootstrap mode')}>
+              <Select
+                className="select settings-row-select"
+                value={swarmAutoBootstrap}
+                disabled={!!swarmAction.busy || preferences.loading}
+                onChange={event => void changeSwarmAutoBootstrap(event.target.value as SwarmAutoBootstrapMode)}
+              >
+                <option value="on_user_request">{t('按指令开启', 'On request')}</option>
+                <option value="always">{t('始终开启', 'Always')}</option>
+                <option value="manual_only">{t('仅手动 /swarm', 'Manual /swarm only')}</option>
+              </Select>
+            </Field>
           </div>
         </section>
       </div>

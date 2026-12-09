@@ -1,4 +1,66 @@
 /* Shared type scale for both the inline surface and its portalled panels. */
+
+/* Swarm member switcher inside the status-bar popover: one chip per member, coordinator first. */
+.dashboard-swarm-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.dashboard-swarm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font: 500 11.5px/1.3 var(--sans);
+  cursor: pointer;
+}
+
+.dashboard-swarm-chip:hover { background: var(--hover); color: var(--ink); }
+.dashboard-swarm-chip:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 1px; }
+.dashboard-swarm-chip[aria-pressed='true'] {
+  border-color: var(--ink-3);
+  background: var(--paper-3);
+  color: var(--ink);
+}
+
+.dashboard-swarm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+}
+
+.dashboard-swarm-dot[data-tone='live'] { background: var(--moss); }
+.dashboard-swarm-dot[data-tone='attention'] { background: var(--saffron); }
+.dashboard-swarm-dot[data-tone='bad'] { background: var(--brick); }
+.dashboard-swarm-dot[data-tone='off'] { background: var(--graphite); }
+
+.dashboard-link-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.dashboard-link-btn:hover { color: var(--ink); }
+.dashboard-link-btn:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+  border-radius: var(--r-s);
+}
 .session-dashboard,
 .dashboard-popover {
   --dashboard-text: 13px;

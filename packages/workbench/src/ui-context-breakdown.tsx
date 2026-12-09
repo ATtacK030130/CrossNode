@@ -29,19 +29,39 @@ export interface ContextBreakdownCategory {
   tokens: number;
   kind: ContextBreakdownKind;
   quality: ContextBreakdownQuality;
+  /** Optional backend label; the panel keeps its own localized names. */
+  label?: string;
+}
+
+/** How the `messages` category splits into user, assistant, tool and attachment tokens. */
+export interface ContextMessageBreakdown {
+  tool_call_tokens: number;
+  tool_result_tokens: number;
+  attachment_tokens: number;
+  assistant_tokens: number;
+  user_tokens: number;
 }
 
 export interface ContextBreakdownDetails {
-  mcp_tools?: Array<{ server: string; name: string; tokens: number }>;
+  mcp_tools?: Array<{ server: string; name: string; tokens: number; deferred?: boolean }>;
   memory_files?: Array<{ path: string; tokens: number }>;
   skills?: { total: number; included: number; tokens: number };
+  message_breakdown?: ContextMessageBreakdown;
 }
 
 export interface ContextBreakdownData {
   basis: 'native' | 'estimated';
   categories: ContextBreakdownCategory[];
   details?: ContextBreakdownDetails;
-  auto_compact?: { enabled: boolean; threshold_tokens: number | null; source: 'native' | 'host' };
+  auto_compact?: {
+    enabled: boolean;
+    threshold_tokens: number | null;
+    source: 'native' | 'host';
+    /** Compaction ran but usage stayed above the threshold, so auto-compact is paused. */
+    ineffective?: boolean;
+    /** The new threshold is enforced by the host fallback until the runtime restarts. */
+    pending_restart?: boolean;
+  };
 }
 
 /** Per-conversation auto-compact setting (`conversation_options.auto_compact`). */
@@ -151,6 +171,18 @@ function autoCompactLabel(option: AutoCompactOption, locale: Locale): string {
   return formatCompactTokens(option.windowTokens ?? 0, locale);
 }
 
+type MessagePartId = 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'attachment';
+
+function messagePartLabel(id: MessagePartId): string {
+  switch (id) {
+    case 'user': return t('用户消息', 'User messages');
+    case 'assistant': return t('助手回复', 'Assistant replies');
+    case 'tool_call': return t('工具调用', 'Tool calls');
+    case 'tool_result': return t('工具结果', 'Tool results');
+    default: return t('附件', 'Attachments');
+  }
+}
+
 export interface ContextBreakdownPanelProps {
   variant: 'sidebar' | 'popover';
   breakdown?: ContextBreakdownData | null;
@@ -247,11 +279,33 @@ export function ContextBreakdownPanel({
   );
 
   const details = breakdown?.details;
+  const messageBreakdown = details?.message_breakdown;
+  // Zero parts are dropped: an empty row would read as "reported and empty" instead of "not reported".
+  const messageParts = messageBreakdown
+    ? (
+        [
+          ['user', messageBreakdown.user_tokens],
+          ['assistant', messageBreakdown.assistant_tokens],
+          ['tool_call', messageBreakdown.tool_call_tokens],
+          ['tool_result', messageBreakdown.tool_result_tokens],
+          ['attachment', messageBreakdown.attachment_tokens],
+        ] as Array<[MessagePartId, number]>
+      )
+        .filter(([, tokens]) => Number.isFinite(tokens) && tokens > 0)
+        .map(([id, tokens]) => ({ id, tokens, label: messagePartLabel(id) }))
+    : [];
+  const messageMix = messageParts
+    .map((part) => part.label + ' ' + formatCompactTokens(part.tokens, locale))
+    .join(' · ');
+  const messageRowTitle = messageMix ? t(`消息构成：${messageMix}`, `Message mix: ${messageMix}`) : undefined;
   const showDetails =
     variant === 'sidebar' &&
     Boolean(
       details &&
-        ((details.mcp_tools?.length ?? 0) > 0 || (details.memory_files?.length ?? 0) > 0 || details.skills),
+        ((details.mcp_tools?.length ?? 0) > 0 ||
+          (details.memory_files?.length ?? 0) > 0 ||
+          details.skills ||
+          messageParts.length > 0),
     );
 
   if (loading && !breakdown) {
@@ -311,7 +365,13 @@ export function ContextBreakdownPanel({
           </div>
           <ol className='ctx-list'>
             {categories.map((category) => (
-              <li key={category.id} className='ctx-row' data-id={category.id} data-kind={category.kind}>
+              <li
+                key={category.id}
+                className='ctx-row'
+                data-id={category.id}
+                data-kind={category.kind}
+                title={category.id === 'messages' ? messageRowTitle : undefined}
+              >
                 <i className='ctx-swatch' data-id={category.id} aria-hidden='true' />
                 <span className='ctx-row-label'>{categoryLabel(category.id)}</span>
                 {category.quality === 'estimated' ? (
@@ -386,6 +446,19 @@ export function ContextBreakdownPanel({
                     </p>
                   </div>
                 ) : null}
+                {messageParts.length ? (
+                  <div className='ctx-detail-group'>
+                    <h4>{t('消息构成', 'Message mix')}</h4>
+                    <ul>
+                      {messageParts.map((part) => (
+                        <li key={part.id}>
+                          <span className='ctx-detail-name'>{part.label}</span>
+                          <span className='ctx-detail-tokens'>{formatCompactTokens(part.tokens, locale)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </SmoothHeight>
@@ -393,26 +466,31 @@ export function ContextBreakdownPanel({
       ) : null}
 
       <div className='ctx-autocompact'>
-        <label className='ctx-field'>
-          <span>{t('自动压缩门槛', 'Auto-compact threshold')}</span>
-          <Select
-            value={selection}
-            disabled={busy || !onChangeAutoCompact}
-            onChange={(event) => onChangeAutoCompact?.(autoCompactFromSelection(event.target.value))}
-          >
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {autoCompactLabel(option, locale)}
-              </option>
-            ))}
-          </Select>
-        </label>
-        <p className='ctx-hint'>
-          {t(
-            '数值越低越早摘要旧消息，越省用量额度。',
-            'A lower value summarizes old messages sooner and saves more quota.',
-          )}
-        </p>
+        {/* Without a writer the dropdown would only look editable, so it is not rendered at all. */}
+        {onChangeAutoCompact ? (
+          <>
+            <label className='ctx-field'>
+              <span>{t('自动压缩门槛', 'Auto-compact threshold')}</span>
+              <Select
+                value={selection}
+                disabled={busy}
+                onChange={(event) => onChangeAutoCompact(autoCompactFromSelection(event.target.value))}
+              >
+                {options.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {autoCompactLabel(option, locale)}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <p className='ctx-hint'>
+              {t(
+                '数值越低越早摘要旧消息，越省用量额度。',
+                'A lower value summarizes old messages sooner and saves more quota.',
+              )}
+            </p>
+          </>
+        ) : null}
         {breakdown?.auto_compact ? (
           <p className='ctx-hint' data-tone='muted'>
             {breakdown.auto_compact.enabled
@@ -421,6 +499,22 @@ export function ContextBreakdownPanel({
                   `Active threshold ${breakdown.auto_compact.threshold_tokens === null ? 'not reported' : formatCompactTokens(breakdown.auto_compact.threshold_tokens, locale)} (${breakdown.auto_compact.source === 'native' ? 'native' : 'host fallback'})`,
                 )
               : t('自动压缩当前已关闭。', 'Auto-compact is currently off.')}
+          </p>
+        ) : null}
+        {breakdown?.auto_compact?.ineffective ? (
+          <p className='ctx-hint' data-tone='warn'>
+            {t(
+              '压缩后仍高于门槛，自动压缩已暂停。可手动压缩，或调高门槛后重试。',
+              'Usage stayed above the threshold after compaction, so auto-compact is paused. Compact manually, or raise the threshold and retry.',
+            )}
+          </p>
+        ) : null}
+        {breakdown?.auto_compact?.pending_restart ? (
+          <p className='ctx-hint' data-tone='info'>
+            {t(
+              '新门槛已由宿主兜底生效；重启运行时后改由 Provider 原生压缩。',
+              'The new threshold is enforced by the host fallback; it becomes provider-native after the runtime restarts.',
+            )}
           </p>
         ) : null}
         {onCompactNow ? (

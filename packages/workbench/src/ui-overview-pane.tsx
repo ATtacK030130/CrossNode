@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { read, toApiError, type ApiError, type Data } from './lib-api.ts';
+import { mutate, read, toApiError, type ApiError, type Data } from './lib-api.ts';
+import { useContextDisplayPref, useOverviewCollapsed } from './lib-context-display-pref.ts';
 import type { FileRef } from './lib-file-refs.ts';
 import { useRoute } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import { quotaDisplayViews, quotaResetText } from './lib-quota-presentation.ts';
 import { toast } from './lib-store.ts';
 import type { NodeRecord, Project } from './lib-types.ts';
 import { shortWorktreeBranch, type GitSummaryData, type WorkspaceSummary } from './sessions/WorktreeControl.tsx';
 import { useConversationChanges } from './ui-changes-card.tsx';
 import { CodexMcpOAuthAction, CodexMcpReloadAction, useResumeCodexMcpOAuth } from './ui-codex-mcp-actions.tsx';
+import { ContextBreakdownPanel, type AutoCompactSetting } from './ui-context-breakdown.tsx';
 import {
   deriveGitStatusStats,
   GitCommitDialog,
@@ -299,6 +302,84 @@ function OverviewNonGitChangesRow({
   );
 }
 
+type DashboardSnapshotData = Data<'dashboard.get'>;
+
+/** Files this conversation produced; long lists fold behind "Show more". */
+const OUTPUTS_VISIBLE_LIMIT = 5;
+
+function OverviewOutputsSection({
+  changesRequest,
+  onOpenFile,
+  onOpenChanges,
+}: {
+  changesRequest: ChangesPaneRequest;
+  onOpenFile?: (ref: FileRef) => void;
+  onOpenChanges?: (req: ChangesPaneRequest) => void;
+}) {
+  useLocale();
+  const [showAll, setShowAll] = useState(false);
+  const changes = useConversationChanges({
+    conversationId: changesRequest.conversationId,
+    team: changesRequest.team,
+    sessionId: changesRequest.sessionId,
+    projectId: changesRequest.projectId,
+    active: changesRequest.active,
+    refreshKey: changesRequest.refreshKey,
+  });
+  const files = changes.data?.files ?? [];
+  const visible = showAll ? files : files.slice(0, OUTPUTS_VISIBLE_LIMIT);
+  const hidden = files.length - visible.length;
+
+  if (files.length === 0) {
+    return (
+      <div className="overview-outputs-empty">
+        <span>
+          {changes.loading ? tr('读取中…', 'Loading…') : tr('本会话暂无输出文件', 'No files produced yet')}
+        </span>
+        {onOpenChanges ? (
+          <button type="button" className="overview-quiet-link" onClick={() => onOpenChanges(changesRequest)}>
+            {tr('查看变更', 'View changes')}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="overview-outputs-list">
+      {visible.map((file) => {
+        const additions = typeof file.additions === 'number' ? file.additions : 0;
+        const deletions = typeof file.deletions === 'number' ? file.deletions : 0;
+        return (
+          <button
+            key={`${file.node_id}:${file.path}`}
+            type="button"
+            className="overview-output-row"
+            title={file.path}
+            disabled={!onOpenFile}
+            onClick={() => onOpenFile?.({ path: file.path })}
+          >
+            <span className="overview-output-icon" aria-hidden="true">
+              <Icon name="file" size={14} />
+            </span>
+            <span className="overview-output-name">{file.path}</span>
+            <DiffStats additions={additions} deletions={deletions} />
+          </button>
+        );
+      })}
+      {hidden > 0 ? (
+        <button type="button" className="overview-quiet-link" onClick={() => setShowAll(true)}>
+          {tr(`显示更多（还有 ${hidden} 项）`, `Show more (${hidden} more)`)}
+        </button>
+      ) : showAll && files.length > OUTPUTS_VISIBLE_LIMIT ? (
+        <button type="button" className="overview-quiet-link" onClick={() => setShowAll(false)}>
+          {tr('收起', 'Show less')}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 type ConnectorDisplayItem = {
   key: string;
   kind: 'mcp' | 'skill';
@@ -383,8 +464,18 @@ export function OverviewPane({
   const checkoutKey = `${effectiveProjectId}:${effectiveWorkspaceId ?? 'primary'}`;
   const isLocal = isLocalNodeId(project?.node_id);
 
-  // Collapsible states: Connectors expanded by default.
-  const [connectorsExpanded, setConnectorsExpanded] = useState(true);
+  // Session inspector: folded sections persist through useOverviewCollapsed; connectors start folded.
+  const { isCollapsed: isSectionCollapsed, setCollapsed: setSectionCollapsed, toggle: toggleSection } =
+    useOverviewCollapsed();
+  const displayPref = useContextDisplayPref();
+  const contextSectionRef = useRef<HTMLElement | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardSnapshotData | null>(null);
+  const [dashboardError, setDashboardError] = useState<ApiError | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardTick, setDashboardTick] = useState(0);
+  const [autoCompact, setAutoCompact] = useState<AutoCompactSetting | null>(null);
+  const [autoCompactBusy, setAutoCompactBusy] = useState(false);
+  const [autoCompactError, setAutoCompactError] = useState<ApiError | null>(null);
   const [commitOpen, setCommitOpen] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [manualTick, setManualTick] = useState(0);
@@ -436,6 +527,82 @@ export function OverviewPane({
   const lastMcpRefreshTickRef = useRef(0);
   const refreshMcpStatus = useCallback(() => setMcpRefreshTick((n) => n + 1), []);
   const codexMcp = host?.provider === 'codex';
+
+  // The inspector reads the same dashboard snapshot the status bar shows, so both stay in step.
+  const dashboardParams = useMemo(() => {
+    if (!effectiveProjectId) return null;
+    if (host?.conversationId) {
+      return { project_id: effectiveProjectId, conversation_id: host.conversationId };
+    }
+    if (host?.teamConversationId) {
+      return {
+        project_id: effectiveProjectId,
+        team_conversation_id: host.teamConversationId,
+        ...(host.agentProfileId ? { agent_profile_id: host.agentProfileId } : {}),
+      };
+    }
+    return null;
+  }, [effectiveProjectId, host?.conversationId, host?.teamConversationId, host?.agentProfileId]);
+
+  // A quiet 5s refresh keeps the context bar and quota rows honest while the inspector is open.
+  useEffect(() => {
+    if (!dashboardParams) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setDashboardTick((n) => n + 1);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [dashboardParams]);
+
+  useEffect(() => {
+    if (!dashboardParams) {
+      setDashboard(null);
+      setDashboardError(null);
+      setDashboardLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setDashboardLoading(true);
+    read('dashboard.get', dashboardParams, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setDashboard(data);
+        setDashboardError(null);
+        setDashboardLoading(false);
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted) return;
+        setDashboardError(toApiError(caught));
+        setDashboardLoading(false);
+      });
+    return () => controller.abort();
+  }, [dashboardParams, dashboardTick]);
+
+  // The threshold dropdown shows the saved conversation option, never a guess from the breakdown.
+  useEffect(() => {
+    const conversationId = host?.conversationId;
+    if (!conversationId) {
+      setAutoCompact(null);
+      return;
+    }
+    const controller = new AbortController();
+    read('conversations.get', { conversation_id: conversationId }, controller.signal)
+      .then((conversation) => {
+        if (controller.signal.aborted) return;
+        const saved = conversation.runtime_options.auto_compact;
+        if (!saved) {
+          setAutoCompact(null);
+          return;
+        }
+        setAutoCompact({
+          mode: saved.mode,
+          ...(typeof saved.window_tokens === 'number' ? { window_tokens: saved.window_tokens } : {}),
+        });
+      })
+      .catch(() => {
+        /* The dropdown falls back to the model default when the option cannot be read. */
+      });
+    return () => controller.abort();
+  }, [host?.conversationId]);
 
   // Sync cached values when switching project/workspace
   useEffect(() => {
@@ -899,6 +1066,71 @@ export function OverviewPane({
 
   const anyRefreshing = gitLoading || extPreviewLoading || mcpStatusLoading;
 
+  const connectedCount = useMemo(
+    () => connectorItems.filter((item) => item.status === 'connected').length,
+    [connectorItems],
+  );
+  const quotaViews = useMemo(
+    () => quotaDisplayViews(dashboard?.quota.windows ?? []),
+    [dashboard?.quota.windows],
+  );
+  const showContextBlock = displayPref.contextDisplayLocation !== 'popover';
+  const showQuotaBlock = displayPref.quotaDisplayLocation !== 'popover';
+  const outputsRequest = useMemo<ChangesPaneRequest | null>(() => {
+    if (changesRequest) return changesRequest;
+    const conversationId = host?.conversationId;
+    if (!conversationId) return null;
+    return {
+      conversationId,
+      projectId: effectiveProjectId,
+      active: Boolean(host?.active),
+      ...(host?.refreshKey !== undefined ? { refreshKey: host.refreshKey } : {}),
+    };
+  }, [changesRequest, host?.conversationId, host?.active, host?.refreshKey, effectiveProjectId]);
+
+  const changeAutoCompact = useCallback(
+    async (next: AutoCompactSetting) => {
+      const conversationId = host?.conversationId;
+      if (!conversationId) return;
+      setAutoCompactBusy(true);
+      setAutoCompactError(null);
+      try {
+        const conversation = await read('conversations.get', { conversation_id: conversationId });
+        await mutate(
+          'conversations.update',
+          {
+            conversation_id: conversationId,
+            expected_revision: conversation.revision,
+            runtime_options: { ...conversation.runtime_options, auto_compact: next },
+          },
+          tr('更新自动压缩门槛', 'Update the auto-compact threshold'),
+          { project_id: effectiveProjectId },
+        );
+        setAutoCompact(next);
+        setDashboardTick((n) => n + 1);
+      } catch (caught) {
+        setAutoCompactError(toApiError(caught));
+      } finally {
+        setAutoCompactBusy(false);
+      }
+    },
+    [host?.conversationId, effectiveProjectId],
+  );
+
+  const openContextSection = useCallback(() => {
+    setSectionCollapsed('context', false);
+    window.requestAnimationFrame(() => {
+      contextSectionRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  }, [setSectionCollapsed]);
+
+  // The bottom bar asks the inspector to reveal and scroll to its context block.
+  useEffect(() => {
+    const onOpenContext = () => openContextSection();
+    window.addEventListener('crossnode:open-overview-context', onOpenContext);
+    return () => window.removeEventListener('crossnode:open-overview-context', onOpenContext);
+  }, [openContextSection]);
+
   return (
     <div className="overview-pane" aria-label={tr('概览', 'Overview')}>
       {!hideHeader ? (
@@ -930,7 +1162,20 @@ export function OverviewPane({
         {/* Section 1: Environment */}
         <section className="overview-section" aria-label={tr('环境', 'Environment')}>
           <div className="overview-section-head">
-            <span className="overview-section-title">{tr('环境', 'Environment')}</span>
+            <button
+              type="button"
+              className="overview-section-toggle"
+              aria-expanded={!isSectionCollapsed('environment')}
+              onClick={() => toggleSection('environment')}
+            >
+              <span className="overview-section-title">{tr('环境', 'Environment')}</span>
+              <Icon
+                name="chev"
+                size={12}
+                className="overview-chev"
+                data-open={isSectionCollapsed('environment') ? undefined : 'true'}
+              />
+            </button>
             <Tip label={tr('环境与工作区设置', 'Environment & workspace settings')} side="bottom">
               <button
                 type="button"
@@ -943,6 +1188,9 @@ export function OverviewPane({
             </Tip>
           </div>
 
+          <SmoothHeight>
+            {isSectionCollapsed('environment') ? null : (
+              <>
           <div className="overview-rows">
             {/* Row 1: Machine / Node */}
             <div className="overview-row" title={machineTooltip}>
@@ -1106,13 +1354,170 @@ export function OverviewPane({
               </span>
             </div>
           </div>
+          <div className="overview-quick-links">
+            <button
+              type="button"
+              className="overview-quick-link"
+              disabled={!onOpenFile && !onOpenFiles}
+              onClick={() => {
+                if (onOpenFile) onOpenFile({ path: 'AGENTS.md' });
+                else onOpenFiles?.();
+              }}
+              title={
+                onOpenFile || onOpenFiles
+                  ? tr('打开项目规则 AGENTS.md', 'Open project instructions (AGENTS.md)')
+                  : tr('当前面板无法打开文件', 'This panel cannot open files')
+              }
+            >
+              <Icon name="records" size={13} />
+              <span>{tr('指示', 'Instructions')}</span>
+            </button>
+            <button
+              type="button"
+              className="overview-quick-link"
+              onClick={() => go({ view: 'memories' })}
+              title={tr('打开长期记忆', 'Open long-term memory')}
+            >
+              <Icon name="memory" size={13} />
+              <span>{tr('记忆', 'Memory')}</span>
+            </button>
+          </div>
+              </>
+            )}
+          </SmoothHeight>
         </section>
 
-        {/* Section 2: Changes (Claude Desktop aligned single-row layout) */}
+        {/* Section 2: Context / Background information */}
+        {showContextBlock || showQuotaBlock ? (
+          <section
+            className="overview-section overview-section-context"
+            aria-label={tr('背景资讯', 'Background information')}
+            ref={contextSectionRef}
+          >
+            <div className="overview-section-head">
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('context')}
+                onClick={() => toggleSection('context')}
+              >
+                <span className="overview-section-title">{tr('背景资讯', 'Background information')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('context') ? undefined : 'true'}
+                />
+              </button>
+            </div>
+
+            <SmoothHeight>
+              {isSectionCollapsed('context') ? null : (
+                <div className="overview-context-body">
+                  {showContextBlock ? (
+                    <ContextBreakdownPanel
+                      variant="sidebar"
+                      breakdown={dashboard?.context.breakdown ?? null}
+                      usedTokens={dashboard?.context.used_tokens ?? null}
+                      windowTokens={dashboard?.context.window_tokens ?? null}
+                      autoCompact={autoCompact}
+                      onChangeAutoCompact={host?.conversationId ? changeAutoCompact : undefined}
+                      busy={autoCompactBusy}
+                      loading={dashboardLoading && !dashboard}
+                      error={dashboardError ?? autoCompactError}
+                      onRetry={() => setDashboardTick((n) => n + 1)}
+                    />
+                  ) : null}
+
+                  {showQuotaBlock ? (
+                    <div className="overview-quota-compact">
+                      {quotaViews.length > 0 ? (
+                        quotaViews.map((view) => {
+                          const resetText =
+                            view.kind === 'ratio' ? quotaResetText(view, Date.now(), dashboard?.provider) : '';
+                          return (
+                            <div key={view.id} className="overview-quota-row" title={view.label}>
+                              <span
+                                className="overview-status-dot"
+                                data-status={
+                                  view.level === 'full' ? 'bad' : view.level === 'high' ? 'warn' : 'connected'
+                                }
+                              />
+                              <span className="overview-quota-label">{view.rowLabel}</span>
+                              <span className="overview-quota-value">
+                                {view.kind === 'ratio' ? view.used : view.text}
+                              </span>
+                              {resetText ? <span className="overview-quota-reset">{resetText}</span> : null}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="overview-quota-empty">
+                          <span>
+                            {dashboardLoading
+                              ? tr('读取中…', 'Loading…')
+                              : tr('当前模型未上报额度', 'No quota reported for this model')}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </SmoothHeight>
+          </section>
+        ) : null}
+
+        {/* Section 3: Outputs produced by this conversation */}
+        {outputsRequest ? (
+          <section className="overview-section" aria-label={tr('输出内容', 'Outputs')}>
+            <div className="overview-section-head">
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('outputs')}
+                onClick={() => toggleSection('outputs')}
+              >
+                <span className="overview-section-title">{tr('输出内容', 'Outputs')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('outputs') ? undefined : 'true'}
+                />
+              </button>
+            </div>
+
+            <SmoothHeight>
+              {isSectionCollapsed('outputs') ? null : (
+                <OverviewOutputsSection
+                  changesRequest={outputsRequest}
+                  onOpenFile={onOpenFile}
+                  onOpenChanges={onOpenChanges}
+                />
+              )}
+            </SmoothHeight>
+          </section>
+        ) : null}
+
+        {/* Section 4: Changes (Claude Desktop aligned single-row layout) */}
         {branchInfo.isGitRepo || changesRequest ? (
           <section className="overview-section overview-section-changes" aria-label={tr('变更', 'Changes')}>
             <div className="overview-section-head">
-              <span className="overview-section-title">{tr('变更', 'Changes')}</span>
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('changes')}
+                onClick={() => toggleSection('changes')}
+              >
+                <span className="overview-section-title">{tr('变更', 'Changes')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('changes') ? undefined : 'true'}
+                />
+              </button>
               {branchInfo.isGitRepo ? (
                 <Tip label={tr('刷新 Git 状态', 'Refresh Git status')} side="bottom">
                   <button
@@ -1128,6 +1533,9 @@ export function OverviewPane({
               ) : null}
             </div>
 
+            <SmoothHeight>
+              {isSectionCollapsed('changes') ? null : (
+                <div className="overview-changes-body">
             {branchInfo.isGitRepo ? (
               <div className="overview-git-block">
                 <div className="overview-changes-row">
@@ -1204,27 +1612,30 @@ export function OverviewPane({
                 onOpenChanges={onOpenChanges}
               />
             ) : null}
+                </div>
+              )}
+            </SmoothHeight>
           </section>
         ) : null}
 
-        {/* Section 3: Connectors */}
+        {/* Section 5: Connectors */}
         <section className="overview-section" aria-label={tr('连接器', 'Connectors')}>
           <div className="overview-section-head">
             <button
               type="button"
               className="overview-section-toggle"
-              aria-expanded={connectorsExpanded}
-              onClick={() => setConnectorsExpanded((prev) => !prev)}
+              aria-expanded={!isSectionCollapsed('connectors')}
+              onClick={() => toggleSection('connectors')}
             >
               <span className="overview-section-title">{tr('连接器', 'Connectors')}</span>
-              {connectorItems.length > 0 ? (
-                <span className="overview-section-count">{connectorItems.length}</span>
-              ) : null}
+              <span className="overview-section-count">
+                {tr(`已连接 ${connectedCount}`, `${connectedCount} connected`)}
+              </span>
               <Icon
                 name="chev"
                 size={12}
                 className="overview-chev"
-                data-open={connectorsExpanded ? 'true' : undefined}
+                data-open={isSectionCollapsed('connectors') ? undefined : 'true'}
               />
             </button>
             {codexMcp && mcpStatus ? (
@@ -1243,7 +1654,7 @@ export function OverviewPane({
           </div>
 
           <SmoothHeight>
-            {connectorsExpanded ? (
+            {isSectionCollapsed('connectors') ? null : (
               <div>
                 {connectorItems.length > 0 ? (
                   <>
@@ -1317,11 +1728,11 @@ export function OverviewPane({
                   </div>
                 ) : null}
               </div>
-            ) : null}
+            )}
           </SmoothHeight>
         </section>
 
-        {/* Section 4: Background Tasks / Native Subagents (unified right rail) */}
+        {/* Section 6: Background Tasks / Native Subagents (unified right rail) */}
         {subagents && subagents.records.length > 0 ? (
           <NativeSubagentEmbeddedSection state={subagents} />
         ) : null}
