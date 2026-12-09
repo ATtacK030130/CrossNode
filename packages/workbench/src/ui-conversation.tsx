@@ -44,6 +44,7 @@ import { useCallMention, type CallMainSegmentApi, type CallMentionSource } from 
 import { CallSeatMenu } from './ui-call-seat-menu.tsx';
 import { PendingAttachments, useChatAttachments } from './ui-chat-attachments.tsx';
 import type { ChatAttachment } from './lib-chat-attachments.ts';
+import { STAGE_HANDOFF_EVENT, type StageHandoffPayload } from './lib-document-stage.ts';
 import {
   clearComposerDoc,
   composerQuoteDraftKey,
@@ -1023,6 +1024,9 @@ export function ChatComposer({
   quoteFocusNonce,
   activeSendBehavior = 'steer',
   onEditLastQueued,
+  stageConversationId,
+  onSent,
+  editingFileHint,
 }: {
   /** Agent provider of this conversation; selects the command accent palette. */
   provider?: string;
@@ -1068,6 +1072,12 @@ export function ChatComposer({
   activeSendBehavior?: DeliveryMode;
   /** Empty composer + ArrowUp: pull the last queued message back for editing. */
   onEditLastQueued?: () => void;
+  /** Conversation this composer belongs to; enables document-stage handoffs (annotations, edit summaries). */
+  stageConversationId?: string;
+  /** Fires once a send is accepted; the parent clears the stage's annotation draft for this conversation. */
+  onSent?: () => void;
+  /** File open in the document stage; appended to the outbound turn so the agent knows what is being co-edited. */
+  editingFileHint?: string | null;
   stopping?: boolean;
   onStop?: () => void;
   aboveBox?: ReactNode;
@@ -1272,6 +1282,27 @@ export function ChatComposer({
   const submittingRef = useRef(false);
   const keys = useRef(createComposerKeys(undefined, { altEnter: true, arrowUp: true }));
   const attachments = useChatAttachments(attachmentProjectId, attachmentLimits, draftKey);
+  // Document stage handoff: the stage drops an annotated image plus its annotation block (or a
+  // document edit summary) straight into this composer's draft and attachment tray.
+  const stageHandoffRef = useRef<((payload: StageHandoffPayload) => void) | null>(null);
+  stageHandoffRef.current = (payload: StageHandoffPayload) => {
+    const block = payload.promptText.trim();
+    if (block) updateText(current => current.trim() ? current + '\n\n' + block : block);
+    if (payload.attachmentFile) {
+      if (attachmentProjectId) attachments.add([payload.attachmentFile]);
+      else attachments.reportError(tr("当前会话暂不支持添加附件。", "This conversation does not support attachments yet."));
+    }
+  };
+  useEffect(() => {
+    if (!stageConversationId) return;
+    const onStageHandoff = (event: Event) => {
+      const payload = (event as CustomEvent<StageHandoffPayload>).detail;
+      if (!payload || payload.conversationId !== stageConversationId) return;
+      stageHandoffRef.current?.(payload);
+    };
+    window.addEventListener(STAGE_HANDOFF_EVENT, onStageHandoff);
+    return () => window.removeEventListener(STAGE_HANDOFF_EVENT, onStageHandoff);
+  }, [stageConversationId]);
   useBrowserElementDraft({
     projectId: attachmentProjectId,
     target: terminalTarget,
@@ -1662,6 +1693,7 @@ export function ChatComposer({
         sent = !!(await onSend(payload, submittedAttachmentIds, undefined, submittedAttachmentRecords));
         if (sent) {
           if (!useRichQuotes && originalQuotes.length) onClearQuotes?.();
+          onSent?.();
         }
       } finally {
         if (sent) {
@@ -1900,6 +1932,14 @@ export function ChatComposer({
       : submittedQuotes.length
         ? formatQuotedMessage(submittedQuotes, submittedText.trim())
         : submittedText.trim();
+    // While the document stage has a file open, say so in the same turn so the agent does not
+    // overwrite the draft the user is co-editing.
+    const editingHint = editingFileHint
+      ? tr('用户正在编辑 ' + editingFileHint, 'The user is editing ' + editingFileHint)
+      : '';
+    const outboundWithHint = editingHint && (outboundText || submittedAttachmentIds.length)
+      ? (outboundText ? outboundText + '\n\n' + editingHint : editingHint)
+      : outboundText;
     // The box (text + attachments) empties the moment the message leaves, so sending feels instant.
     // Defer background chat-storage clear writes until after onSend succeeds so they never compete
     // with writeChatSend/conversations.send for HTTP/1.1 connection slots. If it does not go through,
@@ -1915,9 +1955,10 @@ export function ChatComposer({
     attachments.removeMany(submittedAttachments, { persist: false });
     let sent = false;
     try {
-      sent = await onSend(outboundText, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords, deliveryMode);
+      sent = await onSend(outboundWithHint, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords, deliveryMode);
       if (sent) {
         if (!useRichQuotes && submittedQuotes.length) onClearQuotes?.();
+        onSent?.();
       }
     } finally {
       if (sent) {

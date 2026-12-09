@@ -15,9 +15,10 @@ import { ReplyImageContext, type ReplyImageContextValue } from './ui-reply-image
 import { ContextMenu, type ContextMenuItem } from './ui-context-menu.tsx';
 import { Markdown } from './ui-markdown.tsx';
 import { Button, ErrorNote } from './ui-kit.tsx';
-import { Icon } from './ui-icons.tsx';
+import { Icon, type IconName } from './ui-icons.tsx';
 import { FileTypeIcon } from './ui-file-icons.tsx';
 import { Tip } from './ui-tip.tsx';
+import { classifyStageFile, isAnnotatableStageKind, isEditableStageKind } from './lib-document-stage.ts';
 import { StepImageViewer } from './ui-step-image-viewer.tsx';
 import './styles-file-viewer.css';
 
@@ -344,6 +345,8 @@ export function FilePane({
   onOpenWeb,
   projectRoot,
   onProjectRoot,
+  onOpenStage,
+  stageHint,
 }: {
   projectId: string;
   workspaceId?: string | null;
@@ -352,6 +355,10 @@ export function FilePane({
   onOpenWeb: (url: string, path?: string) => void;
   projectRoot?: string;
   onProjectRoot?: (root: string) => void;
+  /** Opens the co-editing stage beside the conversation. Absent when the stage is unavailable. */
+  onOpenStage?: (ref: FileRef) => void;
+  /** Why the stage is unavailable, shown on the disabled entry button. */
+  stageHint?: string | null;
 }) {
   useLocale();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -393,6 +400,20 @@ export function FilePane({
   const normalizedPath = path.replaceAll('\\', '/');
   const directory = normalizedPath.includes('/') ? normalizedPath.slice(0, normalizedPath.lastIndexOf('/')) : '';
   const markdown = preview?.kind === 'text' && MARKDOWN.test(path);
+  // The stage entry is offered for everything it can actually host: co-editing for text,
+  // annotation for images and video. Everything else keeps the read-only preview.
+  const stageKind = preview ? classifyStageFile(path, preview.kind) : null;
+  const stageAnnotates = stageKind !== null && isAnnotatableStageKind(stageKind);
+  const stageEntry: { label: string; tip: string; icon: IconName } | null =
+    stageKind !== null && (stageAnnotates || isEditableStageKind(stageKind))
+      ? {
+          label: stageAnnotates ? t('批注舞台', 'Annotate in stage') : t('共编舞台', 'Co-edit in stage'),
+          tip: stageAnnotates
+            ? t('在舞台中给图片或视频加批注，并附到下一轮', 'Annotate the image or video in the stage and attach it to the next turn')
+            : t('在舞台中与 AI 共编此文件', 'Co-edit this file with the AI in the stage'),
+          icon: stageAnnotates ? 'image' : 'file',
+        }
+      : null;
   const markdownDisplay = useMemo(
     () =>
       preview?.kind === 'text' && markdown && !source
@@ -504,6 +525,19 @@ export function FilePane({
           >
             <Icon name="wrap" size={15} />
           </button>
+        ) : null}
+        {stageEntry ? (
+          <Tip label={stageHint ?? stageEntry.tip}>
+            <Button
+              small
+              variant="quiet"
+              icon={stageEntry.icon}
+              disabled={!onOpenStage}
+              onClick={() => onOpenStage?.(fileRef)}
+            >
+              {stageEntry.label}
+            </Button>
+          </Tip>
         ) : null}
         <button
           ref={menuBtnRef}

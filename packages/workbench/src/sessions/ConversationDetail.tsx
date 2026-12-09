@@ -22,6 +22,7 @@ import type { SessionEvent } from '../../../client/src/index.ts';
 import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, toApiError, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
 import { useContextDisplayPref } from '../lib-context-display-pref.ts';
+import { clearStageAnnotationDraft, useDocumentStageState } from '../lib-document-stage.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { sameSnapshot, useLiveResource } from '../lib-live-resource.ts';
 import {
@@ -295,6 +296,7 @@ export function ConversationDetail({
   onNew?: () => void;
 }) {
   const chatLocale = useChatLocale();
+  const documentStage = useDocumentStageState();
   const { go, projectTick: appProjectTick, systemTick: appSystemTick } = useApp();
   const browserTools = useTaskBrowserTools();
   const titlebarSlots = useTitlebarSlots();
@@ -2556,6 +2558,9 @@ export function ConversationDetail({
   const audience = audienceMembers(calls.data?.seats ?? [], callList, availableProfiles, readCalls, openCall?.seatId);
   const openSeat = openCall ? calls.data?.seats.find((seat) => seat.id === openCall.seatId) : undefined;
   const panelMember = openSeat ? audienceMember(openSeat, callList, availableProfiles, readCalls) : null;
+  // The document stage hosts a file for this conversation: keep the call panel out of its way and
+  // tell the agent which file the user is co-editing.
+  const stageOpenHere = documentStage.open && documentStage.conversationId === c.id;
   const panelCalls = panelMember ? callList.filter((run) => run.seat_id === panelMember.seat.id) : [];
   const panelLast = panelCalls.at(-1);
   const callProfile = (seat: AudienceMember['seat']) =>
@@ -2626,7 +2631,7 @@ export function ConversationDetail({
     onDismiss: dismissFromAudience,
     onOpenCall: () => setCallPickerOpen(true),
     theme: audienceTheme(c.agent_profile?.provider),
-    reserveExtra: panelMember && panelDocked ? CALL_PANEL_WIDTH : 0,
+    reserveExtra: panelMember && panelDocked && !stageOpenHere ? CALL_PANEL_WIDTH : 0,
   };
   /**
    * Sends each capsule's own text to its agent; each runs in its own sidecar. `messageTurnId` names
@@ -4391,6 +4396,9 @@ export function ConversationDetail({
                   submitTriggerRef={composerSubmit}
                   activeSendBehavior={contextDisplayPref.activeSendBehavior}
                   onEditLastQueued={editLastQueued}
+                  stageConversationId={editing ? undefined : c.id}
+                  onSent={editing ? undefined : () => clearStageAnnotationDraft(c.id)}
+                  editingFileHint={stageOpenHere && !editing ? documentStage.filePath : null}
                   externalCanSend={callSeats.some(
                     (seat) => !!seat.text.trim() || !!seat.attachmentIds?.length,
                   )}
@@ -4864,7 +4872,7 @@ export function ConversationDetail({
       ) : null}
     </section>
     </NativeSubagentLayout>
-    {panelMember ? (
+    {panelMember && !stageOpenHere ? (
       <aside
         className="call-panel"
         data-docked={panelDocked ? '1' : '0'}
