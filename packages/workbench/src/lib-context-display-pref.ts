@@ -7,6 +7,9 @@ import { createStore, shallowEqual, useStore, useStoreSelector } from './lib-sto
 
 export type ContextDisplayLocation = 'sidebar' | 'popover' | 'both';
 
+/** What Enter does while a reply is still running: jump the queue, or wait for the turn to end. */
+export type ActiveSendBehavior = 'steer' | 'queue';
+
 export type OverviewSectionId =
   | 'environment'
   | 'context'
@@ -18,6 +21,7 @@ export type OverviewSectionId =
 export interface ContextDisplayPref {
   contextDisplayLocation: ContextDisplayLocation;
   quotaDisplayLocation: ContextDisplayLocation;
+  activeSendBehavior: ActiveSendBehavior;
   overviewCollapsedSections: OverviewSectionId[];
 }
 
@@ -34,11 +38,14 @@ export const OVERVIEW_SECTION_IDS: readonly OverviewSectionId[] = [
 
 const VALID_LOCATIONS: ReadonlySet<string> = new Set<ContextDisplayLocation>(['sidebar', 'popover', 'both']);
 const VALID_SECTIONS: ReadonlySet<string> = new Set<OverviewSectionId>(OVERVIEW_SECTION_IDS);
+const VALID_SEND_BEHAVIORS: ReadonlySet<string> = new Set<ActiveSendBehavior>(['steer', 'queue']);
 
 export function defaultContextDisplayPref(): ContextDisplayPref {
   return {
     contextDisplayLocation: 'both',
     quotaDisplayLocation: 'both',
+    // Claude Code's feel: Enter jumps the queue while a reply runs, Alt+Enter waits its turn.
+    activeSendBehavior: 'steer',
     // Connectors start folded; every other section starts open.
     overviewCollapsedSections: ['connectors'],
   };
@@ -47,6 +54,12 @@ export function defaultContextDisplayPref(): ContextDisplayPref {
 function parseLocation(value: unknown, fallback: ContextDisplayLocation): ContextDisplayLocation {
   return typeof value === 'string' && VALID_LOCATIONS.has(value)
     ? (value as ContextDisplayLocation)
+    : fallback;
+}
+
+function parseSendBehavior(value: unknown, fallback: ActiveSendBehavior): ActiveSendBehavior {
+  return typeof value === 'string' && VALID_SEND_BEHAVIORS.has(value)
+    ? (value as ActiveSendBehavior)
     : fallback;
 }
 
@@ -65,6 +78,7 @@ export function parseContextDisplayPref(raw: string | null | undefined): Context
     return {
       contextDisplayLocation: parseLocation(saved.contextDisplayLocation, defaults.contextDisplayLocation),
       quotaDisplayLocation: parseLocation(saved.quotaDisplayLocation, defaults.quotaDisplayLocation),
+      activeSendBehavior: parseSendBehavior(saved.activeSendBehavior, defaults.activeSendBehavior),
       // Unknown ids and duplicates are dropped; the canonical section order is kept.
       overviewCollapsedSections: OVERVIEW_SECTION_IDS.filter((id) => collapsed.includes(id)),
     };
@@ -115,6 +129,12 @@ export function setContextDisplayLocation(location: ContextDisplayLocation): voi
 export function setQuotaDisplayLocation(location: ContextDisplayLocation): void {
   commit((current) =>
     current.quotaDisplayLocation === location ? current : { ...current, quotaDisplayLocation: location },
+  );
+}
+
+export function setActiveSendBehavior(behavior: ActiveSendBehavior): void {
+  commit((current) =>
+    current.activeSendBehavior === behavior ? current : { ...current, activeSendBehavior: behavior },
   );
 }
 

@@ -20,7 +20,11 @@ import { Markdown } from './ui-markdown.tsx';
 import { Select } from './ui-select.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
-import { SwarmMemberTelemetryButton, SwarmMemberTelemetryPopover } from './ui-swarm-member-telemetry.tsx';
+import {
+  SwarmMemberTelemetryButton,
+  type SwarmMemberTelemetryControl,
+} from './ui-swarm-member-telemetry.tsx';
+import { statusAnchorFrom, useSwarmMemberMenu } from './ui-swarm-member-menu.tsx';
 import './styles-swarm-member-chat.css';
 
 /**
@@ -309,6 +313,9 @@ export interface SwarmMemberChatProps {
   swarmStatus: string;
   member: SwarmMember;
   summary: SwarmMemberSummary | undefined;
+  /** The swarm still accepts member actions. */
+  swarmOpen: boolean;
+  telemetry: SwarmMemberTelemetryControl;
   onBack: () => void;
   onChanged: () => void;
 }
@@ -319,16 +326,37 @@ export function SwarmMemberChat({
   swarmStatus,
   member,
   summary,
+  swarmOpen,
+  telemetry,
   onBack,
   onChanged,
 }: SwarmMemberChatProps) {
   const action = useAction();
   const [briefOpen, setBriefOpen] = useState(false);
-  const [telemetry, setTelemetry] = useState<{ x: number; y: number } | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [receipt, setReceipt] = useState<string | null>(null);
   const scope = { project_id: projectId };
+  const memberMenu = useSwarmMemberMenu((target) => ({
+    member: target,
+    open: swarmOpen,
+    task: summary?.active_workstream_title ?? null,
+    onOpenStatus: (origin) => telemetry.open(target.name, statusAnchorFrom(origin), origin),
+    onInterrupt: () =>
+      void action
+        .run(
+          'cancel',
+          () =>
+            mutate(
+              'swarm.member_cancel',
+              { swarm_id: swarmId, target_name: target.name, idempotency_key: newId('swcan') },
+              tr('停止成员本轮', 'Stop member turn'),
+              scope,
+            ),
+          tr('已停止本轮', 'Turn stopped'),
+        )
+        .then(onChanged),
+  }));
 
   const sessions = useResource<MemberSessionsResult>(
     `swarm-member-sessions:${swarmId}:${member.name}`,
@@ -421,7 +449,11 @@ export function SwarmMemberChat({
           <Icon name='chev' size={14} className='smc-back-chev' />
           <span>{tr('返回', 'Back')}</span>
         </button>
-        <div className='smc-id'>
+        <div
+          className='smc-id'
+          onContextMenu={(event) => memberMenu.openFor(member, event)}
+          onKeyDown={(event) => memberMenu.openForKeyboard(member, event)}
+        >
           <Avatar
             seedId={member.agent_profile_id}
             provider={member.provider}
@@ -454,7 +486,8 @@ export function SwarmMemberChat({
         </div>
         <SwarmMemberTelemetryButton
           label={tr(`查看 @${member.name} 的实时状态`, `Live status of @${member.name}`)}
-          onOpen={setTelemetry}
+          open={telemetry.openMemberName === member.name}
+          onToggle={(anchor, origin) => telemetry.toggle(member.name, anchor, origin)}
         />
       </header>
 
@@ -561,15 +594,7 @@ export function SwarmMemberChat({
           </Button>
         </div>
       </footer>
-      {telemetry ? (
-        <SwarmMemberTelemetryPopover
-          projectId={projectId}
-          swarmId={swarmId}
-          member={member}
-          anchor={telemetry}
-          onClose={() => setTelemetry(null)}
-        />
-      ) : null}
+      {memberMenu.element}
     </section>
   );
 }

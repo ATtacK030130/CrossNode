@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { t, useLocale, type Locale } from './lib-i18n.ts';
 import { Button, ErrorNote, Loading } from './ui-kit.tsx';
 import { Select } from './ui-select.tsx';
@@ -298,6 +298,32 @@ export function ContextBreakdownPanel({
     .map((part) => part.label + ' ' + formatCompactTokens(part.tokens, locale))
     .join(' · ');
   const messageRowTitle = messageMix ? t(`消息构成：${messageMix}`, `Message mix: ${messageMix}`) : undefined;
+  // The popover strip keeps all five parts so the hues stay stable; a zero part collapses to no width.
+  const messageMixSegments = messageBreakdown
+    ? (() => {
+        const rows: Array<[MessagePartId, number]> = [
+          ['user', messageBreakdown.user_tokens],
+          ['assistant', messageBreakdown.assistant_tokens],
+          ['tool_call', messageBreakdown.tool_call_tokens],
+          ['tool_result', messageBreakdown.tool_result_tokens],
+          ['attachment', messageBreakdown.attachment_tokens],
+        ];
+        const total = rows.reduce((sum, [, raw]) => sum + (Number.isFinite(raw) && raw > 0 ? raw : 0), 0);
+        return rows.map(([id, raw]) => {
+          const tokens = Number.isFinite(raw) && raw > 0 ? raw : 0;
+          return {
+            id,
+            tokens,
+            label: messagePartLabel(id),
+            width: total > 0 ? Math.max(0, Math.min(100, (tokens / total) * 100)) : 0,
+          };
+        });
+      })()
+    : [];
+  const showMessageMix = variant === 'popover' && messageMixSegments.length > 0;
+  const messageMixLabel = messageMix
+    ? t(`消息构成：${messageMix}`, `Message mix: ${messageMix}`)
+    : t('消息构成未上报。', 'Message mix not reported.');
   const showDetails =
     variant === 'sidebar' &&
     Boolean(
@@ -365,27 +391,44 @@ export function ContextBreakdownPanel({
           </div>
           <ol className='ctx-list'>
             {categories.map((category) => (
-              <li
-                key={category.id}
-                className='ctx-row'
-                data-id={category.id}
-                data-kind={category.kind}
-                title={category.id === 'messages' ? messageRowTitle : undefined}
-              >
-                <i className='ctx-swatch' data-id={category.id} aria-hidden='true' />
-                <span className='ctx-row-label'>{categoryLabel(category.id)}</span>
-                {category.quality === 'estimated' ? (
-                  <span className='ctx-row-quality' title={t('该项为估算值。', 'This value is estimated.')}>
-                    {t('估算', 'Estimated')}
+              <Fragment key={category.id}>
+                <li
+                  className='ctx-row'
+                  data-id={category.id}
+                  data-kind={category.kind}
+                  title={category.id === 'messages' ? messageRowTitle : undefined}
+                >
+                  <i className='ctx-swatch' data-id={category.id} aria-hidden='true' />
+                  <span className='ctx-row-label'>{categoryLabel(category.id)}</span>
+                  {category.quality === 'estimated' ? (
+                    <span className='ctx-row-quality' title={t('该项为估算值。', 'This value is estimated.')}>
+                      {t('估算', 'Estimated')}
+                    </span>
+                  ) : null}
+                  <span className='ctx-row-tokens'>{formatCompactTokens(category.tokens, locale)}</span>
+                  <span className='ctx-row-share'>
+                    {denominator
+                      ? Math.max(0, Math.min(100, Math.round((category.tokens / denominator) * 100))) + '%'
+                      : '—'}
                   </span>
+                </li>
+                {showMessageMix && category.id === 'messages' ? (
+                  <li className='ctx-mix-row' role='presentation'>
+                    <span className='ctx-mix' role='img' aria-label={messageMixLabel} title={messageRowTitle}>
+                      {messageMixSegments.map((part) => (
+                        <span
+                          key={part.id}
+                          className='ctx-mix-seg'
+                          data-id={part.id}
+                          data-zero={part.tokens > 0 ? undefined : '1'}
+                          style={{ width: part.width.toFixed(2) + '%' }}
+                          title={part.label + ' · ' + formatCompactTokens(part.tokens, locale)}
+                        />
+                      ))}
+                    </span>
+                  </li>
                 ) : null}
-                <span className='ctx-row-tokens'>{formatCompactTokens(category.tokens, locale)}</span>
-                <span className='ctx-row-share'>
-                  {denominator
-                    ? Math.max(0, Math.min(100, Math.round((category.tokens / denominator) * 100))) + '%'
-                    : '—'}
-                </span>
-              </li>
+              </Fragment>
             ))}
           </ol>
         </>

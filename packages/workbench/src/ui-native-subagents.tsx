@@ -59,18 +59,19 @@ const asText = (value: unknown) => (typeof value === 'string' ? value : '');
  * Thinking text the step builder does not surface. Claude `thinking` blocks and Codex
  * `reasoning` items already arrive as `kind: 'thinking'` steps; ACP runtimes stream
  * `agent_thought_chunk` deltas that only exist in the raw event stream.
+ * `null` marks an event that carries no thinking delta, so consecutive deltas can be joined.
  */
-function thoughtTextFromEvent(payload: unknown): string {
+function thoughtChunkFromEvent(payload: unknown): string | null {
   const root = asRecord(payload);
   const native = asRecord(root?.native) ?? root;
-  if (!native) return '';
+  if (!native) return null;
   const params = asRecord(native.params);
   const update = asRecord(native.sessionUpdate ? native : params?.update) ?? asRecord(native.update);
   if (update && update.sessionUpdate === 'agent_thought_chunk')
     return asText(asRecord(update.content)?.text) || asText(update.text);
   if (asText(native.method) === 'item/reasoning/textDelta')
     return asText(params?.delta) || asText(params?.text);
-  return '';
+  return null;
 }
 
 function subagentRefreshErrorLabel(error: ApiError, full: boolean): string {
@@ -884,15 +885,32 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
   const note = observationNote(current);
   const thoughts = useMemo<ThoughtEntry[]>(() => {
     const entries: ThoughtEntry[] = [];
-    const seen = new Set<string>();
-    const push = (id: string, text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed || seen.has(trimmed)) return;
-      seen.add(trimmed);
-      entries.push({ id, text: trimmed });
+    // The step builder already delivers whole thinking blocks, so each one stays its own paragraph.
+    for (const step of steps) {
+      if (step.kind !== 'thinking') continue;
+      const text = (step.detail ?? '').trim();
+      if (text) entries.push({ id: step.id, text });
+    }
+    // If thinking steps were already built (Claude thinking blocks / Codex reasoning items),
+    // skip the raw event stream so Codex reasoning does not appear twice.
+    if (entries.length > 0) return entries;
+    // ACP runtimes stream thinking as deltas: consecutive chunks of one turn join into one paragraph,
+    // and any other event closes it. Repeated short phrases are kept, never de-duplicated away.
+    let openId: string | null = null;
+    let openText = '';
+    const flush = () => {
+      const text = openText.trim();
+      if (openId !== null && text) entries.push({ id: openId, text });
+      openId = null;
+      openText = '';
     };
-    for (const step of steps) if (step.kind === 'thinking') push(step.id, step.detail ?? '');
-    for (const event of subagentStepEvents(loadedEvents)) push('event-' + event.sequence, thoughtTextFromEvent(event.payload));
+    for (const event of subagentStepEvents(loadedEvents)) {
+      const chunk = thoughtChunkFromEvent(event.payload);
+      if (chunk === null) { flush(); continue; }
+      if (openId === null) openId = 'event-' + event.sequence;
+      openText += chunk;
+    }
+    flush();
     return entries;
   }, [steps, loadedEvents]);
   const relayConversationId = record.conversation_id;
@@ -952,7 +970,7 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
         </button>
         <SmoothHeight>
           {thinkingOpen ? <div className="native-subagent-steps">
-            {thoughts.map(thought => <p key={thought.id} className="native-subagent-task" style={{padding: '9px 11px'}}>{thought.text}</p>)}
+            {thoughts.map(thought => <p key={thought.id} className="native-subagent-thought">{thought.text}</p>)}
           </div> : null}
         </SmoothHeight>
       </section>}
@@ -977,7 +995,7 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
           )}
         </p>
         {relayConversationId ? (
-          <div style={{display: 'flex', alignItems: 'center', gap: 8}}>
+          <div className="native-subagent-relay">
             <label className="native-subagent-search">
               <input
                 value={relayText}

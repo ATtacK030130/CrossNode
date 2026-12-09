@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { read } from './lib-api.ts';
@@ -6,29 +6,37 @@ import { useFeature } from './lib-caps.ts';
 import { useResource } from './lib-hooks.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr } from './lib-i18n.ts';
-import { quotaDisplayViews, quotaResetText } from './lib-quota-presentation.ts';
-import { memberStateLabel, memberTone, type SwarmMember } from './lib-swarm.ts';
-import { ContextBreakdownPanel } from './ui-context-breakdown.tsx';
+import {
+  memberStateLabel,
+  memberTone,
+  swarmMemberPresence,
+  type SwarmMember,
+} from './lib-swarm.ts';
+import { Avatar } from './ui-avatar.tsx';
+import {
+  DashboardContextSection,
+  DashboardQuotaSection,
+  DashboardSpeedSection,
+  useDashboardDerived,
+  type DashboardQuotaStatus,
+} from './ui-dashboard-sections.tsx';
 import { Icon } from './ui-icons.tsx';
-import { Button, ErrorNote, Loading, useAction } from './ui-kit.tsx';
+import { Button, ErrorNote, Loading } from './ui-kit.tsx';
 import './styles-swarm-member-telemetry.css';
 
 /**
- * Live status for one Swarm member, opened from a right-click or from the small telemetry
- * button on a member row. It reads that member's own `dashboard.get` scope, so context,
- * speed and quota belong to the member and never to the host conversation.
+ * Live status for one Swarm member. The panel reads that member's own `dashboard.get` scope, so
+ * context, speed and allowance belong to the member and never to the host conversation, and it
+ * renders the very same three sections the bottom bar shows instead of a second copy.
  */
 
-const PANEL_WIDTH = 340;
+const PANEL_WIDTH = 320;
 const ESTIMATED_HEIGHT = 420;
 const VIEWPORT_MARGIN = 12;
 /** A live panel, not a snapshot: a light refresh keeps context, speed and quota moving. */
 const REFRESH_MS = 2000;
 
-const finite = (value: number | null | undefined): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0;
-
-/** Keeps the whole panel inside the viewport; the anchor is where the user clicked. */
+/** Keeps the whole panel inside the viewport; the anchor is where the user asked for it. */
 function clampToViewport(x: number, y: number, width: number, height: number) {
   const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
   const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
@@ -38,12 +46,34 @@ function clampToViewport(x: number, y: number, width: number, height: number) {
   };
 }
 
+/** One open panel for the whole pane: the member is looked up fresh on every render. */
+export interface SwarmMemberTelemetryControl {
+  /** The member whose panel is open, or null. */
+  openMemberName: string | null;
+  open: (
+    memberName: string,
+    anchor: { x: number; y: number },
+    origin: HTMLElement | null,
+  ) => void;
+  toggle: (
+    memberName: string,
+    anchor: { x: number; y: number },
+    origin: HTMLElement | null,
+  ) => void;
+}
+
 export interface SwarmMemberTelemetryProps {
   projectId: string;
   swarmId: string;
-  member: SwarmMember;
-  /** Viewport coordinates of the right-click (or button) that opened the panel. */
+  swarmStatus: string;
+  /** The name the panel was opened for; it survives the member leaving the snapshot. */
+  memberName: string;
+  /** The newest member object, or undefined once the snapshot no longer lists it. */
+  member: SwarmMember | undefined;
+  /** Viewport coordinates of the request that opened the panel. */
   anchor: { x: number; y: number };
+  /** Focus returns here when the panel closes. */
+  returnFocus?: HTMLElement | null;
   onClose: () => void;
   onOpenChat?: () => void;
 }
@@ -51,31 +81,41 @@ export interface SwarmMemberTelemetryProps {
 export function SwarmMemberTelemetryPopover({
   projectId,
   swarmId,
+  swarmStatus,
+  memberName,
   member,
   anchor,
+  returnFocus,
   onClose,
   onOpenChat,
 }: SwarmMemberTelemetryProps) {
   const panel = useRef<HTMLDivElement>(null);
-  const action = useAction();
+  const closeButton = useRef<HTMLButtonElement>(null);
   const dashboardCapability = useFeature('agent_dashboard');
   const quotaRefreshCapability = useFeature('dashboard_quota_refresh');
-  const enabled = dashboardCapability.flag === true;
+  const supported = dashboardCapability.flag === true;
+  const enabled = supported && !!member;
   const [position, setPosition] = useState(() =>
     clampToViewport(anchor.x, anchor.y, PANEL_WIDTH, ESTIMATED_HEIGHT),
   );
   const [now, setNow] = useState(() => Date.now());
+  const [quotaBusy, setQuotaBusy] = useState(false);
+  const [quotaError, setQuotaError] = useState<string | undefined>(undefined);
 
-  const params = { project_id: projectId, swarm_id: swarmId, swarm_member_name: member.name };
+  const params = { project_id: projectId, swarm_id: swarmId, swarm_member_name: memberName };
   const snapshot = useResource<DashboardSnapshot>(
-    enabled ? `swarm-member-telemetry:${projectId}:${swarmId}:${member.name}` : null,
+    enabled ? `swarm-member-telemetry:${projectId}:${swarmId}:${memberName}` : null,
     (signal) => read('dashboard.get', params, signal),
   );
+  const data = snapshot.data;
 
-  // `useVisiblePoll` stops the work while the tab is hidden, so a parked panel costs nothing.
+  // A tick that lands while a read is still in flight would only queue work behind it.
+  const loadingRef = useRef(false);
+  loadingRef.current = !!snapshot.loading;
   useVisiblePoll(() => {
-    snapshot.reload();
+    if (!enabled || loadingRef.current) return;
     setNow(Date.now());
+    snapshot.reload();
   }, REFRESH_MS);
 
   // Measure once the real panel exists: the estimate only keeps the first paint on screen.
@@ -93,13 +133,25 @@ export function SwarmMemberTelemetryPopover({
     return () => window.removeEventListener('resize', clamp);
   }, [anchor.x, anchor.y]);
 
+  // The close button takes focus on open; Esc and the close button restore focus, while
+  // clicking outside leaves focus wherever the pointer landed.
+  const callbacks = useRef({ onClose, returnFocus });
+  callbacks.current = { onClose, returnFocus };
+  const restoreFocusOnClose = useCallback(() => {
+    const target = callbacks.current.returnFocus;
+    callbacks.current.onClose();
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
+    closeButton.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      restoreFocusOnClose();
     };
     const onPointerDown = (event: MouseEvent) => {
       const node = panel.current;
-      if (node && event.target instanceof Node && !node.contains(event.target)) onClose();
+      if (node && event.target instanceof Node && !node.contains(event.target)) callbacks.current.onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('mousedown', onPointerDown);
@@ -107,137 +159,129 @@ export function SwarmMemberTelemetryPopover({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', onPointerDown);
     };
-  }, [onClose]);
+  }, [restoreFocusOnClose]);
 
-  const data = snapshot.data;
-  const context = data?.context;
-  const speed = data?.speed;
-  const quota = data?.quota;
-  const tone = memberTone(member);
-  const modelLine = [member.model, member.reasoning_effort].filter(Boolean).join(' · ');
-  const views = quotaDisplayViews(quota?.windows ?? []);
-  const speedValue = finite(speed?.tokens_per_second) ? speed!.tokens_per_second! : null;
-  const speedPhase = speed?.phase ?? 'idle';
+  const quotaStatus: DashboardQuotaStatus | undefined =
+    quotaBusy || quotaError ? { busy: quotaBusy, quota: data?.quota, error: quotaError } : undefined;
+
+  const derived = useDashboardDerived(data, {
+    provider: member?.provider,
+    active: member?.member_state === 'working' || member?.member_state === 'queued',
+    now,
+    stale: !!snapshot.error,
+    loading: !!snapshot.loading,
+    unscoped: !enabled,
+    quotaStatus,
+    onScreen: true,
+  });
 
   const refreshQuota = () => {
-    void action.run(
-      'quota',
-      async () => {
+    if (!enabled || quotaBusy) return;
+    setQuotaBusy(true);
+    setQuotaError(undefined);
+    void (async () => {
+      try {
         await read('dashboard.quota.refresh', params);
         snapshot.reload();
-      },
-      tr('额度已刷新', 'Quota refreshed'),
-    );
+      } catch {
+        setQuotaError(tr('刷新额度失败', 'Could not refresh the allowance'));
+      } finally {
+        setQuotaBusy(false);
+      }
+    })();
   };
+
+  const removed = !member || member.member_state === 'killed';
+  const tone = member ? memberTone(member) : 'off';
+  const stateLabel = member ? memberStateLabel(member.member_state) : tr('已移除', 'Removed');
+  const modelLine = member ? [member.model, member.reasoning_effort].filter(Boolean).join(' · ') : '';
+  const presence = member ? swarmMemberPresence(member, swarmStatus) : null;
+  const transformOrigin = `${position.left >= anchor.x ? 'left' : 'right'} ${
+    position.top >= anchor.y ? 'top' : 'bottom'
+  }`;
 
   return createPortal(
     <div
       ref={panel}
-      className='smt'
+      className='smt dashboard-popover'
       role='dialog'
       aria-modal='false'
-      aria-label={tr(`@${member.name} 的实时状态`, `Live status of @${member.name}`)}
-      style={{ left: position.left, top: position.top }}
+      aria-label={tr(`@${memberName} 的实时状态`, `Live status of @${memberName}`)}
+      style={{ left: position.left, top: position.top, transformOrigin }}
     >
       <header className='smt-head'>
+        {member && presence ? (
+          <span className='smt-avatar'>
+            <Avatar
+              seedId={member.agent_profile_id}
+              provider={member.provider}
+              size={22}
+              framing='portrait'
+              surface='board'
+              animated
+              label={member.name}
+              state={presence}
+              waitingForUser={member.member_state === 'waiting_for_user'}
+            />
+          </span>
+        ) : null}
+        <b className='smt-name'>@{memberName}</b>
         <span className='smt-state' data-tone={tone}>
           <i aria-hidden='true' />
-          {memberStateLabel(member.member_state)}
+          {stateLabel}
         </span>
-        <b className='smt-name'>@{member.name}</b>
-        <small className='smt-role'>
-          {member.role === 'coordinator' ? tr('主控', 'Coordinator') : tr('成员', 'Worker')}
-        </small>
         {modelLine ? (
           <small className='smt-model' title={modelLine}>
             {modelLine}
           </small>
         ) : null}
-        <button type='button' className='smt-close' onClick={onClose} aria-label={tr('关闭', 'Close')}>
+        <button
+          ref={closeButton}
+          type='button'
+          className='smt-close'
+          onClick={restoreFocusOnClose}
+          aria-label={tr('关闭', 'Close')}
+        >
           <Icon name='close' size={14} />
         </button>
       </header>
 
       <div className='smt-body'>
-        {!enabled ? (
+        {!member ? (
+          <p className='smt-note'>
+            {tr(
+              '这个成员已不在编队里，实时状态不再更新。',
+              'This member is no longer in the swarm, so its live status stopped updating.',
+            )}
+          </p>
+        ) : !supported ? (
           <p className='smt-note'>
             {tr(
               '当前节点没有开启用量面板，读不到这个成员的实时状态。',
               'This node has no usage dashboard, so the live status of this member is unavailable.',
             )}
           </p>
-        ) : null}
-        {enabled && snapshot.error ? <ErrorNote error={snapshot.error} onRetry={snapshot.reload} /> : null}
-        {enabled && snapshot.loading && !data ? (
-          <Loading label={tr('读取实时状态', 'Loading live status')} />
-        ) : null}
-
-        {data ? (
+        ) : (
           <>
-            <ContextBreakdownPanel
-              variant='popover'
-              breakdown={context?.breakdown ?? null}
-              usedTokens={context?.used_tokens ?? null}
-              windowTokens={context?.window_tokens ?? null}
-            />
-
-            <section className='smt-block'>
-              <h4>{tr('生成速率', 'Generation speed')}</h4>
-              <p className='smt-speed' data-phase={speedPhase}>
-                <b>{speedValue === null ? '—' : `${speedValue.toFixed(1)} tok/s`}</b>
-                <span>
-                  {speedPhase === 'streaming'
-                    ? tr('输出中', 'Streaming')
-                    : speedPhase === 'complete'
-                      ? tr('本轮完成', 'Turn complete')
-                      : tr('空闲', 'Idle')}
-                </span>
-              </p>
-            </section>
-
-            <section className='smt-block'>
-              <h4>{tr('账号额度', 'Account allowance')}</h4>
-              {views.length ? (
-                <ul className='smt-quota'>
-                  {views.map((view) => (
-                    <li key={view.id} data-level={view.level}>
-                      <span className='smt-quota-label' title={view.label}>
-                        {view.rowLabel}
-                      </span>
-                      {view.kind === 'ratio' ? (
-                        <>
-                          <span className='smt-quota-value'>{view.used}</span>
-                          <span className='smt-quota-bar' aria-hidden='true'>
-                            <i style={{ width: `${Math.max(0, Math.min(100, view.usedPercent)).toFixed(1)}%` }} />
-                          </span>
-                          <span className='smt-quota-reset'>{quotaResetText(view, now, data.provider)}</span>
-                        </>
-                      ) : (
-                        <span className='smt-quota-value'>{view.text}</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className='smt-note'>
-                  {tr('这个成员还没有上报额度。', 'This member has not reported quota yet.')}
-                </p>
-              )}
-              {quotaRefreshCapability.flag === true ? (
-                <Button
-                  small
-                  variant='quiet'
-                  icon='refresh'
-                  busy={action.busy === 'quota'}
-                  onClick={refreshQuota}
-                >
-                  {tr('刷新额度', 'Refresh quota')}
-                </Button>
-              ) : null}
-              <ErrorNote error={action.error} />
-            </section>
+            {snapshot.error ? <ErrorNote error={snapshot.error} onRetry={snapshot.reload} /> : null}
+            {snapshot.loading && !data ? (
+              <Loading label={tr('读取实时状态', 'Loading live status')} />
+            ) : null}
+            {data ? (
+              <div className='dashboard-panel-body'>
+                <DashboardContextSection derived={derived} />
+                {derived.showQuota ? (
+                  <DashboardQuotaSection
+                    derived={derived}
+                    canRefresh={quotaRefreshCapability.flag === true}
+                    onRefresh={refreshQuota}
+                  />
+                ) : null}
+                <DashboardSpeedSection derived={derived} />
+              </div>
+            ) : null}
           </>
-        ) : null}
+        )}
       </div>
 
       <footer className='smt-foot'>
@@ -245,7 +289,7 @@ export function SwarmMemberTelemetryPopover({
           {tr('每 2 秒自动更新', 'Updates every 2s')}
         </span>
         {onOpenChat ? (
-          <Button small variant='quiet' icon='agents' onClick={onOpenChat}>
+          <Button small variant='quiet' icon='agents' disabled={removed} onClick={onOpenChat}>
             {tr('打开对话', 'Open conversation')}
           </Button>
         ) : null}
@@ -256,15 +300,18 @@ export function SwarmMemberTelemetryPopover({
 }
 
 /**
- * Quiet telemetry button for member rows and the chat header: a right-click is not
- * available on every pointer, so the same panel is reachable with one click.
+ * Quiet telemetry button for member rows and the chat header: a right-click is not available on
+ * every pointer, so the same panel is reachable with one click. It toggles, and it keeps the
+ * outside-press close from firing before the click lands.
  */
 export function SwarmMemberTelemetryButton({
-  onOpen,
+  onToggle,
   label,
+  open = false,
 }: {
-  onOpen: (anchor: { x: number; y: number }) => void;
+  onToggle: (anchor: { x: number; y: number }, origin: HTMLElement | null) => void;
   label: string;
+  open?: boolean;
 }) {
   return (
     <button
@@ -272,9 +319,11 @@ export function SwarmMemberTelemetryButton({
       className='smt-trigger'
       aria-label={label}
       title={label}
+      aria-expanded={open}
+      onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         const rect = event.currentTarget.getBoundingClientRect();
-        onOpen({ x: rect.left, y: rect.bottom + 6 });
+        onToggle({ x: rect.left, y: rect.bottom + 6 }, event.currentTarget);
       }}
     >
       <Icon name='usage' size={14} />

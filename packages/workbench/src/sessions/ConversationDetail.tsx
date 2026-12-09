@@ -19,8 +19,9 @@ import { takeBootstrapConversationField } from '../lib-bootstrap.ts';
 import { StartupStage } from '../ui-boot-stage.tsx';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { SessionEvent } from '../../../client/src/index.ts';
-import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, type Data, type Intent } from '../lib-api.ts';
+import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, toApiError, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
+import { useContextDisplayPref } from '../lib-context-display-pref.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { sameSnapshot, useLiveResource } from '../lib-live-resource.ts';
 import {
@@ -2242,6 +2243,10 @@ export function ConversationDetail({
     },
     [lockActiveTurnNav, resolveTurnNavElement],
   );
+  // These hooks must stay above the early returns below, or they would run conditionally.
+  const contextDisplayPref = useContextDisplayPref();
+  const [queuedEditRequest, setQueuedEditRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [composerSeedNonce, setComposerSeedNonce] = useState(0);
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
@@ -2418,6 +2423,20 @@ export function ConversationDetail({
                 permissionIntents.length
               ? tr('请先核对尚未确认的操作。', 'Reconcile unconfirmed operations first.')
               : null;
+  /** Put a draft back into the composer without losing what the owner already typed. */
+  const returnToComposer = (text: string) => {
+    const mainDraftKey = 'conversation:' + c.id;
+    const existing = readComposerDraft(project.id, mainDraftKey);
+    seedComposerDraft(project.id, mainDraftKey, existing.trim() ? existing + '\n' + text : text);
+    setComposerSeedNonce((current) => current + 1);
+  };
+  /** Empty composer + ArrowUp: reopen the newest message that has not left the queue. */
+  const editLastQueued = () => {
+    const last = [...(interjectionRecords ?? [])]
+      .reverse()
+      .find((item) => item.status === 'queued' || item.status === 'paused');
+    if (last) setQueuedEditRequest({ id: last.id, nonce: Date.now() });
+  };
   const renderInterjections = (items: Data<'conversations.interjections'>, compact = false) => (
     <ConversationInterjections
       items={items}
@@ -2426,6 +2445,7 @@ export function ConversationDetail({
       provider={c.agent_profile?.provider}
       busyId={interjectionAction.busy}
       disabled={unavailable || !!versionAction.busy}
+      editRequest={compact ? queuedEditRequest : null}
       onReload={() => interjections.reload(true)}
       onCancel={(id) =>
         void interjectionAction.run(id + ':cancel', async () => {
@@ -2449,6 +2469,87 @@ export function ConversationDetail({
           refresh();
         })
       }
+      onSendNow={(id) =>
+        void interjectionAction.run(id + ':send-now', async () => {
+          await mutate(
+            'conversations.interjection.send_now',
+            { conversation_id: c.id, id, interrupt_if_unsteerable: true },
+            tr('立即插队', 'Send now'),
+            { project_id: project.id },
+          );
+          refresh();
+        })
+      }
+      onPause={async (id): Promise<'ok' | 'busy' | 'failed'> => {
+        // BUSY means the message already left the queue; the queue row says so and hands the text back.
+        let busy = false;
+        const paused = await interjectionAction.run(id + ':pause', async () => {
+          try {
+            await mutate(
+              'conversations.interjection.pause',
+              { conversation_id: c.id, id },
+              tr('锁定排队消息', 'Lock queued message'),
+              { project_id: project.id },
+            );
+            return true;
+          } catch (error) {
+            if (toApiError(error).code === 'BUSY') {
+              busy = true;
+              return false;
+            }
+            throw error;
+          }
+        });
+        refresh();
+        if (busy) return 'busy';
+        return paused ? 'ok' : 'failed';
+      }}
+      onEdit={async (input): Promise<'ok' | 'busy' | 'failed'> => {
+        let busy = false;
+        const saved = await interjectionAction.run(input.id + ':edit', async () => {
+          try {
+            await mutate(
+              'conversations.interjection.edit',
+              {
+                conversation_id: c.id,
+                id: input.id,
+                text: input.text,
+                ...(input.removeAttachmentIds.length
+                  ? { remove_attachment_ids: input.removeAttachmentIds }
+                  : {}),
+                // Keep paused until send_now runs so the scheduler cannot dispatch in between and cause BUSY.
+                resume: input.sendNow ? false : input.resume,
+              },
+              tr('更新排队消息', 'Update queued message'),
+              { project_id: project.id },
+            );
+            if (input.sendNow) {
+              try {
+                await mutate(
+                  'conversations.interjection.send_now',
+                  { conversation_id: c.id, id: input.id, interrupt_if_unsteerable: true },
+                  tr('立即插队', 'Send now'),
+                  { project_id: project.id },
+                );
+              } catch (sendError) {
+                // If already dispatched concurrently after edit succeeded, treat as delivered without duplicating.
+                if (toApiError(sendError).code !== 'BUSY') throw sendError;
+              }
+            }
+            return true;
+          } catch (error) {
+            if (toApiError(error).code === 'BUSY') {
+              busy = true;
+              return false;
+            }
+            throw error;
+          }
+        });
+        refresh();
+        if (busy) return 'busy';
+        return saved ? 'ok' : 'failed';
+      }}
+      onReturnToComposer={returnToComposer}
     />
   );
   const callList = calls.data?.calls ?? [];
@@ -4206,7 +4307,7 @@ export function ConversationDetail({
               ) : null;
               return (
                 <ChatComposer
-                  key={messageScope + (editing ? ':edit:' + editing.id : '')}
+                  key={messageScope + (editing ? ':edit:' + editing.id : '') + (composerSeedNonce ? ':seed:' + composerSeedNonce : '')}
                   provider={c.agent_profile?.provider}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
                   inlineQuoteKey={quoteInteractive && !editing ? mainQuoteKey : null}
@@ -4288,6 +4389,8 @@ export function ConversationDetail({
                     ) : null
                   }
                   submitTriggerRef={composerSubmit}
+                  activeSendBehavior={contextDisplayPref.activeSendBehavior}
+                  onEditLastQueued={editLastQueued}
                   externalCanSend={callSeats.some(
                     (seat) => !!seat.text.trim() || !!seat.attachmentIds?.length,
                   )}
@@ -4427,7 +4530,7 @@ export function ConversationDetail({
                     )
                     .then((result) => result && refresh());
                 }}
-                onSend={async (text, attachmentIds, mentions, sentAttachments) => {
+                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
                   // Each capsule carries its own text to its agent; empty capsules stay for later.
@@ -4451,7 +4554,7 @@ export function ConversationDetail({
                     swarmLiveForMainChat && conversationSwarm.swarm && !newContext && hasMainContent
                       ? extractSwarmSlots(text, availableProfiles, mentions).slots
                       : null;
-                  const toSwarm = !!swarmSlots && (swarmSlots.length > 0 || (active && attachmentIds.length > 0));
+                  const toSwarm = !!swarmSlots && (swarmSlots.length > 0 || active);
                   const asInterjection = active || !!interjectionRecords?.some((item) =>
                     ['queued', 'dispatching'].includes(item.status),
                   );
@@ -4493,7 +4596,11 @@ export function ConversationDetail({
                             ? { attachments: attachmentIds.map((artifact_id) => ({ artifact_id })) }
                             : {}),
                           from_main_chat: true,
-                          ...(active && !attachmentIds.length ? { priority: 'urgent' as const } : {}),
+                          ...(active
+                            ? deliveryMode === 'queue'
+                              ? { priority: 'normal' as const }
+                              : { priority: 'urgent' as const, interrupt_if_unsteerable: true }
+                            : {}),
                           ...(!active ? { await_dispatch: true } : {}),
                           idempotency_key: newId('swsend'),
                         },
@@ -4521,7 +4628,9 @@ export function ConversationDetail({
                             expected_revision: c.revision,
                             text,
                             idempotency_key: newId('interjection-intent'),
-                            mode: 'auto',
+                            // The composer picks the mode while a reply runs; otherwise keep the automatic choice.
+                            mode: deliveryMode === 'queue' ? 'queue' : deliveryMode === 'steer' ? 'steer' : 'auto',
+                            interrupt_if_unsteerable: deliveryMode === 'steer',
                             ...(attachmentIds.length
                               ? {
                                   attachments: attachmentIds.map((artifact_id) => ({

@@ -16,7 +16,7 @@ import './styles-settings.css';
 import { t, useLocale, setLocale, liveMessages, type Locale } from './lib-i18n.ts';
 import { Select } from './ui-select.tsx';
 import { usageLimitAutoContinuePreference } from './lib-usage-limit-continue.ts';
-import { setContextDisplayLocation, setQuotaDisplayLocation, useContextDisplayPref, type ContextDisplayLocation } from './lib-context-display-pref.ts';
+import { setActiveSendBehavior, setContextDisplayLocation, setQuotaDisplayLocation, useContextDisplayPref, type ActiveSendBehavior, type ContextDisplayLocation } from './lib-context-display-pref.ts';
 
 type SettingsSection = 'preferences' | 'animations' | 'archive' | 'data' | 'help' | 'updates';
 const sections: Array<{ id: SettingsSection; label: string }> = liveMessages(() => ([
@@ -110,14 +110,7 @@ const themeChoices: Array<{ id: ThemeChoiceId; title: string; description: strin
   { id: 'auto', title: t('跟随系统', 'System'), description: t('自动同步操作系统外观', 'Match your OS appearance'), icon: 'auto' },
 ]));
 const paletteTitle = (palette: LightPalette) => palette === 'classic' ? t('经典白', 'Classic white') : t('暖象牙', 'Warm ivory');
-// `system.preferences.get` already returns `swarm_auto_bootstrap`, but the SDK result type does
-// not declare it yet, so the value is read defensively instead of widening the shared type.
 type SwarmAutoBootstrapMode = 'on_user_request' | 'always' | 'manual_only';
-const swarmAutoBootstrapModes: readonly string[] = ['on_user_request', 'always', 'manual_only'];
-const readSwarmAutoBootstrap = (value: unknown): SwarmAutoBootstrapMode => {
-  const raw = isRecord(value) ? value.swarm_auto_bootstrap : undefined;
-  return typeof raw === 'string' && swarmAutoBootstrapModes.includes(raw) ? raw as SwarmAutoBootstrapMode : 'on_user_request';
-};
 
 function Preferences() {
   const { theme, setTheme, lightPalette, setLightPalette } = useApp();
@@ -209,7 +202,7 @@ function Preferences() {
     if (saved) setLocale(saved.locale);
   };
   const displayPref = useContextDisplayPref();
-  const swarmAutoBootstrap = readSwarmAutoBootstrap(preferences.data);
+  const swarmAutoBootstrap: SwarmAutoBootstrapMode = preferences.data?.swarm_auto_bootstrap ?? 'on_user_request';
   const changeSwarmAutoBootstrap = async (next: SwarmAutoBootstrapMode) => {
     if (swarmAction.busy || preferences.loading || next === swarmAutoBootstrap) return;
     const saved = await swarmAction.run('swarm-auto-bootstrap', () =>
@@ -453,6 +446,30 @@ function Preferences() {
             </Field>
           </div>
         </section>
+
+        <section className="settings-row" aria-labelledby="settings-active-send">
+          <div className="settings-row-copy">
+            <h2 className="h2" id="settings-active-send">{t('回复中 Enter 键行为', 'Enter while a reply is running')}</h2>
+            <p>
+              {t(
+                '回复进行中按 Enter 的默认动作。「立即插队」把补充消息直接送进当前回合（Alt+Enter 改为加入队列）；「加入队列」等当前回合结束后再发（Alt+Enter 改为立即插队）。',
+                'What Enter does while a reply is still running. “Steer now” delivers the follow-up into the current turn (Alt+Enter queues it instead); “Queue” waits for the turn to end (Alt+Enter steers instead).',
+              )}
+            </p>
+          </div>
+          <div className="settings-row-control">
+            <Field label={t('默认动作', 'Default action')}>
+              <Select
+                className="select settings-row-select"
+                value={displayPref.activeSendBehavior}
+                onChange={event => setActiveSendBehavior(event.target.value as ActiveSendBehavior)}
+              >
+                <option value="steer">{t('立即插队', 'Steer now')}</option>
+                <option value="queue">{t('加入队列', 'Queue')}</option>
+              </Select>
+            </Field>
+          </div>
+        </section>
       </div>
     </div>
   );
@@ -461,6 +478,8 @@ function Preferences() {
 const shortcuts = liveMessages(() => ([
   ['Enter', t('发送消息', 'Send message')],
   ['Shift + Enter', t('换行', 'New line')],
+  ['Alt + Enter', t('回复中改用另一种发送方式', 'Use the other delivery mode while a reply runs')],
+  ['↑（空输入框）', t('编辑最后一条排队消息', 'Edit the last queued message')],
   ['Ctrl + K', t('搜索当前项目会话', 'Search project conversations')],
   ['Alt + 1…9 · Alt + B · Alt + 0', t('切换栏目', 'Switch sections')],
   ['↑ / ↓ · Enter · Esc', t('选择项目、确认、关闭', 'Select project, confirm, close')],

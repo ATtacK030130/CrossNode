@@ -153,6 +153,22 @@
   border-bottom: 0;
 }
 
+/* A jump from the bottom bar lands softly: a 600ms wash that fades out, never a layout shift. */
+.overview-section-context[data-flash='1'] {
+  background-color: color-mix(in srgb, var(--persimmon) 7%, transparent);
+  animation: overview-context-flash 600ms var(--ease);
+}
+
+@keyframes overview-context-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--persimmon) 12%, transparent);
+  }
+
+  100% {
+    background-color: color-mix(in srgb, var(--persimmon) 7%, transparent);
+  }
+}
+
 .overview-section-head {
   display: flex;
   align-items: center;
@@ -2088,7 +2104,8 @@
   }
 
   .overview-icon-btn[data-spinning='true'] svg,
-  .overview-subagent-live-dot {
+  .overview-subagent-live-dot,
+  .overview-section-context[data-flash='1'] {
     animation: none;
   }
 }

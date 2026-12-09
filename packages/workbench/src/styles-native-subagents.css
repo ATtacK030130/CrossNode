@@ -141,6 +141,10 @@
 .native-subagent-detail h3 { font-size: 12px; font-weight: 600; margin: 0 0 10px; }
 .native-subagent-detail h3 > span { color: var(--ink-3); font-weight: 400; margin-left: 5px; }
 .native-subagent-task { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: 0; }
+/* One merged thinking paragraph inside the steps frame; a hairline separates consecutive paragraphs. */
+.native-subagent-thought { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: 0; padding: 9px 11px; }
+.native-subagent-thought + .native-subagent-thought { border-top: 1px solid var(--line); }
+.native-subagent-relay { display: flex; align-items: center; gap: 8px; }
 .native-subagent-activity { color: var(--ink-2); margin: 16px 0; overflow-wrap: anywhere; }
 .native-subagent-detail-note { color: var(--saffron-ink); font-size: 12px; }
 .native-subagent-detail-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--ink-3); font-size: 10px; margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line); }

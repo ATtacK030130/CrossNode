@@ -195,6 +195,58 @@
   color: var(--ink-3);
 }
 
+/* Popover-only message mix: a 4px stacked strip tucked under the messages row, one hue per part.
+   The numbers stay in the tooltip and the aria-label, so the strip never has to carry text. */
+.ctx-mix-row {
+  padding: 0 0 3px;
+}
+
+.ctx-mix {
+  display: flex;
+  align-items: stretch;
+  height: 4px;
+  margin-left: 18px;
+  border-radius: 2px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+
+.ctx-mix-seg {
+  flex: 0 0 auto;
+  min-width: 2px;
+  height: 100%;
+  background: var(--graphite);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-mix-seg[data-zero='1'] {
+  min-width: 0;
+}
+
+.ctx-mix-seg + .ctx-mix-seg {
+  box-shadow: -1px 0 0 var(--paper);
+}
+
+.ctx-mix-seg[data-id='user'] {
+  background: var(--ink-2);
+}
+
+.ctx-mix-seg[data-id='assistant'] {
+  background: var(--persimmon);
+}
+
+.ctx-mix-seg[data-id='tool_call'] {
+  background: var(--plum);
+}
+
+.ctx-mix-seg[data-id='tool_result'] {
+  background: var(--plum-ink);
+}
+
+.ctx-mix-seg[data-id='attachment'] {
+  background: var(--moss);
+}
+
 .ctx-details {
   display: flex;
   flex-direction: column;
@@ -332,6 +384,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ctx-seg,
+  .ctx-mix-seg,
   .ctx-details-chev {
     transition: none;
   }

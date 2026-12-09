@@ -49,7 +49,9 @@ import { SwarmMemberChat } from './ui-swarm-member-chat.tsx';
 import {
   SwarmMemberTelemetryButton,
   SwarmMemberTelemetryPopover,
+  type SwarmMemberTelemetryControl,
 } from './ui-swarm-member-telemetry.tsx';
+import { statusAnchorFrom, useSwarmMemberMenu } from './ui-swarm-member-menu.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import type { CatalogModel } from '../../agent-host/src/model-catalog.ts';
 import './styles-swarm.css';
@@ -362,6 +364,12 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [switchingMemberName, setSwitchingMemberName] = useState<string | null>(null);
   const [chatMemberName, setChatMemberName] = useState<string | null>(null);
+  // One status panel for the whole pane: it keeps a name and re-reads the member every render.
+  const [telemetry, setTelemetry] = useState<{
+    memberName: string;
+    anchor: { x: number; y: number };
+    origin: HTMLElement | null;
+  } | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
   const data = snapshot.data;
 
@@ -409,6 +417,15 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const wsProgress = countWorkstreamProgress(swarm.overview.workstreams);
   const visibleBoardCount = data.recent_messages.length;
   const chatMember = chatMemberName ? data.members.find((m) => m.name === chatMemberName) ?? null : null;
+  const telemetryMember = telemetry ? data.members.find((m) => m.name === telemetry.memberName) : undefined;
+  const telemetryControl: SwarmMemberTelemetryControl = {
+    openMemberName: telemetry?.memberName ?? null,
+    open: (memberName, anchor, origin) => setTelemetry({ memberName, anchor, origin }),
+    toggle: (memberName, anchor, origin) =>
+      setTelemetry((current) =>
+        current && current.memberName === memberName ? null : { memberName, anchor, origin },
+      ),
+  };
 
   const budgetTooltip = budget.unlimited
     ? tr(
@@ -512,6 +529,8 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             swarmStatus={swarm.status}
             member={chatMember}
             summary={data.member_summaries[chatMember.name]}
+            swarmOpen={open}
+            telemetry={telemetryControl}
             onBack={() => setChatMemberName(null)}
             onChanged={snapshot.reload}
           />
@@ -520,6 +539,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <OverviewTab
             data={data}
             host={host}
+            telemetry={telemetryControl}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
             onOpenChat={openChat}
@@ -537,6 +557,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <MembersTab
             data={data}
             host={host}
+            telemetry={telemetryControl}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
             onOpenChat={openChat}
@@ -547,6 +568,24 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <GraphTab data={data} onOpenBoard={openBoard} />
         ) : null}
       </div>
+      {telemetry ? (
+        <SwarmMemberTelemetryPopover
+          key={telemetry.memberName}
+          projectId={host.projectId}
+          swarmId={swarm.id}
+          swarmStatus={swarm.status}
+          memberName={telemetry.memberName}
+          member={telemetryMember}
+          anchor={telemetry.anchor}
+          returnFocus={telemetry.origin}
+          onClose={() => setTelemetry(null)}
+          onOpenChat={() => {
+            const member = telemetryMember;
+            setTelemetry(null);
+            if (member) openChat(member);
+          }}
+        />
+      ) : null}
       {shutdownOpen ? (
         <ShutdownDialog data={data} host={host} onClose={() => setShutdownOpen(false)} onDone={() => { setShutdownOpen(false); snapshot.reload(); }} />
       ) : null}
@@ -634,6 +673,7 @@ function GoalCard({ title, goal }: { title: string; goal: string }) {
 function OverviewTab({
   data,
   host,
+  telemetry,
   onChanged,
   onOpenBoard,
   onOpenChat,
@@ -641,6 +681,7 @@ function OverviewTab({
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
+  telemetry: SwarmMemberTelemetryControl;
   onChanged: () => void;
   onOpenBoard: (memberName?: string | null) => void;
   onOpenChat: (member: SwarmMember) => void;
@@ -651,8 +692,6 @@ function OverviewTab({
   // null = follow progress (open while work is in flight, collapsed once every task is done).
   const [workstreamsOpenOverride, setWorkstreamsOpenOverride] = useState<boolean | null>(null);
   const [selectedMemberName, setSelectedMemberName] = useState<string | null>(null);
-  // Right-click (or the telemetry button) opens that member's own live status panel.
-  const [telemetry, setTelemetry] = useState<{ member: SwarmMember; anchor: { x: number; y: number } } | null>(null);
 
   const scope = { project_id: host.projectId };
   const run = async (key: string, work: () => Promise<unknown>, done?: string) => {
@@ -702,25 +741,19 @@ function OverviewTab({
   }, [wsAllDone]);
   const workstreamsOpen = workstreamsOpenOverride ?? !wsAllDone;
   const membersByName = useMemo(() => new Map(data.members.map((m) => [m.name, m])), [data.members]);
+  const memberMenu = useSwarmMemberMenu((target) => ({
+    member: target,
+    open: isSwarmOpen(swarm),
+    task: data.member_summaries[target.name]?.active_workstream_title ?? null,
+    onOpenStatus: (origin) => telemetry.open(target.name, statusAnchorFrom(origin), origin),
+    onOpenChat: () => onOpenChat(target),
+    onSwitchModel: () => onSwitchModel(target),
+    onShowBoard: () => onOpenBoard(target.name),
+  }));
 
   return (
     <div className="swarm-overview">
       <ErrorNote error={action.error} onRetry={onChanged} />
-      {telemetry ? (
-        <SwarmMemberTelemetryPopover
-          projectId={host.projectId}
-          swarmId={swarm.id}
-          member={telemetry.member}
-          anchor={telemetry.anchor}
-          onClose={() => setTelemetry(null)}
-          onOpenChat={() => {
-            const member = telemetry.member;
-            setTelemetry(null);
-            onOpenChat(member);
-          }}
-        />
-      ) : null}
-
       {/* 1. Needs you — only rendered when owner action is required */}
       {attentionCount ? (
         <section className="swarm-section">
@@ -910,6 +943,8 @@ function OverviewTab({
         </section>
       ) : null}
 
+      {memberMenu.element}
+
       {/* 5. Team Spotlight + Compact Horizontal Avatar Switcher */}
       {team.length ? (
         <section className="swarm-section">
@@ -923,10 +958,9 @@ function OverviewTab({
             return (
             <div
               className="swarm-spotlight"
-              onContextMenu={(event) => {
-                event.preventDefault();
-                setTelemetry({ member: focusedMember, anchor: { x: event.clientX, y: event.clientY } });
-              }}
+              tabIndex={-1}
+              onContextMenu={(event) => memberMenu.openFor(focusedMember, event)}
+              onKeyDown={(event) => memberMenu.openForKeyboard(focusedMember, event)}
             >
               <div className="swarm-spotlight-top">
                 <MemberFigure member={focusedMember} swarmStatus={swarm.status} size={74} calmStandby={focusedCalmStandby} />
@@ -962,7 +996,8 @@ function OverviewTab({
               <div className="swarm-spotlight-foot">
                 <SwarmMemberTelemetryButton
                   label={tr(`查看 @${focusedMember.name} 的实时状态`, `Live status of @${focusedMember.name}`)}
-                  onOpen={(anchor) => setTelemetry({ member: focusedMember, anchor })}
+                  open={telemetry.openMemberName === focusedMember.name}
+                  onToggle={(anchor, origin) => telemetry.toggle(focusedMember.name, anchor, origin)}
                 />
                 {canSwitchFocused ? (
                   <button
@@ -1015,10 +1050,8 @@ function OverviewTab({
                   aria-pressed={selected}
                   title={memberErrorText(member) ?? data.member_summaries[member.name]?.brief_excerpt ?? `@${member.name}`}
                   onClick={() => setSelectedMemberName(member.name)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    setTelemetry({ member, anchor: { x: event.clientX, y: event.clientY } });
-                  }}
+                  onContextMenu={(event) => memberMenu.openFor(member, event)}
+                  onKeyDown={(event) => memberMenu.openForKeyboard(member, event)}
                 >
                   <span className="swarm-roster-avatar">
                     <Avatar
@@ -1570,6 +1603,7 @@ function BoardTab({
 function MembersTab({
   data,
   host,
+  telemetry,
   onChanged,
   onOpenBoard,
   onOpenChat,
@@ -1577,6 +1611,7 @@ function MembersTab({
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
+  telemetry: SwarmMemberTelemetryControl;
   onChanged: () => void;
   onOpenBoard: (memberName: string) => void;
   onOpenChat: (member: SwarmMember) => void;
@@ -1584,29 +1619,40 @@ function MembersTab({
 }) {
   const action = useAction();
   const [removing, setRemoving] = useState<SwarmMember | null>(null);
-  const [telemetry, setTelemetry] = useState<{ member: SwarmMember; anchor: { x: number; y: number } } | null>(null);
   const open = isSwarmOpen(data.swarm);
   const scope = { project_id: host.projectId };
   const members = [...data.members].sort((a, b) => a.depth - b.depth || Number(a.member_state === 'killed') - Number(b.member_state === 'killed'));
   const budget = data.budget;
+  const memberMenu = useSwarmMemberMenu((target) => ({
+    member: target,
+    open,
+    removable: target.role !== 'coordinator',
+    task: data.member_summaries[target.name]?.active_workstream_title ?? null,
+    onOpenStatus: (origin) => telemetry.open(target.name, statusAnchorFrom(origin), origin),
+    onOpenChat: () => onOpenChat(target),
+    onSwitchModel: () => onSwitchModel(target),
+    onShowBoard: () => onOpenBoard(target.name),
+    onInterrupt: () =>
+      void action
+        .run(
+          'cancel:' + target.name,
+          () =>
+            mutate(
+              'swarm.member_cancel',
+              { swarm_id: data.swarm.id, target_name: target.name, idempotency_key: newId('swcan') },
+              tr('停止成员本轮', 'Stop member turn'),
+              scope,
+            ),
+          tr('已停止本轮', 'Turn stopped'),
+        )
+        .then(onChanged),
+    onRemove: () => setRemoving(target),
+  }));
 
   return (
     <div className="swarm-members">
       <ErrorNote error={action.error} onRetry={onChanged} />
-      {telemetry ? (
-        <SwarmMemberTelemetryPopover
-          projectId={host.projectId}
-          swarmId={data.swarm.id}
-          member={telemetry.member}
-          anchor={telemetry.anchor}
-          onClose={() => setTelemetry(null)}
-          onOpenChat={() => {
-            const member = telemetry.member;
-            setTelemetry(null);
-            onOpenChat(member);
-          }}
-        />
-      ) : null}
+      {memberMenu.element}
 
       <div className="swarm-members-budget" data-warn={!budget.unlimited && (budget.warning_80pct || budget.exhausted) ? 'true' : undefined}>
         <span>
@@ -1692,11 +1738,10 @@ function MembersTab({
           <div
             key={member.name}
             className="swarm-member"
+            tabIndex={-1}
             data-killed={member.member_state === 'killed' ? 'true' : undefined}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              setTelemetry({ member, anchor: { x: event.clientX, y: event.clientY } });
-            }}
+            onContextMenu={(event) => memberMenu.openFor(member, event)}
+            onKeyDown={(event) => memberMenu.openForKeyboard(member, event)}
           >
             <MemberFigure member={member} swarmStatus={data.swarm.status} size={74} calmStandby={calmStandby} />
             <div className="swarm-member-copy">
@@ -1731,7 +1776,8 @@ function MembersTab({
             <div className="swarm-member-actions">
               <SwarmMemberTelemetryButton
                 label={tr(`查看 @${member.name} 的实时状态`, `Live status of @${member.name}`)}
-                onOpen={(anchor) => setTelemetry({ member, anchor })}
+                open={telemetry.openMemberName === member.name}
+                onToggle={(anchor, origin) => telemetry.toggle(member.name, anchor, origin)}
               />
               <Button small variant='quiet' onClick={() => onOpenChat(member)}>
                 {tr('对话', 'Chat')}

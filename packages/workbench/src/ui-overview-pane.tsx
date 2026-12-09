@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { mutate, read, toApiError, type ApiError, type Data } from './lib-api.ts';
+import { mutate, newId, read, toApiError, type ApiError, type Data } from './lib-api.ts';
 import { useContextDisplayPref, useOverviewCollapsed } from './lib-context-display-pref.ts';
 import type { FileRef } from './lib-file-refs.ts';
 import { useRoute } from './lib-hooks.ts';
@@ -476,6 +476,10 @@ export function OverviewPane({
   const [autoCompact, setAutoCompact] = useState<AutoCompactSetting | null>(null);
   const [autoCompactBusy, setAutoCompactBusy] = useState(false);
   const [autoCompactError, setAutoCompactError] = useState<ApiError | null>(null);
+  const [compactBusy, setCompactBusy] = useState(false);
+  const [compactError, setCompactError] = useState<ApiError | null>(null);
+  const [contextFlash, setContextFlash] = useState(false);
+  const contextFlashTimerRef = useRef<number | null>(null);
   const [commitOpen, setCommitOpen] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [manualTick, setManualTick] = useState(0);
@@ -1117,8 +1121,42 @@ export function OverviewPane({
     [host?.conversationId, effectiveProjectId],
   );
 
+  const compactNow = useCallback(async () => {
+    const conversationId = host?.conversationId;
+    if (!conversationId) return;
+    setCompactBusy(true);
+    setCompactError(null);
+    try {
+      // The revision guard keeps a stale inspector from compacting a conversation that moved on.
+      const conversation = await read('conversations.get', { conversation_id: conversationId });
+      await mutate(
+        'conversations.compact',
+        {
+          conversation_id: conversationId,
+          id: newId('compact'),
+          expected_revision: conversation.revision,
+          idempotency_key: newId('compact-intent'),
+        },
+        tr('立即压缩上下文', 'Compact the context now'),
+        { project_id: effectiveProjectId },
+      );
+      setDashboardTick((n) => n + 1);
+    } catch (caught) {
+      setCompactError(toApiError(caught));
+    } finally {
+      setCompactBusy(false);
+    }
+  }, [host?.conversationId, effectiveProjectId]);
+
   const openContextSection = useCallback(() => {
     setSectionCollapsed('context', false);
+    // A short, soft highlight tells the eye where the jump landed without moving anything.
+    setContextFlash(true);
+    if (contextFlashTimerRef.current !== null) window.clearTimeout(contextFlashTimerRef.current);
+    contextFlashTimerRef.current = window.setTimeout(() => {
+      contextFlashTimerRef.current = null;
+      setContextFlash(false);
+    }, 600);
     window.requestAnimationFrame(() => {
       contextSectionRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
@@ -1130,6 +1168,13 @@ export function OverviewPane({
     window.addEventListener('crossnode:open-overview-context', onOpenContext);
     return () => window.removeEventListener('crossnode:open-overview-context', onOpenContext);
   }, [openContextSection]);
+
+  useEffect(
+    () => () => {
+      if (contextFlashTimerRef.current !== null) window.clearTimeout(contextFlashTimerRef.current);
+    },
+    [],
+  );
 
   return (
     <div className="overview-pane" aria-label={tr('概览', 'Overview')}>
@@ -1392,6 +1437,7 @@ export function OverviewPane({
           <section
             className="overview-section overview-section-context"
             aria-label={tr('背景资讯', 'Background information')}
+            data-flash={contextFlash ? '1' : undefined}
             ref={contextSectionRef}
           >
             <div className="overview-section-head">
@@ -1422,9 +1468,11 @@ export function OverviewPane({
                       windowTokens={dashboard?.context.window_tokens ?? null}
                       autoCompact={autoCompact}
                       onChangeAutoCompact={host?.conversationId ? changeAutoCompact : undefined}
-                      busy={autoCompactBusy}
+                      onCompactNow={host?.conversationId ? compactNow : undefined}
+                      compacting={compactBusy}
+                      busy={autoCompactBusy || compactBusy}
                       loading={dashboardLoading && !dashboard}
-                      error={dashboardError ?? autoCompactError}
+                      error={dashboardError ?? autoCompactError ?? compactError}
                       onRetry={() => setDashboardTick((n) => n + 1)}
                     />
                   ) : null}
