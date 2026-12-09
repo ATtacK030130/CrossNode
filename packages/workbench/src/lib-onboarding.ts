@@ -113,6 +113,8 @@ export type FailureKind = 'scope' | 'platform' | 'ssh' | 'setup' | 'session' | '
 
 const reasonTable: Record<string, [FailureKind, string]> = agentLabels({
   SSH_AUTH_FAILED: ['ssh', '服务器拒绝了提供的密码或密钥。请检查用户名与登录方式，并确认服务器允许这种登录。'],
+  SSH_PRIVATE_KEY_NOT_FOUND: ['ssh', '在这台电脑上找不到填写的 SSH 私钥文件。请核对路径是否正确（支持 ~/ 写法，如 ~/.ssh/id_ed25519）。'],
+  SSH_PRIVATE_KEY_UNREADABLE: ['ssh', '无法读取填写的 SSH 私钥文件（可能是目录或权限不足）。请检查路径和文件权限。'],
   AUTH_REQUIRED: ['ssh', '没有可用的登录凭据：这次没有填写，本机也没有为这台服务器保存过匹配的认证。'],
   SSH_TIMEOUT: ['ssh', '连接服务器超时。请检查地址、端口和网络。'],
   SSH_CONNECTION_REFUSED: ['ssh', '服务器拒绝了 SSH 连接。请确认端口，以及服务器上的 SSH 服务正在运行。'],

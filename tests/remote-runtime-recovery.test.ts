@@ -8,7 +8,15 @@ import {spawn} from 'node:child_process';
 import {PassThrough} from 'node:stream';
 import {probeRemoteRuntimeStopped,scanLinuxRuntimeProcesses} from '../packages/agent-host/src/runtime-recovery-probe.ts';
 import {verifyRemoteRuntimeStopped} from '../packages/coordinator/src/conversation-runtimes.ts';
-import {nodeSchema,windowsFramedNodeStdinCommand,type Nodes} from '../packages/coordinator/src/nodes.ts';
+import {
+  nodeCredentialBinding,
+  nodeSchema,
+  readPrivateKeyFile,
+  resolvePrivateKeyFilePath,
+  windowsFramedNodeStdinCommand,
+  type Nodes,
+} from '../packages/coordinator/src/nodes.ts';
+import { reasonInfo } from '../packages/workbench/src/lib-onboarding.ts';
 import {CrossnodeError as LightweightError} from '../packages/contracts/src/error.ts';
 import {CrossnodeError,publicError} from '../packages/contracts/src/index.ts';
 
@@ -195,4 +203,106 @@ test('Windows verifyRemoteRuntimeStopped frames stdin via -e instead of raw stdi
   const split = text.indexOf('\n');
   assert.deepEqual(JSON.parse(text.slice(0, split)), ['--input-type=module', '-']);
   assert.ok(text.slice(split + 1).startsWith('globalThis.__crossnodeRuntimeRecoveryInput='));
+});
+
+test('remote Linux scan tolerates cwd EACCES on non-dumpable OS session daemons but rejects unreadable provider cwd', async () => {
+  const splitProcIo = (
+    rows: Record<string, { uid: number; cmd?: string; cwd?: string; cmdError?: string; cwdError?: string }>,
+  ) =>
+    ({
+      readdir: async () => Object.keys(rows),
+      stat: async (p: string) => {
+        const row = rows[path.basename(p)];
+        if (!row) throw errno('ENOENT');
+        return { uid: row.uid };
+      },
+      readFile: async (p: string) => {
+        const row = rows[path.basename(path.dirname(p))]!;
+        if (row.cmdError) throw errno(row.cmdError);
+        return row.cmd ?? '';
+      },
+      readlink: async (p: string) => {
+        const row = rows[path.basename(path.dirname(p))]!;
+        if (row.cwdError) throw errno(row.cwdError);
+        return row.cwd ?? '/home/dev';
+      },
+    }) as unknown as Pick<typeof fs, 'readdir' | 'stat' | 'readFile' | 'readlink'>;
+
+  assert.equal(
+    await scanLinuxRuntimeProcesses(input, {
+      uid: 1000,
+      selfPid: 99,
+      io: splitProcIo({
+        '314': { uid: 1000, cmd: '/usr/lib/systemd/systemd\0--user\0', cwdError: 'EACCES' },
+        '319': { uid: 1000, cmd: '(sd-pam)\0', cwdError: 'EACCES' },
+        '549': { uid: 1000, cmd: '/usr/bin/ssh-agent\0-D\0', cwdError: 'EACCES' },
+        '17350': { uid: 1000, cmd: 'sshd-session: dev@notty\0', cwdError: 'EACCES' },
+        '17351': { uid: 1000, cmd: 'sshd: dev@pts/0\0', cwdError: 'EACCES' },
+        '42': { uid: 1000, cmd: 'node\0other.js\0', cwd: '/tmp/other' },
+      }),
+    }),
+    false,
+  );
+
+  // An unreadable cwd on a provider or non-system user process must still fail closed.
+  await assert.rejects(
+    scanLinuxRuntimeProcesses(input, {
+      uid: 1000,
+      selfPid: 99,
+      io: splitProcIo({
+        '42': { uid: 1000, cmd: 'claude\0--resume\0abc\0', cwdError: 'EACCES' },
+      }),
+    }),
+    { code: 'EACCES' },
+  );
+  await assert.rejects(
+    scanLinuxRuntimeProcesses(input, {
+      uid: 1000,
+      selfPid: 99,
+      io: splitProcIo({
+        '43': { uid: 1000, cmd: '/home/dev/bin/ssh-agent\0', cwdError: 'EACCES' },
+      }),
+    }),
+    { code: 'EACCES' },
+  );
+});
+
+test('SSH private key path expands tilde/quotes and maps missing or unreadable keys to structured onboarding errors', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-ssh-key-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const keyDir = path.join(dir, '.ssh');
+  const keyFile = path.join(keyDir, 'id_ed25519');
+  await fs.mkdir(keyDir, { recursive: true });
+  await fs.writeFile(keyFile, 'PRIVATE-KEY-FIXTURE');
+
+  assert.equal(resolvePrivateKeyFilePath('~/.ssh/id_ed25519', dir), keyFile);
+  assert.equal(resolvePrivateKeyFilePath(`  "${keyFile}"  `, dir), keyFile);
+  assert.equal(resolvePrivateKeyFilePath(`'~/.ssh/id_ed25519'`, dir), keyFile);
+  assert.equal((await readPrivateKeyFile('~/.ssh/id_ed25519', dir)).toString('utf8'), 'PRIVATE-KEY-FIXTURE');
+
+  await assert.rejects(
+    readPrivateKeyFile(path.join(dir, '.ssh', 'missing_key'), dir),
+    (error: unknown) => error instanceof CrossnodeError && error.code === 'SSH_PRIVATE_KEY_NOT_FOUND',
+  );
+  await assert.rejects(
+    readPrivateKeyFile(keyDir, dir),
+    (error: unknown) => error instanceof CrossnodeError && error.code === 'SSH_PRIVATE_KEY_UNREADABLE',
+  );
+
+  const base = {
+    id: 'node-test-key',
+    name: 'Test',
+    host: 'example.test',
+    port: 22,
+    username: 'dev',
+    host_key_sha256: 'SHA256:' + 'd'.repeat(43),
+    remote_root: '/home/dev/.crossnode',
+    remote_node: '/usr/bin/node',
+  };
+  assert.equal(
+    nodeCredentialBinding(nodeSchema.parse({ ...base, private_key_file: '~/.ssh/id_ed25519' })).private_key_file,
+    nodeCredentialBinding(nodeSchema.parse({ ...base, private_key_file: path.join(os.homedir(), '.ssh', 'id_ed25519') })).private_key_file,
+  );
+  assert.equal(reasonInfo('SSH_PRIVATE_KEY_NOT_FOUND').kind, 'ssh');
+  assert.equal(reasonInfo('SSH_PRIVATE_KEY_UNREADABLE').kind, 'ssh');
 });
