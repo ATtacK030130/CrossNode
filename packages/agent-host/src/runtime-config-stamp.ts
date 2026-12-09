@@ -144,7 +144,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
         metadata,
         claude_scope: claudeScope?.stamp,
         codex_scope: codexScope?.stamp,
-        ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: true } : {}),
+        ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: 2 } : {}),
       }),
     )
     .digest('hex');

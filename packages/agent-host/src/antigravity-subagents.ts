@@ -150,11 +150,15 @@ export async function prepareAntigravityCrossnodeHook(
   options: {
     webSearch?: 'live' | 'disabled';
     subagentPolicy?: AntigravitySubagentPolicy;
+    mcpSchemaRoot?: string;
     swarm?: SwarmRuntimeControls;
   } = {},
 ): Promise<{ hookScript: string; hooksFile: string; policyFile: string }> {
   if (!path.isAbsolute(cwd)) {
     throw makeError('INVALID_CONFIG', 'Antigravity hook requires an absolute owned runtime directory.');
+  }
+  if (options.mcpSchemaRoot !== undefined && !path.isAbsolute(options.mcpSchemaRoot)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook MCP schema root must be an absolute path.');
   }
   const cwdStat = await fs.lstat(cwd).catch(() => null);
   if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
@@ -162,6 +166,9 @@ export async function prepareAntigravityCrossnodeHook(
   }
   const servers = [...new Set(allowedMcpServers.filter(name => validId(name)))];
   const prefixes = servers.map(name => 'mcp_' + name.replace(/[^A-Za-z0-9_]/g, '_') + '_');
+  const mcpSchemaDirs = options.mcpSchemaRoot
+    ? servers.map(name => path.resolve(options.mcpSchemaRoot!, name))
+    : [];
   const swarmEnforced = options.swarm !== undefined;
   const swarmWorker = options.swarm?.role === 'worker';
   const swarmUnattended = options.swarm?.unattended === true;
@@ -192,8 +199,10 @@ export async function prepareAntigravityCrossnodeHook(
 
   const scriptSource = [
     `import fs from 'node:fs';`,
+    `import path from 'node:path';`,
     `const ALLOWED_SERVERS = new Set(${JSON.stringify(servers)});`,
     `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
+    `const ALLOWED_MCP_SCHEMA_DIRS = ${JSON.stringify(mcpSchemaDirs)};`,
     `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
@@ -218,6 +227,25 @@ export async function prepareAntigravityCrossnodeHook(
     `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
     `  } catch { return 'balanced'; }`,
     `};`,
+    `const isOwnedMcpSchemaRead = () => {`,
+    `  if (name !== 'read_file' || !ALLOWED_MCP_SCHEMA_DIRS.length) return false;`,
+    `  const rawPath = typeof args.Path === 'string' ? args.Path : typeof args.path === 'string' ? args.path : '';`,
+    `  if (!rawPath || /[\\x00-\\x1f\\x7f]/.test(rawPath) || !path.isAbsolute(rawPath)) return false;`,
+    `  let stat;`,
+    `  try { stat = fs.lstatSync(rawPath); } catch { return false; }`,
+    `  if (!stat.isFile() || stat.isSymbolicLink()) return false;`,
+    `  let realTarget;`,
+    `  try { realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
+    `  const ext = path.extname(realTarget).toLowerCase();`,
+    `  if (ext !== '.json' && ext !== '.md') return false;`,
+    `  for (const dir of ALLOWED_MCP_SCHEMA_DIRS) {`,
+    `    let realDir;`,
+    `    try { realDir = fs.realpathSync(dir); } catch { continue; }`,
+    `    const rel = path.relative(realDir, realTarget);`,
+    `    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes('/') && !rel.includes('\\\\')) return true;`,
+    `  }`,
+    `  return false;`,
+    `};`,
     `const isOwnedMcp =`,
     `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,128}$/.test(name.slice(prefix.length))) ||`,
     `  ((name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') &&`,
@@ -225,6 +253,8 @@ export async function prepareAntigravityCrossnodeHook(
     `let out = DENY;`,
     `if (isOwnedMcp) {`,
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP bridge tool' };`,
+    `} else if (isOwnedMcpSchemaRead()) {`,
+    `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP lazy tool schema file' };`,
     `} else if (name === 'invoke_subagent') {`,
     `  const typeName = typeof args.TypeName === 'string' ? args.TypeName.trim() : '';`,
     `  if (typeName.toLowerCase() === 'image-generator') {`,

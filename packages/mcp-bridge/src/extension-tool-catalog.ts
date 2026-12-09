@@ -13,7 +13,9 @@ export function extensionToolAlias(extension:Record<string,any>,tool:Tool):Exten
   if(!object(tool.inputSchema)||tool.inputSchema.type!=='object')fail('INVALID_RESPONSE','Invalid frozen MCP input schema.');
   const digest=createHash('sha256').update(canonical({extension:extension.id,definition:extension.definition_hash,
     name:tool.name,schema:tool.inputSchema})).digest('hex');
-  const label=tool.name.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,32)||'tool';
+  // Keep alias length <= 49 chars (`ext_` + <=24 + `_` + 20) so client prefixes
+  // such as `mcp_crossnode_` (14 chars) remain within the 64-char tool-name limit.
+  const label=tool.name.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,24)||'tool';
   const schema=structuredClone(tool.inputSchema) as Record<string,unknown>;
   schema.$id??='urn:crossnode:extension-tool:'+digest;
   return {extension_id:extension.id,tool:tool.name,definition:{

@@ -1,8 +1,11 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
+import { extensionToolPrefix } from './extension-tool-catalog.ts';
 
 export const ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV = 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD';
 export const ANTIGRAVITY_ALWAYS_LOAD_META_KEY = 'antigravity/alwaysLoad';
+export const ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS = 16;
+export const ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES = 16 * 1024;
 
 const MAX_ISSUES = 8;
 const MAX_MESSAGE_CHARS = 800;
@@ -44,6 +47,10 @@ export function shouldDecorateAntigravityAlwaysLoad(env: NodeJS.ProcessEnv = pro
  * - Never mutates original definitions or `inputSchema`.
  * - Never forwards untrusted third-party `_meta` fields.
  * - Leaves tools byte-identical for non-Antigravity clients.
+ * - Always prioritizes Crossnode built-in tools for `antigravity/alwaysLoad`;
+ *   large third-party `ext_*` catalogs stay lazy so they never overflow
+ *   Antigravity's eager schema budget and evict core tools like `files_read`,
+ *   `changes_apply`, or `commands_exec`.
  */
 export function decorateToolsForClient(
   tools: readonly Tool[],
@@ -52,12 +59,42 @@ export function decorateToolsForClient(
   if (!options.antigravityAlwaysLoad) {
     return tools.map((tool) => tool);
   }
-  return tools.map((tool) => ({
-    ...tool,
-    _meta: {
-      [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true,
-    },
-  }));
+  let extCount = 0;
+  let extBytes = 0;
+  for (const tool of tools) {
+    if (!tool.name.startsWith(extensionToolPrefix)) continue;
+    extCount += 1;
+    if (
+      extCount <= ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS &&
+      extBytes <= ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES
+    ) {
+      extBytes += Buffer.byteLength(
+        JSON.stringify({
+          name: tool.name,
+          description: tool.description ?? '',
+          inputSchema: tool.inputSchema,
+        }),
+        'utf8',
+      );
+    }
+  }
+  const eagerExtensions =
+    extCount <= ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS &&
+    extBytes <= ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES;
+
+  return tools.map((tool) => {
+    const { _meta: _ignoredMeta, ...rest } = tool;
+    const isExtension = tool.name.startsWith(extensionToolPrefix);
+    if (isExtension && !eagerExtensions) {
+      return rest;
+    }
+    return {
+      ...rest,
+      _meta: {
+        [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true,
+      },
+    };
+  });
 }
 
 export interface SanitizedValidationIssue {

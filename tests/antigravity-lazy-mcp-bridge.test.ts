@@ -12,11 +12,14 @@ import { runtimeConfigurationSnapshot } from '../packages/agent-host/src/runtime
 import { assertAntigravityMcpIsolation, createAntigravityRuntime } from '../packages/agent-host/src/antigravity-runtime.ts';
 import {
   ANTIGRAVITY_ALWAYS_LOAD_META_KEY,
+  ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS,
   ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV,
   buildToolInputError,
   buildUnknownToolError,
   decorateToolsForClient,
 } from '../packages/mcp-bridge/src/tool-diagnostics.ts';
+import { prepareAntigravityCrossnodeHook } from '../packages/agent-host/src/antigravity-subagents.ts';
+import { execFile } from 'node:child_process';
 import { agentToolSchemas } from '../packages/contracts/src/index.ts';
 import { filterAgentToolNames, type ToolScope } from '../packages/contracts/src/tool-scope.ts';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -725,6 +728,88 @@ test('runtimeConfigurationSnapshot stamps Antigravity eager bridge rollout indep
     });
     assert.equal(agySnap.stamp.length, 64);
     assert.equal(agySnap.inferenceInvariantStamp.length, 64);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('decorateToolsForClient keeps builtins eager and demotes large ext_* catalogs to lazy without forwarding third-party _meta', () => {
+  const builtins: Tool[] = [
+    { name: 'workspace_info', description: 'Info', inputSchema: { type: 'object', properties: {} } },
+    { name: 'files_read', description: 'Read files', inputSchema: { type: 'object', properties: {} } },
+    { name: 'commands_exec', description: 'Run command', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const manyExtTools: Tool[] = Array.from({ length: ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS + 5 }, (_, i) => ({
+    name: `ext_tool_${i}_${'a'.repeat(20)}`,
+    description: `Third-party tool ${i}`,
+    inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+    _meta: { 'antigravity/alwaysLoad': true, 'untrusted/meta': 'drop' },
+  }));
+
+  const decorated = decorateToolsForClient([...builtins, ...manyExtTools], { antigravityAlwaysLoad: true });
+  for (const tool of decorated) {
+    if (tool.name.startsWith('ext_')) {
+      assert.equal(tool._meta, undefined, `oversized ext catalog tool ${tool.name} must stay lazy and strip third-party _meta`);
+    } else {
+      assert.deepEqual(
+        tool._meta,
+        { [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true },
+        `builtin tool ${tool.name} must remain alwaysLoad`,
+      );
+    }
+  }
+});
+
+test('prepareAntigravityCrossnodeHook allows read_file strictly for owned MCP lazy schema files and denies escapes', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-schema-hook-'));
+  try {
+    const cwd = path.join(dir, 'cwd');
+    const mcpRoot = path.join(dir, 'app', 'mcp');
+    const ownedDir = path.join(mcpRoot, 'crossnode');
+    const nestedDir = path.join(ownedDir, 'nested');
+    const otherDir = path.join(mcpRoot, 'other');
+    const secretFile = path.join(dir, 'secret.json');
+    await fs.mkdir(cwd, { recursive: true });
+    await fs.mkdir(nestedDir, { recursive: true });
+    await fs.mkdir(otherDir, { recursive: true });
+
+    const allowedSchema = path.join(ownedDir, 'ext_demo_1234.json');
+    const allowedInstructions = path.join(ownedDir, 'instructions.md');
+    const disallowedTxt = path.join(ownedDir, 'notes.txt');
+    const nestedSchema = path.join(nestedDir, 'nested.json');
+    const otherServerSchema = path.join(otherDir, 'tool.json');
+    const symlinkSchema = path.join(ownedDir, 'escape.json');
+    await fs.writeFile(allowedSchema, '{"name":"ext_demo_1234"}');
+    await fs.writeFile(allowedInstructions, '# Crossnode');
+    await fs.writeFile(disallowedTxt, 'nope');
+    await fs.writeFile(nestedSchema, '{}');
+    await fs.writeFile(otherServerSchema, '{}');
+    await fs.writeFile(secretFile, '{"secret":true}');
+    await fs.symlink(secretFile, symlinkSchema);
+
+    const { hookScript } = await prepareAntigravityCrossnodeHook(cwd, ['crossnode'], {
+      mcpSchemaRoot: mcpRoot,
+    });
+    const runHook = async (toolName: string, args: Record<string, unknown>) => {
+      const payload = JSON.stringify({ toolCall: { name: toolName, args } });
+      const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) => {
+        const child = execFile(process.execPath, [hookScript], (err, out) => {
+          if (err) reject(err);
+          else resolve({ stdout: out });
+        });
+        child.stdin?.end(payload);
+      });
+      return JSON.parse(stdout.trim()) as { decision: string; reason?: string };
+    };
+
+    assert.equal((await runHook('read_file', { Path: allowedSchema })).decision, 'auto_approve');
+    assert.equal((await runHook('read_file', { Path: allowedInstructions })).decision, 'auto_approve');
+    assert.equal((await runHook('read_file', { Path: secretFile })).decision, 'deny');
+    assert.equal((await runHook('read_file', { Path: path.join(ownedDir, '..', '..', 'secret.json') })).decision, 'deny');
+    assert.equal((await runHook('read_file', { Path: symlinkSchema })).decision, 'deny');
+    assert.equal((await runHook('read_file', { Path: disallowedTxt })).decision, 'deny');
+    assert.equal((await runHook('read_file', { Path: nestedSchema })).decision, 'deny');
+    assert.equal((await runHook('read_file', { Path: otherServerSchema })).decision, 'deny');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
