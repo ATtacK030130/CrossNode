@@ -635,6 +635,13 @@ export const procedures = {
     workspace_id: id.optional(),
     path: z.string().trim().min(1).max(4096),
   }),
+  'files.write': project.extend({
+    workspace_id: id.optional(),
+    path: z.string().trim().min(1).max(4096),
+    content: z.string().max(2 * 1024 * 1024),
+    expected_sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
+    idempotency_key: id,
+  }),
   'files.list': project.extend({
     workspace_id: id.optional(),
     path: z.string().trim().max(4096).default(''),

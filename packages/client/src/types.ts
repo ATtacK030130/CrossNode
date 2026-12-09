@@ -111,12 +111,16 @@ import type { Verifications } from '../../coordinator/src/verifications.ts';
 import type { SquadStore } from '../../squads/src/store.ts';
 import type { FeedbackStore } from '../../squads/src/feedback.ts';
 import type { SquadService } from '../../coordinator/src/squad-service.ts';
+import type { SwarmUrgentDeliveryReceipt } from '../../coordinator/src/swarm-service.ts';
 import type {
   InspectSwarmMemberEvidenceResult,
   SwarmAbortLandingResult,
+  SwarmBoardMessage,
   SwarmConfirmHeldLandingResult,
+  SwarmDeliveryReceipt,
   SwarmLandExecuteResult,
   SwarmLandPlanResult,
+  SwarmMemberRecord,
   SwarmPendingModelSwitch,
   SwarmReadBoardResult,
   SwarmRecord,
@@ -615,6 +619,18 @@ type KnownResults = {
   };
   'git.commit': Awaited<ReturnType<Workspaces['commitPaths']>>;
   'files.preview': ProjectFilePreview & { root?: string; execution_node: string };
+  'files.write': {
+    operation_id: string;
+    path: string;
+    before_sha256: string | null;
+    sha256: string;
+    bytes: number;
+    additions: number;
+    deletions: number;
+    diff: string;
+    checkout_id: string;
+    execution_node: string;
+  };
   'files.list': ProjectDirectoryListing & { execution_node: string };
   'files.locate': Awaited<ReturnType<typeof locateProjectFile>>;
   'files.locate_batch': Awaited<ReturnType<typeof locateProjectFiles>>;
@@ -627,6 +643,38 @@ type KnownResults = {
   'swarm.pause': SwarmSnapshot;
   'swarm.resume': SwarmSnapshot;
   'swarm.refill_budget': SwarmSnapshot;
+  'swarm.set_budget_mode': SwarmSnapshot;
+  'swarm.member_sessions': {
+    swarm_id: string;
+    member: SwarmMemberRecord;
+    full_brief: string | null;
+    brief_seq: number | null;
+    sessions: Array<{
+      session_id: string;
+      swarm_id: string;
+      member_id: string;
+      member_name: string;
+      role: SwarmMemberRecord['role'];
+      provider: SwarmMemberRecord['provider'];
+      model: string | null;
+      reasoning_effort: string | null;
+      conversation_id: string;
+      grant_id: string;
+      status: string;
+      native_session_id: string | null;
+      board_seq_at_settle: number | null;
+      attached_to_main: boolean;
+      created_at: string;
+      updated_at: string;
+    }>;
+  };
+  'swarm.member_message': {
+    replayed: boolean;
+    post: SwarmBoardMessage;
+    delivery_receipts: SwarmDeliveryReceipt[];
+    urgent_receipts: SwarmUrgentDeliveryReceipt[];
+    snapshot: SwarmSnapshot;
+  };
   'swarm.reconcile_unknown': SwarmSnapshot;
   'swarm.landing_confirm': SwarmConfirmHeldLandingResult & { snapshot: SwarmSnapshot };
   'swarm.landing_abort': SwarmAbortLandingResult & { snapshot: SwarmSnapshot };

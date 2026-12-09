@@ -12,6 +12,8 @@ import { canonical, hash } from '../p0-host/src/hash.ts';
 import { attachmentTransportLimits } from '../agent-host/src/image-input.ts';
 import { maxAttachmentBytes, sanitizeAttachmentMime } from '../coordinator/src/artifacts.ts';
 import { LocalControl } from '../p0-host/src/control.ts';
+import { Files } from '../p0-host/src/files.ts';
+import { projectRelativePath } from '../coordinator/src/file-preview-read.ts';
 import type { Host } from '../p0-host/src/host.ts';
 import { Backend, requestErrorOutcome } from '../coordinator/src/backend.ts';
 import { apiSchema, rpcSchema } from '../coordinator/src/contracts.ts';
@@ -419,6 +421,87 @@ export class WorkbenchServer {
             'X-Crossnode-Preview-View': params.view,
             'X-Crossnode-Preview-Width': preview.width, 'X-Crossnode-Preview-Height': preview.height });
           res.end(preview.bytes); return;
+        }
+        if (url.pathname === '/api/v1/project-media' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const mediaQuery = z.object({
+            project_id: z.string().min(1).max(100),
+            path: z.string().trim().min(1).max(4096),
+            workspace_id: z.string().min(1).max(100).optional(),
+          }).parse({
+            project_id: url.searchParams.get('project_id'),
+            path: url.searchParams.get('path'),
+            ...(url.searchParams.get('workspace_id') ? { workspace_id: url.searchParams.get('workspace_id') } : {}),
+          });
+          this.rpcGuard?.('files.preview', mediaQuery);
+          const host = this.backend.requireOpen(mediaQuery.project_id);
+          const targetFiles = mediaQuery.workspace_id
+            ? await (async () => {
+                const ws = this.backend.workspaces.get(host, mediaQuery.workspace_id!);
+                if (ws.status !== 'ready' && ws.status !== 'ready_degraded')
+                  fail('STATE_UNKNOWN', 'Workspace creation did not finish.');
+                return Files.open(ws.code_root);
+              })()
+            : host.files;
+          const relative = projectRelativePath(targetFiles.root, mediaQuery.path);
+          const mediaMimes: Record<string, string> = {
+            '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+            '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+            '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
+            '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
+          };
+          const mime = mediaMimes[path.extname(relative).toLowerCase()];
+          if (!mime) fail('PATH_UNSUPPORTED', 'Unsupported project media file type.');
+          const filename = await targetFiles.resolve(relative);
+          const before = await fs.lstat(filename);
+          if (!before.isFile() || before.isSymbolicLink()) fail('PATH_UNSUPPORTED', 'Media preview requires a regular file.');
+          const handle = await fs.open(filename, 'r');
+          let handedToStream = false;
+          try {
+            const opened = await handle.stat();
+            if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
+              fail('VERSION_CONFLICT', 'File identity changed while opening media.');
+            }
+            const totalSize = opened.size;
+            let start = 0;
+            let end = Math.max(0, totalSize - 1);
+            let status = 200;
+            res.setHeader('Content-Type', mime);
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            if (req.headers.range && req.method !== 'HEAD') {
+              const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+              if (!range || (!range[1] && !range[2]) || totalSize === 0) {
+                res.writeHead(416, { 'Content-Range': 'bytes */' + totalSize });
+                res.end();
+                return;
+              }
+              start = range[1] ? Number(range[1]) : Math.max(0, totalSize - Number(range[2]));
+              end = range[1] && range[2] ? Math.min(totalSize - 1, Number(range[2])) : totalSize - 1;
+              if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= totalSize) {
+                res.writeHead(416, { 'Content-Range': 'bytes */' + totalSize });
+                res.end();
+                return;
+              }
+              status = 206;
+              res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+            }
+            res.setHeader('Content-Length', totalSize === 0 ? 0 : end - start + 1);
+            res.writeHead(status);
+            if (req.method === 'HEAD' || totalSize === 0) {
+              res.end();
+              return;
+            }
+            handedToStream = true;
+            const stream = handle.createReadStream({ start, end, autoClose: true });
+            stream.on('error', () => {
+              if (!res.writableEnded) res.destroy();
+            });
+            stream.pipe(res);
+          } finally {
+            if (!handedToStream) await handle.close().catch(() => {});
+          }
+          return;
         }
         if (url.pathname.startsWith('/api/v1/attachments/') && req.method === 'GET') {
           const artifactId = z.string().regex(/^artifact_[a-zA-Z0-9_-]+$/).parse(url.pathname.slice('/api/v1/attachments/'.length));
