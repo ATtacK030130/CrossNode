@@ -40,6 +40,7 @@ const SAFE_ANTIGRAVITY_BUILTINS = [
   'manage_subagents',
   'ask_question',
   'generate_image',
+  'update_steps',
 ] as const;
 
 /**
@@ -151,6 +152,7 @@ export async function prepareAntigravityCrossnodeHook(
     webSearch?: 'live' | 'disabled';
     subagentPolicy?: AntigravitySubagentPolicy;
     mcpSchemaRoot?: string;
+    brainRoot?: string;
     swarm?: SwarmRuntimeControls;
   } = {},
 ): Promise<{ hookScript: string; hooksFile: string; policyFile: string }> {
@@ -159,6 +161,9 @@ export async function prepareAntigravityCrossnodeHook(
   }
   if (options.mcpSchemaRoot !== undefined && !path.isAbsolute(options.mcpSchemaRoot)) {
     throw makeError('INVALID_CONFIG', 'Antigravity hook MCP schema root must be an absolute path.');
+  }
+  if (options.brainRoot !== undefined && !path.isAbsolute(options.brainRoot)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook brain root must be an absolute path.');
   }
   const cwdStat = await fs.lstat(cwd).catch(() => null);
   if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
@@ -169,6 +174,7 @@ export async function prepareAntigravityCrossnodeHook(
   const mcpSchemaDirs = options.mcpSchemaRoot
     ? servers.map(name => path.resolve(options.mcpSchemaRoot!, name))
     : [];
+  const brainRoot = options.brainRoot ? path.resolve(options.brainRoot) : null;
   const swarmEnforced = options.swarm !== undefined;
   const swarmWorker = options.swarm?.role === 'worker';
   const swarmUnattended = options.swarm?.unattended === true;
@@ -203,6 +209,7 @@ export async function prepareAntigravityCrossnodeHook(
     `const ALLOWED_SERVERS = new Set(${JSON.stringify(servers)});`,
     `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
     `const ALLOWED_MCP_SCHEMA_DIRS = ${JSON.stringify(mcpSchemaDirs)};`,
+    `const ALLOWED_BRAIN_ROOT = ${JSON.stringify(brainRoot)};`,
     `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
@@ -246,6 +253,21 @@ export async function prepareAntigravityCrossnodeHook(
     `  }`,
     `  return false;`,
     `};`,
+    `const isOwnedSystemGeneratedOutputRead = () => {`,
+    `  if (name !== 'read_file' || !ALLOWED_BRAIN_ROOT) return false;`,
+    `  const rawPath = typeof args.Path === 'string' ? args.Path : typeof args.path === 'string' ? args.path : '';`,
+    `  if (!rawPath || /[\\x00-\\x1f\\x7f]/.test(rawPath) || !path.isAbsolute(rawPath)) return false;`,
+    `  let stat;`,
+    `  try { stat = fs.lstatSync(rawPath); } catch { return false; }`,
+    `  if (!stat.isFile() || stat.isSymbolicLink()) return false;`,
+    `  let realBrain;`,
+    `  let realTarget;`,
+    `  try { realBrain = fs.realpathSync(ALLOWED_BRAIN_ROOT); realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
+    `  const rel = path.relative(realBrain, realTarget);`,
+    `  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;`,
+    `  const parts = rel.split(path.sep);`,
+    `  return parts.length === 5 && /^[A-Za-z0-9_-]{8,128}$/.test(parts[0]) && parts[1] === '.system_generated' && parts[2] === 'steps' && /^[0-9]{1,8}$/.test(parts[3]) && parts[4] === 'output.txt';`,
+    `};`,
     `const isOwnedMcp =`,
     `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,128}$/.test(name.slice(prefix.length))) ||`,
     `  ((name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') &&`,
@@ -255,6 +277,8 @@ export async function prepareAntigravityCrossnodeHook(
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP bridge tool' };`,
     `} else if (isOwnedMcpSchemaRead()) {`,
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP lazy tool schema file' };`,
+    `} else if (isOwnedSystemGeneratedOutputRead()) {`,
+    `  out = { decision: 'auto_approve', reason: 'Antigravity truncated tool output spill file' };`,
     `} else if (name === 'invoke_subagent') {`,
     `  const typeName = typeof args.TypeName === 'string' ? args.TypeName.trim() : '';`,
     `  if (typeName.toLowerCase() === 'image-generator') {`,

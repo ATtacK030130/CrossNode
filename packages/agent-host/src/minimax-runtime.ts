@@ -955,6 +955,18 @@ export async function createMinimaxRuntime(
       return;
     }
 
+    // Branch 3b: Swarm mode hard-denies native multi-agent / orchestration tools.
+    if (
+      options.swarm &&
+      typeof name === 'string' &&
+      /^(?:task|agent|subagent|spawn_agent|dispatch_agent|run_subagent|delegate|workflow|swarm)$/i.test(
+        name.trim(),
+      )
+    ) {
+      deny('SWARM_NATIVE_ORCHESTRATION_DENIED');
+      return;
+    }
+
     // Branch 4: Delegate non-bridge tool permission to Crossnode's native approval handler.
     const approvalHandler = turn.options.nativeApproval ?? options.nativeApproval;
     if (!approvalHandler) {

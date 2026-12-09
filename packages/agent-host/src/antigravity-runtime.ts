@@ -614,6 +614,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
     webSearch: options.webSearch ?? 'disabled',
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
     mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
+    brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
     ...(options.swarm ? { swarm: options.swarm } : {}),
   });
   if ((options.executableArgs ?? []).some(value => /^--(?:dangerously-skip-permissions|gemini-dir|app-data-dir|include-default-customizations|config|permission|mode)(?:=|$)/.test(value)))
