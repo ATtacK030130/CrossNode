@@ -733,11 +733,12 @@ test('runtimeConfigurationSnapshot stamps Antigravity eager bridge rollout indep
   }
 });
 
-test('decorateToolsForClient keeps builtins eager and demotes large ext_* catalogs to lazy without forwarding third-party _meta', () => {
+test('decorateToolsForClient keeps builtins eager and omits oversized ext_* catalogs while guiding callers to extensions_list + mcp_call', () => {
   const builtins: Tool[] = [
     { name: 'workspace_info', description: 'Info', inputSchema: { type: 'object', properties: {} } },
     { name: 'files_read', description: 'Read files', inputSchema: { type: 'object', properties: {} } },
     { name: 'commands_exec', description: 'Run command', inputSchema: { type: 'object', properties: {} } },
+    { name: 'mcp_call', description: 'Call third-party MCP tool.', inputSchema: { type: 'object', properties: {} } },
   ];
   const manyExtTools: Tool[] = Array.from({ length: ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS + 5 }, (_, i) => ({
     name: `ext_tool_${i}_${'a'.repeat(20)}`,
@@ -747,17 +748,20 @@ test('decorateToolsForClient keeps builtins eager and demotes large ext_* catalo
   }));
 
   const decorated = decorateToolsForClient([...builtins, ...manyExtTools], { antigravityAlwaysLoad: true });
+  assert.deepEqual(
+    decorated.map((t) => t.name),
+    builtins.map((t) => t.name),
+    'oversized ext_* catalogs must be omitted from Antigravity tools/list so core built-in tools are never evicted',
+  );
   for (const tool of decorated) {
-    if (tool.name.startsWith('ext_')) {
-      assert.equal(tool._meta, undefined, `oversized ext catalog tool ${tool.name} must stay lazy and strip third-party _meta`);
-    } else {
-      assert.deepEqual(
-        tool._meta,
-        { [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true },
-        `builtin tool ${tool.name} must remain alwaysLoad`,
-      );
-    }
+    assert.deepEqual(
+      tool._meta,
+      { [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true },
+      `builtin tool ${tool.name} must remain alwaysLoad`,
+    );
   }
+  const mcpCall = decorated.find((t) => t.name === 'mcp_call');
+  assert.match(String(mcpCall?.description), /extensions_list/);
 });
 
 test('prepareAntigravityCrossnodeHook allows read_file strictly for owned MCP lazy schema files and denies escapes', async () => {
