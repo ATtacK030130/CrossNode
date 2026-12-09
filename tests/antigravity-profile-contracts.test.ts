@@ -23,7 +23,9 @@ test('Antigravity profile keeps native namespaces separate and rejects unvalidat
   assert.equal(agentProfileSchema.safeParse({...profile,node_id:'server'}).success,true);
   assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:'crossnode'}}).success,true);
   for(const app of ['../outside','a/b','C:\\absolute','.','..']) assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:app}}).success,false);
-  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'live'}).success,false);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'disabled'}).success,true);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'live'}).success,true);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'cached'}).success,false);
   // thought_level is negotiated per model by the runtime, so the profile may carry it.
   assert.equal(agentProfileSchema.safeParse({...profile,reasoning_effort:'xhigh'}).success,true);
   const caps=agentControlCapabilities('antigravity');

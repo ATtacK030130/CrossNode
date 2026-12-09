@@ -406,6 +406,7 @@ async function testAgent(input: TestInput) {
           nativeConfig: input.profile.native_config?.kind === 'antigravity' ? input.profile.native_config : undefined,
           model: input.profile.model,
           reasoningEffort: input.profile.reasoning_effort,
+          webSearch: 'disabled',
           signal: abort.signal,
           stderr: (chunk) => hint(chunk.toString('utf8')),
         });

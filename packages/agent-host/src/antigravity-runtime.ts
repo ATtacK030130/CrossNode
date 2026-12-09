@@ -78,6 +78,7 @@ export interface AntigravityRuntimeOptions {
   fork?: NativeForkSpec;
   model?: string;
   reasoningEffort?: string;
+  webSearch?: 'disabled' | 'live';
   subagentPolicy?: AntigravitySubagentPolicy;
   swarm?: SwarmRuntimeControls;
   nativeControls?: { permission_mode?: string; provider?: string };
@@ -582,6 +583,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
   });
   const environment = await prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env, {}, { policy });
   await prepareAntigravityCrossnodeHook(options.cwd, mcpServers.map(server => server.name), {
+    webSearch: options.webSearch ?? 'disabled',
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
     ...(options.swarm ? { swarm: options.swarm } : {}),
   });

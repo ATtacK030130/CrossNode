@@ -575,6 +575,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
+      webSearch: input.runtime?.web_search === 'live' ? 'live' : 'disabled',
       subagentPolicy: input.runtime?.subagent_policy,
       knownSubagents: input.known_subagents,
       onSessionInfo: (info) => {

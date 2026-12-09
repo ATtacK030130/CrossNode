@@ -151,8 +151,12 @@ function configProblems(d: Draft): string[] {
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(d.reasoning_effort)
   )
     out.push(agentT("推理强度格式不对", "Invalid reasoning effort"));
-  if (d.provider === "claude" && d.web_search === "cached")
-    out.push(agentT("Claude Code 只支持关闭或实时联网", "Claude Code supports only off or live web search"));
+  if ((d.provider === "claude" || d.provider === "antigravity") && d.web_search === "cached")
+    out.push(
+      d.provider === "claude"
+        ? agentT("Claude Code 只支持关闭或实时联网", "Claude Code supports only off or live web search")
+        : agentT("Antigravity 只支持关闭或实时联网", "Antigravity supports only off or live web search"),
+    );
   if (
     d.max_turns &&
     (d.provider !== "claude" ||
@@ -363,10 +367,10 @@ function AdvancedProfileEditor({
   const switchProvider = (provider: Provider, base: Draft = draft): Draft => ({
     ...base,
     provider,
-        web_search:
-      provider === "dsh" || provider === 'antigravity' || provider === 'minimax'
+    web_search:
+      provider === "dsh" || provider === 'minimax'
         ? "disabled"
-        : provider === "claude" && base.web_search === "cached"
+        : (provider === "claude" || provider === 'antigravity') && base.web_search === "cached"
           ? "disabled"
           : base.web_search,
     max_turns: provider === "claude" ? base.max_turns : "",
@@ -573,7 +577,7 @@ function AdvancedProfileEditor({
           <Select
             className="select"
             value={draft.web_search}
-            disabled={draft.provider === "dsh" || draft.provider === 'antigravity' || draft.provider === 'minimax'}
+            disabled={draft.provider === "dsh" || draft.provider === 'minimax'}
             onChange={(e) => set("web_search", e.target.value as WebSearch)}
           >
             <option value="disabled">{agentT("关闭", "Off")}</option>
