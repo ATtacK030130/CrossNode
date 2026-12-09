@@ -266,6 +266,9 @@ type KnownResults = {
   'conversations.interjection.get': ConversationInterjection;
   'conversations.interjection.cancel': ConversationInterjection;
   'conversations.interjection.resume': ConversationInterjection;
+  'conversations.interjection.pause': ConversationInterjection;
+  'conversations.interjection.edit': ConversationInterjection;
+  'conversations.interjection.send_now': ConversationInterjection;
   'conversations.list': Conversation[];
   'conversations.list_deleted': Conversation[];
   'conversations.list_archived': Conversation[];
@@ -447,6 +450,7 @@ type KnownResults = {
     notify_approvals: boolean;
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
+    swarm_auto_bootstrap: 'on_user_request' | 'always' | 'manual_only';
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
   };
   'system.preferences.set': {
@@ -455,6 +459,7 @@ type KnownResults = {
     notify_approvals: boolean;
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
+    swarm_auto_bootstrap: 'on_user_request' | 'always' | 'manual_only';
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
   };
   'system.diagnostics': ReturnType<Backend['diagnostics']>;

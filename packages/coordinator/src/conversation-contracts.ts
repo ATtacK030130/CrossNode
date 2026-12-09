@@ -99,7 +99,8 @@ export const conversationProcedures = {
     idempotency_key: id, text: z.string().trim().max(100000).default(''),
     attachments: z.array(z.object({ artifact_id: id }).strict()).max(1500)
       .refine(items => new Set(items.map(item => item.artifact_id)).size === items.length).default([]),
-    mode: z.enum(['auto', 'queue']).default('auto'),
+    mode: z.enum(['auto', 'queue', 'steer']).default('auto'),
+    interrupt_if_unsteerable: z.boolean().default(false),
     runtime_options: inferenceOptionsSchema.optional(), settings: conversationSettingsSchema.optional(),
   }).strict().refine(message => message.text.length > 0 || message.attachments.length > 0, {
     message: 'Write a message or attach a file.', path: ['text'],
@@ -108,6 +109,19 @@ export const conversationProcedures = {
   'conversations.interjection.get': z.object({ conversation_id: id, id }).strict(),
   'conversations.interjection.cancel': z.object({ conversation_id: id, id }).strict(),
   'conversations.interjection.resume': z.object({ conversation_id: id, id }).strict(),
+  'conversations.interjection.pause': z.object({ conversation_id: id, id }).strict(),
+  'conversations.interjection.edit': z.object({
+    conversation_id: id,
+    id,
+    text: z.string().trim().max(100000),
+    remove_attachment_ids: z.array(id).max(1500).optional(),
+    resume: z.boolean().default(false),
+  }).strict(),
+  'conversations.interjection.send_now': z.object({
+    conversation_id: id,
+    id,
+    interrupt_if_unsteerable: z.boolean().default(true),
+  }).strict(),
   'conversations.goal.get': z.object({conversation_id:id}).strict(),
   'conversations.goal.set': z.object({conversation_id:id,id,expected_revision:z.number().int().positive(),objective:z.string().trim().min(1).max(20000),max_rounds:z.number().int().min(1).max(1000).nullable().default(null)}).strict(),
   'conversations.goal.update': z.object({conversation_id:id,goal_id:id,expected_revision:z.number().int().positive(),action:z.enum(['pause','resume','stop']),interrupt:z.boolean().default(true)}).strict(),

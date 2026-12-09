@@ -2262,13 +2262,37 @@ export class SwarmService {
           ...(result.native_message_id ? { native_message_id: result.native_message_id } : {}),
         });
       } else if (result.status === 'rejected') {
-        receipts.push({
-          target_name: target.name,
-          delivery: 'queued_next_turn',
-          status: 'rejected',
-          native_steer: 'supported',
-          reason: result.reason ?? 'STEER_REJECTED',
-        });
+        if (interruptIfUnsteerable) {
+          this.clearWakeTimer(swarm.id, target.name);
+          this.cancelActiveSessionQuietly(swarm.project_id, target);
+          this.updateMemberStateAndEmit(
+            swarm.id,
+            target.name,
+            {
+              member_state: 'queued',
+              runtime_state: 'cold',
+              active_session_id: null,
+              active_grant_id: null,
+            },
+            swarm.project_id,
+          );
+          this.scheduleWake(swarm.id, target.name, SWARM_COORDINATOR_NAME, 0);
+          receipts.push({
+            target_name: target.name,
+            delivery: 'cancelled_and_requeued',
+            status: 'cancelled_requeued',
+            native_steer: 'supported',
+            reason: result.reason ?? 'STEER_REJECTED',
+          });
+        } else {
+          receipts.push({
+            target_name: target.name,
+            delivery: 'queued_next_turn',
+            status: 'rejected',
+            native_steer: 'supported',
+            reason: result.reason ?? 'STEER_REJECTED',
+          });
+        }
       } else {
         // Honest uncertainty fence: never resend with a new key!
         this.clearWakeTimer(swarm.id, target.name);
@@ -3449,6 +3473,27 @@ export class SwarmService {
               [SWARM_COORDINATOR_NAME],
               input.interrupt_if_unsteerable,
             );
+          } else if (
+            input.priority === 'urgent' &&
+            attachments.length > 0 &&
+            input.interrupt_if_unsteerable
+          ) {
+            const workingCoord = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+            if (workingCoord.member_state === 'working' && workingCoord.active_session_id) {
+              this.clearWakeTimer(swarm.id, SWARM_COORDINATOR_NAME);
+              this.cancelActiveSessionQuietly(swarm.project_id, workingCoord);
+              this.updateMemberStateAndEmit(
+                swarm.id,
+                SWARM_COORDINATOR_NAME,
+                {
+                  member_state: 'queued',
+                  runtime_state: 'cold',
+                  active_session_id: null,
+                  active_grant_id: null,
+                },
+                swarm.project_id,
+              );
+            }
           }
           this.emit('swarm.board.posted', {
             swarm_id: swarm.id,

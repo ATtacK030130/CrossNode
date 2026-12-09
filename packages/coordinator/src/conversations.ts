@@ -426,6 +426,8 @@ export class Conversations {
       pathIds: (id) => this.pathRows(id).map((row) => String(row.id)),
       accepted: (sessionId, id, nativeId) => this.anchorInterjection(sessionId, id, nativeId),
       displayAnchor: (sessionId) => this.captureDisplayAnchor(sessionId),
+      interrupt: (conversationId, sessionId) =>
+        this.interruptActiveTurnForInterjection(conversationId, sessionId),
       profileRevisionCompatible: (id, revision) =>
         this.profiles.matchesExecutionRevision(this.profiles.get(id), revision),
     });
@@ -4432,6 +4434,36 @@ export class Conversations {
         .prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
         .run('cancelling', new Date().toISOString(), conversation.active_session_id);
     return this.get(id);
+  }
+  interruptActiveTurnForInterjection(id: string, sessionId: string): void {
+    const conversation = this.get(id);
+    if (conversation.active_session_id !== sessionId) return;
+    this.fenceHistory(id);
+    this.background.cancel(id, 'owner_interjected');
+    this.usageLimitContinue.cancelOnOwnerStop(id);
+    const pending = this.pending.get(id);
+    if (pending) pending.cancelled = true;
+    const source = this.pathRows(id).at(-1);
+    if (source?.grant_id) {
+      try {
+        void this.ports
+          .host(conversation.project_id)
+          .revokeGrant(String(source.grant_id), 'session_cancelled')
+          .catch(() => {});
+      } catch {}
+    }
+    if (
+      this.sessions.live.has(sessionId) ||
+      this.sessions.hasPendingDurableTurn?.(sessionId)
+    ) {
+      void this.sessions
+        .cancel(sessionId, 'session_cancelled', { nativeInterrupt: true })
+        .catch(() => {});
+    } else if (pending) {
+      this.db
+        .prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
+        .run('cancelling', new Date().toISOString(), sessionId);
+    }
   }
   private nativeControlState(rows: Row[]): DshNativeControlState | undefined {
     for (let index = rows.length - 1; index >= 0; index--) {
