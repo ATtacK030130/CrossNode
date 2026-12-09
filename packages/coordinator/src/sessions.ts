@@ -2734,10 +2734,11 @@ export class Sessions {
                     claimed.lease.lease_epoch,
                   );
                   if (turnGrant?.checkout) {
-                    turnGrant.checkout = {
-                      ...turnGrant.checkout,
-                      lease_epoch: claimed.lease.lease_epoch,
-                    };
+                    host.bindCheckoutLeaseEpoch(
+                      args.grant_id,
+                      args.id,
+                      claimed.lease.lease_epoch,
+                    );
                   }
                   activeCheckoutLease = {
                     physical_key: latestRecord.physical_key,

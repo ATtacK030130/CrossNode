@@ -402,6 +402,33 @@ export class Host {
     this.sessionAuthorities.set(grantId, {session_id:sessionId,scope_hash:this.leaseScope(grant)});
     this.store.event('local-owner', null, 'grant.session_authority_started', {grant_id:grantId,session_id:sessionId});
   }
+  /** Trusted Coordinator admission only: bind the acquired checkout write lease_epoch once
+   * onto an already-owned checkout grant without invalidating its frozen scope_hash. */
+  bindCheckoutLeaseEpoch(grantId: string, sessionId: string, leaseEpoch: number): void {
+    if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
+    if (!Number.isInteger(leaseEpoch) || leaseEpoch <= 0)
+      fail('INVALID_REQUEST', 'Checkout lease_epoch must be a positive integer.');
+    const grant = this.config.grants.find((g) => g.id === grantId);
+    if (!grant) fail('SCOPE_DENIED', 'Session authority grant was removed.');
+    const authority = this.requireSessionAuthority(grant, sessionId);
+    if (!grant.checkout)
+      fail('SCOPE_DENIED', 'Cannot bind a checkout lease_epoch onto a non-checkout grant.');
+    if (grant.checkout.lease_epoch !== undefined) {
+      if (grant.checkout.lease_epoch === leaseEpoch) return;
+      fail('SCOPE_DENIED', 'Checkout lease_epoch is already bound for this session.');
+    }
+    grant.checkout = {
+      ...grant.checkout,
+      lease_epoch: leaseEpoch,
+    };
+    authority.scope_hash = this.leaseScope(grant);
+    this.store.event('local-owner', null, 'grant.checkout_lease_bound', {
+      grant_id: grantId,
+      session_id: sessionId,
+      checkout_id: grant.checkout.id,
+      lease_epoch: leaseEpoch,
+    });
+  }
   assertSessionAuthority(grantId: string, sessionId: string): void {
     if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
     const grant = this.config.grants.find((g) => g.id === grantId);
