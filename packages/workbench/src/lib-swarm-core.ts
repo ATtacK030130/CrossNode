@@ -618,7 +618,11 @@ const BOARD_ATTENTION_KINDS = new Set([
   'system_fallback',
 ]);
 
-/** Pure Agent Board filter: hides owner directives (`sender_name === null && kind === 'directive'`) and applies attention/member/search filters. */
+/**
+ * Pure Agent Board filter: applies the attention/member/search filters. Owner directives
+ * (`sender_name === null && kind === 'directive'`) stay visible: the owner talks to members
+ * directly now, and every such message is mirrored on the board.
+ */
 export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
   messages: readonly M[],
   options: {
@@ -630,7 +634,6 @@ export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
   const member = options.member?.trim() || null;
   const q = options.query?.trim().toLowerCase() ?? '';
   return messages.filter((message) => {
-    if (message.sender_name === null && message.kind === 'directive') return false;
     if (options.mode === 'attention' && !BOARD_ATTENTION_KINDS.has(message.kind) && message.priority !== 'urgent') {
       return false;
     }
@@ -641,7 +644,11 @@ export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
     }
     if (q) {
       const seqStr = `#${message.seq}`;
-      const senderStr = message.sender_name ? `@${message.sender_name}`.toLowerCase() : 'system 系统';
+      const senderStr = message.sender_name
+        ? `@${message.sender_name}`.toLowerCase()
+        : message.kind === 'directive'
+          ? 'owner 你 you'
+          : 'system 系统';
       const mentionsStr = message.mentions.map((n) => `@${n}`).join(' ').toLowerCase();
       const pathsStr = (message.attested_evidence?.changed_paths ?? []).join(' ').toLowerCase();
       const haystack = `${seqStr} ${senderStr} ${mentionsStr} ${message.kind.toLowerCase()} ${message.body.toLowerCase()} ${pathsStr}`;

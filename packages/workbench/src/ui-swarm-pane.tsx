@@ -45,6 +45,7 @@ import { Button, Dialog, ErrorNote, Field, Loading, useAction } from './ui-kit.t
 import { Markdown } from './ui-markdown.tsx';
 import { effortName, useModelCatalog } from './ui-model-options.tsx';
 import { Select } from './ui-select.tsx';
+import { SwarmMemberChat } from './ui-swarm-member-chat.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import type { CatalogModel } from '../../agent-host/src/model-catalog.ts';
 import './styles-swarm.css';
@@ -356,6 +357,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const action = useAction();
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [switchingMemberName, setSwitchingMemberName] = useState<string | null>(null);
+  const [chatMemberName, setChatMemberName] = useState<string | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
   const data = snapshot.data;
 
@@ -363,6 +365,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     if (!data || !pendingHistoryJump) return;
     if (pendingHistoryJump.swarmId !== data.swarm.id || pendingHistoryJump.boardSeq == null) return;
     setBoardMemberFilter(null);
+    setChatMemberName(null);
     setTab('board');
   }, [data, pendingHistoryJump]);
 
@@ -385,8 +388,12 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const pause = () => run('pause', () => mutate('swarm.pause', { swarm_id: swarm.id }, tr('暂停协作编队', 'Pause swarm'), scope), tr('已暂停', 'Paused'));
   const resume = () => run('resume', () => mutate('swarm.resume', { swarm_id: swarm.id }, tr('继续协作编队', 'Resume swarm'), scope), tr('已继续', 'Resumed'));
   const openBoard = (memberName: string | null = null) => {
+    setChatMemberName(null);
     setBoardMemberFilter(memberName);
     setTab('board');
+  };
+  const openChat = (member: SwarmMember) => {
+    setChatMemberName(member.name);
   };
 
   const title = swarm.title || excerpt(swarm.overview.goal || swarm.goal, 60) || 'Swarm';
@@ -396,13 +403,19 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const attentionCount = countAttentionItems(data);
   const standby = !attentionCount && isSwarmRoundStandby(data);
   const wsProgress = countWorkstreamProgress(swarm.overview.workstreams);
-  const visibleBoardCount = data.recent_messages.filter((m) => !(m.sender_name === null && m.kind === 'directive')).length;
+  const visibleBoardCount = data.recent_messages.length;
+  const chatMember = chatMemberName ? data.members.find((m) => m.name === chatMemberName) ?? null : null;
 
-  const budgetTooltip = tr(
-    `第 ${budget.epoch} 轮 · 唤醒 ${budget.wake_count}/${budget.wake_limit} · 剩余 ${budget.remaining} 次`,
-    `Epoch ${budget.epoch} · Wakes ${budget.wake_count}/${budget.wake_limit} · ${budget.remaining} left`,
-  );
-  const showBudgetWarn = open && (budget.exhausted || budget.utilization_ratio >= 0.7);
+  const budgetTooltip = budget.unlimited
+    ? tr(
+        `第 ${budget.epoch} 轮 · 已唤醒 ${budget.wake_count} 次 · 无上限`,
+        `Epoch ${budget.epoch} · Wakes ${budget.wake_count} · unlimited`,
+      )
+    : tr(
+        `第 ${budget.epoch} 轮 · 唤醒 ${budget.wake_count}/${budget.wake_limit} · 剩余 ${budget.remaining} 次`,
+        `Epoch ${budget.epoch} · Wakes ${budget.wake_count}/${budget.wake_limit} · ${budget.remaining} left`,
+      );
+  const showBudgetWarn = open && !budget.unlimited && (budget.exhausted || budget.utilization_ratio >= 0.7);
 
   let headerStatusTone: 'needs_attention' | 'standby' | 'active' | 'paused' | 'completed' | 'ended';
   let headerStatusText: string;
@@ -478,7 +491,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
       </header>
       <nav className="swarm-tabs" role="tablist" aria-label={tr('协作编队', 'Swarm')}>
         {(['overview', 'board', 'members', 'graph'] as Tab[]).map((name) => (
-          <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>
+          <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setChatMemberName(null); setTab(name); }}>
             {name === 'overview' ? tr('概览', 'Overview') : name === 'board' ? tr('看板', 'Board') : name === 'members' ? tr('成员', 'Members') : tr('协作图', 'Graph')}
             {name === 'board' && visibleBoardCount > 0 ? <small>{visibleBoardCount}</small> : null}
             {name === 'members' ? <small>{activeMembers.length}</small> : null}
@@ -487,32 +500,46 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
       </nav>
       <ErrorNote error={action.error} onRetry={snapshot.reload} />
       <div className="swarm-body">
-        {tab === 'overview' ? (
+        {chatMember ? (
+          <SwarmMemberChat
+            key={chatMember.name}
+            projectId={host.projectId}
+            swarmId={swarm.id}
+            swarmStatus={swarm.status}
+            member={chatMember}
+            summary={data.member_summaries[chatMember.name]}
+            onBack={() => setChatMemberName(null)}
+            onChanged={snapshot.reload}
+          />
+        ) : null}
+        {tab === 'overview' && !chatMember ? (
           <OverviewTab
             data={data}
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
+            onOpenChat={openChat}
             onSwitchModel={(member) => setSwitchingMemberName(member.name)}
           />
         ) : null}
-        {tab === 'board' ? (
+        {tab === 'board' && !chatMember ? (
           <BoardTab
             data={data}
             memberFilter={boardMemberFilter}
             onChangeMemberFilter={setBoardMemberFilter}
           />
         ) : null}
-        {tab === 'members' ? (
+        {tab === 'members' && !chatMember ? (
           <MembersTab
             data={data}
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
+            onOpenChat={openChat}
             onSwitchModel={(member) => setSwitchingMemberName(member.name)}
           />
         ) : null}
-        {tab === 'graph' ? (
+        {tab === 'graph' && !chatMember ? (
           <GraphTab data={data} onOpenBoard={openBoard} />
         ) : null}
       </div>
@@ -605,12 +632,14 @@ function OverviewTab({
   host,
   onChanged,
   onOpenBoard,
+  onOpenChat,
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName?: string | null) => void;
+  onOpenChat: (member: SwarmMember) => void;
   onSwitchModel: (member: SwarmMember) => void;
 }) {
   const swarm = data.swarm;
@@ -633,7 +662,9 @@ function OverviewTab({
   const pausedEdges = data.active_loop_edges.filter((e) => e.paused);
   const workstreams = swarm.overview.workstreams;
   const wsProgress = countWorkstreamProgress(workstreams);
-  const budgetOut = data.budget.exhausted || swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
+  const budgetOut =
+    !data.budget.unlimited &&
+    (data.budget.exhausted || swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED');
   const attentionCount = failed.length + unknown.length + held.length + conflicts.length + pausedEdges.length + (budgetOut ? 1 : 0);
 
   const goalTitle = (swarm.title ?? '').trim();
@@ -677,10 +708,16 @@ function OverviewTab({
           {budgetOut && isSwarmOpen(swarm) ? (
             <div className="swarm-card" data-tone="attention">
               <div><b>{tr('本轮唤醒额度已用完', 'Wake budget used up')}</b><p>{tr('成员之间的自动唤醒已暂停，补充额度后继续。', 'Automatic wakes are paused until you add more.')}</p></div>
-              <Button small busy={action.busy === 'refill'} disabled={!!action.busy}
-                onClick={() => void run('refill', () => mutate('swarm.refill_budget', { swarm_id: swarm.id, extra_wakes: 20, open_new_epoch: false }, tr('补充唤醒额度', 'Add wake budget'), scope), tr('已补充 20 次', 'Added 20 wakes'))}>
-                {tr('补充 20 次', 'Add 20')}
-              </Button>
+              <div className='swarm-card-actions'>
+                <Button small busy={action.busy === 'refill'} disabled={!!action.busy}
+                  onClick={() => void run('refill', () => mutate('swarm.refill_budget', { swarm_id: swarm.id, extra_wakes: 20, open_new_epoch: false }, tr('补充唤醒额度', 'Add wake budget'), scope), tr('已补充 20 次', 'Added 20 wakes'))}>
+                  {tr('补充 20 次', 'Add 20')}
+                </Button>
+                <Button small variant='quiet' busy={action.busy === 'unlimited'} disabled={!!action.busy}
+                  onClick={() => void run('unlimited', () => mutate('swarm.set_budget_mode', { swarm_id: swarm.id, wake_limit_mode: 'unlimited' }, tr('改为无上限额度', 'Switch to unlimited'), scope), tr('已改为无上限', 'Now unlimited'))}>
+                  {tr('改为无上限', 'Unlimited')}
+                </Button>
+              </div>
             </div>
           ) : null}
           {failed.map((member) => {
@@ -906,6 +943,13 @@ function OverviewTab({
                     {tr('切换模型', 'Model')}
                   </button>
                 ) : null}
+                <button
+                  type='button'
+                  className='swarm-spotlight-action'
+                  onClick={() => onOpenChat(focusedMember)}
+                >
+                  {tr('对话', 'Chat')}
+                </button>
                 <button
                   type="button"
                   className="swarm-link-btn"
@@ -1171,6 +1215,7 @@ const SwarmBoardPost = memo(function SwarmBoardPost({
       data-kind={message.kind}
       data-done={parsedBody.done ? 'true' : undefined}
       data-urgent={message.priority === 'urgent' ? 'true' : undefined}
+      data-owner={message.sender_name === null && message.kind === 'directive' ? 'true' : undefined}
       data-collapsible={collapsible ? 'true' : undefined}
       data-expanded={isExpanded ? 'true' : undefined}
       onClick={handleClick}
@@ -1199,7 +1244,7 @@ const SwarmBoardPost = memo(function SwarmBoardPost({
           </button>
         ) : (
           <span className="swarm-post-sys" aria-hidden="true">
-            <Icon name={message.sender_name ? 'person' : 'system'} size={18} />
+            <Icon name={message.sender_name || message.kind === 'directive' ? 'person' : 'system'} size={18} />
           </span>
         )}
       </div>
@@ -1219,8 +1264,8 @@ const SwarmBoardPost = memo(function SwarmBoardPost({
               </button>
             ) : (
               <span className="swarm-post-sender-sys">
-                <b>{tr('系统', 'System')}</b>
-                <span className="swarm-sys-tag">{tr('自动', 'Auto')}</span>
+                <b>{message.kind === 'directive' ? tr('你', 'You') : tr('系统', 'System')}</b>
+                <span className="swarm-sys-tag">{message.kind === 'directive' ? tr('你发的', 'Owner') : tr('自动', 'Auto')}</span>
               </span>
             )}
             {message.mentions.length ? (
@@ -1324,7 +1369,7 @@ function BoardTab({
   }, [older, data.recent_messages]);
 
   const totalAgentMessages = useMemo(
-    () => messages.filter((m) => !(m.sender_name === null && m.kind === 'directive')).length,
+    () => messages.filter((m) => m.sender_name !== null).length,
     [messages],
   );
   const shown = useMemo(
@@ -1493,12 +1538,14 @@ function MembersTab({
   host,
   onChanged,
   onOpenBoard,
+  onOpenChat,
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName: string) => void;
+  onOpenChat: (member: SwarmMember) => void;
   onSwitchModel: (member: SwarmMember) => void;
 }) {
   const action = useAction();
@@ -1512,14 +1559,21 @@ function MembersTab({
     <div className="swarm-members">
       <ErrorNote error={action.error} onRetry={onChanged} />
 
-      <div className="swarm-members-budget" data-warn={budget.warning_80pct || budget.exhausted ? 'true' : undefined}>
+      <div className="swarm-members-budget" data-warn={!budget.unlimited && (budget.warning_80pct || budget.exhausted) ? 'true' : undefined}>
         <span>
-          {tr(
-            `第 ${budget.epoch} 轮 · 成员唤醒 ${budget.wake_count} / ${budget.wake_limit}（剩余 ${budget.remaining}）`,
-            `Epoch ${budget.epoch} · Wakes ${budget.wake_count} / ${budget.wake_limit} (${budget.remaining} left)`,
-          )}
+          {budget.unlimited
+            ? tr(
+                `第 ${budget.epoch} 轮 · 成员唤醒 ${budget.wake_count} 次 · 无上限`,
+                `Epoch ${budget.epoch} · Wakes ${budget.wake_count} · unlimited`,
+              )
+            : tr(
+                `第 ${budget.epoch} 轮 · 成员唤醒 ${budget.wake_count} / ${budget.wake_limit}（剩余 ${budget.remaining}）`,
+                `Epoch ${budget.epoch} · Wakes ${budget.wake_count} / ${budget.wake_limit} (${budget.remaining} left)`,
+              )}
         </span>
-        {open && budget.exhausted ? (
+        {open ? (
+          <div className='swarm-card-actions'>
+            {!budget.unlimited && budget.exhausted ? (
           <Button
             small
             variant="quiet"
@@ -1543,6 +1597,38 @@ function MembersTab({
           >
             {tr('补充 20 次', 'Add 20')}
           </Button>
+            ) : null}
+            <Button
+              small
+              variant='quiet'
+              busy={action.busy === 'budget-mode'}
+              disabled={!!action.busy}
+              onClick={() =>
+                void action
+                  .run(
+                    'budget-mode',
+                    () =>
+                      mutate(
+                        'swarm.set_budget_mode',
+                        {
+                          swarm_id: data.swarm.id,
+                          wake_limit_mode: budget.unlimited ? 'adaptive' : 'unlimited',
+                        },
+                        budget.unlimited
+                          ? tr('切回自适应额度', 'Switch back to adaptive')
+                          : tr('改为无上限额度', 'Switch to unlimited'),
+                        scope,
+                      ),
+                    budget.unlimited
+                      ? tr('已切回自适应额度', 'Back to adaptive')
+                      : tr('已改为无上限', 'Now unlimited'),
+                  )
+                  .then(onChanged)
+              }
+            >
+              {budget.unlimited ? tr('切回自适应', 'Back to adaptive') : tr('无上限', 'Unlimited')}
+            </Button>
+          </div>
         ) : null}
       </div>
 
@@ -1586,7 +1672,10 @@ function MembersTab({
               </span>
             </div>
             <div className="swarm-member-actions">
-              <Button small variant="quiet" onClick={() => onOpenBoard(member.name)}>
+              <Button small variant='quiet' onClick={() => onOpenChat(member)}>
+                {tr('对话', 'Chat')}
+              </Button>
+              <Button small variant='quiet' onClick={() => onOpenBoard(member.name)}>
                 {tr('查看看板消息', 'Board')}
               </Button>
               {open && member.member_state !== 'killed' ? (

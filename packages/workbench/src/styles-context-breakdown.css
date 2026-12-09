@@ -1,0 +1,323 @@
+/* Crossnode · context breakdown
+   Flat Graphite surfaces, 1px hairlines, no glow and no large shadows. The segmented bar is the
+   only moving part: it eases widths, never layout, and stops entirely under reduced motion. */
+
+.ctx-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ctx-breakdown[data-variant='popover'] {
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ctx-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ctx-pct {
+  flex: none;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.ctx-breakdown[data-variant='popover'] .ctx-pct {
+  font-size: 17px;
+}
+
+.ctx-used {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-basis {
+  margin-left: auto;
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ctx-basis[data-basis='native'] {
+  color: var(--ink-2);
+}
+
+.ctx-bar {
+  display: flex;
+  align-items: stretch;
+  height: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-3);
+  overflow: hidden;
+}
+
+.ctx-seg {
+  flex: 0 0 auto;
+  min-width: 1px;
+  height: 100%;
+  background: var(--graphite);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-seg + .ctx-seg {
+  box-shadow: -1px 0 0 var(--paper);
+}
+
+.ctx-swatch {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  background: var(--graphite);
+}
+
+/* One hue per category family; deferred and other share the quiet graphite. */
+.ctx-seg[data-id='messages'],
+.ctx-swatch[data-id='messages'] {
+  background: var(--persimmon);
+}
+
+.ctx-seg[data-id='system_prompt'],
+.ctx-swatch[data-id='system_prompt'] {
+  background: var(--ink-2);
+}
+
+.ctx-seg[data-id='system_tools'],
+.ctx-swatch[data-id='system_tools'] {
+  background: var(--ink-3);
+}
+
+.ctx-seg[data-id='mcp_tools'],
+.ctx-swatch[data-id='mcp_tools'] {
+  background: var(--plum);
+}
+
+.ctx-seg[data-id='mcp_instructions'],
+.ctx-swatch[data-id='mcp_instructions'] {
+  background: var(--plum-ink);
+}
+
+.ctx-seg[data-id='skills'],
+.ctx-swatch[data-id='skills'] {
+  background: var(--moss);
+}
+
+.ctx-seg[data-id='memory'],
+.ctx-swatch[data-id='memory'] {
+  background: var(--saffron);
+}
+
+/* Reserved headroom reads as hatched, not as used tokens. */
+.ctx-seg[data-id='autocompact_buffer'],
+.ctx-swatch[data-id='autocompact_buffer'] {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--saffron) 0,
+    var(--saffron) 3px,
+    var(--paper) 3px,
+    var(--paper) 6px
+  );
+}
+
+.ctx-seg[data-id='free'] {
+  background: transparent;
+}
+
+.ctx-swatch[data-id='free'] {
+  background: var(--paper-3);
+}
+
+.ctx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.ctx-row-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.ctx-row-quality {
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ctx-row-tokens,
+.ctx-row-share {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.ctx-row-share {
+  min-width: 36px;
+  color: var(--ink-3);
+}
+
+.ctx-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ctx-details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ctx-details-toggle:hover {
+  color: var(--ink);
+}
+
+.ctx-details-toggle:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+  border-radius: var(--r-s);
+}
+
+.ctx-details-chev {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-details-toggle[aria-expanded='true'] .ctx-details-chev {
+  transform: rotate(90deg);
+}
+
+.ctx-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.ctx-detail-group h4 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.ctx-detail-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-detail-group li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ctx-detail-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ctx-detail-tokens {
+  margin-left: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.ctx-detail-line {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.ctx-autocompact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ctx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ctx-field > span {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.ctx-hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.ctx-empty {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-seg,
+  .ctx-details-chev {
+    transition: none;
+  }
+}
