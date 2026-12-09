@@ -204,7 +204,7 @@ function configProblems(d: Draft): string[] {
     if (d.provider === "claude" && !isAbsolutePath(d.claude_dir))
       out.push(agentT("Claude 配置目录须为绝对路径", "Claude configuration directory must be an absolute path"));
     // Antigravity supports local and remote Windows/Linux nodes.
-  if (d.provider === "dsh") {
+    if (d.provider === "dsh") {
       if (
         d.dsh_native_home
           ? !isAbsolutePath(d.dsh_native_home)
@@ -212,6 +212,8 @@ function configProblems(d: Draft): string[] {
             !/\.json$/i.test(d.dsh_provider_file)
       )
         out.push(agentT("选择有效的 DSH 原生目录或 provider JSON", "Choose a valid DSH directory or provider JSON"));
+      if (d.dsh_native_home && !CONFIG_NAME.test(d.dsh_native_profile.trim()))
+        out.push(agentT("DSH 原生配置名格式不对", "Invalid DSH native profile name"));
       if (d.dsh_sha && !SHA.test(d.dsh_sha)) out.push(agentT("provider 摘要格式不对", "Invalid provider digest"));
     }
   }
@@ -266,7 +268,7 @@ function toProfile(d: Draft): Params<"agent_profiles.create"> {
           } : {
             kind: "dsh" as const,
             ...(d.dsh_native_home
-              ? { home: d.dsh_native_home, profile: d.dsh_native_profile }
+              ? { home: d.dsh_native_home, profile: d.dsh_native_profile.trim() || "web" }
               : { provider_file: d.dsh_provider_file }),
             provider: d.dsh_provider,
             ...(d.dsh_sha ? { provider_sha256: d.dsh_sha } : {}),
@@ -698,6 +700,18 @@ function AdvancedProfileEditor({
                     )}
                   />
                 </Field>
+                {draft.dsh_native_home ? (
+                  <Field
+                    label={agentT("DSH 原生配置名", "DSH native profile")}
+                    hint={agentT("例如 web 或 desktop", "For example, web or desktop")}
+                  >
+                    <input
+                      className="input mono"
+                      {...text("dsh_native_profile")}
+                      placeholder="web"
+                    />
+                  </Field>
+                ) : null}
                 <Field label={agentT("provider 名称", "Provider name")}>
                   <input className="input mono" {...text("dsh_provider")} />
                 </Field>
