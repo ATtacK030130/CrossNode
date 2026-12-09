@@ -46,6 +46,7 @@ import {
 import type { InferenceOptions } from '../../agent-host/src/inference-options.ts';
 import { agentEnvironment } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
+import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
 import { previewAgentProfile, sameRuntimeAfterCodexUpdate } from './agent-runtime.ts';
 import { providerSupportsPlatform } from './provider-capabilities.ts';
@@ -3600,7 +3601,14 @@ export class Sessions {
           runnerTarget.args,
           directory,
           agentProfile
-            ? await nativeAgentEnvironment(agentProfile.provider, agentProfile.runtime)
+            ? await nativeAgentEnvironment(
+                agentProfile.provider,
+                agentProfile.runtime,
+                process.env,
+                agentProfile.provider === 'dsh'
+                  ? dshNativeResolutionOptions(agentProfile)
+                  : undefined,
+              )
             : { ...process.env },
           collect,
         );

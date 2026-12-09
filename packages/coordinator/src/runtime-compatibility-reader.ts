@@ -30,9 +30,24 @@ export async function readRuntimeResumeEvidence(
   const node = nodes.config(current.node_id);
   await nodes.ensureConnected(node.id, signal);
   const bundle = await readRemoteBundleText('crossnode-runtime-compatibility.mjs', new URL('../../../dist/remote/crossnode-runtime-compatibility.mjs', import.meta.url));
-  const input = { current: { model: current.model, runtime: current.runtime },
-    previous: previous && !saved ? { model: previous.model, runtime: previous.runtime } : undefined,
-    execution_user: node.execution_user ?? node.username };
+  const input = {
+    current: {
+      model: current.model,
+      runtime: current.runtime,
+      executable: current.executable,
+      executable_args: current.executable_args,
+    },
+    previous:
+      previous && !saved
+        ? {
+            model: previous.model,
+            runtime: previous.runtime,
+            executable: previous.executable,
+            executable_args: previous.executable_args,
+          }
+        : undefined,
+    execution_user: node.execution_user ?? node.username,
+  };
   const source = 'globalThis.__crossnodeResumeInput=' + JSON.stringify(input) + ';\n' + bundle;
   return new Promise((resolve, reject) => {
     let channel: ClientChannel | undefined;

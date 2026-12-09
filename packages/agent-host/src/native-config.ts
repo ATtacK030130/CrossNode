@@ -8,7 +8,11 @@ import { fail } from '../../contracts/src/index.ts';
 import { environmentKeySchema, nativeConfigSchema } from './profile.ts';
 import type { AgentProvider, NativeConfig } from './profile.ts';
 import { agentEnvironment } from './runtime-settings.ts';
-import { readDshNativeProfile, readDshNativeCredential } from './dsh-native.ts';
+import {
+  readDshNativeProfile,
+  readDshNativeCredential,
+  type DshNativeResolutionOptions,
+} from './dsh-native.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 
@@ -241,36 +245,63 @@ function requirePin(actual: string, expected: string | undefined, required: bool
     );
 }
 
+export type DshNativeProfileData = Awaited<ReturnType<typeof readDshNativeProfile>>;
+
+export function parseDshProviderCatalogueData(data: DshNativeProfileData) {
+  const parsed = dshProviderReferenceSchema.safeParse({ providers: data.providers });
+  if (!parsed.success)
+    fail(
+      'NATIVE_CONFIG_UNSUPPORTED',
+      'The DSH catalog contains unsupported routing configuration.',
+    );
+  return {
+    providers: parsed.data.providers,
+    defaults: data.defaults,
+    contentHash: nativeContentHash(
+      JSON.stringify({ providers: parsed.data.providers, defaults: data.defaults }),
+    ),
+  };
+}
+
+export function parseDshProviderReferenceData(
+  native: Extract<NativeConfig, { kind: 'dsh' }>,
+  data: DshNativeProfileData,
+  requirePinned: boolean,
+) {
+  const raw = data.providers[native.provider];
+  if (!raw) fail('NATIVE_PROVIDER_UNAVAILABLE', 'The selected native DSH route is unavailable.');
+  const parsed = dshProviderReferenceSchema.safeParse({ providers: { [native.provider]: raw } });
+  if (!parsed.success)
+    fail(
+      'NATIVE_CONFIG_UNSUPPORTED',
+      'The selected native provider uses unsupported configuration.',
+    );
+  const provider = parsed.data.providers[native.provider];
+  const defaults =
+    data.defaults.provider === native.provider
+      ? {
+          model: data.defaults.model,
+          reasoningEffort: data.defaults.reasoningEffort,
+        }
+      : {};
+  const contentHash = nativeContentHash(JSON.stringify({ provider, defaults }));
+  requirePin(contentHash, native.provider_sha256, requirePinned);
+  if (native.catalog_sha256 && requirePinned) {
+    const catalog = parseDshProviderCatalogueData(data);
+    requirePin(catalog.contentHash, native.catalog_sha256, true);
+  }
+  return { provider, contentHash, defaults };
+}
+
 export async function readDshProviderReference(
   native: Extract<NativeConfig, { kind: 'dsh' }>,
   requirePinned = true,
+  dshOptions?: DshNativeResolutionOptions,
 ) {
   nativeConfigSchema.parse(native);
   if (native.home) {
-    const data = await readDshNativeProfile(native.home, native.profile);
-    const raw = data.providers[native.provider];
-    if (!raw) fail('NATIVE_PROVIDER_UNAVAILABLE', 'The selected native DSH route is unavailable.');
-    const parsed = dshProviderReferenceSchema.safeParse({ providers: { [native.provider]: raw } });
-    if (!parsed.success)
-      fail(
-        'NATIVE_CONFIG_UNSUPPORTED',
-        'The selected native provider uses unsupported configuration.',
-      );
-    const provider = parsed.data.providers[native.provider];
-    const defaults =
-      data.defaults.provider === native.provider
-        ? {
-            model: data.defaults.model,
-            reasoningEffort: data.defaults.reasoningEffort,
-          }
-        : {};
-    const contentHash = nativeContentHash(JSON.stringify({ provider, defaults }));
-    requirePin(contentHash, native.provider_sha256, requirePinned);
-    if (native.catalog_sha256 && requirePinned) {
-      const catalog = await readDshProviderCatalogue(native);
-      requirePin(catalog.contentHash, native.catalog_sha256, true);
-    }
-    return { provider, contentHash, defaults };
+    const data = await readDshNativeProfile(native.home, native.profile, dshOptions);
+    return parseDshProviderReferenceData(native, data, requirePinned);
   }
   if (!native.provider_file || !path.isAbsolute(native.provider_file))
     fail('INVALID_CONFIG', 'The provider reference must be absolute on its execution node.');
@@ -300,23 +331,14 @@ export async function readDshProviderReference(
 }
 
 /** All configured routes as data; credentials and executable plugins are excluded. */
-export async function readDshProviderCatalogue(native: Extract<NativeConfig, { kind: 'dsh' }>) {
+export async function readDshProviderCatalogue(
+  native: Extract<NativeConfig, { kind: 'dsh' }>,
+  dshOptions?: DshNativeResolutionOptions,
+) {
   nativeConfigSchema.parse(native);
   if (native.home) {
-    const data = await readDshNativeProfile(native.home, native.profile);
-    const parsed = dshProviderReferenceSchema.safeParse({ providers: data.providers });
-    if (!parsed.success)
-      fail(
-        'NATIVE_CONFIG_UNSUPPORTED',
-        'The DSH catalog contains unsupported routing configuration.',
-      );
-    return {
-      providers: parsed.data.providers,
-      defaults: data.defaults,
-      contentHash: nativeContentHash(
-        JSON.stringify({ providers: parsed.data.providers, defaults: data.defaults }),
-      ),
-    };
+    const data = await readDshNativeProfile(native.home, native.profile, dshOptions);
+    return parseDshProviderCatalogueData(data);
   }
   const bytes = (await configurationBytes(native.provider_file!))!;
   let raw: unknown;
@@ -342,17 +364,33 @@ export async function readDshProviderCatalogue(native: Extract<NativeConfig, { k
 export async function resolveDshRuntimeReference(
   native: Extract<NativeConfig, { kind: 'dsh' }>,
   route?: string,
+  dshOptions?: DshNativeResolutionOptions,
 ) {
-  await readDshProviderReference(native);
+  nativeConfigSchema.parse(native);
+  if (native.home) {
+    const data = await readDshNativeProfile(native.home, native.profile, dshOptions);
+    parseDshProviderReferenceData(native, data, true);
+    if (!route || route === native.provider) return native;
+    if (!native.catalog_sha256)
+      fail('NATIVE_CONFIG_UNPINNED', 'Reload this Agent before selecting another model route.');
+    const catalog = parseDshProviderCatalogueData(data);
+    requirePin(catalog.contentHash, native.catalog_sha256, true);
+    if (!Object.hasOwn(catalog.providers, route))
+      fail('NATIVE_PROVIDER_UNAVAILABLE', 'The chosen model route is not in the pinned catalog.');
+    const changed = { ...native, provider: route, provider_sha256: undefined };
+    const selected = parseDshProviderReferenceData(changed, data, false);
+    return { ...changed, provider_sha256: selected.contentHash };
+  }
+  await readDshProviderReference(native, true, dshOptions);
   if (!route || route === native.provider) return native;
   if (!native.catalog_sha256)
     fail('NATIVE_CONFIG_UNPINNED', 'Reload this Agent before selecting another model route.');
-  const catalog = await readDshProviderCatalogue(native);
+  const catalog = await readDshProviderCatalogue(native, dshOptions);
   requirePin(catalog.contentHash, native.catalog_sha256, true);
   if (!Object.hasOwn(catalog.providers, route))
     fail('NATIVE_PROVIDER_UNAVAILABLE', 'The chosen model route is not in the pinned catalog.');
   const changed = { ...native, provider: route, provider_sha256: undefined };
-  const selected = await readDshProviderReference(changed, false);
+  const selected = await readDshProviderReference(changed, false, dshOptions);
   return { ...changed, provider_sha256: selected.contentHash };
 }
 
@@ -362,6 +400,7 @@ export async function inspectNativeConfiguration(
   native: NativeConfig | undefined,
   source: NodeJS.ProcessEnv = process.env,
   requirePinned = false,
+  dshOptions?: DshNativeResolutionOptions,
 ): Promise<NativeConfigurationInspection> {
   const base: NativeConfigurationInspection = {
     kind: native?.kind ?? 'implicit',
@@ -411,6 +450,7 @@ export async function inspectNativeConfiguration(
     const { provider: selected, contentHash } = await readDshProviderReference(
       native,
       requirePinned,
+      dshOptions,
     );
     return {
       ...base,
@@ -467,19 +507,46 @@ export async function nativeAgentEnvironment(
   provider: AgentProvider,
   runtime: RuntimeSettings,
   source: NodeJS.ProcessEnv = process.env,
+  dshOptions?: DshNativeResolutionOptions,
 ) {
   let native = runtime.native_config;
   let resolvedSource = source;
   let keys = runtime.environment_keys;
+  let requiredDshKey: string | undefined;
   if (native?.kind === 'dsh') {
-    native = await resolveDshRuntimeReference(native, runtime.model_provider);
-    const selected = await readDshProviderReference(native);
+    if (provider !== 'dsh')
+      fail('INVALID_CONFIG', 'Native configuration and Agent product do not match.');
+    nativeConfigSchema.parse(native);
+    let selected: Awaited<ReturnType<typeof readDshProviderReference>>;
+    let routeKeys: Set<string> | undefined;
+    if (native.home) {
+      const data = await readDshNativeProfile(native.home, native.profile, dshOptions);
+      selected = parseDshProviderReferenceData(native, data, true);
+      const catalog = native.catalog_sha256 ? parseDshProviderCatalogueData(data) : undefined;
+      if (runtime.model_provider && runtime.model_provider !== native.provider) {
+        if (!native.catalog_sha256 || !catalog)
+          fail('NATIVE_CONFIG_UNPINNED', 'Reload this Agent before selecting another model route.');
+        requirePin(catalog.contentHash, native.catalog_sha256, true);
+        if (!Object.hasOwn(catalog.providers, runtime.model_provider))
+          fail('NATIVE_PROVIDER_UNAVAILABLE', 'The chosen model route is not in the pinned catalog.');
+        const changed = { ...native, provider: runtime.model_provider, provider_sha256: undefined };
+        selected = parseDshProviderReferenceData(changed, data, false);
+        native = { ...changed, provider_sha256: selected.contentHash };
+      }
+      if (catalog) routeKeys = new Set(Object.values(catalog.providers).map((p) => p.apiKeyEnv));
+    } else {
+      native = await resolveDshRuntimeReference(native, runtime.model_provider, dshOptions);
+      selected = await readDshProviderReference(native, true, dshOptions);
+      if (native.catalog_sha256) {
+        const catalog = await readDshProviderCatalogue(native, dshOptions);
+        routeKeys = new Set(Object.values(catalog.providers).map((p) => p.apiKeyEnv));
+      }
+    }
     const name = selected.provider.apiKeyEnv;
+    requiredDshKey = name;
     if (!runtime.environment_keys.includes(name))
       fail('ENVIRONMENT_UNAVAILABLE', 'The native DSH credential reference was not selected.');
-    if (native.catalog_sha256) {
-      const catalog = await readDshProviderCatalogue(native);
-      const routeKeys = new Set(Object.values(catalog.providers).map((p) => p.apiKeyEnv));
+    if (routeKeys) {
       keys = keys.filter((key) => !routeKeys.has(key) || key === name);
     }
     if (selected.provider.adapter === 'deepseek-native' && native.home) {
@@ -495,7 +562,15 @@ export async function nativeAgentEnvironment(
       };
   }
   const environment = agentEnvironment(keys, resolvedSource);
-  const inspected = await inspectNativeConfiguration(provider, native, source, true);
+  if (native?.kind === 'dsh') {
+    if (!requiredDshKey || !runtime.environment_keys.includes(requiredDshKey) || !environment[requiredDshKey])
+      fail(
+        'ENVIRONMENT_UNAVAILABLE',
+        'The native provider credential reference must be explicitly selected and available on the Agent node.',
+      );
+    return environment;
+  }
+  const inspected = await inspectNativeConfiguration(provider, native, source, true, dshOptions);
   if (native?.kind === 'codex') environment.CODEX_HOME = inspected.reference!;
   if (native?.kind === 'claude') environment.CLAUDE_CONFIG_DIR = native.config_dir;
   if (provider === 'minimax') {

@@ -30,10 +30,18 @@ export function resolveDshProfileBootstrap(executable: string, args: readonly st
 export function dshProfileRows(bootstrap: DshProfileBootstrap, rows: Array<Record<string, unknown>>) {
   const require = createRequire(bootstrap.cli);
   const sdk = (() => {try {return createRequire(require.resolve('@deepseek-ai/dsh-sdk-minimal'));} catch {return require;}})();
+  const base = (() => {try {return createRequire(require.resolve('@deepseek-ai/dsh-base'));} catch {return undefined;}})();
   return rows.map(row => {
     if (typeof row.name !== 'string' || row.name.startsWith('file:')) return row;
     let filename: string;
-    try {filename = require.resolve(row.name);} catch {filename = sdk.resolve(row.name);}
+    try {filename = require.resolve(row.name);}
+    catch {
+      try {filename = sdk.resolve(row.name);}
+      catch {
+        if (!base) throw new Error('Unable to resolve DSH module: ' + row.name);
+        filename = base.resolve(row.name);
+      }
+    }
     return {...row,name:pathToFileURL(filename).href};
   });
 }

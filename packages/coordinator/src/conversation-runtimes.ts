@@ -20,6 +20,7 @@ import {
   resolveLocalRunnerSpawn,
 } from '../../platform/src/protected-runtime.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
+import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import { releaseDshLease } from '../../agent-host/src/dsh.ts';
 import { runtimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
@@ -2330,7 +2331,12 @@ export class ConversationRuntimes {
     const nodeBinding = nodeConfig ? nodeRuntimeHash(nodeConfig) : null;
     const environment =
       args.node_id === 'local'
-        ? await nativeAgentEnvironment(profile.provider, profile.runtime)
+        ? await nativeAgentEnvironment(
+            profile.provider,
+            profile.runtime,
+            process.env,
+            profile.provider === 'dsh' ? dshNativeResolutionOptions(profile) : undefined,
+          )
         : undefined;
     const bundleVersion = await this.bundles.identity();
     options.onPreparation?.('runtime_identity_ready', performance.now() - identityStarted);

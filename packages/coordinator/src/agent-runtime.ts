@@ -15,6 +15,7 @@ import type { NativeDiagnosticResult } from '../../agent-host/src/native-diagnos
 import { agentEnvironment, runtimeSettings } from '../../agent-host/src/runtime-settings.ts';
 import { swarmRuntimeControlsSchema } from '../../agent-host/src/swarm-controls.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
+import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import type { ExecutableResolutionOptions } from '../../agent-host/src/quota-executable.ts';
 import { inferenceIndependentBinding } from '../../agent-host/src/inference-options.ts';
@@ -351,7 +352,12 @@ export async function probeAgentProfile(
     try {
       environment =
         profile.native_config?.kind === 'dsh'
-          ? await nativeAgentEnvironment('dsh', runtimeSettings(profile))
+          ? await nativeAgentEnvironment(
+              'dsh',
+              runtimeSettings(profile),
+              process.env,
+              dshNativeResolutionOptions(preview),
+            )
           : profile.provider === 'minimax'
             ? {
                 ...agentEnvironment(profile.environment_keys),

@@ -16,6 +16,7 @@ import {
   nativeCodexArguments,
   supportsNamedCodexConfiguration,
 } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 
 const reasonSchema = z.enum([
   'EXECUTABLE_CHECK_FAILED',
@@ -568,9 +569,16 @@ export async function diagnoseLocalAgent(
       ? path.resolve(home.directory) === path.resolve(account.homedir)
       : null,
   };
+  const dshOptions = profile.provider === 'dsh' ? dshNativeResolutionOptions(profile) : undefined;
   try {
     report.native_configuration = nativeDiagnosticResultSchema.shape.native_configuration.parse(
-      await inspectNativeConfiguration(profile.provider, profile.native_config),
+      await inspectNativeConfiguration(
+        profile.provider,
+        profile.native_config,
+        process.env,
+        false,
+        dshOptions,
+      ),
     );
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -589,7 +597,12 @@ export async function diagnoseLocalAgent(
   let resolvedDshEnvironment: NodeJS.ProcessEnv | undefined;
   if (profile.native_config?.kind === 'dsh' && profile.native_config.home) {
     try {
-      resolvedDshEnvironment = await nativeAgentEnvironment('dsh', runtimeSettings(profile));
+      resolvedDshEnvironment = await nativeAgentEnvironment(
+        'dsh',
+        runtimeSettings(profile),
+        process.env,
+        dshOptions,
+      );
       report.environment = report.environment.map((entry) => ({
         ...entry,
         present: !!resolvedDshEnvironment![entry.name],

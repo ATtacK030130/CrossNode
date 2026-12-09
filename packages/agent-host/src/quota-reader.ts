@@ -44,6 +44,8 @@ export async function readQuotaProfile(
     if (profile.provider === 'dsh') {
       let retryAfter: number | undefined;
       const update = await readDshQuota(runtime, signal, {
+        executable: profile.executable,
+        executableArgs: profile.executable_args,
         force,
         onRetryAfter: (milliseconds) => {
           retryAfter = milliseconds;

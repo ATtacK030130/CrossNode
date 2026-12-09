@@ -17,6 +17,7 @@ import type { NativeControls, NativeApprovalHandler } from './native-controls.ts
 import { normalizeNativeQuestions, type NativeUserInputHandler } from './native-user-input.ts';
 import { nativeTitleEvent } from './native-title.ts';
 import { readDshProviderReference, resolveDshRuntimeReference } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import { DshDashboardCollector, dshDashboardPluginSource } from './dashboard-dsh.ts';
 import { DshQuotaReader } from './quota-dsh.ts';
@@ -164,6 +165,8 @@ export async function prepareDshProfile(options: {
   cwd: string;
   mcpConfig: string;
   leaseId?: string;
+  executable?: string;
+  executableArgs?: readonly string[];
   nativeConfig?: NativeConfig;
   dashboard?: boolean;
   controlModules?: DshControlModules;
@@ -209,9 +212,14 @@ export async function prepareDshProfile(options: {
       'DSH requires an isolated Crossnode profile, no external patches, and a matching supported provider reference.',
     );
   // Read and pin the selected data-only provider before creating any owned runtime state.
+  const dshOptions = dshNativeResolutionOptions({
+    installAnchor: options.bootstrapModules?.installAnchor,
+    executable: options.executable,
+    executableArgs: options.executableArgs,
+  });
   const selectedProvider =
     options.nativeConfig?.kind === 'dsh'
-      ? await readDshProviderReference(options.nativeConfig)
+      ? await readDshProviderReference(options.nativeConfig, true, dshOptions)
       : null;
   const home = options.swarm?.ephemeral_dsh_home
     ? await prepareEphemeralDshHome(options.swarm.ephemeral_dsh_home)
@@ -581,12 +589,15 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
     if (options.fork.before_event_sequence === undefined && options.fork.before_message_id === undefined
       && options.fork.expected_prompt_sha256 === undefined) forkUnavailable();
   }
+  const dshOptions = dshNativeResolutionOptions(options);
   const nativeConfig =
     options.nativeConfig?.kind === 'dsh'
-      ? await resolveDshRuntimeReference(options.nativeConfig, options.modelProvider)
+      ? await resolveDshRuntimeReference(options.nativeConfig, options.modelProvider, dshOptions)
       : options.nativeConfig;
   const nativeSelection =
-    nativeConfig?.kind === 'dsh' ? await readDshProviderReference(nativeConfig) : null;
+    nativeConfig?.kind === 'dsh'
+      ? await readDshProviderReference(nativeConfig, true, dshOptions)
+      : null;
   const dsh =
     nativeConfig?.kind === 'dsh'
       ? { ...options.dsh, provider: nativeConfig.provider }
@@ -683,6 +694,8 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
           dsh: { ...dsh, profile: 'crossnode' },
         },
         environment: runtimeEnvironment,
+        executable: options.executable,
+        executableArgs: options.executableArgs,
         emit: (update) => {
           if (update.quota) dashboard.quota(update.quota, update.observed_at);
         },

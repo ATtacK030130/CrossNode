@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { runDsh } from './dsh.ts';
 import { runtimeSettingsSchema } from './runtime-settings.ts';
 import { nativeAgentEnvironment } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { sessionTimeoutSchema, startSessionDeadline } from './session-time-limit.ts';
 import { nativeImageInputsSchema } from './image-input.ts';
 import { runtimeFailure, runtimeFailurePhase } from './runtime-failure.ts';
@@ -97,7 +98,12 @@ try {
     dsh: input.runtime.dsh,
     nativeConfig: input.runtime.native_config,
     leaseId: input.dsh_lease_id,
-    environment: await nativeAgentEnvironment('dsh', input.runtime),
+    environment: await nativeAgentEnvironment(
+      'dsh',
+      input.runtime,
+      process.env,
+      dshNativeResolutionOptions(input),
+    ),
     signal: abort.signal,
     emit,
     dashboard: update => emit({ method: 'crossnode/dashboard', params: update }),

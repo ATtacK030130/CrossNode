@@ -8,6 +8,7 @@ import { agentProfileSchema } from './profile.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
 import { agentEnvironment } from './runtime-settings.ts';
 import { nativeCodexArguments, readDshProviderCatalogue } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { terminateOwned } from './owned-process.ts';
 import { modelIdentifier } from '../../contracts/src/model-identifier.ts';
 import {
@@ -306,7 +307,10 @@ export async function readLocalModelCatalog(
     return emptyModelCatalog(profile.provider, 'NATIVE_CONFIG_INVALID');
   if (profile.provider === 'dsh' && profile.native_config?.kind === 'dsh') {
     try {
-      const p = await readDshProviderCatalogue(profile.native_config);
+      const p = await readDshProviderCatalogue(
+        profile.native_config,
+        dshNativeResolutionOptions(profile),
+      );
       return dshModels({ providers: p.providers, defaults: p.defaults });
     } catch (error) {
       return emptyModelCatalog(

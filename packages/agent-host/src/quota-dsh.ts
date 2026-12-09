@@ -6,6 +6,7 @@ import {
   readDshProviderReference,
   resolveDshRuntimeReference,
 } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 
 interface QuotaTarget {
   kind: 'deepseek_api' | 'opencode_go';
@@ -15,6 +16,9 @@ interface QuotaTarget {
 export interface DshQuotaReadOptions {
   /** Already node-local environment; only the selected credential reference is resolved. */
   environment?: NodeJS.ProcessEnv;
+  installAnchor?: string;
+  executable?: string;
+  executableArgs?: readonly string[];
   force?: boolean;
   fetcher?: typeof fetch;
   timeoutMs?: number;
@@ -271,9 +275,10 @@ export async function readDshQuota(
   try {
     let native = runtime.native_config;
     let keyName: string;
+    const dshOptions = dshNativeResolutionOptions(options);
     if (native?.kind === 'dsh') {
-      native = await resolveDshRuntimeReference(native, runtime.model_provider);
-      const selected = await readDshProviderReference(native);
+      native = await resolveDshRuntimeReference(native, runtime.model_provider, dshOptions);
+      const selected = await readDshProviderReference(native, true, dshOptions);
       target = dshQuotaTarget(selected.provider.baseURL);
       if (!target) return unavailable('unsupported_provider');
       keyName = selected.provider.apiKeyEnv;
@@ -296,6 +301,7 @@ export async function readDshQuota(
       'dsh',
       { ...runtime, native_config: native },
       options.environment ?? process.env,
+      dshOptions,
     );
     const key = environment[keyName];
     if (!key || /[\x00\r\n]/.test(key)) return unavailable('auth_required', target);
@@ -350,10 +356,19 @@ export class DshQuotaReader extends QuotaRefresh {
   constructor(options: {
     runtime: RuntimeSettings;
     environment?: NodeJS.ProcessEnv;
+    installAnchor?: string;
+    executable?: string;
+    executableArgs?: readonly string[];
     emit: (update: DashboardUpdate) => void;
   }) {
     super(
-      (signal) => readDshQuota(options.runtime, signal, { environment: options.environment }),
+      (signal) =>
+        readDshQuota(options.runtime, signal, {
+          environment: options.environment,
+          installAnchor: options.installAnchor,
+          executable: options.executable,
+          executableArgs: options.executableArgs,
+        }),
       options.emit,
     );
   }

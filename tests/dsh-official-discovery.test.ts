@@ -3,9 +3,21 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { readDshNativeProfile } from '../packages/agent-host/src/dsh-native.ts';
-import { readDshProviderCatalogue } from '../packages/agent-host/src/native-config.ts';
-import { dshModels } from '../packages/agent-host/src/model-catalog.ts';
+import {
+  dshNativeResolutionOptions,
+  readDshNativeProfile,
+  resolveDshInstallAnchor,
+} from '../packages/agent-host/src/dsh-native.ts';
+import {
+  inspectNativeConfiguration,
+  nativeAgentEnvironment,
+  readDshProviderCatalogue,
+} from '../packages/agent-host/src/native-config.ts';
+import { dshModels, readLocalModelCatalog } from '../packages/agent-host/src/model-catalog.ts';
+import { loadLocalAgent } from '../packages/agent-host/src/agent-loader.ts';
+import { runtimeSettings } from '../packages/agent-host/src/runtime-settings.ts';
+import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
+import { captureDshResumeEvidence } from '../packages/agent-host/src/dsh-resume-compatibility.ts';
 import { staticConstant } from '../packages/agent-host/src/dsh-static-metadata.ts';
 
 async function fixture(t: any) {
@@ -179,4 +191,358 @@ test('DSH refuses executable catalog expressions and unsupported renamed patches
       'DEFAULT_MODELS',
     ),
   );
+});
+
+async function globalNpmFixture(t: any) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-global-npm-'));
+  t.after(async () => {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('crossnode-dsh-global-npm-'));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  // Simulate `npm install -g @deepseek-ai/dsh`: bundles live under the global package,
+  // while ~/.dsh/profiles/web has no node_modules at all.
+  const npmPrefix = path.join(root, 'npm');
+  const dshPkg = path.join(npmPrefix, 'node_modules', '@deepseek-ai', 'dsh');
+  const dshBin = path.join(dshPkg, 'lib', 'bin.js');
+  const dshModules = path.join(dshPkg, 'node_modules', '@deepseek-ai');
+  const base = path.join(dshModules, 'dsh-base');
+  const webApp = path.join(dshModules, 'dsh-web-app');
+  const api = path.join(dshModules, 'dsh-llm-deepseek-api-key');
+  const protocol = path.join(dshModules, 'dsh-llm-deepseek');
+  const home = path.join(root, 'dsh-home');
+  const profile = path.join(home, 'profiles', 'web');
+
+  for (const dir of [path.dirname(dshBin), base, webApp, api, protocol, profile]) {
+    await fs.mkdir(dir, { recursive: true });
+  }
+
+  await fs.writeFile(
+    path.join(dshPkg, 'package.json'),
+    JSON.stringify({
+      name: '@deepseek-ai/dsh',
+      version: '0.2.2-rc.5',
+      bin: { dsh: 'lib/bin.js' },
+    }),
+  );
+  await fs.writeFile(dshBin, 'throw new Error("must not execute");\n');
+  await fs.writeFile(
+    path.join(npmPrefix, 'dsh.cmd'),
+    '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n',
+  );
+
+  await fs.writeFile(
+    path.join(base, 'package.json'),
+    JSON.stringify({
+      name: '@deepseek-ai/dsh-base',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }),
+  );
+  await fs.writeFile(
+    path.join(base, 'cordis.patch.yml'),
+    JSON.stringify([
+      {
+        insert: [
+          { id: 'official', name: '@deepseek-ai/dsh-llm-deepseek-api-key' },
+          {
+            id: 'default',
+            name: '@deepseek-ai/dsh-agent-default-model',
+            config: { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'high' },
+          },
+        ],
+      },
+    ]),
+  );
+
+  await fs.writeFile(
+    path.join(webApp, 'package.json'),
+    JSON.stringify({
+      name: '@deepseek-ai/dsh-web-app',
+      dsh: { bundle: { patch: ['./cordis.patch.yml'] } },
+    }),
+  );
+  await fs.writeFile(path.join(webApp, 'cordis.patch.yml'), '[]\n');
+
+  await fs.writeFile(
+    path.join(api, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-llm-deepseek-api-key' }),
+  );
+  await fs.writeFile(
+    path.join(protocol, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-llm-deepseek', main: 'index.js' }),
+  );
+  await fs.writeFile(
+    path.join(protocol, 'index.js'),
+    `throw new Error('must not execute');
+const DEFAULT_MODELS=[{id:'deepseek-chat',name:'DeepSeek Chat',contextWindow:128000},{id:'deepseek-reasoner',name:'DeepSeek Reasoner'}];
+const PUBLIC_BASE_URL='https://api.deepseek.com/anthropic';
+const schema={reasoningEffort:z.union(['off','high'])};`,
+  );
+
+  await fs.writeFile(
+    path.join(profile, 'package.json'),
+    JSON.stringify({
+      name: 'dsh-profile-web',
+      private: true,
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+    }),
+  );
+  await fs.writeFile(path.join(profile, 'cordis.patch.yml'), '[]\n');
+  await fs.writeFile(
+    path.join(home, '.credentials.yaml'),
+    'version: 1\nrefs:\n  DEEPSEEK_API_KEY: synthetic-global-npm-key\n',
+  );
+
+  return { root, npmPrefix, dshPkg, dshBin, home, profile };
+}
+
+test('DSH global npm installation resolves declared bundles from installation anchor across load, catalog, diagnostics, env and resume', async (t) => {
+  const f = await globalNpmFixture(t);
+
+  // Without install options, profile-only resolution still fails cleanly naming the missing bundle.
+  await assert.rejects(readDshNativeProfile(f.home, 'web'), (error: any) => {
+    assert.equal(error?.code, 'NATIVE_CONFIG_UNAVAILABLE');
+    assert.match(String(error?.message), /@deepseek-ai\/dsh-base/);
+    return true;
+  });
+
+  // Loading from the discovered global npm installation succeeds without profile node_modules.
+  const loaded = await loadLocalAgent({
+    location: f.dshPkg,
+    profile: {
+      node_id: 'local',
+      provider: 'dsh',
+      native_config: { kind: 'dsh', home: f.home, profile: 'web', provider: 'deepseek-official' },
+    },
+  });
+  assert.equal(loaded.loaded, true);
+  assert.equal(loaded.configuration_ready, true);
+  assert.equal(loaded.catalog.reason, null);
+  assert.equal(loaded.catalog.current_model, 'deepseek-chat');
+  assert.deepEqual(
+    loaded.catalog.models.map((m) => [m.provider, m.id]),
+    [
+      ['deepseek-official', 'deepseek-chat'],
+      ['deepseek-official', 'deepseek-reasoner'],
+    ],
+  );
+  assert.equal(loaded.profile.executable, process.execPath);
+  assert.equal(loaded.profile.executable_args[0], f.dshBin);
+
+  const savedProfile = agentProfileSchema.parse({
+    ...loaded.profile,
+    id: 'global-dsh',
+    name: 'Global DSH',
+  });
+  const dshOptions = dshNativeResolutionOptions(savedProfile);
+
+  // Catalog, native inspection, runtime environment, and resume evidence all succeed.
+  const catalog = await readLocalModelCatalog(savedProfile);
+  assert.equal(catalog.reason, null);
+  assert.equal(catalog.models.length, 2);
+
+  const inspected = await inspectNativeConfiguration(
+    'dsh',
+    savedProfile.native_config,
+    {},
+    true,
+    dshOptions,
+  );
+  assert.equal(inspected.status, 'valid');
+  assert.equal(inspected.binding_status, 'pinned');
+  assert.deepEqual(inspected.environment_keys, ['DEEPSEEK_API_KEY']);
+
+  const env = await nativeAgentEnvironment('dsh', runtimeSettings(savedProfile), {}, dshOptions);
+  assert.equal(env.DEEPSEEK_API_KEY, 'synthetic-global-npm-key');
+
+  const evidence = await captureDshResumeEvidence({
+    model: 'deepseek-chat',
+    runtime: runtimeSettings(savedProfile),
+    executable: savedProfile.executable,
+    executable_args: savedProfile.executable_args,
+  });
+  assert.equal(evidence.route, 'deepseek-official');
+  assert.equal(evidence.model, 'deepseek-chat');
+});
+
+test('DSH resolves installation bundles before stale profile copies, falls back to profile for third-party bundles without ./package.json export, and supports wrapper shims', async (t) => {
+  const f = await globalNpmFixture(t);
+
+  // Plant a stale profile-local @deepseek-ai/dsh-base that MUST lose to the installation copy.
+  const staleBase = path.join(f.profile, 'node_modules', '@deepseek-ai', 'dsh-base');
+  await fs.mkdir(staleBase, { recursive: true });
+  await fs.writeFile(
+    path.join(staleBase, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-base', dsh: { bundle: { patch: './stale.yml' } } }),
+  );
+  await fs.writeFile(
+    path.join(staleBase, 'stale.yml'),
+    JSON.stringify([
+      {
+        insert: [
+          {
+            id: 'default',
+            name: '@deepseek-ai/dsh-agent-default-model',
+            config: { provider: 'stale-route', model: 'stale-model' },
+          },
+        ],
+      },
+    ]),
+  );
+
+  // Add a third-party profile-local bundle whose exports map omits "./package.json".
+  const userPlugin = path.join(f.profile, 'node_modules', 'custom-user-bundle');
+  await fs.mkdir(userPlugin, { recursive: true });
+  await fs.writeFile(
+    path.join(userPlugin, 'package.json'),
+    JSON.stringify({
+      name: 'custom-user-bundle',
+      exports: { '.': './index.js' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }),
+  );
+  await fs.writeFile(
+    path.join(userPlugin, 'cordis.patch.yml'),
+    JSON.stringify([
+      {
+        insert: [
+          {
+            id: 'pi-user',
+            name: '@deepseek-ai/dsh-llm-pi-ai',
+            config: {
+              providers: {
+                'user-route': {
+                  apiKeyEnv: 'USER_ROUTE_KEY',
+                  baseURL: 'https://user.fixture.invalid/v1',
+                  models: [{ id: 'user-model' }],
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]),
+  );
+
+  await fs.writeFile(
+    path.join(f.profile, 'package.json'),
+    JSON.stringify({
+      name: 'dsh-profile-web',
+      private: true,
+      dsh: {
+        profile: {
+          bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'custom-user-bundle'],
+        },
+      },
+    }),
+  );
+
+  // Metadata-verified wrapper shims resolve both npm and pnpm global/5 targets,
+  // and never guess an unrelated neighboring node_modules/@deepseek-ai/dsh package.
+  const shimAnchor = await resolveDshInstallAnchor({ executable: path.join(f.npmPrefix, 'dsh.cmd') });
+  assert.equal(shimAnchor, path.join(await fs.realpath(f.dshPkg), 'package.json'));
+
+  const decoyShim = path.join(f.npmPrefix, 'decoy.cmd');
+  await fs.writeFile(decoyShim, '@ECHO off\r\necho decoy\r\n');
+  assert.equal(await resolveDshInstallAnchor({ executable: decoyShim }), undefined);
+
+  const pnpmRoot = path.join(f.root, 'pnpm-global');
+  const pnpmPkg = path.join(pnpmRoot, 'global', '5', 'node_modules', '@deepseek-ai', 'dsh');
+  const pnpmBin = path.join(pnpmPkg, 'lib', 'bin.js');
+  await fs.mkdir(path.dirname(pnpmBin), { recursive: true });
+  await fs.writeFile(
+    path.join(pnpmPkg, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh', bin: { dsh: 'lib/bin.js' } }),
+  );
+  await fs.writeFile(pnpmBin, 'throw new Error("must not execute");\n');
+  const pnpmShim = path.join(pnpmRoot, 'dsh.cmd');
+  await fs.writeFile(
+    pnpmShim,
+    '@ECHO off\r\n"%_prog%"  "%dp0%\\global\\5\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n',
+  );
+  const pnpmAnchor = await resolveDshInstallAnchor({ executable: pnpmShim });
+  assert.equal(pnpmAnchor, path.join(await fs.realpath(pnpmPkg), 'package.json'));
+
+  const pnpmPs1 = path.join(pnpmRoot, 'dsh.ps1');
+  await fs.writeFile(
+    pnpmPs1,
+    `& node (Join-Path $PSScriptRoot 'global/5/node_modules/@deepseek-ai/dsh/lib/bin.js') $args\n`,
+  );
+  assert.equal(
+    await resolveDshInstallAnchor({ executable: pnpmPs1 }),
+    path.join(await fs.realpath(pnpmPkg), 'package.json'),
+  );
+
+  const composed = await readDshNativeProfile(f.home, 'web', {
+    executable: process.execPath,
+    executableArgs: [f.dshBin],
+  });
+  assert.equal(composed.defaults.provider, 'deepseek-official');
+  assert.equal(composed.defaults.model, 'deepseek-chat');
+  assert.ok(composed.providers['deepseek-official']);
+  assert.ok(composed.providers['user-route']);
+  assert.equal(composed.providers['user-route'].models[0].id, 'user-model');
+
+  // Direct cordis.patch.yml official adapter (no bundles) still resolves installed DeepSeek metadata.
+  await fs.writeFile(
+    path.join(f.profile, 'package.json'),
+    JSON.stringify({ name: 'dsh-profile-web', private: true, dsh: { profile: { bundles: [] } } }),
+  );
+  await fs.writeFile(
+    path.join(f.profile, 'cordis.patch.yml'),
+    JSON.stringify([{ id: 'official', name: '@deepseek-ai/dsh-llm-deepseek-api-key' }]),
+  );
+  const patchOnly = await readDshNativeProfile(f.home, 'web', {
+    executable: process.execPath,
+    executableArgs: [f.dshBin],
+  });
+  assert.equal(patchOnly.providers['deepseek-official'].baseURL, 'https://api.deepseek.com/anthropic');
+  assert.equal(patchOnly.providers['deepseek-official'].models[0].id, 'deepseek-chat');
+});
+
+test('DSH rejects path-traversal bundle names and bundle patch traversal (including symlinked patch dirs)', async (t) => {
+  const f = await globalNpmFixture(t);
+  const opts = { executable: process.execPath, executableArgs: [f.dshBin] };
+  for (const badName of ['..', '.', '@scope/..']) {
+    await fs.writeFile(
+      path.join(f.profile, 'package.json'),
+      JSON.stringify({ dsh: { profile: { bundles: [badName] } } }),
+    );
+    await assert.rejects(readDshNativeProfile(f.home, 'web', opts), {
+      code: 'NATIVE_CONFIG_UNSUPPORTED',
+    });
+  }
+
+  // Test lexical relative & absolute bundle patch traversal.
+  const outsideDir = path.join(f.root, 'outside');
+  await fs.mkdir(outsideDir, { recursive: true });
+  const outsidePatch = path.join(outsideDir, 'escape.yml');
+  await fs.writeFile(outsidePatch, '[]\n');
+
+  const basePkg = path.join(f.dshPkg, 'node_modules', '@deepseek-ai', 'dsh-base', 'package.json');
+  await fs.writeFile(
+    path.join(f.profile, 'package.json'),
+    JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } } }),
+  );
+  for (const badPatch of ['../outside.yml', outsidePatch]) {
+    await fs.writeFile(
+      basePkg,
+      JSON.stringify({ name: '@deepseek-ai/dsh-base', dsh: { bundle: { patch: badPatch } } }),
+    );
+    await assert.rejects(readDshNativeProfile(f.home, 'web', opts), {
+      code: 'NATIVE_CONFIG_UNSUPPORTED',
+    });
+  }
+
+  // Test intermediate-directory symlink/junction escape inside a bundle patch path.
+  const linkedDir = path.join(path.dirname(basePkg), 'linked');
+  await fs.symlink(outsideDir, linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.writeFile(
+    basePkg,
+    JSON.stringify({ name: '@deepseek-ai/dsh-base', dsh: { bundle: { patch: './linked/escape.yml' } } }),
+  );
+  await assert.rejects(readDshNativeProfile(f.home, 'web', opts), {
+    code: 'NATIVE_CONFIG_UNSUPPORTED',
+  });
 });

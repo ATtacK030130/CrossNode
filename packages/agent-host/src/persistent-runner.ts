@@ -13,6 +13,7 @@ import { nativeUserInputBroker, type NativeUserInputHandler } from './native-use
 import { nativeElicitationBroker, type NativeElicitationHandler } from './native-elicitation.ts';
 import { nativeUserDialogBroker, type NativeUserDialogHandler } from './native-user-dialog.ts';
 import { nativeAgentEnvironment } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { nodeChildEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
 import { nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
 import type { AgentImageInput } from './image-input.ts';
@@ -486,7 +487,12 @@ async function create(
   const generation = preparing ? 0 : ++dashboardGeneration;
   const bridgeGate = preparing?.gate ?? gate!;
   const environment = input.runtime
-    ? await nativeAgentEnvironment(input.provider, input.runtime)
+    ? await nativeAgentEnvironment(
+        input.provider,
+        input.runtime,
+        process.env,
+        input.provider === 'dsh' ? dshNativeResolutionOptions(input) : undefined,
+      )
     : nodeChildEnvironment();
   const base = {
     accountChanged:()=>{if(dashboardSessionId&&!lifetime.signal.aborted)write({type:'crossnode.runtime.account_changed',lease:bootstrap.control_lease,id:dashboardSessionId,provider:input.provider});},

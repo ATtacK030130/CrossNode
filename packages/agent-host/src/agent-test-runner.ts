@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { agentProfileSchema } from './profile.ts';
 import { runtimeSettings } from './runtime-settings.ts';
 import { nativeAgentEnvironment } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { claudeLaunchSpec } from './claude.ts';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { runCodex, normalizeCodexEvent } from './codex.ts';
@@ -226,7 +227,12 @@ async function testAgent(input: TestInput) {
         }
       }
       // Credential references are resolved by the actual target node/user.
-      const environment = await nativeAgentEnvironment(input.profile.provider, runtime);
+      const environment = await nativeAgentEnvironment(
+        input.profile.provider,
+        runtime,
+        process.env,
+        input.profile.provider === 'dsh' ? dshNativeResolutionOptions(input.profile) : undefined,
+      );
       abort.signal.throwIfAborted();
       await fs.writeFile(marker, '', { flag: 'wx', mode: 0o600 });
       const config =

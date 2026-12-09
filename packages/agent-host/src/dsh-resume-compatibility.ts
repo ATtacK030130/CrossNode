@@ -8,6 +8,7 @@ import {
   readDshProviderReference, resolveDshRuntimeReference,
 } from './native-config.ts';
 import type { DshProviderReference } from './native-config.ts';
+import { dshNativeResolutionOptions } from './dsh-native.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 
 const fingerprint = z.string().regex(/^sha256:[a-f0-9]{64}$/);
@@ -23,7 +24,12 @@ export const dshResumeEvidenceSchema = z.object({
   source: z.enum(['current_pin', 'legacy_pin']),
 }).strict();
 export type DshResumeEvidence = z.infer<typeof dshResumeEvidenceSchema>;
-export interface DshResumeSnapshot { model?: string | null; runtime: RuntimeSettings }
+export interface DshResumeSnapshot {
+  model?: string | null;
+  runtime: RuntimeSettings;
+  executable?: string;
+  executable_args?: readonly string[];
+}
 interface ReadOptions { signal?: AbortSignal }
 interface Defaults { model?: string; reasoningEffort?: string }
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -83,12 +89,17 @@ export async function captureDshResumeEvidence(snapshot: DshResumeSnapshot, opti
   options.signal?.throwIfAborted();
   const native = snapshot.runtime.native_config;
   if (native?.kind !== 'dsh') fail('INVALID_CONFIG', 'A DSH native reference is required.');
-  const effective = await resolveDshRuntimeReference(native, snapshot.runtime.model_provider);
+  const dshOptions = dshNativeResolutionOptions(snapshot);
+  const effective = await resolveDshRuntimeReference(
+    native,
+    snapshot.runtime.model_provider,
+    dshOptions,
+  );
   options.signal?.throwIfAborted();
-  const selected = await readDshProviderReference(effective);
+  const selected = await readDshProviderReference(effective, true, dshOptions);
   let routeKeys: Set<string> | undefined;
   if (effective.catalog_sha256) {
-    const catalog = await readDshProviderCatalogue(effective);
+    const catalog = await readDshProviderCatalogue(effective, dshOptions);
     if (catalog.contentHash !== effective.catalog_sha256) fail('NATIVE_CONFIG_CHANGED', 'The DSH model catalogue changed.');
     routeKeys = new Set(Object.values(catalog.providers).map(provider => provider.apiKeyEnv));
   }
@@ -158,13 +169,14 @@ export async function restoreLegacyDshResumeEvidence(
   catch (error) { if (options.signal?.aborted) throw error; }
   if (!native.home) return null;
 
+  const dshOptions = dshNativeResolutionOptions(snapshot);
   let live: Awaited<ReturnType<typeof readDshProviderReference>> | undefined;
-  try { live = await readDshProviderReference(native, false); } catch {}
+  try { live = await readDshProviderReference(native, false, dshOptions); } catch {}
   options.signal?.throwIfAborted();
   let routeKeys: Set<string> | undefined;
   if (native.catalog_sha256) {
     try {
-      const catalog = await readDshProviderCatalogue(native);
+      const catalog = await readDshProviderCatalogue(native, dshOptions);
       if (catalog.contentHash === native.catalog_sha256)
         routeKeys = new Set(Object.values(catalog.providers).map(provider => provider.apiKeyEnv));
     } catch {}

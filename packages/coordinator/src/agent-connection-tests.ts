@@ -15,6 +15,7 @@ import {
 } from '../../platform/src/protected-runtime.ts';
 import { runtimeSettings } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
+import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import type { AgentProfile } from '../../agent-host/src/profile.ts';
 import { secureDirectory } from '../../../scripts/fixture.ts';
 import { inside } from '../../p0-host/src/files.ts';
@@ -471,7 +472,14 @@ export class AgentConnectionTests {
           testTarget.executable,
           testTarget.args,
           directory,
-          await nativeAgentEnvironment(draft.profile.provider, runtimeSettings(draft.profile)),
+          await nativeAgentEnvironment(
+            draft.profile.provider,
+            runtimeSettings(draft.profile),
+            process.env,
+            draft.profile.provider === 'dsh'
+              ? dshNativeResolutionOptions(draft.profile)
+              : undefined,
+          ),
           collect,
         );
         state.submitted = true;

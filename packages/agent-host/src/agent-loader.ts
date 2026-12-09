@@ -6,13 +6,16 @@ import { z } from 'zod';
 import { fail } from '../../contracts/src/index.ts';
 import {
   catalogProfileSchema,
+  dshModels,
   readLocalModelCatalog,
   emptyModelCatalog,
   modelCatalogSchema,
 } from './model-catalog.ts';
 import { nativeConfigSchema } from './profile.ts';
-import { readDshNativeProfile } from './dsh-native.ts';
+import { dshNativeResolutionOptions, readDshNativeProfile } from './dsh-native.ts';
 import {
+  parseDshProviderCatalogueData,
+  parseDshProviderReferenceData,
   readDshProviderReference,
   readDshProviderCatalogue,
   inspectNativeConfiguration,
@@ -122,10 +125,15 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
     fail('ENTRY_SCRIPT_REQUIRED', 'Choose the Agent installation directory or its startup script.');
   profile = { ...profile, ...resolved };
   const issues: string[] = [];
+  let preloadedDshCatalogue:
+    | Awaited<ReturnType<typeof readDshProviderCatalogue>>
+    | undefined;
   if (profile.provider === 'dsh') {
+    const dshOptions = dshNativeResolutionOptions(profile);
     const previous = profile.native_config?.kind === 'dsh' ? profile.native_config : undefined;
+    let dshProfileData: Awaited<ReturnType<typeof readDshNativeProfile>> | undefined;
     if (previous?.provider_file) {
-      const selected = await readDshProviderReference(previous, false);
+      const selected = await readDshProviderReference(previous, false, dshOptions);
       profile.native_config = { ...previous, provider_sha256: selected.contentHash };
       profile.environment_keys = [
         ...new Set([...profile.environment_keys, selected.provider.apiKeyEnv]),
@@ -133,9 +141,9 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
     } else {
       const home = previous?.home ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
       const nativeProfile = previous?.profile ?? 'web';
-      const data = await readDshNativeProfile(home, nativeProfile);
-      const provider = previous?.provider ?? data.defaults.provider;
-      if (provider && data.providers[provider]) {
+      dshProfileData = await readDshNativeProfile(home, nativeProfile, dshOptions);
+      const provider = previous?.provider ?? dshProfileData.defaults.provider;
+      if (provider && dshProfileData.providers[provider]) {
         const native = nativeConfigSchema.parse({
           kind: 'dsh',
           home,
@@ -143,12 +151,12 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
           provider,
         });
         if (native.kind !== 'dsh') throw new Error('Invalid DSH reference.');
-        const selected = await readDshProviderReference(native, false);
+        const selected = parseDshProviderReferenceData(native, dshProfileData, false);
         profile.native_config = { ...native, provider_sha256: selected.contentHash };
         profile.environment_keys = [
           ...new Set([...profile.environment_keys, selected.provider.apiKeyEnv]),
         ];
-      } else if (!Object.keys(data.providers).length && !provider) {
+      } else if (!Object.keys(dshProfileData.providers).length && !provider) {
         profile.environment_keys = [...new Set([...profile.environment_keys, 'DEEPSEEK_API_KEY'])];
       } else {
         fail(
@@ -160,7 +168,10 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
     const selectedProvider =
       profile.native_config?.kind === 'dsh' ? profile.native_config.provider : 'deepseek-official';
     if (profile.native_config?.kind === 'dsh') {
-      const catalog = await readDshProviderCatalogue(profile.native_config);
+      const catalog = dshProfileData
+        ? parseDshProviderCatalogueData(dshProfileData)
+        : await readDshProviderCatalogue(profile.native_config, dshOptions);
+      preloadedDshCatalogue = catalog;
       profile.native_config = { ...profile.native_config, catalog_sha256: catalog.contentHash };
       profile.environment_keys = [
         ...new Set([
@@ -210,7 +221,14 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
   }
   // No secret reads or model calls are necessary to show the DSH catalog.
   const catalog = args.include_catalog
-    ? await readLocalModelCatalog(profile).catch(() => emptyModelCatalog(profile.provider, 'MODEL_CATALOG_UNAVAILABLE'))
+    ? preloadedDshCatalogue
+      ? dshModels({
+          providers: preloadedDshCatalogue.providers,
+          defaults: preloadedDshCatalogue.defaults,
+        })
+      : await readLocalModelCatalog(profile).catch(() =>
+          emptyModelCatalog(profile.provider, 'MODEL_CATALOG_UNAVAILABLE'),
+        )
     : emptyModelCatalog(profile.provider, 'MODEL_CATALOG_DEFERRED');
   if (catalog.reason && args.include_catalog) issues.push(catalog.reason);
   return agentLoadResultSchema.parse({

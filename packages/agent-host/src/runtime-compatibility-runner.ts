@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { runtimeSettingsSchema } from './runtime-settings.ts';
 import { captureDshResumeEvidence, restoreLegacyDshResumeEvidence } from './dsh-resume-compatibility.ts';
 const globalInput = globalThis as typeof globalThis & { __crossnodeResumeInput?: unknown };
-const snapshot = z.object({ model: z.string().nullable().optional(), runtime: runtimeSettingsSchema }).strict();
+const snapshot = z.object({
+  model: z.string().nullable().optional(),
+  runtime: runtimeSettingsSchema,
+  executable: z.string().optional(),
+  executable_args: z.array(z.string()).optional(),
+}).strict();
 try {
   const input = z.object({ current: snapshot, previous: snapshot.optional(), execution_user: z.string() }).strict().parse(globalInput.__crossnodeResumeInput);
   delete globalInput.__crossnodeResumeInput;

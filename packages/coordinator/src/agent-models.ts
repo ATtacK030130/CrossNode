@@ -14,7 +14,7 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import { ModelCatalogCache } from './model-catalog-cache.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
-import { readDshNativeProfile } from '../../agent-host/src/dsh-native.ts';
+import { dshNativeResolutionOptions, readDshNativeProfile } from '../../agent-host/src/dsh-native.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { quotaExecutable } from '../../agent-host/src/quota-executable.ts';
 import { EventEmitter } from 'node:events';
@@ -413,7 +413,15 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
         // Bundle defaults can change without touching the user's profile patch.
         // A failed composition must not retain a formerly complete catalog.
         try {
-          nativeSources = hash(canonical(await readDshNativeProfile(native.home, native.profile)));
+          nativeSources = hash(
+            canonical(
+              await readDshNativeProfile(
+                native.home,
+                native.profile,
+                dshNativeResolutionOptions({ executable, executable_args: profile.executable_args }),
+              ),
+            ),
+          );
         } catch (error) {
           nativeSources =
             error instanceof CrossnodeError ? error.code : 'NATIVE_CONFIG_UNAVAILABLE';
