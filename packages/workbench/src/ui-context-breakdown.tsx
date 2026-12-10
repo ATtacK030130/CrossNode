@@ -5,7 +5,10 @@ import { Select } from './ui-select.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { Icon } from './ui-icons.tsx';
 import type { ApiError } from './lib-api.ts';
+import { resolveEffectiveContextLimit } from './lib-dashboard-reading.ts';
 import './styles-context-breakdown.css';
+
+export { resolveEffectiveContextLimit };
 
 export type ContextBreakdownCategoryId =
   | 'system_prompt'
@@ -191,6 +194,8 @@ export interface ContextBreakdownPanelProps {
   autoCompact?: AutoCompactSetting | null;
   onChangeAutoCompact?: (next: AutoCompactSetting) => void;
   onCompactNow?: () => void;
+  /** A turn is running: compacting now would fight the live reply, so the button explains itself instead. */
+  turnActive?: boolean;
   compacting?: boolean;
   busy?: boolean;
   loading?: boolean;
@@ -211,6 +216,7 @@ export function ContextBreakdownPanel({
   autoCompact = null,
   onChangeAutoCompact,
   onCompactNow,
+  turnActive = false,
   compacting = false,
   busy = false,
   loading = false,
@@ -241,14 +247,25 @@ export function ContextBreakdownPanel({
     [categories],
   );
 
-  const modelWindow =
-    typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0
-      ? Math.floor(windowTokens)
-      : null;
+  const { modelWindow, effectiveLimit, thresholdApplied } = resolveEffectiveContextLimit(
+    windowTokens,
+    autoCompact,
+    breakdown?.auto_compact ?? null,
+  );
   const used =
     typeof usedTokens === 'number' && Number.isFinite(usedTokens) ? Math.max(0, Math.round(usedTokens)) : null;
-  const denominator = modelWindow ?? (categoryTotal > 0 ? categoryTotal : null);
+  const denominator = effectiveLimit ?? (categoryTotal > 0 ? categoryTotal : null);
   const percent = used !== null && denominator ? Math.min(100, Math.round((used / denominator) * 100)) : null;
+
+  // When a lower auto-compact threshold (e.g. 600K) is active, scale the `free` headroom row
+  // to reflect remaining room before compaction instead of the unused portion of the raw 1M window.
+  const displayCategories = useMemo(() => {
+    if (!thresholdApplied || effectiveLimit === null || used === null) return categories;
+    const freeToThreshold = Math.max(0, effectiveLimit - used);
+    return categories.map((category) =>
+      category.id === 'free' ? { ...category, tokens: freeToThreshold } : category,
+    );
+  }, [categories, thresholdApplied, effectiveLimit, used]);
 
   const selection = autoCompactSelection(autoCompact);
   const options = useMemo(() => {
@@ -269,13 +286,13 @@ export function ContextBreakdownPanel({
 
   const segments = useMemo(
     () =>
-      categories
-        .filter((category) => Number.isFinite(category.tokens) && category.tokens > 0)
+      displayCategories
+        .filter((category) => Number.isFinite(category.tokens) && category.tokens > 0 && category.kind !== 'deferred')
         .map((category) => ({
           category,
           width: denominator ? Math.max(0, Math.min(100, (category.tokens / denominator) * 100)) : 0,
         })),
-    [categories, denominator],
+    [displayCategories, denominator],
   );
 
   const details = breakdown?.details;
@@ -334,6 +351,11 @@ export function ContextBreakdownPanel({
           messageParts.length > 0),
     );
 
+  // One badge is enough when every category is estimated; per-row badges only help when sources are mixed.
+  const breakdownCategories = breakdown?.categories ?? [];
+  const allEstimated =
+    breakdownCategories.length > 0 && breakdownCategories.every((category) => category.quality === 'estimated');
+
   if (loading && !breakdown) {
     return (
       <section className='ctx-breakdown' data-variant={variant} aria-label={t('上下文占用', 'Context usage')}>
@@ -342,34 +364,69 @@ export function ContextBreakdownPanel({
     );
   }
 
+  const suppressMidTurnError = Boolean(turnActive && error && (breakdown || used !== null));
+
   return (
     <section className='ctx-breakdown' data-variant={variant} aria-label={t('上下文占用', 'Context usage')}>
-      <ErrorNote error={error} onRetry={onRetry} />
+      {!suppressMidTurnError ? <ErrorNote error={error} onRetry={onRetry} /> : null}
       <header className='ctx-head'>
-        <span className='ctx-pct'>{percent === null ? '—' : percent + '%'}</span>
-        <span className='ctx-used'>
+        <span className='ctx-pct' data-over={percent !== null && percent >= 95 ? '1' : undefined}>
+          {percent === null ? '—' : percent + '%'}
+        </span>
+        <span
+          className='ctx-used'
+          title={
+            thresholdApplied && modelWindow !== null && effectiveLimit !== null
+              ? t(
+                  `按自动压缩门槛 ${formatCompactTokens(effectiveLimit, locale)} 计算（模型窗口 ${formatCompactTokens(modelWindow, locale)}）`,
+                  `Calculated against the ${formatCompactTokens(effectiveLimit, locale)} auto-compact threshold (model window ${formatCompactTokens(modelWindow, locale)})`,
+                )
+              : undefined
+          }
+        >
           {used === null
             ? t('用量未上报', 'Usage not reported')
             : formatCompactTokens(used, locale) +
-              (modelWindow === null ? '' : ' / ' + formatCompactTokens(modelWindow, locale))}
+              (denominator === null ? '' : ' / ' + formatCompactTokens(denominator, locale))}
         </span>
         {breakdown?.basis ? (
           <span
             className='ctx-basis'
-            data-basis={breakdown.basis}
+            data-basis={allEstimated ? 'estimated' : breakdown.basis}
             title={
-              breakdown.basis === 'native'
-                ? t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
-                : t(
+              allEstimated || breakdown.basis !== 'native'
+                ? t(
                     '分类由 Crossnode 估算，总量以 Provider 上报为准。',
                     'Categories are estimated by Crossnode; the total follows the provider report.',
                   )
+                : t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
             }
           >
-            {breakdown.basis === 'native' ? t('原生', 'Native') : t('估算', 'Estimated')}
+            {allEstimated || breakdown.basis !== 'native' ? t('估算', 'Estimated') : t('原生', 'Native')}
           </span>
         ) : null}
       </header>
+      {thresholdApplied && modelWindow !== null && effectiveLimit !== null ? (
+        <p className='ctx-window-note'>
+          {t(
+            `按压缩门槛 ${formatCompactTokens(effectiveLimit, locale)} 计 · 模型上限 ${formatCompactTokens(modelWindow, locale)}`,
+            `Scaled to ${formatCompactTokens(effectiveLimit, locale)} compact threshold · Model max ${formatCompactTokens(modelWindow, locale)}`,
+          )}
+        </p>
+      ) : null}
+      {turnActive ? (
+        <p className='ctx-live-note' role='status'>
+          {suppressMidTurnError
+            ? t(
+                '本轮进行中，暂显示上次读数，回合结束后自动刷新。',
+                'Turn in progress; showing last reading and refreshing automatically once it finishes.',
+              )
+            : t(
+                '本轮进行中 · 回合结束后自动同步最新明细',
+                'Turn in progress · refreshes automatically when the turn finishes',
+              )}
+        </p>
+      ) : null}
 
       {breakdown ? (
         <>
@@ -390,7 +447,7 @@ export function ContextBreakdownPanel({
             ))}
           </div>
           <ol className='ctx-list'>
-            {categories.map((category) => (
+            {displayCategories.map((category) => (
               <Fragment key={category.id}>
                 <li
                   className='ctx-row'
@@ -400,7 +457,7 @@ export function ContextBreakdownPanel({
                 >
                   <i className='ctx-swatch' data-id={category.id} aria-hidden='true' />
                   <span className='ctx-row-label'>{categoryLabel(category.id)}</span>
-                  {category.quality === 'estimated' ? (
+                  {!allEstimated && category.quality === 'estimated' ? (
                     <span className='ctx-row-quality' title={t('该项为估算值。', 'This value is estimated.')}>
                       {t('估算', 'Estimated')}
                     </span>
@@ -561,7 +618,18 @@ export function ContextBreakdownPanel({
           </p>
         ) : null}
         {onCompactNow ? (
-          <Button small variant='quiet' busy={compacting} disabled={busy || compacting} onClick={onCompactNow}>
+          <Button
+            small
+            variant='quiet'
+            busy={compacting}
+            disabled={busy || compacting || turnActive}
+            title={
+              turnActive
+                ? t('当前回合进行中，结束后可压缩。', 'A turn is running; compacting is available once it ends.')
+                : undefined
+            }
+            onClick={onCompactNow}
+          >
             {t('立即压缩', 'Compact now')}
           </Button>
         ) : null}

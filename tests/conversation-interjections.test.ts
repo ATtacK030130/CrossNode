@@ -182,11 +182,28 @@ test('Steer mode and sendNow interrupt unsteerable active turns and jump ahead o
   } finally {await f.close();}
 });
 
-test('Steer mode falls back to interrupt when native delivery returns a retryable rejection, but explicit Stop still pauses it',async()=>{
+test('Steer mode alone never interrupts the running reply when native delivery is rejected',async()=>{
   const f=fixture();
   f.delivery(async()=>({status:'rejected',delivery:'current_turn',reason:'TURN_NOT_READY'}));
   try {
-    f.store.submit({...f.args('steer-1'),mode:'steer',text:'Urgent correction'});
+    f.store.submit({...f.args('steer-plain'),mode:'steer',text:'Small correction'});
+    await tick();
+    assert.deepEqual(f.interrupts,[]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-plain'}).status,'queued');
+    // A runtime that cannot steer at all queues the steer instead of killing the reply.
+    f.setCapability(false);
+    f.store.submit({...f.args('steer-unsteerable'),mode:'steer',text:'Another correction'});
+    await tick();
+    assert.deepEqual(f.interrupts,[]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-unsteerable'}).status,'queued');
+  } finally {await f.close();}
+});
+
+test('Steer mode with an explicit interrupt falls back to interrupt when native delivery returns a retryable rejection, but explicit Stop still pauses it',async()=>{
+  const f=fixture();
+  f.delivery(async()=>({status:'rejected',delivery:'current_turn',reason:'TURN_NOT_READY'}));
+  try {
+    f.store.submit({...f.args('steer-1'),mode:'steer',interrupt_if_unsteerable:true,text:'Urgent correction'});
     await tick();
     assert.deepEqual(f.interrupts,[{conversationId:'chat',sessionId:'turn'}]);
     assert.equal(f.store.get({conversation_id:'chat',id:'steer-1'}).status,'queued');
@@ -197,4 +214,26 @@ test('Steer mode falls back to interrupt when native delivery returns a retryabl
     await f.store.reconcile();
     assert.equal(f.sends.length,0);
   } finally {await f.close();}
+});
+
+test('an input to a chat owned by an open Swarm is posted to its board instead of the conversation queue',async()=>{
+  const f=fixture();const posts:any[]=[];let failNext=false;
+  (f.ports as any).swarm={owns:(id:string)=>id==='chat',post:async(input:any)=>{
+    if(failNext){failNext=false;throw Object.assign(Error('board closed'),{code:'CONFLICT'});}posts.push(input);}};
+  const store=new ConversationInterjections(f.db,f.ports);
+  try {
+    const urgent=store.submit({...f.args('steer-now'),mode:'steer',interrupt_if_unsteerable:true});
+    assert.equal(urgent.status,'dispatching');await tick();
+    assert.equal(store.get({conversation_id:'chat',id:'steer-now'}).status,'accepted');
+    assert.equal(store.get({conversation_id:'chat',id:'steer-now'}).delivery,'next_turn');
+    store.submit({...f.args('later'),mode:'queue'});await tick();
+    assert.deepEqual(posts.map(p=>[p.priority,p.interrupt_if_unsteerable,p.idempotency_key]),
+      [['urgent',true,'steer-now'],['normal',false,'later']]);
+    assert.equal(posts[0].text,'Please also check the tests.');
+    // Never a native steer or a queued model call on the host conversation.
+    assert.equal(f.sends.length,0);assert.equal(f.interrupts.length,0);
+    failNext=true;store.submit(f.args('rejected'));await tick();
+    const paused=store.get({conversation_id:'chat',id:'rejected'});
+    assert.equal(paused.status,'paused');assert.equal(posts.length,2);
+  } finally {await store.close();await f.close();}
 });

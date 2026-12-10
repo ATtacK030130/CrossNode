@@ -241,3 +241,41 @@ test('quotaProfile strips swarm runtime controls from active Swarm session snaps
   assert.equal(resolved.model, 'gemini-4-neon');
   assert.equal('swarm' in resolved, false);
 });
+
+test('prompt-cache hit rate comes from the usage ledger along one resumed context and resets at every context break',t=>{
+  const f=fixture();t.after(()=>f.db.close());
+  f.db.exec(`CREATE TABLE token_usage_entries(session_id TEXT,entry_key TEXT,input_tokens INTEGER,cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,calls INTEGER,observed_at TEXT)`);
+  const usage=(id:string,input:number,read:number,write:number,at=time)=>f.db.prepare('INSERT INTO token_usage_entries VALUES(?,?,?,?,?,?,?)')
+    .run(id,id+'-'+input,input,read,write,1,at);
+  const turn=(id:string,sequence:number,parent:string|null,context:object={},reset=0,kind='message')=>f.db
+    .prepare('INSERT INTO conversation_turns VALUES(?,?,?,?,?,?,?)').run(id,'chat',sequence,parent,reset,JSON.stringify(context),kind);
+  f.insert('c0','a','p','native-chat');f.insert('c1','a','p','native-chat');f.insert('c2','a','p','native-chat');
+  turn('c0',1,null);turn('c1',2,'c0',{resume_from:'c0'});
+  usage('c0',100,0,900);usage('c1',50,900,50);
+  const read=(id:string)=>{f.chats.chat.last_session_id=id;return f.service.get({project_id:'p',conversation_id:'chat'}).cache!;};
+  let cache=read('c1');
+  assert.deepEqual(cache.last_turn,{hit_rate_percent:90,cache_read_tokens:900,cache_write_tokens:50,input_tokens:50,calls:1});
+  assert.equal(cache.session.hit_rate_percent,45);assert.equal(cache.session.calls,2);assert.equal(cache.stale,false);
+  // A resumed turn without calls yet shows the previous turn's rate as stale, still on one context.
+  turn('c2',3,'c1',{resume_from:'c1'});
+  cache=read('c2');assert.equal(cache.last_turn.hit_rate_percent,90);assert.equal(cache.stale,true);assert.equal(cache.session.calls,2);
+  usage('c2',10,990,0);cache=read('c2');assert.equal(cache.last_turn.hit_rate_percent,99);assert.equal(cache.session.calls,3);
+  // A compaction ends the cached prefix: its turn and older ones are another context.
+  f.db.prepare("UPDATE conversation_turns SET kind='compact' WHERE id='c1'").run();
+  cache=read('c2');assert.equal(cache.session.calls,1);
+  f.db.prepare("UPDATE conversation_turns SET kind='message' WHERE id='c1'").run();
+  // A new context and a fork are hard breaks too.
+  f.db.prepare("UPDATE conversation_turns SET context_reset=1 WHERE id='c2'").run();
+  assert.equal(read('c2').session.calls,1);
+  f.db.prepare("UPDATE conversation_turns SET context_reset=0,context_json=? WHERE id='c2'").run(JSON.stringify({resume_from:'c1',fork_from:'c1'}));
+  assert.equal(read('c2').session.calls,1);
+  f.db.prepare("UPDATE conversation_turns SET context_json=? WHERE id='c2'").run(JSON.stringify({resume_from:'c1'}));
+  assert.equal(read('c2').session.calls,3);
+  // Another model on an earlier turn has a different cache.
+  f.db.prepare('UPDATE agent_sessions SET request_json=? WHERE id=?').run(JSON.stringify({model:'model-b'}),'c1');
+  assert.equal(read('c2').session.calls,1);
+  // No ledger rows: no invented rate.
+  f.insert('c3','a','p','native-other');cache=read('c3');
+  assert.equal(cache.last_turn.hit_rate_percent,null);assert.equal(cache.session.calls,0);assert.equal(cache.observed_at,null);
+});

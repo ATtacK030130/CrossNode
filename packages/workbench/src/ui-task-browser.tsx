@@ -29,7 +29,7 @@ import {
   type RecentBrowserPreview,
 } from './lib-browser-diagnostics.ts';
 import type { TerminalFocusRequest } from './ui-terminal.tsx';
-import { browserDockBridge, mergeBrowserRevealed, newlyReadyBrowserTabs, useBrowserDock } from './lib-browser-dock.ts';
+import { browserDockBridge, mergeBrowserRevealed, newlyReadyBrowserTabs, useBrowserDock, type BrowserDockState } from './lib-browser-dock.ts';
 import { lazyView } from './ui-lazy-view.tsx';
 const LiveBrowser = lazyView(async () => ({ default: (await import('./ui-browser-live.tsx')).LiveBrowser }));
 const TerminalPane = lazyView(async () => ({ default: (await import('./ui-terminal.tsx')).TerminalPane }));
@@ -618,12 +618,34 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
     void preloadDocumentStage().then(()=>{if(!cancelled)setStageChunkReady(true);},()=>{if(!cancelled)setStageChunkReady(true);});
     return()=>{cancelled=true;};
   },[stageActive]);
+  const dockBeforeStageRef=useRef<BrowserDockState|null>(null);
   useEffect(()=>{
-    if(!stageActive)return;
     if(targetKind!=='conversation'&&targetKind!=='team_conversation')return;
     const bridge=browserDockBridge();
     if(!bridge?.setBrowserDock)return;
-    void bridge.setBrowserDock({open:false,width:480,target:{project_id:projectId,kind:targetKind,id:targetId}}).catch(()=>{});
+    // Keep a stable reference: property narrowing does not survive into the async closure below.
+    const setBrowserDock=bridge.setBrowserDock;
+    if(stageActive){
+      // Remember the dock's visible state once before the stage takes the right side over, so
+      // switching conversations while the stage is already open never overwrites it with `closed`.
+      let cancelled=false;
+      void (async()=>{
+        if(dockBeforeStageRef.current===null){
+          try{
+            const previous=bridge.getBrowserDock?await bridge.getBrowserDock():null;
+            if(!cancelled&&dockBeforeStageRef.current===null)dockBeforeStageRef.current=previous;
+          }catch{if(!cancelled&&dockBeforeStageRef.current===null)dockBeforeStageRef.current=null;}
+        }
+        if(cancelled)return;
+        await setBrowserDock({open:false,width:480,target:{project_id:projectId,kind:targetKind,id:targetId}}).catch(()=>{});
+      })();
+      return()=>{cancelled=true;};
+    }
+    // Closing the stage (or narrowing the window below the stage minimum) gives the right side back.
+    const previous=dockBeforeStageRef.current;
+    dockBeforeStageRef.current=null;
+    if(!previous||previous.mode==='closed'||!previous.target)return;
+    void setBrowserDock({open:true,width:previous.panel_width||480,target:previous.target}).catch(()=>{});
   },[stageActive,projectId,targetKind,targetId]);
   const openStage=useCallback((ref:FileRef)=>{
     selectToolRef.current('files',true);

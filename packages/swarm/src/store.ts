@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { z } from 'zod';
 import { fail, id } from '../../contracts/src/index.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
+import { SwarmScheduleStore } from './schedules.ts';
 import {
   SWARM_COORDINATOR_NAME,
   SWARM_MAX_BODY_CHARS,
@@ -246,6 +247,7 @@ export interface SwarmCreateLandingResult {
 /** Durable SQLite domain store for Crossnode Swarm. Never spawns processes or issues grants. */
 export class SwarmStore {
   readonly db: DatabaseSync;
+  readonly schedules: SwarmScheduleStore;
   private readonly options: SwarmStoreOptions;
   private savepoint = 0;
 
@@ -435,6 +437,7 @@ export class SwarmStore {
     this.migrateSwarmMembersWakeCountedSeq();
     this.migrateSwarmMembersPendingModelSwitch();
     this.migrateSwarmsBudgetAndBootstrap();
+    this.schedules = new SwarmScheduleStore(this.db);
   }
 
   private migrateSwarmsBudgetAndBootstrap(): void {
@@ -538,6 +541,11 @@ export class SwarmStore {
 
   private now(): string {
     return this.options.now?.() ?? new Date().toISOString();
+  }
+
+  private nowMs(): number {
+    const parsed = Date.parse(this.now());
+    return Number.isFinite(parsed) ? parsed : Date.now();
   }
 
   private nextId(prefix: string): string {
@@ -989,6 +997,7 @@ export class SwarmStore {
             .all(swarmId, limit);
     const recentMessages = recentRows.map((row) => this.mapBoardMessageRow(row));
     const landings = this.listLandings(swarmId);
+    const schedules = this.schedules.list(swarmId, { include_inactive: true });
     const watchdog = this.getWatchdogState(swarmId);
 
     const briefRows = this.db
@@ -1056,6 +1065,7 @@ export class SwarmStore {
       active_loop_edges: activeLoopEdges,
       recent_messages: recentMessages,
       landings,
+      schedules,
       watchdog,
       budget: computeSwarmBudgetSummary(swarm),
     };
@@ -1588,6 +1598,7 @@ export class SwarmStore {
            WHERE swarm_id = ? AND name = ?`,
         )
         .run(now, swarmId, targetName);
+      this.schedules.deactivate(swarmId, 'member_killed', Date.parse(now) || this.nowMs(), targetName);
 
       const orphanedChildren = this.db
         .prepare(
@@ -2093,6 +2104,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(parsedReason, this.now(), swarmId);
+      this.schedules.pauseSwarm(swarmId, this.nowMs());
       return this.getSwarm(swarmId);
     });
   }
@@ -2112,6 +2124,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(parsedReason, this.now(), swarmId);
+      this.schedules.pauseSwarm(swarmId, this.nowMs());
       return this.getSwarm(swarmId);
     });
   }
@@ -2131,6 +2144,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(this.now(), swarmId);
+      this.schedules.resumeSwarm(swarmId, this.nowMs());
       if (options.open_new_epoch) {
         return this.openNewEpoch(swarmId, options.extra_budget);
       }
@@ -2175,6 +2189,7 @@ export class SwarmStore {
            WHERE swarm_id = ?`,
         )
         .run(now, swarm.id);
+      this.schedules.deactivate(swarm.id, 'swarm_closed', Date.parse(now) || this.nowMs());
 
       return this.getSwarm(swarm.id);
     });

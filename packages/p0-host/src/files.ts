@@ -83,13 +83,48 @@ export type FileMutation = FileChange | FileReplacements | FileDelete;
 export interface ListOptions {
   pattern?: string;
   include_ignored?: boolean;
+  sort_by?: 'path' | 'mtime';
 }
+export interface SearchMatchEntry {
+  path: string;
+  line: number;
+  text: string;
+  before?: string[];
+  after?: string[];
+  count?: number;
+}
+export interface SearchContentResult {
+  matches: SearchMatchEntry[];
+  files_scanned: number;
+  truncated: boolean;
+  next_cursor: string | null;
+  external?: boolean;
+}
+export interface SearchFilesResult {
+  files: string[];
+  output_mode: 'files_with_matches';
+  files_scanned: number;
+  truncated: boolean;
+  next_cursor: string | null;
+  external?: boolean;
+}
+export interface SearchCountResult {
+  counts: Array<{ path: string; count: number }>;
+  total_matches: number;
+  output_mode: 'count';
+  files_scanned: number;
+  truncated: boolean;
+  next_cursor: string | null;
+  external?: boolean;
+}
+export type SearchResult = SearchContentResult | SearchFilesResult | SearchCountResult;
 export interface SearchOptions {
   path?: string;
   case_sensitive?: boolean;
   regex?: boolean;
   glob?: string;
   context_lines?: number;
+  output_mode?: 'content' | 'files_with_matches' | 'count';
   include_ignored?: boolean;
   cursor?: string;
 }
@@ -445,6 +480,59 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function lineNumberAtOffset(source: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+function occurrenceLineSummary(source: string, find: string, maxLines = 6): string {
+  const lines: number[] = [];
+  let pos = 0;
+  while (lines.length < maxLines) {
+    const idx = source.indexOf(find, pos);
+    if (idx < 0) break;
+    lines.push(lineNumberAtOffset(source, idx));
+    pos = idx + 1;
+  }
+  return lines.length > 0 ? ` (lines ${lines.join(', ')}${source.indexOf(find, pos) >= 0 ? ', …' : ''})` : '';
+}
+
+function closestLineHint(source: string, oldText: string): string {
+  const anchor = oldText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length >= 3);
+  if (!anchor) return '';
+  const collapsedAnchor = anchor.replace(/\s+/g, ' ');
+  const fileLines = source.split(/\r?\n/);
+  const exactTrimmed: Array<{ line: number; text: string }> = [];
+  const collapsedMatches: Array<{ line: number; text: string }> = [];
+  const partialMatches: Array<{ line: number; text: string }> = [];
+  const probe = collapsedAnchor.slice(0, Math.min(48, collapsedAnchor.length));
+  for (let i = 0; i < fileLines.length; i++) {
+    const raw = fileLines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed === anchor) {
+      exactTrimmed.push({ line: i + 1, text: raw });
+      if (exactTrimmed.length >= 2) break;
+    } else if (trimmed.replace(/\s+/g, ' ') === collapsedAnchor) {
+      if (collapsedMatches.length < 2) collapsedMatches.push({ line: i + 1, text: raw });
+    } else if (probe.length >= 6 && trimmed.includes(probe)) {
+      if (partialMatches.length < 2) partialMatches.push({ line: i + 1, text: raw });
+    }
+  }
+  const best = exactTrimmed.length > 0 ? exactTrimmed : collapsedMatches.length > 0 ? collapsedMatches : partialMatches;
+  if (!best.length) return '';
+  return (
+    ' Closest line(s): ' +
+    best.map((item) => `L${item.line}: ${JSON.stringify(item.text.slice(0, 140))}`).join('; ')
+  );
+}
+
 function applyLiteralReplacement(
   content: string,
   oldText: string,
@@ -460,9 +548,10 @@ function applyLiteralReplacement(
     }
     if (source.indexOf(find, first + 1) >= 0) {
       const occurrences = countOccurrences(source, find);
+      const lineHint = occurrenceLineSummary(source, find);
       fail(
         'INVALID_REQUEST',
-        `Literal old_text matched ${occurrences} times in ${filePath} (including overlaps). Add more surrounding context or set replace_all: true.`,
+        `Literal old_text matched ${occurrences} times in ${filePath}${lineHint} (including overlaps). Add more surrounding context or set replace_all: true.`,
       );
     }
     return {
@@ -492,9 +581,10 @@ function applyLiteralReplacement(
     }
   }
 
+  const hint = closestLineHint(content, oldText);
   fail(
     'VERSION_CONFLICT',
-    `The literal old_text no longer occurs in ${filePath} (file hash matched; check indentation or context).`,
+    `The literal old_text no longer occurs in ${filePath} (file hash matched; check indentation or context).${hint}`,
   );
 }
 
@@ -1491,6 +1581,24 @@ export class Files {
         }
       };
       await walk(directory, scope, rules.layers, 0);
+      if (options.sort_by === 'mtime') {
+        const withMtime = await mapBounded(found, 16, async (item) => {
+          try {
+            const st = await fs.lstat(path.join(this.root, item.path));
+            return { ...item, mtimeMs: st.mtimeMs };
+          } catch {
+            return { ...item, mtimeMs: 0 };
+          }
+        });
+        withMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
+        return {
+          entries: withMtime
+            .slice(offset, offset + limit)
+            .map(({ path: p, kind }) => ({ path: p, kind })),
+          next_offset: offset + limit < withMtime.length ? offset + limit : null,
+          ...(truncated ? { truncated: true } : {}),
+        };
+      }
       found.sort((a, b) => a.path.localeCompare(b.path));
       return {
         entries: found.slice(offset, offset + limit),
@@ -1517,18 +1625,27 @@ export class Files {
       if (!includeIgnored && rules.ignores(relative, isDir)) continue;
       candidates.push({ entry, relative, isDir });
     }
-    const accepted: Array<{ path: string; kind: 'file' | 'directory' }> = [];
-    const needed = offset + limit + 1;
+    const sortByMtime = options.sort_by === 'mtime';
+    const accepted: Array<{ path: string; kind: 'file' | 'directory'; mtimeMs: number }> = [];
+    const needed = sortByMtime ? MAX_SEARCH_FILES : offset + limit + 1;
     const LIST_STAT_CONCURRENCY = 16;
     for (let i = 0; i < candidates.length && accepted.length < needed; i += LIST_STAT_CONCURRENCY) {
       const batch = candidates.slice(i, i + LIST_STAT_CONCURRENCY);
       const checked = await Promise.all(
         batch.map(async (item) => {
-          if (item.isDir) return { path: item.relative, kind: 'directory' as const };
+          if (item.isDir) {
+            if (!sortByMtime) return { path: item.relative, kind: 'directory' as const, mtimeMs: 0 };
+            try {
+              const st = await fs.lstat(path.join(directory, item.entry.name));
+              return { path: item.relative, kind: 'directory' as const, mtimeMs: st.mtimeMs };
+            } catch {
+              return { path: item.relative, kind: 'directory' as const, mtimeMs: 0 };
+            }
+          }
           try {
             const st = await fs.lstat(path.join(directory, item.entry.name));
             if (st.nlink !== 1) return null;
-            return { path: item.relative, kind: 'file' as const };
+            return { path: item.relative, kind: 'file' as const, mtimeMs: st.mtimeMs };
           } catch {
             return null;
           }
@@ -1541,8 +1658,13 @@ export class Files {
         }
       }
     }
+    if (sortByMtime) {
+      accepted.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
+    }
     return {
-      entries: accepted.slice(offset, offset + limit),
+      entries: accepted
+        .slice(offset, offset + limit)
+        .map(({ path: p, kind }) => ({ path: p, kind })),
       next_offset: offset + limit < accepted.length ? offset + limit : null,
     };
   }
@@ -1600,6 +1722,25 @@ export class Files {
       }
     };
     await walk(dirAbs, '', 0);
+    if (options.sort_by === 'mtime') {
+      const withMtime = await mapBounded(entries, 16, async (item) => {
+        try {
+          const st = await fs.lstat(item.path);
+          return { ...item, mtimeMs: st.mtimeMs };
+        } catch {
+          return { ...item, mtimeMs: 0 };
+        }
+      });
+      withMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
+      return {
+        entries: withMtime
+          .slice(offset, offset + limit)
+          .map(({ path: p, kind }) => ({ path: p, kind })),
+        next_offset: offset + limit < withMtime.length ? offset + limit : null,
+        ...(truncated ? { truncated: true } : {}),
+        external: true,
+      };
+    }
     return {
       entries: entries.slice(offset, offset + limit),
       next_offset: offset + limit < entries.length ? offset + limit : null,
@@ -1637,7 +1778,8 @@ export class Files {
   ) {
     const caseSensitive = options.case_sensitive !== false;
     const isRegex = options.regex === true;
-    const contextLines = Math.max(0, Math.min(5, options.context_lines ?? 0));
+    const contextLines = Math.max(0, Math.min(20, options.context_lines ?? 0));
+    const outputMode = options.output_mode ?? 'content';
     const includeIgnored = options.include_ignored === true;
     const globMatcher = options.glob ? compileGlob(options.glob) : null;
     const matchLine = this.buildSearchMatcher(query, caseSensitive, isRegex);
@@ -1650,6 +1792,7 @@ export class Files {
         caseSensitive,
         isRegex,
         glob: options.glob ?? null,
+        ...(outputMode !== 'content' ? { outputMode } : {}),
         includeIgnored,
       }),
     );
@@ -1688,13 +1831,7 @@ export class Files {
         'base64url',
       );
 
-    type MatchEntry = {
-      path: string;
-      line: number;
-      text: string;
-      before?: string[];
-      after?: string[];
-    };
+    type MatchEntry = SearchMatchEntry;
     type OrderedMatch = { entry: MatchEntry; rel: string };
     const matches: OrderedMatch[] = [];
     let scanned = 0;
@@ -1737,6 +1874,29 @@ export class Files {
       totalBytes += bytes.length;
       const fileMatches: MatchEntry[] = [];
       const lines = content.split(/\r?\n/);
+      if (outputMode === 'files_with_matches') {
+        for (let i = minLine; i < lines.length; i++) {
+          if (matchLine(lines[i])) {
+            fileMatches.push({ path: displayPath, line: i + 1, text: '' });
+            break;
+          }
+        }
+        return fileMatches;
+      }
+      if (outputMode === 'count') {
+        let count = 0;
+        let firstLine = 0;
+        for (let i = minLine; i < lines.length; i++) {
+          if (matchLine(lines[i])) {
+            if (count === 0) firstLine = i + 1;
+            count++;
+          }
+        }
+        if (count > 0) {
+          fileMatches.push({ path: displayPath, line: firstLine, text: '', count });
+        }
+        return fileMatches;
+      }
       for (let i = minLine; i < lines.length; i++) {
         const value = lines[i];
         if (!matchLine(value)) continue;
@@ -1765,6 +1925,27 @@ export class Files {
       const limitedSingle = singleMatches.slice(0, limit);
       const singleTruncated = truncated || singleMatches.length > limit;
       const lastSingle = limitedSingle.at(-1);
+      if (outputMode === 'files_with_matches') {
+        return {
+          files: limitedSingle.map((item) => item.path),
+          output_mode: 'files_with_matches' as const,
+          files_scanned: scanned,
+          truncated: singleTruncated,
+          next_cursor: null,
+          ...(isExternal ? { external: true } : {}),
+        };
+      }
+      if (outputMode === 'count') {
+        return {
+          counts: limitedSingle.map((item) => ({ path: item.path, count: item.count ?? 1 })),
+          total_matches: limitedSingle.reduce((sum, item) => sum + (item.count ?? 1), 0),
+          output_mode: 'count' as const,
+          files_scanned: scanned,
+          truncated: singleTruncated,
+          next_cursor: null,
+          ...(isExternal ? { external: true } : {}),
+        };
+      }
       return {
         matches: limitedSingle,
         files_scanned: scanned,
@@ -1961,11 +2142,38 @@ export class Files {
     const last = limited.at(-1);
     const nextCursor = isTruncated
       ? last
-        ? encodeCursor(last.rel, last.entry.line)
+        ? encodeCursor(
+            last.rel,
+            outputMode === 'content' ? last.entry.line : Number.MAX_SAFE_INTEGER,
+          )
         : lastCompletedRel !== null
           ? encodeCursor(lastCompletedRel, Number.MAX_SAFE_INTEGER)
           : null
       : null;
+    if (outputMode === 'files_with_matches') {
+      return {
+        files: limited.map((item) => item.entry.path),
+        output_mode: 'files_with_matches' as const,
+        files_scanned: scanned,
+        truncated: isTruncated,
+        next_cursor: nextCursor,
+        ...(isExternal ? { external: true } : {}),
+      };
+    }
+    if (outputMode === 'count') {
+      return {
+        counts: limited.map((item) => ({
+          path: item.entry.path,
+          count: item.entry.count ?? 1,
+        })),
+        total_matches: limited.reduce((sum, item) => sum + (item.entry.count ?? 1), 0),
+        output_mode: 'count' as const,
+        files_scanned: scanned,
+        truncated: isTruncated,
+        next_cursor: nextCursor,
+        ...(isExternal ? { external: true } : {}),
+      };
+    }
     return {
       matches: limited.map((item) => item.entry),
       files_scanned: scanned,
@@ -1975,7 +2183,23 @@ export class Files {
     };
   }
 
-  async search(query: string, limit: number, options: SearchOptions = {}) {
+  async search(
+    query: string,
+    limit: number,
+    options: SearchOptions & { output_mode: 'files_with_matches' },
+  ): Promise<SearchFilesResult>;
+  async search(
+    query: string,
+    limit: number,
+    options: SearchOptions & { output_mode: 'count' },
+  ): Promise<SearchCountResult>;
+  async search(
+    query: string,
+    limit: number,
+    options?: Omit<SearchOptions, 'output_mode'> & { output_mode?: 'content' },
+  ): Promise<SearchContentResult>;
+  async search(query: string, limit: number, options?: SearchOptions): Promise<SearchResult>;
+  async search(query: string, limit: number, options: SearchOptions = {}): Promise<SearchResult> {
     const scope = options.path ? relativePath(options.path, true) : '';
     const baseAbs = await this.resolve(scope, false, true);
     const stat = await fs.stat(baseAbs);
@@ -1988,8 +2212,32 @@ export class Files {
     input: string,
     query: string,
     limit: number,
+    options: SearchOptions & ExternalAccessOptions & { output_mode: 'files_with_matches' },
+  ): Promise<SearchFilesResult>;
+  async searchExternal(
+    input: string,
+    query: string,
+    limit: number,
+    options: SearchOptions & ExternalAccessOptions & { output_mode: 'count' },
+  ): Promise<SearchCountResult>;
+  async searchExternal(
+    input: string,
+    query: string,
+    limit: number,
+    options?: Omit<SearchOptions, 'output_mode'> & ExternalAccessOptions & { output_mode?: 'content' },
+  ): Promise<SearchContentResult>;
+  async searchExternal(
+    input: string,
+    query: string,
+    limit: number,
+    options?: SearchOptions & ExternalAccessOptions,
+  ): Promise<SearchResult>;
+  async searchExternal(
+    input: string,
+    query: string,
+    limit: number,
     options: SearchOptions & ExternalAccessOptions = {},
-  ) {
+  ): Promise<SearchResult> {
     const baseAbs = await this.resolveExternal(input, options);
     const stat = await fs.stat(baseAbs);
     if (!stat.isFile() && !stat.isDirectory())

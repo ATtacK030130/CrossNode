@@ -33,6 +33,22 @@
   color: var(--ink);
 }
 
+.ctx-pct[data-over='1'] {
+  color: var(--brick);
+}
+
+.ctx-window-note,
+.ctx-live-note {
+  margin: -4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.ctx-live-note {
+  color: var(--ink-2);
+}
+
 .ctx-breakdown[data-variant='popover'] .ctx-pct {
   font-size: 17px;
 }

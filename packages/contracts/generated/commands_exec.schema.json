@@ -45,7 +45,7 @@
       "default": 0,
       "type": "integer",
       "minimum": 0,
-      "maximum": 30000
+      "maximum": 600000
     },
     "idempotency_key": {
       "type": "string",

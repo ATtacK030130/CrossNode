@@ -57,7 +57,10 @@ function keyboardAnchor(element: HTMLElement) {
   );
 }
 
-function buildSpec(options: SwarmMemberMenuOptions, origin: HTMLElement | null): ContextMenuSpec {
+function buildSpec(
+  options: SwarmMemberMenuOptions,
+  origin: HTMLElement | null,
+): ContextMenuSpec {
   const {
     member,
     open,
@@ -111,7 +114,7 @@ function buildSpec(options: SwarmMemberMenuOptions, origin: HTMLElement | null):
     ? {
         id: 'chat',
         label: tr('打开对话', 'Open conversation'),
-        icon: <Icon name='agents' size={15} />,
+        icon: <Icon name='sideQuestion' size={15} />,
         onSelect: onOpenChat,
       }
     : null;
@@ -119,7 +122,7 @@ function buildSpec(options: SwarmMemberMenuOptions, origin: HTMLElement | null):
     ? {
         id: 'switch-model',
         label: tr('切换模型', 'Switch model'),
-        icon: <Icon name='laptop' size={15} />,
+        icon: <Icon name='nodes' size={15} />,
         onSelect: onSwitchModel,
       }
     : null;
@@ -141,11 +144,21 @@ function buildSpec(options: SwarmMemberMenuOptions, origin: HTMLElement | null):
         label: tr('移除成员', 'Remove member'),
         icon: <Icon name='trash' size={15} />,
         danger: true,
-        description: tr(
-          '它的本轮会被中止，未合并的改动按工作树规则处理。',
-          'Its turn is stopped and its unmerged work follows the worktree rules.',
-        ),
-        onSelect: onRemove,
+        // Destructive confirmation lives in a native submenu so there is no menu-reopen flicker
+        // and keyboard users can confirm with → / Enter or back out with ← / Esc.
+        submenu: [
+          {
+            id: 'remove-confirm',
+            label: tr('确认移除', 'Confirm removal'),
+            icon: <Icon name='trash' size={15} />,
+            danger: true,
+            description: tr(
+              '它的本轮会被中止，未合并的改动按工作树规则处理。',
+              'Its turn is stopped and its unmerged work follows the worktree rules.',
+            ),
+            onSelect: onRemove,
+          },
+        ],
       }
     : null;
 

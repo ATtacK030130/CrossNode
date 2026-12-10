@@ -16,7 +16,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openSqliteDatabase } from '../../platform/src/sqlite.ts';
 import { readRemoteBundleBytes } from '../../platform/src/protected-runtime.ts';
 import { buildBackendCapabilities } from './backend-capabilities.ts';
-import { dispatchManagementProcedure } from './backend-dispatch.ts';
+import { dispatchManagementProcedure, installOpenSwarmConversationRouter } from './backend-dispatch.ts';
 import { dispatchProjectProcedure } from './backend-dispatch-project.ts';
 import { materializeAntigravityFork } from './antigravity-eager-fork.ts';
 import { Host } from '../../p0-host/src/host.ts';
@@ -1252,6 +1252,7 @@ export class Backend {
     });
     this.swarmStore = new SwarmStore(this.db);
     this.swarmService = new SwarmService(this.db, this.swarmStore, {
+      refreshDshConfiguration: (profileId) => this.refreshOwnerDshConfiguration(profileId),
       host: (projectId) => this.requireOpen(projectId),
       profiles: this.agentProfiles,
       sessions: this.sessions,
@@ -1695,6 +1696,8 @@ export class Backend {
       !this.conversationPermissionChanges.has(id) &&
       !this.conversationForksInFlight.has(id) &&
       this.conversationGoals.canAutoResume(id);
+    // Queued inputs and server continuations follow the same open-Swarm route as owner sends.
+    installOpenSwarmConversationRouter(this);
     this.conversations.canAcceptInput = (id) =>
       !this.closing &&
       !this.updates.gated &&
@@ -3810,9 +3813,10 @@ export class Backend {
       await host.listen();
       this.revokeUncertainSessions(host);
       await this.pruneRevokedGrants(host);
-      void this.swarmService.recoverProject(id).catch(() => {});
       this.bindResources(host);
       this.hosts.set(id, host);
+      // Swarm crash recovery resolves this project's Host, so it runs only once it is registered.
+      void this.swarmService.recoverProject(id).catch(() => {});
       this.closedPendingSummaryCache.delete(id);
       await this.refreshBridges(host);
       return host;

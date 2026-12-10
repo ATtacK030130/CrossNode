@@ -97,9 +97,14 @@ export function Cm6Editor({ value, language, readOnly = false, onChange, onSave,
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const initial = valueRef.current;
+    // CodeMirror joins lines with "\n" by default, which would silently turn a whole CRLF file
+    // into LF on the first keystroke. Keep CRLF files CRLF (mixed files keep the default).
+    const crlfOnly = initial.includes('\r\n') && !/(^|[^\r])\n/.test(initial);
     const state = EditorState.create({
-      doc: valueRef.current,
+      doc: initial,
       extensions: [
+        ...(crlfOnly ? [EditorState.lineSeparator.of('\r\n')] : []),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),

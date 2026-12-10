@@ -49,6 +49,20 @@ export function runtimeSettings(profile: AgentProfile): RuntimeSettings {
   });
 }
 
+/**
+ * Strip session-only runtime controls (`swarm`, `auto_compact`) before validating a frozen
+ * session snapshot against strict `catalogProfileSchema` / `agentProfileSchema`.
+ */
+export function catalogProfileRuntimeFields(runtime: unknown): Record<string, unknown> {
+  if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime)) return {};
+  const {
+    swarm: _swarm,
+    auto_compact: _autoCompact,
+    ...profileRuntime
+  } = runtime as Record<string, unknown>;
+  return profileRuntime;
+}
+
 /** Credential names are references on the runtime node, never values sent between nodes. */
 /** Keep Node-based CLIs on the same selected runtime without editing the user's shell profile. */
 export function nodeChildEnvironment(

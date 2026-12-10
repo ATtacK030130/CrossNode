@@ -1,5 +1,6 @@
-import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
+import type { DashboardCacheReading, DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
+import { getLocale, t as tr } from './lib-i18n.ts';
 
 type MetricSource = Pick<DashboardSnapshot, 'session_id' | 'context_continuity' | 'model'>;
 /** Provenance stays beside the displayed sample, including while metadata is temporarily absent. */
@@ -164,14 +165,228 @@ export function mergeDashboardReading(previous: DashboardReading | undefined, in
       stale: next.stale || inherited,
     };
   }
+  let cache = incoming.cache;
+  const incomingHasCache =
+    cache !== undefined &&
+    (finite(cache.last_turn.hit_rate_percent) || finite(cache.session.hit_rate_percent));
+  const previousHasCache =
+    previous.cache !== undefined &&
+    (finite(previous.cache.last_turn.hit_rate_percent) || finite(previous.cache.session.hit_rate_percent));
+  if (
+    !incomingHasCache &&
+    previousHasCache &&
+    sameContext(oldContextSource, incoming) &&
+    incoming.context.reason !== 'model_changed' &&
+    incoming.context.reason !== 'compacted'
+  ) {
+    cache = { ...previous.cache!, stale: true };
+  }
+
   return { ...incoming,
     provider: incoming.provider ?? previous.provider,
     agent_profile_id: incoming.agent_profile_id ?? previous.agent_profile_id,
     model: incoming.model ?? previous.model,
+    ...(cache !== undefined ? { cache } : {}),
     context, speed, quota, metric_sources: sources,
   };
 }
 
 export function staleDashboardReading(value: DashboardReading): DashboardReading {
-  return { ...value, context: { ...value.context, stale: true }, speed: { ...value.speed, stale: true }, quota: { ...value.quota, stale: true } };
+  return {
+    ...value,
+    context: { ...value.context, stale: true },
+    speed: { ...value.speed, stale: true },
+    quota: { ...value.quota, stale: true },
+    ...(value.cache ? { cache: { ...value.cache, stale: true } } : {}),
+  };
+}
+
+function fmtNumber(value: number, digits = 1): string {
+  return new Intl.NumberFormat(getLocale(), { maximumFractionDigits: digits }).format(value);
+}
+
+function fmtTokens(value: number | null | undefined): string {
+  if (!finite(value)) return '—';
+  return value >= 1_000_000
+    ? `${fmtNumber(value / 1_000_000, 2)}M`
+    : `${fmtNumber(value / 1000)}K`;
+}
+
+export function formatQuotaRetryAfter(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  if (seconds < 60) return tr(`${seconds} 秒`, `${seconds}s`);
+  const minutes = Math.ceil(seconds / 60);
+  return tr(`${minutes} 分钟`, `${minutes}m`);
+}
+
+export interface QuotaRefreshFeedback {
+  tone: 'busy' | 'warn' | 'bad' | 'idle';
+  badge?: string;
+  note?: string;
+}
+
+export function describeQuotaRefreshOutcome(
+  quota: DashboardSnapshot['quota'] | undefined,
+): QuotaRefreshFeedback {
+  if (!quota) return { tone: 'idle' };
+  const queued = !!quota.queued && !!quota.refreshing;
+  const retryMs =
+    typeof quota.retry_after_ms === 'number' &&
+    Number.isFinite(quota.retry_after_ms) &&
+    quota.retry_after_ms > 0
+      ? quota.retry_after_ms
+      : null;
+  if (queued) {
+    return {
+      tone: 'busy',
+      badge: tr('排队中', 'Queued'),
+      note: tr(
+        '正在排队等待同节点额度探针，完成后自动更新。',
+        'Queued behind another probe on this node; updates automatically.',
+      ),
+    };
+  }
+  switch (quota.refresh_outcome) {
+    case 'pending':
+      return {
+        tone: 'busy',
+        badge: tr('后台更新中', 'Updating'),
+        note: tr(
+          '刷新耗时较长，正在后台继续获取，完成后自动更新。',
+          'Refresh is still running in the background; updates automatically.',
+        ),
+      };
+    case 'cooldown':
+      return {
+        tone: 'warn',
+        badge: tr('冷却中', 'Cooldown'),
+        note: retryMs
+          ? tr(
+              `刷新冷却中，约 ${formatQuotaRetryAfter(retryMs)} 后可再次刷新。`,
+              `On refresh cooldown; try again in about ${formatQuotaRetryAfter(retryMs)}.`,
+            )
+          : tr('刚刚已刷新过，请稍后再试。', 'Refreshed moments ago; try again shortly.'),
+      };
+    case 'rate_limited':
+      return {
+        tone: 'warn',
+        badge: tr('查询受限', 'Rate limited'),
+        note: retryMs
+          ? tr(
+              `额度查询受限，约 ${formatQuotaRetryAfter(retryMs)} 后重试。`,
+              `Quota lookup rate-limited; retry in about ${formatQuotaRetryAfter(retryMs)}.`,
+            )
+          : tr('额度查询暂时受限，请稍后再试。', 'Quota lookup is temporarily rate-limited.'),
+      };
+    case 'failed':
+      return {
+        tone: 'bad',
+        note: tr('本次额度刷新失败，已保留上次读数。', 'Quota refresh failed; keeping the last reading.'),
+      };
+    default:
+      return { tone: 'idle' };
+  }
+}
+
+export interface DashboardCacheSummary {
+  hasValue: boolean;
+  lastTurnPercent: number | null;
+  sessionPercent: number | null;
+  displayPercent: number | null;
+  compactText: string;
+  compactLabel: string;
+  level: 'good' | 'mid' | 'low' | 'unknown';
+  tooltip: string;
+  stale: boolean;
+  reading?: DashboardCacheReading;
+}
+
+export function summarizeDashboardCache(
+  cache: DashboardCacheReading | undefined,
+): DashboardCacheSummary {
+  const lastTurnPercent = finite(cache?.last_turn.hit_rate_percent)
+    ? Math.min(100, Math.max(0, cache!.last_turn.hit_rate_percent!))
+    : null;
+  const sessionPercent = finite(cache?.session.hit_rate_percent)
+    ? Math.min(100, Math.max(0, cache!.session.hit_rate_percent!))
+    : null;
+  const displayPercent = lastTurnPercent ?? sessionPercent;
+  const hasValue = displayPercent !== null;
+  const compactText = hasValue ? `${fmtNumber(displayPercent, 0)}%` : '—';
+  const compactLabel = hasValue ? tr(`缓存 ${compactText}`, `Cache ${compactText}`) : '';
+  const level: DashboardCacheSummary['level'] =
+    displayPercent === null
+      ? 'unknown'
+      : displayPercent >= 70
+        ? 'good'
+        : displayPercent >= 30
+          ? 'mid'
+          : 'low';
+  const parts: string[] = [];
+  if (cache && lastTurnPercent !== null) {
+    parts.push(
+      tr(
+        `本轮缓存命中 ${fmtNumber(lastTurnPercent, 0)}%（读 ${fmtTokens(cache.last_turn.cache_read_tokens)} / 写 ${fmtTokens(cache.last_turn.cache_write_tokens)} / 新 ${fmtTokens(cache.last_turn.input_tokens)}）`,
+        `This turn ${fmtNumber(lastTurnPercent, 0)}% (read ${fmtTokens(cache.last_turn.cache_read_tokens)} / write ${fmtTokens(cache.last_turn.cache_write_tokens)} / new ${fmtTokens(cache.last_turn.input_tokens)})`,
+      ),
+    );
+  }
+  if (cache && sessionPercent !== null) {
+    parts.push(
+      tr(
+        `本段上下文累计 ${fmtNumber(sessionPercent, 0)}%（${cache.session.calls} 次调用）`,
+        `Session ${fmtNumber(sessionPercent, 0)}% (${cache.session.calls} calls)`,
+      ),
+    );
+  }
+  return {
+    hasValue,
+    lastTurnPercent,
+    sessionPercent,
+    displayPercent,
+    compactText,
+    compactLabel,
+    level,
+    tooltip: parts.join(' · '),
+    stale: Boolean(cache?.stale),
+    reading: cache,
+  };
+}
+
+/**
+ * Effective denominator for context usage percentages: when an auto-compact threshold smaller
+ * than the raw model window is active (e.g. 600K on a 1M model), percentages and bars measure
+ * progress against that active threshold so the user sees how close compaction is.
+ */
+export function resolveEffectiveContextLimit(
+  windowTokens: number | null | undefined,
+  autoCompact?: { mode: 'default' | 'off' | 'window'; window_tokens?: number | null } | null,
+  breakdownAutoCompact?: { enabled: boolean; threshold_tokens: number | null; source: 'native' | 'host' } | null,
+): { modelWindow: number | null; effectiveLimit: number | null; thresholdApplied: boolean } {
+  const modelWindow =
+    typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0
+      ? Math.floor(windowTokens)
+      : null;
+  let candidateThreshold: number | null = null;
+  if (autoCompact?.mode === 'off' || autoCompact?.mode === 'default') {
+    candidateThreshold = null;
+  } else if (
+    autoCompact?.mode === 'window' &&
+    typeof autoCompact.window_tokens === 'number' &&
+    Number.isFinite(autoCompact.window_tokens) &&
+    autoCompact.window_tokens > 0
+  ) {
+    candidateThreshold = Math.floor(autoCompact.window_tokens);
+  } else if (
+    breakdownAutoCompact?.enabled &&
+    typeof breakdownAutoCompact.threshold_tokens === 'number' &&
+    Number.isFinite(breakdownAutoCompact.threshold_tokens) &&
+    breakdownAutoCompact.threshold_tokens > 0
+  ) {
+    candidateThreshold = Math.floor(breakdownAutoCompact.threshold_tokens);
+  }
+  if (candidateThreshold !== null && (modelWindow === null || candidateThreshold < modelWindow)) {
+    return { modelWindow, effectiveLimit: candidateThreshold, thresholdApplied: true };
+  }
+  return { modelWindow, effectiveLimit: modelWindow, thresholdApplied: false };
 }

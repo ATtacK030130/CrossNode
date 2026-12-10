@@ -14,12 +14,14 @@ import {
 } from './lib-swarm.ts';
 import { Avatar } from './ui-avatar.tsx';
 import {
+  DashboardCacheSection,
   DashboardContextSection,
   DashboardQuotaSection,
   DashboardSpeedSection,
   useDashboardDerived,
   type DashboardQuotaStatus,
 } from './ui-dashboard-sections.tsx';
+import { bumpQuotaSignal, useQuotaTick } from './lib-store.ts';
 import { Icon } from './ui-icons.tsx';
 import { Button, ErrorNote, Loading } from './ui-kit.tsx';
 import './styles-swarm-member-telemetry.css';
@@ -101,13 +103,41 @@ export function SwarmMemberTelemetryPopover({
   const [now, setNow] = useState(() => Date.now());
   const [quotaBusy, setQuotaBusy] = useState(false);
   const [quotaError, setQuotaError] = useState<string | undefined>(undefined);
+  const [quotaOverride, setQuotaOverride] = useState<DashboardSnapshot['quota'] | undefined>(undefined);
+  const quotaTick = useQuotaTick(projectId);
+  const openedOnceRef = useRef(false);
 
   const params = { project_id: projectId, swarm_id: swarmId, swarm_member_name: memberName };
   const snapshot = useResource<DashboardSnapshot>(
     enabled ? `swarm-member-telemetry:${projectId}:${swarmId}:${memberName}` : null,
-    (signal) => read('dashboard.get', params, signal),
+    (signal) => {
+      const firstOpen = !openedOnceRef.current;
+      openedOnceRef.current = true;
+      return read(
+        'dashboard.get',
+        firstOpen ? { ...params, trigger: 'popover_open' } : params,
+        signal,
+      );
+    },
   );
-  const data = snapshot.data;
+  const data = snapshot.data
+    ? quotaOverride
+      ? { ...snapshot.data, quota: quotaOverride }
+      : snapshot.data
+    : undefined;
+
+  useEffect(() => {
+    if (snapshot.data && !snapshot.data.quota.refreshing) {
+      setQuotaOverride(undefined);
+    }
+  }, [snapshot.data]);
+
+  const lastQuotaTickRef = useRef(quotaTick);
+  useEffect(() => {
+    if (quotaTick === lastQuotaTickRef.current) return;
+    lastQuotaTickRef.current = quotaTick;
+    if (enabled) snapshot.reload();
+  }, [quotaTick, enabled, snapshot]);
 
   // A tick that lands while a read is still in flight would only queue work behind it.
   const loadingRef = useRef(false);
@@ -181,7 +211,15 @@ export function SwarmMemberTelemetryPopover({
     setQuotaError(undefined);
     void (async () => {
       try {
-        await read('dashboard.quota.refresh', params);
+        const refreshed = await read('dashboard.quota.refresh', params);
+        setQuotaOverride(refreshed.quota);
+        if (
+          refreshed.quota.refresh_outcome === 'refreshed' ||
+          refreshed.quota.refresh_outcome === 'joined' ||
+          (!refreshed.quota.refresh_outcome && refreshed.quota.status === 'available')
+        ) {
+          bumpQuotaSignal(projectId);
+        }
         snapshot.reload();
       } catch {
         setQuotaError(tr('刷新额度失败', 'Could not refresh the allowance'));
@@ -269,7 +307,7 @@ export function SwarmMemberTelemetryPopover({
             ) : null}
             {data ? (
               <div className='dashboard-panel-body'>
-                <DashboardContextSection derived={derived} />
+                <DashboardContextSection derived={derived} compactOnly />
                 {derived.showQuota ? (
                   <DashboardQuotaSection
                     derived={derived}
@@ -277,6 +315,7 @@ export function SwarmMemberTelemetryPopover({
                     onRefresh={refreshQuota}
                   />
                 ) : null}
+                <DashboardCacheSection derived={derived} />
                 <DashboardSpeedSection derived={derived} />
               </div>
             ) : null}

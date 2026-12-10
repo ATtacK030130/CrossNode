@@ -251,6 +251,21 @@ export interface CodexRuntime {
   close(): Promise<void>;
 }
 
+export function codexDeveloperInstructions(options: {
+  nativeControls?: NativeControls;
+  swarm?: SwarmRuntimeControls;
+}): string {
+  return (
+    (options.nativeControls
+      ? 'Native tools operate on the Agent host; Crossnode tools operate on the execution node from workspace_info (which may be a different machine). When agent_cwd_is_workspace is false, this process cwd is an isolated runtime directory: always use Crossnode tools (files_list, files_search, files_read, changes_apply, commands_exec) for the project instead of searching the Agent host, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots. '
+      : 'All project files and commands belong to the Crossnode execution node. Use Crossnode tools exclusively for project work. ') +
+    (options.swarm?.unattended
+      ? 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. '
+      : 'Use request_user_input for choices or typed answers. ') +
+    contextPolicy
+  );
+}
+
 /** One app-server and native thread; execution grants and output belong to individual turns. */
 export async function createCodexRuntime(options: CodexRuntimeOptions): Promise<CodexRuntime> {
   return createRuntime(options, false);
@@ -372,12 +387,10 @@ async function createRuntime(
   let configuring = false;
   let configurationReading: Promise<CodexConfigurationEvidence | undefined> | undefined;
   let configurationRead: Promise<Record<string,any>> | undefined;
-  const developerInstructions =
-    (options.nativeControls
-      ? 'Native tools operate on the Agent host; Crossnode tools operate on the execution node from workspace_info (which may be a different machine). When agent_cwd_is_workspace is false, this process cwd is an isolated runtime directory: always use Crossnode tools (files_list, files_search, files_read, changes_apply, commands_exec) for the project instead of searching the Agent host, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots. '
-      : 'All project files and commands belong to the Crossnode execution node. Use Crossnode tools exclusively for project work. ') +
-    'Use request_user_input for choices or typed answers. ' +
-    contextPolicy;
+  const developerInstructions = codexDeveloperInstructions({
+    nativeControls: options.nativeControls,
+    swarm: options.swarm,
+  });
   const capabilities = (signal?: AbortSignal) =>
     codexSessionCapabilities({ ...options, env: environment, signal });
   let modePresets: Promise<Record<string, any>[]> | undefined;

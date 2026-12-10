@@ -46,7 +46,7 @@ test('opening a conversation starts a non-blocking quota read without needing a 
   assert.equal((await service.get(profile,base())).quota.windows[0].used_percent,20);
 });
 
-test('manual quota refresh has a short shared cooldown and can retry before the automatic 429 deadline',async t=>{
+test('manual quota refresh has a short shared cooldown and never retries inside a provider 429 deadline',async t=>{
   const db=new DatabaseSync(':memory:');let now=Date.now(),calls=0;let next=result(now);
   const service=new DashboardQuotas(db,{} as Nodes,async()=>{calls++;return next},()=>now);
   t.after(async()=>{await service.close();db.close()});
@@ -59,12 +59,18 @@ test('manual quota refresh has a short shared cooldown and can retry before the 
   const oldObserved=limited.quota.observed_at;
   now+=5000;assert.equal((await service.get(profile,base())).quota.observed_at,oldObserved);
   assert.equal(calls,3,'automatic polling still waits for a server Retry-After');
-  await service.get(profile,base(),true);assert.equal(calls,4,'manual refresh sends a new request despite Retry-After');
-  next=result(now,0);
-  assert.equal((await service.get(profile,base(),true)).quota.windows[0].used_percent,12);
+  const refused=await service.get(profile,base(),true);
+  assert.equal(calls,3,'a manual click never turns a 429 into another request');
+  assert.equal(refused.quota.refresh_outcome,'rate_limited');
+  assert.ok((refused.quota.retry_after_ms??0)>100000&&(refused.quota.retry_after_ms??0)<=120000);
+  now+=120000;next=result(now,0);
+  const recovered=await service.get(profile,base(),true);
+  assert.equal(calls,4);assert.equal(recovered.quota.windows[0].used_percent,0);
+  assert.equal(recovered.quota.refresh_outcome,'refreshed');
+  const cooling=await service.get(profile,base(),true);
   assert.equal(calls,4,'rapid repeated clicks do not hit the endpoint again');
-  now+=5000;assert.equal((await service.get(profile,base(),true)).quota.windows[0].used_percent,0);
-  assert.equal(calls,5);
+  assert.equal(cooling.quota.refresh_outcome,'cooldown');
+  assert.ok((cooling.quota.retry_after_ms??0)>0&&(cooling.quota.retry_after_ms??0)<=5000);
 });
 
 test('manual refresh joins an in-flight source and returns its result instead of duplicating it', async t => {
@@ -157,7 +163,7 @@ test('all providers retain the last reading when a refresh cannot report an acco
     t.after(async () => { await service.close(); db.close(); });
     const initial = await service.get(selected, snapshot, true);
     for (const reason of ['read_failed', 'auth_required', 'reader_unavailable'] as const) {
-      now += 11000;
+      now += 61000; // past every provider's manual cooldown (Claude: 60s)
       next = { ...next, update: { version: 1, provider, observed_at: new Date(now).toISOString(),
         quota: { status: reason === 'auth_required' ? 'unavailable' : 'error', reason, windows: [] } } };
       const failed = await service.get(selected, snapshot, true);
@@ -173,7 +179,7 @@ test('all providers retain the last reading when a refresh cannot report an acco
     const reopened = new DashboardQuotas(db, {} as Nodes, async () => next, () => now);
     t.after(() => reopened.close());
     assert.equal((await reopened.get(selected, snapshot)).quota.windows[0].used_percent, 12);
-    now += 11000;
+    now += 61000; // past every provider's manual cooldown (Claude: 60s)
     next = { ...result(now, 0), update: { ...result(now, 0).update, provider,
       quota: { ...result(now, 0).update.quota, account_key: 'account-a' } } };
     const fresh = await reopened.get(selected, snapshot, true);
@@ -189,7 +195,7 @@ test('a confirmed different account never inherits the previous account reading'
   const service = new DashboardQuotas(db, {} as Nodes, async () => next, () => now);
   t.after(async () => { await service.close(); db.close(); });
   const initial = await service.get(profile, base(), true);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = { ...result(now), update: { ...result(now).update,
     quota: { status: 'error', reason: 'read_failed', account_key: 'account-b', windows: [] } } };
   const changed = await service.get(profile, base(), true);
@@ -209,7 +215,7 @@ test('only confirmed unsupported Codex quota clears both cached and native subsc
       const first = await service.get(selected, native, true);
       assert.equal(first.quota.windows[0].used_percent, 12);
 
-      now += 11000;
+      now += 61000; // past every provider's manual cooldown (Claude: 60s)
       next = { source: provider === 'codex' ? 'codex_app_server' : 'unavailable', model_called: false, update: {
         version: 1, provider, observed_at: new Date(now).toISOString(),
         quota: { status: 'unavailable', reason, windows: [] },
@@ -225,7 +231,7 @@ test('only confirmed unsupported Codex quota clears both cached and native subsc
       const cached = await service.get(selected, { ...base(), provider });
       assert.equal(cached.quota.windows.length, provider === 'codex' ? 0 : 1, `${provider}/${reason} cached`);
 
-      now += 11000;
+      now += 61000; // past every provider's manual cooldown (Claude: 60s)
       next = { ...result(now, 0), update: { ...result(now, 0).update, provider } };
       assert.equal((await service.get(selected, native, true)).quota.windows[0].used_percent, 0,
         'new supported quota resumes normally');
@@ -242,7 +248,7 @@ test('an unsupported standalone Codex reader cannot invalidate cached or native 
     const service = new DashboardQuotas(db, {} as Nodes, async () => next, () => now);
     t.after(async () => { await service.close(); db.close(); });
     await service.get(selected, native, true);
-    now += 11000;
+    now += 61000; // past every provider's manual cooldown (Claude: 60s)
     next = { source: 'unavailable', model_called: false, update: {
       version: 1, provider: 'codex', observed_at: new Date(now).toISOString(),
       quota: { status: 'unavailable', reason, windows: [] },
@@ -354,11 +360,11 @@ test('partial account and native readings retain omitted windows, accept zero an
   const service = new DashboardQuotas(db, {} as Nodes, async () => { calls++; return next; }, () => now);
   t.after(async () => { await service.close(); db.close(); });
   await service.get(profile, base(), true);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = result(now, 0);
   const partial = await service.get(profile, base(), true);
   assert.deepEqual(partial.quota.windows.map(window => window.used_percent), [0, 42]);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = { ...result(now), retry_after_ms: 120000, update: { ...result(now).update,
     quota: { status: 'error', reason: 'rate_limited', windows: [] } } };
   await service.get(profile, base(), true);
@@ -366,7 +372,7 @@ test('partial account and native readings retain omitted windows, accept zero an
   native.quota.windows[0].used_percent = 8;
   const updated = await service.get(profile, native);
   assert.deepEqual(updated.quota.windows.map(window => window.used_percent), [8, 42]);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   const held = await service.get(profile, base());
   assert.deepEqual(held.quota.windows.map(window => window.used_percent), [8, 42]);
   assert.equal(calls, 3, 'native updates must not defeat the upstream Retry-After');
@@ -377,11 +383,11 @@ test('an available response with no numeric quota cannot erase the last reading'
   const service = new DashboardQuotas(db, {} as Nodes, async () => next, () => now);
   t.after(async () => { await service.close(); db.close(); });
   await service.get(profile, base(), true);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = { ...result(now), update: { ...result(now).update,
     quota: { status: 'available', windows: [{ id: '5h', unit: 'percent', used_percent: null }] } } };
   assert.equal((await service.get(profile, base(), true)).quota.windows[0].used_percent, 12);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next.update.quota.windows = [];
   assert.equal((await service.get(profile, base(), true)).quota.windows[0].used_percent, 12);
 });
@@ -392,14 +398,14 @@ test('a changed quota representation replaces the previous reading, including re
   const service = new DashboardQuotas(db, {} as Nodes, async () => next, () => now);
   t.after(async () => { await service.close(); db.close(); });
   await service.get(profile, base(), true);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = { ...result(now), update: { ...result(now).update,
     quota: { status: 'available', windows: [{ id: '5h', unit: 'percent', remaining: 0 }] } } };
   const remaining = (await service.get(profile, base(), true)).quota.windows[0];
   assert.equal(remaining.remaining, 0);
   assert.equal(remaining.used_percent, undefined);
   assert.equal(remaining.limit, 100);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = result(now, 0);
   const used = (await service.get(profile, base(), true)).quota.windows[0];
   assert.equal(used.used_percent, 0);
@@ -416,11 +422,11 @@ test('capacity-only windows do not invent usage or reuse readings from a differe
   const empty = await service.get(profile, base(), true);
   assert.equal(empty.quota.status, 'unavailable');
   assert.deepEqual(empty.quota.windows, []);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = result(now, 12);
   next.update.quota.windows[0].scope = 'model-a';
   await service.get(profile, base(), true);
-  now += 11000;
+  now += 61000; // past every provider's manual cooldown (Claude: 60s)
   next = { ...result(now), update: { ...result(now).update,
     quota: { status: 'available', windows: [{ id: '5h', unit: 'percent', scope: 'model-b', limit: 100 }] } } };
   assert.deepEqual((await service.get(profile, base(), true)).quota.windows, []);
@@ -615,12 +621,34 @@ test('Claude uses dual-state idle caching without blind background polling, supp
   assert.equal(calls, 1);
   assert.equal(afterTenMinutes.quota.stale, false);
 
+  // Inside the 90s roll-over grace a reset window is not verified yet.
   now = Date.parse(fiveHourReset) + 60000;
   const afterReset = await service.get(claudeProfile, claudeBase());
   assert.equal(calls, 1);
   assert.equal(afterReset.quota.stale, false);
 
-  // Explicit manual refresh refreshes immediately once the 5-second shared cooldown has elapsed.
+  // After the grace, exactly one automatic read verifies the new window.
+  const passedReset = fiveHourReset;
+  fiveHourReset = new Date(Date.parse(passedReset) + 5 * 3600000).toISOString();
+  now = Date.parse(passedReset) + 91000;
+  await service.get(claudeProfile, claudeBase());
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2, 'one post-reset verification');
+  now += 120000;
+  await service.get(claudeProfile, claudeBase());
+  assert.equal(calls, 2, 'the reset boundary is verified only once');
+
+  // Opening the popover re-reads a reading older than 15 minutes, once.
+  now += 15 * 60000 + 1;
+  const opened = await service.get(claudeProfile, claudeBase(), 'open');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 3);
+  assert.equal(opened.quota.refresh_outcome, 'pending');
+  await service.get(claudeProfile, claudeBase(), 'open');
+  assert.equal(calls, 3, 'a fresh reading is not re-read on the next open');
+
+  // Explicit manual refresh refreshes once Claude's 60-second shared cooldown has elapsed.
+  now += 60000;
   fiveHourReset = new Date(now + 3600000).toISOString();
   nextResult = () => ({
     source: 'claude_cli_usage',
@@ -640,13 +668,16 @@ test('Claude uses dual-state idle caching without blind background polling, supp
     },
   });
   const forced = await service.get(claudeProfile, claudeBase(), true);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
   assert.equal(forced.quota.stale, false);
+  assert.equal(forced.quota.refresh_outcome, 'refreshed');
   assert.equal(forced.quota.windows.find((w) => w.id === 'five_hour')?.used_percent, 30);
 
-  now += 4999;
-  await service.get(claudeProfile, claudeBase(), true);
-  assert.equal(calls, 2, 'manual refresh respects the 5-second shared cooldown');
+  now += 59999;
+  const cooling = await service.get(claudeProfile, claudeBase(), true);
+  assert.equal(calls, 4, 'manual refresh respects the 60-second Claude cooldown');
+  assert.equal(cooling.quota.refresh_outcome, 'cooldown');
+  assert.equal(cooling.quota.retry_after_ms, 1);
 
   // A 429 manual refresh sets error/rate_limited while retaining prior windows.
   now += 1;
@@ -662,7 +693,8 @@ test('Claude uses dual-state idle caching without blind background polling, supp
     },
   });
   const limited = await service.get(claudeProfile, claudeBase(), true);
-  assert.equal(calls, 3);
+  assert.equal(calls, 5);
+  assert.equal(limited.quota.refresh_outcome, 'rate_limited');
   assert.equal(limited.quota.status, 'error');
   assert.equal(limited.quota.reason, 'rate_limited');
   assert.equal(limited.quota.stale, true);
@@ -697,7 +729,10 @@ test('Claude uses dual-state idle caching without blind background polling, supp
   assert.equal(changed, true);
 
   const recovered = await service.get(claudeProfile, claudeBase());
-  assert.equal(calls, 3, 'complete merged windows stay idle without triggering another background read');
+  assert.equal(calls, 5, 'complete merged windows stay idle without triggering another background read');
+  const clicked = await service.get(claudeProfile, claudeBase(), true);
+  assert.equal(calls, 5, 'live telemetry does not lift the endpoint Retry-After for clicks');
+  assert.equal(clicked.quota.refresh_outcome, 'rate_limited');
   assert.equal(recovered.quota.status, 'available');
   assert.equal(recovered.quota.reason, undefined);
   assert.equal(recovered.quota.stale, false);
@@ -992,4 +1027,88 @@ test('native quota observations from Swarm sessions match despite runtime.swarm 
   const snapshot = await service.get(selected, native, true);
   assert.equal(snapshot.quota.windows.length, 1);
   assert.equal(snapshot.quota.windows[0].used_percent, 12);
+});
+
+test('Antigravity reads queue per node: background polls yield to a busy node, explicit refreshes queue in order, nodes run in parallel, readers are notified', async t => {
+  const db = new DatabaseSync(':memory:');
+  const nodes = new Nodes(db);
+  nodes.register({
+    id: 'ag-node', name: 'AG node', host: '192.0.2.11', username: 'atk', host_key_sha256: 'SHA256:' + 'B'.repeat(43),
+    remote_platform: 'windows', remote_root: 'C:/Users/atk/.crossnode', remote_node: 'C:/Program Files/nodejs/node.exe',
+  });
+  const now = Date.parse('2026-11-22T02:00:00.000Z');
+  const started: string[] = [];
+  const completions = new Map<string, (value: QuotaReaderResult) => void>();
+  const agResult = (percent: number): QuotaReaderResult => ({ source: 'antigravity_cli', model_called: false,
+    update: { version: 1, provider: 'antigravity', observed_at: new Date(now).toISOString(),
+      quota: { status: 'available', provider_label: 'Antigravity', windows: [{ id: 'five_hour', unit: 'percent', used_percent: percent, window_minutes: 300 }] } } });
+  const notified: string[] = [];
+  const service = new DashboardQuotas(db, nodes, async (p) => {
+    started.push(p.id!);
+    return new Promise(resolve => completions.set(p.id!, resolve));
+  }, () => now, { onSharedQuotaUpdated: (projectId) => notified.push(projectId) });
+  t.after(async () => { await service.close(); nodes.close(); db.close(); });
+  const ag = (id: string, node_id = 'local') => catalogProfileSchema.parse({ id, name: id, provider: 'antigravity', node_id,
+    executable: `C:/agy/${id}/agy.cmd` });
+  const agBase = (project_id = 'p') => ({ ...base(), project_id, provider: 'antigravity' as const });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  await service.get(ag('local-a'), agBase());
+  assert.deepEqual(started, ['local-a']);
+  // A background poll never piles up behind a busy node...
+  const skipped = await service.get(ag('local-b'), agBase());
+  assert.equal(skipped.quota.refreshing, false);
+  assert.deepEqual(started, ['local-a']);
+  // ...but another node is independent.
+  await service.get(ag('remote-a', 'ag-node'), agBase('q'));
+  assert.deepEqual(started, ['local-a', 'remote-a']);
+  // Explicit refreshes wait their turn on the busy node and say so.
+  const manualB = service.get(ag('local-b'), agBase(), true);
+  const manualC = service.get(ag('local-c'), agBase(), true);
+  await settle();
+  const waiting = await service.get(ag('local-b'), agBase());
+  assert.equal(waiting.quota.queued, true);
+  assert.equal(waiting.quota.refreshing, true);
+  assert.deepEqual(started, ['local-a', 'remote-a']);
+  completions.get('local-a')!(agResult(10)); await settle(); await settle();
+  assert.deepEqual(started, ['local-a', 'remote-a', 'local-b']);
+  assert.ok(notified.includes('p'), 'a finished read announces itself to its project');
+  completions.get('local-b')!(agResult(20));
+  const b = await manualB;
+  assert.equal(b.quota.refresh_outcome, 'refreshed');
+  assert.equal(b.quota.windows[0].used_percent, 20);
+  assert.equal(b.quota.queued, false);
+  await settle(); await settle();
+  assert.deepEqual(started, ['local-a', 'remote-a', 'local-b', 'local-c']);
+  completions.get('local-c')!(agResult(30));
+  assert.equal((await manualC).quota.windows[0].used_percent, 30);
+  assert.ok(!notified.includes('q'));
+  completions.get('remote-a')!(agResult(40)); await settle(); await settle();
+  assert.ok(notified.includes('q'));
+});
+
+test('an explicit refresh waits at most 20 seconds, then reports pending and announces the late result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = new DatabaseSync(':memory:'); const now = Date.now();
+  let complete!: (value: QuotaReaderResult) => void;
+  const notified: string[] = [];
+  const service = new DashboardQuotas(db, {} as Nodes, async () => new Promise(resolve => { complete = resolve; }), () => now,
+    { onSharedQuotaUpdated: (projectId) => notified.push(projectId) });
+  t.after(async () => { await service.close(); db.close(); });
+  const manual = service.get(profile, base(), true);
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(19_999);
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  let settled = false; void manual.then(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  const reading = await manual;
+  assert.equal(reading.quota.refresh_outcome, 'pending');
+  assert.equal(reading.quota.refreshing, true);
+  assert.deepEqual(notified, []);
+  complete(result(now, 33));
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(notified, ['p']);
+  assert.equal((await service.get(profile, base())).quota.windows[0].used_percent, 33);
 });

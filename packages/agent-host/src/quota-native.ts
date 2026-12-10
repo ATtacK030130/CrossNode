@@ -12,6 +12,12 @@ import type { DashboardQuota, DashboardUpdate } from '../../contracts/src/dashbo
 import { claudeModelQuotaId, normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
 import { agentEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
 import { executionHome, nativeAgentEnvironment, nativeCodexArguments } from './native-config.ts';
+import {
+  CLAUDE_PROXY_KEY_GROUPS,
+  mergeClaudeSettingsSafeEnv,
+  readClaudeSettingsSafeEnv,
+  validateClaudeSafeEnvValue,
+} from './claude-settings-env.ts';
 import { codexQuotaAccountKey, codexQuotaWindows } from './dashboard-codex.ts';
 
 export const nativeQuotaInputSchema = z
@@ -319,12 +325,7 @@ function canonicalScope(value: unknown): unknown {
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-const PROXY_KEY_GROUPS: ReadonlyArray<readonly [string, string]> = [
-  ['HTTPS_PROXY', 'https_proxy'],
-  ['HTTP_PROXY', 'http_proxy'],
-  ['ALL_PROXY', 'all_proxy'],
-  ['NO_PROXY', 'no_proxy'],
-];
+const PROXY_KEY_GROUPS = CLAUDE_PROXY_KEY_GROUPS;
 
 function ownEnvSnapshot(source: NodeJS.ProcessEnv | undefined): Record<string, string | undefined> {
   const snapshot: Record<string, string | undefined> = Object.create(null);
@@ -334,21 +335,7 @@ function ownEnvSnapshot(source: NodeJS.ProcessEnv | undefined): Record<string, s
 }
 
 function validProxyEnvValue(key: string, value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 2048 || /[\r\n\0]/.test(trimmed)) return undefined;
-  if (key === 'NO_PROXY' || key === 'no_proxy') return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      !['http:', 'https:', 'socks5:', 'socks5h:'].includes(parsed.protocol) ||
-      !parsed.hostname
-    )
-      return undefined;
-    return trimmed;
-  } catch {
-    return undefined;
-  }
+  return validateClaudeSafeEnvValue(key, value);
 }
 
 function mergeClaudeProxyEnvironment(
@@ -885,7 +872,15 @@ async function claudeQuota(
     configured.CLAUDE_CODE_OAUTH_TOKEN !== environment.CLAUDE_CODE_OAUTH_TOKEN
   )
     return { quota: failure('unsupported_auth'), source: 'unavailable' };
-  const cliEnv = mergeClaudeProxyEnvironment(environment, configured, hostEnvironment);
+  const safeSettingsEnv = await readClaudeSettingsSafeEnv(selected, { includeBaseUrl: false });
+  const mergedConfigured: NodeJS.ProcessEnv | undefined =
+    configured || Object.keys(safeSettingsEnv).length > 0
+      ? { ...(configured ?? {}), ...safeSettingsEnv }
+      : undefined;
+  const cliEnv = await mergeClaudeSettingsSafeEnv(
+    mergeClaudeProxyEnvironment(environment, mergedConfigured, hostEnvironment),
+    { configDir: selected, includeBaseUrl: false },
+  );
   const nativeUsage = await claudeCliUsage(input, cliEnv, signal);
   if (nativeUsage) return nativeUsage;
   if (signal.aborted) return { quota: failure('read_failed', true), source: 'unavailable' };

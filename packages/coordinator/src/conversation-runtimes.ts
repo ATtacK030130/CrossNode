@@ -39,6 +39,7 @@ import { RuntimeBundleVersion, snapshotFromBundleFiles, type RuntimeBundleSnapsh
 import { providerCapabilitiesFor, providerSupportsPlatform } from './provider-capabilities.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 import { catalogProfileSchema, modelCatalogSchema } from '../../agent-host/src/model-catalog.ts';
+import { catalogProfileRuntimeFields } from '../../agent-host/src/runtime-settings.ts';
 import type { CatalogProfile, ModelCatalog } from '../../agent-host/src/model-catalog.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { quotaReaderResultSchema, type QuotaReaderResult } from '../../agent-host/src/quota-reader-contract.ts';
@@ -2505,9 +2506,7 @@ export class ConversationRuntimes {
     }
     const transport = current.transport;
     current.interrupt = undefined;
-    const { swarm: _swarm, ...catalogRuntime } = profile.runtime as typeof profile.runtime & {
-      swarm?: unknown;
-    };
+    const catalogRuntime = catalogProfileRuntimeFields(profile.runtime);
     const catalogProfile = catalogProfileSchema.safeParse({ ...catalogRuntime, provider: profile.provider,
       node_id: args.node_id, executable: profile.executable, executable_args: profile.executable_args });
     const catalogKey = catalogProfile.success ? residentCatalogKey(catalogProfile.data) : undefined;

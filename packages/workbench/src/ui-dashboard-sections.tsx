@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { getLocale, t as tr } from './lib-i18n.ts';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import {
@@ -9,7 +9,23 @@ import {
 } from './lib-quota-presentation.ts';
 import { antigravityCompactQuotaSegments } from './lib-antigravity-quota.ts';
 import { clawdMood, clawdRelativeSpeed, clawdStride, speedMascot } from './lib-clawd.ts';
-import type { DashboardReading } from './lib-dashboard-reading.ts';
+import {
+  describeQuotaRefreshOutcome,
+  formatQuotaRetryAfter,
+  resolveEffectiveContextLimit,
+  summarizeDashboardCache,
+  type DashboardCacheSummary,
+  type DashboardReading,
+  type QuotaRefreshFeedback,
+} from './lib-dashboard-reading.ts';
+
+export {
+  describeQuotaRefreshOutcome,
+  formatQuotaRetryAfter,
+  summarizeDashboardCache,
+  type DashboardCacheSummary,
+  type QuotaRefreshFeedback,
+};
 import { ContextBreakdownPanel } from './ui-context-breakdown.tsx';
 import { AntigravityQuota } from './ui-dashboard-antigravity.tsx';
 import { QuotaRatioRow } from './ui-dashboard-quota-row.tsx';
@@ -125,8 +141,12 @@ export interface DashboardQuotaStatus {
 }
 
 export interface DashboardDerivedInput {
-  /** Known conversation provider before the first snapshot arrives. */
+  /** Known conversation provider before the first snapshot arrives (or while switching Swarm members). */
   provider?: string;
+  /** Known conversation model before the first snapshot arrives (keeps Antigravity family matched). */
+  model?: string | null;
+  /** Conversation-level auto-compact setting (null when viewing another Swarm worker). */
+  autoCompact?: { mode: 'default' | 'off' | 'window'; window_tokens?: number | null } | null;
   /** The conversation view knows whether the current turn is still active. */
   active?: boolean;
   /** Reference clock for relative ages, reset countdowns and the mascot mood. */
@@ -155,6 +175,8 @@ export function useDashboardDerived(
 ) {
   const {
     provider,
+    model: fallbackModel,
+    autoCompact = null,
     active = false,
     now = Date.now(),
     stale = false,
@@ -167,9 +189,23 @@ export function useDashboardDerived(
   const context = data?.context;
   const speed = data?.speed;
   const quota = data?.quota ?? quotaStatus?.quota;
+  const effectiveModel = data?.model ?? fallbackModel ?? null;
 
   const contextKnown = context?.quality !== 'unavailable';
+  const { modelWindow, effectiveLimit, thresholdApplied } = resolveEffectiveContextLimit(
+    context?.window_tokens,
+    autoCompact,
+    context?.breakdown?.auto_compact ?? null,
+  );
   const reportedPercent = contextKnown && finite(context?.used_percent) ? context.used_percent : null;
+  const thresholdPercent =
+    thresholdApplied &&
+    contextKnown &&
+    finite(context?.used_tokens) &&
+    effectiveLimit !== null &&
+    effectiveLimit > 0
+      ? Math.min(100, (context.used_tokens / effectiveLimit) * 100)
+      : null;
   const derivedPercent =
     contextKnown &&
     reportedPercent === null &&
@@ -178,16 +214,23 @@ export function useDashboardDerived(
     context.window_tokens > 0
       ? Math.min(100, (context.used_tokens / context.window_tokens) * 100)
       : null;
-  const contextPercent = reportedPercent ?? derivedPercent;
+  const contextPercent = thresholdPercent ?? reportedPercent ?? derivedPercent;
   const contextPercentText = contextPercent !== null ? `${number(contextPercent)}%` : '—';
   const contextUsedText =
     contextKnown && finite(context?.used_tokens) ? tokens(context.used_tokens) : '—';
-  const contextCapacityText =
-    finite(context?.window_tokens) ? tokens(context.window_tokens) : '—';
+  const contextCapacityValue = thresholdApplied && effectiveLimit !== null ? effectiveLimit : modelWindow;
+  const contextCapacityText = finite(contextCapacityValue) ? tokens(contextCapacityValue) : '—';
   const contextTokenText =
-    (contextKnown && finite(context?.used_tokens)) || finite(context?.window_tokens)
+    (contextKnown && finite(context?.used_tokens)) || finite(contextCapacityValue)
       ? `${contextUsedText} / ${contextCapacityText}`
       : '';
+  const contextTokenTitle =
+    thresholdApplied && effectiveLimit !== null && modelWindow !== null
+      ? tr(
+          `按压缩门槛 ${tokens(effectiveLimit)} 计（模型窗口 ${tokens(modelWindow)}）`,
+          `Scaled to ${tokens(effectiveLimit)} compact threshold (model window ${tokens(modelWindow)})`,
+        )
+      : undefined;
   const contextLevel = contextPercent === null ? 'unknown' : quotaLevel(contextPercent);
   const contextStale = stale || !!context?.stale;
   const contextHasValue = contextKnown && (contextPercent !== null || finite(context?.used_tokens));
@@ -292,7 +335,7 @@ export function useDashboardDerived(
   // Antigravity reports a 5-hour + weekly pair per model family; it gets a grouped layout.
   const antigravityQuota = isAntigravity && views.some((view) => view.kind === 'ratio');
   const quotaSegments = antigravityQuota
-    ? antigravityCompactQuotaSegments(rawQuotaWindows, data?.model, now)
+    ? antigravityCompactQuotaSegments(rawQuotaWindows, effectiveModel, now)
     : quotaCompactSegments(rawQuotaWindows, now, data?.provider);
   const quotaStale = stale || !!quota?.stale || !!quotaStatus?.error;
   const quotaTemporary =
@@ -303,8 +346,12 @@ export function useDashboardDerived(
     views.length > 0 || data?.provider === 'claude' || data?.provider === 'dsh' || quotaTemporary;
   const retryAt =
     quota?.reason === 'rate_limited' && quota.retry_after ? Date.parse(quota.retry_after) : NaN;
-  const quotaRateLimited = Number.isFinite(retryAt) && retryAt > now;
+  const quotaRateLimited =
+    (Number.isFinite(retryAt) && retryAt > now) || quota?.refresh_outcome === 'rate_limited';
+  const quotaQueued = !!quota?.queued && !!quota?.refreshing;
   const quotaBusy = !!quotaStatus?.busy || !!quota?.refreshing;
+  const quotaRefreshFeedback = describeQuotaRefreshOutcome(quota);
+  const cacheSummary = summarizeDashboardCache(data?.cache);
   // A failed read with no data must keep its note visible, so it never counts as loading.
   const quotaLoading = quotaBusy || loading || (!data && !unscoped && !error);
   const allQuotaPending =
@@ -325,19 +372,26 @@ export function useDashboardDerived(
     ...(quotaCompactFallback
       ? [quotaCompactFallback]
       : quotaSegments.map((segment) => [segment.spoken, segment.reset].filter(Boolean).join(' · '))),
+    ...(cacheSummary.compactLabel ? [cacheSummary.compactLabel] : []),
     `${tr('输出速度', 'Output speed')} ${speedCompact}`,
   ]
     .filter((part): part is string => !!part)
     .join(' · ');
 
   // Keep settled notes steady during background/hover refreshes so the panel height never jumps.
-  const rawQuotaNote = quotaStatus?.error ?? error ?? quotaMessage(quota);
+  const rawQuotaNote =
+    quotaStatus?.error ??
+    quotaRefreshFeedback.note ??
+    error ??
+    quotaMessage(quota);
   const quotaNoteText =
-    views.length > 0 && quota?.reason === 'rate_limited'
-      ? ''
-      : !views.length && quotaLoading
+    quotaRefreshFeedback.note
+      ? quotaRefreshFeedback.note
+      : views.length > 0 && quota?.reason === 'rate_limited'
         ? ''
-        : rawQuotaNote;
+        : !views.length && quotaLoading
+          ? ''
+          : rawQuotaNote;
   const hasContextBarReading =
     contextPercent !== null ||
     contextCompaction !== null ||
@@ -373,7 +427,7 @@ export function useDashboardDerived(
     context,
     speed,
     quota,
-    model: data?.model,
+    model: effectiveModel,
     snapshotProvider: data?.provider,
     effectiveProvider,
     isAntigravity,
@@ -381,6 +435,7 @@ export function useDashboardDerived(
     contextPercent,
     contextPercentText,
     contextTokenText,
+    contextTokenTitle,
     contextLevel,
     contextStale,
     contextNote,
@@ -410,11 +465,14 @@ export function useDashboardDerived(
     showQuota,
     retryAt,
     quotaRateLimited,
+    quotaQueued,
+    quotaRefreshFeedback,
     quotaBusy,
     quotaLoading,
     allQuotaPending,
     quotaCompactFallback,
     quotaNoteText,
+    cacheSummary,
     hasUrgentQuotaAlert,
     quotaAlertLevel,
     compactEmpty,
@@ -430,13 +488,16 @@ export type DashboardDisplayLocation = 'sidebar' | 'popover' | 'both';
 export interface DashboardContextSectionProps {
   derived: DashboardDerived;
   location?: DashboardDisplayLocation;
+  /** Compact original single-row mode for the status-bar popover (breakdown lives in the right sidebar). */
+  compactOnly?: boolean;
   onOpenSidebar?: () => void;
 }
 
-/** Context progress, percentage, used/window and the full popover breakdown. */
+/** Context progress, percentage, used/window and (optionally) the full breakdown. */
 export function DashboardContextSection({
   derived,
   location = 'both',
+  compactOnly = false,
   onOpenSidebar = openContextInSidebar,
 }: DashboardContextSectionProps) {
   const {
@@ -444,13 +505,15 @@ export function DashboardContextSection({
     contextPercent,
     contextPercentText,
     contextTokenText,
+    contextTokenTitle,
     contextLevel,
     contextStale,
     contextNote,
   } = derived;
+  const compact = compactOnly || location === 'sidebar';
   return (
     <section className='dashboard-section' aria-label={tr('当前上下文', 'Current context')}>
-      {location === 'sidebar' ? (
+      {compact ? (
         <>
           <div className='dashboard-usage-row'>
             <span className='dashboard-usage-row-label'>{tr('上下文', 'Context')}</span>
@@ -469,16 +532,20 @@ export function DashboardContextSection({
             <strong
               className='dashboard-usage-row-value'
               data-level={contextLevel === 'unknown' ? undefined : contextLevel}
-              title={tr('已用', 'Used')}
+              title={contextTokenTitle ?? tr('已用', 'Used')}
             >
               {contextPercentText}
             </strong>
-            <span className='dashboard-usage-row-meta'>{contextTokenText}</span>
+            <span className='dashboard-usage-row-meta' title={contextTokenTitle}>
+              {contextTokenText}
+            </span>
           </div>
           {contextNote && <p className='dashboard-note'>{contextNote}</p>}
-          <button type='button' className='dashboard-link-btn' onClick={onOpenSidebar}>
-            {tr('在右侧栏查看完整明细', 'Open the full breakdown in the inspector')}
-          </button>
+          {!compactOnly ? (
+            <button type='button' className='dashboard-link-btn' onClick={onOpenSidebar}>
+              {tr('在右侧栏查看完整明细', 'Open the full breakdown in the inspector')}
+            </button>
+          ) : null}
         </>
       ) : (
         <>
@@ -522,10 +589,24 @@ export function DashboardQuotaSection({
     snapshotProvider,
     quotaStale,
     quotaBusy,
+    quotaQueued,
     quotaRateLimited,
+    quotaRefreshFeedback,
     allQuotaPending,
     quotaNoteText,
+    quota,
   } = derived;
+  const showStatusBadge =
+    quotaBusy ||
+    Boolean(quotaRefreshFeedback.badge) ||
+    (quotaRateLimited && allQuotaPending);
+  const retryTitle =
+    typeof quota?.retry_after_ms === 'number' && quota.retry_after_ms > 0
+      ? tr(
+          `刷新账号额度（约 ${formatQuotaRetryAfter(quota.retry_after_ms)} 后可连接口）`,
+          `Refresh account quota (provider cooldown ~${formatQuotaRetryAfter(quota.retry_after_ms)})`,
+        )
+      : tr('刷新账号额度', 'Refresh account quota');
   return (
     <section className='dashboard-section' aria-label={tr('账号额度', 'Account allowance')}>
       <div className='dashboard-section-head'>
@@ -533,22 +614,23 @@ export function DashboardQuotaSection({
         <div className='dashboard-panel-actions' style={{ gap: '4px' }}>
           <span
             className='dashboard-quota-status'
-            data-visible={
-              quotaBusy || (quotaRateLimited && allQuotaPending)
-                ? 'true'
-                : undefined
-            }
+            data-visible={showStatusBadge ? 'true' : undefined}
             data-busy={quotaBusy ? 'true' : undefined}
             aria-live='polite'
-            aria-hidden={
-              !(quotaBusy || (quotaRateLimited && allQuotaPending)) || undefined
-            }
+            aria-hidden={!showStatusBadge || undefined}
           >
-            {quotaBusy ? (
+            {quotaQueued ? (
               <>
                 {!canRefresh && <RefreshIcon />}
-                <span>{tr('更新中', 'Updating')}</span>
+                <span>{tr('排队中', 'Queued')}</span>
               </>
+            ) : quotaBusy ? (
+              <>
+                {!canRefresh && <RefreshIcon />}
+                <span>{quotaRefreshFeedback.badge ?? tr('更新中', 'Updating')}</span>
+              </>
+            ) : quotaRefreshFeedback.badge ? (
+              <span>{quotaRefreshFeedback.badge}</span>
             ) : quotaRateLimited && allQuotaPending ? (
               <span>{tr('查询受限', 'Rate limited')}</span>
             ) : null}
@@ -558,7 +640,7 @@ export function DashboardQuotaSection({
               type='button'
               className='dashboard-icon-button'
               aria-label={tr('刷新账号额度', 'Refresh account quota')}
-              title={tr('刷新账号额度', 'Refresh account quota')}
+              title={retryTitle}
               aria-busy={quotaBusy || undefined}
               disabled={quotaBusy}
               onClick={onRefresh}
@@ -634,6 +716,110 @@ export function DashboardQuotaSection({
           {quotaNoteText}
         </p>
       )}
+    </section>
+  );
+}
+
+export interface DashboardCacheSectionProps {
+  derived: DashboardDerived;
+}
+
+/** Prompt-cache hit rate for the latest turn and the current continuous native context. */
+export function DashboardCacheSection({ derived }: DashboardCacheSectionProps) {
+  const { cacheSummary } = derived;
+  const reading = cacheSummary.reading;
+  if (!cacheSummary.hasValue || !reading) return null;
+
+  const rows: Array<{
+    id: string;
+    label: string;
+    percent: number | null;
+    read: number;
+    write: number;
+    fresh: number;
+    calls?: number;
+  }> = [
+    ...(cacheSummary.lastTurnPercent !== null
+      ? [
+          {
+            id: 'last_turn',
+            label: tr('本轮命中', 'This turn'),
+            percent: cacheSummary.lastTurnPercent,
+            read: reading.last_turn.cache_read_tokens,
+            write: reading.last_turn.cache_write_tokens,
+            fresh: reading.last_turn.input_tokens,
+          },
+        ]
+      : []),
+    ...(cacheSummary.sessionPercent !== null
+      ? [
+          {
+            id: 'session',
+            label: tr('本段累计', 'Session'),
+            percent: cacheSummary.sessionPercent,
+            read: reading.session.cache_read_tokens,
+            write: reading.session.cache_write_tokens,
+            fresh: reading.session.input_tokens,
+            calls: reading.session.calls,
+          },
+        ]
+      : []),
+  ];
+
+  if (rows.length === 0) return null;
+
+  return (
+    <section
+      className='dashboard-section dashboard-cache-section'
+      aria-label={tr('提示词缓存命中率', 'Prompt cache hit rate')}
+    >
+      <div className='dashboard-section-head'>
+        <h4>{tr('缓存命中率', 'Prompt cache')}</h4>
+        {reading.session.calls > 0 ? (
+          <span className='dashboard-cache-calls'>
+            {tr(`${reading.session.calls} 次调用`, `${reading.session.calls} calls`)}
+          </span>
+        ) : null}
+      </div>
+      {rows.map((row) => {
+        const pct = row.percent ?? 0;
+        const level = pct >= 70 ? 'ok' : pct >= 30 ? 'warn' : 'high';
+        return (
+          <Fragment key={row.id}>
+            <div
+              className='dashboard-usage-row'
+              title={tr(
+                `${row.label}：读 ${tokens(row.read)} · 写 ${tokens(row.write)} · 新 ${tokens(row.fresh)}`,
+                `${row.label}: read ${tokens(row.read)} · write ${tokens(row.write)} · new ${tokens(row.fresh)}`,
+              )}
+            >
+              <span className='dashboard-usage-row-label'>{row.label}</span>
+              <div
+                className='dashboard-track'
+                data-level={level}
+                data-stale={cacheSummary.stale ? 'true' : undefined}
+                aria-hidden='true'
+              >
+                <i style={{ width: `${pct}%` }} />
+              </div>
+              <strong
+                className='dashboard-usage-row-value'
+                data-cache-level={pct >= 70 ? 'good' : pct < 30 ? 'low' : undefined}
+              >
+                {`${number(pct, 0)}%`}
+              </strong>
+              <span className='dashboard-usage-row-meta'>
+                {tr(`读 ${tokens(row.read)}`, `R ${tokens(row.read)}`)}
+              </span>
+            </div>
+            <div className='dashboard-cache-tokens'>
+              <span>{tr(`读 ${tokens(row.read)}`, `Read ${tokens(row.read)}`)}</span>
+              <span>{tr(`写 ${tokens(row.write)}`, `Write ${tokens(row.write)}`)}</span>
+              <span>{tr(`新 ${tokens(row.fresh)}`, `New ${tokens(row.fresh)}`)}</span>
+            </div>
+          </Fragment>
+        );
+      })}
     </section>
   );
 }

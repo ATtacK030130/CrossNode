@@ -110,15 +110,17 @@ test('composer keys: reset drops a stuck composition', () => {
   assert.equal(keys.keyDown({ key: 'Enter' }), 'send');
 });
 
-test('the active send behavior defaults to steer and rejects foreign values', () => {
-  assert.equal(defaultContextDisplayPref().activeSendBehavior, 'steer');
-  assert.equal(parseContextDisplayPref(null).activeSendBehavior, 'steer');
-  assert.equal(parseContextDisplayPref('not json').activeSendBehavior, 'steer');
+test('the active send behavior defaults to auto and rejects foreign values', () => {
+  // Enter must never kill a running reply by default: it steers when that is lossless and queues otherwise.
+  assert.equal(defaultContextDisplayPref().activeSendBehavior, 'auto');
+  assert.equal(parseContextDisplayPref(null).activeSendBehavior, 'auto');
+  assert.equal(parseContextDisplayPref('not json').activeSendBehavior, 'auto');
   assert.equal(prefFrom({ activeSendBehavior: 'queue' }).activeSendBehavior, 'queue');
   assert.equal(prefFrom({ activeSendBehavior: 'steer' }).activeSendBehavior, 'steer');
-  assert.equal(prefFrom({ activeSendBehavior: 'later' }).activeSendBehavior, 'steer');
-  assert.equal(prefFrom({ activeSendBehavior: 42 }).activeSendBehavior, 'steer');
-  assert.equal(prefFrom({ activeSendBehavior: null }).activeSendBehavior, 'steer');
+  assert.equal(prefFrom({ activeSendBehavior: 'auto' }).activeSendBehavior, 'auto');
+  assert.equal(prefFrom({ activeSendBehavior: 'later' }).activeSendBehavior, 'auto');
+  assert.equal(prefFrom({ activeSendBehavior: 42 }).activeSendBehavior, 'auto');
+  assert.equal(prefFrom({ activeSendBehavior: null }).activeSendBehavior, 'auto');
 });
 
 test('the active send behavior can be flipped and reset', () => {
@@ -178,7 +180,12 @@ test('a follow-up sent while a reply runs carries the chosen delivery mode', () 
   assert.ok(detailSource.includes(`onEditLastQueued={editLastQueued}`));
   // The swarm main chat no longer holds attachments back while a reply runs.
   assert.ok(detailSource.includes(`? { priority: 'normal' as const }`));
-  assert.ok(detailSource.includes(`: { priority: 'urgent' as const, interrupt_if_unsteerable: true }`));
+  // Only an explicit "steer now" may interrupt a running turn; `auto` never kills it.
+  assert.ok(detailSource.includes(`? { priority: 'urgent' as const, interrupt_if_unsteerable: true }`));
+  // `auto` still steers a running coordinator when it can, without the interrupt fallback.
+  assert.ok(detailSource.includes(`: { priority: 'urgent' as const }`));
+  // Messaging an open Swarm stays allowed even while the host turn is unconfirmed.
+  assert.match(detailSource, /const swarmCommandAllowed =[^;]*swarmHostOpen;/);
 });
 
 test('the queue tray keeps its motion behind prefers-reduced-motion', () => {

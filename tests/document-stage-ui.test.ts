@@ -60,10 +60,15 @@ test('milkdown round trip: only a real user edit reaches the stage', () => {
   has(mdSource, 'const userIntentRef = useRef(false);');
   has(mdSource, 'ctx.get(listenerCtx).markdownUpdated((_ctx, markdown, prevMarkdown) => {');
   has(mdSource, 'if (!userIntentRef.current) return;');
-  has(mdSource, 'if (markdown === prevMarkdown || markdown === valueRef.current) return;');
+  has(mdSource, 'if (markdown === prevMarkdown) return;');
+  // Milkdown only sees the body: BOM, front matter, EOL and final newline are restored around it.
+  has(mdSource, 'const full = joinMarkdownEnvelope(envelopeRef.current!, markdown);');
+  has(mdSource, 'if (full === valueRef.current) return;');
   has(mdSource, 'onBeforeInputCapture={() => {');
   lacks(mdSource, 'onPointerDown');
-  has(mdSource, 'ctx.set(defaultValueCtx, valueRef.current);');
+  has(mdSource, 'ctx.set(defaultValueCtx, envelopeRef.current!.body);');
+  // CodeMirror keeps CRLF files CRLF instead of joining lines with "\n".
+  has(cm6Source, "EditorState.lineSeparator.of('\\r\\n')");
   // No resetKey: an external replacement remounts the editor instead of pushing Milkdown's
   // normalized Markdown back into the repository.
   lacks(mdSource, 'resetKey');
@@ -73,9 +78,16 @@ test('milkdown round trip: only a real user edit reaches the stage', () => {
 });
 
 test('saving: nothing is written unless the draft really differs from disk', () => {
-  has(stageSource, 'if (!options?.force && hasConflictMarkers(draft)) return;');
-  has(stageSource, 'if (!options?.force && !hasMeaningfulDocumentEdit(savedRef.current, draft)) return;');
+  has(stageSource, 'if (!options?.force && hasConflictMarkers(draft)) return false;');
+  has(stageSource, 'if (!options?.force && !hasMeaningfulDocumentEdit(savedRef.current, draft)) return true;');
   has(stageSource, 'if (!hasMeaningfulDocumentEdit(savedRef.current, draftRef.current)) return;');
+  // A save reports its real outcome, waits for a write already in flight, and never marks typing
+  // that happened during the write as saved.
+  has(stageSource, 'async (options?: { expectedSha?: string | null; force?: boolean }): Promise<boolean> => {');
+  has(stageSource, 'if (savingRef.current) return savingPromiseRef.current ? await savingPromiseRef.current : false;');
+  has(stageSource, 'const stillDirty = draftRef.current !== draft;');
+  // Closing the stage must not throw unsaved edits away.
+  has(stageSource, 'if (!saved && hasMeaningfulDocumentEdit(savedRef.current, draftRef.current)) {');
   has(stageSource, "read('files.preview', previewParams, controller.signal).then(");
   has(stageSource, "'files.write',");
   has(stageSource, 'expected_sha256: options?.expectedSha !== undefined ? options.expectedSha : shaRef.current,');

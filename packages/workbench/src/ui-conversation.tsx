@@ -979,7 +979,7 @@ export function seedComposerDraft(projectId: string, draftKey: string, value: st
 }
 /** The composer's current text draft, e.g. to avoid overwriting what the owner is typing. */
 /** How a message sent while a reply is still running is delivered. */
-export type DeliveryMode = 'steer' | 'queue';
+export type DeliveryMode = 'auto' | 'steer' | 'queue';
 
 export function readComposerDraft(projectId: string, draftKey: string) {
   return readTextDraft('crossnode.chat-text.v1.' + encodeURIComponent(projectId) + '.' + encodeURIComponent(draftKey));
@@ -1022,7 +1022,7 @@ export function ChatComposer({
   onRemoveQuote,
   onClearQuotes,
   quoteFocusNonce,
-  activeSendBehavior = 'steer',
+  activeSendBehavior = 'auto',
   onEditLastQueued,
   stageConversationId,
   onSent,
@@ -1812,7 +1812,9 @@ export function ChatComposer({
     : undefined;
   const activeHint = activeSendBehavior === 'steer'
     ? tr("补充信息将立即插队发送（Alt+Enter 排队）…", "Your note steers the running reply (Alt+Enter queues it)…")
-    : tr("补充信息将排到回合结束后（Alt+Enter 立即插队）…", "Your note queues until the turn ends (Alt+Enter steers now)…");
+    : activeSendBehavior === 'queue'
+      ? tr("补充信息将排到回合结束后（Alt+Enter 立即插队）…", "Your note queues until the turn ends (Alt+Enter steers now)…")
+      : tr("补充信息会送进当前回合；无法无损插话时自动排队，不会打断（Alt+Enter 强制插队）…", "Your note joins the running turn; it queues instead of interrupting when steering is not possible (Alt+Enter forces it)…");
   const composerIsEmpty = () => !hasContent;
   const lastQuoteInsertIdRef = useRef<string | null>(null);
   const applyQuoteInsert = useEventCallback((request: { id: string; capture: SelectionQuoteCapture }) => {
@@ -2435,34 +2437,40 @@ export function ChatComposer({
                 type="button"
                 className="chat-send chat-send-primary"
                 variant="primary"
-                small
-                icon={activeSendBehavior === 'steer' ? 'send' : 'history'}
+                icon={activeSendBehavior === 'steer' ? 'bolt' : 'send'}
+                iconOnly
                 busy={busy || submitting}
                 disabled={blocked || attachmentBlocked}
                 title={activeSendBehavior === 'steer'
                   ? tr("立即插队送入当前回合（Enter）", "Steer into the running turn (Enter)")
-                  : tr("排到当前回合结束后（Enter）", "Queue until the turn ends (Enter)")}
+                  : activeSendBehavior === 'queue'
+                    ? tr("排到当前回合结束后，Agent 将在合适时机读取（Enter）", "Queue for the agent to read next (Enter)")
+                    : tr("发送（Enter）· 立即显示消息，Agent 在合适时机读取（不打断当前回复）", "Send (Enter) · shows immediately and the agent reads it when ready without interrupting")}
+                aria-label={activeSendBehavior === 'steer'
+                  ? tr("立即插队（Enter）", "Steer now (Enter)")
+                  : activeSendBehavior === 'queue'
+                    ? tr("排队发送（Enter）", "Queue message (Enter)")
+                    : tr("发送（Enter）", "Send (Enter)")}
                 onClick={() => void submit(primaryMode)}
               >
-                {activeSendBehavior === 'steer' ? tr("插队 ↵", "Steer ↵") : tr("排队 ↵", "Queue ↵")}
+                {activeSendBehavior === 'steer' ? tr("立即插队", "Steer") : activeSendBehavior === 'queue' ? tr("排队发送", "Queue") : tr("发送", "Send")}
               </Button>
               <Button
                 type="button"
                 className="chat-send chat-send-alt"
                 variant="quiet"
-                small
-                icon={activeSendBehavior === 'steer' ? 'history' : 'send'}
+                icon={activeSendBehavior === 'steer' ? 'send' : 'bolt'}
                 iconOnly
                 disabled={blocked || attachmentBlocked}
                 title={activeSendBehavior === 'steer'
-                  ? tr("排到回合结束后 ⌥↵", "Queue until the turn ends ⌥↵")
-                  : tr("立即插队 ⌥↵", "Steer now ⌥↵")}
+                  ? tr("排队发送（不打断当前回复）⌥↵", "Queue without interrupting ⌥↵")
+                  : tr("立即插队（闪电模式，会打断当前回复）⌥↵\n若当前不支持无损插话，将先中断当前回合再发送", "Steer immediately (interrupts the running reply) ⌥↵\nIf lossless steering is unavailable, the current turn is interrupted first")}
                 aria-label={activeSendBehavior === 'steer'
-                  ? tr("排到回合结束后（Alt+Enter）", "Queue until the turn ends (Alt+Enter)")
-                  : tr("立即插队（Alt+Enter）", "Steer now (Alt+Enter)")}
+                  ? tr("排队发送（Alt+Enter）", "Queue without interrupting (Alt+Enter)")
+                  : tr("立即插队（会打断当前回复）（Alt+Enter）", "Steer now (interrupts the running reply) (Alt+Enter)")}
                 onClick={() => void submit(alternateMode)}
               >
-                {activeSendBehavior === 'steer' ? tr("排到回合结束后", "Queue until the turn ends") : tr("立即插队", "Steer now")}
+                {activeSendBehavior === 'steer' ? tr("排队发送", "Queue") : tr("立即插队", "Steer now")}
               </Button>
             </div>
           ) : (!active || allowWhileActive) && hasContent ? (

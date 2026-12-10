@@ -44,7 +44,7 @@ test('Ordinary Claude sessions retain project instructions, context policy, tool
   const prompt = value(args, '--append-system-prompt');
   assert.match(prompt, /^Project files live on the Crossnode execution node\./);
   assert.equal(prompt.endsWith(contextPolicy), true);
-  assert.equal(value(args, '--tools'), 'AskUserQuestion,WebSearch,WebFetch,TodoWrite');
+  assert.equal(value(args, '--tools'), 'AskUserQuestion,WebSearch,WebFetch,TodoWrite,ToolSearch');
   assert.equal(value(args, '--allowedTools'), 'mcp__crossnode__*');
   assert.equal(args.includes('--max-turns'), false);
   assert.equal(value(args, '--resume'), 'synthetic-session');

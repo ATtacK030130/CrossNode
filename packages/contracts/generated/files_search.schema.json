@@ -5,7 +5,7 @@
     "query": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 300
+      "maxLength": 1000
     },
     "path": {
       "default": "",
@@ -27,7 +27,16 @@
     "context_lines": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 5
+      "maximum": 20
+    },
+    "output_mode": {
+      "description": "Return matching lines (\"content\", default), matching file paths only (\"files_with_matches\"), or per-file match counts (\"count\").",
+      "type": "string",
+      "enum": [
+        "content",
+        "files_with_matches",
+        "count"
+      ]
     },
     "include_ignored": {
       "type": "boolean"

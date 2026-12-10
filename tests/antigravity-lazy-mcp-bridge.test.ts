@@ -789,7 +789,13 @@ test('prepareAntigravityCrossnodeHook allows read_file strictly for owned MCP la
     await fs.writeFile(nestedSchema, '{}');
     await fs.writeFile(otherServerSchema, '{}');
     await fs.writeFile(secretFile, '{"secret":true}');
-    await fs.symlink(secretFile, symlinkSchema);
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(secretFile, symlinkSchema);
+      symlinkCreated = true;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'EPERM') throw cause;
+    }
 
     const { hookScript } = await prepareAntigravityCrossnodeHook(cwd, ['crossnode'], {
       mcpSchemaRoot: mcpRoot,
@@ -810,7 +816,9 @@ test('prepareAntigravityCrossnodeHook allows read_file strictly for owned MCP la
     assert.equal((await runHook('read_file', { Path: allowedInstructions })).decision, 'auto_approve');
     assert.equal((await runHook('read_file', { Path: secretFile })).decision, 'deny');
     assert.equal((await runHook('read_file', { Path: path.join(ownedDir, '..', '..', 'secret.json') })).decision, 'deny');
-    assert.equal((await runHook('read_file', { Path: symlinkSchema })).decision, 'deny');
+    if (symlinkCreated) {
+      assert.equal((await runHook('read_file', { Path: symlinkSchema })).decision, 'deny');
+    }
     assert.equal((await runHook('read_file', { Path: disallowedTxt })).decision, 'deny');
     assert.equal((await runHook('read_file', { Path: nestedSchema })).decision, 'deny');
     assert.equal((await runHook('read_file', { Path: otherServerSchema })).decision, 'deny');

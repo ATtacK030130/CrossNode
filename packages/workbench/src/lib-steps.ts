@@ -657,6 +657,59 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
   const hostReceipts: Array<{ tool: string; input: unknown; result: unknown; imageReceipt?: HostImageReceipt }> = [];
   const appliedImageReceipts = new Set<string>();
   const acpTools = new Map<string, Rec>();
+  let activeReasoningStep: Step | null = null;
+  let activeReasoningRaw = '';
+  const REASONING_RAW_CAP = 16_000;
+  const appendStreamingThinking = (stepId: string, chunk: string) => {
+    if (!chunk) return;
+    if (activeReasoningRaw.length < REASONING_RAW_CAP) {
+      activeReasoningRaw += chunk.slice(0, REASONING_RAW_CAP - activeReasoningRaw.length);
+    }
+    const trimmed = activeReasoningRaw.trim();
+    if (!trimmed) return;
+    if (!activeReasoningStep) {
+      activeReasoningStep = {
+        id: stepId,
+        kind: 'thinking',
+        verb: tr('思考', 'Thinking'),
+        target: '',
+        status: 'ok',
+        files: [],
+        detail: clip(trimmed),
+      };
+      steps.push(activeReasoningStep);
+    } else {
+      activeReasoningStep.detail = clip(trimmed);
+    }
+  };
+  const closeStreamingThinking = () => {
+    if (activeReasoningStep?.detail) seenThinking.add(activeReasoningStep.detail);
+    activeReasoningStep = null;
+    activeReasoningRaw = '';
+  };
+  const settleStreamingThinking = (stepId: string, summaryText: string) => {
+    const trimmed = summaryText.trim();
+    if (!trimmed) {
+      closeStreamingThinking();
+      return;
+    }
+    const clipped = clip(trimmed);
+    if (activeReasoningStep) {
+      activeReasoningStep.detail = clipped;
+      closeStreamingThinking();
+    } else if (!seenThinking.has(clipped)) {
+      seenThinking.add(clipped);
+      steps.push({
+        id: stepId,
+        kind: 'thinking',
+        verb: tr('思考', 'Thinking'),
+        target: '',
+        status: 'ok',
+        files: [],
+        detail: clipped,
+      });
+    }
+  };
   // Only a receipt matched to this particular call can repair its damaged native
   // rendering. A different read of the same operation may genuinely be denied.
   const confirmedReads = new Map<Step, unknown>();
@@ -881,15 +934,32 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       const params = isRec(native.params) ? native.params : {};
       const update = isRec(params.update) ? params.update : {};
       if (native.crossnode?.replay === true) continue;
+      if (update.sessionUpdate === 'agent_thought_chunk') {
+        const content = isRec(update.content) ? update.content : {};
+        const chunk = str(content.text) || str(payload.text);
+        appendStreamingThinking(id, chunk);
+        continue;
+      }
+      if (update.sessionUpdate === 'agent_message_chunk') {
+        closeStreamingThinking();
+        continue;
+      }
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) &&
           str(params.sessionId) && str(update.toolCallId)) {
+        closeStreamingThinking();
         const callId = 'acp:' + JSON.stringify([params.sessionId, update.toolCallId]);
         const previous = acpTools.get(callId) ?? {};
         const merged = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)) };
         acpTools.set(callId, merged);
         const name = (str(merged.name) || str(merged.title) || 'ACP tool').replace(/^mcp_crossnode_/, '');
-        // ask_question is surfaced through Crossnode's interactive UserQuestionCard, not as an opaque step.
-        if (name === 'ask_question' || name === 'Run ask_question') continue;
+        // ask_question is surfaced through Crossnode's interactive UserQuestionCard, and
+        // update_steps is surfaced through the Plan checklist card, not as opaque tool steps.
+        if (
+          name === 'ask_question' ||
+          name === 'Run ask_question' ||
+          name === 'update_steps' ||
+          name === 'Run update_steps'
+        ) continue;
         const input = merged.rawInput ?? merged.args;
         const step = addTool(callId, name, input);
         // Partial ACP updates retain their previous identity and input. Host image
@@ -907,7 +977,17 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         continue;
       }
     }
+    if (event.kind === 'reasoning.delta') {
+      if (native.crossnode?.replay === true) continue;
+      appendStreamingThinking(id, str(payload.text));
+      continue;
+    }
+    if (native.method === 'crossnode/reasoningSummary' && isRec(native.params)) {
+      settleStreamingThinking(id, str(native.params.text));
+      continue;
+    }
     if (event.kind === 'host.tool_result') {
+      closeStreamingThinking();
       const tool = str(payload.tool);
       const input = payload.input;
       const result = payload.result;

@@ -106,6 +106,7 @@ export type {
   SwarmProvider,
   SwarmRecord,
   SwarmRuntimeState,
+  SwarmSendDelivery,
   SwarmSnapshot,
   SwarmSpawnInput,
   SwarmStatus,
@@ -227,3 +228,18 @@ export type {
 
 export * from './landing.ts';
 export * from './watchdog.ts';
+export {
+  SWARM_SCHEDULE_DEFAULT_REPEATING_RUNS,
+  SWARM_SCHEDULE_MAX_ACTIVE,
+  SwarmScheduleStore,
+  computeNextCronTime,
+  nextCronRun,
+  parseCron,
+} from './schedules.ts';
+export type {
+  ParsedCron,
+  SwarmScheduleCreateInput,
+  SwarmScheduleRecord,
+  SwarmScheduleStatus,
+  SwarmScheduleTrigger,
+} from './schedules.ts';

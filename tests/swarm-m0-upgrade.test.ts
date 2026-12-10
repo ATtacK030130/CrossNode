@@ -180,7 +180,13 @@ test('tool-scope exposes stable Swarm tools only for eligible ordinary conversat
   assert.ok(lazyTools.includes('swarm_models'));
   assert.ok(lazyTools.includes('swarm_spawn'));
   assert.ok(lazyTools.includes('swarm_overview_update'));
-  assert.ok(lazyTools.includes('swarm_land_plan'));
+  // Before bootstrap only the three entry tools are advertised; board, landing and
+  // member-control tools appear once the conversation actually coordinates a Swarm.
+  assert.deepEqual(lazyTools.filter((name) => name.startsWith('swarm_')).sort(), [
+    'swarm_models',
+    'swarm_overview_update',
+    'swarm_spawn',
+  ]);
 
   // In plan mode, sidecar, or team role: still forbidden
   assert.equal(filterAgentToolNames(parsed!, { mode: 'plan' }).includes('swarm_spawn'), false);

@@ -86,12 +86,20 @@ const SWARM_WORKER_L1_TOOLS = new Set<string>([
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
 ]);
 
 const SWARM_COORDINATOR_ONLY_TOOLS = new Set<string>([
   'swarm_overview_update',
   'swarm_land_plan',
   'swarm_land_execute',
+]);
+
+/** Minimal Swarm entry tools exposed in ordinary conversations before lazy bootstrap triggers. */
+const SWARM_LAZY_BOOTSTRAP_TOOLS = new Set<string>([
+  'swarm_models',
+  'swarm_spawn',
+  'swarm_overview_update',
 ]);
 
 const MEMORY_READ_TOOLS = new Set<string>(['memory_list', 'memory_read']);
@@ -223,17 +231,16 @@ export function filterAgentToolNames(
       return true;
     }
 
-    if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) {
+    if (
+      SWARM_COORDINATOR_ONLY_TOOLS.has(name) ||
+      SWARM_WORKER_L1_TOOLS.has(name) ||
+      SWARM_BASE_TOOLS.has(name)
+    ) {
       if (isSwarmCoordinator) return true;
-      if (canLazyBootstrapSwarm) return name === 'swarm_overview_update' || canEdit;
-      return false;
-    }
-    if (SWARM_WORKER_L1_TOOLS.has(name)) {
-      if (isSwarmCoordinator || canLazyBootstrapSwarm) return true;
-      return swarmRole === 'worker' && swarmDepth === 1;
-    }
-    if (SWARM_BASE_TOOLS.has(name)) {
-      return isSwarmCoordinator || swarmRole === 'worker' || canLazyBootstrapSwarm;
+      if (canLazyBootstrapSwarm) return SWARM_LAZY_BOOTSTRAP_TOOLS.has(name);
+      if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) return false;
+      if (SWARM_WORKER_L1_TOOLS.has(name)) return swarmRole === 'worker' && swarmDepth === 1;
+      return swarmRole === 'worker';
     }
 
     const memoryEnabled = scope.memory_enabled !== false;

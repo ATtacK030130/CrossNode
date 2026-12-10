@@ -202,10 +202,18 @@ ${modules.nativeState ? dshNativeStateSource(nativePermissions) : 'const stateCo
   // A notification listener failure is contained by DSH and cannot gate tools.
   ctx.on('agent/pre-step', async ({agent},next) => {
     const session=agent.session,id=String(session.id);
+    // Register subagent children lazily if pre-step runs before subagent/start or subagent/catalog.
+    if(id !== rootSessionId) childSession(session);
     if(!permissions || !ownedSession(id)) throw new Error('NATIVE_PERMISSION_SESSION_MISMATCH');
     if(applied.has(id)) return next();
     if(id===permissions.sessionId) scopeActive=true;
-    const sandbox = !stateCommands && mode === 'plan' ? 'read-only' : permissions.sandbox_mode;
+    const baseSandbox = !stateCommands && mode === 'plan' ? 'read-only' : permissions.sandbox_mode;
+    const ceilingSandbox = stateCommands && nativeCeiling?.sandbox_mode && (nativeCeiling.sandbox_mode in ranks)
+      ? nativeCeiling.sandbox_mode
+      : baseSandbox;
+    const sandbox = (baseSandbox in ranks) && (ceilingSandbox in ranks) && ranks[ceilingSandbox] < ranks[baseSandbox]
+      ? ceilingSandbox
+      : baseSandbox;
     const approval = !stateCommands && mode === 'plan' ? 'never' : permissions.approval_policy;
     if(id===permissions.sessionId && !stateCommands) {setSandboxMode(session,sandbox);setApprovalPolicy(session,approval);}
     else {

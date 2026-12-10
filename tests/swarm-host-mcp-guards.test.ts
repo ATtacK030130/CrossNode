@@ -64,23 +64,25 @@ test('Depth-scoped Swarm tool filtering & legacy ToolScope backward compatibilit
   const legacyTools = filterAgentToolNames(legacy);
   assert.equal(legacyTools.some((t) => t.startsWith('swarm_')), false);
 
-  // Coordinator (depth 0) gets all 12 swarm_* tools even when permission_mode is read_only
+  // Coordinator (depth 0) gets all 13 swarm_* tools even when permission_mode is read_only
   const coordScope = parseToolScope(
     baseScope({ permission_mode: 'read_only', modes: ['read'], swarm_role: 'coordinator', swarm_depth: 0 }),
   );
   assert.ok(coordScope);
   const coordSwarm = filterAgentToolNames(coordScope).filter((t) => t.startsWith('swarm_'));
-  assert.equal(coordSwarm.length, 12);
+  assert.equal(coordSwarm.length, 13);
   assert.ok(coordSwarm.includes('swarm_overview_update'));
   assert.ok(coordSwarm.includes('swarm_land_plan'));
   assert.ok(coordSwarm.includes('swarm_spawn'));
+  assert.ok(coordSwarm.includes('swarm_schedule'));
 
-  // Worker depth 1 gets 9 tools (no overview/landing)
+  // Worker depth 1 gets 10 tools (including swarm_schedule, no overview/landing)
   const w1Scope = parseToolScope(baseScope({ swarm_role: 'worker', swarm_depth: 1 }));
   assert.ok(w1Scope);
   const w1Swarm = filterAgentToolNames(w1Scope).filter((t) => t.startsWith('swarm_'));
-  assert.equal(w1Swarm.length, 9);
+  assert.equal(w1Swarm.length, 10);
   assert.ok(w1Swarm.includes('swarm_spawn'));
+  assert.ok(w1Swarm.includes('swarm_schedule'));
   assert.equal(w1Swarm.includes('swarm_overview_update'), false);
   assert.equal(w1Swarm.includes('swarm_land_plan'), false);
   assert.equal(w1Swarm.includes('swarm_land_execute'), false);

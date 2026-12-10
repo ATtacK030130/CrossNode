@@ -193,6 +193,8 @@ export function DocumentStage({
   const baseRef = useRef('');
   const shaRef = useRef<string | null>(null);
   const savingRef = useRef(false);
+  /** The write currently in flight, so a second caller can await it instead of guessing the outcome. */
+  const savingPromiseRef = useRef<Promise<boolean> | null>(null);
   const mdBridge = useRef<MdEditorBridge | null>(null);
   const mediaBridge = useRef<MediaAnnotatorBridge | null>(null);
 
@@ -242,6 +244,8 @@ export function DocumentStage({
   );
   const externalFile = preview?.external === true;
   const canEdit = isEditableStageKind(kind) && !externalFile && preview?.kind === 'text';
+  const canEditRef = useRef(canEdit);
+  canEditRef.current = canEdit;
   const canAnnotate = isAnnotatableStageKind(kind);
 
   // Only download the sub-editor chunk that the active file actually needs.
@@ -275,46 +279,57 @@ export function DocumentStage({
   }, [previewParams]);
 
   const save = useCallback(
-    async (options?: { expectedSha?: string | null; force?: boolean }) => {
-      if (savingRef.current) return;
+    async (options?: { expectedSha?: string | null; force?: boolean }): Promise<boolean> => {
+      // A write already in flight owns the outcome: await it instead of reporting a false success.
+      if (savingRef.current) return savingPromiseRef.current ? await savingPromiseRef.current : false;
       const draft = draftRef.current;
-      if (!options?.force && hasConflictMarkers(draft)) return;
-      if (!options?.force && !hasMeaningfulDocumentEdit(savedRef.current, draft)) return;
+      if (!options?.force && hasConflictMarkers(draft)) return false;
+      // Nothing meaningful to write: not a failure.
+      if (!options?.force && !hasMeaningfulDocumentEdit(savedRef.current, draft)) return true;
       savingRef.current = true;
       setStatus('saving');
       setSaveError(null);
-      try {
-        const result = await mutate(
-          'files.write',
-          {
-            ...previewParams,
-            content: draft,
-            expected_sha256: options?.expectedSha !== undefined ? options.expectedSha : shaRef.current,
-            idempotency_key: newId('stage-write'),
-          },
-          t('保存文档', 'Save document'),
-          { project_id: projectId },
-        );
-        savedRef.current = draft;
-        baseRef.current = draft;
-        shaRef.current = result.sha256;
-        setDirty(false);
-        setStatus('saved');
-        setAiContent(null);
-        setAiSha(null);
-        setShowDiff(false);
-      } catch (failure) {
-        const apiError = toApiError(failure);
-        if (apiError.code === 'VERSION_CONFLICT') {
-          setStatus('conflict');
-          await loadAiVersion();
-        } else {
-          setStatus('unsaved');
-          setSaveError(apiError);
+      const run = (async (): Promise<boolean> => {
+        try {
+          const result = await mutate(
+            'files.write',
+            {
+              ...previewParams,
+              content: draft,
+              expected_sha256: options?.expectedSha !== undefined ? options.expectedSha : shaRef.current,
+              idempotency_key: newId('stage-write'),
+            },
+            t('保存文档', 'Save document'),
+            { project_id: projectId },
+          );
+          savedRef.current = draft;
+          baseRef.current = draft;
+          shaRef.current = result.sha256;
+          // Typing while the write ran must stay dirty instead of being marked as saved.
+          const stillDirty = draftRef.current !== draft;
+          setDirty(stillDirty);
+          setStatus(hasConflictMarkers(draftRef.current) ? 'conflict' : stillDirty ? 'unsaved' : 'saved');
+          setAiContent(null);
+          setAiSha(null);
+          setShowDiff(false);
+          return true;
+        } catch (failure) {
+          const apiError = toApiError(failure);
+          if (apiError.code === 'VERSION_CONFLICT') {
+            setStatus('conflict');
+            await loadAiVersion();
+          } else {
+            setStatus('unsaved');
+            setSaveError(apiError);
+          }
+          return false;
+        } finally {
+          savingRef.current = false;
+          savingPromiseRef.current = null;
         }
-      } finally {
-        savingRef.current = false;
-      }
+      })();
+      savingPromiseRef.current = run;
+      return run;
     },
     [previewParams, projectId, loadAiVersion],
   );
@@ -331,6 +346,28 @@ export function DocumentStage({
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [dirty, canEdit, status, sourceText]);
+
+  // Unmounting (narrow window, conversation switch) must not silently drop the debounced draft,
+  // even when a previous write was still in flight while the user kept typing.
+  useEffect(
+    () => () => {
+      if (!canEditRef.current) return;
+      const draft = draftRef.current;
+      if (hasConflictMarkers(draft)) return;
+      if (!hasMeaningfulDocumentEdit(savedRef.current, draft)) return;
+      void (async () => {
+        const ok = await saveRef.current();
+        if (
+          ok &&
+          !hasConflictMarkers(draftRef.current) &&
+          hasMeaningfulDocumentEdit(savedRef.current, draftRef.current)
+        ) {
+          await saveRef.current();
+        }
+      })();
+    },
+    [],
+  );
 
   const onEditorChange = useCallback((next: string) => {
     if (next === draftRef.current) return;
@@ -462,7 +499,21 @@ export function DocumentStage({
       );
       return;
     }
-    await saveRef.current();
+    // Wait for a write already in flight, then flush anything typed while it ran.
+    let saved = await saveRef.current();
+    if (saved && hasMeaningfulDocumentEdit(savedRef.current, draftRef.current)) {
+      saved = await saveRef.current();
+    }
+    // A failed save keeps the stage open: closing it would throw the edits away.
+    if (!saved && hasMeaningfulDocumentEdit(savedRef.current, draftRef.current)) {
+      setNote(
+        t(
+          '保存失败，文档仍留在舞台上；请重试，或先复制内容再关闭。',
+          'Saving failed, so the document stays open. Retry, or copy your text before closing.',
+        ),
+      );
+      return;
+    }
     const summary = buildDocumentEditSummary(filePath, initialRef.current, savedRef.current);
     if (summary) {
       dispatchStageHandoff({ conversationId, filePath, promptText: summary.promptBlock });

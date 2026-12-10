@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { id } from '../../contracts/src/index.ts';
+import type { SwarmScheduleRecord } from './schedules.ts';
 import {
   SWARM_LIMIT_MAX_BODY_CHARS,
   SWARM_LIMIT_MAX_BRIEF_CHARS,
@@ -633,6 +634,16 @@ export interface SwarmMemberActivitySummary {
   last_activity_at: string;
 }
 
+/** What `swarm.send` did with an owner message (returned next to the snapshot). */
+export interface SwarmSendDelivery {
+  /** Board seq of the owner directive. */
+  board_seq: number;
+  /** True when a Coordinator turn has picked the message up. */
+  dispatched: boolean;
+  coordinator_state: SwarmMemberState;
+  swarm_status: SwarmStatus;
+}
+
 export interface SwarmSnapshot {
   swarm: SwarmRecord;
   members: SwarmMemberRecord[];
@@ -641,6 +652,7 @@ export interface SwarmSnapshot {
   active_loop_edges: SwarmLoopEdge[];
   recent_messages: SwarmBoardMessage[];
   landings: SwarmLandingRecord[];
+  schedules: SwarmScheduleRecord[];
   watchdog: SwarmWatchdogState | null;
   budget: SwarmBudgetSummary;
 }
@@ -666,6 +678,11 @@ export const swarmOwnerProcedures = {
         .max(32)
         .default(SWARM_DEFAULT_MAX_ACTIVE_WORKERS),
       authorized_slots: z.array(authorizedSlotInputSchema).max(16).default([]),
+      /**
+       * The owner chose "new context" in the host conversation: the coordinator must start a fresh
+       * native session instead of resuming the host conversation's last (possibly broken) session.
+       */
+      new_context: z.boolean().optional(),
       idempotency_key: id.optional(),
     })
     .strict()
@@ -683,6 +700,8 @@ export const swarmOwnerProcedures = {
       authorized_slots: z.array(authorizedSlotInputSchema).max(16).default([]),
       from_main_chat: z.boolean().optional(),
       await_dispatch: z.boolean().optional(),
+      /** The Coordinator's next turn starts a fresh native context (the owner chose "new context"). */
+      new_context: z.boolean().optional(),
       idempotency_key: id,
     })
     .strict()
@@ -735,13 +754,29 @@ export const swarmOwnerProcedures = {
   'swarm.reconcile_unknown': z
     .object({
       swarm_id: id,
-      member_name: swarmMemberNameSchema,
+      /** One quarantined member (original form). Choose exactly one of member_name, member_names, all_unknown. */
+      member_name: swarmMemberNameSchema.optional(),
+      /** Several quarantined members resolved atomically with one board notice. */
+      member_names: z.array(swarmMemberNameSchema).min(1).max(32).optional(),
+      /** Every member currently in `unknown`. */
+      all_unknown: z.literal(true).optional(),
       resolution: z.enum(['stopped', 'failed', 'kill']),
       worktree_action: swarmWorktreeActionSchema.default('keep_branch'),
+      /**
+       * `stopped` members keep unread mentions. true re-dispatches them right away; the default
+       * leaves the member on standby (a quota-exhausted member would otherwise fail again).
+       */
+      resume_pending: z.boolean().default(false),
       note: z.string().trim().max(2000).optional(),
       idempotency_key: id,
     })
-    .strict(),
+    .strict()
+    .refine(
+      (p) =>
+        [p.member_name !== undefined, p.member_names !== undefined, p.all_unknown === true].filter(Boolean)
+          .length === 1,
+      'Choose exactly one of member_name, member_names, or all_unknown.',
+    ),
   'swarm.landing_confirm': z
     .object({
       project_id: id,
@@ -849,6 +884,13 @@ export const swarmOwnerProcedures = {
       text: z.string().trim().min(1).max(SWARM_MAX_BODY_CHARS),
       priority: swarmMessagePrioritySchema.default('urgent'),
       interrupt_if_unsteerable: z.boolean().default(false),
+      idempotency_key: id,
+    })
+    .strict(),
+  'swarm.schedule.cancel': z
+    .object({
+      swarm_id: id,
+      schedule_id: id,
       idempotency_key: id,
     })
     .strict(),

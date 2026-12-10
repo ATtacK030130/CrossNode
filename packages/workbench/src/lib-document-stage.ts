@@ -53,6 +53,54 @@ export function projectMediaUrl(
   return `/api/v1/project-media?${params.toString()}`;
 }
 
+/**
+ * The parts of a Markdown file the WYSIWYG editor cannot round-trip: a UTF-8 BOM, a YAML/TOML
+ * front matter block (CommonMark would turn `---` into a rule plus a setext heading), the
+ * original line ending style and whether the file ends with a newline. The editor only ever
+ * sees `body` (LF line endings); `joinMarkdownEnvelope` restores everything else byte for byte.
+ */
+export interface MarkdownEnvelope {
+  bom: string;
+  /** Raw front matter including its delimiters and the blank lines after it, or ''. */
+  frontMatter: string;
+  eol: '\n' | '\r\n';
+  finalNewline: boolean;
+  /** LF-normalized Markdown body handed to the editor. */
+  body: string;
+}
+
+const FRONT_MATTER_PATTERN =
+  /^(?:---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)|\+\+\+[ \t]*\r?\n(?:[\s\S]*?\r?\n)?\+\+\+)[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/;
+
+export function splitMarkdownEnvelope(source: string): MarkdownEnvelope {
+  const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const text = bom ? source.slice(1) : source;
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  const lf = (text.match(/\n/g) ?? []).length - crlf;
+  const eol: MarkdownEnvelope['eol'] = crlf > 0 && crlf >= lf ? '\r\n' : '\n';
+  const match = FRONT_MATTER_PATTERN.exec(text);
+  const frontMatter = match ? match[0] : '';
+  const rest = text.slice(frontMatter.length);
+  return {
+    bom,
+    frontMatter,
+    eol,
+    finalNewline: /\r?\n$/.test(text),
+    body: rest.replace(/\r\n?/g, '\n'),
+  };
+}
+
+/** Rebuild the full file from an edited body, keeping the original envelope intact. */
+export function joinMarkdownEnvelope(envelope: MarkdownEnvelope, body: string): string {
+  let next = body.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  if (next && envelope.finalNewline) next += '\n';
+  if (envelope.eol === '\r\n') next = next.replace(/\n/g, '\r\n');
+  // A front matter block that ended the file without a line break still needs one before a body.
+  const separator =
+    envelope.frontMatter && next && !/\r?\n$/.test(envelope.frontMatter) ? envelope.eol : '';
+  return envelope.bom + envelope.frontMatter + separator + next;
+}
+
 export function hasMeaningfulDocumentEdit(baseContent: string, draftContent: string): boolean {
   return baseContent !== draftContent;
 }

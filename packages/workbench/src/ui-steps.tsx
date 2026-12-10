@@ -109,14 +109,112 @@ async function readStepEventsPage(
   return read("sessions.events", { session_id: sessionId, after, limit: PAGE }, signal);
 }
 
-function mergeStepEvents(previous: StepEvent[] | null, pageFresh: StepEvent[]): StepEvent[] {
-  const known = new Map((previous ?? []).map((event) => [event.sequence, event]));
-  let changed = !previous;
+const MAX_COALESCED_REASONING_CHARS = 16_000;
+
+function extractReasoningText(payload: unknown): string {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const rec = payload as Record<string, unknown>;
+  if (typeof rec.text === 'string' && rec.text) return rec.text;
+  const native = rec.native as Record<string, unknown> | undefined;
+  const params = native?.params as Record<string, unknown> | undefined;
+  const update = params?.update as Record<string, unknown> | undefined;
+  const content = update?.content as Record<string, unknown> | undefined;
+  return typeof content?.text === 'string' ? content.text : '';
+}
+
+function reasoningStartSequence(event: StepEvent): number {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  return typeof payload?.first_sequence === 'number' && Number.isFinite(payload.first_sequence)
+    ? payload.first_sequence
+    : event.sequence;
+}
+
+function isCoveredByCoalescedReasoning(events: readonly StepEvent[], incoming: StepEvent): boolean {
+  if (incoming.kind !== 'reasoning.delta') return false;
+  for (const existing of events) {
+    if (existing.kind !== 'reasoning.delta') continue;
+    const start = reasoningStartSequence(existing);
+    if (incoming.sequence >= start && incoming.sequence <= existing.sequence) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function coalesceReasoningTail(previous: StepEvent, incoming: StepEvent): StepEvent {
+  const prevText = extractReasoningText(previous.payload);
+  const nextText = extractReasoningText(incoming.payload);
+  const combined = prevText.length >= MAX_COALESCED_REASONING_CHARS
+    ? prevText
+    : prevText + nextText.slice(0, MAX_COALESCED_REASONING_CHARS - prevText.length);
+  return {
+    sequence: incoming.sequence,
+    kind: 'reasoning.delta',
+    payload: {
+      kind: 'reasoning.delta',
+      text: combined,
+      first_sequence: Math.min(reasoningStartSequence(previous), incoming.sequence),
+    },
+  };
+}
+
+function appendStepEventFast(list: StepEvent[], event: StepEvent): StepEvent[] {
+  if (list.length === 0) return [event];
+  const tail = list[list.length - 1];
+  if (event.sequence > tail.sequence) {
+    if (event.kind === 'reasoning.delta' && tail.kind === 'reasoning.delta') {
+      const next = list.slice();
+      next[next.length - 1] = coalesceReasoningTail(tail, event);
+      return next;
+    }
+    return [...list, event];
+  }
+  if (list.some((item) => item.sequence === event.sequence) || isCoveredByCoalescedReasoning(list, event)) {
+    return list;
+  }
+  return coalesceStepEventList([...list, event].sort((a, b) => a.sequence - b.sequence));
+}
+
+function coalesceStepEventList(events: StepEvent[]): StepEvent[] {
+  const out: StepEvent[] = [];
+  for (const event of events) {
+    const tail = out[out.length - 1];
+    if (tail && event.kind === 'reasoning.delta' && tail.kind === 'reasoning.delta') {
+      out[out.length - 1] = coalesceReasoningTail(tail, event);
+    } else {
+      out.push(event);
+    }
+  }
+  return out;
+}
+
+export function mergeStepEvents(previous: StepEvent[] | null, pageFresh: StepEvent[]): StepEvent[] {
+  if (!previous) return coalesceStepEventList(pageFresh);
+  if (pageFresh.length === 0) return previous;
+  const lastPrevSeq = previous.length > 0 ? previous[previous.length - 1].sequence : 0;
+  let monotonic = true;
+  let prevSeq = lastPrevSeq;
   for (const event of pageFresh) {
+    if (event.sequence <= prevSeq) {
+      monotonic = false;
+      break;
+    }
+    prevSeq = event.sequence;
+  }
+  if (monotonic) {
+    let next = previous;
+    for (const event of pageFresh) next = appendStepEventFast(next, event);
+    return next;
+  }
+  const known = new Map(previous.map((event) => [event.sequence, event]));
+  let changed = false;
+  for (const event of pageFresh) {
+    // Never overwrite a coalesced live reasoning span with a single raw chunk from an overlapping page.
+    if (isCoveredByCoalescedReasoning(previous, event)) continue;
     if (!known.has(event.sequence)) changed = true;
     known.set(event.sequence, event);
   }
-  return changed ? [...known.values()].sort((a, b) => a.sequence - b.sequence) : previous!;
+  return changed ? coalesceStepEventList([...known.values()].sort((a, b) => a.sequence - b.sequence)) : previous;
 }
 
 const STATUS: Record<string, string> = {
@@ -226,7 +324,12 @@ export function useStepEvents(sessionId: string, live: boolean, provider?: strin
             continue;
           }
           if (!NOISE.has(event.kind)) {
-            loaded.push(event);
+            const tail = loaded[loaded.length - 1];
+            if (tail && event.kind === 'reasoning.delta' && tail.kind === 'reasoning.delta') {
+              loaded[loaded.length - 1] = coalesceReasoningTail(tail, event);
+            } else {
+              loaded.push(event);
+            }
             added++;
           }
         }
@@ -276,11 +379,7 @@ export function useStepEvents(sessionId: string, live: boolean, provider?: strin
     }
     if (NOISE.has(event.kind)) return;
     setLastSequence((prev) => Math.max(prev, event.sequence));
-    setEvents((previous) =>
-      previous && !previous.some((e) => e.sequence === event.sequence)
-        ? [...previous, event].sort((a, b) => a.sequence - b.sequence)
-        : previous,
-    );
+    setEvents((previous) => (previous ? appendStepEventFast(previous, event) : previous));
   }, []);
 
   const handleStreamReset = useCallback(() => {
@@ -558,13 +657,18 @@ function hasStepLabel(step: Step) {
   return !!(stepDescription(step) || String(step.verb ?? '').trim() || (step.target ?? '').split('\n')[0].trim());
 }
 
-/** The live heading while the latest beat of a work block is a thought: "Thinking  first line…". */
+/** The live heading while the latest beat of a work block is a thought: "Thinking  latest line…". */
 function ThinkingNowLabel({ step }: { step: Step }) {
-  const first = (step.detail ?? '').split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+  const lines = (step.detail ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+  // Prefer the latest markdown heading / bold beat (e.g. Antigravity "**Checking latency**"),
+  // falling back to the most recent non-empty line so live thinking visibly progresses.
+  const latestHeading = [...lines].reverse().find((line) => /^\*\*[^*]+\*\*/.test(line) || /^#{1,3}\s+/.test(line));
+  const raw = latestHeading ?? lines.at(-1) ?? '';
+  const summary = raw.replace(/^#{1,3}\s+/, '').replace(/^\*\*(.+?)\*\*.*$/, '$1').trim() || raw;
   return (
-    <span className="steps-summary steps-current" key={'thinking:' + step.id} title={first || undefined}>
+    <span className="steps-summary steps-current" key={'thinking:' + step.id} title={summary || undefined}>
       <span className="steps-current-verb">{tr('思考中', 'Thinking')}</span>
-      {first ? <span className="steps-current-target" data-kind="thinking">{first}</span> : null}
+      {summary ? <span className="steps-current-target" data-kind="thinking">{summary}</span> : null}
     </span>
   );
 }

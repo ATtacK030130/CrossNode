@@ -162,6 +162,41 @@ export type DashboardUsageEntry = z.infer<typeof dashboardUsageEntrySchema>;
 export type DashboardUsage = z.infer<typeof dashboardUsageSchema>;
 
 type Observation = { observed_at: string | null; stale: boolean };
+
+/**
+ * What a quota read request actually did. `pending` means the provider read is still
+ * running (or queued) after the bounded wait; the final reading arrives through
+ * `dashboard.events` as an account-scoped update.
+ */
+export type DashboardQuotaRefreshOutcome =
+  | 'refreshed'
+  | 'joined'
+  | 'pending'
+  | 'cooldown'
+  | 'rate_limited'
+  | 'failed';
+
+/** Prompt-cache accounting for one group of model calls (no provider request is made). */
+export interface DashboardCacheGroup {
+  /** cache_read / (input + cache_read + cache_write) * 100; null without any input tokens. */
+  hit_rate_percent: number | null;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /** Fresh (non-cached) input tokens. */
+  input_tokens: number;
+  calls: number;
+}
+
+export interface DashboardCacheReading {
+  /** The most recent turn of the selected context that reported token usage. */
+  last_turn: DashboardCacheGroup;
+  /** All turns of the current continuous native context (since the last reset, compaction or model change). */
+  session: DashboardCacheGroup;
+  observed_at: string | null;
+  /** True while the selected turn has not reported usage yet, so `last_turn` is an earlier turn. */
+  stale: boolean;
+}
+
 export interface DashboardSnapshot {
   schema_version: 1;
   project_id: string;
@@ -191,6 +226,8 @@ export interface DashboardSnapshot {
   }>;
   context: DashboardContext & Observation;
   speed: DashboardSpeed & Observation;
+  /** Prompt-cache hit rate; omitted when no session is selected. */
+  cache?: DashboardCacheReading;
   quota: Omit<DashboardQuota, 'account_key'> & Observation & {
     /** Owner-visible selected Agent/node label; never a credential or account identifier. */
     source_label?: string;
@@ -199,5 +236,11 @@ export interface DashboardSnapshot {
     source_identity?: string | null; account_identity?: string | null;
     /** Only a confirmed Codex account/API-mode response can hide an existing allowance. */
     unsupported_confirmed?: boolean;
+    /** Result of this request's refresh attempt; set for explicit refreshes and popover opens. */
+    refresh_outcome?: DashboardQuotaRefreshOutcome;
+    /** Milliseconds until an explicit refresh would reach the provider again (cooldown or 429); null when allowed now. */
+    retry_after_ms?: number | null;
+    /** The read waits behind another probe on the same node (Antigravity); `refreshing` is also true. */
+    queued?: boolean;
   };
 }

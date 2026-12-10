@@ -132,7 +132,8 @@ function mapClaudeBreakdown(value: Record<string, any>): DashboardContextBreakdo
       ...(label ? { label } : {}),
       tokens: Math.round(raw.tokens),
       kind,
-      quality: 'estimated',
+      // Claude Code reports these categories itself; only Crossnode-derived rows are estimates.
+      quality: 'reported',
     });
     if (categories.length >= 32) break;
   }
@@ -223,7 +224,10 @@ function syncBreakdownTotals(
   const categories = breakdown.categories.map((cat) => {
     if (cat.id === 'messages' && cat.kind === 'used') {
       sawMessages = true;
-      return { ...cat, tokens: nextMessages };
+      // A recomputed remainder is Crossnode's estimate, not the provider's own number.
+      return nextMessages === cat.tokens
+        ? cat
+        : { ...cat, tokens: nextMessages, quality: 'estimated' as const };
     }
     if (cat.id === 'free' && cat.kind === 'free' && nextFree !== null) {
       return { ...cat, tokens: nextFree };
@@ -278,6 +282,9 @@ export class ClaudeDashboardCollector {
   private modelConfirmed = false;
   private supportsSummary = false;
   private summaryDisabled = false;
+  /** A slow reply backs off instead of disabling the breakdown for the rest of the runtime. */
+  private summaryTimeouts = 0;
+  private summaryBackoffUntil = 0;
   private closed = false;
   private pending?: { id: string; epoch: number; timer: ReturnType<typeof setTimeout>; done: Promise<void>; resolve: () => void };
   private windowPending?: { id: string; modelEpoch: number; timer: ReturnType<typeof setTimeout> };
@@ -916,7 +923,8 @@ export class ClaudeDashboardCollector {
       this.closed ||
       !this.sessionId ||
       !this.supportsSummary ||
-      this.summaryDisabled
+      this.summaryDisabled ||
+      Date.now() < this.summaryBackoffUntil
     )
       return this.closed ? undefined : this.lastContextReading;
     const id = 'crossnode-dashboard-' + randomUUID();
@@ -925,7 +933,8 @@ export class ClaudeDashboardCollector {
     const timer = setTimeout(() => {
       if (this.pending?.id === id) {
         this.pending = undefined;
-        this.summaryDisabled = true;
+        // A busy runtime can answer slowly: back off (2s, 4s, … up to 60s), never disable.
+        this.backOffSummary();
         resolve();
       }
     }, 1500);
@@ -940,11 +949,16 @@ export class ClaudeDashboardCollector {
     } catch {
       clearTimeout(timer);
       this.pending = undefined;
-      this.summaryDisabled = true;
+      this.backOffSummary();
       resolve();
     }
     await done;
     return this.closed ? undefined : this.lastContextReading;
+  }
+  private backOffSummary() {
+    this.summaryTimeouts += 1;
+    this.summaryBackoffUntil =
+      Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(5, this.summaryTimeouts - 1));
   }
   receiveControl(value: Record<string, any>): boolean {
     if (
@@ -994,6 +1008,8 @@ export class ClaudeDashboardCollector {
         : undefined;
     if (!context) this.summaryDisabled = true;
     else {
+      this.summaryTimeouts = 0;
+      this.summaryBackoffUntil = 0;
       this.input = context.used_tokens;
       this.inputQuality = context.quality === 'estimated' ? 'estimated' : 'reported';
       this.window = context.window_tokens;

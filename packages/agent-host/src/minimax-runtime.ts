@@ -509,6 +509,62 @@ function isBridgeToolName(value: unknown, bridgePrefixes: string[]): value is st
   });
 }
 
+const MINIMAX_SWARM_DENIED_TOOL_PATTERN =
+  /^(?:task|agent|subagent|spawn_agent|dispatch_agent|run_subagent|invoke_subagent|define_subagent|manage_subagents|send_message|list_agents|delegate|workflow|run_workflow|swarm|schedule|schedule_wakeup|cron_create|cron_delete|cron_list|remote_trigger|enter_worktree|exit_worktree)$/i;
+
+const MINIMAX_SUBAGENT_TOOL_PATTERN =
+  /^(?:task|agent|subagent|spawn_agent|dispatch_agent|run_subagent|invoke_subagent|define_subagent|delegate)$/i;
+
+export type MinimaxPermissionGateDecision =
+  | { action: 'allow_bridge' }
+  | {
+      action: 'deny';
+      reason:
+        | 'READ_ONLY'
+        | 'SWARM_NATIVE_ORCHESTRATION_DENIED'
+        | 'SUBAGENT_POLICY_OFF'
+        | 'SWARM_UNATTENDED';
+    }
+  | { action: 'delegate_approval' };
+
+/** Pure permission gate shared by `session/request_permission` handling and unit tests. */
+export function evaluateMinimaxPermissionGate(input: {
+  name: string | null;
+  announced?: string | null;
+  bridgePrefixes: string[];
+  activePermission: string;
+  swarm?: SwarmRuntimeControls;
+  activeSubagentPolicy: 'off' | 'balanced' | 'aggressive';
+}): MinimaxPermissionGateDecision {
+  const isBridge =
+    isBridgeToolName(input.name, input.bridgePrefixes) &&
+    (input.announced === undefined || input.announced === input.name);
+  if (isBridge) {
+    return { action: 'allow_bridge' };
+  }
+  if (input.activePermission === 'read_only') {
+    return { action: 'deny', reason: 'READ_ONLY' };
+  }
+  if (
+    input.swarm &&
+    typeof input.name === 'string' &&
+    MINIMAX_SWARM_DENIED_TOOL_PATTERN.test(input.name.trim())
+  ) {
+    return { action: 'deny', reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED' };
+  }
+  if (
+    input.activeSubagentPolicy === 'off' &&
+    typeof input.name === 'string' &&
+    MINIMAX_SUBAGENT_TOOL_PATTERN.test(input.name.trim())
+  ) {
+    return { action: 'deny', reason: 'SUBAGENT_POLICY_OFF' };
+  }
+  if (input.swarm?.unattended === true) {
+    return { action: 'deny', reason: 'SWARM_UNATTENDED' };
+  }
+  return { action: 'delegate_approval' };
+}
+
 /**
  * MiniMax Code (`mcode@0.8.5`, ACP v1) resident runtime implementing Crossnode's
  * persistent `Runtime` interface over NDJSON JSON-RPC 2.0 stdin/stdout.
@@ -592,6 +648,12 @@ export async function createMinimaxRuntime(
   let supportsSteering = true;
   let steeringUnsupported = false;
   let stderrTail = '';
+  let activeSubagentPolicy: 'off' | 'balanced' | 'aggressive' =
+    options.swarm?.role === 'worker'
+      ? 'off'
+      : options.subagentPolicy === 'off' || options.subagentPolicy === 'aggressive'
+        ? options.subagentPolicy
+        : 'balanced';
 
   const interjections = new Map<
     string,
@@ -923,12 +985,19 @@ export async function createMinimaxRuntime(
       }
     };
 
-    // Branch 2: Crossnode MCP bridge tools are always allowed here because Crossnode's
-    // RuntimeBridgeGate owns the authoritative permission check for every bridge call.
-    const isBridge =
-      isBridgeToolName(name, bridgePrefixes) &&
-      (announced === undefined || announced === name);
-    if (isBridge) {
+    const activePermission =
+      turn.options.nativeControls?.permission_mode ??
+      options.nativeControls?.permission_mode ??
+      'default';
+    const gate = evaluateMinimaxPermissionGate({
+      name,
+      announced,
+      bridgePrefixes,
+      activePermission,
+      swarm: options.swarm,
+      activeSubagentPolicy,
+    });
+    if (gate.action === 'allow_bridge') {
       const allowOnce = findPermissionOption(offeredOptions, 'allow-once', 'allow_once');
       if (allowOnce && validId(allowOnce.optionId)) {
         lifecycle('native_permission_allowed', {
@@ -944,26 +1013,8 @@ export async function createMinimaxRuntime(
       deny('NO_ALLOW_ONCE_OPTION');
       return;
     }
-
-    // Branch 3: `read_only` denies all non-bridge native tools unconditionally.
-    const activePermission =
-      turn.options.nativeControls?.permission_mode ??
-      options.nativeControls?.permission_mode ??
-      'default';
-    if (activePermission === 'read_only') {
-      deny('READ_ONLY');
-      return;
-    }
-
-    // Branch 3b: Swarm mode hard-denies native multi-agent / orchestration tools.
-    if (
-      options.swarm &&
-      typeof name === 'string' &&
-      /^(?:task|agent|subagent|spawn_agent|dispatch_agent|run_subagent|delegate|workflow|swarm)$/i.test(
-        name.trim(),
-      )
-    ) {
-      deny('SWARM_NATIVE_ORCHESTRATION_DENIED');
+    if (gate.action === 'deny') {
+      deny(gate.reason);
       return;
     }
 
@@ -1266,6 +1317,12 @@ export async function createMinimaxRuntime(
         if (thoughtOption.currentValue !== settings.reasoningEffort) {
           await applyConfigOption(thoughtOption, settings.reasoningEffort);
         }
+      }
+      if (settings.subagentPolicy !== undefined && options.swarm?.role !== 'worker') {
+        activeSubagentPolicy =
+          settings.subagentPolicy === 'off' || settings.subagentPolicy === 'aggressive'
+            ? settings.subagentPolicy
+            : 'balanced';
       }
       return true;
     } finally {
@@ -1704,6 +1761,12 @@ export async function createMinimaxRuntime(
             'SESSION_CONTROL_UNSUPPORTED',
             'MiniMax native goals are not supported in Crossnode.',
           );
+        }
+        if (input.subagentPolicy !== undefined && options.swarm?.role !== 'worker') {
+          activeSubagentPolicy =
+            input.subagentPolicy === 'off' || input.subagentPolicy === 'aggressive'
+              ? input.subagentPolicy
+              : 'balanced';
         }
         const selectedPermission =
           input.nativeControls?.permission_mode ??

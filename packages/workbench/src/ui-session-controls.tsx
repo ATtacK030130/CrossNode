@@ -48,11 +48,15 @@ const reasonLabel: Record<string, string> = liveLabels(() => ({
 }));
 
 /** Session actions are exposed through slash commands. */
-export function ConversationControls({ conversation: c, nativeCapabilities, active, blocked, onChanged, onAccepted, onContext, onDiff, onNewConversation, onRename, onSideQuestion, onSwarm, onSendPrompt, onUpdateRuntime, children }: {
+export function ConversationControls({ conversation: c, nativeCapabilities, active, blocked, commandBlocked, swarmAllowed, onChanged, onAccepted, onContext, onDiff, onNewConversation, onRename, onSideQuestion, onSwarm, onSendPrompt, onUpdateRuntime, children }: {
   conversation: Conversation;
   nativeCapabilities?: NativeControlCapabilities;
   active: boolean;
   blocked: boolean;
+  /** Gate for session-level commands (/btw, /swarm, /rename): a running reply must not grey them out. */
+  commandBlocked?: boolean;
+  /** /swarm may start while a turn runs; an unconfirmed host result needs an explicit fresh-context opt-in. */
+  swarmAllowed?: boolean;
   onChanged: () => void;
   onAccepted: (conversation: Conversation) => void;
   onContext: () => void;
@@ -97,6 +101,11 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
   const unfinished = !!g && ['active', 'paused', 'blocked'].includes(g.status);
   const busy = !!action.busy || uncertain;
   const workMode = (c.native_control_pending?.mode ? c.settings.work_mode : c.native_control_state?.mode) ?? c.settings.work_mode ?? 'default';
+  // Session-level commands stay usable while a reply runs: /btw is a side question by design and /swarm can
+  // message a running coordinator, so only hard blockers (unavailable profile, unconfirmed operations) grey
+  // them out. Turn-scoped commands (/plan, /compact, /goal, native ones) keep using `blocked`.
+  const slashBlocked = commandBlocked ?? blocked;
+  const swarmBlocked = swarmAllowed === undefined ? slashBlocked : slashBlocked || !swarmAllowed;
 
   useOnChange(() => goal.reload(), [c.revision, c.active_session_id, c.status]);
   useVisiblePoll(() => { if (goalsEnabled && g && !goal.loading) goal.reload(); }, continuing ? 2500 : 10000);
@@ -460,7 +469,7 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
     name: 'btw',
     description: tr("在右侧栏发起不计入主对话上下文的旁路提问", "Ask a side question in the side panel without adding to main context"),
     argumentHint: tr("<问题>", "<question>"),
-    disabled: blocked,
+    disabled: slashBlocked,
     acceptsArgument: true,
     requiresArgument: true,
     run: (argument: string) => {
@@ -476,7 +485,7 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
       ? tr("给协作编队的主控补充指令，可 @ 追加协作者", "Message the swarm coordinator; @ adds collaborators")
       : tr("启动多 Agent 协作编队，可 @ 授权其他协作者", "Start a multi-agent swarm; @ authorizes collaborators"),
     argumentHint: tr("<任务说明 · 输入 @ 添加协作者>", "<task · type @ to add collaborators>"),
-    disabled: blocked,
+    disabled: swarmBlocked,
     acceptsArgument: true,
     requiresArgument: true,
     acceptsAttachments: true,
@@ -518,7 +527,7 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
     }] : []),
     ...(featureFlag(capabilities, 'agent_dashboard') === true ? [{name:'context', aliases:['usage'], description:tr("查看上下文用量", "View context usage"), run:onContext}] : []),
     ...(onDiff ? [{name:'diff', description:tr("查看本次会话改动的文件", "View files changed in this conversation"), run:onDiff}] : []),
-    ...(onRename ? [{name:'rename', description:tr("重命名当前会话", "Rename current conversation"), argumentHint:tr("<新标题>", "<new title>"), disabled:busy || blocked, acceptsArgument:true, requiresArgument:true, run:(argument:string) => {
+    ...(onRename ? [{name:'rename', description:tr("重命名当前会话", "Rename current conversation"), argumentHint:tr("<新标题>", "<new title>"), disabled:busy || slashBlocked, acceptsArgument:true, requiresArgument:true, run:(argument:string) => {
       const next = argument.trim();
       return next ? onRename(next) : false;
     }}] : []),

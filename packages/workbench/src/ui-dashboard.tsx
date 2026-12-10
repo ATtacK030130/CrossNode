@@ -3,12 +3,19 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { read, toApiError } from './lib-api.ts';
-import { createStore, useEventCallback, useStoreSelector } from './lib-store.ts';
+import {
+  bumpQuotaSignal,
+  createStore,
+  useEventCallback,
+  useQuotaTick,
+  useStoreSelector,
+} from './lib-store.ts';
 import { useFeature } from './lib-caps.ts';
 import { quotaLevel } from './lib-quota-presentation.ts';
+import { speedMascot } from './lib-clawd.ts';
 import { MascotBadge } from './ui-dashboard-speed.tsx';
-import { useContextDisplayPref } from './lib-context-display-pref.ts';
 import {
+  DashboardCacheSection,
   DashboardContextSection,
   DashboardQuotaSection,
   DashboardSpeedSection,
@@ -43,6 +50,10 @@ interface DashboardProps {
   defaultProfileId?: string;
   /** Known conversation provider before the first snapshot arrives. */
   provider?: string;
+  /** Known conversation model before the first snapshot arrives. */
+  model?: string | null;
+  /** Per-conversation auto-compact setting so the status bar matches the sidebar threshold. */
+  autoCompact?: { mode: 'default' | 'off' | 'window'; window_tokens?: number | null } | null;
   /** The conversation view knows whether the current turn is still active. */
   active?: boolean;
 }
@@ -254,6 +265,8 @@ function DashboardSurface({
   defaultProfileId,
   contextRequest = 0,
   provider,
+  model,
+  autoCompact,
   active = false,
 }: DashboardProps) {
   useChatLocale();
@@ -262,7 +275,6 @@ function DashboardSurface({
   const [selected, setSelected] = useState(defaultProfileId ?? members[0]?.profileId ?? '');
   // Which Swarm member the status bar reads; null = the conversation's own aggregate.
   const [swarmMemberName, setSwarmMemberName] = useState<string | null>(null);
-  const displayPref = useContextDisplayPref();
   const [visible, setVisible] = useState(() => !document.hidden);
   const [onScreen, setOnScreen] = useState(true);
   const [reading, setReading] = useState<Reading>({ key: '', loading: false });
@@ -275,6 +287,9 @@ function DashboardSurface({
   const usageOpenRef = useRef(false);
   const idleWarmPollsRef = useRef(1);
   const reschedulePollRef = useRef<(() => void) | null>(null);
+  const pollNowRef = useRef<(() => void) | null>(null);
+  const quotaTick = useQuotaTick(projectId);
+  const lastQuotaTickRef = useRef(quotaTick);
   const choices = [...new Map(members.map((member) => [member.profileId, member])).values()];
   const member =
     choices.find((item) => item.profileId === selected) ??
@@ -351,7 +366,12 @@ function DashboardSurface({
     idleWarmPollsRef.current = 1;
     const query = JSON.parse(requestKey) as DashboardRequest;
     const resolveDelay = (consumeWarm: boolean) => {
-      if (active || usageOpenRef.current || lastSnapshot?.context_phase === 'initializing') {
+      if (
+        active ||
+        usageOpenRef.current ||
+        lastSnapshot?.context_phase === 'initializing' ||
+        lastSnapshot?.quota.refreshing
+      ) {
         return 2000;
       }
       if (idleWarmPollsRef.current > 0) {
@@ -375,6 +395,14 @@ function DashboardSurface({
     };
     reschedulePollRef.current = () => {
       if (timer !== undefined) scheduleNext(true, false);
+    };
+    pollNowRef.current = () => {
+      if (disposed) return;
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      if (!inFlight) void poll();
     };
     const poll = async () => {
       if (disposed || inFlight) return;
@@ -409,19 +437,31 @@ function DashboardSurface({
             latestQuota.current?.key === requestKey
               ? latestQuota.current.quota
               : receivedData.quota;
+          const wasRefreshing = Boolean(previousData?.quota.refreshing);
+          const previousObserved = previousData?.quota.observed_at ?? null;
           receivedData = { ...receivedData, quota: receivedQuota };
           lastSnapshot = receivedData;
           latestSnapshot.current = { key: requestKey, data: receivedData };
           rememberReading(requestKey, receivedData);
           setReading({ key: requestKey, data: receivedData, loading: false });
+          if (
+            (wasRefreshing && !receivedQuota.refreshing) ||
+            (receivedQuota.observed_at &&
+              previousObserved &&
+              receivedQuota.observed_at !== previousObserved)
+          ) {
+            bumpQuotaSignal(projectId);
+          }
           setQuotaReading((previous) =>
             previous.key === requestKey &&
-            previous.error &&
             !previous.busy &&
-            receivedQuota.status === 'available' &&
-            !receivedQuota.stale &&
-            Date.parse(receivedQuota.observed_at ?? '') >
-              Date.parse(previous.quota?.observed_at ?? '1970-01-01T00:00:00Z')
+            !receivedQuota.refreshing &&
+            (previous.quota?.refreshing ||
+              (previous.error &&
+                receivedQuota.status === 'available' &&
+                !receivedQuota.stale &&
+                Date.parse(receivedQuota.observed_at ?? '') >
+                  Date.parse(previous.quota?.observed_at ?? '1970-01-01T00:00:00Z')))
               ? { key: requestKey, busy: false, quota: receivedQuota }
               : previous,
           );
@@ -452,10 +492,18 @@ function DashboardSurface({
     return () => {
       disposed = true;
       reschedulePollRef.current = null;
+      pollNowRef.current = null;
       if (timer !== undefined) window.clearTimeout(timer);
       inFlight?.abort();
     };
-  }, [requestKey, visible, onScreen, active]);
+  }, [requestKey, visible, onScreen, active, projectId]);
+
+  // Synchronize immediately when another quota surface in this project refreshes an account.
+  useEffect(() => {
+    if (quotaTick === lastQuotaTickRef.current) return;
+    lastQuotaTickRef.current = quotaTick;
+    if (visible && onScreen && requestKey) pollNowRef.current?.();
+  }, [quotaTick, visible, onScreen, requestKey]);
 
   const retained = retainedReadings.get(requestKey);
   const current =
@@ -471,26 +519,57 @@ function DashboardSurface({
   const quota = data?.quota ?? quotaStatus?.quota;
   const stale = !!current?.error || !visible || !onScreen;
 
+  const lastSwarmMembersRef = useRef<{
+    conversationKey: string;
+    members: DashboardSnapshot['members'];
+  }>({ conversationKey: '', members: [] });
+  const conversationKey = conversationId ?? teamConversationId ?? sessionId ?? '';
+
   // A Swarm that ended must not keep the status bar pinned to a member that is gone.
   useEffect(() => {
     if (swarmMemberName && data && !data.swarm_id) setSwarmMemberName(null);
   }, [data, swarmMemberName]);
 
-  const swarmMembers = useMemo(
+  const swarmMembers = useMemo(() => {
+    if (data?.swarm_id) {
+      const sorted = data.members
+        .filter((item) => !!item.swarm_member_name)
+        .sort((a, b) => Number(b.role === 'coordinator') - Number(a.role === 'coordinator'));
+      lastSwarmMembersRef.current = { conversationKey, members: sorted };
+      return sorted;
+    }
+    if (
+      !data &&
+      swarmMemberName &&
+      lastSwarmMembersRef.current.conversationKey === conversationKey
+    ) {
+      return lastSwarmMembersRef.current.members;
+    }
+    if (data && !data.swarm_id && lastSwarmMembersRef.current.conversationKey === conversationKey) {
+      lastSwarmMembersRef.current = { conversationKey, members: [] };
+    }
+    return [];
+  }, [data, swarmMemberName, conversationKey]);
+  const activeSwarmMember = swarmMemberName ?? data?.swarm_member_name ?? null;
+  const selectedSwarmMember = useMemo(
     () =>
-      data?.swarm_id
-        ? data.members
-            .filter((item) => !!item.swarm_member_name)
-            .sort((a, b) => Number(b.role === 'coordinator') - Number(a.role === 'coordinator'))
-        : [],
-    [data],
+      activeSwarmMember
+        ? swarmMembers.find((item) => item.swarm_member_name === activeSwarmMember) ?? null
+        : null,
+    [swarmMembers, activeSwarmMember],
   );
-  const activeSwarmMember = data?.swarm_member_name ?? swarmMemberName;
 
   const now = Date.now();
   const derived = useDashboardDerived(data, {
-    provider,
-    active,
+    provider: selectedSwarmMember?.provider ?? provider,
+    model: selectedSwarmMember?.model ?? model,
+    autoCompact: selectedSwarmMember && selectedSwarmMember.role === 'worker' ? null : (autoCompact ?? null),
+    active:
+      selectedSwarmMember && selectedSwarmMember.role === 'worker'
+        ? selectedSwarmMember.member_state === 'working' ||
+          selectedSwarmMember.member_state === 'spawning' ||
+          selectedSwarmMember.member_state === 'queued'
+        : active,
     now,
     stale,
     loading: !!current?.loading,
@@ -521,6 +600,7 @@ function DashboardSurface({
     quotaBusy,
     quotaCompactFallback,
     quotaAlertLevel,
+    cacheSummary,
     compactEmpty,
     usageLabel,
   } = derived;
@@ -592,10 +672,8 @@ function DashboardSurface({
     quotaRequest.current = { key, controller };
     quotaGeneration.current++;
     setQuotaReading({ key, busy: true, quota });
-    const timeout = window.setTimeout(
-      () => controller.abort(),
-      effectiveProvider === 'antigravity' ? 52000 : 30000,
-    );
+    // Backend bounds explicit refresh wait to <=20s and returns refresh_outcome='pending' if slower.
+    const timeout = window.setTimeout(() => controller.abort(), 28000);
     const isCurrent = () =>
       quotaRequest.current?.controller === controller &&
       activeScope.current.key === key &&
@@ -634,6 +712,15 @@ function DashboardSurface({
         latestSnapshot.current = { key, data: { ...previousData, quota: receivedQuota } };
       if (latestSnapshot.current?.key === key) rememberReading(key, latestSnapshot.current.data);
       setQuotaReading({ key, busy: false, quota: receivedQuota });
+      if (
+        receivedQuota.refresh_outcome === 'refreshed' ||
+        receivedQuota.refresh_outcome === 'joined' ||
+        (!receivedQuota.refresh_outcome && receivedQuota.status === 'available')
+      ) {
+        bumpQuotaSignal(projectId);
+      } else if (receivedQuota.refresh_outcome === 'pending' || receivedQuota.refreshing) {
+        reschedulePollRef.current?.();
+      }
     } catch (error) {
       if (!isCurrent()) return;
       const failure = toApiError(error);
@@ -671,24 +758,37 @@ function DashboardSurface({
       !requestKey ||
       !visible ||
       !onScreen ||
-      quotaRefreshCapability.flag !== true ||
-      quotaRateLimited ||
       quotaRequest.current ||
       quotaBusy
-    )
-      return;
-    // Idle Claude quota does not change without a turn and local reset timers already zero out
-    // expired windows; users can click the explicit refresh button after external CLI usage.
-    if (
-      data?.provider === 'claude' &&
-      quota?.status === 'available' &&
-      rawQuotaWindows.length > 0
     )
       return;
     const nowMs = Date.now();
     if (nowMs - lastHoverRefresh.current < 5000) return;
     lastHoverRefresh.current = nowMs;
-    void refreshQuotaRef.current();
+    const key = requestKey;
+    const query = JSON.parse(key) as DashboardRequest;
+    // Use rate-limit-safe `popover_open` trigger instead of forcing a provider call on hover/open.
+    void read('dashboard.get', { ...query, trigger: 'popover_open' })
+      .then((opened) => {
+        if (activeScope.current.key !== key || !activeScope.current.active) return;
+        const previousData =
+          latestSnapshot.current?.key === key ? latestSnapshot.current.data : undefined;
+        const merged = mergeDashboardReading(previousData, opened);
+        latestQuota.current = { key, quota: merged.quota };
+        latestSnapshot.current = { key, data: merged };
+        rememberReading(key, merged);
+        setReading({ key, data: merged, loading: false });
+        if (
+          merged.quota.refresh_outcome === 'refreshed' ||
+          merged.quota.refresh_outcome === 'joined'
+        ) {
+          bumpQuotaSignal(projectId);
+        }
+        if (merged.quota.refreshing) reschedulePollRef.current?.();
+      })
+      .catch(() => {
+        /* Regular poll keeps the popover current on transient open-trigger failure. */
+      });
   };
   useEffect(() => {
     if (
@@ -868,6 +968,19 @@ function DashboardSurface({
                       aria-hidden="true"
                     />
                   )}
+                  {cacheSummary.hasValue && (
+                    <>
+                      <span className="dashboard-usage-sep" data-after="cache" aria-hidden="true" />
+                      <span
+                        className="dashboard-usage-cache"
+                        data-level={cacheSummary.level}
+                        data-stale={cacheSummary.stale ? 'true' : undefined}
+                        title={cacheSummary.tooltip}
+                      >
+                        {cacheSummary.compactLabel}
+                      </span>
+                    </>
+                  )}
                   <span className="dashboard-usage-sep" data-after="quota" aria-hidden="true" />
                   <span
                     className="dashboard-usage-speed"
@@ -899,15 +1012,27 @@ function DashboardSurface({
                       {swarmMembers.map((item) => {
                         const name = item.swarm_member_name;
                         if (!name) return null;
+                        const chipMascot = speedMascot(item.provider);
+                        const isSelected = name === activeSwarmMember;
                         return (
                           <button
                             type="button"
                             key={name}
                             className="dashboard-swarm-chip"
-                            aria-pressed={name === activeSwarmMember}
-                            title={tr('再点一次回到整个会话', 'Click again to return to the whole conversation')}
-                            onClick={() => setSwarmMemberName(name === activeSwarmMember ? null : name)}
+                            aria-pressed={isSelected}
+                            title={tr(
+                              '点击切换查看该成员的上下文、额度、缓存与速度；再点一次回到主控',
+                              'Switch to view this agent’s context, allowance, cache and speed; click again for coordinator',
+                            )}
+                            onClick={() =>
+                              setSwarmMemberName(
+                                isSelected && item.role !== 'coordinator' ? null : name,
+                              )
+                            }
                           >
+                            <span className="dashboard-swarm-chip-mascot" aria-hidden="true">
+                              <MascotBadge mascot={chipMascot} mood="idle" stride={1} />
+                            </span>
                             <i
                               className="dashboard-swarm-dot"
                               data-tone={memberStateTone(item.member_state)}
@@ -919,20 +1044,18 @@ function DashboardSurface({
                       })}
                     </div>
                   ) : null}
-                  <DashboardContextSection
-                    derived={derived}
-                    location={displayPref.contextDisplayLocation}
-                  />
+                  <DashboardContextSection derived={derived} compactOnly />
                   {showQuota && (
                     <DashboardQuotaSection
                       derived={derived}
-                      location={displayPref.quotaDisplayLocation}
+                      location="both"
                       canRefresh={quotaRefreshCapability.flag === true}
                       onRefresh={() => {
                         void refreshQuotaRef.current();
                       }}
                     />
                   )}
+                  <DashboardCacheSection derived={derived} />
                   <DashboardSpeedSection derived={derived} />
                 </div>
               </div>

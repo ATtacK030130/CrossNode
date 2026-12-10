@@ -538,7 +538,7 @@ export const toolSchemas = {
   commands_status: z
     .object({
       operation_id: id,
-      wait_ms: z.number().int().min(0).max(30000).default(0),
+      wait_ms: z.number().int().min(0).max(600000).default(0),
       response_detail: responseDetailSchema.optional(),
     })
     .strict(),
@@ -556,6 +556,10 @@ export const toolSchemas = {
       path: z.string().max(4096).default(''),
       pattern: z.string().min(1).max(200).optional(),
       include_ignored: z.boolean().optional(),
+      sort_by: z
+        .enum(['path', 'mtime'])
+        .optional()
+        .describe('Sort entries lexicographically by path ("path", default) or newest modification time first ("mtime").'),
       offset: z.number().int().min(0).default(0),
       limit: z.number().int().min(1).max(500).default(100),
     })
@@ -606,12 +610,16 @@ export const toolSchemas = {
     .strict(),
   files_search: z
     .object({
-      query: z.string().min(1).max(300),
+      query: z.string().min(1).max(1000),
       path: z.string().max(4096).default(''),
       case_sensitive: z.boolean().default(true),
       regex: z.boolean().optional(),
       glob: z.string().min(1).max(200).optional(),
-      context_lines: z.number().int().min(0).max(5).optional(),
+      context_lines: z.number().int().min(0).max(20).optional(),
+      output_mode: z
+        .enum(['content', 'files_with_matches', 'count'])
+        .optional()
+        .describe('Return matching lines ("content", default), matching file paths only ("files_with_matches"), or per-file match counts ("count").'),
       include_ignored: z.boolean().optional(),
       limit: z.number().int().min(1).max(200).default(30),
       cursor: z
@@ -638,7 +646,7 @@ export const toolSchemas = {
     .object({
       profile_id: id,
       idempotency_key: id,
-      wait_ms: z.number().int().min(0).max(30000).default(0),
+      wait_ms: z.number().int().min(0).max(600000).default(0),
       response_detail: responseDetailSchema.optional(),
     })
     .strict(),
@@ -649,7 +657,7 @@ export const toolSchemas = {
       cwd: z.string().min(1).max(32768).optional(),
       timeout_ms: z.number().int().min(100).max(86400000).nullable().default(120000),
       max_output_bytes: z.number().int().min(1024).max(1048576).default(262144),
-      wait_ms: z.number().int().min(0).max(30000).default(0),
+      wait_ms: z.number().int().min(0).max(600000).default(0),
       idempotency_key: id,
       response_detail: responseDetailSchema.optional(),
     })

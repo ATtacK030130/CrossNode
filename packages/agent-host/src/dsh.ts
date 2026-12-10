@@ -392,7 +392,11 @@ export async function prepareDshProfile(options: {
           (options.nativeControls
             ? 'Native tools operate on the Agent host; Crossnode tools operate on the execution node from workspace_info (which can be a different machine). When agent_cwd_is_workspace is false, this process cwd is an isolated runtime directory: always use Crossnode tools (files_list, files_search, files_read, changes_apply, commands_exec) for the project instead of searching the Agent host, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots. '
             : 'Project files and commands belong to the Crossnode execution node. Use only Crossnode tools. ') +
-          (options.controlModules?.userQuestions ? 'Use ask_user_question for choices or typed answers. ' : '') +
+          (options.swarm?.unattended
+            ? 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. '
+            : options.controlModules?.userQuestions
+              ? 'Use ask_user_question for choices or typed answers. '
+              : '') +
           contextPolicy,
       }),
       row('tools', 'dsh-tools', options.controlModules?.nativeToolExecutor ? {} : { mode: 'native' }),

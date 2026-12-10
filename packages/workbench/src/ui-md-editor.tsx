@@ -19,6 +19,7 @@ import { callCommand } from '@milkdown/kit/utils';
 import '@milkdown/kit/prose/view/style/prosemirror.css';
 import '@milkdown/kit/prose/tables/style/tables.css';
 import { t, useLocale } from './lib-i18n.ts';
+import { joinMarkdownEnvelope, splitMarkdownEnvelope, type MarkdownEnvelope } from './lib-document-stage.ts';
 
 /**
  * Milkdown WYSIWYG Markdown editor (Typora feel). Loaded on demand so no Milkdown or
@@ -30,6 +31,10 @@ import { t, useLocale } from './lib-i18n.ts';
  * can never mark it dirty nor write Milkdown's re-serialized Markdown back to the
  * repository. An external replacement remounts this component (the stage bumps its key)
  * instead of pushing text into a live editor, which keeps normalization out of the diff.
+ *
+ * Milkdown only ever sees the Markdown body: a BOM, YAML/TOML front matter, the original line
+ * endings and the final newline are split off at mount and restored on every change, so editing
+ * one word never rewrites a SKILL.md header or flips a CRLF file to LF.
  */
 
 export interface MdEditorBridge {
@@ -187,6 +192,10 @@ export function MdEditor({ value, readOnly = false, onChange, onSave, bridge }: 
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const userIntentRef = useRef(false);
+  // Fixed for this mount: the stage remounts the editor whenever the file is replaced externally.
+  const envelopeRef = useRef<MarkdownEnvelope | null>(null);
+  envelopeRef.current ??= splitMarkdownEnvelope(value);
+  const hasFrontMatter = envelopeRef.current.frontMatter.length > 0;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -196,7 +205,7 @@ export function MdEditor({ value, readOnly = false, onChange, onSave, bridge }: 
     const editor = Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, host);
-        ctx.set(defaultValueCtx, valueRef.current);
+        ctx.set(defaultValueCtx, envelopeRef.current!.body);
         ctx.set(editorViewOptionsCtx, {
           ...ctx.get(editorViewOptionsCtx),
           editable: () => !readOnlyRef.current,
@@ -205,8 +214,10 @@ export function MdEditor({ value, readOnly = false, onChange, onSave, bridge }: 
           // Loading, focusing, clicking, copying and normalizing never count as an edit:
           // only a real editing intent plus an actual document change reaches the stage.
           if (!userIntentRef.current) return;
-          if (markdown === prevMarkdown || markdown === valueRef.current) return;
-          onChangeRef.current(markdown);
+          if (markdown === prevMarkdown) return;
+          const full = joinMarkdownEnvelope(envelopeRef.current!, markdown);
+          if (full === valueRef.current) return;
+          onChangeRef.current(full);
         });
       })
       .use(commonmark)
@@ -371,6 +382,14 @@ export function MdEditor({ value, readOnly = false, onChange, onSave, bridge }: 
           ) : null}
         </div>
       )}
+      {hasFrontMatter ? (
+        <div
+          className='doc-stage-md-frontmatter'
+          title={t('文件头会原样保留；如需修改请切换到源码模式。', 'The front matter is preserved as is; switch to source mode to edit it.')}
+        >
+          {t('YAML 文件头已保留 · 在源码模式中编辑', 'Front matter preserved · edit it in source mode')}
+        </div>
+      ) : null}
       {failed ? (
         <div className='doc-stage-md-error'>
           {t('所见即所得编辑器加载失败，请改用源码模式。', 'The WYSIWYG editor failed to load. Use source mode instead.')}

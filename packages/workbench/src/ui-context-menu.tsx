@@ -91,10 +91,12 @@ export interface ContextMenuSpec {
  */
 export function useContextMenuState() {
   const [state, setState] = useState<{
+    seq: number;
     anchor: { x: number; y: number };
     origin: HTMLElement | null;
     spec: ContextMenuSpec;
   } | null>(null);
+  const seqRef = useRef(0);
   const highlighted = useRef<HTMLElement | null>(null);
   const unmark = () => {
     highlighted.current?.removeAttribute('data-menu-open');
@@ -108,13 +110,14 @@ export function useContextMenuState() {
       highlight.setAttribute('data-menu-open', '');
       highlighted.current = highlight;
     }
-    setState({ anchor, origin, spec });
+    seqRef.current += 1;
+    setState({ seq: seqRef.current, anchor, origin, spec });
   }, []);
   const close = useCallback(() => {
     unmark();
     setState(null);
   }, []);
-  const element = state ? <ContextMenu anchor={state.anchor} label={state.spec.label} groups={state.spec.groups}
+  const element = state ? <ContextMenu key={state.seq} anchor={state.anchor} label={state.spec.label} groups={state.spec.groups}
     header={state.spec.header} footer={state.spec.footer} returnFocus={state.origin} onClose={close} /> : null;
   return { open, close, element, isOpen: !!state };
 }

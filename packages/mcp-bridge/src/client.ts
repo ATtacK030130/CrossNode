@@ -217,17 +217,17 @@ export class BridgeClient {
     if (token.length < 32) fail('AUTH_REQUIRED', 'Capability file is missing or invalid.');
     const requestId = this.transport.durable ? randomUUID() : undefined;
     const body = JSON.stringify({ protocol_version: PROTOCOL_VERSION, tool, arguments: args, ...(source ? {source} : {}) });
-    // `commands_status(wait_ms=30000)` is a bounded long poll, not a 15s
-    // business timeout. Leave transport headroom for the host response while
+    // `commands_exec`/`commands_start`/`commands_status` with `wait_ms` (up to 600s) is a bounded
+    // long poll, not a short business timeout. Leave transport headroom for the host response while
     // keeping every other tool on its purpose-specific deadline.
     const waitMs =
       ['commands_status', 'commands_exec', 'commands_start'].includes(tool) &&
       typeof args.wait_ms === 'number'
-        ? Math.max(0, Math.min(30_000, Math.trunc(args.wait_ms)))
+        ? Math.max(0, Math.min(600_000, Math.trunc(args.wait_ms)))
         : 0;
     const timeoutMs =
       waitMs > 0
-        ? waitMs + 5_000
+        ? waitMs + 15_000
         : tool === 'mcp_call'
           ? 130_000
           : tool === 'team_cancel_job'

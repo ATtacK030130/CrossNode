@@ -5,7 +5,13 @@ import type { FileRef } from './lib-file-refs.ts';
 import { useRoute } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { quotaDisplayViews, quotaResetText } from './lib-quota-presentation.ts';
-import { toast } from './lib-store.ts';
+import { speedMascot } from './lib-clawd.ts';
+import { bumpQuotaSignal, toast, useQuotaTick } from './lib-store.ts';
+import { MascotBadge } from './ui-dashboard-speed.tsx';
+import {
+  describeQuotaRefreshOutcome,
+  summarizeDashboardCache,
+} from './ui-dashboard-sections.tsx';
 import type { NodeRecord, Project } from './lib-types.ts';
 import { shortWorktreeBranch, type GitSummaryData, type WorkspaceSummary } from './sessions/WorktreeControl.tsx';
 import { useConversationChanges } from './ui-changes-card.tsx';
@@ -473,6 +479,13 @@ export function OverviewPane({
   const [dashboardError, setDashboardError] = useState<ApiError | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardTick, setDashboardTick] = useState(0);
+  // In-flight guard: a 5s tick must never abort an already-running dashboard read (e.g. >5s SSH
+  // round-trips) or flash loading when a snapshot is already on screen. Only changing target params
+  // or unmounting aborts the active request.
+  const dashboardEpochRef = useRef(0);
+  const dashboardInFlightRef = useRef(false);
+  const dashboardAbortRef = useRef<AbortController | null>(null);
+  const dashboardDataRef = useRef<DashboardSnapshotData | null>(null);
   const [autoCompact, setAutoCompact] = useState<AutoCompactSetting | null>(null);
   const [autoCompactBusy, setAutoCompactBusy] = useState(false);
   const [autoCompactError, setAutoCompactError] = useState<ApiError | null>(null);
@@ -533,10 +546,30 @@ export function OverviewPane({
   const codexMcp = host?.provider === 'codex';
 
   // The inspector reads the same dashboard snapshot the status bar shows, so both stay in step.
+  const quotaTick = useQuotaTick(effectiveProjectId);
+  const [quotaRefreshBusy, setQuotaRefreshBusy] = useState(false);
+  const [quotaRefreshError, setQuotaRefreshError] = useState<string | null>(null);
+  const [selectedSwarmMember, setSelectedSwarmMember] = useState<string | null>(null);
+  const lastOverviewMembersRef = useRef<{
+    conversationKey: string;
+    members: DashboardSnapshotData['members'];
+  }>({ conversationKey: '', members: [] });
+  useEffect(() => {
+    setSelectedSwarmMember(null);
+  }, [host?.conversationId, host?.teamConversationId]);
+  useEffect(() => {
+    if (selectedSwarmMember && dashboard && !dashboard.swarm_id) {
+      setSelectedSwarmMember(null);
+    }
+  }, [dashboard, selectedSwarmMember]);
   const dashboardParams = useMemo(() => {
     if (!effectiveProjectId) return null;
     if (host?.conversationId) {
-      return { project_id: effectiveProjectId, conversation_id: host.conversationId };
+      return {
+        project_id: effectiveProjectId,
+        conversation_id: host.conversationId,
+        ...(selectedSwarmMember ? { swarm_member_name: selectedSwarmMember } : {}),
+      };
     }
     if (host?.teamConversationId) {
       return {
@@ -546,7 +579,13 @@ export function OverviewPane({
       };
     }
     return null;
-  }, [effectiveProjectId, host?.conversationId, host?.teamConversationId, host?.agentProfileId]);
+  }, [
+    effectiveProjectId,
+    host?.conversationId,
+    host?.teamConversationId,
+    host?.agentProfileId,
+    selectedSwarmMember,
+  ]);
 
   // A quiet 5s refresh keeps the context bar and quota rows honest while the inspector is open.
   useEffect(() => {
@@ -557,28 +596,90 @@ export function OverviewPane({
     return () => window.clearInterval(timer);
   }, [dashboardParams]);
 
+  // Immediately re-read when any quota entry point in this project finishes a refresh.
+  const lastQuotaTickRef = useRef(quotaTick);
   useEffect(() => {
+    if (quotaTick === lastQuotaTickRef.current) return;
+    lastQuotaTickRef.current = quotaTick;
+    if (dashboardParams) setDashboardTick((n) => n + 1);
+  }, [quotaTick, dashboardParams]);
+
+  const refreshOverviewQuota = useCallback(() => {
+    if (!dashboardParams || quotaRefreshBusy) return;
+    const epoch = dashboardEpochRef.current;
+    setQuotaRefreshBusy(true);
+    setQuotaRefreshError(null);
+    void read('dashboard.quota.refresh', dashboardParams)
+      .then((refreshed) => {
+        if (dashboardEpochRef.current !== epoch) return;
+        const next = dashboardDataRef.current
+          ? { ...dashboardDataRef.current, quota: refreshed.quota }
+          : refreshed;
+        dashboardDataRef.current = next;
+        setDashboard(next);
+        if (
+          refreshed.quota.refresh_outcome === 'refreshed' ||
+          refreshed.quota.refresh_outcome === 'joined' ||
+          (!refreshed.quota.refresh_outcome && refreshed.quota.status === 'available')
+        ) {
+          bumpQuotaSignal(effectiveProjectId);
+        }
+      })
+      .catch(() => {
+        if (dashboardEpochRef.current !== epoch) return;
+        setQuotaRefreshError(tr('刷新额度失败', 'Could not refresh the allowance'));
+      })
+      .finally(() => {
+        if (dashboardEpochRef.current === epoch) setQuotaRefreshBusy(false);
+      });
+  }, [dashboardParams, quotaRefreshBusy, effectiveProjectId]);
+
+  // Cancel/reset only when the target conversation/profile changes or the pane unmounts.
+  useEffect(() => {
+    dashboardEpochRef.current += 1;
+    dashboardAbortRef.current?.abort();
+    dashboardAbortRef.current = null;
+    dashboardInFlightRef.current = false;
+    dashboardDataRef.current = null;
     if (!dashboardParams) {
       setDashboard(null);
       setDashboardError(null);
       setDashboardLoading(false);
-      return;
     }
+    return () => {
+      dashboardEpochRef.current += 1;
+      dashboardAbortRef.current?.abort();
+      dashboardAbortRef.current = null;
+      dashboardInFlightRef.current = false;
+    };
+  }, [dashboardParams]);
+
+  // Triggered on target change and every 5s tick, without an abort cleanup so slow nodes finish.
+  useEffect(() => {
+    if (!dashboardParams || dashboardInFlightRef.current) return;
+    const epoch = dashboardEpochRef.current;
     const controller = new AbortController();
-    setDashboardLoading(true);
+    dashboardInFlightRef.current = true;
+    dashboardAbortRef.current = controller;
+    // Stale-while-revalidate: only the initial load shows the loading state.
+    setDashboardLoading(dashboardDataRef.current === null);
     read('dashboard.get', dashboardParams, controller.signal)
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || dashboardEpochRef.current !== epoch) return;
+        dashboardDataRef.current = data;
         setDashboard(data);
         setDashboardError(null);
-        setDashboardLoading(false);
       })
       .catch((caught) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || dashboardEpochRef.current !== epoch) return;
         setDashboardError(toApiError(caught));
+      })
+      .finally(() => {
+        if (dashboardEpochRef.current !== epoch) return;
+        dashboardInFlightRef.current = false;
+        if (dashboardAbortRef.current === controller) dashboardAbortRef.current = null;
         setDashboardLoading(false);
       });
-    return () => controller.abort();
   }, [dashboardParams, dashboardTick]);
 
   // The threshold dropdown shows the saved conversation option, never a guess from the breakdown.
@@ -627,6 +728,7 @@ export function OverviewPane({
     if (wasActive && !host?.active) {
       forceGitRefreshRef.current = true;
       setGitOnlyTick((n) => n + 1);
+      setDashboardTick((n) => n + 1);
     }
   }, [host?.active]);
 
@@ -1074,6 +1176,35 @@ export function OverviewPane({
     () => connectorItems.filter((item) => item.status === 'connected').length,
     [connectorItems],
   );
+  const overviewConversationKey = host?.conversationId ?? host?.teamConversationId ?? '';
+  const overviewSwarmMembers = useMemo(() => {
+    if (dashboard?.swarm_id) {
+      const sorted = dashboard.members
+        .filter((item) => !!item.swarm_member_name)
+        .sort((a, b) => Number(b.role === 'coordinator') - Number(a.role === 'coordinator'));
+      lastOverviewMembersRef.current = { conversationKey: overviewConversationKey, members: sorted };
+      return sorted;
+    }
+    if (
+      !dashboard &&
+      selectedSwarmMember &&
+      lastOverviewMembersRef.current.conversationKey === overviewConversationKey
+    ) {
+      return lastOverviewMembersRef.current.members;
+    }
+    if (
+      dashboard &&
+      !dashboard.swarm_id &&
+      lastOverviewMembersRef.current.conversationKey === overviewConversationKey
+    ) {
+      lastOverviewMembersRef.current = { conversationKey: overviewConversationKey, members: [] };
+    }
+    return [];
+  }, [dashboard, selectedSwarmMember, overviewConversationKey]);
+  const activeOverviewSwarmMember = selectedSwarmMember ?? dashboard?.swarm_member_name ?? null;
+  const viewingSwarmWorker =
+    Boolean(activeOverviewSwarmMember) && activeOverviewSwarmMember !== 'coordinator';
+
   const quotaViews = useMemo(
     () => quotaDisplayViews(dashboard?.quota.windows ?? []),
     [dashboard?.quota.windows],
@@ -1460,15 +1591,71 @@ export function OverviewPane({
             <SmoothHeight>
               {isSectionCollapsed('context') ? null : (
                 <div className="overview-context-body">
+                  {overviewSwarmMembers.length > 1 ? (
+                    <div
+                      className="overview-swarm-strip"
+                      role="group"
+                      aria-label={tr('切换查看成员上下文', 'Switch member context')}
+                    >
+                      {overviewSwarmMembers.map((item) => {
+                        const name = item.swarm_member_name;
+                        if (!name) return null;
+                        const isSelected = name === activeOverviewSwarmMember;
+                        const tone =
+                          item.member_state === 'working' ||
+                          item.member_state === 'spawning' ||
+                          item.member_state === 'queued'
+                            ? 'connected'
+                            : item.member_state === 'waiting_for_user' ||
+                                item.member_state === 'unknown'
+                              ? 'warn'
+                              : item.member_state === 'failed'
+                                ? 'bad'
+                                : 'disabled';
+                        return (
+                          <button
+                            type="button"
+                            key={name}
+                            className="overview-swarm-chip"
+                            aria-pressed={isSelected}
+                            onClick={() =>
+                              setSelectedSwarmMember(
+                                isSelected && item.role !== 'coordinator' ? null : name,
+                              )
+                            }
+                          >
+                            <span className="overview-swarm-chip-mascot" aria-hidden="true">
+                              <MascotBadge mascot={speedMascot(item.provider)} mood="idle" stride={1} />
+                            </span>
+                            <span className="overview-status-dot" data-status={tone} aria-hidden="true" />
+                            <span>@{name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                   {showContextBlock ? (
                     <ContextBreakdownPanel
                       variant="sidebar"
                       breakdown={dashboard?.context.breakdown ?? null}
                       usedTokens={dashboard?.context.used_tokens ?? null}
                       windowTokens={dashboard?.context.window_tokens ?? null}
-                      autoCompact={autoCompact}
-                      onChangeAutoCompact={host?.conversationId ? changeAutoCompact : undefined}
-                      onCompactNow={host?.conversationId ? compactNow : undefined}
+                      autoCompact={viewingSwarmWorker ? null : autoCompact}
+                      onChangeAutoCompact={
+                        host?.conversationId && !viewingSwarmWorker ? changeAutoCompact : undefined
+                      }
+                      onCompactNow={
+                        host?.conversationId && !viewingSwarmWorker ? compactNow : undefined
+                      }
+                      turnActive={
+                        viewingSwarmWorker
+                          ? Boolean(
+                              overviewSwarmMembers.find(
+                                (item) => item.swarm_member_name === activeOverviewSwarmMember,
+                              )?.member_state === 'working',
+                            )
+                          : !!host?.active
+                      }
                       compacting={compactBusy}
                       busy={autoCompactBusy || compactBusy}
                       loading={dashboardLoading && !dashboard}
@@ -1477,8 +1664,51 @@ export function OverviewPane({
                     />
                   ) : null}
 
-                  {showQuotaBlock ? (
+                  {dashboard?.cache ? (() => {
+                    const cacheInfo = summarizeDashboardCache(dashboard.cache);
+                    if (!cacheInfo.hasValue) return null;
+                    return (
+                      <div className="overview-cache-row" title={cacheInfo.tooltip}>
+                        <span className="overview-cache-label">{tr('缓存命中率', 'Prompt cache')}</span>
+                        <span className="overview-cache-value" data-level={cacheInfo.level}>
+                          {cacheInfo.lastTurnPercent !== null
+                            ? tr(`本轮 ${Math.round(cacheInfo.lastTurnPercent)}%`, `Turn ${Math.round(cacheInfo.lastTurnPercent)}%`)
+                            : cacheInfo.compactText}
+                        </span>
+                        {cacheInfo.sessionPercent !== null ? (
+                          <span className="overview-cache-meta">
+                            {tr(
+                              `累计 ${Math.round(cacheInfo.sessionPercent)}%`,
+                              `Session ${Math.round(cacheInfo.sessionPercent)}%`,
+                            )}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })() : null}
+
+                  {showQuotaBlock ? (() => {
+                    const quotaFeedback = describeQuotaRefreshOutcome(dashboard?.quota);
+                    const quotaBusyNow = quotaRefreshBusy || Boolean(dashboard?.quota.refreshing);
+                    const quotaHint = quotaRefreshError ?? quotaFeedback.note ?? null;
+                    return (
                     <div className="overview-quota-compact">
+                      {dashboardParams ? (
+                        <div className="overview-quota-head">
+                          <span className="overview-quota-head-title">{tr('账号额度', 'Account allowance')}</span>
+                          <button
+                            type="button"
+                            className="overview-quota-refresh"
+                            disabled={quotaBusyNow}
+                            onClick={refreshOverviewQuota}
+                            title={tr('刷新账号额度', 'Refresh account quota')}
+                          >
+                            {quotaBusyNow
+                              ? quotaFeedback.badge ?? tr('刷新中…', 'Refreshing…')
+                              : tr('刷新', 'Refresh')}
+                          </button>
+                        </div>
+                      ) : null}
                       {quotaViews.length > 0 ? (
                         quotaViews.map((view) => {
                           const resetText =
@@ -1508,8 +1738,10 @@ export function OverviewPane({
                           </span>
                         </div>
                       )}
+                      {quotaHint ? <p className="overview-quota-note">{quotaHint}</p> : null}
                     </div>
-                  ) : null}
+                    );
+                  })() : null}
                 </div>
               )}
             </SmoothHeight>

@@ -1292,7 +1292,6 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
     if (!await configure({ model: options.model, reasoningEffort: options.reasoningEffort }, options.signal ?? new AbortController().signal))
       throw error('SESSION_CONTROL_UNSUPPORTED', 'Antigravity did not advertise the selected model or thinking level.');
     generatedImages = new AntigravityGeneratedImages(antigravityBrainDirectory(policy.geminiDir, policy.appDataDir, sessionId));
-    await generatedImages.baseline();
     subagents = new AntigravitySubagentTracker({
       brainBaseDir: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
       rootSessionId: sessionId,
@@ -1302,7 +1301,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
       },
     });
     if (options.knownSubagents?.length) subagents.seedKnownSubagents(options.knownSubagents);
-    await subagents.baselineBrain();
+    await Promise.all([generatedImages.baseline(), subagents.baselineBrain()]);
     options.signal?.throwIfAborted();
   } catch (cause) {
     await close();

@@ -12,6 +12,8 @@ import type {
   DashboardQuota,
   DashboardUpdate,
   DashboardSnapshot,
+  DashboardCacheGroup,
+  DashboardCacheReading,
 } from '../../contracts/src/dashboard.ts';
 import type { AutoCompactOption } from '../../agent-host/src/inference-options.ts';
 import {
@@ -24,6 +26,7 @@ import type { TeamConversations } from './team-conversations.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
 import { dashboardProcedures } from './dashboard-contracts.ts';
 import { catalogProfileSchema, type CatalogProfile } from '../../agent-host/src/model-catalog.ts';
+import { catalogProfileRuntimeFields } from '../../agent-host/src/runtime-settings.ts';
 import { isClaudeSyntheticModel } from '../../agent-host/src/dashboard-claude.ts';
 import { repairClaudeDashboardSnapshots } from './dashboard-claude-history.ts';
 import { CodexSpeedHistory } from './dashboard-codex-history.ts';
@@ -213,12 +216,17 @@ export class Dashboard {
       const row = this.db
         .prepare('SELECT status,agent_profile_json,request_json FROM agent_sessions WHERE id=?')
         .get(selected.session_id);
-      const frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+      let frozen: Record<string, any> | null = null;
+      let request: Record<string, any> = {};
+      try {
+        frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+        request = row?.request_json ? JSON.parse(String(row.request_json)) ?? {} : {};
+      } catch {
+        frozen = null; // A malformed snapshot falls back to the live profile below.
+      }
       if (frozen && (input.session_id || active.has(String(row?.status)))) {
-        const request = JSON.parse(String(row!.request_json));
-        const { swarm: _swarm, ...runtime } =
-          frozen.runtime && typeof frozen.runtime === 'object' ? frozen.runtime : {};
-        target = {
+        const runtime = catalogProfileRuntimeFields(frozen.runtime);
+        const frozenTarget = {
           id: profile.id,
           name: profile.name,
           provider: frozen.provider,
@@ -228,7 +236,10 @@ export class Dashboard {
           model: request.model ?? frozen.model ?? undefined,
           ...runtime,
         };
-        return catalogProfileSchema.parse(target);
+        // A session snapshot carrying a field this catalog schema does not know (a newer
+        // session-only control) must never fail the whole dashboard read mid-turn.
+        const parsed = catalogProfileSchema.safeParse(frozenTarget);
+        if (parsed.success) return parsed.data;
       }
     }
     if (input.conversation_id) {
@@ -253,11 +264,12 @@ export class Dashboard {
       if (options?.model_provider !== undefined)
         target.model_provider = options.model_provider ?? undefined;
     }
-    return catalogProfileSchema.parse(target);
+    const parsed = catalogProfileSchema.safeParse(target);
+    return parsed.success ? parsed.data : null;
   }
   emptyProfileSnapshot(
     input: z.infer<(typeof dashboardProcedures)['dashboard.profile_quota']>,
-  ): { profile: CatalogProfile; snapshot: DashboardSnapshot } {
+  ): { profile: CatalogProfile | null; snapshot: DashboardSnapshot } {
     this.ports.project(input.project_id);
     const profile = this.ports.profile(input.agent_profile_id);
     const {
@@ -267,7 +279,8 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    const catalogProfile = catalogProfileSchema.parse(definition);
+    const parsedProfile = catalogProfileSchema.safeParse(definition);
+    const catalogProfile = parsedProfile.success ? parsedProfile.data : null;
     const snapshot: DashboardSnapshot = {
       schema_version: 1,
       project_id: input.project_id,
@@ -292,8 +305,18 @@ export class Dashboard {
       )
       .get(id);
     if (!row) fail('NOT_FOUND', 'Session not found.');
-    const request = JSON.parse(String(row.request_json));
-    const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    let request: Record<string, any> = {};
+    let profile: Record<string, any> | null = null;
+    try {
+      request = JSON.parse(String(row.request_json)) ?? {};
+    } catch {
+      request = {};
+    }
+    try {
+      profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    } catch {
+      profile = null;
+    }
     return {
       id,
       project_id: String(row.project_id),
@@ -565,6 +588,122 @@ export class Dashboard {
     result.speed ??= legacySpeed;
     return result;
   }
+  /**
+   * Sessions of the selected continuous native context, newest first: the conversation's resume
+   * chain until a context reset, fork, compaction, or a provider/profile/model change. Without a
+   * conversation, sessions sharing the selected native session ID stand in for the chain.
+   */
+  private cacheLineage(conversationId: string | null, session: ReturnType<Dashboard['session']>): string[] {
+    const limit = 400;
+    if (!conversationId) {
+      if (!session.native_session_id) return [session.id];
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM agent_sessions WHERE project_id=? AND node_id=? AND provider=? AND native_session_id=?
+          ORDER BY rowid DESC LIMIT ?`,
+        )
+        .all(session.project_id, session.node_id, session.provider, session.native_session_id, limit)
+        .map((row) => String(row.id));
+      return rows.includes(session.id) ? [session.id, ...rows.filter((id) => id !== session.id)] : [session.id];
+    }
+    const lineage = [session.id];
+    const turnStmt = this.db.prepare(
+      'SELECT parent_session_id,context_reset,context_json,kind FROM conversation_turns WHERE id=? AND conversation_id=?',
+    );
+    const sessionStmt = this.db.prepare(
+      'SELECT provider,node_id,native_session_id,request_json,agent_profile_json FROM agent_sessions WHERE id=?',
+    );
+    const resumeParent = (turnId: string): string | undefined => {
+      const turn = turnStmt.get(turnId, conversationId);
+      if (!turn || Boolean(turn.context_reset) || turn.kind === 'compact') return undefined;
+      try {
+        const context = turn.context_json ? JSON.parse(String(turn.context_json)) : null;
+        if (!context || context.fork_from || typeof context.resume_from !== 'string') return undefined;
+        return context.resume_from === turn.parent_session_id ? context.resume_from : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    let cursor = resumeParent(session.id);
+    while (cursor && lineage.length < limit && !lineage.includes(cursor)) {
+      const parent = sessionStmt.get(cursor);
+      if (!parent) break;
+      try {
+        const request = JSON.parse(String(parent.request_json));
+        const frozen = parent.agent_profile_json ? JSON.parse(String(parent.agent_profile_json)) : null;
+        const profileId = frozen?.profile_id ?? request.agent_profile_id ?? null;
+        const model = request.model ?? frozen?.model ?? frozen?.runtime?.model ?? null;
+        if (
+          String(parent.provider) !== session.provider ||
+          String(parent.node_id) !== session.node_id ||
+          profileId !== session.profile_id ||
+          model !== session.model ||
+          (session.native_session_id && parent.native_session_id &&
+            String(parent.native_session_id) !== session.native_session_id)
+        )
+          break;
+      } catch {
+        break;
+      }
+      const parentTurn = turnStmt.get(cursor, conversationId);
+      // A compaction rebuilds the cached prefix: its own turn and older ones are another context.
+      if (!parentTurn || parentTurn.kind === 'compact') break;
+      lineage.push(cursor);
+      cursor = resumeParent(cursor);
+    }
+    return lineage;
+  }
+
+  /** Prompt-cache hit rate from recorded token usage; never calls a provider. */
+  private cacheReading(conversationId: string | null, session: ReturnType<Dashboard['session']>,
+    modelChanged: boolean): DashboardCacheReading {
+    const group = (input = 0, read = 0, write = 0, calls = 0): DashboardCacheGroup => {
+      const total = input + read + write;
+      return {
+        hit_rate_percent: total > 0 ? Math.round((read / total) * 1000) / 10 : null,
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        input_tokens: input,
+        calls,
+      };
+    };
+    const empty: DashboardCacheReading = { last_turn: group(), session: group(), observed_at: null, stale: false };
+    // The next turn runs on another model; the earlier model's cache says nothing about it.
+    if (modelChanged) return { ...empty, stale: true };
+    let lineage: string[];
+    try {
+      lineage = this.cacheLineage(conversationId, session);
+    } catch {
+      lineage = [session.id]; // A malformed lineage record is a hard boundary.
+    }
+    let rows: Record<string, unknown>[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT session_id,SUM(input_tokens) i,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w,
+          SUM(calls) c,MAX(observed_at) o FROM token_usage_entries
+          WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id`,
+        )
+        .all(JSON.stringify(lineage));
+    } catch {
+      return empty; // Minimal databases without the usage ledger.
+    }
+    const bySession = new Map(rows.map((row) => [String(row.session_id), row]));
+    const latestId = lineage.find((id) => bySession.has(id));
+    if (!latestId) return empty;
+    let i = 0, r = 0, w = 0, c = 0;
+    for (const row of bySession.values()) {
+      i += Number(row.i ?? 0); r += Number(row.r ?? 0); w += Number(row.w ?? 0); c += Number(row.c ?? 0);
+    }
+    const latest = bySession.get(latestId)!;
+    return {
+      last_turn: group(Number(latest.i ?? 0), Number(latest.r ?? 0), Number(latest.w ?? 0), Number(latest.c ?? 0)),
+      session: group(i, r, w, c),
+      observed_at: latest.o ? String(latest.o) : null,
+      stale: latestId !== session.id,
+    };
+  }
+
   /**
    * Call samples of the nearest earlier turn of the same conversation, or of the same team member.
    * An earlier turn on another model ends the curve: its speeds are not comparable.
@@ -1066,6 +1205,11 @@ export class Dashboard {
       }
       if (collectCodexSamples && snapshot.speed.samples?.length && continuity.samples?.length)
         snapshot.speed.samples = joinSpeedSamples(continuity.samples, snapshot.speed.samples);
+    }
+    if (session) {
+      const lineageConversation =
+        input.conversation_id && !swarmWorkerSelected ? input.conversation_id : null;
+      snapshot.cache = this.cacheReading(lineageConversation, session, modelChanged);
     }
     let quota = stored.quota;
     if (stored.quota_key) {

@@ -7,8 +7,13 @@ import { createStore, shallowEqual, useStore, useStoreSelector } from './lib-sto
 
 export type ContextDisplayLocation = 'sidebar' | 'popover' | 'both';
 
-/** What Enter does while a reply is still running: jump the queue, or wait for the turn to end. */
-export type ActiveSendBehavior = 'steer' | 'queue';
+/**
+ * What Enter does while a reply is still running:
+ * - `auto`: steer when the runtime can do it losslessly, otherwise queue — never kills the running turn;
+ * - `steer`: always jump the queue, interrupting the running turn when steering is impossible;
+ * - `queue`: always wait for the turn to end.
+ */
+export type ActiveSendBehavior = 'auto' | 'steer' | 'queue';
 
 export type OverviewSectionId =
   | 'environment'
@@ -38,14 +43,15 @@ export const OVERVIEW_SECTION_IDS: readonly OverviewSectionId[] = [
 
 const VALID_LOCATIONS: ReadonlySet<string> = new Set<ContextDisplayLocation>(['sidebar', 'popover', 'both']);
 const VALID_SECTIONS: ReadonlySet<string> = new Set<OverviewSectionId>(OVERVIEW_SECTION_IDS);
-const VALID_SEND_BEHAVIORS: ReadonlySet<string> = new Set<ActiveSendBehavior>(['steer', 'queue']);
+const VALID_SEND_BEHAVIORS: ReadonlySet<string> = new Set<ActiveSendBehavior>(['auto', 'steer', 'queue']);
 
 export function defaultContextDisplayPref(): ContextDisplayPref {
   return {
     contextDisplayLocation: 'both',
     quotaDisplayLocation: 'both',
-    // Claude Code's feel: Enter jumps the queue while a reply runs, Alt+Enter waits its turn.
-    activeSendBehavior: 'steer',
+    // Native Claude Code feel: Enter never kills the running reply — it steers when the runtime can do that
+    // losslessly and queues otherwise. Interrupting stays an explicit action (Alt+Enter / the split button).
+    activeSendBehavior: 'auto',
     // Connectors start folded; every other section starts open.
     overviewCollapsedSections: ['connectors'],
   };

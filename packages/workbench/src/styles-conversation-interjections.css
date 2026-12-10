@@ -55,12 +55,62 @@
 .interjection-queue-editor-hint { flex: 1; min-width: 0; color: var(--ink-3); font-size: 11px; }
 .interjection-queue-note { margin: 0; padding: 0 10px; color: var(--persimmon); font-size: 11.5px; }
 
-/* ---------- composer split send (ships with the follow-up queue feature) ---------- */
-.chat-composer-split .chat-composer-box[data-actions='3'] .chat-input-row { margin-right: 172px; }
-.chat-send-split { display: inline-flex; align-items: stretch; gap: 0; }
-.chat-send-split .chat-send-primary { border-radius: var(--r-s) 0 0 var(--r-s); }
-.chat-send-split .chat-send-alt { margin-left: -1px; border-color: var(--line); border-radius: 0 var(--r-s) var(--r-s) 0; }
-.chat-send-split .chat-send-alt:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+/* ---------- composer circular send + lightning steer pair ---------- */
+.chat-composer-split .chat-composer-box[data-actions='3'] .chat-input-row { margin-right: 112px; }
+.chat-send-split { display: inline-flex; align-items: center; gap: 6px; }
+.chat-send-split .btn.chat-send { margin-left: 0; }
+.chat-composer-split .chat-send-split .btn.chat-send.chat-send-alt {
+  background: var(--paper-3);
+  color: var(--saffron-ink, var(--persimmon));
+  border: 1px solid color-mix(in srgb, var(--saffron, var(--persimmon)) 35%, var(--line));
+}
+.chat-composer-split .chat-send-split .btn.chat-send.chat-send-alt:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--saffron, var(--persimmon)) 18%, var(--paper-3));
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--saffron, var(--persimmon)) 55%, var(--line));
+}
+
+/* ---------- Claude-Code-style immediate queued bubbles in timeline ---------- */
+.chat-queued-bubble-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.chat-queued-bubble-state[data-tone='warn'] {
+  background: var(--saffron-tint);
+  border-color: color-mix(in srgb, var(--saffron) 35%, transparent);
+  color: var(--saffron-ink);
+}
+.chat-queued-bubble-state[data-tone='live'] {
+  color: var(--ink-2);
+}
+.chat-queued-bubble-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+}
+.chat-queued-bubble-state[data-tone='live'] .chat-queued-bubble-dot { background: var(--persimmon); }
+.chat-queued-bubble-state[data-tone='warn'] .chat-queued-bubble-dot { background: var(--saffron); }
+.chat-queued-bubble-link {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .interjection-queue-item[data-enter='1'] { animation: interjection-queue-enter 180ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both; }

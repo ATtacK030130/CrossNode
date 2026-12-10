@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type { z } from 'zod';
 import type { Conversation, ConversationTurn } from './conversations.ts';
 import { conversationProcedures } from './conversation-contracts.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
@@ -47,6 +48,14 @@ interface Ports {
   capability: (conversation: string, session: string) => NativeInterjectionCapability;
   deliver: (conversation: string, session: string, input: {id: string; text: string}) => Promise<NativeInterjectionResult>;
   send: (input: unknown, queueId: string) => Promise<{turn: ConversationTurn}>;
+  /** An open Swarm that owns the conversation's main chat takes new inputs on its board. */
+  swarm?: {
+    owns: (conversationId: string) => boolean;
+    post: (input: {
+      conversation_id: string; text: string; attachments: Array<{artifact_id: string}>;
+      priority: 'normal' | 'urgent'; interrupt_if_unsteerable: boolean; idempotency_key: string;
+    }) => Promise<void>;
+  };
   allowed: (id: string) => boolean;
   ensureBranch: (id: string) => string;
   pathIds: (id: string) => string[];
@@ -181,6 +190,9 @@ export class ConversationInterjections {
       if(c.revision!==args.expected_revision) fail('VERSION_CONFLICT','Conversation settings changed.');
       if(!c.agent_profile||c.agent_profile.archived_at)
         fail('AGENT_PROFILE_ARCHIVED','The conversation Agent is no longer available.');
+      // The Swarm coordinator owns this chat: post straight to its board instead of queueing
+      // behind (or racing) the host conversation. Its own steer/queue semantics apply there.
+      if(this.ports.swarm?.owns(c.id)) return this.submitToSwarm(args,digest,c);
       if(c.status==='unknown') fail('CONVERSATION_RESULT_UNKNOWN','Explicitly choose a new context before sending.');
       const count=this.db.prepare("SELECT COUNT(*) n FROM conversation_interjections WHERE conversation_id=? AND status IN ('queued','dispatching','paused')").get(c.id)!;
       if(Number(count.n)>=32)fail('BUSY','This conversation already has 32 pending inputs.');
@@ -188,7 +200,9 @@ export class ConversationInterjections {
       const attachments=args.attachments.map(({artifact_id})=>({...artifacts.get(artifact_id,c.project_id),artifact_id}));
       validateSessionAttachments(attachments, imageLimitsForProvider(c.agent_profile.provider));
       const isSteer = args.mode === 'steer';
-      const interruptOnUnsteerable = isSteer || args.interrupt_if_unsteerable;
+      // Steering jumps the queue but never stops the running reply on its own (native Claude Code
+      // semantics: Enter never interrupts, only Esc does). Interrupting is an explicit owner choice.
+      const interruptOnUnsteerable = args.interrupt_if_unsteerable === true;
       const snapshot={settings:args.settings??c.settings,runtime_options:args.runtime_options??c.runtime_options,
         profile_id:c.agent_profile_id,profile_revision:c.agent_profile.revision,stop_generation:this.stops.get(c.id)??0,
         ...(isSteer ? { resume_authorized: true } : {})};
@@ -217,6 +231,36 @@ export class ConversationInterjections {
       }
       return this.view(this.row(args.id));
     } catch(error) { markRequestRejected(error);throw error; }
+  }
+  private submitToSwarm(
+    args:z.infer<(typeof conversationProcedures)['conversations.interject']>,digest:string,c:Conversation,
+  ):ConversationInterjection {
+    const artifacts=new Artifacts(this.db);
+    const attachments=args.attachments.map(({artifact_id})=>({...artifacts.get(artifact_id,c.project_id),artifact_id}));
+    const snapshot={settings:args.settings??c.settings,runtime_options:args.runtime_options??c.runtime_options,
+      profile_id:c.agent_profile_id,profile_revision:c.agent_profile!.revision,stop_generation:this.stops.get(c.id)??0};
+    const now=new Date().toISOString();
+    const branch=c.branch_id??this.ports.ensureBranch(c.id);
+    this.db.prepare(`INSERT INTO conversation_interjections(id,conversation_id,branch_id,target_session_id,key,request_hash,
+      text,attachments_json,snapshot_json,status,delivery,created_at,updated_at,display_anchor_json,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(args.id,c.id,branch,c.active_session_id??c.last_session_id,args.idempotency_key,digest,args.text,
+        JSON.stringify(attachments),JSON.stringify(snapshot),'dispatching','next_turn',now,now,null,0);
+    const task=(async()=>{
+      try {
+        await this.ports.swarm!.post({conversation_id:c.id,text:args.text,
+          attachments:args.attachments.map(({artifact_id})=>({artifact_id})),
+          // `queue` waits for the coordinator's next turn; `auto`/`steer` reach a running one now.
+          priority:args.mode==='queue'?'normal':'urgent',
+          interrupt_if_unsteerable:args.interrupt_if_unsteerable===true,
+          idempotency_key:args.idempotency_key});
+        this.set(args.id,'accepted',null,{delivery:'next_turn'});
+      } catch(error) {
+        // A paused input is resumable; resuming re-sends it through the Swarm route.
+        this.set(args.id,'paused',publicError(error),{delivery:'next_turn'});
+      }
+    })();
+    this.work.set(args.id,task);void task.finally(()=>this.work.delete(args.id)).catch(()=>{});
+    return this.view(this.row(args.id));
   }
   private async deliver(id:string,sessionId:string,interruptOnRetryable=false) {
     const row=this.row(id);

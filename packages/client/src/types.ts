@@ -124,6 +124,8 @@ import type {
   SwarmPendingModelSwitch,
   SwarmReadBoardResult,
   SwarmRecord,
+  SwarmScheduleRecord,
+  SwarmSendDelivery,
   SwarmSnapshot,
 } from '../../swarm/src/index.ts';
 import type {
@@ -642,7 +644,7 @@ type KnownResults = {
   'files.external_capabilities': Awaited<ReturnType<typeof externalCapabilities>>;
   'files.open_external': Awaited<ReturnType<typeof openProjectFileExternally>>;
   'swarm.start': SwarmSnapshot;
-  'swarm.send': SwarmSnapshot;
+  'swarm.send': SwarmSnapshot & { delivery?: SwarmSendDelivery };
   'swarm.snapshot': SwarmSnapshot;
   'swarm.list': { swarms: SwarmRecord[] };
   'swarm.pause': SwarmSnapshot;
@@ -678,6 +680,10 @@ type KnownResults = {
     post: SwarmBoardMessage;
     delivery_receipts: SwarmDeliveryReceipt[];
     urgent_receipts: SwarmUrgentDeliveryReceipt[];
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.cancel': {
+    schedule: SwarmScheduleRecord;
     snapshot: SwarmSnapshot;
   };
   'swarm.reconcile_unknown': SwarmSnapshot;
