@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ClientChannel } from 'ssh2';
 import { CrossnodeError } from '../../contracts/src/error.ts';
+import { readRuntimeStopDiagnostic, type RuntimeStopDiagnostic } from '../../contracts/src/runtime-stop-diagnostic.ts';
 import { ControlFrameDecoder, writeControlFrame } from '../../agent-host/src/remote-control-protocol.ts';
 import {
   ControlStartupDiagnosticReader,
@@ -29,6 +30,7 @@ export type RemoteControlDiagnosticPhase =
   | 'prepare_bundle'
   | 'verify_bundle'
   | 'publish_manifest'
+  | 'verify_stopped'
   | 'rpc'
   | 'rotation'
   | ControlRuntimePhase;
@@ -36,6 +38,7 @@ export type RemoteControlDiagnosticPhase =
 export class RemoteControlRequestError extends CrossnodeError {
   readonly delivery: 'not_sent' | 'unknown' | 'rejected';
   phase?: RemoteControlDiagnosticPhase;
+  diagnostic?: RuntimeStopDiagnostic;
   startup?:Readonly<{phase:'proxy_bootstrap'|'daemon_bootstrap';exit_code?:number;signal?:string}>;
   constructor(code: string, message: string, delivery: 'not_sent' | 'unknown' | 'rejected', phase?: RemoteControlDiagnosticPhase) {
     super(code, message); this.delivery = delivery; this.phase = phase;
@@ -65,6 +68,7 @@ export type RemoteControlDiagnostic = {
   elapsed_ms: number;
   server_ms?: number;
   queue_ms?: number;
+  diagnostic?: RuntimeStopDiagnostic;
   startup?: Readonly<{ phase: 'proxy_bootstrap' | 'daemon_bootstrap'; exit_code?: number; signal?: string }>;
 };
 export type RemoteControlDiagnosticListener = (diagnostic: Readonly<RemoteControlDiagnostic>) => void;
@@ -130,7 +134,12 @@ const remoteFailure = (value: unknown) => {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
   const code = typeof row?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(row.code) ? row.code : 'REMOTE_CONTROL_REJECTED';
   const phase = isControlRuntimePhase(row?.phase) ? row.phase : undefined;
-  return new RemoteControlRequestError(code, controlFailureMessage(code), 'rejected', phase);
+  const diagnostic = code==='REMOTE_RUNTIME_UNCONFIRMED'||code==='RUNTIME_STILL_RUNNING'
+    ? readRuntimeStopDiagnostic(row?.diagnostic) : undefined;
+  const detail = diagnostic ? ' [' + diagnostic.stage + (diagnostic.errno ? ' ' + diagnostic.errno : '') + ']' : '';
+  const error = new RemoteControlRequestError(code, controlFailureMessage(code) + detail, 'rejected', phase);
+  if (diagnostic) error.diagnostic = diagnostic;
+  return error;
 };
 
 /** One reusable SSH proxy, shared by independently owned conversations. Only
@@ -545,6 +554,7 @@ export class RemoteControlClient {
             elapsed_ms: elapsed,
             ...(remote ?? {}),
             ...(error instanceof RemoteControlRequestError && error.startup ? { startup: error.startup } : {}),
+            ...(error instanceof RemoteControlRequestError && error.diagnostic ? { diagnostic: error.diagnostic } : {}),
           });
         }
         error ? reject(error) : resolve(result as T);

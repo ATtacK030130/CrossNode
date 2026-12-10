@@ -16,7 +16,7 @@ import {durableObserverProgress} from './durable-observer-progress.ts';
 import type {RemoteControlDiagnosticListener,RemoteControlTimingListener} from './remote-control-client.ts';
 import { readRuntimeOwnerContext } from '../../agent-host/src/runtime-context-receipt.ts';
 import type { RuntimeContextReceipt } from '../../agent-host/src/runtime-context-receipt.ts';
-import {retirementBackoffMs} from './remote-durable-retirement.ts';
+import {retirementBackoffMs, RuntimeStopVerificationError, waitForRemoteRuntimeStop, type VerifyRemoteRuntimeStop} from './remote-runtime-stop-verification.ts';
 export {retireRemoteDurableRuntime,RETIREMENT_POLL_BACKOFF_MS,retirementBackoffMs} from './remote-durable-retirement.ts';
 
 export interface RemoteDurableRuntimeRecord {
@@ -33,7 +33,7 @@ export interface RemoteDurableRuntimeOptions {
   onFrame:(frame:Record<string,any>,seq:number,offset:number)=>void;
   onConnection?:(connected:boolean,synchronized?:boolean)=>void;
   onTerminal?:(error:Error)=>void;
-  verifyStopped?:()=>Promise<{stopped:boolean}>;
+  verifyStopped?:VerifyRemoteRuntimeStop;
   onObserverStalled?:(channel:ClientChannel)=>void;
   onTiming?:RemoteControlTimingListener;
   onDiagnostic?:RemoteControlDiagnosticListener;
@@ -304,8 +304,15 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
     initialBinding=bind(AbortSignal.any([signal,prepareBinding.signal]));void initialBinding.catch(()=>{});
     try{
       const prior=JSON.parse(await command(inspectLaunchScript));
-      if(prior.existing&&!(await options.verifyStopped?.())?.stopped)
-        throw new CrossnodeError('RUNTIME_RECOVERY_PENDING','Prior runtime process absence must be verified before replacing its bootstrap.');
+      if(prior.existing){
+        const stopped=await options.verifyStopped?.(signal);
+        signal.throwIfAborted();
+        if(!stopped?.stopped){
+          const detail=new RuntimeStopVerificationError(stopped);
+          throw Object.assign(new CrossnodeError('RUNTIME_RECOVERY_PENDING',detail.message),
+            {reason:detail.reason,diagnostic:detail.diagnostic});
+        }
+      }
     // Mark publication at the coordinator before this call. A lost launch
     // response is ambiguous; recovery below can only attach, never launch again.
     // From this boundary a launcher may have reached the server even when the
@@ -366,26 +373,20 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
         const proof=JSON.parse(await command(ownerScript,stop.signal));
         if(proof.owner?.lease_sha256!==record.lease_sha256)throw new Error('Durable runtime ownership changed.');
         if(proof.owner.state==='closed'){
-          if(options.verifyStopped){
-            let stopped=false;
-            for(let attempt=0;attempt<10&&!stop.signal.aborted;attempt++){
-              if((await options.verifyStopped()).stopped){stopped=true;break;}
-              await delay(retirementBackoffMs(attempt),undefined,{signal:stop.signal});
-            }
-            if(!stopped)throw new Error('Durable runtime provider cleanup is unconfirmed.');
-          }
+          if(options.verifyStopped)await waitForRemoteRuntimeStop(options.verifyStopped,stop.signal,10);
           const context = readRuntimeOwnerContext(proof.owner,record.lease_sha256);
           return context ? {context} : undefined;
         }
         if(proof.alive===false){
-          if(!(await options.verifyStopped?.())?.stopped)throw new Error('Durable runtime cleanup is unconfirmed.');
+          if(!options.verifyStopped)throw new Error('Durable runtime cleanup is unconfirmed.');
+          await waitForRemoteRuntimeStop(options.verifyStopped,stop.signal,10);
           const context = readRuntimeOwnerContext(proof.owner,record.lease_sha256);
           return context ? {context} : undefined;
         }
         await delay(retirementBackoffMs(ownerPollAttempt++),undefined,{signal:stop.signal});
       }
       stop.signal.throwIfAborted();
-    }catch(error){closing=undefined;if(error instanceof CrossnodeError&&error.code==='NODE_CONFIG_CHANGED')throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable runtime stop could not be verified. Its ownership is retained.');}
+    }catch(error){closing=undefined;if(error instanceof CrossnodeError&&(error.code==='NODE_CONFIG_CHANGED'||error instanceof RuntimeStopVerificationError))throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable runtime stop could not be verified. Its ownership is retained.');}
     finally{clearTimeout(timer);closed=true;signal.removeEventListener('abort',startupAbort);lifetime.abort();observer?.close();sftp?.end();await forward?.close().catch(()=>{});await loop?.catch(()=>{});}
   })();
   return {endpointFile,record,verifiesStop:true,mcpCommand:config.remote_node,mcpScript:record.mcpScript,endpoint:'',cursor:()=>({...cursor}),write,remove,

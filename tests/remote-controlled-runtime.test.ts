@@ -507,3 +507,24 @@ for(const legacyRoot of ['/home/dev//crossnode','/home/dev/./crossnode'])test('a
   await until(()=>frames.length===1);assert.deepEqual(frames,[{type:'saved-legacy-output'}]);assert.equal(transport.cursor().seq,1);
   assert.equal(commands.length,1,'legacy attach must not probe, upgrade, or launch a daemon');
 });
+test('active idle retirement retries a deterministic stop denial once and emits a bounded diagnostic',async t=>{
+  const f=fixture(t,r=>{
+    if(r.meta.method!=='request_idle_stop')return false;
+    r.channel.reply(r.meta.id,{status:'stopped'});return true;
+  },[...capabilities,'idle_retirement','request_idle_stop']);
+  const diagnostic={stage:'proc_cwd',errno:'EACCES',gid_match:false} as const;
+  const signals:AbortSignal[]=[];
+  const diagnostics:Array<{phase:string;code:string;diagnostic?:unknown}>=[];
+  const transport=await openRemoteDurableRuntime(f.options(f.record(),{
+    verifyStopped:async signal=>{signals.push(signal);return {stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED',diagnostic};},
+    onDiagnostic:value=>diagnostics.push(value),
+  }));
+  await until(()=>f.calls('attach').length===1);
+  assert.equal(await transport.closeIfIdle!({session_id:'turn',native_session_id:'native'}),false);
+  assert.equal(signals.length,2);
+  assert.equal(signals[0],signals[1]);
+  const reported=diagnostics.find(row=>row.phase==='verify_stopped');
+  assert.equal(reported?.code,'REMOTE_RUNTIME_UNCONFIRMED');
+  assert.deepEqual(reported?.diagnostic,diagnostic);
+  assert.equal(f.calls('request_stop').length,0);
+});

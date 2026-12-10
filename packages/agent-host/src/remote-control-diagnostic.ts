@@ -1,3 +1,5 @@
+import {readRuntimeStopDiagnostic, type RuntimeStopDiagnostic} from '../../contracts/src/runtime-stop-diagnostic.ts';
+
 /** Fixed, non-secret startup facts shared by the SSH launcher and Host. No
  * paths, arbitrary stderr, environment values or exception messages cross it. */
 export const controlStartupMessages={
@@ -40,6 +42,8 @@ export const controlRuntimeMessages={
   RUNTIME_ROOT_UNSAFE:'云端安装目录的路径、归属或权限不符合运行要求。',
   RUNTIME_DIRECTORY_UNPREPARED:'执行用户的私有运行目录尚未准备完成。',
   RUNTIME_RECOVERY_PENDING:'旧云端会话尚未确认停止，已保留原有归属。',
+  RUNTIME_STILL_RUNNING:'旧云端会话仍有进程在运行。',
+  REMOTE_RUNTIME_UNCONFIRMED:'旧云端会话进程校验未完成，已保留原有归属。',
   RUNTIME_COMMAND_FAILED:'云端会话进程启动或执行失败。',
   RUNTIME_FILE_PREPARATION_FAILED:'云端会话运行文件准备失败。',
   RUNTIME_READY_TIMEOUT:'云端会话未在预期时间内就绪。',
@@ -71,8 +75,11 @@ export function mapControlRuntimeErrorCode(error:unknown):ControlRuntimeCode{
   }
   return 'RUNTIME_CONTROL_FAILED';
 }
-export function sanitizeControlFailure(error:unknown,phase?:ControlRuntimePhase):{code:ControlRuntimeCode;message:string;phase?:ControlRuntimePhase}{
-  return{code:mapControlRuntimeErrorCode(error),message:'Remote runtime control was rejected.',...(phase&&runtimePhaseSet.has(phase)?{phase}:{})};
+export function sanitizeControlFailure(error:unknown,phase?:ControlRuntimePhase):{code:ControlRuntimeCode;message:string;phase?:ControlRuntimePhase;diagnostic?:RuntimeStopDiagnostic}{
+  const code=mapControlRuntimeErrorCode(error);
+  const diagnostic=code==='REMOTE_RUNTIME_UNCONFIRMED'||code==='RUNTIME_STILL_RUNNING'
+    ?readRuntimeStopDiagnostic((error as {diagnostic?:unknown}|undefined)?.diagnostic):undefined;
+  return{code,message:'Remote runtime control was rejected.',...(phase&&runtimePhaseSet.has(phase)?{phase}:{}),...(diagnostic?{diagnostic}:{})};
 }
 export function controlFailureMessage(code:string):string{
   if(Object.hasOwn(controlStartupMessages,code))return controlStartupMessages[code as ControlStartupCode];

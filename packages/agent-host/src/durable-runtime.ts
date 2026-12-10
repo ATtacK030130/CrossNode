@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import {verifiedRuntimeCgroup, type RuntimeCgroupBinding} from './runtime-cgroup.ts';
 import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import { readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readGrokPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor, runtimeContextReceiptSchema,type RuntimeContextReceipt } from './runtime-context-receipt.ts';
@@ -161,15 +162,17 @@ export class DurableRuntimeJournal {
        (process.getuid&&stat.uid!==process.getuid()))throw new Error('Invalid durable runtime directory.');
     this.fd=fs.openSync(path.join(directory,durableJournalFilename(this.digest)),'wx',0o600);
     let start_ticks:string|undefined,boot_id:string|undefined,user_sid:string|undefined;
+    let cgroup:RuntimeCgroupBinding|undefined;
     if(process.platform==='linux'){
       const value=fs.readFileSync('/proc/self/stat','utf8');
       start_ticks=value.slice(value.lastIndexOf(')')+2).trim().split(/\s+/)[19];
       boot_id=fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+      cgroup=verifiedRuntimeCgroup(this.digest,process.getuid!());
     }else if(process.platform==='win32'){
       const winId=windowsCurrentProcessIdentity();
       start_ticks=winId.start_ticks;user_sid=winId.user_sid;
     }
-    this.owner={version:1,lease_sha256:this.digest,pid:process.pid,start_ticks,boot_id,...(user_sid?{user_sid}:{}),state:'running',created_at:new Date().toISOString()};
+    this.owner={version:1,lease_sha256:this.digest,pid:process.pid,start_ticks,boot_id,...(cgroup?{cgroup}:{}),...(user_sid?{user_sid}:{}),state:'running',created_at:new Date().toISOString()};
     privateRecord(directory,durableOwnerFilename,this.owner);
   }
   private encodeFrame(seq:number,frame:Record<string,unknown>):{bytes:Buffer;offset:number}{

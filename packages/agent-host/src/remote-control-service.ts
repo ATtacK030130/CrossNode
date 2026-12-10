@@ -8,6 +8,7 @@ import {streamDurableRuntime} from './durable-runtime-observer.ts';
 import {verifyControlBundle} from './remote-control-bundles.ts';
 import {remoteControlPaths,ensureControlDirectory,currentControlIdentity,controlOwnerAlive,samePlatformPath} from './remote-control-identity.ts';
 import {sanitizeControlFailure,type ControlRuntimeCode,type ControlRuntimePhase} from './remote-control-diagnostic.ts';
+import type {RuntimeStopDiagnostic} from '../../contracts/src/runtime-stop-diagnostic.ts';
 export {controlEnvironmentHash,remoteControlPaths,ensureControlDirectory,currentControlIdentity,controlOwnerAlive} from './remote-control-identity.ts';
 
 export const controlCapabilities=['idle_retirement','request_idle_stop','start_bundle_verified','inspect','start','start_checked','verify_bundle','attach','revoke_endpoint','stage','stage_chunk_256k','commit','discard','request_stop','owner','write','remove','unsubscribe','bounded_request_window','isolated_runtime_scheduling','control_response_priority','diagnostics'] as const;
@@ -21,6 +22,7 @@ export interface ControlServiceDiagnostic {
   method: string;
   phase: ControlRuntimePhase;
   code: ControlRuntimeCode;
+  diagnostic?:RuntimeStopDiagnostic;
   queue_ms?: number;
   server_ms?: number;
 }
@@ -75,9 +77,9 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
   const lowWaterBacklog=Math.floor(maxBacklog/2);
   const epoch=randomBytes(16).toString('hex'),identity=currentControlIdentity(),connections=new Set<net.Socket>(),locks=new Map<string,object>();
   const diagnostics:ControlServiceDiagnostic[]=[];
-  const recordDiagnostic=(method:string,phase:ControlRuntimePhase,code:ControlRuntimeCode,timing?:{server_ms:number;queue_ms:number})=>{
+  const recordDiagnostic=(method:string,phase:ControlRuntimePhase,code:ControlRuntimeCode,timing?:{server_ms:number;queue_ms:number},diagnostic?:RuntimeStopDiagnostic)=>{
     const safeMethod=method==='hello'||(controlCapabilities as readonly string[]).includes(method)?method:'other';
-    diagnostics.push({at:new Date().toISOString(),method:safeMethod,phase,code,...(timing?{queue_ms:timing.queue_ms,server_ms:timing.server_ms}:{})});
+    diagnostics.push({at:new Date().toISOString(),method:safeMethod,phase,code,...(diagnostic?{diagnostic}:{}),...(timing?{queue_ms:timing.queue_ms,server_ms:timing.server_ms}:{})});
     if(diagnostics.length>diagnosticLimit)diagnostics.splice(0,diagnostics.length-diagnosticLimit);
   };
   let lastActive=Date.now(),closing=false;
@@ -191,7 +193,7 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
     const response=(id:string,result:unknown)=>{const timing=takeTiming(id);return sendResponse({type:'response',id,ok:true,result,...(timing?{timing}:{})});};
     const reject=(id:string,error:unknown,phase:ControlRuntimePhase='validation',method='other')=>{
       const timing=takeTiming(id),sanitized=failure(error,phase);
-      recordDiagnostic(method,phase,sanitized.code,timing);
+      recordDiagnostic(method,phase,sanitized.code,timing,sanitized.diagnostic);
       return sendResponse({type:'response',id,ok:false,error:sanitized,...(timing?{timing}:{})}).catch(()=>{});
     };
     const releaseStage=(stage:RuntimeStage,drainPendingStream=false)=>{
