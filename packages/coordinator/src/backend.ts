@@ -1679,6 +1679,8 @@ export class Backend {
       profile: (id) => this.agentProfiles.get(id),
       initialContext: (id) => this.sessions.conversationRuntimes.initialConversationContext(id),
       contextBreakdownHints: (hintInput) => this.buildContextBreakdownHints(hintInput),
+      swarmMemberTelemetry: (query) =>
+        this.swarmService.resolveMemberTelemetryTarget(query.projectId, query.swarmId, query.memberName),
     });
     if (options.allowQuotaReads !== false)
       this.dashboardQuotas = new DashboardQuotas(
@@ -2367,6 +2369,7 @@ export class Backend {
         'browsers.list',
         'browsers.events',
         'services.list',
+        'swarm.member_sessions',
       ].includes(request.method) ||
       (request.method === 'tools.invoke' &&
         ['commands_output', 'commands_status', 'changes_get', 'operations_get'].includes(
@@ -2392,7 +2395,7 @@ export class Backend {
           (request.method.startsWith('squads.') &&
             !/\.(get|list|history|contributions|taxonomy|detail|resolve_team)$/.test(request.method)) ||
           (request.method.startsWith('swarm.') &&
-            !/\.(snapshot|list|board_read|inspect_evidence|land_plan)$/.test(request.method)) ||
+            !/\.(snapshot|list|board_read|inspect_evidence|land_plan|member_sessions)$/.test(request.method)) ||
           (request.method.startsWith('memory.') &&
             !/\.(list|get|revisions)$/.test(request.method)) ||
           [

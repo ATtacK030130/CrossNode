@@ -825,6 +825,28 @@ export const swarmOwnerProcedures = {
       limit: z.number().int().min(1).max(65536).default(16384),
     })
     .strict(),
+  'swarm.member_sessions': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      limit: z.number().int().min(1).max(100).default(30),
+    })
+    .strict(),
+  'swarm.member_message': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      text: z.string().trim().max(SWARM_MAX_BODY_CHARS).default(''),
+      attachments: swarmAttachmentsSchema,
+      priority: swarmMessagePrioritySchema.default('urgent'),
+      interrupt_if_unsteerable: z.boolean().default(false),
+      idempotency_key: id,
+    })
+    .strict()
+    .refine((value) => value.text.length > 0 || value.attachments.length > 0, {
+      message: 'Write a message or attach at least one file.',
+      path: ['text'],
+    }),
 } as const;
 
 export type SwarmOwnerProcedureName = keyof typeof swarmOwnerProcedures;

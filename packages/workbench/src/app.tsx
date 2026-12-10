@@ -24,6 +24,8 @@ import './styles-redesign.css';
 import './styles-split-workspace.css';
 import './styles-paper-sheet.css';
 import './styles-context-breakdown.css';
+import './styles-swarm-member-telemetry.css';
+import './styles-swarm-member-chat.css';
 import { AppUpdateObserver } from './ui-app-updates.tsx';
 import { BetaWatermark } from './ui-beta-watermark.tsx';
 

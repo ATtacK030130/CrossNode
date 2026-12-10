@@ -1,5 +1,6 @@
 /* Swarm side panel: Crossnode's own status language (breathing rings, dot + word), airy hierarchy. */
 .swarm-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;

@@ -208,6 +208,8 @@ export async function dispatchManagementProcedure(
   if (method === 'tasks.link_session') return backend.tasks.link(p.task_id, p.session_id, p.role);
   if (method === 'tasks.review')
     return backend.tasks.review(p.task_id, p.expected_revision, p.accepted, p.note);
+  if (method === 'swarm.member_sessions') return backend.swarmService.memberSessions(p);
+  if (method === 'swarm.member_message') return backend.swarmService.memberMessage(p);
   if (method.startsWith('swarm.')) return backend.swarmService.ownerInvoke(method, p);
   if (method === 'appearances.get') return backend.appearances.get(p.agent_profile_id);
   if (method === 'appearances.list') return backend.appearances.list();

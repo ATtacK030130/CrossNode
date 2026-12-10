@@ -122,6 +122,8 @@
           "swarm.land_execute",
           "swarm.board_read",
           "swarm.inspect_evidence",
+          "swarm.member_sessions",
+          "swarm.member_message",
           "nodes.ensure",
           "nodes.pool.get",
           "nodes.pool.configure",
@@ -461,6 +463,15 @@
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
         },
+        "swarm_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "swarm_member_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "trigger": {
           "type": "string",
           "enum": [
@@ -496,6 +507,15 @@
         "agent_profile_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "swarm_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "swarm_member_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -6701,6 +6721,95 @@
         "stdout_offset",
         "stderr_offset",
         "limit"
+      ],
+      "additionalProperties": false
+    },
+    "swarm.member_sessions": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "swarm_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "member_name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "limit": {
+          "default": 30,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "swarm_id",
+        "member_name",
+        "limit"
+      ],
+      "additionalProperties": false
+    },
+    "swarm.member_message": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "swarm_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "member_name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "text": {
+          "default": "",
+          "type": "string",
+          "maxLength": 16000
+        },
+        "attachments": {
+          "default": [],
+          "maxItems": 1500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "artifact_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "priority": {
+          "default": "urgent",
+          "type": "string",
+          "enum": [
+            "normal",
+            "urgent"
+          ]
+        },
+        "interrupt_if_unsteerable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        }
+      },
+      "required": [
+        "swarm_id",
+        "member_name",
+        "text",
+        "attachments",
+        "priority",
+        "interrupt_if_unsteerable",
+        "idempotency_key"
       ],
       "additionalProperties": false
     },

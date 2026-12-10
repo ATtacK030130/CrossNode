@@ -112,6 +112,10 @@ import type { SquadStore } from '../../squads/src/store.ts';
 import type { FeedbackStore } from '../../squads/src/feedback.ts';
 import type { SquadService } from '../../coordinator/src/squad-service.ts';
 import type {
+  SwarmMemberMessageResult,
+  SwarmMemberSessionsResult,
+} from '../../coordinator/src/swarm-service.ts';
+import type {
   InspectSwarmMemberEvidenceResult,
   SwarmAbortLandingResult,
   SwarmConfirmHeldLandingResult,
@@ -658,6 +662,8 @@ type KnownResults = {
     reason: string | null;
     snapshot: SwarmSnapshot;
   };
+  'swarm.member_sessions': SwarmMemberSessionsResult;
+  'swarm.member_message': SwarmMemberMessageResult;
   'swarm.member_kill': {
     replayed: boolean;
     target_name: string;

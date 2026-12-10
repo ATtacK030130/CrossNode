@@ -7,19 +7,31 @@ const dashboardTargetFields = {
   team_conversation_id: id.optional(),
   session_id: id.optional(),
   agent_profile_id: id.optional(),
+  swarm_id: id.optional(),
+  swarm_member_name: z.string().trim().min(1).max(64).optional(),
 };
 
 type DashboardTarget = {
   conversation_id?: string;
   team_conversation_id?: string;
   session_id?: string;
+  swarm_id?: string;
+  swarm_member_name?: string;
 };
-const oneTarget = (p: DashboardTarget) =>
-  [p.conversation_id, p.team_conversation_id, p.session_id].filter(Boolean).length === 1;
+const swarmTargetPaired = (p: DashboardTarget) =>
+  Boolean(p.swarm_id) === Boolean(p.swarm_member_name);
+const oneTarget = (p: DashboardTarget) => {
+  const baseCount = [p.conversation_id, p.team_conversation_id, p.session_id].filter(Boolean).length;
+  if (p.swarm_id && p.swarm_member_name) {
+    return baseCount <= 1 && !p.team_conversation_id && !p.session_id;
+  }
+  return baseCount === 1;
+};
 
 export const dashboardTargetSchema = z
   .object(dashboardTargetFields)
   .strict()
+  .refine(swarmTargetPaired, 'Provide both swarm_id and swarm_member_name together.')
   .refine(oneTarget, 'Choose exactly one conversation, team conversation, or session.');
 
 /**
@@ -32,6 +44,7 @@ export const dashboardGetSchema = z
     trigger: z.enum(['popover_open']).optional(),
   })
   .strict()
+  .refine(swarmTargetPaired, 'Provide both swarm_id and swarm_member_name together.')
   .refine(oneTarget, 'Choose exactly one conversation, team conversation, or session.');
 
 export const dashboardProcedures = {

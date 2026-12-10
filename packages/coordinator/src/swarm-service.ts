@@ -64,6 +64,8 @@ import {
   type CheckoutTreeSnapshot,
   type HostCommandOutputSnapshot,
   type HostOperationSnapshot,
+  type SwarmBoardMessage,
+  type SwarmDeliveryReceipt,
   type SwarmEvidenceHostPort,
   type SwarmLandingGitPort,
   type SwarmLandingLeasePort,
@@ -74,6 +76,7 @@ import {
   type SwarmRecord,
   type SwarmRestartLocalProcessProof,
   type SwarmRestartRecoveryDecision,
+  type SwarmSnapshot,
   type SwarmWatchdogMemberProbe,
   type SwarmWatchdogSchedulerInfo,
   type SwarmWatchdogThresholds,
@@ -151,6 +154,47 @@ export interface SwarmUrgentDeliveryReceipt {
   native_steer?: 'supported' | 'unsupported_by_provider';
   native_message_id?: string;
   reason?: string;
+}
+
+export interface SwarmMemberSessionEntry {
+  session_id: string;
+  swarm_id: string;
+  member_id: string;
+  member_name: string;
+  conversation_id: string;
+  grant_id: string;
+  status: string;
+  board_seq_at_settle: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SwarmMemberSessionsResult {
+  swarm_id: string;
+  member: SwarmMemberRecord;
+  full_brief: string | null;
+  brief_seq: number | null;
+  sessions: SwarmMemberSessionEntry[];
+}
+
+export interface SwarmMemberMessageResult {
+  replayed: boolean;
+  post: SwarmBoardMessage;
+  delivery_receipts: SwarmDeliveryReceipt[];
+  urgent_receipts: SwarmUrgentDeliveryReceipt[];
+  snapshot: SwarmSnapshot;
+}
+
+export interface SwarmMemberTelemetryTarget {
+  projectId: string;
+  swarmId: string;
+  memberName: string;
+  sessionId: string | null;
+  agentProfileId: string;
+  provider: SwarmProvider;
+  model: string | null;
+  reasoningEffort: string | null;
+  conversationId: string;
 }
 
 export interface SwarmServicePorts {
@@ -3793,6 +3837,12 @@ export class SwarmService {
           });
         }
 
+        case 'swarm.member_sessions':
+          return this.memberSessions(params);
+
+        case 'swarm.member_message':
+          return await this.memberMessage(params);
+
         default:
           fail('INVALID_REQUEST', `Unknown Swarm procedure "${method}".`);
       }
@@ -3800,6 +3850,304 @@ export class SwarmService {
       markRequestRejected(error);
       throw error;
     }
+  }
+
+  /**
+   * Lists the latest recorded turns (`swarm_member_sessions`) and assignment brief
+   * for a single Swarm member, ordered chronologically (oldest -> newest) within `limit`.
+   */
+  memberSessions(params: unknown): SwarmMemberSessionsResult {
+    try {
+      const input = swarmOwnerProcedures['swarm.member_sessions'].parse(params);
+      const swarm = this.store.getSwarm(input.swarm_id);
+      const member = this.store.getMember(swarm.id, input.member_name);
+
+      const sessionRows = this.db
+        .prepare(
+          `SELECT session_id, swarm_id, member_id, member_name, conversation_id, grant_id,
+                  status, board_seq_at_settle, created_at, updated_at
+           FROM (
+             SELECT session_id, swarm_id, member_id, member_name, conversation_id, grant_id,
+                    status, board_seq_at_settle, created_at, updated_at, rowid AS _rid
+             FROM swarm_member_sessions
+             WHERE swarm_id = ? AND member_name = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?
+           )
+           ORDER BY created_at ASC, _rid ASC`,
+        )
+        .all(swarm.id, member.name, input.limit) as Array<Record<string, unknown>>;
+
+      const sessions: SwarmMemberSessionEntry[] = sessionRows.map((row) => ({
+        session_id: String(row.session_id),
+        swarm_id: String(row.swarm_id),
+        member_id: String(row.member_id),
+        member_name: String(row.member_name),
+        conversation_id: String(row.conversation_id),
+        grant_id: String(row.grant_id),
+        status: String(row.status),
+        board_seq_at_settle:
+          typeof row.board_seq_at_settle === 'number' ? row.board_seq_at_settle : null,
+        created_at: String(row.created_at),
+        updated_at: String(row.updated_at),
+      }));
+
+      const briefRows = this.db
+        .prepare(
+          `SELECT seq, kind, mentions_json, body
+           FROM swarm_board_messages
+           WHERE swarm_id = ? AND kind IN ('brief', 'directive')
+           ORDER BY seq ASC`,
+        )
+        .all(swarm.id) as Array<{
+        seq?: unknown;
+        kind?: unknown;
+        mentions_json?: unknown;
+        body?: unknown;
+      }>;
+
+      let fullBrief: string | null = null;
+      let briefSeq: number | null = null;
+      let fallbackDirective: { seq: number; body: string } | null = null;
+      for (const row of briefRows) {
+        if (typeof row.seq !== 'number' || typeof row.body !== 'string') continue;
+        let mentions: string[] = [];
+        if (typeof row.mentions_json === 'string') {
+          try {
+            const parsed = JSON.parse(row.mentions_json);
+            if (Array.isArray(parsed)) {
+              mentions = parsed.filter((item): item is string => typeof item === 'string');
+            }
+          } catch {
+            mentions = [];
+          }
+        }
+        if (!mentions.includes(member.name)) continue;
+        if (row.kind === 'brief') {
+          fullBrief = row.body;
+          briefSeq = row.seq;
+          break;
+        }
+        if (row.kind === 'directive' && fallbackDirective === null) {
+          fallbackDirective = { seq: row.seq, body: row.body };
+        }
+      }
+      if (fullBrief === null && fallbackDirective !== null) {
+        fullBrief = fallbackDirective.body;
+        briefSeq = fallbackDirective.seq;
+      }
+      if (fullBrief === null && member.role === 'coordinator' && swarm.goal) {
+        fullBrief = swarm.goal;
+        briefSeq = null;
+      }
+
+      return {
+        swarm_id: swarm.id,
+        member,
+        full_brief: fullBrief,
+        brief_seq: briefSeq,
+        sessions,
+      };
+    } catch (error) {
+      markRequestRejected(error);
+      throw error;
+    }
+  }
+
+  /**
+   * Sends an owner-originated direct directive to a specific Swarm member with optional
+   * attachments across all 7 providers. Strictly requires the Swarm to be `active`.
+   */
+  async memberMessage(params: unknown): Promise<SwarmMemberMessageResult> {
+    try {
+      const input = swarmOwnerProcedures['swarm.member_message'].parse(params);
+      const text = input.text.trim();
+      const attachments = input.attachments ?? [];
+      if (text.length === 0 && attachments.length === 0) {
+        fail('INVALID_INPUT', 'Write a message or attach at least one file.');
+      }
+
+      const swarm = this.store.getSwarm(input.swarm_id);
+      if (this.shuttingDownSwarms.has(swarm.id) || swarm.status !== 'active') {
+        fail(
+          'INVALID_STATE',
+          `Cannot send direct message to Swarm member while Swarm "${swarm.id}" is "${swarm.status}". Swarm must be active.`,
+        );
+      }
+      this.ports.host(swarm.project_id);
+
+      const target = this.store.getMember(swarm.id, input.member_name);
+      if (target.member_state === 'killed' || target.member_state === 'killing') {
+        fail(
+          'INVALID_STATE',
+          `Cannot send direct message to member "@${target.name}" because it is ${target.member_state}.`,
+        );
+      }
+      if (target.member_state === 'unknown') {
+        fail(
+          'UNKNOWN_MEMBER_FENCED',
+          `Cannot send direct message to member "@${target.name}" while fenced in unknown state; reconcile or retry first.`,
+        );
+      }
+
+      if (attachments.length > 0) {
+        const targetProfile = this.ports.profiles.get(target.agent_profile_id);
+        normalizeProvider(targetProfile.provider);
+        this.ports.validateAttachments?.(swarm.project_id, targetProfile.provider, attachments);
+      }
+      const attachmentIds = attachments.map((a) => a.artifact_id);
+
+      const routed = this.router.routePost(
+        swarm.id,
+        null,
+        {
+          idempotency_key: input.idempotency_key,
+          kind: 'directive',
+          priority: input.priority,
+          body: text || 'Please inspect the attached files.',
+          mentions: [target.name],
+          artifact_ids: attachmentIds,
+          evidence_op_ids: [],
+        },
+        { is_user_origin: true },
+      );
+
+      if (routed.replayed) {
+        return {
+          replayed: true,
+          post: routed.message,
+          delivery_receipts: [],
+          urgent_receipts: [],
+          snapshot: this.store.snapshot(swarm.id),
+        };
+      }
+
+      this.emit('swarm.board.posted', {
+        swarm_id: swarm.id,
+        project_id: swarm.project_id,
+        seq: routed.message.seq,
+        sender: null,
+        kind: 'directive',
+        priority: input.priority,
+        epoch: routed.message.epoch,
+      });
+
+      let urgentReceipts: SwarmUrgentDeliveryReceipt[] = [];
+      const currentTarget = this.store.getMember(swarm.id, target.name);
+      if (input.priority === 'urgent' && currentTarget.member_state === 'working') {
+        if (attachments.length === 0) {
+          urgentReceipts = await this.deliverUrgentToWorkingTargets(
+            this.store.getSwarm(swarm.id),
+            routed.message.seq,
+            [target.name],
+            input.interrupt_if_unsteerable,
+          );
+        } else if (input.interrupt_if_unsteerable && currentTarget.active_session_id) {
+          this.clearWakeTimer(swarm.id, target.name);
+          this.cancelActiveSessionQuietly(swarm.project_id, currentTarget);
+          this.updateMemberStateAndEmit(
+            swarm.id,
+            target.name,
+            {
+              member_state: 'queued',
+              runtime_state: 'cold',
+              active_session_id: null,
+              active_grant_id: null,
+            },
+            swarm.project_id,
+          );
+          this.scheduleWake(swarm.id, target.name, null, 0);
+          urgentReceipts = [
+            {
+              target_name: target.name,
+              delivery: 'cancelled_and_requeued',
+              status: 'cancelled_requeued',
+              reason: 'attachments_require_fresh_turn',
+            },
+          ];
+        } else {
+          urgentReceipts = [
+            {
+              target_name: target.name,
+              delivery: 'queued_next_turn',
+              status: 'rejected',
+              reason: 'attachments_require_fresh_turn',
+            },
+          ];
+        }
+      } else {
+        const shouldWake = routed.receipts.some(
+          (receipt) => receipt.target_name === target.name && receipt.status === 'queued',
+        );
+        if (shouldWake) {
+          this.scheduleWake(swarm.id, target.name, null, 0);
+        }
+      }
+
+      return {
+        replayed: false,
+        post: routed.message,
+        delivery_receipts: routed.receipts,
+        urgent_receipts: urgentReceipts,
+        snapshot: this.store.snapshot(swarm.id),
+      };
+    } catch (error) {
+      markRequestRejected(error);
+      throw error;
+    }
+  }
+
+  /**
+   * Resolves a Swarm member's active or most recent session target for project-scoped telemetry.
+   * Returns `null` when the swarm or member does not exist or belongs to another project.
+   */
+  resolveMemberTelemetryTarget(
+    projectId: string,
+    swarmId: string,
+    memberName: string,
+  ): SwarmMemberTelemetryTarget | null {
+    if (!projectId || !swarmId || !memberName) return null;
+    let swarm: SwarmRecord;
+    let member: SwarmMemberRecord;
+    try {
+      swarm = this.store.getSwarm(swarmId);
+      if (swarm.project_id !== projectId) return null;
+      member = this.store.getMember(swarm.id, memberName);
+    } catch {
+      return null;
+    }
+
+    let sessionId: string | null = member.active_session_id ?? null;
+    if (!sessionId) {
+      try {
+        const latest = this.db
+          .prepare(
+            `SELECT session_id
+             FROM swarm_member_sessions
+             WHERE swarm_id = ? AND member_name = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1`,
+          )
+          .get(swarm.id, member.name) as { session_id?: unknown } | undefined;
+        if (typeof latest?.session_id === 'string' && latest.session_id) {
+          sessionId = latest.session_id;
+        }
+      } catch {
+        sessionId = null;
+      }
+    }
+
+    return {
+      projectId: swarm.project_id,
+      swarmId: swarm.id,
+      memberName: member.name,
+      sessionId,
+      agentProfileId: member.agent_profile_id,
+      provider: member.provider,
+      model: member.model,
+      reasoningEffort: member.reasoning_effort,
+      conversationId: swarm.host_conversation_id,
+    };
   }
 
   /**

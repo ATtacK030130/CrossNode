@@ -49,6 +49,8 @@ import { Button, Dialog, ErrorNote, Field, Loading, useAction } from './ui-kit.t
 import { Markdown } from './ui-markdown.tsx';
 import { effortName, useModelCatalog } from './ui-model-options.tsx';
 import { Select } from './ui-select.tsx';
+import { SwarmMemberTelemetryPopover } from './ui-swarm-member-telemetry.tsx';
+import { SwarmMemberChatDrawer } from './ui-swarm-member-chat.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import type { CatalogModel } from '../../agent-host/src/model-catalog.ts';
 import './styles-swarm.css';
@@ -402,8 +404,15 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const action = useAction();
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [switchingMemberName, setSwitchingMemberName] = useState<string | null>(null);
+  const [chatMemberName, setChatMemberName] = useState<string | null>(null);
+  const [telemetryTarget, setTelemetryTarget] = useState<{ memberName: string; anchorEl: HTMLElement } | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
   const data = snapshot.data;
+
+  useEffect(() => {
+    setChatMemberName(null);
+    setTelemetryTarget(null);
+  }, [host.swarmId]);
 
   useEffect(() => {
     if (!data || !pendingHistoryJump) return;
@@ -431,8 +440,21 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const pause = () => run('pause', () => mutate('swarm.pause', { swarm_id: swarm.id }, tr('暂停协作编队', 'Pause swarm'), scope), tr('已暂停', 'Paused'));
   const resume = () => run('resume', () => mutate('swarm.resume', { swarm_id: swarm.id }, tr('继续协作编队', 'Resume swarm'), scope), tr('已继续', 'Resumed'));
   const openBoard = (memberName: string | null = null) => {
+    setChatMemberName(null);
+    setTelemetryTarget(null);
     setBoardMemberFilter(memberName);
     setTab('board');
+  };
+  const openMemberChat = (memberName: string) => {
+    setTelemetryTarget(null);
+    setChatMemberName(memberName);
+  };
+  const openMemberTelemetry = (memberName: string, anchorEl: HTMLElement) => {
+    setTelemetryTarget((prev) =>
+      prev && prev.memberName === memberName && prev.anchorEl === anchorEl
+        ? null
+        : { memberName, anchorEl },
+    );
   };
 
   const title = swarm.title || excerpt(swarm.overview.goal || swarm.goal, 60) || 'Swarm';
@@ -539,6 +561,8 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
+            onOpenChat={openMemberChat}
+            onOpenTelemetry={openMemberTelemetry}
             onSwitchModel={(member) => setSwitchingMemberName(member.name)}
           />
         ) : null}
@@ -555,6 +579,8 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
+            onOpenChat={openMemberChat}
+            onOpenTelemetry={openMemberTelemetry}
             onSwitchModel={(member) => setSwitchingMemberName(member.name)}
           />
         ) : null}
@@ -578,6 +604,38 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
               setSwitchingMemberName(null);
               snapshot.reload();
             }}
+          />
+        ) : null;
+      })() : null}
+      {chatMemberName ? (() => {
+        const chatMember = data.members.find((m) => m.name === chatMemberName) ?? null;
+        return chatMember ? (
+          <SwarmMemberChatDrawer
+            key={chatMember.name}
+            projectId={host.projectId}
+            conversationId={host.conversationId}
+            swarm={data}
+            member={chatMember}
+            onClose={() => setChatMemberName(null)}
+            onChanged={snapshot.reload}
+            onOpenTelemetry={(anchorEl) => openMemberTelemetry(chatMember.name, anchorEl)}
+            onFilterBoard={(memberName) => openBoard(memberName)}
+          />
+        ) : null;
+      })() : null}
+      {telemetryTarget ? (() => {
+        const telemetryMember = data.members.find((m) => m.name === telemetryTarget.memberName) ?? null;
+        return telemetryMember ? (
+          <SwarmMemberTelemetryPopover
+            key={telemetryMember.name}
+            projectId={host.projectId}
+            conversationId={host.conversationId}
+            swarmId={data.swarm.id}
+            member={telemetryMember}
+            anchorEl={telemetryTarget.anchorEl}
+            onClose={() => setTelemetryTarget(null)}
+            onOpenChat={(memberName) => openMemberChat(memberName)}
+            onFilterBoard={(memberName) => openBoard(memberName)}
           />
         ) : null;
       })() : null}
@@ -651,12 +709,16 @@ function OverviewTab({
   host,
   onChanged,
   onOpenBoard,
+  onOpenChat,
+  onOpenTelemetry,
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName?: string | null) => void;
+  onOpenChat: (memberName: string) => void;
+  onOpenTelemetry: (memberName: string, anchorEl: HTMLElement) => void;
   onSwitchModel: (member: SwarmMember) => void;
 }) {
   const swarm = data.swarm;
@@ -983,6 +1045,20 @@ function OverviewTab({
                 return cleanBrief && !echoesGoal(cleanBrief) ? <p className="swarm-spotlight-brief">{cleanBrief}</p> : null;
               })() : null}
               <div className="swarm-spotlight-foot">
+                <button
+                  type="button"
+                  className="swarm-spotlight-action"
+                  onClick={() => onOpenChat(focusedMember.name)}
+                >
+                  {tr('对话', 'Chat')}
+                </button>
+                <button
+                  type="button"
+                  className="swarm-spotlight-action"
+                  onClick={(e) => onOpenTelemetry(focusedMember.name, e.currentTarget)}
+                >
+                  {tr('状态', 'Status')}
+                </button>
                 {canSwitchFocused ? (
                   <button
                     type="button"
@@ -1661,12 +1737,16 @@ function MembersTab({
   host,
   onChanged,
   onOpenBoard,
+  onOpenChat,
+  onOpenTelemetry,
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName: string) => void;
+  onOpenChat: (memberName: string) => void;
+  onOpenTelemetry: (memberName: string, anchorEl: HTMLElement) => void;
   onSwitchModel: (member: SwarmMember) => void;
 }) {
   const action = useAction();
@@ -1754,6 +1834,12 @@ function MembersTab({
               </span>
             </div>
             <div className="swarm-member-actions">
+              <Button small variant="quiet" onClick={() => onOpenChat(member.name)}>
+                {tr('对话', 'Chat')}
+              </Button>
+              <Button small variant="quiet" onClick={(e) => onOpenTelemetry(member.name, e.currentTarget)}>
+                {tr('状态', 'Status')}
+              </Button>
               <Button small variant="quiet" onClick={() => onOpenBoard(member.name)}>
                 {tr('查看看板消息', 'Board')}
               </Button>
