@@ -11,6 +11,11 @@ import { discoverySeeds } from './agent-discovery-sources.ts';
 import type { DiscoverySource } from './agent-discovery-sources.ts';
 import { minimaxLauncherNodeForScript, minimaxScriptForPosixShim } from '../../agent-host/src/minimax-launcher.ts';
 import {
+  DSH_DESKTOP_GUI,
+  DSH_DESKTOP_LAUNCHER,
+  resolveDshDesktopLauncher,
+} from '../../agent-host/src/dsh-desktop.ts';
+import {
   DISCOVERY_PROVIDERS,
   discoveryAdapter,
 } from './agent-discovery-adapters.ts';
@@ -383,6 +388,12 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
           : null;
     const draft = selected?.profile_draft;
     return draft ? { executable: draft.executable, executable_args: draft.executable_args } : null;
+  }
+  if (provider === 'dsh' && process.platform === 'darwin') {
+    const gui = location.endsWith(path.sep + DSH_DESKTOP_GUI);
+    const launcher = gui ? path.join(location, '..', '..', '..', DSH_DESKTOP_LAUNCHER) : location;
+    const desktop = await resolveDshDesktopLauncher(launcher);
+    if (desktop || gui) return desktop ? { executable: desktop.executable, executable_args: [] as string[] } : null;
   }
   const native = await nativeFile(location, process.platform);
   // Validate the real target, but retain the selected launcher. Managed native
@@ -968,6 +979,15 @@ export async function discoverLocalAgents(
     const file = await regularFile(filename, io);
     if (!file) return;
     const adapter = discoveryAdapter(provider);
+    if (provider === 'dsh' && platform === 'darwin') {
+      const desktop = await read(() => resolveDshDesktopLauncher(file.filename, platform), 'file', io);
+      if (desktop) {
+        put(provider, desktop.root, filename, source, {
+          executable: desktop.executable, args: [], reason: 'NATIVE_FILENAME_ONLY', pathVersion: desktop.version,
+        });
+        return;
+      }
+    }
     const native = await nativeFile(filename, platform, io);
     if (native) {
       const siblingEntries = await entriesAt(path.dirname(native));
@@ -1049,6 +1069,8 @@ export async function discoverLocalAgents(
           : [...sources][0];
       {
         if (metadata) await inspectPackage(metadata, source);
+        if (platform === 'darwin' && selected.has('dsh') && /\.app$/i.test(directory))
+          await inspectFile(path.join(directory, DSH_DESKTOP_LAUNCHER), 'dsh', source);
         for (const provider of providers.filter((provider) => selected.has(provider))) {
           const adapter = discoveryAdapter(provider);
           for (const name of adapter.binaries)

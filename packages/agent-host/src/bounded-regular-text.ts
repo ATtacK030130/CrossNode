@@ -7,7 +7,7 @@ export async function readBoundedRegularText(
   { rejectSymlinks = false, requireExecutable = false } = {},
 ): Promise<string | null> {
   const noFollow = rejectSymlinks ? constants.O_NOFOLLOW : 0;
-  if (rejectSymlinks && !noFollow && (await fs.lstat(filename)).isSymbolicLink()) return null;
+  if (rejectSymlinks && !noFollow && !(await fs.lstat(filename)).isFile()) return null;
   const handle = await fs.open(
     filename,
     constants.O_RDONLY | (noFollow ?? 0) | (constants.O_NONBLOCK ?? 0),

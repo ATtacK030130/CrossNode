@@ -24,7 +24,7 @@ import { DshQuotaReader } from './quota-dsh.ts';
 import { nativeForkSchema, forkUnavailable, promptSha256, type NativeForkSpec } from './native-fork.ts';
 import { awaitInterjectionReceipt, rejectedInterjection, type NativeInterjectionInput, type NativeInterjectionResult, type NativeInterjectionCapability } from './native-interjection.ts';
 import { acquireRuntimeLease, releaseRuntimeLease } from './runtime-lease.ts';
-import { resolveDshControlModules, dshControlsPluginSource, dshManualCompactionSource, dshNativePlanInstructions, type DshControlModules } from './dsh-session-controls.ts';
+import { resolveDshRuntimeControlModules, dshControlsPluginSource, dshManualCompactionSource, dshNativePlanInstructions, type DshControlModules } from './dsh-session-controls.ts';
 import { nativeSubagentUpdateSchema, subagentTerminal, type NativeSubagentUpdate } from '../../contracts/src/native-subagents.ts';
 import { dshProfileBootstrapSource, dshProfileRows, resolveDshProfileBootstrap, type DshProfileBootstrap } from './dsh-startup.ts';
 import { dshNativeControlStateSchema, type DshControlIntent } from './dsh-control-state.ts';
@@ -174,6 +174,7 @@ export async function prepareDshProfile(options: {
   bootstrapModules?: DshProfileBootstrap;
   swarm?: SwarmRuntimeControls;
   subagentPolicy?: SubagentPolicy;
+  signal?: AbortSignal;
 }): Promise<{ profile: string; home: string; bootstrap?: string; release: () => Promise<void> }> {
   if (options.swarm && options.controlModules) {
     options = {
@@ -185,7 +186,7 @@ export async function prepareDshProfile(options: {
       },
     };
   }
-  if (options.controlModules?.nativeState) {
+  if (options.controlModules?.nativeState && !options.controlModules.nativeStateVerified) {
     const sdk = await import(pathToFileURL(options.controlModules.server).href);
     if (typeof sdk.HarnessSdkJsonRpcServer?.prototype?.query !== 'function')
       options = {...options,controlModules:{...options.controlModules,nativeState:undefined}};
@@ -216,6 +217,7 @@ export async function prepareDshProfile(options: {
     installAnchor: options.bootstrapModules?.installAnchor,
     executable: options.executable,
     executableArgs: options.executableArgs,
+    signal: options.signal,
   });
   const selectedProvider =
     options.nativeConfig?.kind === 'dsh'
@@ -611,12 +613,18 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
   if (!model)
     fail('MODEL_REQUIRED', 'Select a DSH model for this task or configure its native default.');
   options.signal.throwIfAborted();
+  const controlModules = await resolveDshRuntimeControlModules(
+    options.executable,
+    options.executableArgs,
+    { signal: options.signal },
+  );
+  options.signal.throwIfAborted();
   const prepared = await prepareDshProfile({
     ...options,
     nativeConfig,
     dsh,
     dashboard: !!options.dashboard,
-    controlModules: resolveDshControlModules(options.executable, options.executableArgs),
+    controlModules,
     bootstrapModules: resolveDshProfileBootstrap(options.executable, options.executableArgs ?? []),
   });
   let processChild: ReturnType<typeof spawn>;
