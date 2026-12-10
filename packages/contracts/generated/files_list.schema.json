@@ -15,6 +15,14 @@
     "include_ignored": {
       "type": "boolean"
     },
+    "sort_by": {
+      "description": "Sort entries lexicographically by path (\"path\", default) or newest modification time first (\"mtime\").",
+      "type": "string",
+      "enum": [
+        "path",
+        "mtime"
+      ]
+    },
     "offset": {
       "default": 0,
       "type": "integer",

@@ -98,6 +98,8 @@ export interface WorkbenchLiveState {
   subagentItemTicks: Readonly<Record<string, number>>;
   /** Swarm control-plane events (`swarm.*`) per project. */
   swarmTicks: Readonly<Record<string, number>>;
+  /** Account quota refresh/update ticks per project so all 4 quota surfaces stay in sync. */
+  quotaTicks: Readonly<Record<string, number>>;
   /** Memory store change ticks (`memory.*`) across scopes. */
   memoryTick: number;
   systemTick: number;
@@ -110,6 +112,7 @@ export const workbenchLiveStore = createStore<WorkbenchLiveState>({
   subagentScopeTicks: {},
   subagentItemTicks: {},
   swarmTicks: {},
+  quotaTicks: {},
   memoryTick: 0,
   systemTick: 0,
   lastProjectKind: null,
@@ -173,6 +176,19 @@ export function bumpSwarmSignal(payload: unknown): void {
 
 export function useSwarmTick(projectId: string | null | undefined): number {
   return useStoreSelector(workbenchLiveStore, (state) => (projectId ? (state.swarmTicks[projectId] ?? 0) : 0));
+}
+
+/** Notify every quota surface in this project (bar, overview inspector, @ capsule, swarm popover). */
+export function bumpQuotaSignal(projectId: string | null | undefined): void {
+  if (!projectId) return;
+  workbenchLiveStore.update((current) => ({
+    ...current,
+    quotaTicks: { ...current.quotaTicks, [projectId]: (current.quotaTicks[projectId] ?? 0) + 1 },
+  }));
+}
+
+export function useQuotaTick(projectId: string | null | undefined): number {
+  return useStoreSelector(workbenchLiveStore, (state) => (projectId ? (state.quotaTicks[projectId] ?? 0) : 0));
 }
 
 export function bumpMemorySignal(): void {

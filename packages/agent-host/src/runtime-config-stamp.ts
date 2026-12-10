@@ -139,12 +139,13 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
                 input.provider === 'codex'
                   ? (input.runtime.subagent_policy === 'off' ? 'off' : 'enabled')
                   : undefined,
+              auto_compact: undefined,
             }
           : input.runtime,
         metadata,
         claude_scope: claudeScope?.stamp,
         codex_scope: codexScope?.stamp,
-        ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: true } : {}),
+        ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: 3 } : {}),
       }),
     )
     .digest('hex');

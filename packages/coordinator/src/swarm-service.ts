@@ -35,6 +35,7 @@ import type { Sessions } from './sessions.ts';
 import type { Workspaces } from './workspaces.ts';
 import {
   SWARM_COORDINATOR_NAME,
+  SWARM_DEFAULT_MAX_ACTIVE_WORKERS,
   SWARM_WATCHDOG_DEFAULT_INTERVAL_MS,
   SwarmBoardRouter,
   SwarmQuotaCooldownTracker,
@@ -59,6 +60,7 @@ import {
   planSwarmLanding,
   resolveContextTransfer,
   swarmOwnerProcedures,
+  swarmProviderSchema,
   swarmSpawnInputSchema,
   type CheckoutTreeSnapshot,
   type HostCommandOutputSnapshot,
@@ -73,6 +75,8 @@ import {
   type SwarmRecord,
   type SwarmRestartLocalProcessProof,
   type SwarmRestartRecoveryDecision,
+  type SwarmScheduleRecord,
+  type SwarmSendDelivery,
   type SwarmWatchdogMemberProbe,
   type SwarmWatchdogSchedulerInfo,
   type SwarmWatchdogThresholds,
@@ -146,6 +150,8 @@ export interface SwarmUrgentDeliveryReceipt {
 export interface SwarmServicePorts {
   host: (projectId: string) => Host;
   profiles: Pick<AgentProfiles, 'get'>;
+  /** Refreshes data-only DSH configuration pins before a DSH member launches (owner parity). */
+  refreshDshConfiguration?: (profileId: string) => Promise<unknown>;
   sessions: Pick<Sessions, 'create' | 'cancel' | 'get'> & {
     live?: Sessions['live'];
     forkEligibility?: Sessions['forkEligibility'];
@@ -179,6 +185,7 @@ export interface SwarmServicePorts {
   };
   hasUnlandedChanges?: (projectId: string, checkoutId: string) => Promise<boolean> | boolean;
   listModels?: (profileId: string) => Promise<unknown> | unknown;
+  getSwarmAutoBootstrapMode?: () => 'on_user_request' | 'always' | 'manual_only';
   syncCoordinatorRuntimeOptionsToHost?: (
     conversationId: string,
     options: { model: string | null; reasoning_effort: string | null },
@@ -231,6 +238,8 @@ export interface SwarmServicePorts {
     titleHint?: string;
     attachments?: Array<{ artifact_id: string }>;
     resumeFrom?: string | null;
+    /** The coordinator starts a fresh native context; record it as a context break. */
+    contextReset?: boolean;
   }) => { parentSessionId: string | null };
   failCoordinatorMainTurn?: (
     sessionId: string,
@@ -273,6 +282,7 @@ const DEPTH_0_OR_1_TOOLS = new Set([
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
 ]);
 
 function normalizeProvider(provider: string): SwarmProvider {
@@ -499,11 +509,17 @@ export class SwarmService {
   private pendingMainTurnTitleHint = new Map<string, string>();
   private pendingMainTurnSessionId = new Map<string, string>();
   private hostParentSessionBySwarm = new Map<string, string>();
+  /** Swarms whose owner explicitly started with a new context; consumed by the first main turn. */
+  private readonly pendingMainTurnContextReset = new Set<string>();
+  /** Swarms whose owner asked for a new context: the Coordinator's next turn never resumes. */
+  private readonly forceFreshCoordinatorContext = new Set<string>();
   private pendingWatchdogNudge = new Map<string, string>();
   private mainAttachedSessions = new Set<string>();
   private shuttingDownSwarms = new Set<string>();
   private deferredUncountedWakes = new Set<string>();
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private scheduleTickPromise: Promise<SwarmScheduleRecord[]> | null = null;
   private nowMs: () => number;
   private closed = false;
 
@@ -551,6 +567,52 @@ export class SwarmService {
     }
   }
 
+  private recordSwarmTurnInputEvent(input: {
+    sessionId: string;
+    swarmId: string;
+    member: SwarmMemberRecord;
+    promptText: string;
+    boardFromSeq: number;
+    boardToSeq: number;
+  }): void {
+    try {
+      const hasSessionEvents = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_events'")
+        .get();
+      if (!hasSessionEvents) return;
+      const existing = this.db
+        .prepare("SELECT 1 FROM session_events WHERE session_id = ? AND kind = 'swarm.turn_input' LIMIT 1")
+        .get(input.sessionId);
+      if (existing) return;
+      const maxChars = 32_768;
+      const truncated = input.promptText.length > maxChars;
+      const prompt = truncated ? input.promptText.slice(0, maxChars) : input.promptText;
+      this.db
+        .prepare(
+          'INSERT INTO session_events(session_id, kind, payload_json, created_at) VALUES(?, ?, ?, ?)',
+        )
+        .run(
+          input.sessionId,
+          'swarm.turn_input',
+          JSON.stringify({
+            swarm_id: input.swarmId,
+            member_name: input.member.name,
+            role: input.member.role,
+            model: input.member.model,
+            reasoning_effort: input.member.reasoning_effort,
+            member_epoch: input.member.member_epoch,
+            board_from_seq: input.boardFromSeq,
+            board_to_seq: input.boardToSeq,
+            prompt_text: prompt,
+            truncated,
+          }),
+          new Date().toISOString(),
+        );
+    } catch {
+      /* session_events may not exist in isolated unit-test DBs. */
+    }
+  }
+
   /** Resolves persistent resident runtime key for Sessions.conversationForSession. */
   conversationForSession(sessionId: string): string | null {
     const cached = this.sessionToConversation.get(sessionId);
@@ -587,6 +649,23 @@ export class SwarmService {
       return swarm;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Whether this conversation's Swarm Coordinator is running a turn right now, including a
+   * watchdog turn that was not attached to the host chat. Such a turn occupies the host
+   * conversation runtime, so a direct conversation turn would collide with it.
+   */
+  isCoordinatorActiveForConversation(conversationId: string): boolean {
+    try {
+      const swarm = this.store.getSwarmByConversation(conversationId);
+      if (!swarm) return false;
+      if (this.inFlightTurns.has(this.memberKey(swarm.id, SWARM_COORDINATOR_NAME))) return true;
+      const coordinator = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+      return coordinator.member_state === 'working' && Boolean(coordinator.active_session_id);
+    } catch {
+      return false;
     }
   }
 
@@ -783,6 +862,7 @@ export class SwarmService {
         worktree_action: params.worktree_action,
         ...(worktreeCleanup ? { worktree_cleanup: worktreeCleanup } : {}),
       });
+      this.armNextScheduleTimer();
     }
     return {
       replayed: killed.replayed,
@@ -1853,9 +1933,213 @@ export class SwarmService {
     };
   }
 
+  /** Looks up a Swarm bootstrapped in-place from an ordinary conversation turn grant. */
+  findBootstrappedSwarmForGrant(grantId: string): SwarmRecord | null {
+    try {
+      return this.store.findSwarmByBootstrapGrantId(grantId);
+    } catch {
+      return null;
+    }
+  }
+
+  private lookupOrdinaryConversationForGrant(grant: Grant): {
+    conversationId: string;
+    isSidecar: boolean;
+  } | null {
+    try {
+      const hasTurns = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_turns'")
+        .get();
+      if (!hasTurns) return null;
+      const turnRow = this.db
+        .prepare(
+          'SELECT conversation_id FROM conversation_turns WHERE grant_id = ? ORDER BY sequence DESC LIMIT 1',
+        )
+        .get(grant.id) as { conversation_id?: string } | undefined;
+      if (!turnRow?.conversation_id) return null;
+      const conversationId = String(turnRow.conversation_id);
+      const convRow = this.db
+        .prepare('SELECT project_id, sidecar_of FROM conversations WHERE id = ?')
+        .get(conversationId) as { project_id?: string; sidecar_of?: string | null } | undefined;
+      if (!convRow || convRow.project_id !== grant.workspace_id) return null;
+      return { conversationId, isSidecar: Boolean(convRow.sidecar_of) };
+    } catch {
+      return null;
+    }
+  }
+
+  private watchBootstrapTurnCompletion(
+    swarmId: string,
+    sessionId: string,
+    grantId: string,
+  ): void {
+    const donePromise = this.ports.sessions.live?.get(sessionId)?.done;
+    if (!donePromise) return;
+    void donePromise.then(() => {
+      if (this.closed) return;
+      try {
+        const current = this.store.getSwarm(swarmId);
+        if (current.bootstrap_grant_id === grantId) {
+          this.store.setBootstrapGrantId(swarmId, null);
+        }
+        const coord = this.store.getMember(swarmId, SWARM_COORDINATOR_NAME);
+        if (coord.active_grant_id === grantId || coord.active_session_id === sessionId) {
+          let nativeSessionId = coord.native_session_id;
+          try {
+            const sRow = this.db
+              .prepare('SELECT native_session_id FROM agent_sessions WHERE id = ?')
+              .get(sessionId) as { native_session_id?: string | null } | undefined;
+            if (typeof sRow?.native_session_id === 'string' && sRow.native_session_id) {
+              nativeSessionId = sRow.native_session_id;
+            }
+          } catch {
+            /* Ignore in minimal test DBs. */
+          }
+          this.updateMemberStateAndEmit(
+            swarmId,
+            SWARM_COORDINATOR_NAME,
+            {
+              member_state: 'waiting',
+              runtime_state: 'warm',
+              active_session_id: null,
+              active_grant_id: null,
+              native_session_id: nativeSessionId,
+            },
+            current.project_id,
+          );
+        }
+        // Now dispatch any workers spawned during the bootstrap turn.
+        for (const m of this.store.listMembers(swarmId)) {
+          if (
+            m.role === 'worker' &&
+            (m.member_state === 'queued' || m.member_state === 'waiting') &&
+            m.pending_wake_seq > m.delivered_seq
+          ) {
+            this.scheduleWake(swarmId, m.name, SWARM_COORDINATOR_NAME, 0);
+          }
+        }
+      } catch {
+        /* Swarm may have been shut down before bootstrap turn finished. */
+      }
+    });
+  }
+
+  private async bootstrapSwarmFromOrdinaryGrant(
+    grant: Grant,
+    initialBrief: string,
+  ): Promise<{ swarm: SwarmRecord; member: SwarmMemberRecord; bootstrapped: boolean }> {
+    const mode = this.ports.getSwarmAutoBootstrapMode?.() ?? 'on_user_request';
+    if (mode === 'manual_only') {
+      fail(
+        'SWARM_NOT_ACTIVE',
+        'Automatic Swarm bootstrap is disabled in preferences (manual_only). Start a Swarm explicitly from the UI.',
+      );
+    }
+    const ordinary = this.lookupOrdinaryConversationForGrant(grant);
+    if (!ordinary) {
+      fail('SCOPE_DENIED', 'This session grant is not bound to a conversation eligible for Swarm bootstrap.');
+    }
+    if (ordinary.isSidecar) {
+      fail('SCOPE_DENIED', 'Call sidecar sessions cannot bootstrap a Swarm.');
+    }
+    const existingActive = this.store.findActiveSwarmForConversation(ordinary.conversationId);
+    if (existingActive) {
+      this.store.setBootstrapGrantId(existingActive.id, grant.id);
+      const coord = this.store.getMember(existingActive.id, SWARM_COORDINATOR_NAME);
+      return { swarm: this.store.getSwarm(existingActive.id), member: coord, bootstrapped: false };
+    }
+    const hostConv = this.lookupHostConversation(ordinary.conversationId, grant.workspace_id);
+    const profile = this.ports.profiles.get(hostConv.agent_profile_id);
+    const provider = swarmProviderSchema.parse(profile.provider);
+    const swarmId = 'swarm_' + randomUUID().replaceAll('-', '').slice(0, 16);
+    const coordinatorMemberId = 'sm_' + randomUUID().replaceAll('-', '').slice(0, 16);
+    // Strict anti-privilege-escalation: only full_access grants may establish a writable Swarm ceiling.
+    const permissionCeiling =
+      grant.permission_mode === 'full_access' ? ('workspace_full' as const) : ('read_only' as const);
+    const writeCeilingConfirmed = permissionCeiling === 'workspace_full';
+    const ephemeralDshHome =
+      provider === 'dsh'
+        ? this.ephemeralDshHomePath(grant.workspace_id, swarmId, coordinatorMemberId)
+        : null;
+    const created = this.store.createSwarm({
+      swarm_id: swarmId,
+      project_id: grant.workspace_id,
+      host_conversation_id: ordinary.conversationId,
+      title: initialBrief.slice(0, 120) || 'Auto-started Swarm',
+      goal: initialBrief.slice(0, 4000) || 'Multi-model collaboration',
+      initial_prompt: initialBrief.slice(0, 4000) || 'Lazy Swarm bootstrapped from conversation.',
+      attachments: [],
+      permission_ceiling: permissionCeiling,
+      write_ceiling_confirmed: writeCeilingConfirmed,
+      base_mode: 'head',
+      wake_limit_mode: 'adaptive',
+      max_active_workers: SWARM_DEFAULT_MAX_ACTIVE_WORKERS,
+      idempotency_key: 'swarm_bootstrap_' + grant.id,
+      coordinator: {
+        member_id: coordinatorMemberId,
+        agent_profile_id: profile.id,
+        provider,
+        node_id: profile.node_id,
+        model: hostConv.model ?? profile.model ?? null,
+        reasoning_effort: hostConv.reasoning_effort ?? profile.reasoning_effort ?? null,
+        checkout_id: hostConv.checkout_id,
+        ephemeral_dsh_home: ephemeralDshHome,
+      },
+      authorized_slots: [],
+    });
+    this.store.setBootstrapGrantId(created.swarm.id, grant.id);
+    const isLiveTurn = Boolean(this.ports.sessions.live?.get(grant.session_id)?.done);
+    this.store.updateMemberState(created.swarm.id, SWARM_COORDINATOR_NAME, {
+      member_state: isLiveTurn ? 'working' : 'waiting',
+      runtime_state: isLiveTurn ? 'active' : 'warm',
+      active_session_id: isLiveTurn ? grant.session_id : null,
+      active_grant_id: grant.id,
+      delivered_seq: created.initial_message.seq,
+      acked_seq: created.initial_message.seq,
+    });
+    this.hostParentSessionBySwarm.set(created.swarm.id, grant.session_id);
+    if (!created.swarm.base_oid) {
+      const baseSnap = await this.getWorkspaceSnapshot(grant.workspace_id, hostConv.checkout_id).catch(
+        () => null,
+      );
+      if (baseSnap?.is_git && baseSnap.head_oid) {
+        this.store.updateSwarmBaseOid(created.swarm.id, baseSnap.head_oid);
+      }
+    }
+    this.emit('swarm.started', {
+      swarm_id: created.swarm.id,
+      project_id: created.swarm.project_id,
+      host_conversation_id: created.swarm.host_conversation_id,
+      bootstrapped: true,
+    });
+    if (isLiveTurn) {
+      this.watchBootstrapTurnCompletion(created.swarm.id, grant.session_id, grant.id);
+    }
+    return {
+      swarm: this.store.getSwarm(created.swarm.id),
+      member: this.store.getMember(created.swarm.id, SWARM_COORDINATOR_NAME),
+      bootstrapped: true,
+    };
+  }
+
   private authenticateCaller(grant: Grant): { swarm: SwarmRecord; member: SwarmMemberRecord } {
     if (!grant.swarm) {
-      fail('SCOPE_DENIED', 'This session grant is not bound to an active Swarm member.');
+      const bootstrapped = this.findBootstrappedSwarmForGrant(grant.id);
+      if (!bootstrapped) {
+        fail('SCOPE_DENIED', 'This session grant is not bound to an active Swarm member.');
+      }
+      if (bootstrapped.project_id !== grant.workspace_id) {
+        fail('SCOPE_DENIED', 'Swarm belongs to another project.');
+      }
+      const ordinary = this.lookupOrdinaryConversationForGrant(grant);
+      if (!ordinary || ordinary.conversationId !== bootstrapped.host_conversation_id) {
+        fail('SCOPE_DENIED', 'Bootstrapped Swarm grant does not match host conversation.');
+      }
+      const member = this.store.getMember(bootstrapped.id, SWARM_COORDINATOR_NAME);
+      if (member.member_state === 'killed') {
+        fail('SCOPE_DENIED', 'Killed Swarm member cannot invoke Swarm tools.');
+      }
+      return { swarm: bootstrapped, member };
     }
     const swarm = this.store.getSwarm(grant.swarm.swarm_id);
     if (swarm.project_id !== grant.workspace_id) {
@@ -2009,13 +2293,37 @@ export class SwarmService {
           ...(result.native_message_id ? { native_message_id: result.native_message_id } : {}),
         });
       } else if (result.status === 'rejected') {
-        receipts.push({
-          target_name: target.name,
-          delivery: 'queued_next_turn',
-          status: 'rejected',
-          native_steer: 'supported',
-          reason: result.reason ?? 'STEER_REJECTED',
-        });
+        if (interruptIfUnsteerable) {
+          this.clearWakeTimer(swarm.id, target.name);
+          this.cancelActiveSessionQuietly(swarm.project_id, target);
+          this.updateMemberStateAndEmit(
+            swarm.id,
+            target.name,
+            {
+              member_state: 'queued',
+              runtime_state: 'cold',
+              active_session_id: null,
+              active_grant_id: null,
+            },
+            swarm.project_id,
+          );
+          this.scheduleWake(swarm.id, target.name, SWARM_COORDINATOR_NAME, 0);
+          receipts.push({
+            target_name: target.name,
+            delivery: 'cancelled_and_requeued',
+            status: 'cancelled_requeued',
+            native_steer: 'supported',
+            reason: result.reason ?? 'STEER_REJECTED',
+          });
+        } else {
+          receipts.push({
+            target_name: target.name,
+            delivery: 'queued_next_turn',
+            status: 'rejected',
+            native_steer: 'supported',
+            reason: result.reason ?? 'STEER_REJECTED',
+          });
+        }
       } else {
         // Honest uncertainty fence: never resend with a new key!
         this.clearWakeTimer(swarm.id, target.name);
@@ -2082,7 +2390,66 @@ export class SwarmService {
     tool: string,
     rawArgs: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const { swarm, member } = this.authenticateCaller(grant);
+    let bootstrappedInThisCall = false;
+    let swarm: SwarmRecord;
+    let member: SwarmMemberRecord;
+
+    if (!grant.swarm && !this.findBootstrappedSwarmForGrant(grant.id)) {
+      if (tool === 'swarm_models') {
+        const args = swarmToolSchemas.swarm_models.parse(rawArgs);
+        if (args.target_name && args.target_name !== SWARM_COORDINATOR_NAME) {
+          fail(
+            'SWARM_NOT_ACTIVE',
+            'No active Swarm exists yet; omit target_name to inspect your own profile models.',
+          );
+        }
+        const ordinary = this.lookupOrdinaryConversationForGrant(grant);
+        if (!ordinary || ordinary.isSidecar) {
+          fail('SCOPE_DENIED', 'This session is not eligible to inspect Swarm profile models.');
+        }
+        const hostConv = this.lookupHostConversation(ordinary.conversationId, grant.workspace_id);
+        const profile = this.ports.profiles.get(hostConv.agent_profile_id);
+        const catalog = this.ports.listModels
+          ? await this.ports.listModels(hostConv.agent_profile_id)
+          : null;
+        return {
+          swarm_active: false,
+          target_name: SWARM_COORDINATOR_NAME,
+          agent_profile_id: profile.id,
+          provider: profile.provider,
+          node_id: profile.node_id,
+          current_model: hostConv.model ?? profile.model ?? null,
+          current_reasoning_effort: hostConv.reasoning_effort ?? profile.reasoning_effort ?? null,
+          pending_model_switch: null,
+          catalog,
+          scope_note:
+            'No Swarm is active yet. Call swarm_spawn (omitting authorized_slot_id) when the user explicitly requests multi-model collaboration to bootstrap a Swarm in-place with any model from this profile.',
+        };
+      }
+      if (tool === 'swarm_spawn') {
+        const parsedSpawn = swarmToolSchemas.swarm_spawn.parse(rawArgs);
+        if (parsedSpawn.authorized_slot_id !== undefined) {
+          fail(
+            'SCOPE_DENIED',
+            'Cross-vendor authorized_slot_id cannot be used during automatic Swarm bootstrap; omit authorized_slot_id to spawn models from your own agent profile.',
+          );
+        }
+        const boot = await this.bootstrapSwarmFromOrdinaryGrant(grant, parsedSpawn.brief);
+        swarm = boot.swarm;
+        member = boot.member;
+        bootstrappedInThisCall = boot.bootstrapped;
+      } else {
+        fail(
+          'SWARM_NOT_ACTIVE',
+          `No active Swarm exists in this conversation yet for "${tool}". Call swarm_models to inspect available models or swarm_spawn when the user requests multi-model collaboration.`,
+        );
+      }
+    } else {
+      const auth = this.authenticateCaller(grant);
+      swarm = auth.swarm;
+      member = auth.member;
+    }
+
     this.assertToolDepth(member, tool);
     this.memberActivityMs.set(this.memberKey(swarm.id, member.name), this.nowMs());
 
@@ -2133,6 +2500,7 @@ export class SwarmService {
             verified_tree_oid: m.verified_tree_oid,
           })),
           paused_loop_edges: snap.active_loop_edges.filter((edge) => edge.paused),
+          schedules: snap.schedules,
           authorized_slots:
             member.depth === 0
               ? snap.authorized_slots.map((slot) => ({
@@ -2385,6 +2753,10 @@ export class SwarmService {
 
       case 'swarm_spawn': {
         const args = swarmToolSchemas.swarm_spawn.parse(rawArgs);
+        // A read-only scout never writes, so an isolated worktree buys nothing; models ask for
+        // one often. Share the checkout read-only instead of failing the whole spawn.
+        const readOnlyWorktreeCoerced = args.permission === 'read_only' && args.workspace === 'worktree';
+        if (readOnlyWorktreeCoerced) args.workspace = 'inherit';
         const validatedArtifactIds = this.assertSwarmArtifactIdsAuthorized(
           swarm.id,
           grant,
@@ -2708,8 +3080,14 @@ export class SwarmService {
           ) {
             this.store.incrementEpochWakeCount(swarm.id, spawned.members.length);
           }
-          for (const created of spawned.members) {
-            this.scheduleWake(swarm.id, created.name, member.name, 0);
+          const deferWakeForBootstrapTurn =
+            !grant.swarm &&
+            swarm.bootstrap_grant_id === grant.id &&
+            Boolean(this.ports.sessions.live?.get(grant.session_id)?.done);
+          if (!deferWakeForBootstrapTurn) {
+            for (const created of spawned.members) {
+              this.scheduleWake(swarm.id, created.name, member.name, 0);
+            }
           }
           this.emit('swarm.members.spawned', {
             swarm_id: swarm.id,
@@ -2717,6 +3095,7 @@ export class SwarmService {
             caller: member.name,
             members: spawned.members.map((m) => m.name),
             context_transfer: contextTransfer,
+            ...(bootstrappedInThisCall ? { swarm_bootstrapped: true } : {}),
           });
         }
         data = {
@@ -2738,6 +3117,12 @@ export class SwarmService {
             member_state: m.member_state,
           })),
           brief_seqs: spawned.brief_messages.map((msg) => msg.seq),
+          ...(readOnlyWorktreeCoerced
+            ? {
+                notice:
+                  'read_only members never write, so workspace="worktree" was replaced by workspace="inherit" (read-only access to the shared checkout).',
+              }
+            : {}),
         };
         break;
       }
@@ -2771,7 +3156,9 @@ export class SwarmService {
       }
 
       case 'swarm_overview_update': {
-        const args = swarmToolSchemas.swarm_overview_update.parse(rawArgs);
+        const args = swarmToolSchemas.swarm_overview_update.parse(
+          normalizeOverviewWorkstreamTitles(rawArgs),
+        );
         const updatedSwarm = this.store.updateOverview(swarm.id, member.name, {
           idempotency_key: args.idempotency_key,
           title: args.title,
@@ -2847,6 +3234,144 @@ export class SwarmService {
         break;
       }
 
+      case 'swarm_schedule': {
+        const args = swarmToolSchemas.swarm_schedule.parse(rawArgs);
+        if (args.action === 'list') {
+          data = {
+            action: 'list',
+            schedules: this.store.schedules.list(swarm.id, {
+              include_inactive: args.include_inactive === true,
+            }),
+          };
+          break;
+        }
+        if (args.action === 'create') {
+          if (
+            swarm.status === 'completed' ||
+            swarm.status === 'cancelled' ||
+            swarm.status === 'shutdown'
+          ) {
+            fail('SWARM_CLOSED', `Swarm "${swarm.id}" is ${swarm.status} and cannot accept schedules.`);
+          }
+          const targetName = args.target_name ?? SWARM_COORDINATOR_NAME;
+          if (
+            member.depth !== 0 &&
+            targetName !== member.name &&
+            targetName !== SWARM_COORDINATOR_NAME
+          ) {
+            fail(
+              'SCOPE_DENIED',
+              `Worker "${member.name}" can only schedule wake-ups for itself or "${SWARM_COORDINATOR_NAME}".`,
+            );
+          }
+          const targetMember = this.store.getMember(swarm.id, targetName);
+          if (
+            targetMember.member_state === 'killed' ||
+            targetMember.member_state === 'killing'
+          ) {
+            fail('INVALID_REQUEST', `Cannot schedule a wake-up for killed member "${targetName}".`);
+          }
+          const created = this.store.schedules.create(
+            swarm.id,
+            member.name,
+            {
+              idempotency_key: args.idempotency_key!,
+              ...(args.name !== undefined ? { name: args.name } : {}),
+              prompt: args.prompt!,
+              target_name: targetName,
+              ...(args.delay_seconds !== undefined ? { delay_seconds: args.delay_seconds } : {}),
+              ...(args.interval_seconds !== undefined
+                ? { interval_seconds: args.interval_seconds }
+                : {}),
+              ...(args.cron !== undefined ? { cron: args.cron } : {}),
+              ...(args.max_runs !== undefined ? { max_runs: args.max_runs } : {}),
+            },
+            this.nowMs(),
+          );
+          if (!created.replayed) {
+            this.emit('swarm.schedule.created', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              schedule: created.schedule,
+            });
+            this.armNextScheduleTimer();
+          }
+          data = {
+            action: 'create',
+            replayed: created.replayed,
+            schedule: created.schedule,
+          };
+          break;
+        }
+        // action === 'cancel'
+        const existing = this.store.schedules.get(swarm.id, args.schedule_id!);
+        if (
+          member.depth !== 0 &&
+          existing.created_by !== member.name &&
+          existing.target_name !== member.name
+        ) {
+          fail(
+            'SCOPE_DENIED',
+            `Worker "${member.name}" can only cancel schedules it created or that target itself.`,
+          );
+        }
+        const cancelRequestHash = hash(
+          canonical({
+            operation: 'swarm_schedule_cancel',
+            swarm_id: swarm.id,
+            caller: member.name,
+            schedule_id: existing.id,
+          }),
+        );
+        const cancelled = this.store.runInSavepoint('swarm_schedule_cancel', () => {
+          const priorIntent = this.store.lookupIntent(swarm.id, member.name, args.idempotency_key!);
+          if (priorIntent) {
+            if (priorIntent.request_hash !== cancelRequestHash) {
+              fail(
+                'IDEMPOTENCY_CONFLICT',
+                `Idempotency key "${args.idempotency_key}" was already used for another request.`,
+              );
+            }
+            return {
+              replayed: true as const,
+              wasActive: false,
+              schedule: this.store.schedules.get(swarm.id, existing.id),
+            };
+          }
+          const wasActive = existing.status === 'active' || existing.status === 'paused';
+          const updated = this.store.schedules.cancel(
+            swarm.id,
+            existing.id,
+            member.name,
+            this.nowMs(),
+          );
+          this.store.recordIntent(
+            swarm.id,
+            member.name,
+            args.idempotency_key!,
+            'swarm_schedule_cancel',
+            cancelRequestHash,
+            { schedule_id: updated.id, status: updated.status },
+          );
+          return { replayed: false as const, wasActive, schedule: updated };
+        });
+        if (!cancelled.replayed && cancelled.wasActive) {
+          this.emit('swarm.schedule.cancelled', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            schedule: cancelled.schedule,
+            cancelled_by: member.name,
+          });
+          this.armNextScheduleTimer();
+        }
+        data = {
+          action: 'cancel',
+          replayed: cancelled.replayed,
+          schedule: cancelled.schedule,
+        };
+        break;
+      }
+
       default:
         fail('INVALID_REQUEST', `Unsupported Swarm tool "${tool}".`);
     }
@@ -2902,6 +3427,10 @@ export class SwarmService {
             permission_ceiling: input.permission_ceiling,
             write_ceiling_confirmed: input.write_ceiling_confirmed,
             base_mode: input.base_mode,
+            wake_limit_mode: input.wake_limit_mode,
+            ...(input.epoch_wake_limit !== undefined
+              ? { epoch_wake_limit: input.epoch_wake_limit }
+              : {}),
             max_active_workers: input.max_active_workers,
             idempotency_key: input.idempotency_key ?? 'swarm_start_' + swarmId,
             coordinator: {
@@ -2943,9 +3472,16 @@ export class SwarmService {
               createdSlots.map((slot) => toConversationTurnSwarmSlot(slot)),
             );
           }
-          const hostCtx = this.ports.resolveHostConversationContext?.(input.host_conversation_id);
-          if (hostCtx?.last_session_id) {
-            this.hostParentSessionBySwarm.set(created.swarm.id, hostCtx.last_session_id);
+          if (input.new_context) {
+            // The owner asked for a fresh context: never resume the host's last native session.
+            this.pendingMainTurnContextReset.add(created.swarm.id);
+          } else {
+            const hostCtx = this.ports.resolveHostConversationContext?.(
+              input.host_conversation_id,
+            );
+            if (hostCtx?.last_session_id) {
+              this.hostParentSessionBySwarm.set(created.swarm.id, hostCtx.last_session_id);
+            }
           }
           if (!created.swarm.base_oid) {
             const baseSnap = await this.getWorkspaceSnapshot(
@@ -3009,6 +3545,7 @@ export class SwarmService {
               priority: input.priority,
               interrupt_if_unsteerable: input.interrupt_if_unsteerable,
               authorized_slots: input.authorized_slots,
+              ...(input.new_context ? { new_context: true } : {}),
             }),
           );
           const sendResult = this.store.runInSavepoint('owner_send', () => {
@@ -3024,7 +3561,14 @@ export class SwarmService {
                   `Idempotency key "${input.idempotency_key}" was already used for a different swarm.send request.`,
                 );
               }
-              return { replayed: true as const };
+              let replayedSeq: number | null = null;
+              try {
+                const parsed = JSON.parse(existing.result_json) as { message_seq?: unknown };
+                if (typeof parsed.message_seq === 'number') replayedSeq = parsed.message_seq;
+              } catch {
+                /* Non-fatal fallback below. */
+              }
+              return { replayed: true as const, board_seq: replayedSeq };
             }
             const updated = this.store.openNewEpoch(swarm.id);
             if (updated.status === 'needs_attention') {
@@ -3071,7 +3615,22 @@ export class SwarmService {
             };
           });
           if (sendResult.replayed) {
-            return this.store.snapshot(swarm.id);
+            const coord = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+            const currentSwarm = this.store.getSwarm(swarm.id);
+            const delivery: SwarmSendDelivery = {
+              board_seq: sendResult.board_seq ?? currentSwarm.board_head_seq,
+              dispatched:
+                !this.pendingMainTurnText.has(swarm.id) &&
+                (sendResult.board_seq === null || coord.delivered_seq >= sendResult.board_seq),
+              coordinator_state: coord.member_state,
+              swarm_status: currentSwarm.status,
+            };
+            return { ...this.store.snapshot(swarm.id), delivery };
+          }
+          if (input.new_context) {
+            // Applied inside the Swarm's own serialized dispatch, so it never races a running
+            // Coordinator turn on the same host conversation runtime.
+            this.forceFreshCoordinatorContext.add(swarm.id);
           }
           const displayText = fromMainChat
             ? input.text
@@ -3119,13 +3678,35 @@ export class SwarmService {
               swarm.project_id,
             );
           }
-          if (input.priority === 'urgent' && attachments.length === 0) {
+          // A new-context message is never steered into the old context's running turn.
+          if (input.priority === 'urgent' && attachments.length === 0 && !input.new_context) {
             await this.deliverUrgentToWorkingTargets(
               this.store.getSwarm(swarm.id),
               sendResult.routed.message.seq,
               [SWARM_COORDINATOR_NAME],
               input.interrupt_if_unsteerable,
             );
+          } else if (
+            input.priority === 'urgent' &&
+            attachments.length > 0 &&
+            input.interrupt_if_unsteerable
+          ) {
+            const workingCoord = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+            if (workingCoord.member_state === 'working' && workingCoord.active_session_id) {
+              this.clearWakeTimer(swarm.id, SWARM_COORDINATOR_NAME);
+              this.cancelActiveSessionQuietly(swarm.project_id, workingCoord);
+              this.updateMemberStateAndEmit(
+                swarm.id,
+                SWARM_COORDINATOR_NAME,
+                {
+                  member_state: 'queued',
+                  runtime_state: 'cold',
+                  active_session_id: null,
+                  active_grant_id: null,
+                },
+                swarm.project_id,
+              );
+            }
           }
           this.emit('swarm.board.posted', {
             swarm_id: swarm.id,
@@ -3142,7 +3723,15 @@ export class SwarmService {
           } else {
             this.scheduleWake(swarm.id, SWARM_COORDINATOR_NAME, null, 0);
           }
-          return this.store.snapshot(swarm.id);
+          this.armNextScheduleTimer();
+          const delivery: SwarmSendDelivery = {
+            board_seq: sendResult.routed.message.seq,
+            // A Coordinator dispatch consumes the pending main-chat text.
+            dispatched: !this.pendingMainTurnText.has(swarm.id),
+            coordinator_state: this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME).member_state,
+            swarm_status: this.store.getSwarm(swarm.id).status,
+          };
+          return { ...this.store.snapshot(swarm.id), delivery };
         }
 
         case 'swarm.snapshot': {
@@ -3173,6 +3762,7 @@ export class SwarmService {
             project_id: swarm.project_id,
             reason: input.reason ?? null,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(swarm.id);
         }
 
@@ -3227,19 +3817,55 @@ export class SwarmService {
             project_id: swarm.project_id,
             epoch: swarm.epoch,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(swarm.id);
         }
 
         case 'swarm.refill_budget': {
           const input = swarmOwnerProcedures['swarm.refill_budget'].parse(params);
-          const updatedSwarm = input.open_new_epoch
+          let updatedSwarm = input.open_new_epoch
             ? this.store.openNewEpoch(input.swarm_id, input.extra_wakes)
             : this.store.refillBudget(input.swarm_id, input.extra_wakes ?? 20);
+          if (input.wake_limit_mode !== undefined) {
+            updatedSwarm = this.store.setBudgetMode(
+              input.swarm_id,
+              input.wake_limit_mode,
+              input.fixed_limit,
+            );
+          }
           this.emit('swarm.budget_updated', {
             swarm_id: updatedSwarm.id,
             project_id: updatedSwarm.project_id,
             epoch: updatedSwarm.epoch,
             wake_limit: updatedSwarm.epoch_wake_limit,
+            wake_limit_mode: updatedSwarm.wake_limit_mode,
+          });
+          return this.store.snapshot(input.swarm_id);
+        }
+
+        case 'swarm.set_budget_mode': {
+          const input = swarmOwnerProcedures['swarm.set_budget_mode'].parse(params);
+          const updatedSwarm = this.store.setBudgetMode(
+            input.swarm_id,
+            input.wake_limit_mode,
+            input.fixed_limit,
+          );
+          if (updatedSwarm.status === 'active') {
+            for (const member of this.store.listMembers(updatedSwarm.id)) {
+              if (
+                (member.member_state === 'waiting' || member.member_state === 'queued') &&
+                member.pending_wake_seq > member.delivered_seq
+              ) {
+                this.scheduleWake(updatedSwarm.id, member.name, null, 0);
+              }
+            }
+          }
+          this.emit('swarm.budget_updated', {
+            swarm_id: updatedSwarm.id,
+            project_id: updatedSwarm.project_id,
+            epoch: updatedSwarm.epoch,
+            wake_limit: updatedSwarm.epoch_wake_limit,
+            wake_limit_mode: updatedSwarm.wake_limit_mode,
           });
           return this.store.snapshot(input.swarm_id);
         }
@@ -3247,94 +3873,154 @@ export class SwarmService {
         case 'swarm.reconcile_unknown': {
           const input = swarmOwnerProcedures['swarm.reconcile_unknown'].parse(params);
           const swarm = this.store.getSwarm(input.swarm_id);
-          const target = this.store.getMember(swarm.id, input.member_name);
           const resolution = input.resolution === 'kill' ? 'killed' : input.resolution;
-          if (
-            resolution === 'killed' &&
-            target.workspace_mode === 'worktree' &&
-            input.worktree_action === 'require_landed'
-          ) {
-            const hasUnlanded = await this.computeHasUnlandedChanges(swarm, target);
-            if (hasUnlanded) {
+          const names = input.member_name !== undefined
+            ? [input.member_name]
+            : input.member_names !== undefined
+              ? [...new Set(input.member_names)]
+              : this.store
+                  .listMembers(swarm.id)
+                  .filter((member) => member.member_state === 'unknown')
+                  .map((member) => member.name);
+          if (names.length === 0) return this.store.snapshot(input.swarm_id);
+          // Validate every target before touching any of them, so a batch is all-or-nothing.
+          const targets = names.map((name) => this.store.getMember(swarm.id, name));
+          for (const target of targets) {
+            if (target.member_state !== 'unknown') {
+              fail(
+                'CONFLICT',
+                `Member "${target.name}" is in state "${target.member_state}", not "unknown".`,
+              );
+            }
+            if (resolution === 'killed' && target.role === 'coordinator') {
+              fail('SCOPE_DENIED', 'The Coordinator cannot be killed during unknown reconciliation.');
+            }
+            if (
+              resolution === 'killed' &&
+              target.workspace_mode === 'worktree' &&
+              input.worktree_action === 'require_landed' &&
+              (await this.computeHasUnlandedChanges(swarm, target))
+            ) {
               fail(
                 'UNLANDED_WORKTREE_CHANGES',
                 `Member "${target.name}" has unlanded worktree changes; use keep_branch or force_discard to kill during reconciliation.`,
               );
             }
           }
-          const prevMemberState = target.member_state;
-          const prevRuntimeState = target.runtime_state;
-          this.store.reconcileUnknownMember(
-            input.swarm_id,
-            input.member_name,
-            resolution,
-            input.note,
-          );
-          const reconciledMember = this.store.getMember(swarm.id, target.name);
-          if (
-            prevMemberState !== reconciledMember.member_state ||
-            prevRuntimeState !== reconciledMember.runtime_state
-          ) {
-            this.emit('swarm.member.state_changed', {
+          for (const target of targets) {
+            const prevMemberState = target.member_state;
+            const prevRuntimeState = target.runtime_state;
+            this.store.reconcileUnknownMember(input.swarm_id, target.name, resolution, input.note);
+            const reconciledMember = this.store.getMember(swarm.id, target.name);
+            if (
+              prevMemberState !== reconciledMember.member_state ||
+              prevRuntimeState !== reconciledMember.runtime_state
+            ) {
+              this.emit('swarm.member.state_changed', {
+                swarm_id: swarm.id,
+                project_id: swarm.project_id,
+                member_name: target.name,
+                previous_member_state: prevMemberState,
+                member_state: reconciledMember.member_state,
+                previous_runtime_state: prevRuntimeState,
+                runtime_state: reconciledMember.runtime_state,
+                active_session_id: reconciledMember.active_session_id,
+              });
+            }
+            if (resolution === 'killed') {
+              this.clearWakeTimer(swarm.id, target.name);
+              this.pendingTransfer.delete(this.memberKey(swarm.id, target.name));
+              if (target.ephemeral_dsh_home) {
+                await cleanupEphemeralDshHome(target.ephemeral_dsh_home).catch(() => {});
+              }
+              if (target.workspace_mode === 'worktree') {
+                await this.cleanupMemberWorktree(
+                  swarm.project_id,
+                  target.checkout_id,
+                  input.worktree_action,
+                ).catch(() => {});
+              }
+            }
+            if (this.ports.checkoutLeases && target.checkout_id !== PRIMARY_CHECKOUT_ID) {
+              try {
+                this.ports.checkoutLeases.forceReleaseByOwnerReconcile(
+                  swarm.project_id,
+                  target.checkout_id,
+                  input.note ?? `Owner reconciled unknown Swarm member "${target.name}" as ${resolution}.`,
+                );
+                this.ports.scheduler?.wake();
+              } catch {
+                /* No active lease may remain on this checkout. */
+              }
+            }
+            this.emit('swarm.member.reconciled', {
               swarm_id: swarm.id,
               project_id: swarm.project_id,
               member_name: target.name,
-              previous_member_state: prevMemberState,
-              member_state: reconciledMember.member_state,
-              previous_runtime_state: prevRuntimeState,
-              runtime_state: reconciledMember.runtime_state,
-              active_session_id: reconciledMember.active_session_id,
+              resolution,
             });
           }
-          if (resolution === 'killed') {
-            this.clearWakeTimer(swarm.id, target.name);
-            this.pendingTransfer.delete(this.memberKey(swarm.id, target.name));
-            if (target.ephemeral_dsh_home) {
-              await cleanupEphemeralDshHome(target.ephemeral_dsh_home).catch(() => {});
-            }
-            if (target.workspace_mode === 'worktree') {
-              await this.cleanupMemberWorktree(
-                swarm.project_id,
-                target.checkout_id,
-                input.worktree_action,
-              ).catch(() => {});
-            }
-          }
-          if (this.ports.checkoutLeases && target.checkout_id !== PRIMARY_CHECKOUT_ID) {
-            try {
-              this.ports.checkoutLeases.forceReleaseByOwnerReconcile(
-                swarm.project_id,
-                target.checkout_id,
-                input.note ?? `Owner reconciled unknown Swarm member "${target.name}" as ${resolution}.`,
-              );
-              this.ports.scheduler?.wake();
-            } catch {
-              /* No active lease may remain on this checkout. */
-            }
-          }
+          const reconciledNames = targets.map((target) => target.name);
+          const coordinatorReconciled = reconciledNames.includes(SWARM_COORDINATOR_NAME);
+          const stillUnknown = this.store
+            .listMembers(swarm.id)
+            .filter((member) => member.member_state === 'unknown')
+            .map((member) => member.name);
           if (this.store.getSwarm(swarm.id).status === 'active') {
-            this.router.routePost(
+            // One notice per request. It only wakes the Coordinator once nobody is left in
+            // quarantine, and never a Coordinator that was itself just parked on standby.
+            const wakeCoordinator =
+              stillUnknown.length === 0 &&
+              (!coordinatorReconciled || (resolution === 'stopped' && input.resume_pending));
+            const meaning =
+              resolution === 'stopped'
+                ? 'released from quarantine -> standby (stopped: can be woken again; NOT removed)'
+                : resolution === 'failed'
+                  ? 'released from quarantine -> failed (its last turn is treated as failed; NOT removed)'
+                  : 'removed from the Swarm (killed)';
+            const body = [
+              `Owner reconciled ${reconciledNames.map((name) => '@' + name).join(', ')}: ${meaning}.`,
+              resolution === 'stopped'
+                ? input.resume_pending
+                  ? 'Unread mentions are re-dispatched now.'
+                  : 'Unread mentions stay queued until the member is mentioned or woken again.'
+                : '',
+              stillUnknown.length > 0
+                ? `Still quarantined: ${stillUnknown.map((name) => '@' + name).join(', ')}.`
+                : '',
+              input.note ? `Note: ${input.note}` : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const routed = this.router.routePost(
               swarm.id,
               null,
               {
                 idempotency_key: `reconcile_unknown_${input.idempotency_key}`,
-                kind: 'directive',
+                kind: wakeCoordinator ? 'directive' : 'status_update',
                 priority: 'normal',
-                body: `Owner reconciled unknown member @${target.name} -> ${resolution}.${input.note ? ` Note: ${input.note}` : ''}`,
-                mentions: [SWARM_COORDINATOR_NAME],
+                body,
+                mentions: wakeCoordinator ? [SWARM_COORDINATOR_NAME] : [],
                 artifact_ids: [],
                 evidence_op_ids: [],
               },
               { is_user_origin: true },
             );
-            this.scheduleWake(swarm.id, SWARM_COORDINATOR_NAME, null, 0);
+            if (!routed.replayed) {
+              for (const wake of routed.wakes) {
+                // Coalesce with any other reconciliation arriving right after this one.
+                this.scheduleWake(swarm.id, wake.member_name, null, Math.max(wake.debounce_ms, 1500));
+              }
+            }
           }
-          this.emit('swarm.member.reconciled', {
-            swarm_id: swarm.id,
-            project_id: swarm.project_id,
-            member_name: target.name,
-            resolution,
-          });
+          if (resolution === 'stopped' && input.resume_pending) {
+            for (const name of reconciledNames) {
+              const member = this.store.getMember(swarm.id, name);
+              if (member.pending_wake_seq > member.delivered_seq) {
+                this.scheduleWake(swarm.id, name, null, 0);
+              }
+            }
+          }
           return this.store.snapshot(input.swarm_id);
         }
 
@@ -3445,6 +4131,8 @@ export class SwarmService {
           this.pendingMainTurnTitleHint.delete(swarm.id);
           this.pendingMainTurnSessionId.delete(swarm.id);
           this.hostParentSessionBySwarm.delete(swarm.id);
+          this.pendingMainTurnContextReset.delete(swarm.id);
+          this.forceFreshCoordinatorContext.delete(swarm.id);
           for (const m of members) {
             this.clearWakeTimer(swarm.id, m.name);
             this.pendingTransfer.delete(this.memberKey(swarm.id, m.name));
@@ -3503,6 +4191,7 @@ export class SwarmService {
             status: updated.status,
             reason: input.reason ?? null,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(updated.id);
           } finally {
             this.shuttingDownSwarms.delete(input.swarm_id);
@@ -3605,6 +4294,213 @@ export class SwarmService {
             stderr_offset: input.stderr_offset,
             limit: input.limit,
           });
+        }
+
+        case 'swarm.member_sessions': {
+          const input = swarmOwnerProcedures['swarm.member_sessions'].parse(params);
+          const swarm = this.store.getSwarm(input.swarm_id);
+          const member = this.store.getMember(swarm.id, input.member_name);
+          const rows = this.db
+            .prepare(
+              `SELECT sms.session_id, sms.member_id, sms.member_name, sms.conversation_id,
+                      sms.grant_id, sms.status, sms.board_seq_at_settle, sms.created_at, sms.updated_at
+               FROM swarm_member_sessions sms
+               WHERE sms.swarm_id = ? AND sms.member_name = ?
+               ORDER BY sms.created_at DESC, sms.rowid DESC
+               LIMIT ?`,
+            )
+            .all(swarm.id, member.name, input.limit) as Array<Record<string, unknown>>;
+          const hasAgentSessions = Boolean(
+            this.db
+              .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_sessions'")
+              .get(),
+          );
+          const sessions = rows.map((row) => {
+            const sessionId = String(row.session_id);
+            let sessionStatus = String(row.status);
+            let nativeSessionId: string | null = null;
+            if (hasAgentSessions) {
+              const sRow = this.db
+                .prepare('SELECT status, native_session_id FROM agent_sessions WHERE id = ?')
+                .get(sessionId) as Record<string, unknown> | undefined;
+              if (sRow) {
+                if (typeof sRow.status === 'string') sessionStatus = sRow.status;
+                if (typeof sRow.native_session_id === 'string') {
+                  nativeSessionId = sRow.native_session_id;
+                }
+              }
+            }
+            return {
+              session_id: sessionId,
+              swarm_id: swarm.id,
+              member_id: String(row.member_id),
+              member_name: String(row.member_name),
+              role: member.role,
+              provider: member.provider,
+              model: member.model,
+              reasoning_effort: member.reasoning_effort,
+              conversation_id: String(row.conversation_id),
+              grant_id: String(row.grant_id),
+              status: sessionStatus,
+              native_session_id: nativeSessionId,
+              board_seq_at_settle:
+                row.board_seq_at_settle === null || row.board_seq_at_settle === undefined
+                  ? null
+                  : Number(row.board_seq_at_settle),
+              attached_to_main: this.mainAttachedSessions.has(sessionId),
+              created_at: String(row.created_at),
+              updated_at: String(row.updated_at),
+            };
+          });
+          const briefMessage = this.db
+            .prepare(
+              `SELECT seq, body, created_at FROM swarm_board_messages
+               WHERE swarm_id = ? AND kind = 'brief'
+                 AND EXISTS (
+                   SELECT 1 FROM json_each(swarm_board_messages.mentions_json)
+                   WHERE json_each.value = ?
+                 )
+               ORDER BY seq ASC
+               LIMIT 1`,
+            )
+            .get(swarm.id, member.name) as Record<string, unknown> | undefined;
+          return {
+            swarm_id: swarm.id,
+            member,
+            full_brief: briefMessage ? String(briefMessage.body) : null,
+            brief_seq: briefMessage ? Number(briefMessage.seq) : null,
+            sessions,
+          };
+        }
+
+        case 'swarm.member_message': {
+          const input = swarmOwnerProcedures['swarm.member_message'].parse(params);
+          const swarm = this.store.getSwarm(input.swarm_id);
+          const target = this.store.getMember(swarm.id, input.member_name);
+          if (target.member_state === 'killed' || target.member_state === 'killing') {
+            fail(
+              'INVALID_STATE',
+              `Swarm member "${target.name}" is ${target.member_state} and cannot receive messages.`,
+            );
+          }
+          if (target.member_state === 'unknown') {
+            fail(
+              'INVALID_STATE',
+              `Swarm member "${target.name}" is quarantined (unknown); reconcile it before sending messages.`,
+            );
+          }
+          const routed = this.store.runInSavepoint('owner_member_message', () => {
+            if (target.member_state === 'waiting_for_user') {
+              this.store.updateMemberState(swarm.id, target.name, { member_state: 'queued' });
+            }
+            return this.router.routePost(
+              swarm.id,
+              null,
+              {
+                idempotency_key: input.idempotency_key,
+                kind: 'directive',
+                body: input.text,
+                mentions: [target.name],
+                priority: input.priority,
+                evidence_op_ids: [],
+                artifact_ids: [],
+              },
+              { is_user_origin: true },
+            );
+          });
+          let urgentReceipts: SwarmUrgentDeliveryReceipt[] = [];
+          if (!routed.replayed) {
+            if (input.priority === 'urgent') {
+              urgentReceipts = await this.deliverUrgentToWorkingTargets(
+                this.store.getSwarm(swarm.id),
+                routed.message.seq,
+                [target.name],
+                input.interrupt_if_unsteerable,
+              );
+            }
+            this.emit('swarm.board.posted', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              seq: routed.message.seq,
+              sender: null,
+              kind: 'directive',
+              priority: input.priority,
+              target_name: target.name,
+              epoch: swarm.epoch,
+            });
+            for (const wake of routed.wakes) {
+              this.scheduleWake(swarm.id, wake.member_name, null, wake.debounce_ms);
+            }
+          }
+          return {
+            replayed: routed.replayed,
+            post: routed.message,
+            delivery_receipts: routed.receipts,
+            urgent_receipts: urgentReceipts,
+            snapshot: this.store.snapshot(swarm.id),
+          };
+        }
+
+        case 'swarm.schedule.cancel': {
+          const input = swarmOwnerProcedures['swarm.schedule.cancel'].parse(params);
+          const swarm = this.store.getSwarm(input.swarm_id);
+          const existing = this.store.schedules.get(swarm.id, input.schedule_id);
+          const cancelRequestHash = hash(
+            canonical({
+              operation: 'owner_schedule_cancel',
+              swarm_id: swarm.id,
+              schedule_id: existing.id,
+            }),
+          );
+          const cancelled = this.store.runInSavepoint('owner_schedule_cancel', () => {
+            const priorIntent = this.store.lookupIntent(
+              swarm.id,
+              '__owner__',
+              input.idempotency_key,
+            );
+            if (priorIntent) {
+              if (priorIntent.request_hash !== cancelRequestHash) {
+                fail(
+                  'IDEMPOTENCY_CONFLICT',
+                  `Idempotency key "${input.idempotency_key}" was already used for another swarm.schedule.cancel request.`,
+                );
+              }
+              return {
+                replayed: true as const,
+                wasActive: false,
+                schedule: this.store.schedules.get(swarm.id, existing.id),
+              };
+            }
+            const wasActive = existing.status === 'active' || existing.status === 'paused';
+            const updated = this.store.schedules.cancel(
+              swarm.id,
+              existing.id,
+              'owner',
+              this.nowMs(),
+            );
+            this.store.recordIntent(
+              swarm.id,
+              '__owner__',
+              input.idempotency_key,
+              'owner_schedule_cancel',
+              cancelRequestHash,
+              { schedule_id: updated.id, status: updated.status },
+            );
+            return { replayed: false as const, wasActive, schedule: updated };
+          });
+          if (!cancelled.replayed && cancelled.wasActive) {
+            this.emit('swarm.schedule.cancelled', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              schedule: cancelled.schedule,
+              cancelled_by: 'owner',
+            });
+            this.armNextScheduleTimer();
+          }
+          return {
+            schedule: cancelled.schedule,
+            snapshot: this.store.snapshot(swarm.id),
+          };
         }
 
         default:
@@ -3774,7 +4670,18 @@ export class SwarmService {
     let resumeFrom: string | undefined;
     let resumedFromHostParent = false;
     let resumedFromFailedMember = false;
-    if (transfer?.kind === 'native_fork') {
+    // True when this coordinator turn starts a fresh native context even though the host
+    // conversation already has history (explicit new context, or an unresumable host session).
+    let hostContextReset = false;
+    const forceFreshContext =
+      member.role === 'coordinator' && this.forceFreshCoordinatorContext.delete(swarmId);
+    if (forceFreshContext) {
+      // The owner chose a new context: neither the last Coordinator turn nor the host
+      // conversation's session is resumed, and the host chat records the context break.
+      this.hostParentSessionBySwarm.delete(swarmId);
+      this.pendingMainTurnContextReset.delete(swarmId);
+      hostContextReset = true;
+    } else if (transfer?.kind === 'native_fork') {
       forkFrom = { session_id: transfer.source_session_id, boundary: transfer.boundary };
       this.authorizedForks.set(sessionId, transfer.source_session_id);
     } else if (transfer?.kind !== 'self_handoff' && lastSettled && member.native_session_id) {
@@ -3782,12 +4689,32 @@ export class SwarmService {
       resumedFromFailedMember =
         lastSettled.status === 'failed' || lastSettled.status === 'cancelled';
     } else if (member.role === 'coordinator' && transfer?.kind !== 'self_handoff' && !lastSettled) {
+      if (this.pendingMainTurnContextReset.delete(swarmId)) {
+        hostContextReset = true;
+      }
       const hostParentId = this.hostParentSessionBySwarm.get(swarmId);
       if (hostParentId) {
         this.hostParentSessionBySwarm.delete(swarmId);
-        if (this.isHostSessionResumable(hostParentId, swarm, member)) {
+        let resumable = this.isHostSessionResumable(hostParentId, swarm, member);
+        if (
+          !resumable &&
+          this.pendingMainTurnText.has(swarmId) &&
+          this.ports.recoverHostConversationIfInterrupted
+        ) {
+          // An interrupted host turn whose native context is recoverable is reconciled first, so
+          // the coordinator keeps the conversation's context instead of silently starting over.
+          try {
+            await this.ports.recoverHostConversationIfInterrupted(swarm.host_conversation_id);
+          } catch {
+            /* Recovery is best effort; an unresumable host session falls back to a fresh start. */
+          }
+          resumable = this.isHostSessionResumable(hostParentId, swarm, member);
+        }
+        if (resumable) {
           resumeFrom = hostParentId;
           resumedFromHostParent = true;
+        } else {
+          hostContextReset = true;
         }
       }
     }
@@ -3852,12 +4779,13 @@ export class SwarmService {
         member.depth === 0
           ? [
               `<swarm_protocol role="coordinator" name="${member.name}" depth="0" swarm_id="${swarm.id}">`,
-              'You are @coordinator of this Crossnode Swarm. Coordinate formal Swarm work strictly through Crossnode Swarm MCP tools (`swarm_spawn`, `swarm_post`, `swarm_read_board`, `swarm_overview_update`, `swarm_status`, `swarm_inspect_evidence`, `swarm_land_plan`, `swarm_land_execute`, `swarm_kill`, `swarm_cancel_turn`); do NOT invoke native workflow, schedule, worktree, or built-in swarm tools.',
+              'You are @coordinator of this Crossnode Swarm. Coordinate formal Swarm work strictly through Crossnode Swarm MCP tools (`swarm_spawn`, `swarm_post`, `swarm_read_board`, `swarm_overview_update`, `swarm_status`, `swarm_inspect_evidence`, `swarm_schedule`, `swarm_land_plan`, `swarm_land_execute`, `swarm_kill`, `swarm_cancel_turn`); do NOT invoke native workflow, schedule, worktree, or built-in swarm tools.',
               'Task triage & execution balance (choose lightweight direct/subagent vs formal Swarm — avoid both extremes):',
               '- User-explicit instructions always take precedence (e.g., if the user explicitly asks to use Swarm, names cross-vendor collaborators, or asks to handle directly).',
               '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel.',
               '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks via `swarm_spawn` (omit `authorized_slot_id` to spawn same-provider helper workers within `<capacity>` remaining slots; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
               '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): use `workspace="worktree"` only when `worktree_available="true"` and isolated Git branches from HEAD are desirable (worktrees exclude uncommitted primary edits). When `worktree_available="false"` (e.g., non-Git repo) or when workers must build on current uncommitted primary edits, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation.',
+              '- Autonomous scheduled wake-ups: use `swarm_schedule` (`action: "create" | "list" | "cancel"`) with `delay_seconds` (5..86400), `interval_seconds` (15..86400), or 5-field `cron` to autonomously wake `@coordinator` (default) or a named worker later for periodic checks, follow-ups, or spawning/waking workers.',
               'Dual-channel communication:',
               '- Direct assistant reply (User channel): Displayed directly to the user in the main conversation. On launch, concisely summarize your plan (what you handle directly and any team/tasks you dispatched); on completion, present the final deliverables, verified file paths/evidence, and acceptance results directly to the user.',
               '- Swarm Board (`swarm_post` / `swarm_spawn`, Team channel): Strictly for agent-to-agent coordination (task briefs, review feedback, blockers, and `[done]` team closure). Do not duplicate long user summaries onto the Board.',
@@ -3872,6 +4800,12 @@ export class SwarmService {
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
                 `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native subagent/workflow/swarm tools.`,
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
+                ...(member.depth === 1
+                  ? [
+                      `For autonomous delayed/periodic wake-ups or reminders, use \`swarm_schedule\` (\`action: "create" | "list" | "cancel"\`, targeting yourself or @${SWARM_COORDINATOR_NAME}).`,
+                    ]
+                  : []),
+                `A sender="host_system" post that mentions you but not @${SWARM_COORDINATOR_NAME} is the owner talking to you directly. Answer it on the board with \`swarm_post\` (reply_to_seq=<that seq>, mentions=[]; kind="status_update" for discussion, "result" for delivered work) so @${SWARM_COORDINATOR_NAME} is not woken just to relay. Mention @${spawner} only for a blocker, a finished deliverable of an assigned task, or when the owner's request changes your assigned files or scope.`,
                 '</swarm_protocol>',
               ].join('\n');
             })();
@@ -3992,6 +4926,7 @@ export class SwarmService {
               ? { attachments: consumedPendingAttachments }
               : {}),
             ...(resumeFrom ? { resumeFrom } : {}),
+            ...(hostContextReset && !resumeFrom ? { contextReset: true } : {}),
           });
           attachedMainTurn = true;
           this.mainAttachedSessions.add(sessionId);
@@ -4000,6 +4935,12 @@ export class SwarmService {
 
       const turnAttachments = turnArtifactIds.map((artifact_id) => ({ artifact_id }));
       const updatedMember = this.store.getMember(swarmId, memberName);
+      if (updatedMember.provider === 'dsh' && this.ports.refreshDshConfiguration) {
+        // Owner turns refresh data-only DSH pins before every launch; without the same step a
+        // routine pin update fails every Swarm DSH turn with NATIVE_CONFIG_CHANGED. A real
+        // connection-binding change still throws and fails this turn visibly.
+        await this.ports.refreshDshConfiguration(updatedMember.agent_profile_id);
+      }
       let settlement: SwarmTurnSettlement | void;
       if (this.ports.dispatchTurn) {
         settlement = await this.ports.dispatchTurn({
@@ -4055,6 +4996,7 @@ export class SwarmService {
           swarm_max_active_workers: swarm.max_active_workers,
           idempotency_key: 'swarm_turn_' + sessionId,
         });
+        let effectivePrompt = buildCreateInput(resumeFrom).prompt;
         try {
           this.ports.sessions.create(buildCreateInput(resumeFrom), host);
         } catch (createErr) {
@@ -4080,15 +5022,31 @@ export class SwarmService {
           }
           if (attachedMainTurn && attachedSwarmMeta) {
             try {
+              // The coordinator now starts fresh: the host context chain is broken at this turn.
               this.db
-                .prepare('UPDATE conversation_turns SET context_json = ? WHERE id = ?')
+                .prepare(
+                  `UPDATE conversation_turns
+                      SET context_json = ?,
+                          context_reset = CASE WHEN parent_session_id IS NULL THEN context_reset ELSE 1 END
+                    WHERE id = ?`,
+                )
                 .run(JSON.stringify({ swarm: attachedSwarmMeta }), sessionId);
             } catch {
               /* Non-fatal metadata update. */
             }
           }
-          this.ports.sessions.create(buildCreateInput(undefined), host);
+          const fallbackInput = buildCreateInput(undefined);
+          effectivePrompt = fallbackInput.prompt;
+          this.ports.sessions.create(fallbackInput, host);
         }
+        this.recordSwarmTurnInputEvent({
+          sessionId,
+          swarmId,
+          member: updatedMember,
+          promptText: effectivePrompt,
+          boardFromSeq: envelope.from_seq,
+          boardToSeq: envelope.to_seq,
+        });
         this.watchRealSessionCompletion(
           swarmId,
           memberName,
@@ -5108,6 +6066,7 @@ export class SwarmService {
       }
     }
 
+    this.armNextScheduleTimer();
     return summary;
   }
 
@@ -5124,6 +6083,7 @@ export class SwarmService {
       });
     }, ms);
     this.watchdogTimer.unref();
+    this.armNextScheduleTimer();
   }
 
   stopWatchdog(): void {
@@ -5131,12 +6091,212 @@ export class SwarmService {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
+    this.clearScheduleTimer();
+  }
+
+  private clearScheduleTimer(): void {
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+  }
+
+  /** Arm a single precise one-shot timer for the earliest active `swarm_schedules.next_run_at`. */
+  private armNextScheduleTimer(minDelayMs = 0): void {
+    this.clearScheduleTimer();
+    if (this.closed) return;
+    const nextMs = this.store.schedules.nextDueAtMs();
+    if (nextMs === null) return;
+    const rawDelay = nextMs - this.nowMs();
+    const delayMs = Math.max(minDelayMs, Math.min(Math.max(0, rawDelay), 2_147_483_647));
+    this.scheduleTimer = setTimeout(() => {
+      this.scheduleTimer = null;
+      if (this.closed) return;
+      void this.runDueSchedules().catch((error) => {
+        this.emit('swarm.watchdog.error', { error: publicError(error) });
+      });
+    }, delayMs);
+    this.scheduleTimer.unref?.();
+  }
+
+  /**
+   * Fire all active Swarm schedules due at `nowMs`, serialized to prevent concurrent double-fires.
+   * Posts a host directive mentioning the target member, increments run_count / next_run_at,
+   * wakes the target, and re-arms the precise next-due timer.
+   */
+  async runDueSchedules(nowMs = this.nowMs()): Promise<SwarmScheduleRecord[]> {
+    if (this.closed) return [];
+    if (this.scheduleTickPromise) {
+      await this.scheduleTickPromise.catch(() => {});
+      if (this.closed) return [];
+    }
+    const run = this.executeDueSchedules(nowMs);
+    this.scheduleTickPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.scheduleTickPromise === run) {
+        this.scheduleTickPromise = null;
+      }
+    }
+  }
+
+  private async executeDueSchedules(nowMs: number): Promise<SwarmScheduleRecord[]> {
+    const triggered: SwarmScheduleRecord[] = [];
+    let skippedOverdue = false;
+    try {
+      for (const pausedSwarmId of this.store.schedules.pausedSwarmIds()) {
+        try {
+          const sw = this.store.getSwarm(pausedSwarmId);
+          if (sw.status === 'active') {
+            this.store.schedules.resumeSwarm(pausedSwarmId, nowMs);
+          } else if (
+            sw.status === 'completed' ||
+            sw.status === 'cancelled' ||
+            sw.status === 'shutdown'
+          ) {
+            this.store.schedules.deactivate(pausedSwarmId, 'swarm_closed', nowMs);
+          }
+        } catch {
+          this.store.schedules.deactivate(pausedSwarmId, 'swarm_closed', nowMs);
+        }
+      }
+
+      const dueSchedules = this.store.schedules.due(nowMs);
+      for (const sched of dueSchedules) {
+        if (this.closed) break;
+        let swarm: SwarmRecord;
+        try {
+          swarm = this.store.getSwarm(sched.swarm_id);
+        } catch {
+          this.store.schedules.deactivate(sched.swarm_id, 'swarm_closed', nowMs);
+          continue;
+        }
+        if (
+          swarm.status === 'completed' ||
+          swarm.status === 'cancelled' ||
+          swarm.status === 'shutdown'
+        ) {
+          this.store.schedules.deactivate(swarm.id, 'swarm_closed', nowMs);
+          continue;
+        }
+        if (swarm.status !== 'active') {
+          this.store.schedules.pauseSwarm(swarm.id, nowMs);
+          continue;
+        }
+        try {
+          this.ports.host(swarm.project_id);
+        } catch {
+          skippedOverdue = true;
+          continue;
+        }
+        let target: SwarmMemberRecord;
+        try {
+          target = this.store.getMember(swarm.id, sched.target_name);
+        } catch {
+          this.store.schedules.deactivate(swarm.id, 'member_killed', nowMs, sched.target_name);
+          continue;
+        }
+        if (target.member_state === 'killed' || target.member_state === 'killing') {
+          this.store.schedules.deactivate(swarm.id, 'member_killed', nowMs, target.name);
+          continue;
+        }
+        if (target.member_state === 'unknown') {
+          skippedOverdue = true;
+          continue;
+        }
+        if (
+          swarm.wake_limit_mode !== 'unlimited' &&
+          swarm.epoch_wake_count >= swarm.epoch_wake_limit
+        ) {
+          this.store.setSwarmAttention(
+            swarm.id,
+            `Scheduled wake-up "${sched.name ?? sched.id}" paused: Swarm wake budget (${swarm.epoch_wake_limit}) exhausted.`,
+          );
+          this.emit('swarm.attention_required', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            reason: 'BUDGET_EXHAUSTED',
+          });
+          continue;
+        }
+
+        const nextRunNumber = sched.run_count + 1;
+        const label = sched.name ? ` "${sched.name}"` : '';
+        const body = `[Scheduled task${label} (${sched.id}, run ${nextRunNumber}/${sched.max_runs}, created by @${sched.created_by})]\n${sched.prompt}`;
+        const prevState = target.member_state;
+        const fired = this.store.runInSavepoint('swarm_schedule_fire', () => {
+          if (target.member_state === 'waiting_for_user') {
+            this.store.updateMemberState(swarm.id, target.name, { member_state: 'queued' });
+          }
+          const routed = this.router.routePost(
+            swarm.id,
+            null,
+            {
+              idempotency_key: `sched_${sched.id}_run_${nextRunNumber}`,
+              kind: 'directive',
+              priority: 'normal',
+              body,
+              mentions: [target.name],
+              artifact_ids: [],
+              evidence_op_ids: [],
+            },
+            { is_user_origin: false },
+          );
+          const updated = this.store.schedules.recordRun(sched.id, nowMs, routed.message.seq);
+          if (!routed.replayed && swarm.wake_limit_mode !== 'unlimited') {
+            this.store.incrementEpochWakeCount(swarm.id, 1);
+          }
+          return { routed, updated };
+        });
+
+        if (prevState === 'waiting_for_user') {
+          const afterMember = this.store.getMember(swarm.id, target.name);
+          this.emit('swarm.member.state_changed', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            member_name: target.name,
+            previous_member_state: prevState,
+            member_state: afterMember.member_state,
+            previous_runtime_state: target.runtime_state,
+            runtime_state: afterMember.runtime_state,
+            active_session_id: afterMember.active_session_id,
+          });
+        }
+
+        if (!fired.routed.replayed) {
+          this.emit('swarm.board.posted', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            seq: fired.routed.message.seq,
+            sender: null,
+            kind: 'directive',
+            priority: 'normal',
+            target_name: target.name,
+            epoch: swarm.epoch,
+          });
+          this.emit('swarm.schedule.triggered', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            schedule: fired.updated,
+            board_seq: fired.routed.message.seq,
+          });
+          this.scheduleWake(swarm.id, target.name, null, 0);
+          triggered.push(fired.updated);
+        }
+      }
+    } finally {
+      this.armNextScheduleTimer(skippedOverdue ? 5_000 : 10);
+    }
+    return triggered;
   }
 
   /**
    * Batch D: Execute one deterministic 0-Token Watchdog pass across all active Swarms.
    */
   async runWatchdogTick(nowMs = this.nowMs()): Promise<SwarmWatchdogTickResult[]> {
+    if (this.closed) return [];
+    await this.runDueSchedules(nowMs);
     if (this.closed) return [];
     const results: SwarmWatchdogTickResult[] = [];
     const activeSwarms = this.store.listSwarms().filter((s) => s.status === 'active');
@@ -5203,12 +6363,16 @@ export class SwarmService {
         };
       });
 
+      const hasActiveSchedules = this.store.schedules
+        .list(swarm.id)
+        .some((sched) => sched.status === 'active');
       const tickResult = evaluateSwarmWatchdogTick({
         swarm,
         members: probes,
         watchdog_state: watchdogState,
         last_board_activity_ms: lastBoardActivityMs,
         now_ms: nowMs,
+        has_active_schedules: hasActiveSchedules,
         thresholds: this.ports.watchdogThresholds,
       });
 
@@ -5347,10 +6511,45 @@ export class SwarmService {
     this.pendingMainTurnTitleHint.clear();
     this.pendingMainTurnSessionId.clear();
     this.hostParentSessionBySwarm.clear();
+    this.pendingMainTurnContextReset.clear();
+    this.forceFreshCoordinatorContext.clear();
     this.pendingWatchdogNudge.clear();
     this.mainAttachedSessions.clear();
     this.shuttingDownSwarms.clear();
     this.deferredUncountedWakes.clear();
     this.quotaTracker.clear();
   }
+}
+
+/**
+ * Models often send a workstream without `title` (or call it `name`). Fall back in order:
+ * `name` -> first 60 chars of `summary` -> `id`, instead of rejecting the whole overview;
+ * an entry with none of these still fails with an explicit hint.
+ */
+export function normalizeOverviewWorkstreamTitles(rawArgs: unknown): unknown {
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return rawArgs;
+  const args = rawArgs as Record<string, unknown>;
+  if (!Array.isArray(args.workstreams)) return rawArgs;
+  const workstreams = args.workstreams.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const { name, ...rest } = item as Record<string, unknown>;
+    const hasTitle = typeof rest.title === 'string' && rest.title.trim().length > 0;
+    if (hasTitle) return name === undefined ? item : rest;
+    const fallback =
+      typeof name === 'string' && name.trim()
+        ? name.trim().slice(0, 200)
+        : typeof rest.summary === 'string' && rest.summary.trim()
+          ? rest.summary.trim().slice(0, 60)
+          : typeof rest.id === 'string' && rest.id.trim()
+            ? rest.id.trim().slice(0, 200)
+            : undefined;
+    if (fallback === undefined) {
+      fail(
+        'INVALID_REQUEST',
+        `swarm_overview_update: workstreams[${index}] needs a "title" (short human-readable name), e.g. {"id":"api","title":"Backend API","status":"in_progress"}.`,
+      );
+    }
+    return { ...rest, title: fallback };
+  });
+  return { ...args, workstreams };
 }

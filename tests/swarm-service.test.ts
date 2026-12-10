@@ -324,3 +324,89 @@ test('SwarmService end-to-end: independent grant identity, zero spoofing, piggyb
   assert.equal(switched.context_continuity, 'handoff_reincarnated');
   assert.equal(switched.member_epoch, 2);
 });
+
+test('reconcile_unknown batches stay silent while anyone is quarantined, wake the Coordinator once after the last, and resume_pending re-dispatches', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_reconcile',
+    prompt: 'Split work',
+    permission_ceiling: 'read_only',
+    idempotency_key: 'start_reconcile',
+  })) as { swarm: { id: string } };
+  const swarmId = snap.swarm.id;
+  await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+  const coordCtx = h.dispatched[0]!;
+  const coordGrant = h.getGrant(coordCtx.grant_id);
+  const names = ['w-a', 'w-b', 'w-c'];
+  for (const name of names) {
+    await h.service.invoke(coordGrant, 'swarm_spawn', {
+      idempotency_key: `sp_${name}`, name, brief: `Slice ${name}`, permission: 'read_only', workspace: 'inherit',
+    });
+  }
+  h.service.settleTurn(swarmId, SWARM_COORDINATOR_NAME, coordCtx.session_id, coordCtx.grant_id, null, { outcome: 'succeeded' });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  for (const name of names) h.store.updateMemberState(swarmId, name, { member_state: 'unknown' });
+  const coordinatorTurns = () => h.dispatched.filter((d) => d.member.name === SWARM_COORDINATOR_NAME).length;
+  const lastPost = () => h.store.readBoardMessages(swarmId, {}).messages.at(-1)!;
+  const before = coordinatorTurns();
+  const pendingBefore = h.store.getMember(swarmId, SWARM_COORDINATOR_NAME).pending_wake_seq;
+
+  // A partial batch is a non-waking status update naming who is still quarantined.
+  await h.service.ownerInvoke('swarm.reconcile_unknown', {
+    swarm_id: swarmId, member_names: ['w-a', 'w-b'], resolution: 'stopped', idempotency_key: 'rec_ab',
+  });
+  assert.equal(h.store.getMember(swarmId, 'w-a').member_state, 'stopped');
+  assert.equal(h.store.getMember(swarmId, 'w-b').member_state, 'stopped');
+  let post = lastPost();
+  assert.equal(post.kind, 'status_update');
+  assert.deepEqual(post.mentions, []);
+  assert.match(post.body, /@w-a, @w-b/);
+  assert.match(post.body, /NOT removed/);
+  assert.match(post.body, /Still quarantined: @w-c/);
+  assert.equal(h.store.getMember(swarmId, SWARM_COORDINATOR_NAME).pending_wake_seq, pendingBefore);
+
+  // Exactly one selector; a batch is validated as a whole before anything changes.
+  await assert.rejects(
+    h.service.ownerInvoke('swarm.reconcile_unknown', {
+      swarm_id: swarmId, member_name: 'w-c', all_unknown: true, resolution: 'stopped', idempotency_key: 'rec_bad',
+    }),
+  );
+  await assert.rejects(
+    h.service.ownerInvoke('swarm.reconcile_unknown', {
+      swarm_id: swarmId, member_names: ['w-c', 'w-a'], resolution: 'stopped', idempotency_key: 'rec_mixed',
+    }),
+    { code: 'CONFLICT' },
+  );
+  assert.equal(h.store.getMember(swarmId, 'w-c').member_state, 'unknown');
+
+  // The last quarantined member wakes the Coordinator, once, after the debounce.
+  await h.service.ownerInvoke('swarm.reconcile_unknown', {
+    swarm_id: swarmId, all_unknown: true, resolution: 'stopped', idempotency_key: 'rec_rest',
+  });
+  post = lastPost();
+  assert.equal(post.kind, 'directive');
+  assert.deepEqual(post.mentions, [SWARM_COORDINATOR_NAME]);
+  assert.doesNotMatch(post.body, /Still quarantined/);
+  assert.equal(coordinatorTurns(), before, 'the wake is debounced, not immediate');
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  assert.equal(coordinatorTurns(), before + 1);
+
+  // resume_pending re-dispatches a member whose unread mention was queued while quarantined.
+  const member = h.store.getMember(swarmId, 'w-a');
+  h.store.updateMemberState(swarmId, 'w-a', {
+    member_state: 'unknown', active_session_id: null, active_grant_id: null,
+    pending_wake_seq: member.delivered_seq + 1,
+  });
+  const workerTurns = h.dispatched.filter((d) => d.member.name === 'w-a').length;
+  await h.service.ownerInvoke('swarm.reconcile_unknown', {
+    swarm_id: swarmId, member_name: 'w-a', resolution: 'stopped', resume_pending: true, idempotency_key: 'rec_resume',
+  });
+  assert.match(lastPost().body, /re-dispatched now/);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(h.dispatched.filter((d) => d.member.name === 'w-a').length, workerTurns + 1);
+});

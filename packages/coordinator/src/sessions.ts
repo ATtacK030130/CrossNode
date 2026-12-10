@@ -2208,6 +2208,23 @@ export class Sessions {
         { ...effective, revision, created_at, updated_at, archived_at },
         this.nodes,
       );
+      if (options?.auto_compact) {
+        const autoCompactRuntime = { ...agentProfile.runtime, auto_compact: options.auto_compact };
+        const autoCompactBinding = {
+          provider: agentProfile.provider,
+          node_id: agentProfile.node_id,
+          node_runtime_hash: agentProfile.node_runtime_hash,
+          executable: agentProfile.executable,
+          executable_args: agentProfile.executable_args,
+          model: agentProfile.model,
+          runtime: autoCompactRuntime,
+        };
+        agentProfile = {
+          ...agentProfile,
+          runtime: autoCompactRuntime,
+          runtime_hash: hash(canonical(autoCompactBinding)),
+        };
+      }
       if (task.swarm_controls) {
         const swarmRuntime = { ...agentProfile.runtime, swarm: task.swarm_controls };
         const swarmBinding = {
@@ -2734,10 +2751,11 @@ export class Sessions {
                     claimed.lease.lease_epoch,
                   );
                   if (turnGrant?.checkout) {
-                    turnGrant.checkout = {
-                      ...turnGrant.checkout,
-                      lease_epoch: claimed.lease.lease_epoch,
-                    };
+                    host.bindCheckoutLeaseEpoch(
+                      args.grant_id,
+                      args.id,
+                      claimed.lease.lease_epoch,
+                    );
                   }
                   activeCheckoutLease = {
                     physical_key: latestRecord.physical_key,
@@ -3054,6 +3072,65 @@ export class Sessions {
         state.stop?.();
       }
     };
+    const REASONING_FLUSH_MS = 180;
+    const REASONING_FLUSH_CHARS = 256;
+    const REASONING_SUMMARY_MAX_CHARS = 4096;
+    let reasoningPendingText = '';
+    let reasoningPendingNative: Record<string, any> | null = null;
+    let reasoningSegmentText = '';
+    let reasoningSegmentFlushedOnce = false;
+    let reasoningLastFlushAt = 0;
+    let reasoningFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushReasoningDelta = () => {
+      if (reasoningFlushTimer) {
+        clearTimeout(reasoningFlushTimer);
+        reasoningFlushTimer = null;
+      }
+      if (!reasoningPendingText) return;
+      const text = reasoningPendingText;
+      const nativeTemplate = reasoningPendingNative;
+      reasoningPendingText = '';
+      reasoningPendingNative = null;
+      reasoningLastFlushAt = Date.now();
+      reasoningSegmentFlushedOnce = true;
+      const mergedNative = nativeTemplate &&
+        nativeTemplate.method === 'session/update' &&
+        nativeTemplate.params?.update?.content
+        ? {
+            ...nativeTemplate,
+            params: {
+              ...nativeTemplate.params,
+              update: {
+                ...nativeTemplate.params.update,
+                content: { ...nativeTemplate.params.update.content, text },
+              },
+            },
+          }
+        : nativeTemplate;
+      this.event(args.id, 'reasoning.delta', sanitizeToolEvent({
+        kind: 'reasoning.delta',
+        text,
+        native: mergedNative,
+      }));
+    };
+    const settleReasoningSegment = () => {
+      flushReasoningDelta();
+      const trimmed = reasoningSegmentText.trim();
+      reasoningSegmentText = '';
+      reasoningSegmentFlushedOnce = false;
+      if (!trimmed) return;
+      const summary = trimmed.length > REASONING_SUMMARY_MAX_CHARS
+        ? trimmed.slice(0, REASONING_SUMMARY_MAX_CHARS) + '\n…'
+        : trimmed;
+      this.event(args.id, 'native.event', {
+        kind: 'native.event',
+        native_type: 'crossnode.reasoning_summary',
+        native: {
+          method: 'crossnode/reasoningSummary',
+          params: { text: summary },
+        },
+      });
+    };
     const collect = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
       activity();
       if (stream === 'stderr') {
@@ -3262,6 +3339,36 @@ export class Sessions {
                 : {}),
             };
           if (native.code === 'SESSION_TIMEOUT') state.stop_reason ??= 'timeout';
+        }
+        if (event.kind === 'reasoning.delta' && typeof (event as { text?: unknown }).text === 'string') {
+          const chunkText = (event as { text: string }).text;
+          if (chunkText) {
+            reasoningPendingText += chunkText;
+            reasoningPendingNative ??= native;
+            if (reasoningSegmentText.length < REASONING_SUMMARY_MAX_CHARS + 64) {
+              reasoningSegmentText += chunkText.slice(0, REASONING_SUMMARY_MAX_CHARS + 64 - reasoningSegmentText.length);
+            }
+            const nowMs = Date.now();
+            // Flush the very first chunk immediately so live thinking appears with zero delay,
+            // then coalesce high-frequency token bursts to slash SQLite write amplification.
+            if (
+              !reasoningSegmentFlushedOnce ||
+              reasoningPendingText.length >= REASONING_FLUSH_CHARS ||
+              nowMs - reasoningLastFlushAt >= REASONING_FLUSH_MS
+            ) {
+              flushReasoningDelta();
+            } else if (!reasoningFlushTimer) {
+              reasoningFlushTimer = setTimeout(() => {
+                reasoningFlushTimer = null;
+                try { flushReasoningDelta(); } catch { /* Session/DB may already be closed. */ }
+              }, REASONING_FLUSH_MS);
+              reasoningFlushTimer.unref?.();
+            }
+          }
+          continue;
+        }
+        if (reasoningPendingText || reasoningSegmentText) {
+          settleReasoningSegment();
         }
         this.event(args.id, event.kind, sanitizeToolEvent({ ...event, native }));
       }
@@ -3809,6 +3916,7 @@ export class Sessions {
           channel.once('error', () => resolve());
         });
       }
+      if (reasoningPendingText || reasoningSegmentText) settleReasoningSegment();
       await outputImages.finish(
         state.cancelled
           ? 'cancelled'
@@ -3855,6 +3963,7 @@ export class Sessions {
         },
       );
     } catch (error) {
+      if (reasoningPendingText || reasoningSegmentText) settleReasoningSegment();
       await outputImages.finish(state.cancelled ? 'cancelled' : 'unknown');
       await this.snapshotSessionReplyImages(args.id, host, activeWorkspaceRoot ?? host.files.root);
       // Dispatch callbacks conservatively mark the publication boundary before
@@ -3884,6 +3993,10 @@ export class Sessions {
         },
       );
     } finally {
+      if (reasoningFlushTimer) {
+        clearTimeout(reasoningFlushTimer);
+        reasoningFlushTimer = null;
+      }
       clearInterval(monitor);
       await outputImages.finish(state.cancelled ? 'cancelled' : 'unknown');
       const revokeReason =

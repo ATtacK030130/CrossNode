@@ -29,7 +29,7 @@ import {
   type RecentBrowserPreview,
 } from './lib-browser-diagnostics.ts';
 import type { TerminalFocusRequest } from './ui-terminal.tsx';
-import { browserDockBridge, mergeBrowserRevealed, newlyReadyBrowserTabs, useBrowserDock } from './lib-browser-dock.ts';
+import { browserDockBridge, mergeBrowserRevealed, newlyReadyBrowserTabs, useBrowserDock, type BrowserDockState } from './lib-browser-dock.ts';
 import { lazyView } from './ui-lazy-view.tsx';
 const LiveBrowser = lazyView(async () => ({ default: (await import('./ui-browser-live.tsx')).LiveBrowser }));
 const TerminalPane = lazyView(async () => ({ default: (await import('./ui-terminal.tsx')).TerminalPane }));
@@ -58,6 +58,33 @@ import { toast } from './lib-store.ts';
 const FilePane = lazyView(async () => ({ default: (await import('./ui-file-viewer.tsx')).FilePane }));
 const FilePaneEmpty = lazyView(async () => ({ default: (await import('./ui-file-viewer.tsx')).FilePaneEmpty }));
 const ConversationChangesPane = lazyView(async () => ({ default: (await import('./ui-changes-card.tsx')).ConversationChangesPane }));
+const loadDocumentStage = () => import('./ui-document-stage.tsx').then((module) => ({ default: module.DocumentStage }));
+const DocumentStageView = lazyView(loadDocumentStage);
+// The stage keeps its own skeleton on screen until its chunk resolves, so a slow download
+// never shows the boot fallback.
+let documentStageChunk: Promise<unknown> | null = null;
+function preloadDocumentStage() {
+  if (!documentStageChunk) {
+    documentStageChunk = loadDocumentStage().catch((error: unknown) => {
+      documentStageChunk = null;
+      throw error;
+    });
+  }
+  return documentStageChunk;
+}
+/** The co-editing stage needs a real desktop width beside the conversation. */
+const STAGE_MIN_WIDTH = 1100;
+function StageSkeleton() {
+  return (
+    <div className="doc-stage-skeleton" aria-hidden="true">
+      <span className="doc-stage-skeleton-bar" data-wide="true" />
+      <span className="doc-stage-skeleton-bar" data-wide="false" />
+      <span className="doc-stage-skeleton-bar" data-wide="true" />
+      <span className="doc-stage-skeleton-bar" data-wide="false" />
+      <span className="doc-stage-skeleton-bar" data-wide="true" />
+    </div>
+  );
+}
 import { notifyConversationChanges, useConversationChanges } from './ui-changes-card.tsx';
 import { DiffStats } from './ui-steps.tsx';
 const SideQuestionsPane = lazyView(async () => ({ default: (await import('./ui-side-questions.tsx')).SideQuestionsPane }));
@@ -548,6 +575,82 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
     if(show){openRef.current=true;setOpen(true);}
   };
   const selectToolRef=useRef(selectTool);selectToolRef.current=selectTool;
+  // Document stage: the chat keeps its React position and only changes width, so the
+  // conversation never remounts (scroll position, draft, attachments and streaming survive).
+  const [stageFile,setStageFile]=useState<FileRef|null>(null);
+  const stageFileRef=useRef(stageFile);stageFileRef.current=stageFile;
+  // A dashboard context jump must reach the overview pane even when the tools panel is
+  // collapsed, showing another tool, or hidden behind an open document stage.
+  useEffect(() => {
+    if (viewer || !canShowOverview) return;
+    let replaying = false;
+    const handler = (event: Event) => {
+      if (replaying) { replaying = false; return; }
+      if (!stageFileRef.current && openRef.current && toolRef.current === 'overview') return;
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (stageFileRef.current) setStageFile(null);
+      selectToolRef.current('overview', true);
+      window.requestAnimationFrame(() => {
+        replaying = true;
+        window.dispatchEvent(new CustomEvent('crossnode:open-overview-context', { detail }));
+      });
+    };
+    window.addEventListener('crossnode:open-overview-context', handler);
+    return () => window.removeEventListener('crossnode:open-overview-context', handler);
+  }, [viewer, canShowOverview]);
+  const [stageChunkReady,setStageChunkReady]=useState(false);
+  const [viewportWidth,setViewportWidth]=useState(()=>typeof window==='undefined'?0:window.innerWidth);
+  useEffect(()=>{
+    const measure=()=>setViewportWidth(window.innerWidth);
+    measure();
+    window.addEventListener('resize',measure);
+    return()=>window.removeEventListener('resize',measure);
+  },[]);
+  const stageConversation=targetKind==='conversation'||targetKind==='team_conversation';
+  const stageHint=viewer?tr('此处不支持文档舞台','The document stage is unavailable here')
+    :!stageConversation?tr('仅对话支持文档舞台','The document stage is available in conversations only')
+    :viewportWidth<STAGE_MIN_WIDTH?tr('窗口宽度需 ≥ 1100px','The window must be at least 1100px wide')
+    :null;
+  const stageActive=stageHint===null&&stageFile!==null;
+  useEffect(()=>{
+    if(!stageActive)return;
+    let cancelled=false;
+    void preloadDocumentStage().then(()=>{if(!cancelled)setStageChunkReady(true);},()=>{if(!cancelled)setStageChunkReady(true);});
+    return()=>{cancelled=true;};
+  },[stageActive]);
+  const dockBeforeStageRef=useRef<BrowserDockState|null>(null);
+  useEffect(()=>{
+    if(targetKind!=='conversation'&&targetKind!=='team_conversation')return;
+    const bridge=browserDockBridge();
+    if(!bridge?.setBrowserDock)return;
+    // Keep a stable reference: property narrowing does not survive into the async closure below.
+    const setBrowserDock=bridge.setBrowserDock;
+    if(stageActive){
+      // Remember the dock's visible state once before the stage takes the right side over, so
+      // switching conversations while the stage is already open never overwrites it with `closed`.
+      let cancelled=false;
+      void (async()=>{
+        if(dockBeforeStageRef.current===null){
+          try{
+            const previous=bridge.getBrowserDock?await bridge.getBrowserDock():null;
+            if(!cancelled&&dockBeforeStageRef.current===null)dockBeforeStageRef.current=previous;
+          }catch{if(!cancelled&&dockBeforeStageRef.current===null)dockBeforeStageRef.current=null;}
+        }
+        if(cancelled)return;
+        await setBrowserDock({open:false,width:480,target:{project_id:projectId,kind:targetKind,id:targetId}}).catch(()=>{});
+      })();
+      return()=>{cancelled=true;};
+    }
+    // Closing the stage (or narrowing the window below the stage minimum) gives the right side back.
+    const previous=dockBeforeStageRef.current;
+    dockBeforeStageRef.current=null;
+    if(!previous||previous.mode==='closed'||!previous.target)return;
+    void setBrowserDock({open:true,width:previous.panel_width||480,target:previous.target}).catch(()=>{});
+  },[stageActive,projectId,targetKind,targetId]);
+  const openStage=useCallback((ref:FileRef)=>{
+    selectToolRef.current('files',true);
+    setStageFile(ref);
+  },[]);
   const openTerminalForPreview = useCallback((preview?: BrowserPreviewProvenance) => {
     if (preview && (preview.node_id || preview.terminal_id)) {
       setTerminalFocus({
@@ -2047,6 +2150,8 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
                 projectRoot={projectRoot}
                 onProjectRoot={setProjectRoot}
                 onOpenWeb={(url, filePath) => openProjectFileUrlInBrowser(url, filePath)}
+                onOpenStage={stageHint ? undefined : openStage}
+                stageHint={stageHint}
               />
             ) : <FilePaneEmpty />}
           </>:null}
@@ -2343,13 +2448,13 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
       </TitlebarToolsPortal>
     ) : null}
     <ReplyActionsContext.Provider value={replyActions}>
-      {viewer ? <div className="task-browser-viewer">{panel}</div> : <div className="task-browser-layout">
+      {viewer ? <div className="task-browser-viewer">{panel}</div> : <div className="task-browser-layout" data-stage-open={stageActive ? 'true' : undefined}>
         <div className="task-browser-chat">
           <div className="task-browser-chat-content">
             <TaskBrowserToolsContext.Provider value={toolsContextValue}>{children}</TaskBrowserToolsContext.Provider>
           </div>
         </div>
-        {open ? <>
+        {open && !stageActive ? <>
           {split?<div aria-hidden="true" data-tool-layout-space="true" style={{flex:`0 0 ${panelWidth}px`,width:panelWidth,minWidth:0,minHeight:0}}/>:null}
           {createPortal(<div className="task-browser-dock" data-mode={split?'embedded':'overlay'} data-tool-layout={split?'split':'overlay'} style={{
             '--task-browser-width': desiredWidth + 'px',
@@ -2359,6 +2464,19 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
             ...(split ? { left: panelBounds.right - panelWidth } : {}),
           } as CSSProperties & { '--task-browser-width': string; '--task-browser-gap'?: string }}>{panel}</div>, document.body)}
         </>:null}
+        {stageActive&&stageFile?(
+          <div className="task-browser-stage">
+            {stageChunkReady?(
+              <DocumentStageView
+                projectId={projectId}
+                workspaceId={workspaceId}
+                conversationId={targetId}
+                filePath={stageFile.path}
+                onClose={()=>setStageFile(null)}
+              />
+            ):<StageSkeleton/>}
+          </div>
+        ):null}
       </div>
       }
     </ReplyActionsContext.Provider>

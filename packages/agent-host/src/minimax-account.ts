@@ -387,7 +387,7 @@ export async function readMinimaxAccount(
     if (nativeConfig?.data_dir?.trim()) {
       childEnv.MINIMAX_DATA_DIR = nativeConfig.data_dir.trim();
     }
-    const args = [...launch.executableArgs, 'acp', '--no-ptc'];
+    const args = [...launch.executableArgs, '--no-ptc', 'acp'];
     if (profileName) args.push('--profile', profileName);
 
     const child = spawn(launch.executable, args, {

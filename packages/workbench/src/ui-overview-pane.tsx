@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { read, toApiError, type ApiError, type Data } from './lib-api.ts';
+import { mutate, newId, read, toApiError, type ApiError, type Data } from './lib-api.ts';
+import { useContextDisplayPref, useOverviewCollapsed } from './lib-context-display-pref.ts';
 import type { FileRef } from './lib-file-refs.ts';
 import { useRoute } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
-import { toast } from './lib-store.ts';
+import { quotaDisplayViews, quotaResetText } from './lib-quota-presentation.ts';
+import { speedMascot } from './lib-clawd.ts';
+import { bumpQuotaSignal, toast, useQuotaTick } from './lib-store.ts';
+import { MascotBadge } from './ui-dashboard-speed.tsx';
+import {
+  describeQuotaRefreshOutcome,
+  summarizeDashboardCache,
+} from './ui-dashboard-sections.tsx';
 import type { NodeRecord, Project } from './lib-types.ts';
 import { shortWorktreeBranch, type GitSummaryData, type WorkspaceSummary } from './sessions/WorktreeControl.tsx';
 import { useConversationChanges } from './ui-changes-card.tsx';
 import { CodexMcpOAuthAction, CodexMcpReloadAction, useResumeCodexMcpOAuth } from './ui-codex-mcp-actions.tsx';
+import { ContextBreakdownPanel, type AutoCompactSetting } from './ui-context-breakdown.tsx';
 import {
   deriveGitStatusStats,
   GitCommitDialog,
@@ -299,6 +308,84 @@ function OverviewNonGitChangesRow({
   );
 }
 
+type DashboardSnapshotData = Data<'dashboard.get'>;
+
+/** Files this conversation produced; long lists fold behind "Show more". */
+const OUTPUTS_VISIBLE_LIMIT = 5;
+
+function OverviewOutputsSection({
+  changesRequest,
+  onOpenFile,
+  onOpenChanges,
+}: {
+  changesRequest: ChangesPaneRequest;
+  onOpenFile?: (ref: FileRef) => void;
+  onOpenChanges?: (req: ChangesPaneRequest) => void;
+}) {
+  useLocale();
+  const [showAll, setShowAll] = useState(false);
+  const changes = useConversationChanges({
+    conversationId: changesRequest.conversationId,
+    team: changesRequest.team,
+    sessionId: changesRequest.sessionId,
+    projectId: changesRequest.projectId,
+    active: changesRequest.active,
+    refreshKey: changesRequest.refreshKey,
+  });
+  const files = changes.data?.files ?? [];
+  const visible = showAll ? files : files.slice(0, OUTPUTS_VISIBLE_LIMIT);
+  const hidden = files.length - visible.length;
+
+  if (files.length === 0) {
+    return (
+      <div className="overview-outputs-empty">
+        <span>
+          {changes.loading ? tr('读取中…', 'Loading…') : tr('本会话暂无输出文件', 'No files produced yet')}
+        </span>
+        {onOpenChanges ? (
+          <button type="button" className="overview-quiet-link" onClick={() => onOpenChanges(changesRequest)}>
+            {tr('查看变更', 'View changes')}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="overview-outputs-list">
+      {visible.map((file) => {
+        const additions = typeof file.additions === 'number' ? file.additions : 0;
+        const deletions = typeof file.deletions === 'number' ? file.deletions : 0;
+        return (
+          <button
+            key={`${file.node_id}:${file.path}`}
+            type="button"
+            className="overview-output-row"
+            title={file.path}
+            disabled={!onOpenFile}
+            onClick={() => onOpenFile?.({ path: file.path })}
+          >
+            <span className="overview-output-icon" aria-hidden="true">
+              <Icon name="file" size={14} />
+            </span>
+            <span className="overview-output-name">{file.path}</span>
+            <DiffStats additions={additions} deletions={deletions} />
+          </button>
+        );
+      })}
+      {hidden > 0 ? (
+        <button type="button" className="overview-quiet-link" onClick={() => setShowAll(true)}>
+          {tr(`显示更多（还有 ${hidden} 项）`, `Show more (${hidden} more)`)}
+        </button>
+      ) : showAll && files.length > OUTPUTS_VISIBLE_LIMIT ? (
+        <button type="button" className="overview-quiet-link" onClick={() => setShowAll(false)}>
+          {tr('收起', 'Show less')}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 type ConnectorDisplayItem = {
   key: string;
   kind: 'mcp' | 'skill';
@@ -383,8 +470,29 @@ export function OverviewPane({
   const checkoutKey = `${effectiveProjectId}:${effectiveWorkspaceId ?? 'primary'}`;
   const isLocal = isLocalNodeId(project?.node_id);
 
-  // Collapsible states: Connectors expanded by default.
-  const [connectorsExpanded, setConnectorsExpanded] = useState(true);
+  // Session inspector: folded sections persist through useOverviewCollapsed; connectors start folded.
+  const { isCollapsed: isSectionCollapsed, setCollapsed: setSectionCollapsed, toggle: toggleSection } =
+    useOverviewCollapsed();
+  const displayPref = useContextDisplayPref();
+  const contextSectionRef = useRef<HTMLElement | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardSnapshotData | null>(null);
+  const [dashboardError, setDashboardError] = useState<ApiError | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardTick, setDashboardTick] = useState(0);
+  // In-flight guard: a 5s tick must never abort an already-running dashboard read (e.g. >5s SSH
+  // round-trips) or flash loading when a snapshot is already on screen. Only changing target params
+  // or unmounting aborts the active request.
+  const dashboardEpochRef = useRef(0);
+  const dashboardInFlightRef = useRef(false);
+  const dashboardAbortRef = useRef<AbortController | null>(null);
+  const dashboardDataRef = useRef<DashboardSnapshotData | null>(null);
+  const [autoCompact, setAutoCompact] = useState<AutoCompactSetting | null>(null);
+  const [autoCompactBusy, setAutoCompactBusy] = useState(false);
+  const [autoCompactError, setAutoCompactError] = useState<ApiError | null>(null);
+  const [compactBusy, setCompactBusy] = useState(false);
+  const [compactError, setCompactError] = useState<ApiError | null>(null);
+  const [contextFlash, setContextFlash] = useState(false);
+  const contextFlashTimerRef = useRef<number | null>(null);
   const [commitOpen, setCommitOpen] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [manualTick, setManualTick] = useState(0);
@@ -437,6 +545,170 @@ export function OverviewPane({
   const refreshMcpStatus = useCallback(() => setMcpRefreshTick((n) => n + 1), []);
   const codexMcp = host?.provider === 'codex';
 
+  // The inspector reads the same dashboard snapshot the status bar shows, so both stay in step.
+  const quotaTick = useQuotaTick(effectiveProjectId);
+  const [quotaRefreshBusy, setQuotaRefreshBusy] = useState(false);
+  const [quotaRefreshError, setQuotaRefreshError] = useState<string | null>(null);
+  const [selectedSwarmMember, setSelectedSwarmMember] = useState<string | null>(null);
+  const lastOverviewMembersRef = useRef<{
+    conversationKey: string;
+    members: DashboardSnapshotData['members'];
+  }>({ conversationKey: '', members: [] });
+  useEffect(() => {
+    setSelectedSwarmMember(null);
+  }, [host?.conversationId, host?.teamConversationId]);
+  useEffect(() => {
+    if (selectedSwarmMember && dashboard && !dashboard.swarm_id) {
+      setSelectedSwarmMember(null);
+    }
+  }, [dashboard, selectedSwarmMember]);
+  const dashboardParams = useMemo(() => {
+    if (!effectiveProjectId) return null;
+    if (host?.conversationId) {
+      return {
+        project_id: effectiveProjectId,
+        conversation_id: host.conversationId,
+        ...(selectedSwarmMember ? { swarm_member_name: selectedSwarmMember } : {}),
+      };
+    }
+    if (host?.teamConversationId) {
+      return {
+        project_id: effectiveProjectId,
+        team_conversation_id: host.teamConversationId,
+        ...(host.agentProfileId ? { agent_profile_id: host.agentProfileId } : {}),
+      };
+    }
+    return null;
+  }, [
+    effectiveProjectId,
+    host?.conversationId,
+    host?.teamConversationId,
+    host?.agentProfileId,
+    selectedSwarmMember,
+  ]);
+
+  // A quiet 5s refresh keeps the context bar and quota rows honest while the inspector is open.
+  useEffect(() => {
+    if (!dashboardParams) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setDashboardTick((n) => n + 1);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [dashboardParams]);
+
+  // Immediately re-read when any quota entry point in this project finishes a refresh.
+  const lastQuotaTickRef = useRef(quotaTick);
+  useEffect(() => {
+    if (quotaTick === lastQuotaTickRef.current) return;
+    lastQuotaTickRef.current = quotaTick;
+    if (dashboardParams) setDashboardTick((n) => n + 1);
+  }, [quotaTick, dashboardParams]);
+
+  const refreshOverviewQuota = useCallback(() => {
+    if (!dashboardParams || quotaRefreshBusy) return;
+    const epoch = dashboardEpochRef.current;
+    setQuotaRefreshBusy(true);
+    setQuotaRefreshError(null);
+    void read('dashboard.quota.refresh', dashboardParams)
+      .then((refreshed) => {
+        if (dashboardEpochRef.current !== epoch) return;
+        const next = dashboardDataRef.current
+          ? { ...dashboardDataRef.current, quota: refreshed.quota }
+          : refreshed;
+        dashboardDataRef.current = next;
+        setDashboard(next);
+        if (
+          refreshed.quota.refresh_outcome === 'refreshed' ||
+          refreshed.quota.refresh_outcome === 'joined' ||
+          (!refreshed.quota.refresh_outcome && refreshed.quota.status === 'available')
+        ) {
+          bumpQuotaSignal(effectiveProjectId);
+        }
+      })
+      .catch(() => {
+        if (dashboardEpochRef.current !== epoch) return;
+        setQuotaRefreshError(tr('刷新额度失败', 'Could not refresh the allowance'));
+      })
+      .finally(() => {
+        if (dashboardEpochRef.current === epoch) setQuotaRefreshBusy(false);
+      });
+  }, [dashboardParams, quotaRefreshBusy, effectiveProjectId]);
+
+  // Cancel/reset only when the target conversation/profile changes or the pane unmounts.
+  useEffect(() => {
+    dashboardEpochRef.current += 1;
+    dashboardAbortRef.current?.abort();
+    dashboardAbortRef.current = null;
+    dashboardInFlightRef.current = false;
+    dashboardDataRef.current = null;
+    if (!dashboardParams) {
+      setDashboard(null);
+      setDashboardError(null);
+      setDashboardLoading(false);
+    }
+    return () => {
+      dashboardEpochRef.current += 1;
+      dashboardAbortRef.current?.abort();
+      dashboardAbortRef.current = null;
+      dashboardInFlightRef.current = false;
+    };
+  }, [dashboardParams]);
+
+  // Triggered on target change and every 5s tick, without an abort cleanup so slow nodes finish.
+  useEffect(() => {
+    if (!dashboardParams || dashboardInFlightRef.current) return;
+    const epoch = dashboardEpochRef.current;
+    const controller = new AbortController();
+    dashboardInFlightRef.current = true;
+    dashboardAbortRef.current = controller;
+    // Stale-while-revalidate: only the initial load shows the loading state.
+    setDashboardLoading(dashboardDataRef.current === null);
+    read('dashboard.get', dashboardParams, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted || dashboardEpochRef.current !== epoch) return;
+        dashboardDataRef.current = data;
+        setDashboard(data);
+        setDashboardError(null);
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted || dashboardEpochRef.current !== epoch) return;
+        setDashboardError(toApiError(caught));
+      })
+      .finally(() => {
+        if (dashboardEpochRef.current !== epoch) return;
+        dashboardInFlightRef.current = false;
+        if (dashboardAbortRef.current === controller) dashboardAbortRef.current = null;
+        setDashboardLoading(false);
+      });
+  }, [dashboardParams, dashboardTick]);
+
+  // The threshold dropdown shows the saved conversation option, never a guess from the breakdown.
+  useEffect(() => {
+    const conversationId = host?.conversationId;
+    if (!conversationId) {
+      setAutoCompact(null);
+      return;
+    }
+    const controller = new AbortController();
+    read('conversations.get', { conversation_id: conversationId }, controller.signal)
+      .then((conversation) => {
+        if (controller.signal.aborted) return;
+        const saved = conversation.runtime_options.auto_compact;
+        if (!saved) {
+          setAutoCompact(null);
+          return;
+        }
+        setAutoCompact({
+          mode: saved.mode,
+          ...(typeof saved.window_tokens === 'number' ? { window_tokens: saved.window_tokens } : {}),
+        });
+      })
+      .catch(() => {
+        /* The dropdown falls back to the model default when the option cannot be read. */
+      });
+    return () => controller.abort();
+  }, [host?.conversationId]);
+
   // Sync cached values when switching project/workspace
   useEffect(() => {
     setInspectData(inspectCache.get(effectiveProjectId));
@@ -456,6 +728,7 @@ export function OverviewPane({
     if (wasActive && !host?.active) {
       forceGitRefreshRef.current = true;
       setGitOnlyTick((n) => n + 1);
+      setDashboardTick((n) => n + 1);
     }
   }, [host?.active]);
 
@@ -899,6 +1172,141 @@ export function OverviewPane({
 
   const anyRefreshing = gitLoading || extPreviewLoading || mcpStatusLoading;
 
+  const connectedCount = useMemo(
+    () => connectorItems.filter((item) => item.status === 'connected').length,
+    [connectorItems],
+  );
+  const overviewConversationKey = host?.conversationId ?? host?.teamConversationId ?? '';
+  const overviewSwarmMembers = useMemo(() => {
+    if (dashboard?.swarm_id) {
+      const sorted = dashboard.members
+        .filter((item) => !!item.swarm_member_name)
+        .sort((a, b) => Number(b.role === 'coordinator') - Number(a.role === 'coordinator'));
+      lastOverviewMembersRef.current = { conversationKey: overviewConversationKey, members: sorted };
+      return sorted;
+    }
+    if (
+      !dashboard &&
+      selectedSwarmMember &&
+      lastOverviewMembersRef.current.conversationKey === overviewConversationKey
+    ) {
+      return lastOverviewMembersRef.current.members;
+    }
+    if (
+      dashboard &&
+      !dashboard.swarm_id &&
+      lastOverviewMembersRef.current.conversationKey === overviewConversationKey
+    ) {
+      lastOverviewMembersRef.current = { conversationKey: overviewConversationKey, members: [] };
+    }
+    return [];
+  }, [dashboard, selectedSwarmMember, overviewConversationKey]);
+  const activeOverviewSwarmMember = selectedSwarmMember ?? dashboard?.swarm_member_name ?? null;
+  const viewingSwarmWorker =
+    Boolean(activeOverviewSwarmMember) && activeOverviewSwarmMember !== 'coordinator';
+
+  const quotaViews = useMemo(
+    () => quotaDisplayViews(dashboard?.quota.windows ?? []),
+    [dashboard?.quota.windows],
+  );
+  const showContextBlock = displayPref.contextDisplayLocation !== 'popover';
+  const showQuotaBlock = displayPref.quotaDisplayLocation !== 'popover';
+  const outputsRequest = useMemo<ChangesPaneRequest | null>(() => {
+    if (changesRequest) return changesRequest;
+    const conversationId = host?.conversationId;
+    if (!conversationId) return null;
+    return {
+      conversationId,
+      projectId: effectiveProjectId,
+      active: Boolean(host?.active),
+      ...(host?.refreshKey !== undefined ? { refreshKey: host.refreshKey } : {}),
+    };
+  }, [changesRequest, host?.conversationId, host?.active, host?.refreshKey, effectiveProjectId]);
+
+  const changeAutoCompact = useCallback(
+    async (next: AutoCompactSetting) => {
+      const conversationId = host?.conversationId;
+      if (!conversationId) return;
+      setAutoCompactBusy(true);
+      setAutoCompactError(null);
+      try {
+        const conversation = await read('conversations.get', { conversation_id: conversationId });
+        await mutate(
+          'conversations.update',
+          {
+            conversation_id: conversationId,
+            expected_revision: conversation.revision,
+            runtime_options: { ...conversation.runtime_options, auto_compact: next },
+          },
+          tr('更新自动压缩门槛', 'Update the auto-compact threshold'),
+          { project_id: effectiveProjectId },
+        );
+        setAutoCompact(next);
+        setDashboardTick((n) => n + 1);
+      } catch (caught) {
+        setAutoCompactError(toApiError(caught));
+      } finally {
+        setAutoCompactBusy(false);
+      }
+    },
+    [host?.conversationId, effectiveProjectId],
+  );
+
+  const compactNow = useCallback(async () => {
+    const conversationId = host?.conversationId;
+    if (!conversationId) return;
+    setCompactBusy(true);
+    setCompactError(null);
+    try {
+      // The revision guard keeps a stale inspector from compacting a conversation that moved on.
+      const conversation = await read('conversations.get', { conversation_id: conversationId });
+      await mutate(
+        'conversations.compact',
+        {
+          conversation_id: conversationId,
+          id: newId('compact'),
+          expected_revision: conversation.revision,
+          idempotency_key: newId('compact-intent'),
+        },
+        tr('立即压缩上下文', 'Compact the context now'),
+        { project_id: effectiveProjectId },
+      );
+      setDashboardTick((n) => n + 1);
+    } catch (caught) {
+      setCompactError(toApiError(caught));
+    } finally {
+      setCompactBusy(false);
+    }
+  }, [host?.conversationId, effectiveProjectId]);
+
+  const openContextSection = useCallback(() => {
+    setSectionCollapsed('context', false);
+    // A short, soft highlight tells the eye where the jump landed without moving anything.
+    setContextFlash(true);
+    if (contextFlashTimerRef.current !== null) window.clearTimeout(contextFlashTimerRef.current);
+    contextFlashTimerRef.current = window.setTimeout(() => {
+      contextFlashTimerRef.current = null;
+      setContextFlash(false);
+    }, 600);
+    window.requestAnimationFrame(() => {
+      contextSectionRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  }, [setSectionCollapsed]);
+
+  // The bottom bar asks the inspector to reveal and scroll to its context block.
+  useEffect(() => {
+    const onOpenContext = () => openContextSection();
+    window.addEventListener('crossnode:open-overview-context', onOpenContext);
+    return () => window.removeEventListener('crossnode:open-overview-context', onOpenContext);
+  }, [openContextSection]);
+
+  useEffect(
+    () => () => {
+      if (contextFlashTimerRef.current !== null) window.clearTimeout(contextFlashTimerRef.current);
+    },
+    [],
+  );
+
   return (
     <div className="overview-pane" aria-label={tr('概览', 'Overview')}>
       {!hideHeader ? (
@@ -930,7 +1338,20 @@ export function OverviewPane({
         {/* Section 1: Environment */}
         <section className="overview-section" aria-label={tr('环境', 'Environment')}>
           <div className="overview-section-head">
-            <span className="overview-section-title">{tr('环境', 'Environment')}</span>
+            <button
+              type="button"
+              className="overview-section-toggle"
+              aria-expanded={!isSectionCollapsed('environment')}
+              onClick={() => toggleSection('environment')}
+            >
+              <span className="overview-section-title">{tr('环境', 'Environment')}</span>
+              <Icon
+                name="chev"
+                size={12}
+                className="overview-chev"
+                data-open={isSectionCollapsed('environment') ? undefined : 'true'}
+              />
+            </button>
             <Tip label={tr('环境与工作区设置', 'Environment & workspace settings')} side="bottom">
               <button
                 type="button"
@@ -943,6 +1364,9 @@ export function OverviewPane({
             </Tip>
           </div>
 
+          <SmoothHeight>
+            {isSectionCollapsed('environment') ? null : (
+              <>
           <div className="overview-rows">
             {/* Row 1: Machine / Node */}
             <div className="overview-row" title={machineTooltip}>
@@ -1106,13 +1530,274 @@ export function OverviewPane({
               </span>
             </div>
           </div>
+          <div className="overview-quick-links">
+            <button
+              type="button"
+              className="overview-quick-link"
+              disabled={!onOpenFile && !onOpenFiles}
+              onClick={() => {
+                if (onOpenFile) onOpenFile({ path: 'AGENTS.md' });
+                else onOpenFiles?.();
+              }}
+              title={
+                onOpenFile || onOpenFiles
+                  ? tr('打开项目规则 AGENTS.md', 'Open project instructions (AGENTS.md)')
+                  : tr('当前面板无法打开文件', 'This panel cannot open files')
+              }
+            >
+              <Icon name="records" size={13} />
+              <span>{tr('指示', 'Instructions')}</span>
+            </button>
+            <button
+              type="button"
+              className="overview-quick-link"
+              onClick={() => go({ view: 'memories' })}
+              title={tr('打开长期记忆', 'Open long-term memory')}
+            >
+              <Icon name="memory" size={13} />
+              <span>{tr('记忆', 'Memory')}</span>
+            </button>
+          </div>
+              </>
+            )}
+          </SmoothHeight>
         </section>
 
-        {/* Section 2: Changes (Claude Desktop aligned single-row layout) */}
+        {/* Section 2: Context / Background information */}
+        {showContextBlock || showQuotaBlock ? (
+          <section
+            className="overview-section overview-section-context"
+            aria-label={tr('背景资讯', 'Background information')}
+            data-flash={contextFlash ? '1' : undefined}
+            ref={contextSectionRef}
+          >
+            <div className="overview-section-head">
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('context')}
+                onClick={() => toggleSection('context')}
+              >
+                <span className="overview-section-title">{tr('背景资讯', 'Background information')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('context') ? undefined : 'true'}
+                />
+              </button>
+            </div>
+
+            <SmoothHeight>
+              {isSectionCollapsed('context') ? null : (
+                <div className="overview-context-body">
+                  {overviewSwarmMembers.length > 1 ? (
+                    <div
+                      className="overview-swarm-strip"
+                      role="group"
+                      aria-label={tr('切换查看成员上下文', 'Switch member context')}
+                    >
+                      {overviewSwarmMembers.map((item) => {
+                        const name = item.swarm_member_name;
+                        if (!name) return null;
+                        const isSelected = name === activeOverviewSwarmMember;
+                        const tone =
+                          item.member_state === 'working' ||
+                          item.member_state === 'spawning' ||
+                          item.member_state === 'queued'
+                            ? 'connected'
+                            : item.member_state === 'waiting_for_user' ||
+                                item.member_state === 'unknown'
+                              ? 'warn'
+                              : item.member_state === 'failed'
+                                ? 'bad'
+                                : 'disabled';
+                        return (
+                          <button
+                            type="button"
+                            key={name}
+                            className="overview-swarm-chip"
+                            aria-pressed={isSelected}
+                            onClick={() =>
+                              setSelectedSwarmMember(
+                                isSelected && item.role !== 'coordinator' ? null : name,
+                              )
+                            }
+                          >
+                            <span className="overview-swarm-chip-mascot" aria-hidden="true">
+                              <MascotBadge mascot={speedMascot(item.provider)} mood="idle" stride={1} />
+                            </span>
+                            <span className="overview-status-dot" data-status={tone} aria-hidden="true" />
+                            <span>@{name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  {showContextBlock ? (
+                    <ContextBreakdownPanel
+                      variant="sidebar"
+                      breakdown={dashboard?.context.breakdown ?? null}
+                      usedTokens={dashboard?.context.used_tokens ?? null}
+                      windowTokens={dashboard?.context.window_tokens ?? null}
+                      autoCompact={viewingSwarmWorker ? null : autoCompact}
+                      onChangeAutoCompact={
+                        host?.conversationId && !viewingSwarmWorker ? changeAutoCompact : undefined
+                      }
+                      onCompactNow={
+                        host?.conversationId && !viewingSwarmWorker ? compactNow : undefined
+                      }
+                      turnActive={
+                        viewingSwarmWorker
+                          ? Boolean(
+                              overviewSwarmMembers.find(
+                                (item) => item.swarm_member_name === activeOverviewSwarmMember,
+                              )?.member_state === 'working',
+                            )
+                          : !!host?.active
+                      }
+                      compacting={compactBusy}
+                      busy={autoCompactBusy || compactBusy}
+                      loading={dashboardLoading && !dashboard}
+                      error={dashboardError ?? autoCompactError ?? compactError}
+                      onRetry={() => setDashboardTick((n) => n + 1)}
+                    />
+                  ) : null}
+
+                  {dashboard?.cache ? (() => {
+                    const cacheInfo = summarizeDashboardCache(dashboard.cache);
+                    if (!cacheInfo.hasValue) return null;
+                    return (
+                      <div className="overview-cache-row" title={cacheInfo.tooltip}>
+                        <span className="overview-cache-label">{tr('缓存命中率', 'Prompt cache')}</span>
+                        <span className="overview-cache-value" data-level={cacheInfo.level}>
+                          {cacheInfo.lastTurnPercent !== null
+                            ? tr(`本轮 ${Math.round(cacheInfo.lastTurnPercent)}%`, `Turn ${Math.round(cacheInfo.lastTurnPercent)}%`)
+                            : cacheInfo.compactText}
+                        </span>
+                        {cacheInfo.sessionPercent !== null ? (
+                          <span className="overview-cache-meta">
+                            {tr(
+                              `累计 ${Math.round(cacheInfo.sessionPercent)}%`,
+                              `Session ${Math.round(cacheInfo.sessionPercent)}%`,
+                            )}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })() : null}
+
+                  {showQuotaBlock ? (() => {
+                    const quotaFeedback = describeQuotaRefreshOutcome(dashboard?.quota);
+                    const quotaBusyNow = quotaRefreshBusy || Boolean(dashboard?.quota.refreshing);
+                    const quotaHint = quotaRefreshError ?? quotaFeedback.note ?? null;
+                    return (
+                    <div className="overview-quota-compact">
+                      {dashboardParams ? (
+                        <div className="overview-quota-head">
+                          <span className="overview-quota-head-title">{tr('账号额度', 'Account allowance')}</span>
+                          <button
+                            type="button"
+                            className="overview-quota-refresh"
+                            disabled={quotaBusyNow}
+                            onClick={refreshOverviewQuota}
+                            title={tr('刷新账号额度', 'Refresh account quota')}
+                          >
+                            {quotaBusyNow
+                              ? quotaFeedback.badge ?? tr('刷新中…', 'Refreshing…')
+                              : tr('刷新', 'Refresh')}
+                          </button>
+                        </div>
+                      ) : null}
+                      {quotaViews.length > 0 ? (
+                        quotaViews.map((view) => {
+                          const resetText =
+                            view.kind === 'ratio' ? quotaResetText(view, Date.now(), dashboard?.provider) : '';
+                          return (
+                            <div key={view.id} className="overview-quota-row" title={view.label}>
+                              <span
+                                className="overview-status-dot"
+                                data-status={
+                                  view.level === 'full' ? 'bad' : view.level === 'high' ? 'warn' : 'connected'
+                                }
+                              />
+                              <span className="overview-quota-label">{view.rowLabel}</span>
+                              <span className="overview-quota-value">
+                                {view.kind === 'ratio' ? view.used : view.text}
+                              </span>
+                              {resetText ? <span className="overview-quota-reset">{resetText}</span> : null}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="overview-quota-empty">
+                          <span>
+                            {dashboardLoading
+                              ? tr('读取中…', 'Loading…')
+                              : tr('当前模型未上报额度', 'No quota reported for this model')}
+                          </span>
+                        </div>
+                      )}
+                      {quotaHint ? <p className="overview-quota-note">{quotaHint}</p> : null}
+                    </div>
+                    );
+                  })() : null}
+                </div>
+              )}
+            </SmoothHeight>
+          </section>
+        ) : null}
+
+        {/* Section 3: Outputs produced by this conversation */}
+        {outputsRequest ? (
+          <section className="overview-section" aria-label={tr('输出内容', 'Outputs')}>
+            <div className="overview-section-head">
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('outputs')}
+                onClick={() => toggleSection('outputs')}
+              >
+                <span className="overview-section-title">{tr('输出内容', 'Outputs')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('outputs') ? undefined : 'true'}
+                />
+              </button>
+            </div>
+
+            <SmoothHeight>
+              {isSectionCollapsed('outputs') ? null : (
+                <OverviewOutputsSection
+                  changesRequest={outputsRequest}
+                  onOpenFile={onOpenFile}
+                  onOpenChanges={onOpenChanges}
+                />
+              )}
+            </SmoothHeight>
+          </section>
+        ) : null}
+
+        {/* Section 4: Changes (Claude Desktop aligned single-row layout) */}
         {branchInfo.isGitRepo || changesRequest ? (
           <section className="overview-section overview-section-changes" aria-label={tr('变更', 'Changes')}>
             <div className="overview-section-head">
-              <span className="overview-section-title">{tr('变更', 'Changes')}</span>
+              <button
+                type="button"
+                className="overview-section-toggle"
+                aria-expanded={!isSectionCollapsed('changes')}
+                onClick={() => toggleSection('changes')}
+              >
+                <span className="overview-section-title">{tr('变更', 'Changes')}</span>
+                <Icon
+                  name="chev"
+                  size={12}
+                  className="overview-chev"
+                  data-open={isSectionCollapsed('changes') ? undefined : 'true'}
+                />
+              </button>
               {branchInfo.isGitRepo ? (
                 <Tip label={tr('刷新 Git 状态', 'Refresh Git status')} side="bottom">
                   <button
@@ -1128,6 +1813,9 @@ export function OverviewPane({
               ) : null}
             </div>
 
+            <SmoothHeight>
+              {isSectionCollapsed('changes') ? null : (
+                <div className="overview-changes-body">
             {branchInfo.isGitRepo ? (
               <div className="overview-git-block">
                 <div className="overview-changes-row">
@@ -1204,27 +1892,30 @@ export function OverviewPane({
                 onOpenChanges={onOpenChanges}
               />
             ) : null}
+                </div>
+              )}
+            </SmoothHeight>
           </section>
         ) : null}
 
-        {/* Section 3: Connectors */}
+        {/* Section 5: Connectors */}
         <section className="overview-section" aria-label={tr('连接器', 'Connectors')}>
           <div className="overview-section-head">
             <button
               type="button"
               className="overview-section-toggle"
-              aria-expanded={connectorsExpanded}
-              onClick={() => setConnectorsExpanded((prev) => !prev)}
+              aria-expanded={!isSectionCollapsed('connectors')}
+              onClick={() => toggleSection('connectors')}
             >
               <span className="overview-section-title">{tr('连接器', 'Connectors')}</span>
-              {connectorItems.length > 0 ? (
-                <span className="overview-section-count">{connectorItems.length}</span>
-              ) : null}
+              <span className="overview-section-count">
+                {tr(`已连接 ${connectedCount}`, `${connectedCount} connected`)}
+              </span>
               <Icon
                 name="chev"
                 size={12}
                 className="overview-chev"
-                data-open={connectorsExpanded ? 'true' : undefined}
+                data-open={isSectionCollapsed('connectors') ? undefined : 'true'}
               />
             </button>
             {codexMcp && mcpStatus ? (
@@ -1243,7 +1934,7 @@ export function OverviewPane({
           </div>
 
           <SmoothHeight>
-            {connectorsExpanded ? (
+            {isSectionCollapsed('connectors') ? null : (
               <div>
                 {connectorItems.length > 0 ? (
                   <>
@@ -1317,11 +2008,11 @@ export function OverviewPane({
                   </div>
                 ) : null}
               </div>
-            ) : null}
+            )}
           </SmoothHeight>
         </section>
 
-        {/* Section 4: Background Tasks / Native Subagents (unified right rail) */}
+        {/* Section 6: Background Tasks / Native Subagents (unified right rail) */}
         {subagents && subagents.records.length > 0 ? (
           <NativeSubagentEmbeddedSection state={subagents} />
         ) : null}

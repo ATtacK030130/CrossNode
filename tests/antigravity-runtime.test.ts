@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -847,4 +848,33 @@ test('ACP steering handles cancel after steer, RPC rejections without breaking t
   });
   resolveAsk([{ id: '0', selected: ['(Recommended) A. Quality'] }]);
   assert.equal((await askTurn).status, 'completed');
+});
+
+test('createAntigravityRuntime forwards webSearch to PreToolUse hook (disabled by default, live allows search_web)', async t => {
+  const probeHook = (cwd: string, toolName: string) => {
+    const hookScript = path.join(cwd, '.cns-agy-home', 'pre-tool-hook.mjs');
+    const res = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ conversationId: 'root', toolCall: { name: toolName, args: {} } }),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(res.status, 0, `hook exited ${res.status}: ${res.stderr}`);
+    return JSON.parse(res.stdout.trim()) as { decision: string };
+  };
+
+  // Omitted webSearch defaults fail-closed to disabled.
+  const fDefault = await fixture(t, 'normal');
+  await fDefault.create();
+  assert.equal(probeHook(fDefault.directory, 'search_web').decision, 'deny');
+
+  // Explicit disabled denies search_web.
+  const fDisabled = await fixture(t, 'normal', { webSearch: 'disabled' });
+  await fDisabled.create();
+  assert.equal(probeHook(fDisabled.directory, 'search_web').decision, 'deny');
+
+  // Explicit live allows search_web while still denying native local tools.
+  const fLive = await fixture(t, 'normal', { webSearch: 'live' });
+  await fLive.create();
+  assert.equal(probeHook(fLive.directory, 'search_web').decision, 'allow');
+  assert.equal(probeHook(fLive.directory, 'run_command').decision, 'deny');
 });

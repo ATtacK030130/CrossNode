@@ -78,6 +78,7 @@ export interface AntigravityRuntimeOptions {
   fork?: NativeForkSpec;
   model?: string;
   reasoningEffort?: string;
+  webSearch?: 'disabled' | 'live';
   subagentPolicy?: AntigravitySubagentPolicy;
   swarm?: SwarmRuntimeControls;
   nativeControls?: { permission_mode?: string; provider?: string };
@@ -338,6 +339,34 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
       }
     }
   }
+  if (platform === 'darwin') {
+    const ownerHome = hostEnv.HOME || os.homedir();
+    if (ownerHome && path.isAbsolute(ownerHome) && path.resolve(ownerHome) !== path.resolve(home)) {
+      const realKeychains = path.join(ownerHome, 'Library', 'Keychains');
+      try {
+        const stat = await fs.lstat(realKeychains);
+        const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
+        if (stat.isDirectory() && !stat.isSymbolicLink() && ownedByCurrentUser) {
+          const libraryDir = path.join(home, 'Library');
+          await directory(libraryDir);
+          const linkPath = path.join(libraryDir, 'Keychains');
+          let existingLink: string | undefined;
+          try {
+            const linkStat = await fs.lstat(linkPath);
+            existingLink = linkStat.isSymbolicLink() ? await fs.readlink(linkPath) : '__non_symlink__';
+          } catch (cause) {
+            if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+          }
+          if (existingLink !== realKeychains && existingLink !== '__non_symlink__') {
+            if (existingLink !== undefined) await fs.unlink(linkPath).catch(() => {});
+            await fs.symlink(realKeychains, linkPath, 'dir');
+          }
+        }
+      } catch {
+        // Non-fatal: let agy proceed and report auth state cleanly if Keychains is absent.
+      }
+    }
+  }
   // agy requires literal lowercase "true" to skip --bg-updater (which spawns a visible console window and replaces agy.exe).
   return { ...source, ...linuxAuthEnv, ...network, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: localappdata, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
 }
@@ -582,7 +611,10 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
   });
   const environment = await prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env, {}, { policy });
   await prepareAntigravityCrossnodeHook(options.cwd, mcpServers.map(server => server.name), {
+    webSearch: options.webSearch ?? 'disabled',
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
+    mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
+    brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
     ...(options.swarm ? { swarm: options.swarm } : {}),
   });
   if ((options.executableArgs ?? []).some(value => /^--(?:dangerously-skip-permissions|gemini-dir|app-data-dir|include-default-customizations|config|permission|mode)(?:=|$)/.test(value)))
@@ -1260,7 +1292,6 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
     if (!await configure({ model: options.model, reasoningEffort: options.reasoningEffort }, options.signal ?? new AbortController().signal))
       throw error('SESSION_CONTROL_UNSUPPORTED', 'Antigravity did not advertise the selected model or thinking level.');
     generatedImages = new AntigravityGeneratedImages(antigravityBrainDirectory(policy.geminiDir, policy.appDataDir, sessionId));
-    await generatedImages.baseline();
     subagents = new AntigravitySubagentTracker({
       brainBaseDir: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
       rootSessionId: sessionId,
@@ -1270,7 +1301,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
       },
     });
     if (options.knownSubagents?.length) subagents.seedKnownSubagents(options.knownSubagents);
-    await subagents.baselineBrain();
+    await Promise.all([generatedImages.baseline(), subagents.baselineBrain()]);
     options.signal?.throwIfAborted();
   } catch (cause) {
     await close();

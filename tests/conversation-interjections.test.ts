@@ -45,15 +45,17 @@ function fixture() {
   let capable=true,unresolved=false,allowed=true;
   let deliver:(...args:any[])=>Promise<NativeInterjectionResult>=async()=>({status:'accepted',delivery:'current_turn',native_message_id:'native'});
   const sends:any[]=[];
+  const interrupts:Array<{conversationId:string;sessionId:string}>=[];
   const ports={get:(id:string)=>{assert.equal(id,'chat');return c;},
     host:()=>({closed:false,maintenance:false,store:{hasUnresolvedMutations:()=>unresolved}} as unknown as Host),
     capability:()=>({supported:capable}),allowed:()=>allowed,ensureBranch:()=>c.branch_id='original',pathIds:()=>['turn'],
     profileRevisionCompatible:(profileId:string,revision:number)=>profileId===c.agent_profile_id&&revision===c.agent_profile?.revision&&!c.agent_profile.archived_at,
+    interrupt:(conversationId:string,sessionId:string)=>{interrupts.push({conversationId,sessionId});},
     deliver:(...args:any[])=>deliver(...args),send:async(input:any)=>{sends.push(input);c.active_session_id=input.id;c.status='running';
       db.prepare('INSERT INTO conversation_turns(id,status) VALUES(?,?)').run(input.id,'accepted');return {turn:{id:input.id} as ConversationTurn};}};
   const store=new ConversationInterjections(db,ports);
   const args=(id='input')=>({id,conversation_id:'chat',idempotency_key:id,expected_revision:1,text:'Please also check the tests.'});
-  return {db,c,ports,store,args,sends,setCapability:(v:boolean)=>capable=v,setUnresolved:(v:boolean)=>unresolved=v,setAllowed:(v:boolean)=>allowed=v,
+  return {db,c,ports,store,args,sends,interrupts,setCapability:(v:boolean)=>capable=v,setUnresolved:(v:boolean)=>unresolved=v,setAllowed:(v:boolean)=>allowed=v,
     delivery:(fn:typeof deliver)=>deliver=fn,async close(){await store.close();db.close();}};
 }
 
@@ -131,4 +133,107 @@ test('History stays on its branch while admitted input on a retained native turn
     const listed=f.store.list({conversation_id:'chat'});assert.deepEqual(listed.map(i=>i.id),['native']);
     assert.equal(f.store.get({conversation_id:'chat',id:'queued'}).status,'cancelled');
   }finally{await f.close();}
+});
+
+test('Queued inputs can be paused for editing, edited in place, and resumed with updated text',async()=>{
+  const f=fixture();f.setCapability(false);
+  try {
+    f.store.submit({...f.args('q1'),mode:'queue',text:'Original draft'});
+    const paused=f.store.pauseItem({conversation_id:'chat',id:'q1'});
+    assert.equal(paused.status,'paused');
+    assert.equal(paused.error?.code,'EDITING');
+    // Cannot drain while locked in paused state
+    f.c.active_session_id=null;f.c.status='idle';await f.store.reconcile();
+    assert.equal(f.sends.length,0);
+    // Reject empty text with no attachments
+    assert.throws(()=>f.store.edit({conversation_id:'chat',id:'q1',text:'   '}),{code:'INVALID_INPUT'});
+    // Edit and resume immediately drains updated text
+    const edited=f.store.edit({conversation_id:'chat',id:'q1',text:'Refined draft',resume:true});
+    assert.equal(edited.text,'Refined draft');
+    assert.equal(edited.status,'queued');
+    await tick();
+    assert.equal(f.sends.length,1);
+    assert.equal(f.sends[0].text,'Refined draft');
+    // Already accepted cannot be edited or paused
+    assert.throws(()=>f.store.edit({conversation_id:'chat',id:'q1',text:'Too late'}),{code:'BUSY'});
+    assert.throws(()=>f.store.pauseItem({conversation_id:'chat',id:'q1'}),{code:'BUSY'});
+  } finally {await f.close();}
+});
+
+test('Steer mode and sendNow interrupt unsteerable active turns and jump ahead of earlier queued items',async()=>{
+  const f=fixture();f.setCapability(false);
+  try {
+    f.store.submit({...f.args('q1'),mode:'queue',text:'First queued'});
+    f.store.submit({...f.args('q2'),mode:'queue',text:'Second queued'});
+    assert.equal(f.interrupts.length,0);
+    // Promote q2 with sendNow: interrupts running turn and drains q2 before q1 even after turn is cancelled
+    const promoted=f.store.sendNow({conversation_id:'chat',id:'q2',interrupt_if_unsteerable:true});
+    assert.equal(promoted.status,'queued');
+    assert.deepEqual(f.interrupts,[{conversationId:'chat',sessionId:'turn'}]);
+    f.c.active_session_id=null;f.c.status='cancelled';
+    await f.store.reconcile();
+    assert.equal(f.sends.length,1);
+    assert.equal(f.sends[0].text,'Second queued');
+    // Once promoted turn finishes cleanly, q1 still drains next
+    f.c.active_session_id=null;f.c.status='idle';
+    await f.store.reconcile();
+    assert.equal(f.sends.length,2);
+    assert.equal(f.sends[1].text,'First queued');
+  } finally {await f.close();}
+});
+
+test('Steer mode alone never interrupts the running reply when native delivery is rejected',async()=>{
+  const f=fixture();
+  f.delivery(async()=>({status:'rejected',delivery:'current_turn',reason:'TURN_NOT_READY'}));
+  try {
+    f.store.submit({...f.args('steer-plain'),mode:'steer',text:'Small correction'});
+    await tick();
+    assert.deepEqual(f.interrupts,[]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-plain'}).status,'queued');
+    // A runtime that cannot steer at all queues the steer instead of killing the reply.
+    f.setCapability(false);
+    f.store.submit({...f.args('steer-unsteerable'),mode:'steer',text:'Another correction'});
+    await tick();
+    assert.deepEqual(f.interrupts,[]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-unsteerable'}).status,'queued');
+  } finally {await f.close();}
+});
+
+test('Steer mode with an explicit interrupt falls back to interrupt when native delivery returns a retryable rejection, but explicit Stop still pauses it',async()=>{
+  const f=fixture();
+  f.delivery(async()=>({status:'rejected',delivery:'current_turn',reason:'TURN_NOT_READY'}));
+  try {
+    f.store.submit({...f.args('steer-1'),mode:'steer',interrupt_if_unsteerable:true,text:'Urgent correction'});
+    await tick();
+    assert.deepEqual(f.interrupts,[{conversationId:'chat',sessionId:'turn'}]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-1'}).status,'queued');
+    // Explicit user Stop overrides steer and pauses the item
+    f.store.pause('chat','OWNER_STOPPED');
+    assert.equal(f.store.get({conversation_id:'chat',id:'steer-1'}).status,'paused');
+    f.c.active_session_id=null;f.c.status='cancelled';
+    await f.store.reconcile();
+    assert.equal(f.sends.length,0);
+  } finally {await f.close();}
+});
+
+test('an input to a chat owned by an open Swarm is posted to its board instead of the conversation queue',async()=>{
+  const f=fixture();const posts:any[]=[];let failNext=false;
+  (f.ports as any).swarm={owns:(id:string)=>id==='chat',post:async(input:any)=>{
+    if(failNext){failNext=false;throw Object.assign(Error('board closed'),{code:'CONFLICT'});}posts.push(input);}};
+  const store=new ConversationInterjections(f.db,f.ports);
+  try {
+    const urgent=store.submit({...f.args('steer-now'),mode:'steer',interrupt_if_unsteerable:true});
+    assert.equal(urgent.status,'dispatching');await tick();
+    assert.equal(store.get({conversation_id:'chat',id:'steer-now'}).status,'accepted');
+    assert.equal(store.get({conversation_id:'chat',id:'steer-now'}).delivery,'next_turn');
+    store.submit({...f.args('later'),mode:'queue'});await tick();
+    assert.deepEqual(posts.map(p=>[p.priority,p.interrupt_if_unsteerable,p.idempotency_key]),
+      [['urgent',true,'steer-now'],['normal',false,'later']]);
+    assert.equal(posts[0].text,'Please also check the tests.');
+    // Never a native steer or a queued model call on the host conversation.
+    assert.equal(f.sends.length,0);assert.equal(f.interrupts.length,0);
+    failNext=true;store.submit(f.args('rejected'));await tick();
+    const paused=store.get({conversation_id:'chat',id:'rejected'});
+    assert.equal(paused.status,'paused');assert.equal(posts.length,2);
+  } finally {await store.close();await f.close();}
 });

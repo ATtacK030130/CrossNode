@@ -23,7 +23,9 @@ test('Antigravity profile keeps native namespaces separate and rejects unvalidat
   assert.equal(agentProfileSchema.safeParse({...profile,node_id:'server'}).success,true);
   assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:'crossnode'}}).success,true);
   for(const app of ['../outside','a/b','C:\\absolute','.','..']) assert.equal(agentProfileSchema.safeParse({...profile,native_config:{kind:'antigravity',app_data_dir:app}}).success,false);
-  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'live'}).success,false);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'disabled'}).success,true);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'live'}).success,true);
+  assert.equal(agentProfileSchema.safeParse({...profile,web_search:'cached'}).success,false);
   // thought_level is negotiated per model by the runtime, so the profile may carry it.
   assert.equal(agentProfileSchema.safeParse({...profile,reasoning_effort:'xhigh'}).success,true);
   const caps=agentControlCapabilities('antigravity');
@@ -131,4 +133,46 @@ test('prepareAntigravityChildEnvironment preserves headless Linux auth, proxy, a
   assert.equal(staged,'synthetic-oauth-token-payload');
   const seededPolicy=await fs.readFile(path.join(policyDir,'antigravity-oauth-token'),'utf8');
   assert.equal(seededPolicy,'synthetic-oauth-token-payload');
+});
+
+test('prepareAntigravityChildEnvironment links user-owned Library/Keychains on macOS without exposing HOME dotfiles',async(t)=>{
+  if(process.platform==='win32') return;
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-darwin-env-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const ownerHome=path.join(root,'owner-home');
+  const keychainsDir=path.join(ownerHome,'Library','Keychains');
+  const dotGemini=path.join(ownerHome,'.gemini');
+  const cwd=path.join(root,'run-cwd');
+  await fs.mkdir(keychainsDir,{recursive:true});
+  await fs.mkdir(dotGemini,{recursive:true});
+  await fs.mkdir(cwd,{recursive:true});
+  await fs.writeFile(path.join(dotGemini,'sentinel'),'isolated');
+  const env=await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'/usr/bin'},
+    false,
+    {platform:'darwin',hostEnv:{HOME:ownerHome}},
+  );
+  const linkedKeychains=path.join(env.HOME,'Library','Keychains');
+  assert.equal((await fs.lstat(linkedKeychains)).isSymbolicLink(),true);
+  assert.equal(await fs.readlink(linkedKeychains),keychainsDir);
+  await assert.rejects(fs.access(path.join(env.HOME,'.gemini','sentinel')));
+
+  // Calling again on the same cwd is idempotent.
+  await prepareAntigravityChildEnvironment(cwd,{PATH:'/usr/bin'},false,{platform:'darwin',hostEnv:{HOME:ownerHome}});
+  assert.equal(await fs.readlink(linkedKeychains),keychainsDir);
+
+  // Symlinked Keychains source directories are rejected rather than chained.
+  const badOwnerHome=path.join(root,'bad-owner-home');
+  const badCwd=path.join(root,'bad-cwd');
+  await fs.mkdir(path.join(badOwnerHome,'Library'),{recursive:true});
+  await fs.mkdir(badCwd,{recursive:true});
+  await fs.symlink(keychainsDir,path.join(badOwnerHome,'Library','Keychains'),'dir');
+  const badEnv=await prepareAntigravityChildEnvironment(
+    badCwd,
+    {PATH:'/usr/bin'},
+    false,
+    {platform:'darwin',hostEnv:{HOME:badOwnerHome}},
+  );
+  await assert.rejects(fs.lstat(path.join(badEnv.HOME,'Library','Keychains')));
 });

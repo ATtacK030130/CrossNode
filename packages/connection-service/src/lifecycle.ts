@@ -14,7 +14,7 @@ export async function startService(input: string, rememberDefault = false): Prom
   const run = (async () => {
     try {
       const status = await serviceCall(directory, 'service.status');
-      if (rememberDefault) await rememberServiceLocation(directory);
+      if (rememberDefault && process.env.CROSSNODE_SANDBOX !== '1') await rememberServiceLocation(directory);
       return status;
     } catch (error) {
       if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? ''))
@@ -46,7 +46,7 @@ export async function startService(input: string, rememberDefault = false): Prom
     });
     try {
       const status = await serviceCall(directory, 'service.status');
-      if (rememberDefault) await rememberServiceLocation(directory);
+      if (rememberDefault && process.env.CROSSNODE_SANDBOX !== '1') await rememberServiceLocation(directory);
       return status;
     } catch {
       fail('SERVICE_UNAVAILABLE', 'Connection service did not become ready.');

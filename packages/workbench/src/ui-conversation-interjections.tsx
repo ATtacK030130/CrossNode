@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import type { Data } from "./lib-api.ts";
 import { ChatMessage } from "./ui-conversation.tsx";
@@ -6,6 +7,9 @@ import { Button, Pill } from "./ui-kit.tsx";
 import { clock } from "./lib-format.ts";
 import { href } from "./lib-hooks.ts";
 import { parseQuotedMessageSegments } from "./lib-quote.ts";
+import { attachmentUrl } from "./lib-chat-attachments.ts";
+import { Icon } from "./ui-icons.tsx";
+import { SmoothHeight } from "./ui-smooth-height.tsx";
 import "./styles-conversation-interjections.css";
 
 type Interjection = Data<"conversations.interject">;
@@ -19,6 +23,8 @@ const label = (item: Interjection) => {
 };
 
 const PENDING = new Set<Interjection["status"]>(["queued", "dispatching", "paused"]);
+/** A message that has not left the queue yet can still be steered, edited or cancelled. */
+const EDITABLE = new Set<Interjection["status"]>(["queued", "paused"]);
 /**
  * First status this page saw per input. The bubble moves from the transcript tail into
  * the reply once it is read, which remounts it; this keeps that move from replaying the
@@ -27,11 +33,26 @@ const PENDING = new Set<Interjection["status"]>(["queued", "dispatching", "pause
 const firstSeen = new Map<string, Interjection["status"]>();
 const deliveredAt = new Map<string, number>();
 const SETTLE_MS = 2400;
+/** "Send now" plays a short leave before the message actually leaves the queue. */
+const LEAVE_MS = 140;
 
 /** One-line plain reading of a message for the queue row; quotes keep their quote marks. */
 const preview = (text: string) => parseQuotedMessageSegments(text)
   .map(segment => segment.type === "quote" ? "“" + segment.text + "”" : segment.text)
   .join(" ").replace(/\s+/g, " ").trim();
+
+/** `busy` means the message was already delivered, so the draft can no longer be saved. */
+export type QueuedActionOutcome = "ok" | "busy" | "failed";
+
+export type QueuedEditInput = {
+  id: string;
+  text: string;
+  removeAttachmentIds: string[];
+  /** Restore a queued item back to queued state after saving (never auto-resumes already-paused items). */
+  resume: boolean;
+  /** Save the draft and dispatch it into the running turn straight away. */
+  sendNow: boolean;
+};
 
 type Props = {
   items: Interjection[];
@@ -44,11 +65,21 @@ type Props = {
   onCancel: (id: string) => void;
   onResume: (id: string) => void;
   onReload: () => void;
+  /** Dispatch a queued message into the running turn right away. */
+  onSendNow?: (id: string) => void;
+  /** Lock a queued message so it cannot be dispatched while it is being edited. */
+  onPause?: (id: string) => Promise<QueuedActionOutcome>;
+  /** Save an edited draft; `sendNow` also dispatches it straight into the running turn. */
+  onEdit?: (input: QueuedEditInput) => Promise<QueuedActionOutcome>;
+  /** Hand a draft back to the main composer when the message can no longer be edited. */
+  onReturnToComposer?: (text: string) => void;
+  /** The composer asked to edit a queued message (empty box + ArrowUp). */
+  editRequest?: { id: string; nonce: number } | null;
 };
 
-function actionsFor(item: Interjection, { projectId, busyId, disabled, onCancel, onResume, onReload }: Props) {
+function actionsFor(item: Interjection, { projectId, busyId, disabled, onCancel, onResume, onReload }: Props, hideCancel = false) {
   return <>
-    {(item.status === "queued" || item.status === "paused") && <Button small variant="quiet"
+    {!hideCancel && (item.status === "queued" || item.status === "paused") && <Button small variant="quiet"
       disabled={disabled || !!busyId} busy={busyId === item.id + ":cancel"} onClick={() => onCancel(item.id)}>{tr("取消", "Cancel")}</Button>}
     {item.status === "paused" && <Button small variant="quiet" disabled={disabled || !!busyId}
       busy={busyId === item.id + ":resume"} onClick={() => onResume(item.id)}>{tr("继续发送", "Continue sending")}</Button>}
@@ -58,26 +89,218 @@ function actionsFor(item: Interjection, { projectId, busyId, disabled, onCancel,
   </>;
 }
 
+/** In-place editor for one queued message: text, attachment removal, save / save-and-send. */
+function QueuedEditor({ item, projectId, busy, onSave, onCancel }: {
+  item: Interjection;
+  projectId: string;
+  busy: boolean;
+  onSave: (input: Omit<QueuedEditInput, "id" | "resume">) => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(item.text);
+  const [removed, setRemoved] = useState<string[]>([]);
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const element = area.current;
+    if (!element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, []);
+  const attachments = item.attachments ?? [];
+  const kept = attachments.filter(attachment => !removed.includes(attachment.artifact_id));
+  const canSave = !!text.trim() || kept.length > 0;
+  return (
+    <div className="interjection-queue-editor">
+      <textarea
+        ref={area}
+        className="interjection-queue-textarea"
+        value={text}
+        rows={3}
+        aria-label={tr("编辑排队消息", "Edit queued message")}
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          if (event.key === "Escape") { event.preventDefault(); onCancel(); return; }
+          if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+            event.preventDefault();
+            if (canSave && !busy) onSave({ text, removeAttachmentIds: removed, sendNow: false });
+          }
+        }}
+      />
+      {kept.length ? (
+        <ul className="interjection-queue-attachments">
+          {kept.map(attachment => (
+            <li key={attachment.artifact_id}>
+              {attachment.kind === "image"
+                ? <img src={attachmentUrl(projectId, attachment.artifact_id)} alt="" aria-hidden="true" />
+                : null}
+              <span title={attachment.name ?? attachment.artifact_id}>{attachment.name ?? tr("附件", "Attachment")}</span>
+              <button
+                type="button"
+                aria-label={tr("移除附件 {0}", "Remove attachment {0}", { 0: attachment.name ?? "" })}
+                title={tr("移除这个附件", "Remove this attachment")}
+                onClick={() => setRemoved(current => [...current, attachment.artifact_id])}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="interjection-queue-editor-actions">
+        <span className="interjection-queue-editor-hint">
+          {tr("Enter 保存并恢复排队 · Esc 取消", "Enter saves and re-queues · Esc cancels")}
+        </span>
+        <Button small variant="quiet" disabled={busy} onClick={onCancel}>{tr("取消", "Cancel")}</Button>
+        <Button small variant="quiet" icon="send" disabled={busy || !canSave}
+          onClick={() => onSave({ text, removeAttachmentIds: removed, sendNow: true })}>
+          {tr("保存并立即插队", "Save and send now")}
+        </Button>
+        <Button small variant="primary" disabled={busy || !canSave}
+          onClick={() => onSave({ text, removeAttachmentIds: removed, sendNow: false })}>
+          {tr("保存并排队", "Save and re-queue")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** Pending follow-ups as a slim tray: thumbnails, one line of text, state and actions. */
 function InterjectionQueue(props: Props) {
   const { items, projectId } = props;
-  return <ul className="interjection-queue" aria-label={tr("补充消息", "Follow-up message")}>
-    {items.map(item => {
-      const seen = firstSeen.get(item.id);
-      if (!seen) firstSeen.set(item.id, item.status);
-      const text = preview(item.text);
-      return <li className="interjection-queue-item" key={item.id} data-status={item.status}
-        data-enter={!seen && PENDING.has(item.status) ? "1" : undefined}>
-        <span className="interjection-queue-dot" aria-hidden="true" />
-        {item.attachments?.length ? <MessageAttachments compact projectId={projectId} attachments={item.attachments} /> : null}
-        <div className="interjection-queue-main">
-          <p className="interjection-queue-text" title={item.text}>{text || <i>{tr("（仅附件）", "(Attachments only)")}</i>}</p>
-          <span className="interjection-queue-state" key={item.status}>{label(item)}{item.error ? " · " + item.error.message : ""}</span>
-        </div>
-        <div className="interjection-queue-actions">{actionsFor(item, props)}</div>
-      </li>;
-    })}
-  </ul>;
+  const [editing, setEditing] = useState<{ id: string; wasQueued: boolean } | null>(null);
+  const [leavingId, setLeavingId] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const handledNonce = useRef(0);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const onResumeRef = useRef(props.onResume);
+  onResumeRef.current = props.onResume;
+  useEffect(() => () => {
+    if (leaveTimer.current) clearTimeout(leaveTimer.current);
+    // Release an edit lock if the tray unmounts (conversation switch / reply end) before save/cancel.
+    if (editingRef.current?.wasQueued) onResumeRef.current(editingRef.current.id);
+  }, []);
+
+  // The editor needs a stable handle: the ArrowUp request effect must not re-run on every render.
+  const beginEditRef = useRef<(item: Interjection) => void>(() => {});
+  beginEditRef.current = (item: Interjection) => {
+    if (props.disabled || props.busyId || !props.onPause) return;
+    setNote("");
+    if (item.status === "queued") {
+      void props.onPause(item.id).then(outcome => {
+        if (outcome === "busy") {
+          setNote(tr("已送达，无法编辑；原文已放回输入框。", "Already delivered, so it cannot be edited. The text is back in the composer."));
+          props.onReturnToComposer?.(item.text);
+          return;
+        }
+        if (outcome === "ok") setEditing({ id: item.id, wasQueued: true });
+      });
+      return;
+    }
+    setEditing({ id: item.id, wasQueued: false });
+  };
+
+  useEffect(() => {
+    const request = props.editRequest;
+    if (!request || request.nonce === handledNonce.current) return;
+    handledNonce.current = request.nonce;
+    const target = items.find(item => item.id === request.id);
+    if (target && EDITABLE.has(target.status)) beginEditRef.current(target);
+  }, [props.editRequest, items]);
+
+  const saveEdit = async (input: Omit<QueuedEditInput, "id" | "resume">) => {
+    const current = editing;
+    if (!current || !props.onEdit) return;
+    const outcome = await props.onEdit({ id: current.id, resume: current.wasQueued, ...input });
+    if (outcome === "busy") {
+      setNote(tr("已送达，无法编辑；草稿已放回输入框。", "Already delivered, so it cannot be edited. Your draft is back in the composer."));
+      props.onReturnToComposer?.(input.text);
+      setEditing(null);
+      return;
+    }
+    if (outcome === "ok") setEditing(null);
+  };
+
+  const cancelEdit = () => {
+    const current = editing;
+    setEditing(null);
+    // Editing locked a queued message; leaving without saving puts it back in the queue.
+    if (current?.wasQueued) props.onResume(current.id);
+  };
+
+  const sendNow = (id: string) => {
+    if (props.disabled || props.busyId || !props.onSendNow) return;
+    setLeavingId(id);
+    leaveTimer.current = setTimeout(() => {
+      setLeavingId(null);
+      props.onSendNow?.(id);
+    }, LEAVE_MS);
+  };
+
+  return (
+    <div className="interjection-queue-wrap">
+      <ul className="interjection-queue" aria-label={tr("补充消息", "Follow-up message")}>
+        {items.map(item => {
+          const seen = firstSeen.get(item.id);
+          if (!seen) firstSeen.set(item.id, item.status);
+          const text = preview(item.text);
+          const editable = EDITABLE.has(item.status);
+          const isEditing = editing?.id === item.id;
+          const locked = props.disabled || !!props.busyId;
+          return <li className="interjection-queue-item" key={item.id} data-status={item.status}
+            data-enter={!seen && PENDING.has(item.status) ? "1" : undefined}
+            data-editing={isEditing ? "1" : undefined}
+            data-leaving={leavingId === item.id ? "1" : undefined}>
+            <div className="interjection-queue-row">
+              <span className="interjection-queue-dot" aria-hidden="true" />
+              {item.attachments?.length ? <MessageAttachments compact projectId={projectId} attachments={item.attachments} /> : null}
+              <div className="interjection-queue-main">
+                <p className="interjection-queue-text" title={item.text}>{text || <i>{tr("（仅附件）", "(Attachments only)")}</i>}</p>
+                <span className="interjection-queue-state" key={item.status}>{label(item)}{item.error ? " · " + item.error.message : ""}</span>
+              </div>
+              {editable ? (
+                <div className="interjection-queue-quick">
+                  <button type="button" className="interjection-queue-icon" disabled={locked || !props.onSendNow}
+                    title={tr("立即插队", "Send now")}
+                    aria-label={tr("立即插队送入当前回合", "Send now into the running turn")}
+                    onClick={() => sendNow(item.id)}>
+                    <Icon name="send" size={13} />
+                  </button>
+                  <button type="button" className="interjection-queue-icon" disabled={locked || !props.onPause}
+                    title={tr("编辑", "Edit")}
+                    aria-label={tr("编辑这条排队消息", "Edit this queued message")}
+                    onClick={() => beginEditRef.current(item)}>
+                    <Icon name="rename" size={13} />
+                  </button>
+                  <button type="button" className="interjection-queue-icon" disabled={locked}
+                    title={tr("取消", "Cancel")}
+                    aria-label={tr("取消这条排队消息", "Cancel this queued message")}
+                    onClick={() => props.onCancel(item.id)}>
+                    <Icon name="close" size={13} />
+                  </button>
+                </div>
+              ) : null}
+              <div className="interjection-queue-actions">{actionsFor(item, props, editable)}</div>
+            </div>
+            <SmoothHeight>
+              {isEditing ? (
+                <QueuedEditor
+                  item={item}
+                  projectId={projectId}
+                  busy={!!props.busyId}
+                  onSave={input => void saveEdit(input)}
+                  onCancel={cancelEdit}
+                />
+              ) : null}
+            </SmoothHeight>
+          </li>;
+        })}
+      </ul>
+      {note ? <p className="interjection-queue-note" role="status">{note}</p> : null}
+    </div>
+  );
 }
 
 export function ConversationInterjections(props: Props) {
@@ -108,7 +331,7 @@ export function ConversationInterjections(props: Props) {
         </div>
       </div>}
       {item.error && <p className="conversation-interjection-error">{item.error.message}</p>}
-    </div>;
+    </div>
     })}
   </div>;
 }

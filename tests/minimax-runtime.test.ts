@@ -7,8 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   createMinimaxRuntime,
   readMinimaxSessionTitle,
+  resolveMinimaxLaunchExecutable,
   type MinimaxRuntimeOptions,
 } from '../packages/agent-host/src/minimax-runtime.ts';
+import { discoverLocalAgents } from '../packages/coordinator/src/agent-discovery.ts';
 import { normalizeMinimaxEvent } from '../packages/agent-host/src/minimax-events.ts';
 import { runtimeFailure } from '../packages/agent-host/src/runtime-failure.ts';
 import { nativeMetadataSchema } from '../packages/agent-host/src/native-metadata.ts';
@@ -376,8 +378,11 @@ test('MiniMax ACP runtime streams chunks, usage, prompt anchor, resident catalog
   const wire = await f.wire();
   const boot = wire.find((row) => row.boot);
   assert.ok(boot);
-  assert.ok(boot.argv.includes('acp'));
-  assert.ok(boot.argv.includes('--no-ptc'));
+  const noPtcIndex = boot.argv.indexOf('--no-ptc');
+  const acpIndex = boot.argv.indexOf('acp');
+  assert.ok(noPtcIndex >= 0, '--no-ptc flag must be passed');
+  assert.ok(acpIndex >= 0, 'acp subcommand must be passed');
+  assert.ok(noPtcIndex < acpIndex, '--no-ptc must precede acp for mcode <=0.8.2 and >=0.8.5 compatibility');
   assert.equal(boot.telemetry, '1');
   assert.equal(boot.dnt, '1');
   assert.equal(boot.disableTools, null, 'MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS must be stripped');
@@ -615,4 +620,57 @@ test('MiniMax session/load handles >4 MiB inline image replay, compacts replay e
   });
   assert.equal(diagnostic.underlying_code, 'ACP_FRAME_LIMIT');
   assert.equal(diagnostic.reason, 'acp_frame_limit');
+});
+
+test('MiniMax launch resolution and discovery prefer bundled Node from .mcode-launcher.cmd over process.execPath', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-mm-launcher-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const runtimeDir = path.join(root, 'runtime', 'node-v22.19.0-win-x64');
+  const bundledNode = path.join(runtimeDir, 'node.exe');
+  const releaseDir = path.join(root, 'releases', '0.8.2');
+  const pkgDir = path.join(releaseDir, 'node_modules', '@minimax-ai', 'code');
+  const cliJs = path.join(pkgDir, 'cli.js');
+  const mcodeCmd = path.join(root, 'mcode.cmd');
+  const launcherCmd = path.join(releaseDir, '.mcode-launcher.cmd');
+
+  await fs.mkdir(runtimeDir, { recursive: true });
+  await fs.mkdir(pkgDir, { recursive: true });
+  // Minimal MZ header so Windows nativeFile() validation recognizes the fixture binary.
+  await fs.writeFile(bundledNode, 'MZsynthetic-bundled-node22');
+  await fs.writeFile(path.join(root, 'current'), '0.8.2\n');
+  await fs.writeFile(
+    mcodeCmd,
+    '@ECHO off\r\nCALL "%~dp0releases\\0.8.2\\.mcode-launcher.cmd" %*\r\n',
+  );
+  await fs.writeFile(
+    launcherCmd,
+    `@ECHO off\r\n"${bundledNode}" "%~dp0node_modules\\@minimax-ai\\code\\cli.js" %*\r\n`,
+  );
+  await fs.writeFile(
+    path.join(pkgDir, 'package.json'),
+    JSON.stringify({ name: '@minimax-ai/code', version: '0.8.2', bin: { mcode: 'cli.js' } }),
+  );
+  await fs.writeFile(cliJs, '// synthetic cli.js\n');
+
+  // 1. Unwrapping mcode.cmd returns the bundled Node + cli.js.
+  const fromCmd = await resolveMinimaxLaunchExecutable(mcodeCmd);
+  assert.equal(fromCmd.executable, bundledNode);
+  assert.deepEqual(fromCmd.executableArgs, [cliJs]);
+
+  // 2. Existing/discovered profiles storing process.execPath + managed cli.js also switch to the bundled Node.
+  const fromExecPath = await resolveMinimaxLaunchExecutable(process.execPath, [cliJs]);
+  assert.equal(fromExecPath.executable, bundledNode);
+  assert.deepEqual(fromExecPath.executableArgs, [cliJs]);
+
+  // 3. Local discovery emits the bundled Node from .mcode-launcher.cmd rather than Crossnode's Node 24.
+  const discovery = await discoverLocalAgents(
+    { providers: ['minimax'], additional_directories: [releaseDir] },
+    { platform: 'win32', environment: {}, home: root, include_default_directories: false },
+  );
+  const candidate = discovery.candidates.find((c) => c.provider === 'minimax' && c.supported);
+  assert.ok(candidate, 'expected supported minimax discovery candidate');
+  assert.equal(await fs.realpath(candidate.executable!), await fs.realpath(bundledNode));
+  assert.equal(candidate.executable_args.length, 1);
+  assert.equal(await fs.realpath(candidate.executable_args[0]!), await fs.realpath(cliJs));
 });

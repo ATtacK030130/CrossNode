@@ -219,6 +219,8 @@ export const errorHint: Record<string, string> = liveMessages(() => ({
   OUTPUT_LIMIT: t("内容超出预算，请拆小。", "Content exceeds the budget. Split it into smaller parts."),
   SSH_HOST_KEY_MISMATCH: t("服务器主机密钥与固定指纹不符，已拒绝连接。", "The server host key does not match the pinned fingerprint. Connection refused."),
   SSH_AUTH_FAILED: t("服务器拒绝了提供的凭据。已保存的认证不会被错误密码覆盖。", "The server rejected these credentials. Saved credentials were not overwritten."),
+  SSH_PRIVATE_KEY_NOT_FOUND: t("在这台电脑上找不到填写的 SSH 私钥文件，请检查路径是否正确。", "The configured SSH private key file was not found on this computer. Check the path."),
+  SSH_PRIVATE_KEY_UNREADABLE: t("无法读取填写的 SSH 私钥文件，请检查路径与读取权限。", "The configured SSH private key file could not be read. Check the path and permissions."),
   SSH_TIMEOUT: t("SSH 连接超时。", "SSH connection timed out."),
   SSH_CONNECTION_REFUSED: t("服务器拒绝 SSH 连接。", "The server refused the SSH connection."),
   SSH_NETWORK_UNREACHABLE: t("无法到达服务器。", "Server unreachable."),

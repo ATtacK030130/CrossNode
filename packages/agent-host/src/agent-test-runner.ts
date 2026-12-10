@@ -11,6 +11,7 @@ import { runtimeSettings } from './runtime-settings.ts';
 import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { claudeLaunchSpec } from './claude.ts';
+import { mergeClaudeSettingsSafeEnv } from './claude-settings-env.ts';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { runCodex, normalizeCodexEvent } from './codex.ts';
 import { runDsh, normalizeDshEvent } from './dsh.ts';
@@ -269,12 +270,15 @@ async function testAgent(input: TestInput) {
         const resolvedExecutable = await resolveAgentExecutableUpdate({ provider: 'claude',
           executable: input.profile.executable!, executable_args: input.profile.executable_args });
         abort.signal.throwIfAborted();
+        const claudeTestEnv = await mergeClaudeSettingsSafeEnv(environment, {
+          nativeConfig: runtime.native_config,
+        });
         const child = spawn(
           resolvedExecutable.executable,
           [...input.profile.executable_args, ...spec.args],
           {
             cwd: directory,
-            env: environment,
+            env: claudeTestEnv,
             windowsHide: true,
             shell: false,
             detached: process.platform !== 'win32',
@@ -406,6 +410,7 @@ async function testAgent(input: TestInput) {
           nativeConfig: input.profile.native_config?.kind === 'antigravity' ? input.profile.native_config : undefined,
           model: input.profile.model,
           reasoningEffort: input.profile.reasoning_effort,
+          webSearch: 'disabled',
           signal: abort.signal,
           stderr: (chunk) => hint(chunk.toString('utf8')),
         });

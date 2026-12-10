@@ -10,6 +10,7 @@ import {
 import type { NativeControls } from './native-controls.ts';
 import { claudeStartupCauses } from './claude-startup.ts';
 import { claudeDisallowedToolsForOptions, type SwarmRuntimeControls } from './swarm-controls.ts';
+import { claudeCrossnodeToolCheatSheet } from './native-tool-redirects.ts';
 
 export const claudePermissionModes = ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', 'plan'] as const;
 export type ClaudeNativePermissionMode = (typeof claudePermissionModes)[number];
@@ -59,7 +60,20 @@ export function claudeLaunchSpec(options: {
         ...(options.swarm?.unattended ? [] : ['AskUserQuestion']),
         ...(options.webSearch === 'disabled' ? [] : ['WebSearch', 'WebFetch']),
         'TodoWrite',
+        // Without ToolSearch in a restricted --tools list the CLI loads every MCP schema up
+        // front instead of deferring them (verified on CLI 2.1.340: 120 MCP tools cost ~36.8k
+        // context tokens eagerly vs ~0 deferred). It only loads tool schemas; it runs nothing.
+        'ToolSearch',
       ].join(',');
+  // AskUserQuestion is removed for unattended Swarm workers, so never tell them to use it.
+  const askUserAvailable = !options.swarm?.unattended;
+  const toolMapPrompt = options.connectionTest
+    ? ''
+    : !native
+      ? claudeCrossnodeToolCheatSheet('restricted') + '\n'
+      : options.swarm?.worktree_jailed_writes
+        ? claudeCrossnodeToolCheatSheet('worktree_jailed') + '\n'
+        : '';
   const args = [
     '-p',
     '--output-format',
@@ -83,7 +97,7 @@ export function claudeLaunchSpec(options: {
     restrictedTools,
     '--allowedTools',
     options.connectionTest ? '' : 'mcp__crossnode__*',
-    ...(options.connectionTest ? [] : ['TodoWrite']),
+    ...(options.connectionTest ? [] : ['TodoWrite', 'ToolSearch']),
     ...(options.connectionTest || options.webSearch === 'disabled'
       ? []
       : ['WebSearch', 'WebFetch']),
@@ -101,7 +115,10 @@ export function claudeLaunchSpec(options: {
       : (native
         ? 'Native tools operate on the Agent host; Crossnode tools operate on the project execution node, which can be a different computer (read workspace_info first). When agent_cwd_is_workspace is false, project files live on the execution node rather than this process cwd: always use Crossnode MCP tools (files_list, files_search, files_read, changes_apply, commands_exec) for project work instead of scanning the Agent host. Never infer the current workspace contents from user screenshots; verify with files_list or files_search. '
         : 'Project files live on the Crossnode execution node. Use only Crossnode tools for project file and command work. ') +
-        'Use AskUserQuestion for choices or typed answers. ' +
+        toolMapPrompt +
+        (askUserAvailable
+          ? 'Use AskUserQuestion for choices or typed answers. '
+          : 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. ') +
         contextPolicy,
   ];
   if (options.model) args.push('--model', options.model);
@@ -136,14 +153,47 @@ function inputIds(event: Record<string, unknown>): string[] {
     : typeof event.user_message_uuid === 'string' ? [event.user_message_uuid] : [];
 }
 
+const CLAUDE_CONNECTION_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bECONNREFUSED\b/i, 'ECONNREFUSED'],
+  [/\bECONNRESET\b/i, 'ECONNRESET'],
+  [/\bETIMEDOUT\b/i, 'ETIMEDOUT'],
+  [/\bENOTFOUND\b/i, 'ENOTFOUND'],
+  [/\bConnection refused\b/i, 'Connection refused'],
+  [/\bsocket hang up\b/i, 'socket hang up'],
+  [/\bfetch failed\b/i, 'fetch failed'],
+];
+
+const CLAUDE_LEGACY_CONNECTION_ERROR_TEXT =
+  /^(?:Unable to connect to API|Connection error\.|Request timed out\.|API connection error\.)$/;
+
+function extractClaudeConnectionErrorSummary(text: string): string | undefined {
+  if (!text) return undefined;
+  for (const [pattern, token] of CLAUDE_CONNECTION_ERROR_PATTERNS) {
+    if (pattern.test(text)) return token;
+  }
+  return undefined;
+}
+
+function claudeConnectionFailure(summary?: string): ClaudeFailure {
+  return {
+    code: 'CLAUDE_MODEL_CONNECTION_FAILED',
+    message: summary
+      ? `Claude 与模型服务的网络连接失败（${summary}），请检查执行节点的网络或代理设置；本轮回复未完成，原会话上下文仍保留。`
+      : 'Claude 与模型服务的网络连接失败，请检查执行节点的网络或代理设置；本轮回复未完成，原会话上下文仍保留。',
+  };
+}
+
 function correlatedNativeError(sessionId: unknown, ids: string[], candidates: readonly unknown[]) {
   return candidates.find(candidate=>{
     if (!candidate || typeof candidate !== 'object') return false;
     const event=candidate as Record<string,unknown>;
+    const hasKnownError =
+      (typeof event.error==='string' && Object.hasOwn(nativeFailures,event.error)) ||
+      event.api_error === 'connection_failed';
     return event.type==='assistant' && event.is_api_error_message!==false &&
       typeof sessionId==='string' && event.session_id===sessionId &&
       !event.parent_tool_use_id && !event.agent_id && ids.length>0 && inputIds(event).some(id=>ids.includes(id)) &&
-      typeof event.error==='string' && Object.hasOwn(nativeFailures,event.error);
+      hasKnownError;
   }) as Record<string,unknown>|undefined;
 }
 
@@ -152,6 +202,9 @@ export function claudeNativeInputError(sessionId: unknown, ids: unknown, candida
   if (!Array.isArray(ids) || ids.some(id=>typeof id!=='string')) return;
   const event=correlatedNativeError(sessionId,ids,candidates);
   if (!event) return;
+  if (event.api_error === 'connection_failed') {
+    return claudeConnectionFailure();
+  }
   if (event.error === 'rate_limit') {
     const usage_limit = claudeRateLimitMeta(candidates, '');
     return { ...nativeFailures.rate_limit, ...(usage_limit ? { usage_limit } : {}) };
@@ -218,6 +271,13 @@ export function claudeNativeResultError(value: unknown, candidates: readonly unk
   const text=typeof result.result==='string'?result.result:'';
   const limitFromLine = parseClaudeLimitLine(text);
   if (result.terminal_reason !== 'api_error') {
+    if (
+      result.api_error === 'connection_failed' &&
+      result.terminal_reason !== 'aborted_streaming' &&
+      result.terminal_reason !== 'refusal'
+    ) {
+      return claudeConnectionFailure(extractClaudeConnectionErrorSummary(text));
+    }
     if (limitFromLine && (result.api_error_status == null || result.api_error_status === 429)) {
       const usage_limit = claudeRateLimitMeta(candidates, text) ?? limitFromLine;
       return { ...nativeFailures.rate_limit, ...(usage_limit ? { usage_limit } : {}) };
@@ -226,13 +286,20 @@ export function claudeNativeResultError(value: unknown, candidates: readonly unk
   }
   const ids=inputIds(result);
   const assistant=correlatedNativeError(result.session_id,ids,candidates);
-  const code=assistant?.error as string|undefined;
+  const code=typeof assistant?.error==='string'&&Object.hasOwn(nativeFailures,assistant.error)?assistant.error:undefined;
+  const connSummary=extractClaudeConnectionErrorSummary(text);
   // These are fixed native diagnostics, not model-generated prose. The older
   // protocol may omit its assistant frame; the failed API terminal still owns them.
   if ((!code || code==='authentication_failed') && text==='Failed to authenticate: OAuth session expired and could not be refreshed')
     return {code:'CLAUDE_AUTHENTICATION_FAILED',message:'Claude 的 OAuth 登录已过期且刷新失败，请在该节点执行用户下重新登录；原会话上下文仍保留。'};
-  if ((!code || code==='unknown') && /^(?:Unable to connect to API|Connection error\.|Request timed out\.|API connection error\.)$/.test(text))
-    return {code:'CLAUDE_MODEL_CONNECTION_FAILED',message:'Claude 与模型服务的连接失败，本轮回复未完成；这不表示工具未执行，原会话上下文仍保留。'};
+  if (
+    result.api_error === 'connection_failed' ||
+    assistant?.api_error === 'connection_failed' ||
+    ((!code || code === 'unknown' || code === 'server_error') &&
+      (CLAUDE_LEGACY_CONNECTION_ERROR_TEXT.test(text) || connSummary !== undefined))
+  ) {
+    return claudeConnectionFailure(connSummary);
+  }
   if (code) {
     if (code === 'rate_limit') {
       const usage_limit = claudeRateLimitMeta(candidates, text);

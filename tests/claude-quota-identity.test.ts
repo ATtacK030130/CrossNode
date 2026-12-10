@@ -52,12 +52,12 @@ test('persisted Claude cache normalizes before refresh, then fresh readings repl
  service=new DashboardQuotas(db,{} as Nodes,reader,()=>now);
  const restored=await service.get(profile,base);
  assert.equal(reads,1);assert.equal(restored.quota.windows.length,1);assert.equal(restored.quota.windows[0].used_percent,37);
- now+=6000;quota={status:'available',windows:[{...structured,used_percent:0}]};
+ now+=61000;quota={status:'available',windows:[{...structured,used_percent:0}]};
  const fresh=await service.get(profile,base,true);
  assert.equal(fresh.quota.windows.length,1);assert.equal(fresh.quota.windows[0].used_percent,0);assert.equal(fresh.quota.stale,false);
- now+=6000;quota={status:'available',windows:[{id:'extra_usage',unit:'USD',used:2,limit:10,enabled:true}]};
+ now+=61000;quota={status:'available',windows:[{id:'extra_usage',unit:'USD',used:2,limit:10,enabled:true}]};
  await service.get(profile,base,true);
- now+=6000;quota={status:'available',windows:[{id:'extra_usage',unit:'USD',used:3,limit:null,enabled:true}]};
+ now+=61000;quota={status:'available',windows:[{id:'extra_usage',unit:'USD',used:3,limit:null,enabled:true}]};
  const uncapped=await service.get(profile,base,true);const paid=uncapped.quota.windows.find(w=>w.id==='extra_usage')!;
  assert.equal(paid.used,3);assert.equal(paid.limit,null);
 });

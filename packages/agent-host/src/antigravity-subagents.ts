@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AntigravitySubagentPolicy } from './profile.ts';
+import { buildEmbeddedRedirectReasonMap } from './native-tool-redirects.ts';
 import { antigravitySwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
 import {
   subagentTerminal,
@@ -40,6 +41,7 @@ const SAFE_ANTIGRAVITY_BUILTINS = [
   'manage_subagents',
   'ask_question',
   'generate_image',
+  'update_steps',
 ] as const;
 
 /**
@@ -49,9 +51,35 @@ const SAFE_ANTIGRAVITY_BUILTINS = [
  */
 const MCP_LESS_ANTIGRAVITY_SUBAGENTS = [
   'research',
+  'explore',
   'deepinvestigator',
   'deepcoder',
+  'browsersubagent',
 ] as const;
+
+const isImageGeneratorType = (value: unknown): boolean =>
+  typeof value === 'string' && value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '') === 'imagegenerator';
+
+const isInvokeSubagentHookDenial = (update: ObjectValue): boolean => {
+  const candidates = [update.rawOutput, update.output, update.error, update.content];
+  for (const candidate of candidates) {
+    const text =
+      typeof candidate === 'string'
+        ? candidate
+        : record(candidate) && typeof candidate.text === 'string'
+          ? candidate.text
+          : '';
+    if (
+      text &&
+      /(?:tool call denied by pre-tool hook|cannot access Crossnode MCP tools|Subagent delegation is disabled|Native subagents are disabled|must use Workspace="inherit")/i.test(
+        text,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
 
 async function ensureOwnedDir(target: string) {
   try {
@@ -150,11 +178,19 @@ export async function prepareAntigravityCrossnodeHook(
   options: {
     webSearch?: 'live' | 'disabled';
     subagentPolicy?: AntigravitySubagentPolicy;
+    mcpSchemaRoot?: string;
+    brainRoot?: string;
     swarm?: SwarmRuntimeControls;
   } = {},
 ): Promise<{ hookScript: string; hooksFile: string; policyFile: string }> {
   if (!path.isAbsolute(cwd)) {
     throw makeError('INVALID_CONFIG', 'Antigravity hook requires an absolute owned runtime directory.');
+  }
+  if (options.mcpSchemaRoot !== undefined && !path.isAbsolute(options.mcpSchemaRoot)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook MCP schema root must be an absolute path.');
+  }
+  if (options.brainRoot !== undefined && !path.isAbsolute(options.brainRoot)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook brain root must be an absolute path.');
   }
   const cwdStat = await fs.lstat(cwd).catch(() => null);
   if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
@@ -162,6 +198,10 @@ export async function prepareAntigravityCrossnodeHook(
   }
   const servers = [...new Set(allowedMcpServers.filter(name => validId(name)))];
   const prefixes = servers.map(name => 'mcp_' + name.replace(/[^A-Za-z0-9_]/g, '_') + '_');
+  const mcpSchemaDirs = options.mcpSchemaRoot
+    ? servers.map(name => path.resolve(options.mcpSchemaRoot!, name))
+    : [];
+  const brainRoot = options.brainRoot ? path.resolve(options.brainRoot) : null;
   const swarmEnforced = options.swarm !== undefined;
   const swarmWorker = options.swarm?.role === 'worker';
   const swarmUnattended = options.swarm?.unattended === true;
@@ -192,8 +232,12 @@ export async function prepareAntigravityCrossnodeHook(
 
   const scriptSource = [
     `import fs from 'node:fs';`,
+    `import path from 'node:path';`,
+    `import { fileURLToPath } from 'node:url';`,
     `const ALLOWED_SERVERS = new Set(${JSON.stringify(servers)});`,
     `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
+    `const ALLOWED_MCP_SCHEMA_DIRS = ${JSON.stringify(mcpSchemaDirs)};`,
+    `const ALLOWED_BRAIN_ROOT = ${JSON.stringify(brainRoot)};`,
     `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
@@ -201,7 +245,14 @@ export async function prepareAntigravityCrossnodeHook(
     `const SWARM_UNATTENDED = ${JSON.stringify(swarmUnattended)};`,
     `const SWARM_DENIED_TOOLS = new Set(['define_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'schedule', 'swarm']);`,
     `const POLICY_FILE = ${JSON.stringify(policyFile)};`,
-    `const DENY = { decision: 'deny', reason: 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.' };`,
+    `const TOOL_REDIRECT_REASONS = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};`,
+    `const DENY_DEFAULT = 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.';`,
+    `const denyWithRedirect = (toolName) => {`,
+    `  const raw = typeof toolName === 'string' ? toolName.trim().toLowerCase() : '';`,
+    `  const key = raw.replace(/[\\s-]+/g, '_');`,
+    `  const norm = raw.replace(/[^a-z0-9]+/g, '');`,
+    `  return { decision: 'deny', reason: TOOL_REDIRECT_REASONS[key] || TOOL_REDIRECT_REASONS[norm] || DENY_DEFAULT };`,
+    `};`,
     `let raw = '';`,
     `try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(2); }`,
     `let input;`,
@@ -218,16 +269,76 @@ export async function prepareAntigravityCrossnodeHook(
     `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
     `  } catch { return 'balanced'; }`,
     `};`,
+    `const resolveReadFilePath = () => {`,
+    `  const rawCandidate = typeof args.Path === 'string' ? args.Path : typeof args.path === 'string' ? args.path : '';`,
+    `  if (!rawCandidate || /[\\x00-\\x1f\\x7f]/.test(rawCandidate)) return '';`,
+    `  if (rawCandidate.startsWith('file://')) {`,
+    `    try { return fileURLToPath(rawCandidate); } catch { return ''; }`,
+    `  }`,
+    `  return rawCandidate;`,
+    `};`,
+    `const isOwnedMcpSchemaRead = () => {`,
+    `  if (name !== 'read_file' || !ALLOWED_MCP_SCHEMA_DIRS.length) return false;`,
+    `  const rawPath = resolveReadFilePath();`,
+    `  if (!rawPath || !path.isAbsolute(rawPath)) return false;`,
+    `  let stat;`,
+    `  try { stat = fs.lstatSync(rawPath); } catch { return false; }`,
+    `  if (!stat.isFile() || stat.isSymbolicLink()) return false;`,
+    `  let realTarget;`,
+    `  try { realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
+    `  const ext = path.extname(realTarget).toLowerCase();`,
+    `  if (ext !== '.json' && ext !== '.md') return false;`,
+    `  for (const dir of ALLOWED_MCP_SCHEMA_DIRS) {`,
+    `    let realDir;`,
+    `    try { realDir = fs.realpathSync(dir); } catch { continue; }`,
+    `    const rel = path.relative(realDir, realTarget);`,
+    `    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes('/') && !rel.includes('\\\\')) return true;`,
+    `  }`,
+    `  return false;`,
+    `};`,
+    `const isOwnedSystemGeneratedOutputRead = () => {`,
+    `  if (name !== 'read_file' || !ALLOWED_BRAIN_ROOT) return false;`,
+    `  const rawPath = resolveReadFilePath();`,
+    `  if (!rawPath || !path.isAbsolute(rawPath)) return false;`,
+    `  let stat;`,
+    `  try { stat = fs.lstatSync(rawPath); } catch { return false; }`,
+    `  if (!stat.isFile() || stat.isSymbolicLink()) return false;`,
+    `  let realBrain;`,
+    `  let realTarget;`,
+    `  try { realBrain = fs.realpathSync(ALLOWED_BRAIN_ROOT); realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
+    `  const rel = path.relative(realBrain, realTarget);`,
+    `  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;`,
+    `  const parts = rel.split(/[\\\\/]+/);`,
+    `  return parts.length === 5 && /^[A-Za-z0-9_-]{8,128}$/.test(parts[0]) && parts[1] === '.system_generated' && parts[2] === 'steps' && /^[0-9]{1,8}$/.test(parts[3]) && parts[4] === 'output.txt';`,
+    `};`,
     `const isOwnedMcp =`,
     `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,128}$/.test(name.slice(prefix.length))) ||`,
     `  ((name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') &&`,
     `    typeof args.ServerName === 'string' && ALLOWED_SERVERS.has(args.ServerName));`,
-    `let out = DENY;`,
+    `let out = denyWithRedirect(name);`,
     `if (isOwnedMcp) {`,
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP bridge tool' };`,
+    `} else if (isOwnedMcpSchemaRead()) {`,
+    `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP lazy tool schema file' };`,
+    `} else if (isOwnedSystemGeneratedOutputRead()) {`,
+    `  out = { decision: 'auto_approve', reason: 'Antigravity truncated tool output spill file' };`,
     `} else if (name === 'invoke_subagent') {`,
-    `  const typeName = typeof args.TypeName === 'string' ? args.TypeName.trim() : '';`,
-    `  if (typeName.toLowerCase() === 'image-generator') {`,
+    `  const typeName =`,
+    `    typeof args.TypeName === 'string'`,
+    `      ? args.TypeName.trim()`,
+    `      : typeof args.typeName === 'string'`,
+    `        ? args.typeName.trim()`,
+    `        : typeof args.type_name === 'string'`,
+    `          ? args.type_name.trim()`,
+    `          : '';`,
+    `  const normalizedType = typeName.toLowerCase().replace(/[^a-z0-9]+/g, '');`,
+    `  const rawWorkspace =`,
+    `    typeof args.Workspace === 'string'`,
+    `      ? args.Workspace.trim()`,
+    `      : typeof args.workspace === 'string'`,
+    `        ? args.workspace.trim()`,
+    `        : '';`,
+    `  if (normalizedType === 'imagegenerator') {`,
     `    out = { decision: 'allow' };`,
     `  } else if (SWARM_WORKER) {`,
     `    out = { decision: 'deny', reason: 'Native subagents are disabled for Swarm workers (only image-generator is permitted); coordinate via Crossnode MCP Swarm tools instead.' };`,
@@ -235,14 +346,18 @@ export async function prepareAntigravityCrossnodeHook(
     `    const policy = readSubagentPolicy();`,
     `    if (policy === 'off') {`,
     `      out = { decision: 'deny', reason: 'Subagent delegation is disabled by the current Crossnode subagent policy (off); complete the task directly using batched parallel Crossnode MCP tools.' };`,
-    `    } else if (MCP_LESS_SUBAGENTS.has(typeName.toLowerCase())) {`,
-    `      out = { decision: 'deny', reason: 'Antigravity built-in "' + typeName + '" subagents cannot access Crossnode MCP tools (and native local tools are disabled in Crossnode); use TypeName="self" (which inherits Crossnode MCP) or complete the task directly in the parent agent using batched Crossnode MCP tools instead.' };`,
+    `    } else if (MCP_LESS_SUBAGENTS.has(normalizedType)) {`,
+    `      out = { decision: 'deny', reason: 'Antigravity built-in "' + typeName + '" subagents cannot access Crossnode MCP tools (and native local tools are disabled in Crossnode); use TypeName="self" (which inherits Crossnode MCP; prefer Model="flash" for read-only scouts) or complete the task directly in the parent agent using batched Crossnode MCP tools instead.' };`,
+    `    } else if (rawWorkspace && rawWorkspace.toLowerCase() !== 'inherit') {`,
+    `      out = { decision: 'deny', reason: 'Antigravity subagents in Crossnode must use Workspace="inherit" (omit Workspace or set Workspace="inherit"); for isolated Git worktrees use Crossnode Swarm (swarm_spawn with workspace:"worktree").' };`,
     `    } else {`,
     `      out = { decision: 'allow' };`,
     `    }`,
     `  }`,
     `} else if (SWARM_ENFORCED && SWARM_DENIED_TOOLS.has(name)) {`,
-    `  out = { decision: 'deny', reason: 'Native Antigravity orchestration tool "' + name + '" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.' };`,
+    `  out = name === 'schedule'`,
+    `    ? { decision: 'deny', reason: 'Native Antigravity tool "schedule" is disabled in Crossnode Swarm mode; use Crossnode MCP tool \`swarm_schedule\` (\`action:"create"|"list"|"cancel"\`, with \`delay_seconds\`/\`interval_seconds\`/\`cron\` and \`target_name\`) to set autonomous timers and wake Swarm members instead.' }`,
+    `    : { decision: 'deny', reason: 'Native Antigravity orchestration tool "' + name + '" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.' };`,
     `} else if (SWARM_UNATTENDED && name === 'ask_question') {`,
     `  out = { decision: 'deny', reason: 'Unattended Swarm worker cannot prompt the user with ask_question; report blockers to @coordinator on the Swarm board.' };`,
     `} else if (ALLOWED_BUILTINS.has(name)) {`,
@@ -566,7 +681,7 @@ export class AntigravitySubagentTracker {
       title: init.title,
       ...(init.task ? { task: init.task } : {}),
       ...(init.typeName ? { typeName: init.typeName } : {}),
-      imageGenerator: Boolean(init.imageGenerator || init.typeName === 'image-generator'),
+      imageGenerator: Boolean(init.imageGenerator || isImageGeneratorType(init.typeName)),
       ...(init.model !== undefined ? { model: init.model } : {}),
       status: init.status,
       activity: '',
@@ -709,14 +824,27 @@ export class AntigravitySubagentTracker {
     const raw = record(update.rawInput) ? update.rawInput : record(update.args) ? update.args : {};
 
     if (toolName === 'invoke_subagent') {
-      const subType = typeof raw.TypeName === 'string' ? raw.TypeName.trim() : '';
-      const subRole = typeof raw.Role === 'string' ? raw.Role.trim() : '';
-      const subPrompt = cleanText(raw.Prompt, 4000);
+      const subType =
+        typeof raw.TypeName === 'string'
+          ? raw.TypeName.trim()
+          : typeof raw.typeName === 'string'
+            ? raw.typeName.trim()
+            : typeof raw.type_name === 'string'
+              ? raw.type_name.trim()
+              : '';
+      const subRole =
+        typeof raw.Role === 'string'
+          ? raw.Role.trim()
+          : typeof raw.role === 'string'
+            ? raw.role.trim()
+            : '';
+      const subPrompt = cleanText(raw.Prompt ?? raw.prompt, 4000);
+      const rawModel = typeof raw.Model === 'string' ? raw.Model : typeof raw.model === 'string' ? raw.model : '';
       const subModel =
-        typeof raw.Model === 'string' && raw.Model.trim() && raw.Model.trim() !== 'inherit'
-          ? raw.Model.trim().slice(0, 200)
+        rawModel.trim() && rawModel.trim() !== 'inherit'
+          ? rawModel.trim().slice(0, 200)
           : undefined;
-      const isImgGen = subType === 'image-generator';
+      const isImgGen = isImageGeneratorType(subType);
 
       const linked = this.resolveChild(toolCallId);
       if (linked) {
@@ -761,8 +889,15 @@ export class AntigravitySubagentTracker {
       }
       const current = this.provisionalByToolCall.get(toolCallId)!;
       // invoke_subagent is asynchronous in agy 1.5.x: tool_call_update(completed) only confirms
-      // launch, NEVER subagent completion. Only explicit launch failure settles immediately.
-      if (update.status === 'failed' && !current.settled) {
+      // launch, NEVER subagent completion. Settle immediately only on explicit launch failure,
+      // cancellation, or a PreToolUse hook denial payload.
+      const launchRejected =
+        update.status === 'failed' ||
+        update.status === 'cancelled' ||
+        update.status === 'canceled' ||
+        update.isError === true ||
+        (update.status === 'completed' && isInvokeSubagentHookDenial(update));
+      if (launchRejected && !current.settled) {
         current.settled = true;
         this.publishProvisional(current, 'failed', { observation_state: 'ended', observation_reason: null });
       } else {
@@ -816,7 +951,7 @@ export class AntigravitySubagentTracker {
         title: cleanLabel(update.role) ?? cleanLabel(update.title) ?? prov?.title ?? 'Subagent',
         task: cleanText(update.task ?? update.prompt, 4000) ?? prov?.task,
         typeName: typeof update.typeName === 'string' ? update.typeName : prov?.typeName,
-        imageGenerator: Boolean(prov?.imageGenerator || update.typeName === 'image-generator'),
+        imageGenerator: Boolean(prov?.imageGenerator || isImageGeneratorType(update.typeName)),
         model: cleanLabel(update.model) ?? prov?.model,
         status: 'running',
         attemptSeq: 1,
@@ -1137,7 +1272,7 @@ export class AntigravitySubagentTracker {
               title,
               ...(task ? { task } : {}),
               ...(descType ? { typeName: descType } : {}),
-              imageGenerator: descType === 'image-generator',
+              imageGenerator: isImageGeneratorType(descType),
               ...(model !== undefined ? { model } : {}),
               status: baselineStatus,
               attemptSeq: seed?.attempt_seq ?? 1,
@@ -1163,7 +1298,7 @@ export class AntigravitySubagentTracker {
               title,
               ...(task ? { task } : {}),
               ...(descType ? { typeName: descType } : {}),
-              imageGenerator: Boolean(matchedProv?.imageGenerator || descType === 'image-generator'),
+              imageGenerator: Boolean(matchedProv?.imageGenerator || isImageGeneratorType(descType)),
               ...(model !== undefined ? { model } : {}),
               status: initialStatus,
               attemptSeq: seed?.attempt_seq ? seed.attempt_seq + 1 : 1,
@@ -1186,7 +1321,7 @@ export class AntigravitySubagentTracker {
           if (descRole && child.title === child.childId) child.title = cleanLabel(descRole) ?? child.title;
           if (descType && !child.typeName) {
             child.typeName = descType;
-            if (descType === 'image-generator') child.imageGenerator = true;
+            if (isImageGeneratorType(descType)) child.imageGenerator = true;
           }
           if (options.baselineOnly) {
             for (const msg of inboundMessages) child.knownInboundMsgIds.add(msg.id);
@@ -1372,6 +1507,31 @@ export class AntigravitySubagentTracker {
     }
 
     if (stepType === 'PLANNER_RESPONSE') {
+      const rawThought = step.thinking ?? step.thought ?? step.reasoning;
+      const thoughtText =
+        typeof rawThought === 'string'
+          ? cleanText(rawThought, 16000)
+          : Array.isArray(rawThought)
+            ? cleanText(
+                rawThought
+                  .map((part) =>
+                    typeof part === 'string'
+                      ? part
+                      : record(part) && typeof part.text === 'string'
+                        ? part.text
+                        : '',
+                  )
+                  .filter(Boolean)
+                  .join('\n'),
+                16000,
+              )
+            : undefined;
+      if (thoughtText) {
+        this.emitChildAcpUpdate(child, {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: thoughtText },
+        });
+      }
       const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls.filter(record) : [];
       if (toolCalls.length > 0) {
         for (let i = 0; i < toolCalls.length; i++) {

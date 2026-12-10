@@ -181,7 +181,12 @@ export const agentProfileSchema = z
         message: 'DSH settings are only valid for DeepseekHarness.',
       });
     if (profile.provider === 'antigravity') {
-      if (profile.web_search !== 'disabled') context.addIssue({code:'custom',path:['web_search'],message:'Antigravity native web search is not exposed by this adapter.'});
+      if (profile.web_search === 'cached')
+        context.addIssue({
+          code: 'custom',
+          path: ['web_search'],
+          message: 'Antigravity supports disabled or live web search, not cached search.',
+        });
       // reasoning_effort maps to ACP `thought_level`; the runtime accepts it only
       // when the selected model advertises that value.
     }

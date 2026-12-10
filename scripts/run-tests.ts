@@ -62,13 +62,40 @@ function parseShard(raw: string | undefined): { index: number; total: number } |
   return { index: Number(match[1]), total: Number(match[2]) };
 }
 
+function normalizedTestEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (process.platform === 'win32') {
+    for (const key of ['TEMP', 'TMP'] as const) {
+      const value = env[key];
+      if (!value) continue;
+      try {
+        env[key] = fs.realpathSync.native(value);
+      } catch {
+        /* Keep original env var if realpath cannot resolve it. */
+      }
+    }
+  }
+  return env;
+}
+
+function supportsTestIsolationFlag(): boolean {
+  const major = Number(process.versions.node.split('.')[0]);
+  return Number.isFinite(major) && major >= 23;
+}
+
 async function runNodeTest(files: string[], concurrency: number): Promise<number> {
   if (files.length === 0) return 0;
+  const args = [
+    '--test',
+    ...(supportsTestIsolationFlag() ? ['--test-isolation=process'] : []),
+    `--test-concurrency=${concurrency}`,
+    ...files,
+  ];
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ['--test', '--test-isolation=process', `--test-concurrency=${concurrency}`, ...files],
-      { cwd: root, stdio: 'inherit', windowsHide: true },
+      args,
+      { cwd: root, stdio: 'inherit', windowsHide: true, env: normalizedTestEnv() },
     );
     child.once('error', reject);
     child.once('close', (code) => resolve(code ?? 1));

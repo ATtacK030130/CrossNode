@@ -21,6 +21,7 @@ export interface ToolScope {
   has_artifacts: boolean;
   swarm_role?: SwarmToolRole;
   swarm_depth?: number | null;
+  swarm_auto_bootstrap?: boolean;
   memory_enabled?: boolean;
 }
 
@@ -85,12 +86,20 @@ const SWARM_WORKER_L1_TOOLS = new Set<string>([
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
 ]);
 
 const SWARM_COORDINATOR_ONLY_TOOLS = new Set<string>([
   'swarm_overview_update',
   'swarm_land_plan',
   'swarm_land_execute',
+]);
+
+/** Minimal Swarm entry tools exposed in ordinary conversations before lazy bootstrap triggers. */
+const SWARM_LAZY_BOOTSTRAP_TOOLS = new Set<string>([
+  'swarm_models',
+  'swarm_spawn',
+  'swarm_overview_update',
 ]);
 
 const MEMORY_READ_TOOLS = new Set<string>(['memory_list', 'memory_read']);
@@ -147,6 +156,8 @@ export function parseToolScope(value: unknown): ToolScope | null {
           record.swarm_depth === 2
         ? record.swarm_depth
         : null;
+  const swarmAutoBootstrap: boolean | undefined =
+    typeof record.swarm_auto_bootstrap === 'boolean' ? record.swarm_auto_bootstrap : undefined;
   const memoryEnabled: boolean | undefined =
     typeof record.memory_enabled === 'boolean' ? record.memory_enabled : undefined;
   return {
@@ -163,6 +174,7 @@ export function parseToolScope(value: unknown): ToolScope | null {
     has_artifacts: record.has_artifacts,
     ...(swarmRole !== undefined ? { swarm_role: swarmRole } : {}),
     ...(swarmDepth !== undefined ? { swarm_depth: swarmDepth } : {}),
+    ...(swarmAutoBootstrap !== undefined ? { swarm_auto_bootstrap: swarmAutoBootstrap } : {}),
     ...(memoryEnabled !== undefined ? { memory_enabled: memoryEnabled } : {}),
   };
 }
@@ -181,6 +193,12 @@ export function filterAgentToolNames(
   const swarmDepth = scope.swarm_depth ?? null;
   const isSwarmCoordinator =
     swarmRole === 'coordinator' && (swarmDepth === null || swarmDepth === 0);
+  const canLazyBootstrapSwarm =
+    swarmRole === 'none' &&
+    scope.swarm_auto_bootstrap === true &&
+    policy.mode !== 'plan' &&
+    !scope.is_call_sidecar &&
+    scope.team_role === 'none';
 
   return toolNames.filter((name) => {
     if (RUNTIME_CONTROL_TOOLS.has(name)) return false;
@@ -213,15 +231,16 @@ export function filterAgentToolNames(
       return true;
     }
 
-    if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) {
-      return isSwarmCoordinator;
-    }
-    if (SWARM_WORKER_L1_TOOLS.has(name)) {
+    if (
+      SWARM_COORDINATOR_ONLY_TOOLS.has(name) ||
+      SWARM_WORKER_L1_TOOLS.has(name) ||
+      SWARM_BASE_TOOLS.has(name)
+    ) {
       if (isSwarmCoordinator) return true;
-      return swarmRole === 'worker' && swarmDepth === 1;
-    }
-    if (SWARM_BASE_TOOLS.has(name)) {
-      return isSwarmCoordinator || swarmRole === 'worker';
+      if (canLazyBootstrapSwarm) return SWARM_LAZY_BOOTSTRAP_TOOLS.has(name);
+      if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) return false;
+      if (SWARM_WORKER_L1_TOOLS.has(name)) return swarmRole === 'worker' && swarmDepth === 1;
+      return swarmRole === 'worker';
     }
 
     const memoryEnabled = scope.memory_enabled !== false;

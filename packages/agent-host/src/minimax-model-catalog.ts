@@ -393,7 +393,7 @@ export async function readMinimaxModelCatalog(
       env.MINIMAX_DATA_DIR = nativeConfig.data_dir.trim();
     }
 
-    const acpArgs = [...launch.executableArgs, 'acp', '--no-ptc'];
+    const acpArgs = [...launch.executableArgs, '--no-ptc', 'acp'];
     if (nativeConfig?.profile?.trim()) {
       acpArgs.push('--profile', nativeConfig.profile.trim());
     }

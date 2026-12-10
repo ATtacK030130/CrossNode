@@ -22,6 +22,7 @@ import { callSeatAttachmentDraftKey } from './lib-call-seat-drafts.ts';
 import { getLocale, t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
 import { quotaUsedPercent } from './lib-quota-presentation.ts';
+import { useQuotaTick } from './lib-store.ts';
 import type { SessionEvent } from '../../client/src/index.ts';
 import type { Profile } from './lib-types.ts';
 import { Avatar } from './ui-avatar.tsx';
@@ -117,6 +118,7 @@ export function CallAvatarWithQuotaRing({
 }) {
   useChatLocale();
   const supportsQuotaRing = QUOTA_RING_PROVIDERS.has(profile.provider);
+  const quotaTick = useQuotaTick(projectId);
   const quota = useResource(
     supportsQuotaRing ? `call-quota:${projectId}:${profile.id}` : null,
     (signal) =>
@@ -126,6 +128,14 @@ export function CallAvatarWithQuotaRing({
         signal,
       ),
   );
+  const reloadQuotaRef = useRef(quota.reload);
+  reloadQuotaRef.current = quota.reload;
+  const lastQuotaTickRef = useRef(quotaTick);
+  useEffect(() => {
+    if (quotaTick === lastQuotaTickRef.current) return;
+    lastQuotaTickRef.current = quotaTick;
+    if (supportsQuotaRing) reloadQuotaRef.current();
+  }, [quotaTick, supportsQuotaRing]);
 
   const [absorbing, setAbsorbing] = useState(false);
   useEffect(() => {

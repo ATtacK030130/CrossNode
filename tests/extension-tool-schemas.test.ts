@@ -21,6 +21,9 @@ test('independent schema preserves nested refs and tool identity without grantin
  assert.equal(args.properties.count.$ref,'#/$defs/count');assert.ok(args.$id);
  assert.deepEqual(args.$defs,schema.$defs);assert.equal((a.definition.inputSchema.properties!.idempotency_key as any).maxLength,100);
  assert.equal(a.definition.annotations?.destructiveHint,true);
+ const longTool=extensionToolAlias(extension,{name:'third_party_export_complex_resource_with_very_long_name',description:'Long',inputSchema:schema});
+ assert.ok(('mcp_crossnode_'+longTool.definition.name).length<=64,`prefixed name exceeds 64 chars: ${longTool.definition.name}`);
+ assert.match('mcp_crossnode_'+longTool.definition.name,/^[a-zA-Z0-9_-]{1,64}$/);
 });
 test('catalog cannot mix snapshots or retain a failed page',async()=>{
  let calls=0;await assert.rejects(readExtensionTools(async()=>({data:{snapshot_hash:String(calls++),extensions:[extension],total:2,next_offset:calls,complete:calls===2}})),{code:'VERSION_CONFLICT'});

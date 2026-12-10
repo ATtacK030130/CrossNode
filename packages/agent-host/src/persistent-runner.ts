@@ -15,6 +15,7 @@ import { nativeUserDialogBroker, type NativeUserDialogHandler } from './native-u
 import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { nodeChildEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
@@ -153,7 +154,7 @@ interface Runtime {
   startMcpOAuth?(id:string,serverName:string,signal?:AbortSignal):Promise<NativeMcpOAuthResult>;
   interruptCurrent?(signal?: AbortSignal): Promise<{ status: 'stopped' | 'unconfirmed' | 'unsupported' | 'idle';
     reusable: boolean; sessionId: string | null; cancelledMessageIds: string[]; reason?: string }>;
-  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive' }, signal: AbortSignal): Promise<boolean>;
+  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive'; autoCompact?: AutoCompactOption }, signal: AbortSignal): Promise<boolean>;
   readonly alive: boolean;
   readonly idleForRetirement?: boolean;
   readonly modelCatalog?: ModelCatalog;
@@ -538,6 +539,7 @@ async function create(
       mcpConfig: bridgeGate.mcpConfig,
       modelProvider: input.runtime.model_provider,
       subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      autoCompact: input.runtime?.auto_compact,
       controlIntent: input.dsh_control_intent,
       controlRequested: input.dsh_control_requested,
       nativePlan: input.dsh_native_plan,
@@ -553,6 +555,7 @@ async function create(
       env: environment,
       webSearch: input.runtime?.web_search,
       subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      autoCompact: input.runtime?.auto_compact,
       knownSubagents: input.known_subagents,
       onIdleTitle: (title, nativeId) => {
         if (!dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted ||
@@ -575,6 +578,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
+      webSearch: input.runtime?.web_search === 'live' ? 'live' : 'disabled',
       subagentPolicy: input.runtime?.subagent_policy,
       knownSubagents: input.known_subagents,
       onSessionInfo: (info) => {
@@ -636,6 +640,7 @@ async function create(
     env: environment,
     webSearch: input.runtime?.web_search === 'disabled' ? 'disabled' : 'live',
     subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+    autoCompact: input.runtime?.auto_compact,
   });
 }
 
@@ -1051,6 +1056,7 @@ async function execute(command: Command): Promise<void> {
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
         subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        autoCompact: command.input.runtime?.auto_compact,
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);

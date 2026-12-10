@@ -1,8 +1,19 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
+import { extensionToolPrefix } from './extension-tool-catalog.ts';
 
 export const ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV = 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD';
 export const ANTIGRAVITY_ALWAYS_LOAD_META_KEY = 'antigravity/alwaysLoad';
+export const ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS = 16;
+export const ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES = 16 * 1024;
+/**
+ * Clients with deferred/searchable MCP tool loading (such as Claude Code with `ToolSearch`) can
+ * expose medium-sized third-party `ext_*` catalogs directly without paying full eager schema cost,
+ * while still protecting against extreme workstation catalogs (e.g. 300+ tools) that bloat prompt
+ * latency or non-deferred clients.
+ */
+export const NON_ANTIGRAVITY_MAX_FLAT_EXTENSION_TOOLS = 128;
+export const NON_ANTIGRAVITY_MAX_FLAT_EXTENSION_SCHEMA_BYTES = 256 * 1024;
 
 const MAX_ISSUES = 8;
 const MAX_MESSAGE_CHARS = 800;
@@ -42,22 +53,83 @@ export function shouldDecorateAntigravityAlwaysLoad(env: NodeJS.ProcessEnv = pro
 /**
  * Decorate tools strictly at the final `tools/list` egress.
  * - Never mutates original definitions or `inputSchema`.
- * - Never forwards untrusted third-party `_meta` fields.
- * - Leaves tools byte-identical for non-Antigravity clients.
+ * - Never forwards untrusted third-party `_meta` fields when `antigravityAlwaysLoad` is enabled.
+ * - Leaves tools byte-identical for non-Antigravity clients when the `ext_*` catalog fits within the eager budget.
+ * - Always prioritizes Crossnode built-in tools for `antigravity/alwaysLoad`.
+ * - When third-party `ext_*` aliases exceed the safe eager budget (>16 tools or
+ *   >16 KB), omit the flat `ext_*` wrappers from `tools/list` across ALL clients
+ *   (Antigravity, Claude Code, Codex, MiniMax, DSH) so oversized extension sets
+ *   (e.g. 300+ workstation MCP tools) neither evict core built-in tools on
+ *   Antigravity's ~57 KB ceiling nor bloat prompt tokens / TTFT / deferred tool
+ *   registries on Claude and other providers. Third-party MCP tools remain fully
+ *   discoverable and callable via the always-loaded `extensions_list` + `mcp_call`
+ *   built-in tools.
  */
 export function decorateToolsForClient(
   tools: readonly Tool[],
   options: { antigravityAlwaysLoad: boolean },
 ): Tool[] {
-  if (!options.antigravityAlwaysLoad) {
+  const maxTools = options.antigravityAlwaysLoad
+    ? ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS
+    : NON_ANTIGRAVITY_MAX_FLAT_EXTENSION_TOOLS;
+  const maxBytes = options.antigravityAlwaysLoad
+    ? ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES
+    : NON_ANTIGRAVITY_MAX_FLAT_EXTENSION_SCHEMA_BYTES;
+  let extCount = 0;
+  let extBytes = 0;
+  for (const tool of tools) {
+    if (!tool.name.startsWith(extensionToolPrefix)) continue;
+    extCount += 1;
+    if (extCount <= maxTools && extBytes <= maxBytes) {
+      extBytes += Buffer.byteLength(
+        JSON.stringify({
+          name: tool.name,
+          description: tool.description ?? '',
+          inputSchema: tool.inputSchema,
+        }),
+        'utf8',
+      );
+    }
+  }
+  const includeFlatExtensions = extCount <= maxTools && extBytes <= maxBytes;
+
+  if (!options.antigravityAlwaysLoad && includeFlatExtensions) {
     return tools.map((tool) => tool);
   }
-  return tools.map((tool) => ({
-    ...tool,
-    _meta: {
-      [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true,
-    },
-  }));
+
+  const decorated: Tool[] = [];
+  for (const tool of tools) {
+    const isExtension = tool.name.startsWith(extensionToolPrefix);
+    if (isExtension && !includeFlatExtensions) {
+      continue;
+    }
+    const baseTool: Tool = options.antigravityAlwaysLoad
+      ? (() => {
+          const { _meta: _ignoredMeta, ...rest } = tool;
+          return rest;
+        })()
+      : tool;
+    const nextTool: Tool =
+      !includeFlatExtensions && baseTool.name === 'mcp_call'
+        ? {
+            ...baseTool,
+            description:
+              (baseTool.description ?? '') +
+              ' Large third-party MCP extension catalogs are omitted as flat ext_* aliases to preserve core tool budget; call extensions_list first to inspect authorized extension_id, tool names, and input schemas, then invoke them with mcp_call.',
+          }
+        : baseTool;
+    decorated.push(
+      options.antigravityAlwaysLoad
+        ? {
+            ...nextTool,
+            _meta: {
+              [ANTIGRAVITY_ALWAYS_LOAD_META_KEY]: true,
+            },
+          }
+        : nextTool,
+    );
+  }
+  return decorated;
 }
 
 export interface SanitizedValidationIssue {

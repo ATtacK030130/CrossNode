@@ -177,6 +177,7 @@ export class Host {
       | 'has_mcp_extensions'
       | 'swarm_role'
       | 'swarm_depth'
+      | 'swarm_auto_bootstrap'
       | 'memory_enabled'
     >
   >;
@@ -401,6 +402,33 @@ export class Host {
     this.store.bind('session-authority:' + grantId, grantId);
     this.sessionAuthorities.set(grantId, {session_id:sessionId,scope_hash:this.leaseScope(grant)});
     this.store.event('local-owner', null, 'grant.session_authority_started', {grant_id:grantId,session_id:sessionId});
+  }
+  /** Trusted Coordinator admission only: bind the acquired checkout write lease_epoch once
+   * onto an already-owned checkout grant without invalidating its frozen scope_hash. */
+  bindCheckoutLeaseEpoch(grantId: string, sessionId: string, leaseEpoch: number): void {
+    if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
+    if (!Number.isInteger(leaseEpoch) || leaseEpoch <= 0)
+      fail('INVALID_REQUEST', 'Checkout lease_epoch must be a positive integer.');
+    const grant = this.config.grants.find((g) => g.id === grantId);
+    if (!grant) fail('SCOPE_DENIED', 'Session authority grant was removed.');
+    const authority = this.requireSessionAuthority(grant, sessionId);
+    if (!grant.checkout)
+      fail('SCOPE_DENIED', 'Cannot bind a checkout lease_epoch onto a non-checkout grant.');
+    if (grant.checkout.lease_epoch !== undefined) {
+      if (grant.checkout.lease_epoch === leaseEpoch) return;
+      fail('SCOPE_DENIED', 'Checkout lease_epoch is already bound for this session.');
+    }
+    grant.checkout = {
+      ...grant.checkout,
+      lease_epoch: leaseEpoch,
+    };
+    authority.scope_hash = this.leaseScope(grant);
+    this.store.event('local-owner', null, 'grant.checkout_lease_bound', {
+      grant_id: grantId,
+      session_id: sessionId,
+      checkout_id: grant.checkout.id,
+      lease_epoch: leaseEpoch,
+    });
   }
   assertSessionAuthority(grantId: string, sessionId: string): void {
     if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
@@ -1326,6 +1354,7 @@ export class Host {
       case 'swarm_switch_model':
       case 'swarm_cancel_turn':
       case 'swarm_kill':
+      case 'swarm_schedule':
       case 'swarm_overview_update':
       case 'swarm_land_plan':
       case 'swarm_land_execute':
@@ -1656,6 +1685,9 @@ export class Host {
                       profile.swarm_depth !== undefined
                         ? profile.swarm_depth
                         : (grant.swarm?.depth ?? null),
+                    ...(profile.swarm_auto_bootstrap !== undefined
+                      ? { swarm_auto_bootstrap: profile.swarm_auto_bootstrap }
+                      : {}),
                     memory_enabled: profile.memory_enabled ?? true,
                   };
                 })(),
@@ -1702,6 +1734,7 @@ export class Host {
         const listOptions = {
           pattern: args.pattern !== undefined ? String(args.pattern) : undefined,
           include_ignored: args.include_ignored === true,
+          sort_by: args.sort_by === 'mtime' ? ('mtime' as const) : ('path' as const),
         };
         const nodeAccess = canReadExternal(grant);
         return this.evidence(
@@ -1715,12 +1748,19 @@ export class Host {
       }
       case 'files_search': {
         const searchPath = String(args.path ?? '');
+        const outputMode: 'content' | 'files_with_matches' | 'count' =
+          args.output_mode === 'files_with_matches'
+            ? 'files_with_matches'
+            : args.output_mode === 'count'
+              ? 'count'
+              : 'content';
         const searchOptions = {
           path: searchPath,
           case_sensitive: args.case_sensitive !== false,
           regex: args.regex === true,
           glob: args.glob !== undefined ? String(args.glob) : undefined,
           context_lines: args.context_lines !== undefined ? Number(args.context_lines) : 0,
+          output_mode: outputMode,
           include_ignored: args.include_ignored === true,
           cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
         };

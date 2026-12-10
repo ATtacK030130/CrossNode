@@ -618,7 +618,11 @@ const BOARD_ATTENTION_KINDS = new Set([
   'system_fallback',
 ]);
 
-/** Pure Agent Board filter: hides owner directives (`sender_name === null && kind === 'directive'`) and applies attention/member/search filters. */
+/**
+ * Pure Agent Board filter: applies the attention/member/search filters. Owner directives
+ * (`sender_name === null && kind === 'directive'`) stay visible: the owner talks to members
+ * directly now, and every such message is mirrored on the board.
+ */
 export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
   messages: readonly M[],
   options: {
@@ -630,7 +634,6 @@ export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
   const member = options.member?.trim() || null;
   const q = options.query?.trim().toLowerCase() ?? '';
   return messages.filter((message) => {
-    if (message.sender_name === null && message.kind === 'directive') return false;
     if (options.mode === 'attention' && !BOARD_ATTENTION_KINDS.has(message.kind) && message.priority !== 'urgent') {
       return false;
     }
@@ -641,7 +644,11 @@ export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
     }
     if (q) {
       const seqStr = `#${message.seq}`;
-      const senderStr = message.sender_name ? `@${message.sender_name}`.toLowerCase() : 'system 系统';
+      const senderStr = message.sender_name
+        ? `@${message.sender_name}`.toLowerCase()
+        : message.kind === 'directive'
+          ? 'owner 你 you'
+          : 'system 系统';
       const mentionsStr = message.mentions.map((n) => `@${n}`).join(' ').toLowerCase();
       const pathsStr = (message.attested_evidence?.changed_paths ?? []).join(' ').toLowerCase();
       const haystack = `${seqStr} ${senderStr} ${mentionsStr} ${message.kind.toLowerCase()} ${message.body.toLowerCase()} ${pathsStr}`;
@@ -668,4 +675,67 @@ export function parseSwarmBoardBodyPrefix(body: string): { done: boolean; body: 
     body: body.slice(match[0].length),
   };
 }
+
+export interface DirectSwarmMemberRoute {
+  memberName: string;
+  memberState: string;
+  body: string;
+}
+
+/**
+ * Slice 1: detects a main-composer message addressed directly to one live Swarm worker
+ * (`@<member_name> <message>`), so it routes straight through `swarm.member_message`
+ * without waking the Coordinator to relay. Falls back to `null` when targeting
+ * `@coordinator`, `@all`, multiple members, or an empty body.
+ */
+export function parseDirectSwarmMemberMessage<
+  M extends { name: string; role: string; member_state: string },
+>(text: string, members: readonly M[]): DirectSwarmMemberRoute | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const activeMembers = members.filter(
+    (member) => member.member_state !== 'killed' && member.member_state !== 'killing',
+  );
+  const workers = activeMembers
+    .filter((member) => member.role !== 'coordinator' && member.name !== 'coordinator')
+    .sort((a, b) => b.name.length - a.name.length);
+  if (workers.length === 0) return null;
+
+  let matched: M | null = null;
+  let body = '';
+  for (const worker of workers) {
+    const pattern = new RegExp(
+      `^[@＠]${escapeRegExp(worker.name)}(?:[ \\t]*[:：,，][ \\t]*|[ \\t]+|[ \\t]*\\r?\\n+)([\\s\\S]+)$`,
+      'i',
+    );
+    const match = pattern.exec(trimmed);
+    if (match) {
+      matched = worker;
+      body = match[1].trim();
+      break;
+    }
+  }
+  if (!matched || !body) return null;
+
+  // If the body also mentions @all, @coordinator, or another active member, let Coordinator orchestrate.
+  const otherNames = [
+    'all',
+    'coordinator',
+    ...activeMembers.map((member) => member.name).filter((name) => name !== matched!.name),
+  ];
+  for (const other of otherNames) {
+    const otherRe = new RegExp(
+      `(^|[^A-Za-z0-9._%+-])[@＠]${escapeRegExp(other)}(?![A-Za-z0-9_-])`,
+      'i',
+    );
+    if (otherRe.test(body)) return null;
+  }
+
+  return {
+    memberName: matched.name,
+    memberState: matched.member_state,
+    body,
+  };
+}
+
 

@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { z } from 'zod';
 import { fail, id } from '../../contracts/src/index.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
+import { SwarmScheduleStore } from './schedules.ts';
 import {
   SWARM_COORDINATOR_NAME,
   SWARM_MAX_BODY_CHARS,
@@ -35,6 +36,7 @@ import {
   swarmSpawnInputSchema,
   swarmStatusSchema,
   swarmUpdateLandingPatchSchema,
+  swarmWakeLimitModeSchema,
   swarmWorkspaceModeSchema,
 } from './contracts.ts';
 import type {
@@ -63,6 +65,7 @@ import type {
   SwarmSpawnInput,
   SwarmStatus,
   SwarmUpdateLandingPatch,
+  SwarmWakeLimitMode,
   SwarmWatchdogState,
   SwarmWorktreeAction,
 } from './contracts.ts';
@@ -94,20 +97,26 @@ export function canManageSwarmMember(
 }
 
 export function computeSwarmBudgetSummary(
-  swarm: Pick<SwarmRecord, 'epoch' | 'epoch_wake_count' | 'epoch_wake_limit'>,
+  swarm: Pick<SwarmRecord, 'epoch' | 'epoch_wake_count' | 'epoch_wake_limit'> & {
+    wake_limit_mode?: SwarmWakeLimitMode;
+  },
 ): SwarmBudgetSummary {
+  const mode: SwarmWakeLimitMode = swarm.wake_limit_mode ?? 'adaptive';
+  const unlimited = mode === 'unlimited';
   const limit = Math.max(1, swarm.epoch_wake_limit);
   const count = Math.max(0, swarm.epoch_wake_count);
-  const remaining = Math.max(0, limit - count);
-  const ratio = count / limit;
+  const remaining = unlimited ? Math.max(1, limit) : Math.max(0, limit - count);
+  const ratio = unlimited ? 0 : count / limit;
   return {
     epoch: swarm.epoch,
     wake_count: count,
     wake_limit: limit,
+    wake_limit_mode: mode,
+    unlimited,
     remaining,
     utilization_ratio: ratio,
-    warning_80pct: ratio >= 0.8 && count < limit,
-    exhausted: count >= limit,
+    warning_80pct: unlimited ? false : ratio >= 0.8 && count < limit,
+    exhausted: unlimited ? false : count >= limit,
   };
 }
 
@@ -238,6 +247,7 @@ export interface SwarmCreateLandingResult {
 /** Durable SQLite domain store for Crossnode Swarm. Never spawns processes or issues grants. */
 export class SwarmStore {
   readonly db: DatabaseSync;
+  readonly schedules: SwarmScheduleStore;
   private readonly options: SwarmStoreOptions;
   private savepoint = 0;
 
@@ -260,6 +270,8 @@ export class SwarmStore {
         epoch INTEGER NOT NULL DEFAULT 1,
         epoch_wake_count INTEGER NOT NULL DEFAULT 0,
         epoch_wake_limit INTEGER NOT NULL,
+        wake_limit_mode TEXT NOT NULL DEFAULT 'adaptive',
+        bootstrap_grant_id TEXT,
         max_active_workers INTEGER NOT NULL DEFAULT 6,
         overview_json TEXT NOT NULL,
         board_head_seq INTEGER NOT NULL DEFAULT 0,
@@ -424,6 +436,21 @@ export class SwarmStore {
     this.migrateSwarmsConversationUniqueness();
     this.migrateSwarmMembersWakeCountedSeq();
     this.migrateSwarmMembersPendingModelSwitch();
+    this.migrateSwarmsBudgetAndBootstrap();
+    this.schedules = new SwarmScheduleStore(this.db);
+  }
+
+  private migrateSwarmsBudgetAndBootstrap(): void {
+    const columns = this.db
+      .prepare(`PRAGMA table_info(swarms)`)
+      .all()
+      .map((row) => asString(row.name));
+    if (!columns.includes('wake_limit_mode')) {
+      this.db.exec(`ALTER TABLE swarms ADD COLUMN wake_limit_mode TEXT NOT NULL DEFAULT 'adaptive';`);
+    }
+    if (!columns.includes('bootstrap_grant_id')) {
+      this.db.exec(`ALTER TABLE swarms ADD COLUMN bootstrap_grant_id TEXT;`);
+    }
   }
 
   private migrateSwarmMembersPendingModelSwitch(): void {
@@ -514,6 +541,11 @@ export class SwarmStore {
 
   private now(): string {
     return this.options.now?.() ?? new Date().toISOString();
+  }
+
+  private nowMs(): number {
+    const parsed = Date.parse(this.now());
+    return Number.isFinite(parsed) ? parsed : Date.now();
   }
 
   private nextId(prefix: string): string {
@@ -660,7 +692,8 @@ export class SwarmStore {
       }
 
       const now = this.now();
-      const initialWakeLimit = adaptiveEpochWakeLimit(0);
+      const wakeLimitMode: SwarmWakeLimitMode = parsed.wake_limit_mode ?? 'adaptive';
+      const initialWakeLimit = parsed.epoch_wake_limit ?? adaptiveEpochWakeLimit(0);
       const initialBody = parsed.initial_prompt || 'Please inspect the attached files.';
       const title = parsed.title ?? (parsed.initial_prompt ? null : 'Attached files');
       const goal =
@@ -677,9 +710,9 @@ export class SwarmStore {
           `INSERT INTO swarms (
             id, project_id, host_conversation_id, title, goal, status, attention_reason,
             permission_ceiling, write_ceiling_confirmed, base_oid, base_mode,
-            epoch, epoch_wake_count, epoch_wake_limit, max_active_workers,
-            overview_json, board_head_seq, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            epoch, epoch_wake_count, epoch_wake_limit, wake_limit_mode, bootstrap_grant_id,
+            max_active_workers, overview_json, board_head_seq, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           swarmId,
@@ -696,6 +729,8 @@ export class SwarmStore {
           1,
           0,
           initialWakeLimit,
+          wakeLimitMode,
+          null,
           parsed.max_active_workers,
           JSON.stringify(overview),
           0,
@@ -962,6 +997,7 @@ export class SwarmStore {
             .all(swarmId, limit);
     const recentMessages = recentRows.map((row) => this.mapBoardMessageRow(row));
     const landings = this.listLandings(swarmId);
+    const schedules = this.schedules.list(swarmId, { include_inactive: true });
     const watchdog = this.getWatchdogState(swarmId);
 
     const briefRows = this.db
@@ -1029,6 +1065,7 @@ export class SwarmStore {
       active_loop_edges: activeLoopEdges,
       recent_messages: recentMessages,
       landings,
+      schedules,
       watchdog,
       budget: computeSwarmBudgetSummary(swarm),
     };
@@ -1340,10 +1377,10 @@ export class SwarmStore {
       }
 
       const newActiveWorkers = this.countActiveWorkersInTx(swarmId);
-      const recalculatedLimit = Math.max(
-        swarm.epoch_wake_limit,
-        adaptiveEpochWakeLimit(newActiveWorkers),
-      );
+      const recalculatedLimit =
+        swarm.wake_limit_mode === 'adaptive'
+          ? Math.max(swarm.epoch_wake_limit, adaptiveEpochWakeLimit(newActiveWorkers))
+          : swarm.epoch_wake_limit;
       this.db
         .prepare(
           `UPDATE swarms
@@ -1561,6 +1598,7 @@ export class SwarmStore {
            WHERE swarm_id = ? AND name = ?`,
         )
         .run(now, swarmId, targetName);
+      this.schedules.deactivate(swarmId, 'member_killed', Date.parse(now) || this.nowMs(), targetName);
 
       const orphanedChildren = this.db
         .prepare(
@@ -1798,7 +1836,10 @@ export class SwarmStore {
       const swarm = this.getSwarm(swarmId);
       this.assertSwarmMutable(swarm);
       const activeWorkers = this.countActiveWorkersInTx(swarmId);
-      const nextLimit = adaptiveEpochWakeLimit(activeWorkers) + parsedExtra;
+      const nextLimit =
+        swarm.wake_limit_mode === 'adaptive'
+          ? adaptiveEpochWakeLimit(activeWorkers) + parsedExtra
+          : swarm.epoch_wake_limit + parsedExtra;
       const nextEpoch = swarm.epoch + 1;
       const nextStatus: SwarmStatus =
         swarm.status === 'needs_attention' &&
@@ -1885,6 +1926,86 @@ export class SwarmStore {
 
       return this.getSwarm(swarmId);
     });
+  }
+
+  setBudgetMode(
+    swarmId: string,
+    mode: SwarmWakeLimitMode,
+    fixedLimit?: number,
+  ): SwarmRecord {
+    id.parse(swarmId);
+    const parsedMode = swarmWakeLimitModeSchema.parse(mode);
+    const parsedFixed =
+      fixedLimit !== undefined ? z.number().int().min(1).max(10000).parse(fixedLimit) : undefined;
+
+    return this.transaction(() => {
+      const swarm = this.getSwarm(swarmId);
+      this.assertSwarmMutable(swarm);
+      const activeWorkers = this.countActiveWorkersInTx(swarmId);
+      const nextLimit =
+        parsedMode === 'fixed'
+          ? (parsedFixed ?? swarm.epoch_wake_limit)
+          : parsedMode === 'adaptive'
+            ? Math.max(swarm.epoch_wake_limit, adaptiveEpochWakeLimit(activeWorkers))
+            : swarm.epoch_wake_limit;
+      const shouldClearAttention =
+        swarm.status === 'needs_attention' &&
+        swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED' &&
+        (parsedMode === 'unlimited' || swarm.epoch_wake_count < nextLimit);
+
+      this.db
+        .prepare(
+          `UPDATE swarms
+           SET wake_limit_mode = ?,
+               epoch_wake_limit = ?,
+               status = ?,
+               attention_reason = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          parsedMode,
+          nextLimit,
+          shouldClearAttention ? 'active' : swarm.status,
+          shouldClearAttention ? null : swarm.attention_reason,
+          this.now(),
+          swarmId,
+        );
+      return this.getSwarm(swarmId);
+    });
+  }
+
+  setBootstrapGrantId(swarmId: string, grantId: string | null): SwarmRecord {
+    id.parse(swarmId);
+    if (grantId !== null) id.parse(grantId);
+    return this.transaction(() => {
+      this.getSwarm(swarmId);
+      this.db
+        .prepare('UPDATE swarms SET bootstrap_grant_id = ?, updated_at = ? WHERE id = ?')
+        .run(grantId, this.now(), swarmId);
+      return this.getSwarm(swarmId);
+    });
+  }
+
+  findSwarmByBootstrapGrantId(grantId: string): SwarmRecord | null {
+    id.parse(grantId);
+    const row = this.db
+      .prepare('SELECT * FROM swarms WHERE bootstrap_grant_id = ? LIMIT 1')
+      .get(grantId);
+    return row ? this.mapSwarmRow(row as SqlRow) : null;
+  }
+
+  findActiveSwarmForConversation(hostConversationId: string): SwarmRecord | null {
+    id.parse(hostConversationId);
+    const row = this.db
+      .prepare(
+        `SELECT * FROM swarms
+         WHERE host_conversation_id = ?
+           AND status IN ('active', 'paused', 'needs_attention')
+         LIMIT 1`,
+      )
+      .get(hostConversationId);
+    return row ? this.mapSwarmRow(row as SqlRow) : null;
   }
 
   incrementEpochWakeCount(swarmId: string, delta = 1): SwarmRecord {
@@ -1983,6 +2104,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(parsedReason, this.now(), swarmId);
+      this.schedules.pauseSwarm(swarmId, this.nowMs());
       return this.getSwarm(swarmId);
     });
   }
@@ -2002,6 +2124,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(parsedReason, this.now(), swarmId);
+      this.schedules.pauseSwarm(swarmId, this.nowMs());
       return this.getSwarm(swarmId);
     });
   }
@@ -2021,6 +2144,7 @@ export class SwarmStore {
            WHERE id = ?`,
         )
         .run(this.now(), swarmId);
+      this.schedules.resumeSwarm(swarmId, this.nowMs());
       if (options.open_new_epoch) {
         return this.openNewEpoch(swarmId, options.extra_budget);
       }
@@ -2065,6 +2189,7 @@ export class SwarmStore {
            WHERE swarm_id = ?`,
         )
         .run(now, swarm.id);
+      this.schedules.deactivate(swarm.id, 'swarm_closed', Date.parse(now) || this.nowMs());
 
       return this.getSwarm(swarm.id);
     });
@@ -3023,6 +3148,11 @@ export class SwarmStore {
       epoch: asNumber(row.epoch),
       epoch_wake_count: asNumber(row.epoch_wake_count),
       epoch_wake_limit: asNumber(row.epoch_wake_limit),
+      wake_limit_mode:
+        row.wake_limit_mode !== undefined && row.wake_limit_mode !== null
+          ? swarmWakeLimitModeSchema.parse(asString(row.wake_limit_mode))
+          : 'adaptive',
+      bootstrap_grant_id: asNullableString(row.bootstrap_grant_id),
       max_active_workers: asNumber(row.max_active_workers),
       overview: swarmOverviewSchema.parse(JSON.parse(asString(row.overview_json))),
       board_head_seq: asNumber(row.board_head_seq),

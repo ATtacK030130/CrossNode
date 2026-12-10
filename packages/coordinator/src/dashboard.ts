@@ -7,16 +7,26 @@ import { dashboardSpeedSchema, dashboardUpdateSchema } from '../../contracts/src
 import { normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
   DashboardSpeed,
   DashboardQuota,
   DashboardUpdate,
   DashboardSnapshot,
+  DashboardCacheGroup,
+  DashboardCacheReading,
 } from '../../contracts/src/dashboard.ts';
+import type { AutoCompactOption } from '../../agent-host/src/inference-options.ts';
+import {
+  estimateContextBreakdown,
+  type ContextBreakdownMemoryItem,
+  type ContextBreakdownToolItem,
+} from './context-breakdown.ts';
 import type { Conversations } from './conversations.ts';
 import type { TeamConversations } from './team-conversations.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
 import { dashboardProcedures } from './dashboard-contracts.ts';
 import { catalogProfileSchema, type CatalogProfile } from '../../agent-host/src/model-catalog.ts';
+import { catalogProfileRuntimeFields } from '../../agent-host/src/runtime-settings.ts';
 import { isClaudeSyntheticModel } from '../../agent-host/src/dashboard-claude.ts';
 import { repairClaudeDashboardSnapshots } from './dashboard-claude-history.ts';
 import { CodexSpeedHistory } from './dashboard-codex-history.ts';
@@ -38,6 +48,40 @@ interface Ports {
   profile: (id: string) => ReturnType<AgentProfiles['get']>;
   initialContext?: (id:string) => {phase:NonNullable<DashboardSnapshot['context_phase']>;identity:string;
     reading?:{context:DashboardContext;observed_at:string;model?:string}} | undefined;
+  contextBreakdownHints?: (input: {
+    project_id: string;
+    conversation_id: string | null;
+    session_id: string | null;
+    agent_profile_id: string | null;
+    provider: DashboardUpdate['provider'];
+    configured_auto_compact?: AutoCompactOption | null;
+    native_auto_compact?: DashboardContextBreakdown['auto_compact'];
+  }) => {
+    system_prompt_tokens?: number;
+    system_tools_tokens?: number;
+    mcp_tools?: ContextBreakdownToolItem[];
+    mcp_instructions_tokens?: number;
+    skills?: { total: number; included: number; tokens: number };
+    memory_files?: ContextBreakdownMemoryItem[];
+    auto_compact?: DashboardContextBreakdown['auto_compact'];
+  } | undefined;
+  swarmMembers?: (input: {
+    project_id: string;
+    conversation_id?: string;
+    swarm_id?: string;
+  }) => {
+    swarm_id: string;
+    project_id: string;
+    members: Array<{
+      member_name: string;
+      role: 'coordinator' | 'worker';
+      member_state: string;
+      agent_profile_id: string;
+      provider: string;
+      model: string | null;
+      session_id: string | null;
+    }>;
+  } | null;
 }
 const emptyContext = (): DashboardSnapshot['context'] => ({
   used_tokens: null,
@@ -144,7 +188,7 @@ export class Dashboard {
       model_requests: false,
       metric_details_in_model_context: false,
       event_transport: 'dashboard.events',
-      context_details: false,
+      context_details: true,
       independent_quota_read: true,
     };
   }
@@ -172,12 +216,17 @@ export class Dashboard {
       const row = this.db
         .prepare('SELECT status,agent_profile_json,request_json FROM agent_sessions WHERE id=?')
         .get(selected.session_id);
-      const frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+      let frozen: Record<string, any> | null = null;
+      let request: Record<string, any> = {};
+      try {
+        frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+        request = row?.request_json ? JSON.parse(String(row.request_json)) ?? {} : {};
+      } catch {
+        frozen = null; // A malformed snapshot falls back to the live profile below.
+      }
       if (frozen && (input.session_id || active.has(String(row?.status)))) {
-        const request = JSON.parse(String(row!.request_json));
-        const { swarm: _swarm, ...runtime } =
-          frozen.runtime && typeof frozen.runtime === 'object' ? frozen.runtime : {};
-        target = {
+        const runtime = catalogProfileRuntimeFields(frozen.runtime);
+        const frozenTarget = {
           id: profile.id,
           name: profile.name,
           provider: frozen.provider,
@@ -187,7 +236,10 @@ export class Dashboard {
           model: request.model ?? frozen.model ?? undefined,
           ...runtime,
         };
-        return catalogProfileSchema.parse(target);
+        // A session snapshot carrying a field this catalog schema does not know (a newer
+        // session-only control) must never fail the whole dashboard read mid-turn.
+        const parsed = catalogProfileSchema.safeParse(frozenTarget);
+        if (parsed.success) return parsed.data;
       }
     }
     if (input.conversation_id) {
@@ -212,11 +264,12 @@ export class Dashboard {
       if (options?.model_provider !== undefined)
         target.model_provider = options.model_provider ?? undefined;
     }
-    return catalogProfileSchema.parse(target);
+    const parsed = catalogProfileSchema.safeParse(target);
+    return parsed.success ? parsed.data : null;
   }
   emptyProfileSnapshot(
     input: z.infer<(typeof dashboardProcedures)['dashboard.profile_quota']>,
-  ): { profile: CatalogProfile; snapshot: DashboardSnapshot } {
+  ): { profile: CatalogProfile | null; snapshot: DashboardSnapshot } {
     this.ports.project(input.project_id);
     const profile = this.ports.profile(input.agent_profile_id);
     const {
@@ -226,7 +279,8 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    const catalogProfile = catalogProfileSchema.parse(definition);
+    const parsedProfile = catalogProfileSchema.safeParse(definition);
+    const catalogProfile = parsedProfile.success ? parsedProfile.data : null;
     const snapshot: DashboardSnapshot = {
       schema_version: 1,
       project_id: input.project_id,
@@ -251,8 +305,18 @@ export class Dashboard {
       )
       .get(id);
     if (!row) fail('NOT_FOUND', 'Session not found.');
-    const request = JSON.parse(String(row.request_json));
-    const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    let request: Record<string, any> = {};
+    let profile: Record<string, any> | null = null;
+    try {
+      request = JSON.parse(String(row.request_json)) ?? {};
+    } catch {
+      request = {};
+    }
+    try {
+      profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    } catch {
+      profile = null;
+    }
     return {
       id,
       project_id: String(row.project_id),
@@ -525,6 +589,122 @@ export class Dashboard {
     return result;
   }
   /**
+   * Sessions of the selected continuous native context, newest first: the conversation's resume
+   * chain until a context reset, fork, compaction, or a provider/profile/model change. Without a
+   * conversation, sessions sharing the selected native session ID stand in for the chain.
+   */
+  private cacheLineage(conversationId: string | null, session: ReturnType<Dashboard['session']>): string[] {
+    const limit = 400;
+    if (!conversationId) {
+      if (!session.native_session_id) return [session.id];
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM agent_sessions WHERE project_id=? AND node_id=? AND provider=? AND native_session_id=?
+          ORDER BY rowid DESC LIMIT ?`,
+        )
+        .all(session.project_id, session.node_id, session.provider, session.native_session_id, limit)
+        .map((row) => String(row.id));
+      return rows.includes(session.id) ? [session.id, ...rows.filter((id) => id !== session.id)] : [session.id];
+    }
+    const lineage = [session.id];
+    const turnStmt = this.db.prepare(
+      'SELECT parent_session_id,context_reset,context_json,kind FROM conversation_turns WHERE id=? AND conversation_id=?',
+    );
+    const sessionStmt = this.db.prepare(
+      'SELECT provider,node_id,native_session_id,request_json,agent_profile_json FROM agent_sessions WHERE id=?',
+    );
+    const resumeParent = (turnId: string): string | undefined => {
+      const turn = turnStmt.get(turnId, conversationId);
+      if (!turn || Boolean(turn.context_reset) || turn.kind === 'compact') return undefined;
+      try {
+        const context = turn.context_json ? JSON.parse(String(turn.context_json)) : null;
+        if (!context || context.fork_from || typeof context.resume_from !== 'string') return undefined;
+        return context.resume_from === turn.parent_session_id ? context.resume_from : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    let cursor = resumeParent(session.id);
+    while (cursor && lineage.length < limit && !lineage.includes(cursor)) {
+      const parent = sessionStmt.get(cursor);
+      if (!parent) break;
+      try {
+        const request = JSON.parse(String(parent.request_json));
+        const frozen = parent.agent_profile_json ? JSON.parse(String(parent.agent_profile_json)) : null;
+        const profileId = frozen?.profile_id ?? request.agent_profile_id ?? null;
+        const model = request.model ?? frozen?.model ?? frozen?.runtime?.model ?? null;
+        if (
+          String(parent.provider) !== session.provider ||
+          String(parent.node_id) !== session.node_id ||
+          profileId !== session.profile_id ||
+          model !== session.model ||
+          (session.native_session_id && parent.native_session_id &&
+            String(parent.native_session_id) !== session.native_session_id)
+        )
+          break;
+      } catch {
+        break;
+      }
+      const parentTurn = turnStmt.get(cursor, conversationId);
+      // A compaction rebuilds the cached prefix: its own turn and older ones are another context.
+      if (!parentTurn || parentTurn.kind === 'compact') break;
+      lineage.push(cursor);
+      cursor = resumeParent(cursor);
+    }
+    return lineage;
+  }
+
+  /** Prompt-cache hit rate from recorded token usage; never calls a provider. */
+  private cacheReading(conversationId: string | null, session: ReturnType<Dashboard['session']>,
+    modelChanged: boolean): DashboardCacheReading {
+    const group = (input = 0, read = 0, write = 0, calls = 0): DashboardCacheGroup => {
+      const total = input + read + write;
+      return {
+        hit_rate_percent: total > 0 ? Math.round((read / total) * 1000) / 10 : null,
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        input_tokens: input,
+        calls,
+      };
+    };
+    const empty: DashboardCacheReading = { last_turn: group(), session: group(), observed_at: null, stale: false };
+    // The next turn runs on another model; the earlier model's cache says nothing about it.
+    if (modelChanged) return { ...empty, stale: true };
+    let lineage: string[];
+    try {
+      lineage = this.cacheLineage(conversationId, session);
+    } catch {
+      lineage = [session.id]; // A malformed lineage record is a hard boundary.
+    }
+    let rows: Record<string, unknown>[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT session_id,SUM(input_tokens) i,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w,
+          SUM(calls) c,MAX(observed_at) o FROM token_usage_entries
+          WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id`,
+        )
+        .all(JSON.stringify(lineage));
+    } catch {
+      return empty; // Minimal databases without the usage ledger.
+    }
+    const bySession = new Map(rows.map((row) => [String(row.session_id), row]));
+    const latestId = lineage.find((id) => bySession.has(id));
+    if (!latestId) return empty;
+    let i = 0, r = 0, w = 0, c = 0;
+    for (const row of bySession.values()) {
+      i += Number(row.i ?? 0); r += Number(row.r ?? 0); w += Number(row.w ?? 0); c += Number(row.c ?? 0);
+    }
+    const latest = bySession.get(latestId)!;
+    return {
+      last_turn: group(Number(latest.i ?? 0), Number(latest.r ?? 0), Number(latest.w ?? 0), Number(latest.c ?? 0)),
+      session: group(i, r, w, c),
+      observed_at: latest.o ? String(latest.o) : null,
+      stale: latestId !== session.id,
+    };
+  }
+
+  /**
    * Call samples of the nearest earlier turn of the same conversation, or of the same team member.
    * An earlier turn on another model ends the curve: its speeds are not comparable.
    */
@@ -634,7 +814,15 @@ export class Dashboard {
         const inheritedWindow = update.context.window_tokens === null && update.context.reason !== 'model_changed'
           ? previous?.value.window_tokens ?? null : null;
         const window = update.context.window_tokens ?? inheritedWindow;
+        const preservedBreakdown =
+          update.context.breakdown ??
+          (usable &&
+          update.context.reason !== 'model_changed' &&
+          !compactedContext(update.context.reason)
+            ? previous?.value.breakdown
+            : undefined);
         state.context = sample({ ...update.context, window_tokens: window,
+          ...(preservedBreakdown ? { breakdown: preservedBreakdown } : {}),
           ...(!usable && update.context.reason !== 'model_changed' && !compactedContext(update.context.reason) &&
             compactedContext(previous?.value.reason) ? { reason: previous!.value.reason } : {}),
           used_percent: update.context.used_tokens !== null && window !== null
@@ -762,8 +950,42 @@ export class Dashboard {
     let expectedModel: string | null | undefined;
     let conversation: ReturnType<Conversations['get']> | undefined;
     let teamConversation: ReturnType<TeamConversations['get']> | undefined;
+    let swarmId: string | null = null;
+    let swarmMemberName: string | null = null;
+    let swarmWorkerSelected = false;
     const members: DashboardSnapshot['members'] = [];
-    if (input.conversation_id) {
+    if (input.swarm_id) {
+      const swarmInfo = this.ports.swarmMembers?.({
+        project_id: input.project_id,
+        swarm_id: input.swarm_id,
+      });
+      if (!swarmInfo) fail('NOT_FOUND', 'Swarm not found.');
+      if (swarmInfo.project_id !== input.project_id)
+        fail('SCOPE_DENIED', 'Swarm belongs to another project.');
+      const chosenName = input.swarm_member_name!;
+      const chosen = swarmInfo.members.find((m) => m.member_name === chosenName);
+      if (!chosen) fail('NOT_FOUND', `Swarm member @${chosenName} not found.`);
+      swarmId = swarmInfo.swarm_id;
+      swarmMemberName = chosen.member_name;
+      swarmWorkerSelected = chosen.role === 'worker';
+      for (const m of swarmInfo.members) {
+        if (m.member_state === 'killed' && m.member_name !== chosen.member_name) continue;
+        members.push({
+          agent_profile_id: m.agent_profile_id,
+          name: m.member_name,
+          provider: m.provider,
+          session_id: m.session_id,
+          selected: m.member_name === chosen.member_name,
+          swarm_member_name: m.member_name,
+          role: m.role,
+          member_state: m.member_state,
+          model: m.model,
+        });
+      }
+      sessionId = chosen.session_id;
+      profileId = chosen.agent_profile_id;
+      expectedModel = chosen.model ?? null;
+    } else if (input.conversation_id) {
       const chat = this.ports.conversation(input.conversation_id);
       conversation = chat;
       if (chat.project_id !== input.project_id)
@@ -772,6 +994,42 @@ export class Dashboard {
       profileId = chat.agent_profile_id;
       expectedModel =
         chat.runtime_options.model ?? chat.agent_profile?.model ?? null;
+      const swarmInfo = this.ports.swarmMembers?.({
+        project_id: input.project_id,
+        conversation_id: input.conversation_id,
+      });
+      if (swarmInfo && swarmInfo.members.length > 0) {
+        swarmId = swarmInfo.swarm_id;
+        const requestedName = input.swarm_member_name ?? 'coordinator';
+        const chosen =
+          swarmInfo.members.find((m) => m.member_name === requestedName) ??
+          (input.swarm_member_name
+            ? fail('NOT_FOUND', `Swarm member @${input.swarm_member_name} not found.`)
+            : swarmInfo.members[0]);
+        swarmMemberName = chosen.member_name;
+        swarmWorkerSelected = chosen.role === 'worker';
+        for (const m of swarmInfo.members) {
+          if (m.member_state === 'killed' && m.member_name !== chosen.member_name) continue;
+          const resolvedSession =
+            m.role === 'coordinator' ? (m.session_id ?? sessionId) : m.session_id;
+          members.push({
+            agent_profile_id: m.agent_profile_id,
+            name: m.member_name,
+            provider: m.provider,
+            session_id: resolvedSession,
+            selected: m.member_name === chosen.member_name,
+            swarm_member_name: m.member_name,
+            role: m.role,
+            member_state: m.member_state,
+            model: m.model,
+          });
+        }
+        if (swarmWorkerSelected) {
+          sessionId = chosen.session_id;
+          profileId = chosen.agent_profile_id;
+          expectedModel = chosen.model ?? null;
+        }
+      }
     } else if (input.team_conversation_id) {
       const chat = this.ports.teamConversation(input.team_conversation_id);
       teamConversation = chat;
@@ -835,6 +1093,7 @@ export class Dashboard {
       project_id: input.project_id,
       conversation_id: input.conversation_id ?? null,
       team_conversation_id: input.team_conversation_id ?? null,
+      ...(swarmId ? { swarm_id: swarmId, swarm_member_name: swarmMemberName } : {}),
       session_id: sessionId,
       agent_profile_id: profileId,
       provider,
@@ -845,7 +1104,7 @@ export class Dashboard {
       speed: emptySpeed(),
       quota: emptyQuota(),
     };
-    if(input.conversation_id&&!session&&provider==='claude'){
+    if(input.conversation_id&&!swarmWorkerSelected&&!session&&provider==='claude'){
       const initial=this.ports.initialContext?.(input.conversation_id);
       // An uninitialized empty chat has its own identity as well. Returning to
       // it after discarding a process must clear any retained initial reading.
@@ -898,7 +1157,7 @@ export class Dashboard {
       snapshot.speed = emptySpeed();
       snapshot.model = expectedModel ?? null;
     }
-    if (input.conversation_id && session) {
+    if (input.conversation_id && !swarmWorkerSelected && session) {
       const explicitContextBoundary = ['model_changed'].includes(
         snapshot.context.reason ?? '',
       );
@@ -947,6 +1206,11 @@ export class Dashboard {
       if (collectCodexSamples && snapshot.speed.samples?.length && continuity.samples?.length)
         snapshot.speed.samples = joinSpeedSamples(continuity.samples, snapshot.speed.samples);
     }
+    if (session) {
+      const lineageConversation =
+        input.conversation_id && !swarmWorkerSelected ? input.conversation_id : null;
+      snapshot.cache = this.cacheReading(lineageConversation, session, modelChanged);
+    }
     let quota = stored.quota;
     if (stored.quota_key) {
       const shared = this.db
@@ -967,6 +1231,38 @@ export class Dashboard {
           now - Math.min(Date.parse(quota.received_at), Date.parse(quota.observed_at)) > 120000,
         shared: !!stored.quota_key,
       };
+    }
+    if (provider && snapshot.context.used_tokens !== null && snapshot.context.quality !== 'unavailable') {
+      const hints = this.ports.contextBreakdownHints?.({
+        project_id: input.project_id,
+        conversation_id: input.conversation_id ?? null,
+        session_id: sessionId,
+        agent_profile_id: profileId,
+        provider,
+        configured_auto_compact: conversation?.runtime_options.auto_compact ?? null,
+        native_auto_compact: snapshot.context.breakdown?.auto_compact,
+      });
+      if (snapshot.context.breakdown) {
+        if (hints?.auto_compact) {
+          snapshot.context = {
+            ...snapshot.context,
+            breakdown: {
+              ...snapshot.context.breakdown,
+              auto_compact: hints.auto_compact,
+            },
+          };
+        }
+      } else {
+        snapshot.context = {
+          ...snapshot.context,
+          breakdown: estimateContextBreakdown({
+            provider,
+            used_tokens: snapshot.context.used_tokens,
+            window_tokens: snapshot.context.window_tokens,
+            ...(hints ?? {}),
+          }),
+        };
+      }
     }
     this.snapshotContext.set(snapshot, {
       ...(conversation ? { conversation } : {}),

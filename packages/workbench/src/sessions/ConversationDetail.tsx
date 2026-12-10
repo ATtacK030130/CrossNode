@@ -19,8 +19,10 @@ import { takeBootstrapConversationField } from '../lib-bootstrap.ts';
 import { StartupStage } from '../ui-boot-stage.tsx';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { SessionEvent } from '../../../client/src/index.ts';
-import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, type Data, type Intent } from '../lib-api.ts';
+import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, toApiError, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
+import { useContextDisplayPref } from '../lib-context-display-pref.ts';
+import { clearStageAnnotationDraft, useDocumentStageState } from '../lib-document-stage.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { sameSnapshot, useLiveResource } from '../lib-live-resource.ts';
 import {
@@ -75,6 +77,7 @@ import {
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
   mergeCallSeatsIntoSwarmInput,
+  parseDirectSwarmMemberMessage,
   resolveTurnSentMentions,
   shouldHideSwarmUserBubble,
   turnSwarmMeta,
@@ -294,6 +297,7 @@ export function ConversationDetail({
   onNew?: () => void;
 }) {
   const chatLocale = useChatLocale();
+  const documentStage = useDocumentStageState();
   const { go, projectTick: appProjectTick, systemTick: appSystemTick } = useApp();
   const browserTools = useTaskBrowserTools();
   const titlebarSlots = useTitlebarSlots();
@@ -408,6 +412,17 @@ export function ConversationDetail({
     swarmHostId ? `swarm-inline-status:${swarmHostId}` : null,
     (signal) => read('swarm.snapshot', { swarm_id: swarmHostId!, recent_messages_limit: 0 }, signal),
   );
+  // True even when the Swarm coordinator is running a background (e.g. watchdog) turn that
+  // was not attached to `conversation_turns`, preventing false idle / `new_context` collisions.
+  const swarmCoordinatorBusy = useMemo(() => {
+    if (!swarmLiveForMainChat) return false;
+    const coord = swarmStatusSnapshot.data?.members.find((m) => m.role === 'coordinator');
+    return (
+      coord?.member_state === 'working' ||
+      coord?.member_state === 'queued' ||
+      coord?.member_state === 'spawning'
+    );
+  }, [swarmLiveForMainChat, swarmStatusSnapshot.data]);
   const reloadSwarmStatus = useCoalesced(() => swarmStatusSnapshot.reload(), 280);
   useOnChange(() => {
     if (swarmHostId) reloadSwarmStatus();
@@ -708,25 +723,26 @@ export function ConversationDetail({
     attachmentIds: string[] = [],
     busyKey = 'swarm-start',
   ) => {
+    // Hoisted so the explicit fresh-context opt-in reaches the backend even before the client types catch up.
+    const params = {
+      project_id: project.id,
+      host_conversation_id: conversationId,
+      prompt: text,
+      ...(attachmentIds.length
+        ? { attachments: attachmentIds.map((artifact_id) => ({ artifact_id })) }
+        : {}),
+      permission_ceiling: ceiling,
+      authorized_slots: slots,
+      idempotency_key: newId('swstart'),
+      ...(newContext ? { new_context: true } : {}),
+    };
     const started = await swarmAction.run(busyKey, () =>
-      mutate(
-        'swarm.start',
-        {
-          project_id: project.id,
-          host_conversation_id: conversationId,
-          prompt: text,
-          ...(attachmentIds.length
-            ? { attachments: attachmentIds.map((artifact_id) => ({ artifact_id })) }
-            : {}),
-          permission_ceiling: ceiling,
-          authorized_slots: slots,
-          idempotency_key: newId('swstart'),
-        },
-        tr('启动协作编队', 'Start swarm'),
-        { project_id: project.id },
-      ),
+      mutate('swarm.start', params, tr('启动协作编队', 'Start swarm'), { project_id: project.id }),
     );
     if (!started) return false;
+    // The opt-in is consumed by this start; the host conversation keeps its own continuation state.
+    setNewContext(false);
+    setContextUnavailableCode(undefined);
     conversationSwarm.reload();
     reloadForSwarm();
     openSwarmPanel?.();
@@ -1072,6 +1088,26 @@ export function ConversationDetail({
     /** Collaborator capsules written in this message, shown before their calls are listed. */
     calls?: CallSegmentSource[];
   } | null>(null);
+  // Mid-turn Swarm messages and queued board deliveries render immediately in the chat stream
+  // (Claude Code style) so sent messages never appear swallowed while waiting for the agent to read.
+  const [pendingSwarmMessages, setPendingSwarmMessages] = useState<Array<{
+    id: string;
+    conversationId: string;
+    text: string;
+    attachments: ChatAttachment[];
+    attachmentCount: number;
+    at: string;
+    mode: 'auto' | 'steer' | 'queue' | 'direct';
+    targetMember?: string;
+    status: 'sending' | 'queued_on_board' | 'coordinator_unavailable' | 'delivered_direct';
+    boardSeq?: number | null;
+    note?: string;
+  }>>([]);
+  useEffect(() => {
+    setPendingSwarmMessages((prev) =>
+      prev.filter((item) => item.conversationId === conversationId),
+    );
+  }, [conversationId]);
   const [acknowledgedSubmission, setAcknowledgedSubmission] = useState<{
     id: string;
     text: string;
@@ -1230,6 +1266,34 @@ export function ConversationDetail({
     if (pendingSend?.turnId && turns.some((turn) => turn.id === pendingSend.turnId))
       setPendingSend(null);
   }, [turns, pendingSend]);
+  useEffect(() => {
+    if (!pendingSwarmMessages.length) return;
+    setPendingSwarmMessages((prev) => {
+      const next = prev.filter((item) => {
+        if (item.conversationId !== conversationId) return false;
+        if (item.status === 'delivered_direct') return true;
+        const itemMs = Date.parse(item.at) - 2000;
+        const matchedTurn = turns.some((turn) => {
+          const turnMs = Date.parse(turn.created_at);
+          if (Number.isFinite(turnMs) && Number.isFinite(itemMs) && turnMs < itemMs) return false;
+          const turnMeta = turnSwarmMeta(turn) as unknown as { board_to_seq?: number } | null;
+          if (
+            typeof item.boardSeq === 'number' &&
+            turnMeta &&
+            typeof turnMeta.board_to_seq === 'number' &&
+            turnMeta.board_to_seq >= item.boardSeq
+          ) {
+            return true;
+          }
+          const tText = (turn.text ?? '').trim();
+          const iText = item.text.trim();
+          return Boolean(iText && tText && (tText === iText || tText.includes(iText)));
+        });
+        return !matchedTurn;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [turns, conversationId, pendingSwarmMessages.length]);
   // Use Host-computed extension changes (including skipped unready extensions) directly so
   // compaction turns, unstarted failed turns, edit forks, and pagination stay exact.
   const extensionChangesByTurn = useMemo(() => {
@@ -2242,6 +2306,10 @@ export function ConversationDetail({
     },
     [lockActiveTurnNav, resolveTurnNavElement],
   );
+  // These hooks must stay above the early returns below, or they would run conditionally.
+  const contextDisplayPref = useContextDisplayPref();
+  const [queuedEditRequest, setQueuedEditRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [composerSeedNonce, setComposerSeedNonce] = useState(0);
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
@@ -2418,6 +2486,37 @@ export function ConversationDetail({
                 permissionIntents.length
               ? tr('请先核对尚未确认的操作。', 'Reconcile unconfirmed operations first.')
               : null;
+  /** /btw, /swarm and /rename stay usable while a reply runs; only hard blockers grey them out. */
+  const commandBlockReason = unavailable
+    ? tr('Agent 档案不可用。', 'Agent profile unavailable.')
+    : unresolved ||
+        versionIntents.length ||
+        action.error?.uncertain ||
+        quick.error?.uncertain ||
+        permissionIntents.length
+      ? tr('请先核对尚未确认的操作。', 'Reconcile unconfirmed operations first.')
+      : null;
+  /** A Swarm may start while a turn runs; an unconfirmed host result needs an explicit fresh-context opt-in. */
+  const swarmCommandAllowed =
+    c.status !== 'unknown' ||
+    newContext ||
+    c.context_recovery?.available === true ||
+    // Messaging an already running Swarm never resumes the host's unconfirmed turn.
+    swarmHostOpen;
+  /** Put a draft back into the composer without losing what the owner already typed. */
+  const returnToComposer = (text: string) => {
+    const mainDraftKey = 'conversation:' + c.id;
+    const existing = readComposerDraft(project.id, mainDraftKey);
+    seedComposerDraft(project.id, mainDraftKey, existing.trim() ? existing + '\n' + text : text);
+    setComposerSeedNonce((current) => current + 1);
+  };
+  /** Empty composer + ArrowUp: reopen the newest message that has not left the queue. */
+  const editLastQueued = () => {
+    const last = [...(interjectionRecords ?? [])]
+      .reverse()
+      .find((item) => item.status === 'queued' || item.status === 'paused');
+    if (last) setQueuedEditRequest({ id: last.id, nonce: Date.now() });
+  };
   const renderInterjections = (items: Data<'conversations.interjections'>, compact = false) => (
     <ConversationInterjections
       items={items}
@@ -2426,6 +2525,7 @@ export function ConversationDetail({
       provider={c.agent_profile?.provider}
       busyId={interjectionAction.busy}
       disabled={unavailable || !!versionAction.busy}
+      editRequest={compact ? queuedEditRequest : null}
       onReload={() => interjections.reload(true)}
       onCancel={(id) =>
         void interjectionAction.run(id + ':cancel', async () => {
@@ -2449,12 +2549,96 @@ export function ConversationDetail({
           refresh();
         })
       }
+      onSendNow={(id) =>
+        void interjectionAction.run(id + ':send-now', async () => {
+          await mutate(
+            'conversations.interjection.send_now',
+            { conversation_id: c.id, id, interrupt_if_unsteerable: true },
+            tr('立即插队', 'Send now'),
+            { project_id: project.id },
+          );
+          refresh();
+        })
+      }
+      onPause={async (id): Promise<'ok' | 'busy' | 'failed'> => {
+        // BUSY means the message already left the queue; the queue row says so and hands the text back.
+        let busy = false;
+        const paused = await interjectionAction.run(id + ':pause', async () => {
+          try {
+            await mutate(
+              'conversations.interjection.pause',
+              { conversation_id: c.id, id },
+              tr('锁定排队消息', 'Lock queued message'),
+              { project_id: project.id },
+            );
+            return true;
+          } catch (error) {
+            if (toApiError(error).code === 'BUSY') {
+              busy = true;
+              return false;
+            }
+            throw error;
+          }
+        });
+        refresh();
+        if (busy) return 'busy';
+        return paused ? 'ok' : 'failed';
+      }}
+      onEdit={async (input): Promise<'ok' | 'busy' | 'failed'> => {
+        let busy = false;
+        const saved = await interjectionAction.run(input.id + ':edit', async () => {
+          try {
+            await mutate(
+              'conversations.interjection.edit',
+              {
+                conversation_id: c.id,
+                id: input.id,
+                text: input.text,
+                ...(input.removeAttachmentIds.length
+                  ? { remove_attachment_ids: input.removeAttachmentIds }
+                  : {}),
+                // Keep paused until send_now runs so the scheduler cannot dispatch in between and cause BUSY.
+                resume: input.sendNow ? false : input.resume,
+              },
+              tr('更新排队消息', 'Update queued message'),
+              { project_id: project.id },
+            );
+            if (input.sendNow) {
+              try {
+                await mutate(
+                  'conversations.interjection.send_now',
+                  { conversation_id: c.id, id: input.id, interrupt_if_unsteerable: true },
+                  tr('立即插队', 'Send now'),
+                  { project_id: project.id },
+                );
+              } catch (sendError) {
+                // If already dispatched concurrently after edit succeeded, treat as delivered without duplicating.
+                if (toApiError(sendError).code !== 'BUSY') throw sendError;
+              }
+            }
+            return true;
+          } catch (error) {
+            if (toApiError(error).code === 'BUSY') {
+              busy = true;
+              return false;
+            }
+            throw error;
+          }
+        });
+        refresh();
+        if (busy) return 'busy';
+        return saved ? 'ok' : 'failed';
+      }}
+      onReturnToComposer={returnToComposer}
     />
   );
   const callList = calls.data?.calls ?? [];
   const audience = audienceMembers(calls.data?.seats ?? [], callList, availableProfiles, readCalls, openCall?.seatId);
   const openSeat = openCall ? calls.data?.seats.find((seat) => seat.id === openCall.seatId) : undefined;
   const panelMember = openSeat ? audienceMember(openSeat, callList, availableProfiles, readCalls) : null;
+  // The document stage hosts a file for this conversation: keep the call panel out of its way and
+  // tell the agent which file the user is co-editing.
+  const stageOpenHere = documentStage.open && documentStage.conversationId === c.id;
   const panelCalls = panelMember ? callList.filter((run) => run.seat_id === panelMember.seat.id) : [];
   const panelLast = panelCalls.at(-1);
   const callProfile = (seat: AudienceMember['seat']) =>
@@ -2525,7 +2709,7 @@ export function ConversationDetail({
     onDismiss: dismissFromAudience,
     onOpenCall: () => setCallPickerOpen(true),
     theme: audienceTheme(c.agent_profile?.provider),
-    reserveExtra: panelMember && panelDocked ? CALL_PANEL_WIDTH : 0,
+    reserveExtra: panelMember && panelDocked && !stageOpenHere ? CALL_PANEL_WIDTH : 0,
   };
   /**
    * Sends each capsule's own text to its agent; each runs in its own sidecar. `messageTurnId` names
@@ -2719,6 +2903,48 @@ export function ConversationDetail({
     if (!sent) {
       setPendingSend((current) => (current?.key === pendingKey ? null : current));
       return false;
+    }
+    const swarmDelivery = (sent as {
+      swarm_delivery?: {
+        status?: 'dispatched' | 'queued_on_board' | 'coordinator_unavailable';
+        board_seq?: number | null;
+        coordinator_state?: string;
+        message?: string;
+      };
+    }).swarm_delivery;
+    if (
+      swarmDelivery &&
+      (swarmDelivery.status === 'queued_on_board' ||
+        swarmDelivery.status === 'coordinator_unavailable')
+    ) {
+      const deliveryStatus: 'queued_on_board' | 'coordinator_unavailable' =
+        swarmDelivery.status === 'coordinator_unavailable'
+          ? 'coordinator_unavailable'
+          : 'queued_on_board';
+      setPendingSend((current) => (current?.key === pendingKey ? null : current));
+      setPendingSwarmMessages((prev) => [
+        ...prev,
+        {
+          id: newId('swbub'),
+          conversationId: target.id,
+          text,
+          attachments: sentAttachments ?? [],
+          attachmentCount: attachmentIds.length,
+          at: new Date().toISOString(),
+          mode: 'auto',
+          status: deliveryStatus,
+          boardSeq: swarmDelivery.board_seq ?? null,
+          note: swarmDelivery.message,
+        },
+      ]);
+      if (deliveryStatus === 'coordinator_unavailable' && swarmDelivery.message) {
+        toast(swarmDelivery.message, 'bad');
+      }
+      setConfirmedVersion(sent.conversation);
+      setNewContext(false);
+      stayAtBottom.current = true;
+      refresh();
+      return true;
     }
     setConfirmedVersion(sent.conversation);
     setOptimisticActive(sent.conversation.active_session_id);
@@ -3707,6 +3933,110 @@ export function ConversationDetail({
                 />
               </div>
             ) : null}
+            {pendingSwarmMessages
+              .filter((item) => item.conversationId === c.id)
+              .map((item) => (
+                <div className="chat-turn" key={item.id} data-pending-swarm-message="1">
+                  <ChatMessage
+                    role="user"
+                    text={item.text}
+                    agentName={agentName}
+                    provider={c.agent_profile?.provider}
+                    at={clock(item.at)}
+                    slashCommands={nativeControls.data?.slash_commands}
+                    attachments={
+                      item.attachments.length ? (
+                        <MessageAttachments projectId={project.id} attachments={item.attachments} />
+                      ) : undefined
+                    }
+                  >
+                    {!item.attachments.length && item.attachmentCount ? (
+                      <span className="tag msg-tag">
+                        {item.attachmentCount +
+                          tr(' 个附件', item.attachmentCount === 1 ? ' attachment' : ' attachments')}
+                      </span>
+                    ) : null}
+                    <div
+                      className="chat-queued-bubble-state"
+                      data-tone={
+                        item.status === 'coordinator_unavailable'
+                          ? 'warn'
+                          : item.status === 'sending'
+                            ? 'live'
+                            : undefined
+                      }
+                      role="status"
+                    >
+                      <i className="chat-queued-bubble-dot" aria-hidden="true" />
+                      <span>
+                        {item.note ??
+                          (item.status === 'sending'
+                            ? tr('正在投递到 Swarm 看板…', 'Delivering to Swarm board…')
+                            : item.status === 'delivered_direct'
+                              ? tr(
+                                  `已直达 @${item.targetMember ?? 'worker'}（同步写入看板）`,
+                                  `Sent directly to @${item.targetMember ?? 'worker'} (mirrored on board)`,
+                                )
+                              : item.status === 'coordinator_unavailable'
+                                ? tr(
+                                    '已写入蜂群看板，但主控当前状态异常，尚未立即开启新轮次',
+                                    'Queued on Swarm board, but the coordinator is currently unavailable',
+                                  )
+                                : item.mode === 'steer'
+                                  ? tr(
+                                      '已发送立即插队 · 主控将在中断/安全点立即读取',
+                                      'Immediate steer sent · coordinator will read it right away',
+                                    )
+                                  : tr(
+                                      '已投递看板排队 · 主控将在合适时机读取',
+                                      'Queued on board · coordinator will read it when ready',
+                                    ))}
+                      </span>
+                      {item.status === 'coordinator_unavailable' && openSwarmPanel ? (
+                        <button
+                          type="button"
+                          className="chat-queued-bubble-link"
+                          onClick={() => openSwarmPanel()}
+                        >
+                          {tr('打开 Swarm 面板', 'Open Swarm panel')}
+                        </button>
+                      ) : null}
+                    </div>
+                  </ChatMessage>
+                </div>
+              ))}
+            {queuedInterjections.map((item) => (
+              <div className="chat-turn" key={'q-' + item.id} data-queued-interjection-bubble="1">
+                <ChatMessage
+                  role="user"
+                  text={item.text}
+                  agentName={agentName}
+                  provider={c.agent_profile?.provider}
+                  at={clock(item.created_at)}
+                  slashCommands={nativeControls.data?.slash_commands}
+                  attachments={
+                    item.attachments.length ? (
+                      <MessageAttachments projectId={project.id} attachments={item.attachments} />
+                    ) : undefined
+                  }
+                >
+                  <div
+                    className="chat-queued-bubble-state"
+                    data-tone={item.status === 'dispatching' ? 'live' : undefined}
+                    role="status"
+                  >
+                    <i className="chat-queued-bubble-dot" aria-hidden="true" />
+                    <span>
+                      {item.status === 'dispatching'
+                        ? tr('正在送入当前回合…', 'Delivering into active turn…')
+                        : item.status === 'paused'
+                          ? tr('已暂停排队（编辑中）', 'Paused for editing')
+                          : tr('已排队 · Agent 将在合适时机读取', 'Queued · agent will read when ready')}
+                    </span>
+                  </div>
+                </ChatMessage>
+              </div>
+            ))}
             {renderInterjections(
               tailOrphanInterjections(settledTranscriptInterjections, tailOrphanWindow),
             )}
@@ -3824,6 +4154,8 @@ export function ConversationDetail({
             nativeCapabilities={nativeControls.data}
             active={active}
             blocked={!!editBlockReason}
+            commandBlocked={!!commandBlockReason}
+            swarmAllowed={swarmCommandAllowed}
             onContext={() => setContextRequest((value) => value + 1)}
             onDiff={
               browserTools
@@ -4159,7 +4491,7 @@ export function ConversationDetail({
                       )}
                     </Notice>
                   ) : null}
-                  {(needsNewContext || retryableConfiguration) && !active ? (
+                  {(needsNewContext || retryableConfiguration) && !active && !swarmCoordinatorBusy ? (
                     <ContextContinuation
                       selected={newContext}
                       resultUnknown={c.status === 'unknown'}
@@ -4206,7 +4538,7 @@ export function ConversationDetail({
               ) : null;
               return (
                 <ChatComposer
-                  key={messageScope + (editing ? ':edit:' + editing.id : '')}
+                  key={messageScope + (editing ? ':edit:' + editing.id : '') + (composerSeedNonce ? ':seed:' + composerSeedNonce : '')}
                   provider={c.agent_profile?.provider}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
                   inlineQuoteKey={quoteInteractive && !editing ? mainQuoteKey : null}
@@ -4288,6 +4620,11 @@ export function ConversationDetail({
                     ) : null
                   }
                   submitTriggerRef={composerSubmit}
+                  activeSendBehavior={contextDisplayPref.activeSendBehavior}
+                  onEditLastQueued={editLastQueued}
+                  stageConversationId={editing ? undefined : c.id}
+                  onSent={editing ? undefined : () => clearStageAnnotationDraft(c.id)}
+                  editingFileHint={stageOpenHere && !editing ? documentStage.filePath : null}
                   externalCanSend={callSeats.some(
                     (seat) => !!seat.text.trim() || !!seat.attachmentIds?.length,
                   )}
@@ -4386,7 +4723,7 @@ export function ConversationDetail({
                 attachmentProjectId={project.id}
                 disabled={
                   unavailable ||
-                  (!active && needsNewContext && !newContext) ||
+                  (!active && !swarmCoordinatorBusy && needsNewContext && !newContext) ||
                   !!versionIntents.length ||
                   !!versionAction.busy ||
                   !!versionAction.error?.uncertain ||
@@ -4407,15 +4744,40 @@ export function ConversationDetail({
                     : active
                     ? tr('补充信息…', 'Add details…')
                     : swarmLiveForMainChat
-                    ? tr('继续指挥 Swarm，或直接 @ 其他厂商 Agent 追加协作…', 'Message the swarm, or @ an agent to add a collaborator…')
+                    ? tr('继续指挥 Swarm，或输入 @成员名 直达该成员（不唤醒主控）…', 'Message the swarm, or @member to message them directly…')
                     : turns.length
                       ? tr('输入消息，或输入 / 查看命令', 'Message, or type / for commands')
                       : tr('描述任务或提出问题…', 'Describe a task or ask a question…')
                 }
-                active={active}
+                active={active || swarmCoordinatorBusy}
                 allowWhileActive
-                stopping={action.busy === 'cancel'}
+                stopping={action.busy === 'cancel' || swarmAction.busy === 'cancel-coord'}
                 onStop={() => {
+                  if (!active && swarmCoordinatorBusy && conversationSwarm.swarm) {
+                    void swarmAction
+                      .run(
+                        'cancel-coord',
+                        () =>
+                          mutate(
+                            'swarm.member_cancel',
+                            {
+                              swarm_id: conversationSwarm.swarm!.id,
+                              target_name: 'coordinator',
+                              idempotency_key: newId('swcan'),
+                            },
+                            tr('停止 Swarm 主控本轮', 'Stop Swarm coordinator turn'),
+                            { project_id: project.id },
+                          ),
+                        tr('已停止主控本轮', 'Coordinator turn stopped'),
+                      )
+                      .then((result) => {
+                        if (result) {
+                          conversationSwarm.reload();
+                          reloadSwarmStatus();
+                        }
+                      });
+                    return;
+                  }
                   void action
                     .run('cancel', () =>
                       mutate(
@@ -4427,7 +4789,7 @@ export function ConversationDetail({
                     )
                     .then((result) => result && refresh());
                 }}
-                onSend={async (text, attachmentIds, mentions, sentAttachments) => {
+                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
                   // Each capsule carries its own text to its agent; empty capsules stay for later.
@@ -4438,7 +4800,7 @@ export function ConversationDetail({
                   // Where the main content would go, decided before anything is sent.
                   const mainBlocked = !!(
                     unavailable ||
-                    (!active && needsNewContext && !newContext) ||
+                    (!active && !swarmCoordinatorBusy && needsNewContext && !newContext) ||
                     unresolved ||
                     versionIntents.length ||
                     versionAction.busy ||
@@ -4447,14 +4809,30 @@ export function ConversationDetail({
                     interjectionAction.error?.uncertain ||
                     uncertainInterjectionIntents.length
                   );
+                  const swarmMembers = swarmStatusSnapshot.data?.members ?? [];
+                  const directMemberRoute =
+                    swarmLiveForMainChat &&
+                    conversationSwarm.swarm &&
+                    !newContext &&
+                    hasMainContent &&
+                    attachmentIds.length === 0 &&
+                    (!mentions || mentions.length === 0)
+                      ? parseDirectSwarmMemberMessage(text, swarmMembers)
+                      : null;
                   const swarmSlots =
-                    swarmLiveForMainChat && conversationSwarm.swarm && !newContext && hasMainContent
+                    swarmLiveForMainChat && conversationSwarm.swarm && hasMainContent
                       ? extractSwarmSlots(text, availableProfiles, mentions).slots
                       : null;
-                  const toSwarm = !!swarmSlots && (swarmSlots.length > 0 || (active && attachmentIds.length > 0));
                   const asInterjection = active || !!interjectionRecords?.some((item) =>
                     ['queued', 'dispatching'].includes(item.status),
                   );
+                  const coordinatorRunning = active || swarmCoordinatorBusy;
+                  // B1 + new_context Swarm gate: while an open Swarm owns this conversation,
+                  // never bypass into raw `conversations.send` or `conversations.interject`.
+                  const toSwarm =
+                    !directMemberRoute &&
+                    !!swarmSlots &&
+                    (swarmSlots.length > 0 || coordinatorRunning || asInterjection || newContext);
                   let named: { turnId: string; calls: CallSegmentSource[] } | undefined;
                   if (readySeats.length) {
                     if (
@@ -4467,7 +4845,7 @@ export function ConversationDetail({
                       return false;
                     // Calls still go out first. A message that starts a main turn names that turn
                     // beforehand, so the calls are shown inside it instead of above it.
-                    if (hasMainContent && !mainBlocked && !toSwarm && !asInterjection)
+                    if (hasMainContent && !mainBlocked && !directMemberRoute && !toSwarm && !asInterjection)
                       named = { turnId: newId('session'), calls: readySeats.map(seatSegment) };
                     const pendingKey = named
                       ? showPendingMessage(c.id, named, text, attachmentIds.length, sentAttachments)
@@ -4480,8 +4858,90 @@ export function ConversationDetail({
                     if (!hasMainContent) return true;
                   }
                   if (mainBlocked) return false;
+                  if (directMemberRoute && (!swarmSlots || swarmSlots.length === 0)) {
+                    const targetRunning =
+                      directMemberRoute.memberState === 'working' ||
+                      directMemberRoute.memberState === 'queued' ||
+                      directMemberRoute.memberState === 'spawning';
+                    swarmAction.clear();
+                    const bubbleId = newId('swbub');
+                    setPendingSwarmMessages((prev) => [
+                      ...prev,
+                      {
+                        id: bubbleId,
+                        conversationId: c.id,
+                        text,
+                        attachments: sentAttachments ?? [],
+                        attachmentCount: attachmentIds.length,
+                        at: new Date().toISOString(),
+                        mode: 'direct',
+                        targetMember: directMemberRoute.memberName,
+                        status: 'sending',
+                      },
+                    ]);
+                    stayAtBottom.current = true;
+                    const sent = await swarmAction.run(
+                      'swarm-direct',
+                      () =>
+                        mutate(
+                          'swarm.member_message',
+                          {
+                            swarm_id: conversationSwarm.swarm!.id,
+                            member_name: directMemberRoute.memberName,
+                            text: directMemberRoute.body,
+                            priority:
+                              targetRunning && deliveryMode !== 'queue'
+                                ? ('urgent' as const)
+                                : ('normal' as const),
+                            interrupt_if_unsteerable: targetRunning && deliveryMode === 'steer',
+                            idempotency_key: newId('swmsg'),
+                          },
+                          tr(`直达 @${directMemberRoute.memberName}`, `Message @${directMemberRoute.memberName}`),
+                          { project_id: project.id },
+                        ),
+                      tr(
+                        `已直达 @${directMemberRoute.memberName}（未唤醒主控，同步写入看板）`,
+                        `Sent directly to @${directMemberRoute.memberName} (coordinator not woken; mirrored on board)`,
+                      ),
+                    );
+                    if (!sent) {
+                      setPendingSwarmMessages((prev) => prev.filter((item) => item.id !== bubbleId));
+                      return false;
+                    }
+                    setPendingSwarmMessages((prev) =>
+                      prev.map((item) =>
+                        item.id === bubbleId
+                          ? { ...item, status: 'delivered_direct' as const }
+                          : item,
+                      ),
+                    );
+                    conversationSwarm.reload();
+                    reloadSwarmStatus();
+                    return true;
+                  }
                   if (toSwarm) {
                     swarmAction.clear();
+                    const bubbleId = newId('swbub');
+                    const mode: 'auto' | 'steer' | 'queue' =
+                      deliveryMode === 'queue'
+                        ? 'queue'
+                        : deliveryMode === 'steer'
+                          ? 'steer'
+                          : 'auto';
+                    setPendingSwarmMessages((prev) => [
+                      ...prev,
+                      {
+                        id: bubbleId,
+                        conversationId: c.id,
+                        text,
+                        attachments: sentAttachments ?? [],
+                        attachmentCount: attachmentIds.length,
+                        at: new Date().toISOString(),
+                        mode,
+                        status: 'sending',
+                      },
+                    ]);
+                    stayAtBottom.current = true;
                     const sent = await swarmAction.run('swarm-send', () =>
                       mutate(
                         'swarm.send',
@@ -4493,15 +4953,51 @@ export function ConversationDetail({
                             ? { attachments: attachmentIds.map((artifact_id) => ({ artifact_id })) }
                             : {}),
                           from_main_chat: true,
-                          ...(active && !attachmentIds.length ? { priority: 'urgent' as const } : {}),
-                          ...(!active ? { await_dispatch: true } : {}),
+                          ...(newContext ? { new_context: true } : {}),
+                          // `auto` still steers the running coordinator when it can (urgent), but only an
+                          // explicit "steer now" may interrupt it when steering is impossible.
+                          ...(coordinatorRunning
+                            ? deliveryMode === 'queue'
+                              ? { priority: 'normal' as const }
+                              : deliveryMode === 'steer'
+                                ? { priority: 'urgent' as const, interrupt_if_unsteerable: true }
+                                : { priority: 'urgent' as const }
+                            : {}),
+                          ...(!coordinatorRunning ? { await_dispatch: true } : {}),
                           idempotency_key: newId('swsend'),
                         },
                         tr('发给协作编队', 'Message swarm'),
                         { project_id: project.id },
                       ),
                     );
-                    if (!sent) return false;
+                    if (!sent) {
+                      setPendingSwarmMessages((prev) => prev.filter((item) => item.id !== bubbleId));
+                      return false;
+                    }
+                    const sentInfo = sent as {
+                      seq?: number;
+                      board_seq?: number;
+                      coordinator_state?: string;
+                      dispatched?: boolean;
+                    };
+                    const coordUnavailable =
+                      sentInfo.coordinator_state === 'failed' ||
+                      sentInfo.coordinator_state === 'stopped' ||
+                      sentInfo.coordinator_state === 'unknown';
+                    setPendingSwarmMessages((prev) =>
+                      prev.map((item) =>
+                        item.id === bubbleId
+                          ? {
+                              ...item,
+                              status: coordUnavailable
+                                ? ('coordinator_unavailable' as const)
+                                : ('queued_on_board' as const),
+                              boardSeq: sentInfo.board_seq ?? sentInfo.seq ?? null,
+                            }
+                          : item,
+                      ),
+                    );
+                    if (newContext) setNewContext(false);
                     conversationSwarm.reload();
                     reloadForSwarm();
                     stayAtBottom.current = true;
@@ -4521,7 +5017,10 @@ export function ConversationDetail({
                             expected_revision: c.revision,
                             text,
                             idempotency_key: newId('interjection-intent'),
-                            mode: 'auto',
+                            // The composer picks the mode while a reply runs; `auto` never kills the running turn —
+                            // it steers when the runtime can do that losslessly and queues otherwise.
+                            mode: deliveryMode === 'queue' ? 'queue' : deliveryMode === 'steer' ? 'steer' : 'auto',
+                            interrupt_if_unsteerable: deliveryMode === 'steer',
                             ...(attachmentIds.length
                               ? {
                                   attachments: attachmentIds.map((artifact_id) => ({
@@ -4601,6 +5100,8 @@ export function ConversationDetail({
                       conversationId={c.id}
                       contextRequest={contextRequest}
                       provider={c.agent_profile?.provider}
+                      model={c.runtime_options.model ?? c.agent_profile?.model ?? null}
+                      autoCompact={c.runtime_options.auto_compact ?? null}
                       active={active}
                     />
                     {c.agent_profile ? (
@@ -4755,7 +5256,7 @@ export function ConversationDetail({
       ) : null}
     </section>
     </NativeSubagentLayout>
-    {panelMember ? (
+    {panelMember && !stageOpenHere ? (
       <aside
         className="call-panel"
         data-docked={panelDocked ? '1' : '0'}

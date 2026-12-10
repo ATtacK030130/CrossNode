@@ -10,6 +10,7 @@ export function loadSsh2(): Promise<Ssh2Namespace> {
 }
 import { createConnection, createServer as createTcpServer, type Socket } from 'node:net';
 import * as fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -94,9 +95,11 @@ export const nodeIdentityFields = [
   'host_key_sha256',
   'execution_user',
 ] as const;
+const definedEntries = <T extends Record<string, unknown>>(value: T) =>
+  Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 export function nodeRuntimeHash(config: NodeConfig) {
   const { id, name, private_key_file, ...runtime } = config;
-  return hash(canonical(runtime));
+  return hash(canonical(definedEntries(runtime)));
 }
 /** Per-client CNS control-service binding (`sha256:<64-hex>`). Isolates each
  * Coordinator installation onto its own remote CNS daemon/socket while leaving
@@ -129,7 +132,7 @@ export function sameNodeRuntimeIgnoringHostKey(
       for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
         if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
     }
-    return value;
+    return definedEntries(value);
   };
   return previous.id === current.id && canonical(runtime(previous)) === canonical(runtime(current));
 }
@@ -149,7 +152,7 @@ export function sameNodeRuntimeForProvider(
     const { id, name, private_key_file, ...value } = config;
     for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
       if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
-    return value;
+    return definedEntries(value);
   };
   return ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].includes(provider) &&
     previous.id === current.id && canonical(runtime(previous)) === canonical(runtime(current));
@@ -209,6 +212,42 @@ export const credentialSchema = z
     passphrase: z.string().min(1).max(1000).optional(),
   })
   .strict();
+export function resolvePrivateKeyFilePath(filePath: string, homeDir = os.homedir()): string {
+  let trimmed = filePath.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (trimmed === '~') return homeDir;
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(homeDir, trimmed.slice(2));
+  }
+  return trimmed;
+}
+export async function readPrivateKeyFile(filePath: string, homeDir = os.homedir()): Promise<Buffer> {
+  const resolved = resolvePrivateKeyFilePath(filePath, homeDir);
+  if (!resolved) {
+    throw new CrossnodeError('SSH_PRIVATE_KEY_NOT_FOUND', 'SSH private key file was not found on this computer.');
+  }
+  try {
+    return await fs.readFile(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new CrossnodeError(
+        'SSH_PRIVATE_KEY_NOT_FOUND',
+        'SSH private key file was not found on this computer.',
+      );
+    }
+    throw new CrossnodeError(
+      'SSH_PRIVATE_KEY_UNREADABLE',
+      'SSH private key file could not be read on this computer.',
+    );
+  }
+}
 export function nodeCredentialBinding(config: NodeConfig): CredentialBinding {
   return {
     host: config.host,
@@ -216,7 +255,9 @@ export function nodeCredentialBinding(config: NodeConfig): CredentialBinding {
     username: config.username,
     host_key_sha256: config.host_key_sha256,
     ...(config.execution_user ? { execution_user: config.execution_user } : {}),
-    ...(config.private_key_file ? { private_key_file: path.resolve(config.private_key_file) } : {}),
+    ...(config.private_key_file
+      ? { private_key_file: path.resolve(resolvePrivateKeyFilePath(config.private_key_file)) }
+      : {}),
   };
 }
 export function nodeTransportIdentity(config:NodeConfig){const binding=nodeCredentialBinding(config);return canonical({...binding,host:binding.host.toLowerCase()});}
@@ -739,7 +780,7 @@ export class Nodes {
       }
       signal?.throwIfAborted();
       attempt.signal.throwIfAborted();
-      privateKey = config.private_key_file ? await fs.readFile(config.private_key_file) : undefined;
+      privateKey = config.private_key_file ? await readPrivateKeyFile(config.private_key_file) : undefined;
       if (!privateKey && !credentials.password)
         fail(
           'AUTH_REQUIRED',
@@ -1178,7 +1219,7 @@ export class Nodes {
     const abort=()=>client.destroy();
     try{
       signal.throwIfAborted();
-      key=config.private_key_file?await fs.readFile(config.private_key_file):undefined;
+      key=config.private_key_file?await readPrivateKeyFile(config.private_key_file):undefined;
       socket=await openConfiguredSshTunnel(config.host,config.port,signal);
       let mismatch=false;
       await new Promise<void>((resolve,reject)=>{

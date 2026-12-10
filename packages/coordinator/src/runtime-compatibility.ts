@@ -57,6 +57,9 @@ const runtimeFieldsV1 = new Set([
   'model_provider',
   'dsh',
   'swarm',
+  // Per-conversation compaction threshold: an inference-time choice that binding() strips,
+  // like swarm controls, because it never changes native history compatibility.
+  'auto_compact',
 ]);
 
 /** Defaults are explicit migrations. New execution fields must be reviewed here, never stripped. */
@@ -67,7 +70,8 @@ function binding(snapshot: AgentRuntimeSnapshot) {
   // Both schemas are strict, including nested native configuration and DSH settings.
   // This prevents a future runtime field being silently ignored by an older application.
   const runtime = runtimeSettingsSchema.parse(snapshot.runtime);
-  const { swarm: _swarm, ...profileRuntime } = runtime;
+  // Swarm controls and the compaction threshold never change native history compatibility.
+  const { swarm: _swarm, auto_compact: _autoCompact, ...profileRuntime } = runtime;
   const profile = agentProfileSchema.parse({
     ...profileRuntime,
     id: snapshot.profile_id,
@@ -122,7 +126,11 @@ function exactHashMatches(snapshot: AgentRuntimeSnapshot) {
   if (hash(canonical(exact)) === snapshot.runtime_hash) return true;
   // JSON drops undefined optional keys. Recreate the exact keys emitted by the legacy
   // runtimeSettings() implementation before comparing its historical hash.
-  const { swarm: _ignoredSwarm, ...legacyInputRuntime } = snapshot.runtime;
+  const {
+    swarm: _ignoredSwarm,
+    auto_compact: _ignoredAutoCompact,
+    ...legacyInputRuntime
+  } = snapshot.runtime;
   const profile = agentProfileSchema.parse({
     ...legacyInputRuntime,
     id: snapshot.profile_id,
@@ -143,6 +151,9 @@ function exactHashMatches(snapshot: AgentRuntimeSnapshot) {
     ...(profile.model_provider === undefined ? {} : { model_provider: profile.model_provider }),
     ...(profile.subagent_policy === undefined ? {} : { subagent_policy: profile.subagent_policy }),
     ...(snapshot.runtime.swarm === undefined ? {} : { swarm: snapshot.runtime.swarm }),
+    ...(snapshot.runtime.auto_compact === undefined
+      ? {}
+      : { auto_compact: snapshot.runtime.auto_compact }),
   };
   return hash(canonical({ ...exact, runtime: legacyRuntime })) === snapshot.runtime_hash;
 }
@@ -254,6 +265,8 @@ function withoutInference<T>(value: T): T {
   delete copy.model;
   delete copy.runtime.reasoning_effort;
   delete copy.runtime.subagent_policy;
+  // The compaction threshold can change between turns without changing the native context.
+  delete copy.runtime.auto_compact;
   // A requested route is an inference control, but DSH evidence below must prove the
   // same actual endpoint/protocol/account before a changed reference is accepted.
   delete copy.runtime.model_provider;

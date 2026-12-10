@@ -113,6 +113,8 @@ export type FailureKind = 'scope' | 'platform' | 'ssh' | 'setup' | 'session' | '
 
 const reasonTable: Record<string, [FailureKind, string]> = agentLabels({
   SSH_AUTH_FAILED: ['ssh', '服务器拒绝了提供的密码或密钥。请检查用户名与登录方式，并确认服务器允许这种登录。'],
+  SSH_PRIVATE_KEY_NOT_FOUND: ['ssh', '在这台电脑上找不到填写的 SSH 私钥文件。请核对路径是否正确（支持 ~/ 写法，如 ~/.ssh/id_ed25519）。'],
+  SSH_PRIVATE_KEY_UNREADABLE: ['ssh', '无法读取填写的 SSH 私钥文件（可能是目录或权限不足）。请检查路径和文件权限。'],
   AUTH_REQUIRED: ['ssh', '没有可用的登录凭据：这次没有填写，本机也没有为这台服务器保存过匹配的认证。'],
   SSH_TIMEOUT: ['ssh', '连接服务器超时。请检查地址、端口和网络。'],
   SSH_CONNECTION_REFUSED: ['ssh', '服务器拒绝了 SSH 连接。请确认端口，以及服务器上的 SSH 服务正在运行。'],
@@ -136,6 +138,13 @@ const reasonTable: Record<string, [FailureKind, string]> = agentLabels({
   REMOTE_CHECKSUM_MISMATCH: ['setup', '上传后读回的校验值不一致，已停止，没有继续使用这些文件。'],
   REMOTE_INSTALLATION_CONFLICT: ['setup', '目标目录在检查之后被占用了。软件不会覆盖它，请重新检测。'],
   UNSAFE_REMOTE_PATH: ['setup', '安装路径含符号链接或不是普通目录，软件不会覆盖。'],
+  CNS_MANIFEST_UNSAFE_PATH: ['setup', '安装目录或父目录未通过安全校验（如含符号链接、属主不符，或 Linux 父目录存在同组/其他用户写权限，例如 ~/.local 为 775 时可先执行 chmod 755 ~/.local 后重试）。'],
+  CNS_MANIFEST_IDENTITY_CHANGED: ['setup', '写入安装清单时执行用户、主目录或组件位置发生了变化，请重新检查。'],
+  CNS_MANIFEST_NODE_CHANGED: ['setup', '写入安装清单时检测到 Node 可执行文件发生变化或版本不受支持，请重新检查。'],
+  CNS_MANIFEST_COMPONENT_CHANGED: ['setup', '写入安装清单前组件文件大小或校验和发生变化，已停止，请重新检查。'],
+  CNS_MANIFEST_WRITE_FAILED: ['setup', '无法在服务器上写入 CNS 安装清单，请检查目录权限后重试。'],
+  CNS_MANIFEST_INVALID: ['setup', 'CNS 组件清单格式无效，无法完成校验。'],
+  CNS_MANIFEST_INVALID_RESPONSE: ['setup', '服务器返回的 CNS 安装清单无效或与刚准备的安装不匹配，请重新检查。'],
   NODE_RUNTIME_VERIFICATION_FAILED: ['setup', '安装后的 Node 没有通过运行检查。'],
   REMOTE_STEP_FAILED: ['setup', '服务器上的某一步命令没有成功结束。'],
   INVALID_REMOTE_INSPECTION: ['setup', '服务器返回的检查结果无效或超出长度限制。'],

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {Nodes,nodeRuntimeHash} from '../packages/coordinator/src/nodes.ts';
+import {Nodes,cnsControlBinding,nodeRuntimeHash,nodeSchema} from '../packages/coordinator/src/nodes.ts';
 
 test('runtime readiness is separate from SSH and does not change persisted node identity or session bindings',async()=>{
  const db=new DatabaseSync(':memory:'),nodes=new Nodes(db);
@@ -23,4 +23,30 @@ test('runtime readiness is separate from SSH and does not change persisted node 
   nodes.setRuntimeReadiness('n',{state:'failed',error:{code:'STALE',message:'stale check'}},'different-binding');
   assert.equal(nodes.get('n').runtime_readiness.state,'ready');
  }finally{nodes.live.delete('n');await nodes.close();db.close();}
+});
+
+test('nodeRuntimeHash and cnsControlBinding ignore undefined optional fields across persistence boundaries',async()=>{
+ const db=new DatabaseSync(':memory:'),nodes=new Nodes(db);
+ const parsedInMemory=nodeSchema.parse({
+  id:'win-node',
+  name:'Windows Remote',
+  host:'10.0.0.5',
+  port:2222,
+  username:'admin',
+  remote_platform:'windows',
+  execution_user:undefined,
+  host_key_sha256:'SHA256:'+'b'.repeat(43),
+  private_key_file:undefined,
+  remote_root:'C:/Users/admin/.crossnode',
+  remote_node:'C:/Program Files/nodejs/node.exe',
+ });
+ try{
+  nodes.register(parsedInMemory);
+  const persisted=nodes.config('win-node');
+  assert.equal(nodeRuntimeHash(parsedInMemory),nodeRuntimeHash(persisted));
+  assert.equal(
+   cnsControlBinding(parsedInMemory,nodes.clientInstanceId),
+   cnsControlBinding(persisted,nodes.clientInstanceId),
+  );
+ }finally{await nodes.close();db.close();}
 });

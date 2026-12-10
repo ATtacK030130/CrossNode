@@ -8,6 +8,7 @@ import { agentProfileSchema } from './profile.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
 import { agentEnvironment } from './runtime-settings.ts';
 import { nativeCodexArguments, readDshProviderCatalogue } from './native-config.ts';
+import { mergeClaudeSettingsSafeEnv } from './claude-settings-env.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { terminateOwned } from './owned-process.ts';
 import { modelIdentifier } from '../../contracts/src/model-identifier.ts';
@@ -319,10 +320,13 @@ export async function readLocalModelCatalog(
       );
     }
   }
-  const env = agentEnvironment(profile.environment_keys);
+  let env = agentEnvironment(profile.environment_keys);
   const native = profile.native_config;
   if (native?.kind === 'codex' && native.home) env.CODEX_HOME = native.home;
   if (native?.kind === 'claude') env.CLAUDE_CONFIG_DIR = native.config_dir;
+  if (profile.provider === 'claude') {
+    env = await mergeClaudeSettingsSafeEnv(env, { nativeConfig: native });
+  }
   const args = [...profile.executable_args];
   if (profile.provider === 'codex')
     args.push(

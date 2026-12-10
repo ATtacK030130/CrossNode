@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type { z } from 'zod';
 import type { Conversation, ConversationTurn } from './conversations.ts';
 import { conversationProcedures } from './conversation-contracts.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
@@ -47,11 +48,20 @@ interface Ports {
   capability: (conversation: string, session: string) => NativeInterjectionCapability;
   deliver: (conversation: string, session: string, input: {id: string; text: string}) => Promise<NativeInterjectionResult>;
   send: (input: unknown, queueId: string) => Promise<{turn: ConversationTurn}>;
+  /** An open Swarm that owns the conversation's main chat takes new inputs on its board. */
+  swarm?: {
+    owns: (conversationId: string) => boolean;
+    post: (input: {
+      conversation_id: string; text: string; attachments: Array<{artifact_id: string}>;
+      priority: 'normal' | 'urgent'; interrupt_if_unsteerable: boolean; idempotency_key: string;
+    }) => Promise<void>;
+  };
   allowed: (id: string) => boolean;
   ensureBranch: (id: string) => string;
   pathIds: (id: string) => string[];
   accepted?: (sessionId: string, id: string, nativeId: string | null) => void;
   displayAnchor?: (sessionId: string) => InterjectionDisplayAnchor | undefined;
+  interrupt?: (conversationId: string, sessionId: string) => void;
   profileRevisionCompatible: (profileId: string, revision: number) => boolean;
 }
 
@@ -75,6 +85,8 @@ export class ConversationInterjections {
       CREATE INDEX IF NOT EXISTS conversation_interjections_queue ON conversation_interjections(conversation_id,status,sequence);`);
     if (!db.prepare('PRAGMA table_info(conversation_interjections)').all().some(row => row.name === 'display_anchor_json'))
       db.exec('ALTER TABLE conversation_interjections ADD COLUMN display_anchor_json TEXT');
+    if (!db.prepare('PRAGMA table_info(conversation_interjections)').all().some(row => row.name === 'priority'))
+      db.exec('ALTER TABLE conversation_interjections ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
     const now = new Date().toISOString();
     db.prepare("UPDATE conversation_interjections SET status='unknown',error_json=?,updated_at=? WHERE status='dispatching'")
       .run(JSON.stringify({code:'DELIVERY_UNCONFIRMED',message:'Delivery was interrupted. This input was not replayed.'}),now);
@@ -140,6 +152,30 @@ export class ConversationInterjections {
     return this.db.prepare("SELECT target_session_id,delivered_session_id FROM conversation_interjections WHERE conversation_id=? AND status='unknown'")
       .all(conversationId).some(row=>paths.has(String(row.target_session_id))||paths.has(String(row.delivered_session_id)));
   }
+  private nextPriority(conversationId: string) {
+    const row = this.db.prepare('SELECT COALESCE(MAX(priority), 0) AS max_priority FROM conversation_interjections WHERE conversation_id=?').get(conversationId);
+    return Number(row?.max_priority ?? 0) + 1;
+  }
+  private canSteerActiveSession(
+    c: Conversation,
+    running: Row | undefined,
+    attachmentsLength: number,
+    snapshot: { settings: unknown; runtime_options: unknown },
+  ) {
+    if (!c.active_session_id || attachmentsLength > 0 || running?.status !== 'running') return false;
+    const activeProfile = running.agent_profile_json ? JSON.parse(String(running.agent_profile_json)) : null;
+    const activeOptions = running.inference_options_json ? JSON.parse(String(running.inference_options_json)) : {};
+    const activeTurn = this.db.prepare('SELECT settings_json FROM conversation_turns WHERE id=?').get(c.active_session_id);
+    const activeSettings = activeTurn?.settings_json ? JSON.parse(String(activeTurn.settings_json)) : null;
+    return activeProfile?.profile_id === c.agent_profile_id &&
+      this.sameProfileRevision(c, activeProfile.profile_revision) &&
+      canonical(activeOptions) === canonical(snapshot.runtime_options) &&
+      !!activeSettings &&
+      canonical(snapshot.settings) === canonical(activeSettings) &&
+      canonical(snapshot.settings) === canonical(c.settings) &&
+      canonical(snapshot.runtime_options) === canonical(c.runtime_options) &&
+      this.ports.capability(c.id, c.active_session_id).supported;
+  }
   submit(input:unknown):ConversationInterjection {
     try {
       const args=conversationProcedures['conversations.interject'].parse(input), digest=hash(canonical(args));
@@ -154,40 +190,79 @@ export class ConversationInterjections {
       if(c.revision!==args.expected_revision) fail('VERSION_CONFLICT','Conversation settings changed.');
       if(!c.agent_profile||c.agent_profile.archived_at)
         fail('AGENT_PROFILE_ARCHIVED','The conversation Agent is no longer available.');
+      // The Swarm coordinator owns this chat: post straight to its board instead of queueing
+      // behind (or racing) the host conversation. Its own steer/queue semantics apply there.
+      if(this.ports.swarm?.owns(c.id)) return this.submitToSwarm(args,digest,c);
       if(c.status==='unknown') fail('CONVERSATION_RESULT_UNKNOWN','Explicitly choose a new context before sending.');
       const count=this.db.prepare("SELECT COUNT(*) n FROM conversation_interjections WHERE conversation_id=? AND status IN ('queued','dispatching','paused')").get(c.id)!;
       if(Number(count.n)>=32)fail('BUSY','This conversation already has 32 pending inputs.');
       const artifacts=new Artifacts(this.db);
       const attachments=args.attachments.map(({artifact_id})=>({...artifacts.get(artifact_id,c.project_id),artifact_id}));
       validateSessionAttachments(attachments, imageLimitsForProvider(c.agent_profile.provider));
+      const isSteer = args.mode === 'steer';
+      // Steering jumps the queue but never stops the running reply on its own (native Claude Code
+      // semantics: Enter never interrupts, only Esc does). Interrupting is an explicit owner choice.
+      const interruptOnUnsteerable = args.interrupt_if_unsteerable === true;
       const snapshot={settings:args.settings??c.settings,runtime_options:args.runtime_options??c.runtime_options,
-        profile_id:c.agent_profile_id,profile_revision:c.agent_profile.revision,stop_generation:this.stops.get(c.id)??0};
+        profile_id:c.agent_profile_id,profile_revision:c.agent_profile.revision,stop_generation:this.stops.get(c.id)??0,
+        ...(isSteer ? { resume_authorized: true } : {})};
       const running=c.active_session_id?this.db.prepare('SELECT agent_profile_json,inference_options_json,status FROM agent_sessions WHERE id=?').get(c.active_session_id):undefined;
-      const activeProfile=running?.agent_profile_json?JSON.parse(String(running.agent_profile_json)):null;
-      const activeOptions=running?.inference_options_json?JSON.parse(String(running.inference_options_json)):{};
-      const activeTurn=c.active_session_id?this.db.prepare('SELECT settings_json FROM conversation_turns WHERE id=?').get(c.active_session_id):null;
-      const activeSettings=activeTurn?.settings_json?JSON.parse(String(activeTurn.settings_json)):null;
       // Altered settings and new attachments need a new scoped execution, never a widened running grant.
-      const native=args.mode==='auto'&&!!c.active_session_id&&!attachments.length&&running?.status==='running'&&
-        activeProfile?.profile_id===c.agent_profile_id&&this.sameProfileRevision(c,activeProfile.profile_revision)&&canonical(activeOptions)===canonical(snapshot.runtime_options)&&
-        !!activeSettings&&canonical(snapshot.settings)===canonical(activeSettings)&&canonical(snapshot.settings)===canonical(c.settings)&&canonical(snapshot.runtime_options)===canonical(c.runtime_options)&&
-        !this.hasOutstanding(c.id)&&this.ports.capability(c.id,c.active_session_id).supported;
+      const native=(args.mode==='auto'||isSteer) &&
+        (isSteer || !this.hasOutstanding(c.id)) &&
+        this.canSteerActiveSession(c, running, attachments.length, snapshot);
+      const priority = isSteer ? this.nextPriority(c.id) : 0;
       const now=new Date().toISOString();
       const branch=c.branch_id??this.ports.ensureBranch(c.id);
       const displayAnchor = native ? this.ports.displayAnchor?.(c.active_session_id!) : undefined;
       this.db.prepare(`INSERT INTO conversation_interjections(id,conversation_id,branch_id,target_session_id,key,request_hash,
-        text,attachments_json,snapshot_json,status,delivery,created_at,updated_at,display_anchor_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        text,attachments_json,snapshot_json,status,delivery,created_at,updated_at,display_anchor_json,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(args.id,c.id,branch,c.active_session_id??c.last_session_id,args.idempotency_key,digest,args.text,
           JSON.stringify(attachments),JSON.stringify(snapshot),native?'dispatching':'queued',native?null:'next_turn',now,now,
-          displayAnchor ? JSON.stringify(displayAnchor) : null);
+          displayAnchor ? JSON.stringify(displayAnchor) : null, priority);
       if(native) {
-        const task=this.deliver(args.id,c.active_session_id!);
+        const task=this.deliver(args.id,c.active_session_id!,interruptOnUnsteerable);
         this.work.set(args.id,task);void task.finally(()=>this.work.delete(args.id)).catch(()=>{});
-      } else this.schedule(c.id);
+      } else {
+        if (interruptOnUnsteerable && c.active_session_id && (running?.status === 'running' || c.status === 'running')) {
+          this.ports.interrupt?.(c.id, c.active_session_id);
+        }
+        this.schedule(c.id);
+      }
       return this.view(this.row(args.id));
     } catch(error) { markRequestRejected(error);throw error; }
   }
-  private async deliver(id:string,sessionId:string) {
+  private submitToSwarm(
+    args:z.infer<(typeof conversationProcedures)['conversations.interject']>,digest:string,c:Conversation,
+  ):ConversationInterjection {
+    const artifacts=new Artifacts(this.db);
+    const attachments=args.attachments.map(({artifact_id})=>({...artifacts.get(artifact_id,c.project_id),artifact_id}));
+    const snapshot={settings:args.settings??c.settings,runtime_options:args.runtime_options??c.runtime_options,
+      profile_id:c.agent_profile_id,profile_revision:c.agent_profile!.revision,stop_generation:this.stops.get(c.id)??0};
+    const now=new Date().toISOString();
+    const branch=c.branch_id??this.ports.ensureBranch(c.id);
+    this.db.prepare(`INSERT INTO conversation_interjections(id,conversation_id,branch_id,target_session_id,key,request_hash,
+      text,attachments_json,snapshot_json,status,delivery,created_at,updated_at,display_anchor_json,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(args.id,c.id,branch,c.active_session_id??c.last_session_id,args.idempotency_key,digest,args.text,
+        JSON.stringify(attachments),JSON.stringify(snapshot),'dispatching','next_turn',now,now,null,0);
+    const task=(async()=>{
+      try {
+        await this.ports.swarm!.post({conversation_id:c.id,text:args.text,
+          attachments:args.attachments.map(({artifact_id})=>({artifact_id})),
+          // `queue` waits for the coordinator's next turn; `auto`/`steer` reach a running one now.
+          priority:args.mode==='queue'?'normal':'urgent',
+          interrupt_if_unsteerable:args.interrupt_if_unsteerable===true,
+          idempotency_key:args.idempotency_key});
+        this.set(args.id,'accepted',null,{delivery:'next_turn'});
+      } catch(error) {
+        // A paused input is resumable; resuming re-sends it through the Swarm route.
+        this.set(args.id,'paused',publicError(error),{delivery:'next_turn'});
+      }
+    })();
+    this.work.set(args.id,task);void task.finally(()=>this.work.delete(args.id)).catch(()=>{});
+    return this.view(this.row(args.id));
+  }
+  private async deliver(id:string,sessionId:string,interruptOnRetryable=false) {
     const row=this.row(id);
     try {
       const result=await this.ports.deliver(String(row.conversation_id),sessionId,{id,text:String(row.text)});
@@ -198,11 +273,23 @@ export class ConversationInterjections {
       else if(result.status==='unknown') this.set(id,'unknown',{code:result.reason??'DELIVERY_UNCONFIRMED',message:'The Agent receipt is unconfirmed. This message was not replayed.'});
       else if(['UNSUPPORTED','UNSUPPORTED_RUNTIME_PROTOCOL','NATIVE_DELIVERY_UNVERIFIED','NO_ACTIVE_TURN','RUNTIME_NOT_READY','STEERING_UNSUPPORTED','NATIVE_STEERING_UNSUPPORTED','TURN_NOT_READY','TURN_MISMATCH','CONTROL_IN_PROGRESS','INTERJECTION_LIMIT','CONTROL_EXPIRED','CONTROL_CAPACITY'].includes(result.reason??'')) {
         const c=this.ports.get(String(row.conversation_id));
-        const stopped=(JSON.parse(String(row.snapshot_json)).stop_generation??0)!==(this.stops.get(c.id)??0);
+        const snapshot=JSON.parse(String(row.snapshot_json));
+        const stopped=(snapshot.stop_generation??0)!==(this.stops.get(c.id)??0);
         const unavailable=c.deleted?'CONVERSATION_DELETED':c.archived?'CONVERSATION_ARCHIVED':null;
-        this.set(id,unavailable||this.closing||stopped||c.status==='cancelled'||!this.ports.allowed(c.id)?'paused':'queued',
-          unavailable?{code:unavailable,message:'Queued input is paused. Restore the conversation before resuming it explicitly.'}:null,{delivery:'next_turn'});
-        this.schedule(c.id);
+        const shouldPause=Boolean(unavailable||this.closing||stopped||c.status==='cancelled'||!this.ports.allowed(c.id));
+        if (!shouldPause && interruptOnRetryable && c.active_session_id === sessionId) {
+          const nextSnapshot = { ...snapshot, resume_authorized: true };
+          const nextPriority = this.nextPriority(c.id);
+          this.db.prepare('UPDATE conversation_interjections SET snapshot_json=?, priority=? WHERE id=?')
+            .run(JSON.stringify(nextSnapshot), nextPriority, id);
+          this.set(id, 'queued', null, { delivery: 'next_turn' });
+          this.ports.interrupt?.(c.id, sessionId);
+          this.schedule(c.id);
+        } else {
+          this.set(id,shouldPause?'paused':'queued',
+            unavailable?{code:unavailable,message:'Queued input is paused. Restore the conversation before resuming it explicitly.'}:null,{delivery:'next_turn'});
+          this.schedule(c.id);
+        }
       } else this.set(id,'rejected',{code:result.reason??'INPUT_REJECTED',message:'The Agent rejected this input before delivery.'});
     } catch { this.set(id,'unknown',{code:'DELIVERY_UNCONFIRMED',message:'Delivery ended without a confirmed receipt. This input was not replayed.'}); }
   }
@@ -218,7 +305,7 @@ export class ConversationInterjections {
     await Promise.allSettled([...this.drains.values()]);
   }
   private async drain(conversationId:string) {
-    const row=this.db.prepare("SELECT * FROM conversation_interjections WHERE conversation_id=? AND status='queued' ORDER BY sequence LIMIT 1").get(conversationId);
+    const row=this.db.prepare("SELECT * FROM conversation_interjections WHERE conversation_id=? AND status='queued' ORDER BY priority DESC, sequence ASC LIMIT 1").get(conversationId);
     if(!row||this.closing)return;
     let c:Conversation;
     try {c=this.current(conversationId);} catch(error) {
@@ -265,6 +352,83 @@ export class ConversationInterjections {
         runtime_options:c.runtime_options,profile_id:c.agent_profile_id,profile_revision:c.expected_profile_revision,
         stop_generation:this.stops.get(c.id)??0,resume_authorized:true}),args.id);
       this.set(args.id,'queued');this.schedule(c.id);return this.view(this.row(args.id));
+    } catch(error) {markRequestRejected(error);throw error;}
+  }
+  pauseItem(input:unknown) {
+    try {
+      const args=conversationProcedures['conversations.interjection.pause'].parse(input);
+      const c=this.current(args.conversation_id),row=this.row(args.id);
+      if(row.conversation_id!==c.id||(c.branch_id??null)!==row.branch_id)fail('SCOPE_DENIED','Input belongs to another conversation version.');
+      if(row.status==='paused')return this.view(row);
+      if(row.status!=='queued')fail('BUSY','This input is already being delivered or has finished.');
+      const result=this.db.prepare("UPDATE conversation_interjections SET status='paused',error_json=?,updated_at=? WHERE id=? AND status='queued'")
+        .run(JSON.stringify({code:'EDITING',message:'Editing queued input.'}),new Date().toISOString(),args.id);
+      if(Number(result.changes)!==1)fail('BUSY','This input is already being delivered or has finished.');
+      try {this.onChange?.({conversation_id:c.id,id:args.id,status:'paused'});} catch {}
+      return this.view(this.row(args.id));
+    } catch(error) {markRequestRejected(error);throw error;}
+  }
+  edit(input:unknown) {
+    try {
+      const args=conversationProcedures['conversations.interjection.edit'].parse(input);
+      const c=this.current(args.conversation_id),row=this.row(args.id);
+      if(row.conversation_id!==c.id||(c.branch_id??null)!==row.branch_id)fail('SCOPE_DENIED','Input belongs to another conversation version.');
+      if(!['queued','paused'].includes(String(row.status)))fail('BUSY','This input has already been delivered and cannot be edited.');
+      const currentAttachments=JSON.parse(String(row.attachments_json)) as ConversationTurn['attachments'];
+      const removeSet=new Set(args.remove_attachment_ids??[]);
+      const nextAttachments=removeSet.size?currentAttachments.filter(a=>!removeSet.has(a.artifact_id)):currentAttachments;
+      if(!args.text && nextAttachments.length===0)fail('INVALID_INPUT','Write a message or keep an attachment.');
+      const now=new Date().toISOString();
+      const shouldResume=args.resume && row.status==='paused';
+      const nextStatus=shouldResume?'queued':String(row.status);
+      const nextSnapshot=shouldResume
+        ? JSON.stringify({settings:c.settings,runtime_options:c.runtime_options,profile_id:c.agent_profile_id,
+            profile_revision:c.expected_profile_revision,stop_generation:this.stops.get(c.id)??0,resume_authorized:true})
+        : String(row.snapshot_json);
+      const nextError=shouldResume?null:(row.error_json===null?null:String(row.error_json));
+      const result=this.db.prepare("UPDATE conversation_interjections SET text=?,attachments_json=?,snapshot_json=?,status=?,error_json=?,updated_at=? WHERE id=? AND status IN ('queued','paused')")
+        .run(args.text,JSON.stringify(nextAttachments),nextSnapshot,nextStatus,nextError,now,args.id);
+      if(Number(result.changes)!==1)fail('BUSY','This input has already been delivered and cannot be edited.');
+      try {this.onChange?.({conversation_id:c.id,id:args.id,status:nextStatus as ConversationInterjection['status']});} catch {}
+      if(nextStatus==='queued')this.schedule(c.id);
+      return this.view(this.row(args.id));
+    } catch(error) {markRequestRejected(error);throw error;}
+  }
+  sendNow(input:unknown) {
+    try {
+      const args=conversationProcedures['conversations.interjection.send_now'].parse(input);
+      const c=this.current(args.conversation_id),row=this.row(args.id);
+      if(row.conversation_id!==c.id||(c.branch_id??null)!==row.branch_id)fail('SCOPE_DENIED','Input belongs to another conversation version.');
+      if(!['queued','paused'].includes(String(row.status)))fail('BUSY','This input is already being delivered or has finished.');
+      if(c.status==='unknown')fail('CONVERSATION_RESULT_UNKNOWN','Resolve the unknown context before sending input.');
+      const attachments=JSON.parse(String(row.attachments_json)) as ConversationTurn['attachments'];
+      const snapshot={settings:c.settings,runtime_options:c.runtime_options,profile_id:c.agent_profile_id,
+        profile_revision:c.expected_profile_revision,stop_generation:this.stops.get(c.id)??0,resume_authorized:true};
+      const priority=this.nextPriority(c.id);
+      const running=c.active_session_id?this.db.prepare('SELECT agent_profile_json,inference_options_json,status FROM agent_sessions WHERE id=?').get(c.active_session_id):undefined;
+      const canNative=this.canSteerActiveSession(c,running,attachments.length,snapshot);
+      const now=new Date().toISOString();
+      if(canNative) {
+        const displayAnchor=this.ports.displayAnchor?.(c.active_session_id!);
+        const result=this.db.prepare(`UPDATE conversation_interjections SET status='dispatching',target_session_id=?,delivery=NULL,error_json=NULL,
+          snapshot_json=?,priority=?,display_anchor_json=?,updated_at=? WHERE id=? AND status IN ('queued','paused')`)
+          .run(c.active_session_id,JSON.stringify(snapshot),priority,displayAnchor?JSON.stringify(displayAnchor):null,now,args.id);
+        if(Number(result.changes)!==1)fail('BUSY','This input is already being delivered or has finished.');
+        try {this.onChange?.({conversation_id:c.id,id:args.id,status:'dispatching'});} catch {}
+        const task=this.deliver(args.id,c.active_session_id!,args.interrupt_if_unsteerable);
+        this.work.set(args.id,task);void task.finally(()=>this.work.delete(args.id)).catch(()=>{});
+        return this.view(this.row(args.id));
+      }
+      const result=this.db.prepare(`UPDATE conversation_interjections SET status='queued',delivery='next_turn',error_json=NULL,
+        snapshot_json=?,priority=?,updated_at=? WHERE id=? AND status IN ('queued','paused')`)
+        .run(JSON.stringify(snapshot),priority,now,args.id);
+      if(Number(result.changes)!==1)fail('BUSY','This input is already being delivered or has finished.');
+      try {this.onChange?.({conversation_id:c.id,id:args.id,status:'queued'});} catch {}
+      if(args.interrupt_if_unsteerable && c.active_session_id && (running?.status==='running'||c.status==='running')) {
+        this.ports.interrupt?.(c.id,c.active_session_id);
+      }
+      this.schedule(c.id);
+      return this.view(this.row(args.id));
     } catch(error) {markRequestRejected(error);throw error;}
   }
   pause(conversationId:string,code='INPUT_PAUSED') {

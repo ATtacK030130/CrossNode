@@ -4,17 +4,34 @@ import path from 'node:path';
 import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { catalogProfileSchema, type CatalogProfile } from '../../agent-host/src/model-catalog.ts';
+import { catalogProfileRuntimeFields } from '../../agent-host/src/runtime-settings.ts';
 import { readQuotaProfile } from '../../agent-host/src/quota-reader.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { quotaReaderResultSchema, unavailableQuota, type QuotaReaderResult } from '../../agent-host/src/quota-reader-contract.ts';
-import type { DashboardQuota, DashboardSnapshot, DashboardUpdate } from '../../contracts/src/dashboard.ts';
+import type { DashboardQuota, DashboardQuotaRefreshOutcome, DashboardSnapshot, DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import { normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import { nodeRuntimeHash, type Nodes } from './nodes.ts';
 import { readRemoteQuota } from './remote-quota-reader.ts';
 
-interface Entry { result?: QuotaReaderResult; checked: number; next: number; provider?: CatalogProfile['provider']; pending?: Promise<void>; abort?: AbortController; }
+interface Entry {
+  result?: QuotaReaderResult; checked: number; next: number; provider?: CatalogProfile['provider'];
+  pending?: Promise<void>; abort?: AbortController;
+  /** The read waits behind another probe on the same node. */
+  queued?: boolean;
+  /** A provider 429 deadline; explicit refreshes respect it too. */
+  rateLimitedUntil?: number;
+  /** Projects whose views read this account source; each is notified when a read finishes. */
+  projects?: Set<string>;
+}
+/**
+ * auto: an ordinary dashboard poll. open: the owner opened a usage popover. manual: the refresh
+ * button. post_reset: usage-limit auto-continue verifying a reset window.
+ */
+export type QuotaRefreshMode = 'auto' | 'open' | 'manual' | 'post_reset';
+type RefreshStart = 'started' | 'joined' | 'cooldown' | 'rate_limited' | 'skipped';
+interface AntigravityQueueItem { entry: Entry; explicit: boolean; run: () => Promise<void>; resolve: () => void }
 const refreshIntervalMs = 60000;
 // Anthropic's /api/oauth/usage enforces strict rate limits; idle background polls for Claude use a gentler cadence
 // while hover/open and fresh native rate_limit_event updates keep the visible reading accurate.
@@ -28,6 +45,14 @@ const antigravityLocalRefreshIntervalMs = 10 * 60000;
 // use a gentler idle background cadence while manual refresh stays immediate (5s cooldown).
 const antigravityRemoteRefreshIntervalMs = 5 * 60000;
 const manualRefreshCooldownMs = 5000;
+// Each Claude read goes to Anthropic's strictly limited /api/oauth/usage.
+const claudeManualRefreshCooldownMs = 60_000;
+// A reset window is verified once, after the provider has had time to roll it over.
+const claudeResetGraceMs = 90_000;
+// Opening the usage popover re-reads Claude only when the reading is this old.
+const claudeOpenStaleMs = 15 * 60_000;
+// An explicit refresh answers within this bound; a slower read finishes in the background.
+const quotaRefreshWaitMs = 20_000;
 const rateLimitCooldownMs = 120000;
 const providerRefreshIntervalMs = (provider?: CatalogProfile['provider'], remote = false) =>
   provider === 'claude'
@@ -184,8 +209,8 @@ export class DashboardQuotas {
   private nodes: Nodes;
   private entries = new Map<string, Entry>();
   private profileQuotaCache = new Map<string, { observedAtMs: number; quota: DashboardQuota }>();
-  private antigravityQueue: Promise<void> = Promise.resolve();
-  private antigravityPendingCount = 0;
+  /** One Antigravity probe at a time per node; explicit refreshes go first. */
+  private antigravityQueues = new Map<string, { running: boolean; items: AntigravityQueueItem[] }>();
   private observeChains = new Map<string, Promise<void>>();
   private closed = false;
   private now: () => number;
@@ -256,7 +281,7 @@ export class DashboardQuotas {
       if (!frozen || typeof frozen !== 'object' || !frozen.runtime || typeof frozen.runtime !== 'object' ||
         typeof frozen.executable !== 'string' || frozen.provider !== row.provider || frozen.node_id !== row.node_id ||
         (base.agent_profile_id && frozen.profile_id !== base.agent_profile_id)) return false;
-      const { swarm: _swarm, ...runtime } = frozen.runtime as Record<string, unknown>;
+      const runtime = catalogProfileRuntimeFields(frozen.runtime);
       const parsed = catalogProfileSchema.safeParse({ provider: frozen.provider, node_id: frozen.node_id,
         executable: frozen.executable, executable_args: frozen.executable_args, ...runtime });
       if (!parsed.success) return false;
@@ -465,7 +490,7 @@ export class DashboardQuotas {
         frozen.node_id !== row.node_id
       )
         return false;
-      const { swarm: _swarm, ...runtime } = frozen.runtime as Record<string, unknown>;
+      const runtime = catalogProfileRuntimeFields(frozen.runtime);
       const parsed = catalogProfileSchema.safeParse({
         provider: frozen.provider,
         node_id: frozen.node_id,
@@ -520,12 +545,34 @@ export class DashboardQuotas {
     await next;
     return changed;
   }
-  private refresh(key: string, entry: Entry, profile: CatalogProfile, force: boolean) {
-    const now=this.now();
-    if(this.closed||entry.pending)return;
-    // Manual refresh can bypass automatic backoff, but rapid repeated clicks
-    // share a short cooldown across every view of the same account source.
-    if(force && entry.checked > 0 && now < entry.checked + manualRefreshCooldownMs)return;
+  private manualCooldownMs(provider: CatalogProfile['provider'] | undefined) {
+    return provider === 'claude' ? claudeManualRefreshCooldownMs : manualRefreshCooldownMs;
+  }
+  private rateLimitedUntil(entry: Entry) {
+    return entry.rateLimitedUntil ??
+      (entry.result?.update.quota.reason === 'rate_limited' ? entry.next : 0);
+  }
+  /** Milliseconds until an explicit refresh would reach the provider again; null when allowed now. */
+  private retryAfterMs(entry: Entry, provider: CatalogProfile['provider'] | undefined, now: number) {
+    const until = Math.max(
+      this.rateLimitedUntil(entry),
+      entry.checked > 0 ? entry.checked + this.manualCooldownMs(provider) : 0,
+    );
+    return until > now ? until - now : null;
+  }
+  private notifyReaders(entry: Entry) {
+    if (this.closed || !entry.projects?.size) return;
+    const at = new Date(this.now()).toISOString();
+    for (const projectId of entry.projects) {
+      try {
+        this.hooks?.onSharedQuotaUpdated?.(projectId, at);
+      } catch {
+        /* Display hook never breaks quota storage. */
+      }
+    }
+  }
+  /** Whether an automatic read (poll or popover open) may call the provider now. */
+  private automaticReadDue(entry: Entry, profile: CatalogProfile, mode: QuotaRefreshMode, now: number) {
     const interval = providerRefreshIntervalMs(profile.provider, profile.node_id !== 'local');
     const isClaude = profile.provider === 'claude';
     if (isClaude) {
@@ -537,17 +584,28 @@ export class DashboardQuotas {
         (entry.result!.source !== 'native_session' ||
           (entry.result!.update.quota.windows.some(w => w.id === 'five_hour') &&
             entry.result!.update.quota.windows.some(w => w.id === 'seven_day')));
-      // Idle Claude views reuse persisted cache + local reset calculation instead of
-      // periodically cold-starting the CLI or blindly re-querying on resets_at expiry.
-      if (!force && claudeComplete) return;
+      // Idle Claude views reuse the cached reading (turns refresh it for free through native
+      // rate_limit_event telemetry). Only two automatic reads reach /api/oauth/usage: one
+      // verification after a window resets, and a popover opened on a reading older than 15 min.
+      if (claudeComplete) {
+        const resetBoundary = entry.result!.update.quota.windows.some((window) => {
+          const resetMs = window.resets_at ? Date.parse(window.resets_at) : NaN;
+          return Number.isFinite(resetMs) && resetMs <= now - claudeResetGraceMs && entry.checked < resetMs;
+        });
+        if (resetBoundary && now - entry.checked >= manualRefreshCooldownMs) return true;
+        const observed = Date.parse(entry.result!.update.observed_at);
+        return mode === 'open' &&
+          (!Number.isFinite(observed) || now - observed > claudeOpenStaleMs) &&
+          now - entry.checked >= claudeRefreshIntervalMs;
+      }
     } else {
       const native = entry.result?.source === 'native_session' ? entry.result.update : undefined;
       const nativeObserved = Date.parse(native?.observed_at ?? '');
-      if (!force && native?.quota.status === 'available' && native.quota.windows.length &&
+      if (native?.quota.status === 'available' && native.quota.windows.length &&
         nativeObserved <= now && now - nativeObserved < interval &&
         !native.quota.windows.some(window => window.resets_at && Date.parse(window.resets_at) <= now)) {
         entry.next = Math.max(entry.next, nativeObserved + interval);
-        return;
+        return false;
       }
     }
     const resetDue =
@@ -559,14 +617,35 @@ export class DashboardQuotas {
           Date.parse(window.resets_at) <= now &&
           entry.checked < Date.parse(window.resets_at),
       );
-    // Automatic reads wait for the cache/Retry-After deadline. Explicit refresh
-    // joins an in-flight request or starts after the short click cooldown.
-    if (!force && profile.provider === 'antigravity' && (entry.result?.update.quota.reason === 'auth_required' || this.hooks?.isAuthBlocked?.(profile))) return;
-    if (!force && now < entry.next && !resetDue) return;
+    if (profile.provider === 'antigravity' && (entry.result?.update.quota.reason === 'auth_required' || this.hooks?.isAuthBlocked?.(profile))) return false;
+    if (now < entry.next && !resetDue) return false;
+    if (profile.provider !== 'antigravity' &&
+      [...this.entries.values()].filter(e=>e.pending && e.provider !== 'antigravity').length >= 4) return false;
+    return true;
+  }
+  private refresh(key: string, entry: Entry, profile: CatalogProfile, mode: QuotaRefreshMode, projectId?: string): RefreshStart {
+    const now=this.now();
+    if (projectId) (entry.projects ??= new Set()).add(projectId);
+    if (this.closed) return 'skipped';
+    const explicit = mode === 'manual' || mode === 'post_reset';
+    if (entry.pending) {
+      if (explicit) this.promoteAntigravity(entry);
+      return 'joined';
+    }
+    // A provider Retry-After binds explicit clicks too: repeated clicks must not turn a 429 into a storm.
+    if (now < this.rateLimitedUntil(entry)) return 'rate_limited';
+    if (explicit) {
+      // Rapid repeated clicks share a cooldown across every view of the same account source.
+      const cooldown = mode === 'manual' ? this.manualCooldownMs(profile.provider) : manualRefreshCooldownMs;
+      if (entry.checked > 0 && now < entry.checked + cooldown) return 'cooldown';
+    } else if (!this.automaticReadDue(entry, profile, mode, now)) return 'skipped';
     const isAntigravity = profile.provider === 'antigravity';
-    if (!force && !isAntigravity && [...this.entries.values()].filter(e=>e.pending && e.provider !== 'antigravity').length >= 4) return;
+    const isClaude = profile.provider === 'claude';
+    const interval = providerRefreshIntervalMs(profile.provider, profile.node_id !== 'local');
+    const force = explicit;
     const abort=new AbortController();entry.abort=abort;entry.provider=profile.provider;
     const perform=async()=>{
+      entry.queued=false;
       if(this.closed || abort.signal.aborted)return;
       const timer=setTimeout(()=>abort.abort(),isAntigravity ? 50000 : 35000);
       try {
@@ -626,30 +705,95 @@ export class DashboardQuotas {
               ? interval
               : refreshIntervalMs);
         entry.next=entry.checked+Math.max(refreshIntervalMs,Math.min(86400000,retry));
+        entry.rateLimitedUntil = reason === 'rate_limited' ? entry.next : undefined;
         this.save(key, entry);
+        if (profile.id) {
+          const obsMs = Date.parse(entry.result.update.observed_at);
+          this.profileQuotaCache.set(profile.id, {
+            observedAtMs: Number.isFinite(obsMs) ? obsMs : this.now(),
+            quota: entry.result.update.quota,
+          });
+        }
         this.db.exec('DELETE FROM dashboard_quota_sources WHERE binding NOT IN (SELECT binding FROM dashboard_quota_sources ORDER BY checked_at DESC LIMIT 256)');
       } finally {
         clearTimeout(timer);
       }
+      // Every view of this account (status bar, inspector, @ capsule, member panel) re-reads now.
+      this.notifyReaders(entry);
     };
     if (isAntigravity) {
-      const busy = this.antigravityPendingCount > 0;
-      this.antigravityPendingCount++;
-      const started = busy ? this.antigravityQueue.then(perform) : perform();
-      const queued = started
-        .catch(() => {})
-        .finally(() => {
-          this.antigravityPendingCount = Math.max(0, this.antigravityPendingCount - 1);
-          entry.pending = undefined;
-          entry.abort = undefined;
-        });
-      this.antigravityQueue = queued;
-      entry.pending = queued;
+      if (!this.enqueueAntigravity(profile.node_id, entry, explicit, perform)) {
+        entry.abort = undefined;
+        return 'skipped';
+      }
     } else {
       entry.pending=perform().catch(()=>{}).finally(()=>{entry.pending=undefined;entry.abort=undefined;});
     }
+    return 'started';
   }
-  async get(profile: CatalogProfile | null, base: DashboardSnapshot, force = false): Promise<DashboardSnapshot> {
+  /**
+   * Antigravity reads spawn agy CLI processes that must not overlap on one machine. Each node
+   * has its own queue, so a slow remote probe never blocks another node. Background reads never
+   * pile up behind a busy node; an explicit refresh goes ahead of waiting background reads.
+   */
+  private enqueueAntigravity(nodeId: string, entry: Entry, explicit: boolean, run: () => Promise<void>) {
+    const queue = this.antigravityQueues.get(nodeId) ?? { running: false, items: [] };
+    if (!explicit && (queue.running || queue.items.length)) return false;
+    let resolve!: () => void;
+    const done = new Promise<void>((settle) => { resolve = settle; });
+    const item: AntigravityQueueItem = { entry, explicit, run, resolve };
+    const firstBackground = explicit ? queue.items.findIndex((value) => !value.explicit) : -1;
+    if (firstBackground >= 0) queue.items.splice(firstBackground, 0, item);
+    else queue.items.push(item);
+    this.antigravityQueues.set(nodeId, queue);
+    entry.queued = queue.running || queue.items.length > 1;
+    entry.pending = done.finally(() => {
+      entry.pending = undefined;
+      entry.abort = undefined;
+      entry.queued = false;
+    });
+    void this.pumpAntigravity(nodeId);
+    return true;
+  }
+  private promoteAntigravity(entry: Entry) {
+    for (const queue of this.antigravityQueues.values()) {
+      const index = queue.items.findIndex((value) => value.entry === entry);
+      if (index < 0 || queue.items[index].explicit) continue;
+      const [item] = queue.items.splice(index, 1);
+      item.explicit = true;
+      const firstBackground = queue.items.findIndex((value) => !value.explicit);
+      if (firstBackground >= 0) queue.items.splice(firstBackground, 0, item);
+      else queue.items.push(item);
+    }
+  }
+  private async pumpAntigravity(nodeId: string) {
+    const queue = this.antigravityQueues.get(nodeId);
+    if (!queue || queue.running) return;
+    queue.running = true;
+    try {
+      while (queue.items.length) {
+        const item = queue.items.shift()!;
+        item.entry.queued = false;
+        try {
+          await item.run();
+        } catch {
+          /* A failed read is stored as an unavailable reading by run(). */
+        } finally {
+          item.resolve();
+        }
+      }
+    } finally {
+      queue.running = false;
+      if (!queue.items.length && this.antigravityQueues.get(nodeId) === queue) this.antigravityQueues.delete(nodeId);
+    }
+  }
+  /**
+   * `mode` true/'manual' is the refresh button, 'open' a popover opening, false/'auto' a poll.
+   * An explicit refresh waits at most 20s; a slower read keeps running, reports
+   * `refresh_outcome: 'pending'`, and announces its result through `dashboard.events`.
+   */
+  async get(profile: CatalogProfile | null, base: DashboardSnapshot, mode: QuotaRefreshMode | boolean = 'auto'): Promise<DashboardSnapshot> {
+    const refreshMode: QuotaRefreshMode = mode === true ? 'manual' : mode === false ? 'auto' : mode;
     if(base.provider==='claude')base={...base,quota:normalizeClaudeQuota(base.quota)};
     // A last execution may belong to a route the user has since replaced. Its native
     // numbers cannot fill even the initial pending read for another provider/account.
@@ -658,11 +802,40 @@ export class DashboardQuotas {
     const key=await this.key(profile);if(this.closed)return scopedBase;
     const entry=this.entry(key, profile);
     this.retainNative(key, entry, profile, scopedBase);
-    this.refresh(key,entry,profile,force);
-    if(force && entry.pending) {
-      await entry.pending;
+    const requestedAt = this.now();
+    const start = this.refresh(key,entry,profile,refreshMode,base.project_id || undefined);
+    if(refreshMode === 'manual' && entry.pending) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          entry.pending,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, quotaRefreshWaitMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      if (this.closed) return scopedBase;
       this.retainNative(key, entry, profile, scopedBase);
     }
+    let refreshOutcome: DashboardQuotaRefreshOutcome | undefined;
+    if (refreshMode === 'manual' || (refreshMode === 'open' && start !== 'skipped')) {
+      const read = entry.result;
+      refreshOutcome = start === 'cooldown' ? 'cooldown'
+        : start === 'rate_limited' ? 'rate_limited'
+        : start === 'skipped' ? undefined
+        : entry.pending ? 'pending'
+        : entry.checked >= requestedAt && read?.update.quota.reason === 'rate_limited' ? 'rate_limited'
+        : entry.checked >= requestedAt && read && read.update.quota.status !== 'available' ? 'failed'
+        : start === 'joined' ? 'joined' : 'refreshed';
+    }
+    const refreshState = {
+      ...(refreshOutcome ? { refresh_outcome: refreshOutcome } : {}),
+      retry_after_ms: this.retryAfterMs(entry, profile.provider, this.now()),
+      queued: !!entry.pending && entry.queued === true,
+    };
     const current=entry.result;
     if (current && profile.id) {
       const obsMs = Date.parse(current.update.observed_at);
@@ -682,7 +855,7 @@ export class DashboardQuotas {
       source_label: [profile.name, profile.node_id === 'local' ? undefined : this.nodes.config(profile.node_id).name]
         .filter(Boolean).join(' · ') || undefined,
     };
-    if(!current)return {...scopedBase,quota:{...scopedBase.quota,...identity,refreshing:!!entry.pending}};
+    if(!current)return {...scopedBase,quota:{...scopedBase.quota,...identity,...refreshState,refreshing:!!entry.pending}};
     const observed=Date.parse(current.update.observed_at);
     const {account_key:_account,...quota}=current.update.quota;
     const reset=quota.windows.some(window=>window.resets_at && Date.parse(window.resets_at)<=this.now());
@@ -693,7 +866,7 @@ export class DashboardQuotas {
     return {...scopedBase,quota:{...quota,...identity,observed_at:current.update.observed_at,
       stale,
       shared:!!current.update.quota.account_key,refreshing:!!entry.pending,
-      retry_after:entry.next>this.now()?new Date(entry.next).toISOString():null}};
+      retry_after:entry.next>this.now()?new Date(entry.next).toISOString():null,...refreshState}};
   }
   /** Fast, side-effect-free lookup of the last observed quota reading for a profile ID. */
   peekCachedByProfileSync(profileId: string): { observedAtMs: number; quota: DashboardQuota } | null {
@@ -787,9 +960,9 @@ export class DashboardQuotas {
     const entry = this.entry(key, profile);
     const immediate = this.evaluatePostReset(entry, profile, resetsAtMs, this.now());
     if (immediate) return immediate;
-    // Use force=true (still bounded by manualRefreshCooldownMs) so Claude's idle
-    // cache-reuse guard does not stall post-reset quota verification.
-    this.refresh(key, entry, profile, true);
+    // An explicit post-reset read (5s cooldown, never inside a provider Retry-After) so Claude's
+    // idle cache-reuse guard does not stall post-reset quota verification.
+    this.refresh(key, entry, profile, 'post_reset');
     if (entry.pending) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -812,9 +985,9 @@ export class DashboardQuotas {
     for (const entry of this.entries.values()) entry.abort?.abort();
     await Promise.allSettled([
       ...[...this.entries.values()].map(e => e.pending),
-      this.antigravityQueue,
       ...this.observeChains.values(),
     ]);
+    this.antigravityQueues.clear();
     this.entries.clear();
     this.profileQuotaCache.clear();
     this.observeChains.clear();

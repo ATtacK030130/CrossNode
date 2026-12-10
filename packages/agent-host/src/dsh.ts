@@ -12,6 +12,7 @@ import type { AgentImageInput } from './image-input.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
 import { OutputImageCollector } from './output-images.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
 import type { NativeControls, NativeApprovalHandler } from './native-controls.ts';
 import { normalizeNativeQuestions, type NativeUserInputHandler } from './native-user-input.ts';
@@ -44,11 +45,18 @@ export interface DshConfiguration {
   patches: string[];
 }
 
+import { buildEmbeddedRedirectReasonMap } from './native-tool-redirects.ts';
+
 const HOME_MARKER = DSH_CONTROLLED_HOME_MARKER;
 
 /** This guard is an executor check, not a prompt or a tool visibility filter. */
 export function dshGuardSourceForMode(nativeEnabled = false, stateCommands = false) { return `export const name = 'crossnode-tool-guard';
 export const inject = ['tools', 'loader'];
+const TOOL_REDIRECT_REASONS = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};
+const denyReasonFor = toolName => {
+  const key = typeof toolName === 'string' ? toolName.trim().toLowerCase().replace(/[\\s-]+/g, '_') : '';
+  return TOOL_REDIRECT_REASONS[key] || 'Native tool permissions are not active for this turn.';
+};
 export function apply(ctx) {
   const tools = ctx.get('tools');
   const phases = new Map();
@@ -66,7 +74,7 @@ export function apply(ctx) {
     ? ${JSON.stringify(SUBAGENT_POLICY_OFF_DENY_REASON)}
     : crossnodeTool(exec.name)
     ? undefined : ${nativeEnabled} && ctx.get('crossnodeNativePolicy')?.allows(exec) === true
-      ? undefined : 'Native tool permissions are not active for this turn.');
+      ? undefined : denyReasonFor(exec.name));
   ctx.on('agent/pre-step', async (_step, next) => {
     const names = tools.schemas().map(tool => tool.name);
     if (!names.includes('mcp__crossnode__workspace_info') || !${nativeEnabled} && names.some(name => !crossnodeTool(name))) {
@@ -174,6 +182,7 @@ export async function prepareDshProfile(options: {
   bootstrapModules?: DshProfileBootstrap;
   swarm?: SwarmRuntimeControls;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
 }): Promise<{ profile: string; home: string; bootstrap?: string; release: () => Promise<void> }> {
   if (options.swarm && options.controlModules) {
     options = {
@@ -295,7 +304,11 @@ export async function prepareDshProfile(options: {
         }),
         {flag:'wx', mode:0o600},
       );
-      await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction), {flag:'wx', mode:0o600});
+      const dshThreshold =
+        options.autoCompact?.mode === 'window' && typeof options.autoCompact.window_tokens === 'number'
+          ? options.autoCompact.window_tokens
+          : null;
+      await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction, dshThreshold), {flag:'wx', mode:0o600});
     }
     const row = (id: string, name: string, config?: Record<string, unknown>) => ({
       id,
@@ -379,7 +392,11 @@ export async function prepareDshProfile(options: {
           (options.nativeControls
             ? 'Native tools operate on the Agent host; Crossnode tools operate on the execution node from workspace_info (which can be a different machine). When agent_cwd_is_workspace is false, this process cwd is an isolated runtime directory: always use Crossnode tools (files_list, files_search, files_read, changes_apply, commands_exec) for the project instead of searching the Agent host, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots. '
             : 'Project files and commands belong to the Crossnode execution node. Use only Crossnode tools. ') +
-          (options.controlModules?.userQuestions ? 'Use ask_user_question for choices or typed answers. ' : '') +
+          (options.swarm?.unattended
+            ? 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. '
+            : options.controlModules?.userQuestions
+              ? 'Use ask_user_question for choices or typed answers. '
+              : '') +
           contextPolicy,
       }),
       row('tools', 'dsh-tools', options.controlModules?.nativeToolExecutor ? {} : { mode: 'native' }),
@@ -515,6 +532,7 @@ export interface DshRuntimeOptions {
   modelProvider?: string;
   reasoningEffort?: string;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
   resume?: string;
   fork?: NativeForkSpec;
   dsh: DshConfiguration;
@@ -556,7 +574,7 @@ export interface DshRuntime {
   interject(input: NativeInterjectionInput): Promise<NativeInterjectionResult>;
   stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
   controlGoal(action:'pause'|'clear', signal?:AbortSignal): Promise<void>;
-  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: SubagentPolicy }, signal: AbortSignal): Promise<boolean>;
+  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: SubagentPolicy; autoCompact?: AutoCompactOption }, signal: AbortSignal): Promise<boolean>;
   readonly configuration: {
     provider: 'dsh';
     model: string;
@@ -1265,11 +1283,19 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         if (settings.reasoningEffort !== undefined && settings.reasoningEffort !== reasoningEffort) return false;
         const nextPolicy: SubagentPolicy =
           options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(settings.subagentPolicy);
-        if (nextPolicy === currentSubagentPolicy) return true;
-        if (initialized?.crossnodeControls?.version !== 1) return false;
-        const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
-        if (receipt?.policy !== nextPolicy) return false;
-        currentSubagentPolicy = nextPolicy;
+        const nextThreshold =
+          settings.autoCompact?.mode === 'window' && typeof settings.autoCompact.window_tokens === 'number'
+            ? Math.round(settings.autoCompact.window_tokens)
+            : null;
+        if (nextPolicy !== currentSubagentPolicy) {
+          if (initialized?.crossnodeControls?.version !== 1) return false;
+          const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
+          if (receipt?.policy !== nextPolicy) return false;
+          currentSubagentPolicy = nextPolicy;
+        }
+        if (settings.autoCompact !== undefined && initialized?.crossnodeControls?.version === 1) {
+          await rpc('crossnode/setAutoCompact', { threshold_tokens: nextThreshold }, 8000).catch(() => {});
+        }
         return true;
       },
       async prompt(turn) {

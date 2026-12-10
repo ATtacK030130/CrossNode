@@ -4,6 +4,7 @@ import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { randomUUID } from 'node:crypto';
 import { NativeLineBuffer } from './native-line-buffer.ts';
 import { assertClaudeExecutionPermission, claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls, type ClaudeNativePermissionMode } from './claude.ts';
+import { hasDisabledSettingSourcesArg, mergeClaudeSettingsSafeEnv } from './claude-settings-env.ts';
 import type { NativeControls } from './native-controls.ts';
 import { normalizeNativeQuestions, nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
 import { normalizeClaudeElicitation, type NativeElicitationHandler } from './native-elicitation.ts';
@@ -13,6 +14,7 @@ import {ElicitationCompletions} from '../../contracts/src/elicitation-completion
 import { claudeImageMessage, imageLimitsForProvider } from './image-input.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
 import { inspectNativeConfiguration } from './native-config.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
@@ -56,6 +58,7 @@ export interface ClaudeRuntimeOptions {
   model?: string;
   reasoningEffort?: string;
   subagentPolicy?: SubagentPolicy;
+  autoCompact?: AutoCompactOption;
   webSearch?: 'disabled' | 'live';
   /** Deprecated compatibility field; ordinary executions ignore this limit. */
   maxTurns?: number;
@@ -210,16 +213,34 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   options.progress?.('starting_cli');
   options.signal?.throwIfAborted();
   if(nativeFork)await assertClaudeNativeForkSource(nativeFork,options.signal);
-  const launchEnvironment = { ...environment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: environment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
+  // When `--setting-sources ""` is active (restricted/read-only mode or explicit flag),
+  // Claude CLI skips ~/.claude/settings.json and loses user-configured proxy/network env vars.
+  // Recover only the safe network/TLS/telemetry whitelist without loading hooks or plugins.
+  const effectiveEnvironment =
+    !claudeUsesNativeControls(options.nativeControls) || hasDisabledSettingSourcesArg(options.executableArgs)
+      ? await mergeClaudeSettingsSafeEnv(environment, { nativeConfig: options.nativeConfig })
+      : environment;
+  const launchEnvironment: NodeJS.ProcessEnv = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
     // Print mode hides the checklist tools by default (verified on CLI 2.1.311). TodoWrite sends
     // the whole list on every update, which the workbench shows as the agent's plan; the Task*
     // tools that replace it when tasks are enabled only send increments.
-    CLAUDE_CODE_ENABLE_TODO_TOOLS: environment.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? '1',
-    CLAUDE_CODE_ENABLE_TASKS: environment.CLAUDE_CODE_ENABLE_TASKS ?? '0',
+    CLAUDE_CODE_ENABLE_TODO_TOOLS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? '1',
+    CLAUDE_CODE_ENABLE_TASKS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TASKS ?? '0',
     // Align direct CLI sessions with @anthropic-ai/claude-agent-sdk (which defaults
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
-    CLAUDE_CODE_ENTRYPOINT: environment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
+    CLAUDE_CODE_ENTRYPOINT: effectiveEnvironment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
+  if (options.autoCompact?.mode === 'off') {
+    launchEnvironment.DISABLE_AUTO_COMPACT = '1';
+    delete launchEnvironment.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  } else if (
+    options.autoCompact?.mode === 'window' &&
+    typeof options.autoCompact.window_tokens === 'number' &&
+    options.autoCompact.window_tokens >= 16_000
+  ) {
+    launchEnvironment.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(Math.round(options.autoCompact.window_tokens));
+    delete launchEnvironment.DISABLE_AUTO_COMPACT;
+  }
   const child:ClaudeRuntimeTransport = transportFactory ? await transportFactory({executable:resolved.executable,
     args:[...(options.executableArgs??[]),...spec.args],cwd:options.cwd,env:launchEnvironment}) : spawn(resolved.executable, [...(options.executableArgs ?? []), ...spec.args], {
     cwd: options.cwd,
@@ -284,6 +305,14 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     /** Native Read/view_image calls targeting raster images preserve bounded inline bytes. */
     nativeImageReadIds: Set<string>;
     failedResult: boolean;
+    apiRetries: number;
+    lastApiRetry?: {
+      attempt: number;
+      max_retries?: number;
+      retry_delay_ms?: number;
+      error_status?: number | null;
+      error?: string;
+    };
     pendingResult?: Record<string, any>;
     nativeState?: 'idle' | 'running' | 'requires_action';
     dialogExit?: {
@@ -917,7 +946,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       if (
         request?.subtype === 'can_use_tool' &&
         options.swarm?.unattended === true &&
-        (toolName.startsWith('mcp__crossnode__') || toolName === 'TodoWrite')
+        (toolName.startsWith('mcp__crossnode__') || toolName === 'TodoWrite' || toolName === 'ToolSearch')
       ) {
         // Crossnode's P0 Host & Swarm MCP server strictly enforce the worker's grant,
         // permission_ceiling, and workspace_jailed_writes; never block Crossnode MCP tools
@@ -1188,6 +1217,58 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       await finishResult(turn, value);
       return;
     }
+    if (
+      value.type === 'system' &&
+      value.subtype === 'api_retry' &&
+      turn.submitted &&
+      (!sessionId || value.session_id === undefined || value.session_id === sessionId)
+    ) {
+      const attempt =
+        typeof value.attempt === 'number' && Number.isFinite(value.attempt) && value.attempt >= 1
+          ? Math.trunc(value.attempt)
+          : turn.apiRetries + 1;
+      const maxRetries =
+        typeof value.max_retries === 'number' && Number.isFinite(value.max_retries) && value.max_retries >= 1
+          ? Math.trunc(value.max_retries)
+          : undefined;
+      const retryDelayMs =
+        typeof value.retry_delay_ms === 'number' && Number.isFinite(value.retry_delay_ms) && value.retry_delay_ms >= 0
+          ? Math.trunc(value.retry_delay_ms)
+          : undefined;
+      const errorStatus =
+        value.error_status === null || (typeof value.error_status === 'number' && Number.isFinite(value.error_status))
+          ? value.error_status
+          : undefined;
+      const retryError =
+        typeof value.error === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(value.error)
+          ? value.error
+          : undefined;
+      turn.apiRetries = Math.max(turn.apiRetries + 1, attempt);
+      turn.lastApiRetry = {
+        attempt,
+        ...(maxRetries !== undefined ? { max_retries: maxRetries } : {}),
+        ...(retryDelayMs !== undefined ? { retry_delay_ms: retryDelayMs } : {}),
+        ...(errorStatus !== undefined ? { error_status: errorStatus } : {}),
+        ...(retryError !== undefined ? { error: retryError } : {}),
+      };
+      const highRetryWarning =
+        attempt >= 3 || (maxRetries !== undefined && attempt >= Math.ceil(maxRetries / 2));
+      emit(
+        {
+          method: 'crossnode/runtimeProgress',
+          params: {
+            phase: 'recovering_runtime',
+            provider: 'claude',
+            reason: 'api_retry',
+            ...turn.lastApiRetry,
+            ...(highRetryWarning ? { high_retry_warning: true } : {}),
+          },
+        },
+        turn,
+      );
+      if (turn.acknowledged) emit(value, turn);
+      return;
+    }
     // Historical messages replayed by --resume before the current input receipt do not
     // become fresh assistant output. The init event still establishes native identity.
     if (!turn.acknowledged && !(value.type === 'system' && value.subtype === 'init')) return;
@@ -1291,6 +1372,21 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
               : 'unverified';
       await turn.outputImages.finish(status);
       if (active !== turn || turn.options.signal.aborted) return;
+      if (status !== 'completed' && turn.lastApiRetry) {
+        emit(
+          {
+            method: 'crossnode/runtimeDiagnostic',
+            params: {
+              provider: 'claude',
+              reason: 'api_retry_exhausted',
+              retries_observed: turn.apiRetries,
+              last_retry: turn.lastApiRetry,
+            },
+          },
+          turn,
+          true,
+        );
+      }
       emit(value, turn, true);
       lastTurnUnsettled = status !== 'completed' || turn.pendingToolUseIds.size > 0 || value.queued_turn_count !== 0;
       turn.resolve({ status, sessionId: sessionId ?? null });
@@ -1405,6 +1501,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       nativeImageReadIds: new Set(),
       pendingToolUseIds: new Set(),
       failedResult: false,
+      apiRetries: 0,
       options: { ...turnOptions, prompt },
       outputImages: new OutputImageCollector({ cwd: options.cwd, sidecarDir: options.imageOutputDir ?? options.cwd, signal: turnOptions.signal,
         emit: (event) => emit(event, turn, true) }),

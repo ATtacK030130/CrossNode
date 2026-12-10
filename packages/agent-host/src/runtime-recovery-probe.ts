@@ -15,7 +15,52 @@ export interface RemoteRuntimeRecoveryResult {
   lease_released?: boolean;
 }
 const missing = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+const accessDenied = (error: unknown) => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
 const samePath = (left: unknown, right: string) => typeof left === 'string' && samePlatformPath(left, right);
+const NON_DUMPABLE_SYSTEM_BINARIES = new Set([
+  'sshd',
+  'sshd-session',
+  'sshd-auth',
+  'ssh-agent',
+  'gpg-agent',
+  'scdaemon',
+  'keyboxd',
+  'dirmngr',
+  'gnome-keyring-daemon',
+  'dbus-daemon',
+  'dbus-broker',
+  'polkit-agent-helper-1',
+  'sudo',
+  'su',
+  'login',
+  'fusermount',
+  'fusermount3',
+  'newuidmap',
+  'newgidmap',
+  'bwrap',
+  'slirp4netns',
+  'passt',
+  'pasta',
+  'chrome-sandbox',
+]);
+const SYSTEM_BINARY_PREFIXES = ['/usr/', '/bin/', '/sbin/', '/lib/', '/lib64/'];
+
+/** On modern Linux (OpenSSH 9.8+, systemd --user, ssh-agent), session daemons
+ * belonging to the SSH login user run with PR_SET_DUMPABLE=0 or setgid, so
+ * /proc/<pid>/cmdline is readable while readlink(/proc/<pid>/cwd) returns EACCES.
+ * Only skip cwd EACCES for these known non-provider OS daemons after confirming
+ * their cmdline does not reference this runtime. */
+function isNonDumpableLinuxSessionDaemon(command: string): boolean {
+  const parts = command.split('\0').filter(Boolean);
+  const argv0 = (parts[0] ?? '').trim();
+  if (!argv0) return false;
+  if (argv0 === '(sd-pam)') return true;
+  if (/^(?:sshd|sshd-session|sshd-auth)(?::|\s|$)/.test(argv0)) return true;
+  const base = path.posix.basename(argv0);
+  const isSystemPath = SYSTEM_BINARY_PREFIXES.some((prefix) => argv0.startsWith(prefix));
+  if (base === 'systemd' && isSystemPath && parts.includes('--user')) return true;
+  return NON_DUMPABLE_SYSTEM_BINARIES.has(base) && (isSystemPath || !argv0.includes('/'));
+}
 
 export function matchesExecutionUser(expected: unknown, actual: string, platform: string = process.platform): boolean {
   if (typeof expected !== 'string' || !expected || !actual) return false;
@@ -44,7 +89,13 @@ export async function scanLinuxRuntimeProcesses(input: RemoteRuntimeRecoveryInpu
       // not a live userspace runtime waiting to execute another instruction.
       if (!command.length) continue;
       if (command.includes(bootstrap) || (input.dsh_home && command.includes(input.dsh_home))) return true;
-      const cwd = await io.readlink(path.join(directory, 'cwd'));
+      let cwd: string;
+      try {
+        cwd = await io.readlink(path.join(directory, 'cwd'));
+      } catch (cwdError) {
+        if (accessDenied(cwdError) && isNonDumpableLinuxSessionDaemon(command)) continue;
+        throw cwdError;
+      }
       if (samePath(cwd, input.runtime_directory) || cwd.startsWith(input.runtime_directory + path.sep)) return true;
     } catch (error) {
       if (missing(error)) {

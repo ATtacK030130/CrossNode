@@ -7,6 +7,7 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {cnsInstallationPath,cnsInstallationSchema,cnsInstallationPublishProgram,publishCnsInstallation} from '../packages/coordinator/src/cns-installation-manifest.ts';
 import {RUNTIME_BUNDLE_FILES} from '../packages/coordinator/src/runtime-bundle-files.ts';
+import {reasonInfo} from '../packages/workbench/src/lib-onboarding.ts';
 import type {Nodes,NodeConfig} from '../packages/coordinator/src/nodes.ts';
 
 const sha=(bytes:string|Buffer)=>createHash('sha256').update(bytes).digest('hex');
@@ -161,4 +162,23 @@ test('publication returns only a verified remote receipt and rejects a node conf
   const task=publishCnsInstallation({nodes,nodeId:'cloud',bundleDirectory:data.bundle,files,signal:new AbortController().signal});
   if(change)await assert.rejects(task,{code:'NODE_CONFIG_CHANGED'});else assert.deepEqual(await task,manifest);
  }
+});
+
+test('workbench onboarding reasonInfo maps all CNS_MANIFEST_* codes with actionable hints',()=>{
+ const codes=[
+  'CNS_MANIFEST_UNSAFE_PATH',
+  'CNS_MANIFEST_IDENTITY_CHANGED',
+  'CNS_MANIFEST_NODE_CHANGED',
+  'CNS_MANIFEST_COMPONENT_CHANGED',
+  'CNS_MANIFEST_WRITE_FAILED',
+  'CNS_MANIFEST_INVALID',
+  'CNS_MANIFEST_INVALID_RESPONSE',
+ ] as const;
+ for(const code of codes){
+  const info=reasonInfo(code);
+  assert.equal(info.code,code);
+  assert.equal(info.kind,'setup');
+  assert.ok(!info.text.includes('未收录的原因码')&&!info.text.includes('unknown reason code'),`unmapped reason code: ${code}`);
+ }
+ assert.match(reasonInfo('CNS_MANIFEST_UNSAFE_PATH').text,/chmod 755/);
 });

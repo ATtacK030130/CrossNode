@@ -96,11 +96,41 @@ export function resolveDshControlModules(executable: string, args: string[] = []
 
 export const dshPlanInstructions = 'Planning mode is active for this turn. Investigate using read-only Crossnode tools, identify requirements, dependencies and risks, and return a concrete plan with validation steps. Do not modify files, run mutating commands, implement the plan, or treat conversational agreement as permission to execute. Remain in planning mode until the user changes the session mode in Crossnode. The Crossnode grant remains authoritative.';
 
-/** Native manual compaction only. Loading this feature must not add automatic model calls. */
-export function dshManualCompactionSource(module: string): string {
+/** Native manual compaction by default; optional user-configured auto-compact threshold. */
+export function dshManualCompactionSource(module: string, initialThresholdTokens?: number | null): string {
+  const initial =
+    typeof initialThresholdTokens === 'number' && Number.isFinite(initialThresholdTokens) && initialThresholdTokens >= 16_000
+      ? Math.round(initialThresholdTokens)
+      : null;
   return `import { BasicCompactionEngine } from ${JSON.stringify(pathToFileURL(module).href)};
 export default class CrossnodeManualCompaction extends BasicCompactionEngine {
-  async compactIfNeeded() { return null; }
+  constructor(ctx, config) {
+    super(ctx, config);
+    this._crossnodeAutoCompactThreshold = ${JSON.stringify(initial)};
+  }
+  setCrossnodeAutoCompactThreshold(tokens) {
+    this._crossnodeAutoCompactThreshold =
+      typeof tokens === 'number' && Number.isFinite(tokens) && tokens >= 16000 ? Math.round(tokens) : null;
+  }
+  async compactIfNeeded(agent, signal) {
+    const threshold = this._crossnodeAutoCompactThreshold;
+    if (!threshold) return null;
+    try {
+      const meter = this.ctx?.get?.('tokenMeter') ?? this.ctx?.tokenMeter;
+      const estimated =
+        typeof meter?.estimateSessionTokens === 'function'
+          ? await meter.estimateSessionTokens(agent)
+          : typeof meter?.count === 'function'
+            ? await meter.count(agent)
+            : null;
+      if (typeof estimated === 'number' && Number.isFinite(estimated) && estimated >= threshold) {
+        return await this.compactNow(agent, signal);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
 }
 `;
 }
@@ -172,10 +202,18 @@ ${modules.nativeState ? dshNativeStateSource(nativePermissions) : 'const stateCo
   // A notification listener failure is contained by DSH and cannot gate tools.
   ctx.on('agent/pre-step', async ({agent},next) => {
     const session=agent.session,id=String(session.id);
+    // Register subagent children lazily if pre-step runs before subagent/start or subagent/catalog.
+    if(id !== rootSessionId) childSession(session);
     if(!permissions || !ownedSession(id)) throw new Error('NATIVE_PERMISSION_SESSION_MISMATCH');
     if(applied.has(id)) return next();
     if(id===permissions.sessionId) scopeActive=true;
-    const sandbox = !stateCommands && mode === 'plan' ? 'read-only' : permissions.sandbox_mode;
+    const baseSandbox = !stateCommands && mode === 'plan' ? 'read-only' : permissions.sandbox_mode;
+    const ceilingSandbox = stateCommands && nativeCeiling?.sandbox_mode && (nativeCeiling.sandbox_mode in ranks)
+      ? nativeCeiling.sandbox_mode
+      : baseSandbox;
+    const sandbox = (baseSandbox in ranks) && (ceilingSandbox in ranks) && ranks[ceilingSandbox] < ranks[baseSandbox]
+      ? ceilingSandbox
+      : baseSandbox;
     const approval = !stateCommands && mode === 'plan' ? 'never' : permissions.approval_policy;
     if(id===permissions.sessionId && !stateCommands) {setSandboxMode(session,sandbox);setApprovalPolicy(session,approval);}
     else {
@@ -281,6 +319,17 @@ ${modules.nativeState ? dshNativeStateSource(nativePermissions) : 'const stateCo
       if (!params || !['off', 'balanced', 'aggressive'].includes(params.policy)) throw new Error('CROSSNODE_CONTROL_INVALID');
       subagentPolicy = ${options.disableSubagents ? "'off'" : 'params.policy'};
       return { policy: subagentPolicy };
+    }
+    if (method === 'crossnode/setAutoCompact') {
+      if (closing || active) throw new Error('CROSSNODE_CONTROL_BUSY');
+      const threshold = params?.threshold_tokens ?? null;
+      if (threshold !== null && (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 16000)) {
+        throw new Error('CROSSNODE_CONTROL_INVALID');
+      }
+      if (typeof ctx.compaction?.setCrossnodeAutoCompactThreshold === 'function') {
+        ctx.compaction.setCrossnodeAutoCompactThreshold(threshold);
+      }
+      return { threshold_tokens: threshold };
     }
     if (method === 'crossnode/setMode' || method === 'crossnode/compact') {
       if (closing || active) throw new Error('CROSSNODE_CONTROL_BUSY');

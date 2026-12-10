@@ -109,9 +109,23 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
           resolved?.executable_args ?? [],
         );
         if (unwrapped && unwrapped.executable !== candidate) {
-          resolved =
-            (await resolveAgentLocation('minimax', unwrapped.executable)) ??
-            (path.isAbsolute(unwrapped.executable) ? unwrapped : null);
+          if (unwrapped.executable_args.length > 0) {
+            const scriptResolved = await resolveAgentLocation('minimax', unwrapped.executable_args[0]!);
+            if (scriptResolved) {
+              resolved = {
+                executable: path.isAbsolute(unwrapped.executable)
+                  ? unwrapped.executable
+                  : scriptResolved.executable,
+                executable_args: unwrapped.executable_args,
+              };
+            } else if (path.isAbsolute(unwrapped.executable)) {
+              resolved = unwrapped;
+            }
+          } else {
+            resolved =
+              (await resolveAgentLocation('minimax', unwrapped.executable)) ??
+              (path.isAbsolute(unwrapped.executable) ? unwrapped : null);
+          }
         }
       } catch {}
     }
@@ -140,8 +154,45 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
       ];
     } else {
       const home = previous?.home ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
-      const nativeProfile = previous?.profile ?? 'web';
-      dshProfileData = await readDshNativeProfile(home, nativeProfile, dshOptions);
+      let nativeProfile = previous?.profile ?? 'web';
+      try {
+        dshProfileData = await readDshNativeProfile(home, nativeProfile, dshOptions);
+      } catch (error) {
+        if (
+          !previous?.profile &&
+          (error as { code?: string })?.code === 'NATIVE_CONFIG_UNAVAILABLE'
+        ) {
+          dshProfileData = await readDshNativeProfile(home, 'desktop', dshOptions);
+          nativeProfile = 'desktop';
+        } else {
+          throw error;
+        }
+      }
+      // DeepSeek Harness Desktop stores user-configured custom relay/OpenAI-compatible
+      // providers in `profiles/desktop/cordis.patch.yml` while `profiles/web` often stays
+      // on the unconfigured default. When no profile/provider was explicitly pinned yet
+      // and `web` only exposes the built-in default, prefer `desktop` if it configures an
+      // explicit custom provider route.
+      if (!previous?.profile && !previous?.provider && nativeProfile === 'web') {
+        const webHasCustom = Object.keys(dshProfileData.providers).some(
+          (id) => id !== 'deepseek-official',
+        );
+        if (!webHasCustom) {
+          const desktopData = await readDshNativeProfile(home, 'desktop', dshOptions).catch(
+            () => undefined,
+          );
+          const desktopDefault = desktopData?.defaults.provider;
+          if (
+            desktopData &&
+            desktopDefault &&
+            desktopDefault !== 'deepseek-official' &&
+            desktopData.providers[desktopDefault]
+          ) {
+            dshProfileData = desktopData;
+            nativeProfile = 'desktop';
+          }
+        }
+      }
       const provider = previous?.provider ?? dshProfileData.defaults.provider;
       if (provider && dshProfileData.providers[provider]) {
         const native = nativeConfigSchema.parse({

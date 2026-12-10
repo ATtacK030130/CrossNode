@@ -639,8 +639,8 @@ test('DashboardQuotas.observeNative syncs five_hour-only rate_limit_event, clear
   assert.equal(seeded.quota.status, 'available');
   assert.equal(readerCalls, 1);
 
-  // 2. Manual refresh hits 429 rate_limited (retains old windows under error status).
-  now += 10_000;
+  // 2. Manual refresh (after Claude's 60s manual cooldown) hits 429 rate_limited (retains old windows under error status).
+  now += 61_000;
   nextResult = timedUnavailable('claude', 'rate_limited', now, 120_000);
   const limited = await service.get(claudeProfile, emptySnapshot('claude', 'claude-main', 'proj-claude'), true);
   assert.equal(limited.quota.status, 'error');
@@ -669,6 +669,9 @@ test('DashboardQuotas.observeNative syncs five_hour-only rate_limit_event, clear
       ],
     },
   };
+  // Finished explicit reads also notify every reading project; isolate the live-event notice.
+  assert.ok(notifications.every((notice) => notice.projectId === 'proj-claude'));
+  notifications.length = 0;
   const changed = await service.observeNative('claude-bg-session', liveEvent, receivedAt);
   assert.equal(changed, true);
   assert.deepEqual(notifications, [{ projectId: 'proj-claude', receivedAt }]);

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { useNow } from './lib-hooks.ts';
 import { subagentTerminal } from '../../contracts/src/native-subagents-terminal.ts';
 import type { NativeSubagentRecord } from '../../contracts/src/native-subagents.ts';
-import { mutate, read, toApiError, type ApiError } from './lib-api.ts';
+import { mutate, newId, read, toApiError, type ApiError } from './lib-api.ts';
 import { useLiveResource } from './lib-live-resource.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { getLocale, t as tr, useLocale } from './lib-i18n.ts';
@@ -50,6 +50,29 @@ type DetailEventRow = { sequence: number; kind: string; payload: unknown; create
 const views = new Map<string, ViewState>();
 const freshView = (): ViewState => ({open: true, ended: false, filter: 'all', query: '', scroll: 0});
 const providers = {codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity: 'Antigravity', minimax: 'MiniMax'};
+type ThoughtEntry = { id: string; text: string };
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const asText = (value: unknown) => (typeof value === 'string' ? value : '');
+
+/**
+ * Thinking text the step builder does not surface. Claude `thinking` blocks and Codex
+ * `reasoning` items already arrive as `kind: 'thinking'` steps; ACP runtimes stream
+ * `agent_thought_chunk` deltas that only exist in the raw event stream.
+ * `null` marks an event that carries no thinking delta, so consecutive deltas can be joined.
+ */
+function thoughtChunkFromEvent(payload: unknown): string | null {
+  const root = asRecord(payload);
+  const native = asRecord(root?.native) ?? root;
+  if (!native) return null;
+  const params = asRecord(native.params);
+  const update = asRecord(native.sessionUpdate ? native : params?.update) ?? asRecord(native.update);
+  if (update && update.sessionUpdate === 'agent_thought_chunk')
+    return asText(asRecord(update.content)?.text) || asText(update.text);
+  if (asText(native.method) === 'item/reasoning/textDelta')
+    return asText(params?.delta) || asText(params?.text);
+  return null;
+}
 
 function subagentRefreshErrorLabel(error: ApiError, full: boolean): string {
   const base = full
@@ -789,6 +812,11 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
   const [olderBusy, setOlderBusy] = useState(false);
   const [olderError, setOlderError] = useState<ApiError>();
   const gapFetching = useRef(false);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [relayText, setRelayText] = useState('');
+  const [relayBusy, setRelayBusy] = useState(false);
+  const [relayError, setRelayError] = useState<ApiError>();
+  const [relayNote, setRelayNote] = useState('');
 
   const finishedRecord = subagentTerminal(record.status);
   const detailPollMs = subagentPollIntervalMs({
@@ -855,6 +883,62 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
   );
   const ancestors = subagentAncestors(record, records);
   const note = observationNote(current);
+  const thoughts = useMemo<ThoughtEntry[]>(() => {
+    const entries: ThoughtEntry[] = [];
+    // The step builder already delivers whole thinking blocks, so each one stays its own paragraph.
+    for (const step of steps) {
+      if (step.kind !== 'thinking') continue;
+      const text = (step.detail ?? '').trim();
+      if (text) entries.push({ id: step.id, text });
+    }
+    // If thinking steps were already built (Claude thinking blocks / Codex reasoning items),
+    // skip the raw event stream so Codex reasoning does not appear twice.
+    if (entries.length > 0) return entries;
+    // ACP runtimes stream thinking as deltas: consecutive chunks of one turn join into one paragraph,
+    // and any other event closes it. Repeated short phrases are kept, never de-duplicated away.
+    let openId: string | null = null;
+    let openText = '';
+    const flush = () => {
+      const text = openText.trim();
+      if (openId !== null && text) entries.push({ id: openId, text });
+      openId = null;
+      openText = '';
+    };
+    for (const event of subagentStepEvents(loadedEvents)) {
+      const chunk = thoughtChunkFromEvent(event.payload);
+      if (chunk === null) { flush(); continue; }
+      if (openId === null) openId = 'event-' + event.sequence;
+      openText += chunk;
+    }
+    flush();
+    return entries;
+  }, [steps, loadedEvents]);
+  const relayConversationId = record.conversation_id;
+  const relayTarget = record.title || (current.kind === 'workflow' ? tr('工作流', 'Workflow') : tr('子任务', 'Subagent'));
+  const sendRelay = async () => {
+    const text = relayText.trim();
+    if (!text || relayBusy || !relayConversationId) return;
+    setRelayBusy(true);
+    setRelayError(undefined);
+    setRelayNote('');
+    try {
+      const conversation = await read('conversations.get', { conversation_id: relayConversationId });
+      await mutate('conversations.interject', {
+        conversation_id: relayConversationId,
+        id: newId('subagent-relay'),
+        expected_revision: conversation.revision,
+        text: tr('请转达给子任务「{0}」：{1}', 'Please forward to subagent “{0}”: {1}', { 0: relayTarget, 1: text }),
+        idempotency_key: newId('subagent-relay-intent'),
+        mode: 'auto',
+      }, tr('经主模型转达给子任务', 'Forward to the subagent through the main model'), { project_id: projectId });
+      setRelayText('');
+      setRelayNote(tr('已交给主模型，由它转达或调整这个子任务。', 'Handed to the main model, which will forward or adjust this subagent.'));
+    } catch (error) {
+      setRelayError(toApiError(error));
+    } finally {
+      setRelayBusy(false);
+    }
+  };
   return <Dialog open layout="drawer" onClose={onClose} title={record.title || (current.kind === 'workflow' ? tr('工作流详情', 'Workflow details') : tr('子任务详情', 'Subagent details'))}>
     <div className="native-subagent-detail">
       <div className="native-subagent-detail-state" data-status={current.status}><SubagentMark status={current.status} provider={current.provider} />
@@ -878,6 +962,18 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
       </dl>
       {current.task && <section><h3>{tr('任务要求', 'Task')}</h3><p className="native-subagent-task">{current.task}</p></section>}
       {current.activity && <p className="native-subagent-activity">{current.activity}</p>}
+      {thoughts.length > 0 && <section>
+        <h3>{tr('思考过程', 'Thinking')} <span>{thoughts.length}</span></h3>
+        <button type="button" className="native-subagent-load" aria-expanded={thinkingOpen}
+          onClick={() => setThinkingOpen(open => !open)}>
+          {thinkingOpen ? tr('收起思考过程', 'Hide thinking') : tr('展开思考过程', 'Show thinking')}
+        </button>
+        <SmoothHeight>
+          {thinkingOpen ? <div className="native-subagent-steps">
+            {thoughts.map(thought => <p key={thought.id} className="native-subagent-thought">{thought.text}</p>)}
+          </div> : null}
+        </SmoothHeight>
+      </section>}
       <section><h3>{tr('输出', 'Output')}</h3>{current.output ? <Markdown text={current.output} streaming={!finished} />
         : <p className="native-subagent-empty">{finished ? tr('原生运行时未返回文本结果。', 'The native runtime did not return a text result.') : tr('等待子 Agent 输出…', 'Waiting for subagent output…')}</p>}</section>
       {(steps.length > 0 || nextBefore != null) && <section><h3>{tr('执行记录', 'Execution history')} <span>{steps.length}</span></h3>
@@ -890,6 +986,44 @@ function NativeSubagentDetail({record, records, projectId, onClose, onStop, stop
           {!step.detail && !step.output && step.result === undefined && <pre>{step.input ? JSON.stringify(step.input, null, 2) : step.toolName ?? step.kind}</pre>}
         </details>)}
       </div></section>}
+      <section>
+        <h3>{tr('经主模型转达', 'Forward through the main model')}</h3>
+        <p className="native-subagent-empty">
+          {tr(
+            '原生子代理不支持直接插话，消息将交由主模型转达或调整，不会直接送达子代理。',
+            'A native subagent cannot be interrupted directly. Your message goes to the main model, which forwards or adjusts it.',
+          )}
+        </p>
+        {relayConversationId ? (
+          <div className="native-subagent-relay">
+            <label className="native-subagent-search">
+              <input
+                value={relayText}
+                disabled={relayBusy}
+                placeholder={tr('写给主模型的转达内容…', 'Message for the main model to forward…')}
+                aria-label={tr('转达内容', 'Message to forward')}
+                onChange={event => setRelayText(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void sendRelay();
+                  }
+                }}
+              />
+            </label>
+            <button type="button" className="native-subagent-detail-stop"
+              disabled={relayBusy || !relayText.trim()} onClick={() => void sendRelay()}>
+              {relayBusy ? tr('发送中…', 'Sending…') : tr('交给主模型', 'Hand to main model')}
+            </button>
+          </div>
+        ) : (
+          <p className="native-subagent-empty">
+            {tr('该子任务不属于任何会话，无法经主模型转达。', 'This subagent has no parent conversation to forward through.')}
+          </p>
+        )}
+        {relayNote && <p className="native-subagent-detail-note" role="status">{relayNote}</p>}
+        <ErrorNote error={relayError} onDismiss={() => setRelayError(undefined)} />
+      </section>
       <ErrorNote error={detail.error} onRetry={() => detail.reload(true)} />
       <div className="native-subagent-detail-footer">{providers[record.provider]}<span>{current.updated_at ? new Date(current.updated_at).toLocaleString(getLocale()) : ''}</span></div>
     </div>

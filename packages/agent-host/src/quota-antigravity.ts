@@ -827,19 +827,24 @@ async function checkStaticAntigravityCredentials(
 
   if (process.platform === 'darwin') {
     // NEVER pass `-w` to `security find-generic-password`: metadata-only lookup never prompts.
-    const res = await execCommand(
-      'security',
+    const queries: string[][] = [
       ['find-generic-password', '-s', 'com.google.antigravity.cli'],
-      {
+      ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'],
+    ];
+    let sawCleanMiss = true;
+    for (const args of queries) {
+      const res = await execCommand('security', args, {
         env: hostEnv,
         timeoutMs: CREDENTIAL_PROBE_TIMEOUT_MS,
         signal,
-      },
-    );
-    if (res.aborted) return { status: 'unknown' };
-    if (res.exitCode === 0) return { status: 'present' };
-    if (res.exitCode === 44) return { status: 'absent' };
-    return { status: 'unknown' };
+      });
+      if (res.aborted) return { status: 'unknown' };
+      if (res.exitCode === 0) return { status: 'present' };
+      if (res.exitCode !== 44) {
+        sawCleanMiss = false;
+      }
+    }
+    return sawCleanMiss ? { status: 'absent' } : { status: 'unknown' };
   }
 
   if (process.platform === 'linux') {

@@ -363,7 +363,7 @@ test('disabled, unconfirmed, and uncapped paid readings never claim available cr
   } finally { setLocale('zh-CN'); }
 });
 
-test('antigravityCompactQuotaSegments keeps the current model family 5h + weekly pair and prioritizes exhausted windows', () => {
+test('antigravityCompactQuotaSegments keeps the current model family 5h + weekly pair and never hijacks to another exhausted family', () => {
   const now = Date.parse('2026-11-03T05:00:00Z');
   const windows: QuotaWindow[] = [
     ratio('gemini_5h', 2, '2026-11-03T08:30:00Z', { scope: 'Gemini Models', window_minutes: 300 }),
@@ -380,12 +380,23 @@ test('antigravityCompactQuotaSegments keeps the current model family 5h + weekly
     ['5h 15%', '周 90%'],
   );
   const exhausted = windows.map((w) => (w.id === '3p_5h' ? { ...w, used_percent: 100 } : w));
+  // Active Gemini session keeps Gemini's own windows/reset cycle instead of being hijacked by exhausted Claude/GPT.
   assert.deepEqual(
     antigravityCompactQuotaSegments(exhausted, 'gemini-4-neon', now).map((s) => s.text),
+    ['5h 2%', '周 78%'],
+  );
+  // Active Claude session shows Claude/GPT's own exhausted 5h countdown + weekly window.
+  assert.deepEqual(
+    antigravityCompactQuotaSegments(exhausted, 'claude-opus-5-5', now).map((s) => s.text),
     ['5h', '周 90%'],
   );
   assert.deepEqual(
-    antigravityCompactQuotaSegments(exhausted, 'gemini-4-neon', now).map((s) => [s.spoken, s.resetShort]),
+    antigravityCompactQuotaSegments(exhausted, 'claude-opus-5-5', now).map((s) => [s.spoken, s.resetShort]),
+    [['5h 已用尽', '3h'], ['周 90%', '']],
+  );
+  // Only when the current model is unknown/unmatched does it fall back to an exhausted family.
+  assert.deepEqual(
+    antigravityCompactQuotaSegments(exhausted, null, now).map((s) => [s.spoken, s.resetShort]),
     [['5h 已用尽', '3h'], ['周 90%', '']],
   );
 });

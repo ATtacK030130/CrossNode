@@ -84,6 +84,7 @@ export const swarmToolNames = [
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
   'swarm_overview_update',
   'swarm_land_plan',
   'swarm_land_execute',
@@ -96,6 +97,7 @@ export const SWARM_MUTATING_TOOL_NAMES = [
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
   'swarm_overview_update',
   'swarm_land_execute',
 ] as const;
@@ -201,6 +203,73 @@ export const swarmToolSchemas = {
       worktree_action: swarmWorktreeActionSchema.default('require_landed'),
     })
     .strict(),
+  swarm_schedule: z
+    .object({
+      action: z.enum(['create', 'list', 'cancel']),
+      idempotency_key: id.optional(),
+      name: z.string().trim().min(1).max(80).optional(),
+      prompt: z.string().trim().min(1).max(4000).optional(),
+      target_name: swarmMemberNameSchema.optional(),
+      delay_seconds: z.number().int().min(5).max(86400).optional(),
+      interval_seconds: z.number().int().min(15).max(86400).optional(),
+      cron: z.string().trim().min(9).max(100).optional(),
+      max_runs: z.number().int().min(1).max(100).optional(),
+      schedule_id: id.optional(),
+      include_inactive: z.boolean().optional(),
+    })
+    .strict()
+    .superRefine((value, ctx) => {
+      if (value.action === 'create') {
+        if (!value.idempotency_key) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['idempotency_key'],
+            message: 'idempotency_key is required when action="create".',
+          });
+        }
+        if (!value.prompt) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['prompt'],
+            message: 'prompt is required when action="create".',
+          });
+        }
+        if (value.schedule_id !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['schedule_id'],
+            message: 'schedule_id is only allowed when action="cancel".',
+          });
+        }
+        const triggers = [
+          value.delay_seconds !== undefined,
+          value.interval_seconds !== undefined,
+          value.cron !== undefined,
+        ].filter(Boolean).length;
+        if (triggers !== 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['delay_seconds'],
+            message: 'Provide exactly one of delay_seconds, interval_seconds, or cron when action="create".',
+          });
+        }
+      } else if (value.action === 'cancel') {
+        if (!value.idempotency_key) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['idempotency_key'],
+            message: 'idempotency_key is required when action="cancel".',
+          });
+        }
+        if (!value.schedule_id) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['schedule_id'],
+            message: 'schedule_id is required when action="cancel".',
+          });
+        }
+      }
+    }),
   swarm_overview_update: z
     .object({
       idempotency_key: id,
