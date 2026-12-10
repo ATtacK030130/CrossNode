@@ -258,7 +258,7 @@
   border-radius: 2.8cqw;
   background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #ffd0dc, var(--mm-rose), #ffe0cc, var(--glow), #fff, var(--mm-coral), #ffd0dc);
   box-shadow: 0 1.8cqw 3.6cqw rgb(60 10 30 / 0.5), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 60%, transparent);
-  transform: translateZ(42px);
+  transform: translateZ(calc(var(--engage, 0) * 42px));
 }
 .mcard-mm-tile.pop {
   animation: mcard-mm-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
@@ -502,7 +502,7 @@
   top: 9cqw;
   width: 46cqw;
   height: 46cqw;
-  transform: rotateY(180deg) translateZ(30px);
+  transform: rotateY(180deg) translateZ(calc(var(--engage, 0) * 30px));
   filter: drop-shadow(0 1.2cqw 2cqw rgb(0 0 0 / 0.45));
 }
 .mcard-mm-spectrum > svg {

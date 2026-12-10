@@ -269,7 +269,7 @@
   border-radius: 2.8cqw;
   background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #e1e9ff, #9fc2ff, #e6f7ff, var(--glow), #fff, #bcd0ff, #e1e9ff);
   box-shadow: 0 1.8cqw 3.6cqw rgb(6 16 70 / 0.5), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 60%, transparent);
-  transform: translateZ(42px);
+  transform: translateZ(calc(var(--engage, 0) * 42px));
 }
 .mcard-ds-tile.pop {
   animation: mcard-ds-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
@@ -524,7 +524,7 @@
   top: 10cqw;
   width: 46cqw;
   height: 46cqw;
-  transform: rotateY(180deg) translateZ(30px);
+  transform: rotateY(180deg) translateZ(calc(var(--engage, 0) * 30px));
   filter: drop-shadow(0 1.2cqw 2cqw rgb(4 8 44 / 0.45));
 }
 .mcard-ds-sonar > svg {
