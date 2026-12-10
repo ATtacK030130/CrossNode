@@ -10,12 +10,15 @@ import {
   resolveMinimaxLaunchExecutable,
   type MinimaxRuntimeOptions,
 } from '../packages/agent-host/src/minimax-runtime.ts';
+import { minimaxLauncherNodeForScript } from '../packages/agent-host/src/minimax-launcher.ts';
+import { readMinimaxAccount } from '../packages/agent-host/src/minimax-account.ts';
+import { loadLocalAgent } from '../packages/agent-host/src/agent-loader.ts';
 import { discoverLocalAgents } from '../packages/coordinator/src/agent-discovery.ts';
 import { normalizeMinimaxEvent } from '../packages/agent-host/src/minimax-events.ts';
 import { runtimeFailure } from '../packages/agent-host/src/runtime-failure.ts';
 import { nativeMetadataSchema } from '../packages/agent-host/src/native-metadata.ts';
 import { readMinimaxPromptAnchor } from '../packages/agent-host/src/runtime-context-receipt.ts';
-import { buildMinimaxResidentCatalog } from '../packages/agent-host/src/minimax-model-catalog.ts';
+import { buildMinimaxResidentCatalog, readMinimaxModelCatalog } from '../packages/agent-host/src/minimax-model-catalog.ts';
 import { formatDisplayModel } from '../packages/workbench/src/lib-model-display.ts';
 import type { DashboardUpdate } from '../packages/contracts/src/dashboard.ts';
 
@@ -25,7 +28,7 @@ import readline from 'node:readline';
 
 const logPath = process.env.MCODE_LOG;
 const scenario = process.env.MCODE_SCENARIO || 'normal';
-const record = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+const record = (entry) => { if (logPath) fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n'); };
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n');
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } });
 
@@ -695,4 +698,95 @@ test('MiniMax keeps a configured Node when the managed launcher no longer has it
     executable: process.execPath,
     executableArgs: [cli],
   });
+});
+
+test('MiniMax POSIX installer discovery and existing profiles use the release Node', async (t) => {
+  if (process.platform === 'win32') return t.skip('requires POSIX symlinks');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-mm-macos-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  const shim = path.join(bin, 'mcode');
+  const release = path.join(root, 'releases', '0.8.3');
+  const cli = path.join(release, 'lib', 'node_modules', '@minimax-ai', 'code', 'cli.js');
+  const runtimeDir = path.join(root, "MiniMax's Node");
+  const bundledNode = path.join(runtimeDir, 'node');
+  await Promise.all([bin, path.dirname(cli), runtimeDir].map((dir) => fs.mkdir(dir, { recursive: true })));
+  await fs.symlink(process.execPath, bundledNode);
+  await fs.writeFile(path.join(root, 'current'), '0.8.3\n');
+  await fs.writeFile(shim, [
+    '#!/bin/sh',
+    'release=$(tr -d "\\r\\n" < "$root/current")',
+    '  exec -- "${root}/releases/${release}/.mcode-launcher" "$@"',
+    '',
+  ].join('\n'));
+  await fs.writeFile(path.join(release, '.mcode-launcher'), [
+    '#!/bin/sh',
+    `node='${bundledNode.replaceAll("'", "'\\''")}'`,
+    '  exec "$node" --no-warnings "${root}/lib/node_modules/@minimax-ai/code/cli.js" "$@"',
+    '',
+  ].join('\n'));
+  await fs.writeFile(path.join(path.dirname(cli), 'package.json'), JSON.stringify({
+    name: '@minimax-ai/code', version: '0.8.3', bin: { mcode: 'cli.js' }, type: 'module',
+  }));
+  await fs.writeFile(cli, fakeMcodeAcp);
+
+  const discovery = await discoverLocalAgents({ providers: ['minimax'] }, {
+    environment: { PATH: bin }, home: root, include_default_directories: false,
+  });
+  const candidate = discovery.candidates.find((entry) => entry.supported);
+  assert.ok(candidate?.profile_draft);
+  assert.equal(candidate.executable, bundledNode);
+  assert.equal(await fs.realpath(candidate.executable_args[0]!), await fs.realpath(cli));
+  assert.ok(candidate.detected_paths.includes(shim));
+
+  const loaded = await loadLocalAgent({ profile: candidate.profile_draft, location: shim, include_catalog: false });
+  assert.equal(loaded.profile.executable, bundledNode);
+  assert.equal(await fs.realpath(loaded.profile.executable_args[0]!), await fs.realpath(cli));
+
+  const previousNode = path.join(root, 'old Crossnode', 'node');
+  const launch = await resolveMinimaxLaunchExecutable(previousNode, [cli]);
+  assert.deepEqual(launch, { executable: bundledNode, executableArgs: [cli] });
+  const nativeConfig = { kind: 'minimax' as const, data_dir: path.join(root, 'data') };
+  const catalog = await readMinimaxModelCatalog({
+    executable: previousNode, executable_args: [cli], native_config: nativeConfig,
+  });
+  assert.equal(catalog.account?.signed_in, true);
+  assert.equal(catalog.models.length, 2);
+  const account = await readMinimaxAccount({
+    executable: previousNode, executableArgs: [cli], nativeConfig, env: {},
+  });
+  assert.equal(account.status, 'available');
+  const runtime = await createMinimaxRuntime({
+    executable: previousNode, executableArgs: [cli], nativeConfig, cwd: root,
+  });
+  try {
+    assert.equal(runtime.sessionId, 'mm-sess-1');
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('MiniMax launcher resolution uses Windows paths regardless of the host platform', async () => {
+  const release = String.raw`C:\Users\Agent User\mcode\releases\0.8.3`;
+  const cli = path.win32.join(release, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+  const node = String.raw`D:\Program Files\MiniMax Node\node.exe`;
+  const read = async (filename: string) => {
+    assert.equal(filename, path.win32.join(release, '.mcode-launcher.cmd'));
+    return `@ECHO off\r\n"${node}" "%~dp0node_modules\\@minimax-ai\\code\\cli.js" %*\r\n`;
+  };
+  assert.equal(await minimaxLauncherNodeForScript(cli, 'win32', read), node);
+});
+
+test('MiniMax POSIX launcher recognizes static double-quoted and unquoted Node paths', async () => {
+  const cli = '/opt/mcode/releases/0.8.3/lib/node_modules/@minimax-ai/code/cli.js';
+  const launch = (literal: string) =>
+    minimaxLauncherNodeForScript(
+      cli,
+      'linux',
+      async () =>
+        `  node=${literal}\n  exec "$node" "$root/lib/node_modules/@minimax-ai/code/cli.js" "$@"\n`,
+    );
+  assert.equal(await launch('"/opt/Node Runtime/node"'), '/opt/Node Runtime/node');
+  assert.equal(await launch('/opt/node'), '/opt/node');
+  assert.equal(await launch('"/opt/$HOME/node"'), null);
 });

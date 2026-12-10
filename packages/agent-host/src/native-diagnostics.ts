@@ -501,26 +501,12 @@ export async function checkNativeExecutable(
         : baseEnv;
   let launchExecutable = selected.executable;
   let launchArgs: string[] = [...profile.executable_args];
-  if (profile.provider === 'minimax' && /\.cmd$/i.test(launchExecutable)) {
+  if (profile.provider === 'minimax' && launchExecutable) {
     try {
       const { resolveMinimaxLaunchExecutable } = await import('./minimax-runtime.ts');
-      const resolved: unknown = await resolveMinimaxLaunchExecutable(launchExecutable);
-      if (typeof resolved === 'string' && resolved.length > 0) {
-        launchExecutable = resolved;
-      } else if (resolved && typeof resolved === 'object' && !Array.isArray(resolved)) {
-        const rec = resolved as Record<string, unknown>;
-        if (typeof rec.executable === 'string' && rec.executable.length > 0)
-          launchExecutable = rec.executable;
-        const rawArgs = Array.isArray(rec.executableArgs)
-          ? rec.executableArgs
-          : Array.isArray(rec.executable_args)
-            ? rec.executable_args
-            : Array.isArray(rec.args)
-              ? rec.args
-              : null;
-        if (rawArgs)
-          launchArgs = rawArgs.filter((item): item is string => typeof item === 'string');
-      }
+      const resolved = await resolveMinimaxLaunchExecutable(launchExecutable, launchArgs);
+      launchExecutable = resolved.executable;
+      launchArgs = resolved.executableArgs;
     } catch {}
   } else if (profile.provider === 'zcode' && /\.(?:cmd|bat|cjs|js|mjs)$/i.test(launchExecutable)) {
     try {

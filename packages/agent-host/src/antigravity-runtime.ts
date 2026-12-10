@@ -349,24 +349,36 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
   if (platform === 'darwin') {
     const ownerHome = hostEnv.HOME || os.homedir();
     if (ownerHome && path.isAbsolute(ownerHome) && path.resolve(ownerHome) !== path.resolve(home)) {
-      const realKeychains = path.join(ownerHome, 'Library', 'Keychains');
+      const ownerLibrary = path.join(ownerHome, 'Library');
+      const realKeychains = path.join(ownerLibrary, 'Keychains');
       try {
-        const stat = await fs.lstat(realKeychains);
-        const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
-        if (stat.isDirectory() && !stat.isSymbolicLink() && ownedByCurrentUser) {
-          const libraryDir = path.join(home, 'Library');
-          await directory(libraryDir);
-          const linkPath = path.join(libraryDir, 'Keychains');
-          let existingLink: string | undefined;
-          try {
-            const linkStat = await fs.lstat(linkPath);
-            existingLink = linkStat.isSymbolicLink() ? await fs.readlink(linkPath) : '__non_symlink__';
-          } catch (cause) {
-            if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
-          }
-          if (existingLink !== realKeychains && existingLink !== '__non_symlink__') {
-            if (existingLink !== undefined) await fs.unlink(linkPath).catch(() => {});
-            await fs.symlink(realKeychains, linkPath, 'dir');
+        const libraryStat = await fs.lstat(ownerLibrary);
+        if (libraryStat.isDirectory()) {
+          const stat = await fs.lstat(realKeychains);
+          const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
+          if (stat.isDirectory() && ownedByCurrentUser) {
+            const libraryDir = path.join(home, 'Library');
+            await directory(libraryDir);
+            const linkPath = path.join(libraryDir, 'Keychains');
+            try {
+              await fs.symlink(realKeychains, linkPath);
+            } catch (cause) {
+              if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+              const linkStat = await fs.lstat(linkPath);
+              if (linkStat.isSymbolicLink()) {
+                const existingTarget = await fs.readlink(linkPath);
+                if (path.resolve(libraryDir, existingTarget) !== path.resolve(realKeychains)) {
+                  const staging = await fs.mkdtemp(path.join(libraryDir, '.keychains-'));
+                  try {
+                    const replacement = path.join(staging, 'Keychains');
+                    await fs.symlink(realKeychains, replacement);
+                    await fs.rename(replacement, linkPath);
+                  } finally {
+                    await fs.rm(staging, { recursive: true, force: true });
+                  }
+                }
+              }
+            }
           }
         }
       } catch {

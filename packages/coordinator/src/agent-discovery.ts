@@ -9,6 +9,7 @@ import { agentProviderSchema } from '../../agent-host/src/profile.ts';
 import type { AgentProvider } from '../../agent-host/src/profile.ts';
 import { discoverySeeds } from './agent-discovery-sources.ts';
 import type { DiscoverySource } from './agent-discovery-sources.ts';
+import { minimaxLauncherNodeForScript, minimaxScriptForPosixShim } from '../../agent-host/src/minimax-launcher.ts';
 import {
   DISCOVERY_PROVIDERS,
   discoveryAdapter,
@@ -296,7 +297,22 @@ async function packageForScript(script: string, provider: AgentProvider, io?: IO
 export async function knownNodeScript(script: string, provider: AgentProvider) {
   return (await packageForScript(script, provider))?.script ?? null;
 }
-async function wrapperTargetFromScript(filename: string, provider: AgentProvider, io?: IO) {
+async function wrapperTargetFromScript(
+  filename: string,
+  provider: AgentProvider,
+  platform: NodeJS.Platform,
+  io?: IO,
+) {
+  if (provider === 'minimax' && platform !== 'win32' && path.basename(filename) === 'mcode') {
+    const file = await regularFile(filename, io);
+    const script =
+      file &&
+      (await minimaxScriptForPosixShim(file.filename, (candidate, limit) =>
+        boundedText(candidate, limit, io),
+      ));
+    const found = script && (await packageForScript(script, provider, io));
+    if (found) return found;
+  }
   const text = await boundedText(filename, 65536, io);
   if (!text) return null;
   const expression =
@@ -325,35 +341,10 @@ async function minimaxBundledNodeForScript(
   platform: NodeJS.Platform,
   io?: IO,
 ): Promise<string | null> {
-  const normalized = scriptPath.replace(/\\/g, '/');
-  if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) return null;
-  const releaseDir = path.resolve(scriptPath, '..', '..', '..', '..');
-  const launcherPath = path.join(releaseDir, '.mcode-launcher.cmd');
-  const text = await boundedText(launcherPath, 65536, io);
-  if (!text) return null;
-  const dirWithSep = releaseDir.endsWith(path.sep) ? releaseDir : releaseDir + path.sep;
-  const expand = (raw: string) =>
-    path.resolve(
-      raw
-        .replace(/%~dp0/gi, dirWithSep)
-        .replace(/%dp0%/gi, releaseDir)
-        .replace(/%CD%/gi, releaseDir)
-        .replace(/\\/g, path.sep),
-    );
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || /^@?echo\b/i.test(line) || /^rem\b/i.test(line) || /^setlocal\b/i.test(line)) {
-      continue;
-    }
-    const quotedMatch = /^"([^"]+)"\s+"([^"]+\.(?:js|mjs|cjs))"/i.exec(line);
-    if (!quotedMatch) continue;
-    const candidateNode = expand(quotedMatch[1]!);
-    const candidateCli = expand(quotedMatch[2]!);
-    if (key(candidateCli, platform) !== key(path.resolve(scriptPath), platform)) continue;
-    const verifiedNode = await nativeFile(candidateNode, platform, io);
-    if (verifiedNode) return verifiedNode;
-  }
-  return null;
+  const node = await minimaxLauncherNodeForScript(scriptPath, platform, (candidate, limit) =>
+    boundedText(candidate, limit, io),
+  );
+  return node && (await nativeFile(node, platform, io)) ? node : null;
 }
 
 /** Resolve an explicitly selected installation directory, executable or npm launcher. */
@@ -410,9 +401,9 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
     /\.(?:cmd|ps1|bat)$/i.test(location) ||
     (process.platform === 'win32' && extensionless);
   const found = wrapperLike
-    ? await wrapperTargetFromScript(location, provider)
+    ? await wrapperTargetFromScript(location, provider, process.platform)
     : (await packageForScript(location, provider)) ??
-      (extensionless ? await wrapperTargetFromScript(location, provider) : null);
+      (extensionless ? await wrapperTargetFromScript(location, provider, process.platform) : null);
   if (!found) return null;
   if (/\.(?:mjs|cjs|js)$/i.test(found.script)) {
     const runtimeNode =
@@ -497,8 +488,7 @@ function underPrefix(target: string | null | undefined, prefix: string, platform
   if (!target) return false;
   const a = key(path.resolve(target), platform);
   const b = key(path.resolve(prefix), platform);
-  const sep = platform === 'win32' ? '\\' : '/';
-  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 }
 function consolidateCandidates(
   raw: AgentDiscoveryCandidate[],
@@ -1002,9 +992,9 @@ export async function discoverLocalAgents(
       /\.(?:cmd|ps1|bat)$/i.test(filename) ||
       (platform === 'win32' && extensionless);
     const match = wrapperLike
-      ? await wrapperTargetFromScript(file.filename, provider, io)
+      ? await wrapperTargetFromScript(file.filename, provider, platform, io)
       : (await packageForScript(file.filename, provider, io)) ??
-        (extensionless ? await wrapperTargetFromScript(file.filename, provider, io) : null);
+        (extensionless ? await wrapperTargetFromScript(file.filename, provider, platform, io) : null);
     if (match) await inspectPackage(match.metadata, source, filename);
     else
       put(provider, path.dirname(file.filename), filename, source, {

@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import type { UserQuestion } from '../../contracts/src/user-input.ts';
+import { readBoundedRegularText } from './bounded-regular-text.ts';
 import { MinimaxDashboardCollector } from './dashboard-minimax.ts';
 import type { AgentImageInput } from './image-input.ts';
 import {
@@ -15,6 +17,14 @@ import {
 } from './image-input.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 import { classifyMinimaxRpcError, classifyMinimaxText } from './minimax-diagnostics.ts';
+import {
+  expandMinimaxCmdPath,
+  LAUNCHER_TEXT_LIMIT,
+  MINIMAX_CLI_ENTRY,
+  minimaxCmdInvocation,
+  minimaxLauncherNodeForScript,
+  RELEASE_VERSION_PATTERN,
+} from './minimax-launcher.ts';
 import type { NativeApprovalHandler } from './native-controls.ts';
 import type { NativeForkSpec } from './native-fork.ts';
 import type { MinimaxNativeMetadata } from './native-metadata.ts';
@@ -47,7 +57,6 @@ const safeLabel = (value: unknown): string | null =>
 
 const BLOCKED_EXECUTABLE_ARG_PATTERN =
   /^--(?:dangerously-skip-permissions|permission-mode|yolo|allow-dangerously-skip-permissions)(?:=|$)/i;
-const RELEASE_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
 // mcode replays image attachments up to 10 MiB as inline base64 during session/load (~13.3 MiB per image).
 const DEFAULT_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const STDERR_DIAGNOSTIC_LIMIT = 16 * 1024;
@@ -265,27 +274,11 @@ async function findExecutableOnPath(
   return null;
 }
 
-function expandCmdDp0(raw: string, cmdDir: string): string {
-  const dirWithSep = cmdDir.endsWith(path.sep) ? cmdDir : cmdDir + path.sep;
-  const expanded = raw
-    .replace(/%~dp0/gi, dirWithSep)
-    .replace(/%dp0%/gi, cmdDir)
-    .replace(/%CD%/gi, cmdDir)
-    .replace(/\\/g, path.sep);
-  return path.resolve(expanded);
-}
-
 async function parseMinimaxLauncherCmd(
   launcherPath: string,
 ): Promise<{ nodePath: string | null; cliPath: string } | null> {
-  let content: string;
-  try {
-    const stat = await fs.stat(launcherPath);
-    if (!stat.isFile() || stat.size > 65536) return null;
-    content = await fs.readFile(launcherPath, 'utf8');
-  } catch {
-    return null;
-  }
+  const content = await readBoundedRegularText(launcherPath, LAUNCHER_TEXT_LIMIT).catch(() => null);
+  if (!content) return null;
   const launcherDir = path.dirname(launcherPath);
   const lines = content.split(/\r?\n/);
   for (const rawLine of lines) {
@@ -294,26 +287,22 @@ async function parseMinimaxLauncherCmd(
       continue;
     }
     // Match `"C:\Program Files\nodejs\node.exe" "%~dp0node_modules\@minimax-ai\code\cli.js" %*`
-    const quotedMatch = /^"([^"]+)"\s+"([^"]+\.(?:js|mjs|cjs))"/i.exec(line);
-    if (quotedMatch) {
-      const candidateNode = expandCmdDp0(quotedMatch[1]!, launcherDir);
-      const candidateCli = expandCmdDp0(quotedMatch[2]!, launcherDir);
-      if (await isExistingFile(candidateCli)) {
-        const nodePath = (await isExistingFile(candidateNode)) ? candidateNode : null;
-        return { nodePath, cliPath: candidateCli };
-      }
+    const invocation = minimaxCmdInvocation(line, launcherDir);
+    if (invocation && (await isExistingFile(invocation.cliPath))) {
+      const nodePath = (await isExistingFile(invocation.nodePath)) ? invocation.nodePath : null;
+      return { nodePath, cliPath: invocation.cliPath };
     }
     // Match generic npm/pnpm `.cmd` shim referencing a `.js`/`.mjs`/`.cjs` entry via `%~dp0` / `%dp0%`
     const shimMatch = /"([^"]*(?:%~dp0|%dp0%)[^"]+\.(?:js|mjs|cjs))"/i.exec(line);
     if (shimMatch) {
-      const candidateCli = expandCmdDp0(shimMatch[1]!, launcherDir);
+      const candidateCli = expandMinimaxCmdPath(shimMatch[1]!, launcherDir);
       if (await isExistingFile(candidateCli)) {
         return { nodePath: null, cliPath: candidateCli };
       }
     }
   }
   // Fallback: standard release layout next to launcher
-  const fallbackCli = path.join(launcherDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+  const fallbackCli = path.join(launcherDir, MINIMAX_CLI_ENTRY);
   if (await isExistingFile(fallbackCli)) {
     return { nodePath: null, cliPath: fallbackCli };
   }
@@ -321,6 +310,19 @@ async function parseMinimaxLauncherCmd(
 }
 
 async function resolveMinimaxBundledNodeForScript(scriptPath: string): Promise<string | null> {
+  if (process.platform !== 'win32') {
+    const posixNode = await minimaxLauncherNodeForScript(scriptPath, process.platform);
+    if (
+      posixNode &&
+      (await isExistingFile(posixNode)) &&
+      (await fs.access(posixNode, constants.X_OK).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      return posixNode;
+    }
+  }
   const normalized = scriptPath.replace(/\\/g, '/');
   if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) {
     return null;
@@ -362,8 +364,8 @@ export async function resolveMinimaxLaunchExecutable(
     const currentFile = path.join(cmdDir, 'current');
     if (await isExistingFile(currentFile)) {
       try {
-        const releaseVersion = (await fs.readFile(currentFile, 'utf8')).trim();
-        if (RELEASE_VERSION_PATTERN.test(releaseVersion)) {
+        const releaseVersion = (await readBoundedRegularText(currentFile, 256))?.trim();
+        if (releaseVersion && RELEASE_VERSION_PATTERN.test(releaseVersion)) {
           const releaseDir = path.join(cmdDir, 'releases', releaseVersion);
           const launcherCmd = path.join(releaseDir, '.mcode-launcher.cmd');
           const parsed = await parseMinimaxLauncherCmd(launcherCmd);
@@ -373,7 +375,7 @@ export async function resolveMinimaxLaunchExecutable(
               executableArgs: [parsed.cliPath, ...baseArgs],
             };
           }
-          const directCli = path.join(releaseDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+          const directCli = path.join(releaseDir, MINIMAX_CLI_ENTRY);
           if (await isExistingFile(directCli)) {
             return {
               executable: process.execPath,
@@ -394,7 +396,7 @@ export async function resolveMinimaxLaunchExecutable(
       };
     }
 
-    const siblingCli = path.join(cmdDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+    const siblingCli = path.join(cmdDir, MINIMAX_CLI_ENTRY);
     if (await isExistingFile(siblingCli)) {
       return {
         executable: process.execPath,
@@ -403,12 +405,21 @@ export async function resolveMinimaxLaunchExecutable(
     }
   }
 
-  if (process.platform === 'win32' && /\.(?:js|mjs|cjs)$/i.test(resolvedPath)) {
+  const directScript = /\.(?:js|mjs|cjs)$/i.test(resolvedPath);
+  if (directScript) {
     const bundledNode = await resolveMinimaxBundledNodeForScript(resolvedPath);
-    return {
-      executable: bundledNode ?? process.execPath,
-      executableArgs: [resolvedPath, ...baseArgs],
-    };
+    if (bundledNode) {
+      return {
+        executable: bundledNode,
+        executableArgs: [resolvedPath, ...baseArgs],
+      };
+    }
+    if (process.platform === 'win32') {
+      return {
+        executable: process.execPath,
+        executableArgs: [resolvedPath, ...baseArgs],
+      };
+    }
   }
 
   // When a saved/discovered profile pairs Crossnode's Node runtime with a managed
