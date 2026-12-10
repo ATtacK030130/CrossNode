@@ -570,3 +570,149 @@ test('Swarm propagates DSH model_provider from authorized slot into spawned work
     model_provider: 'command-code',
   });
 });
+
+test('swarm_cancel_turn clears the failed member error from status, evidence, and the roster', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_err_vis',
+    prompt: 'Verify failed member error visibility',
+    permission_ceiling: 'read_only',
+    write_ceiling_confirmed: false,
+    idempotency_key: 'start_err_vis',
+  })) as { swarm: { id: string } };
+  const swarmId = snap.swarm.id;
+
+  await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+  const coordCtx = h.dispatched.find((d) => d.member.name === SWARM_COORDINATOR_NAME)!;
+  const coordGrant = h.getGrant(coordCtx.grant_id);
+
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
+    idempotency_key: 'sp_err_worker',
+    name: 'worker-err',
+    brief: 'Run failing command',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
+    idempotency_key: 'sp_ok_worker',
+    name: 'worker-ok',
+    brief: 'Run healthy command',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+
+  await h.service.dispatchMemberTurn(swarmId, 'worker-err');
+  const errCtx = h.dispatched.find((d) => d.member.name === 'worker-err')!;
+  await h.service.dispatchMemberTurn(swarmId, 'worker-ok');
+  const okCtx = h.dispatched.find((d) => d.member.name === 'worker-ok')!;
+
+  const longRawMsg = 'Exec\n\tfailed:\x00  bad   flag ' + 'a'.repeat(600);
+  await h.service.settleTurn(swarmId, 'worker-err', errCtx.session_id, errCtx.grant_id, SWARM_COORDINATOR_NAME, {
+    outcome: 'failed',
+    error: {
+      code: 'CODEX_\x00SPAWN\n_' + 'B'.repeat(140),
+      message: longRawMsg,
+    },
+  });
+  await h.service.settleTurn(swarmId, 'worker-ok', okCtx.session_id, okCtx.grant_id, SWARM_COORDINATOR_NAME, {
+    outcome: 'succeeded',
+    final_assistant_text: 'Completed cleanly.',
+    had_external_evidence: true,
+  });
+
+  const statusData = (await h.service.invoke(coordGrant, 'swarm_status', {})) as {
+    members: Array<{
+      name: string;
+      member_state: string;
+      last_error: { code: string | null; message: string | null } | null;
+    }>;
+  };
+  const statusFailed = statusData.members.find((m) => m.name === 'worker-err')!;
+  const statusOk = statusData.members.find((m) => m.name === 'worker-ok')!;
+  const statusCoord = statusData.members.find((m) => m.name === SWARM_COORDINATOR_NAME)!;
+
+  assert.equal(statusFailed.member_state, 'failed');
+  assert.ok(statusFailed.last_error);
+  assert.equal(statusFailed.last_error.code?.length, 120);
+  assert.ok(statusFailed.last_error.code?.startsWith('CODEX_ SPAWN _B'));
+  assert.equal(statusFailed.last_error.message?.length, 512);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(statusFailed.last_error.message ?? ''));
+  assert.ok(statusFailed.last_error.message?.startsWith('Exec failed: bad flag '));
+  assert.equal(statusOk.member_state, 'waiting');
+  assert.equal(statusOk.last_error, null);
+  assert.equal(statusCoord.member_state, 'working');
+  assert.equal(statusCoord.last_error, null);
+
+  const inspectFailed = (await h.service.invoke(coordGrant, 'swarm_inspect_evidence', {
+    member_name: 'worker-err',
+  })) as {
+    member_state: string;
+    last_error: { code: string | null; message: string | null } | null;
+  };
+  assert.equal(inspectFailed.member_state, 'failed');
+  assert.deepEqual(inspectFailed.last_error, statusFailed.last_error);
+
+  const inspectOk = (await h.service.invoke(coordGrant, 'swarm_inspect_evidence', {
+    member_name: 'worker-ok',
+  })) as {
+    member_state: string;
+    last_error: { code: string | null; message: string | null } | null;
+  };
+  assert.equal(inspectOk.member_state, 'waiting');
+  assert.equal(inspectOk.last_error, null);
+
+  const deltaWithError = h.service.router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, {
+    from_seq: 1,
+  });
+  const failedLine = deltaWithError.xml
+    .split('\n')
+    .find((line) => line.includes('name="worker-err"'))!;
+  const okLine = deltaWithError.xml
+    .split('\n')
+    .find((line) => line.includes('name="worker-ok"'))!;
+  assert.ok(failedLine.includes('state="failed"'));
+  assert.ok(failedLine.includes('error="CODEX_ SPAWN _'));
+  assert.ok(!okLine.includes('error='));
+
+  // swarm_cancel_turn clears failed state and resets last_error to null
+  await h.service.invoke(coordGrant, 'swarm_cancel_turn', {
+    idempotency_key: 'cancel_err_worker',
+    target_name: 'worker-err',
+    reason: 'Clear failed worker after inspecting error',
+  });
+
+  const statusAfterCancel = (await h.service.invoke(coordGrant, 'swarm_status', {})) as {
+    members: Array<{
+      name: string;
+      member_state: string;
+      last_error: { code: string | null; message: string | null } | null;
+    }>;
+  };
+  const cancelledWorker = statusAfterCancel.members.find((m) => m.name === 'worker-err')!;
+  assert.equal(cancelledWorker.member_state, 'stopped');
+  assert.equal(cancelledWorker.last_error, null);
+
+  const inspectAfterCancel = (await h.service.invoke(coordGrant, 'swarm_inspect_evidence', {
+    member_name: 'worker-err',
+  })) as {
+    member_state: string;
+    last_error: { code: string | null; message: string | null } | null;
+  };
+  assert.equal(inspectAfterCancel.member_state, 'stopped');
+  assert.equal(inspectAfterCancel.last_error, null);
+
+  const deltaAfterCancel = h.service.router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, {
+    from_seq: 1,
+  });
+  const stoppedLine = deltaAfterCancel.xml
+    .split('\n')
+    .find((line) => line.includes('name="worker-err"'))!;
+  assert.ok(stoppedLine.includes('state="stopped"'));
+  assert.ok(!stoppedLine.includes('error='));
+});
