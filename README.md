@@ -21,8 +21,6 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT License" /></a>
 </p>
 
-[![M8ven Verified](https://m8ven.ai/badge/mcp/attack030130-crossnode-7d9vcx?variant=verified&v=ebf82f35000a75b7dc7dfc2cb1a9687c)](https://m8ven.ai/mcp/attack030130-crossnode-7d9vcx?s=readme)
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.webp" />
