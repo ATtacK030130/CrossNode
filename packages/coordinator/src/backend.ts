@@ -2143,6 +2143,7 @@ export class Backend {
         'projections.unread_summary',
         'system.preferences.get',
         'system.preferences.set',
+        'system.fonts.list',
         'nodes.pool.get',
         'scheduler.status',
         'agent_profiles.list',

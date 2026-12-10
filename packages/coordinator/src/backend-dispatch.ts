@@ -16,6 +16,7 @@ import { readAgentModels, closeAgentModelCatalogs, observeAgentModelCatalogs,
   seedAgentModelCatalog, modelCatalogKey, catalogLookupProfile, openAgentLogin } from './agent-models.ts';
 import { loadAgent } from './agent-loading.ts';
 import { selectLocalFile } from './file-picker.ts';
+import { listLocalFonts } from './local-fonts.ts';
 import { AgentAccounts, readAgentAccount, agentAccountScope } from './agent-account.ts';
 import type { Conversation } from './conversations.ts';
 import {
@@ -218,6 +219,11 @@ export async function dispatchManagementProcedure(
   if (method === 'system.preferences.set') {
     const current = backend.preferences.get();
     if (p.last_route) backend.requireOpen(p.last_route.project_id);
+    const hasTypographyUpdate =
+      p.reply_font_style !== undefined ||
+      p.local_font_family !== undefined ||
+      p.ui_font_family !== undefined ||
+      p.mono_font_family !== undefined;
     const updated = backend.preferences.set(
       p.locale ?? current.locale,
       p.last_route,
@@ -225,6 +231,14 @@ export async function dispatchManagementProcedure(
       p.notify_approvals,
       p.memory_enabled,
       p.usage_limit_auto_continue,
+      hasTypographyUpdate
+        ? {
+            reply_font_style: p.reply_font_style,
+            local_font_family: p.local_font_family,
+            ui_font_family: p.ui_font_family,
+            mono_font_family: p.mono_font_family,
+          }
+        : undefined,
     );
     if (
       p.usage_limit_auto_continue !== undefined &&
@@ -234,6 +248,7 @@ export async function dispatchManagementProcedure(
     }
     return updated;
   }
+  if (method === 'system.fonts.list') return listLocalFonts(p);
   if (method === 'skills.install') {
     if (p.scope?.type === 'project') backend.config(p.scope.target_id);
     if (p.scope?.type === 'agent') backend.agentProfiles.get(p.scope.target_id);

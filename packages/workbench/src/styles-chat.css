@@ -208,7 +208,7 @@
   overflow-wrap: anywhere;
 }
 .msg-agent .md {
-  font-family: var(--serif);
+  font-family: var(--reply-font, var(--serif));
 }
 .md > :first-child {
   margin-top: 0;

@@ -38,6 +38,11 @@ import { ago } from './lib-format.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { errorHint } from './lib-labels.ts';
 import {
+  applyTypographyToDocument,
+  normalizeTypographyPreferences,
+  writeStoredTypography,
+} from './lib-typography.ts';
+import {
   bumpMemorySignal,
   bumpProjectSignal,
   bumpSubagentSignal,
@@ -298,6 +303,23 @@ export function App() {
     (signal) => read('system.preferences.get', {}, signal),
     takeBootstrap('preferences', 'view-shell'),
   );
+  useEffect(() => {
+    const data = lastPosition.data;
+    if (!data || typeof data !== 'object') return;
+    if (
+      !(
+        'reply_font_style' in data ||
+        'local_font_family' in data ||
+        'ui_font_family' in data ||
+        'mono_font_family' in data
+      )
+    ) {
+      return;
+    }
+    const prefs = normalizeTypographyPreferences(data);
+    applyTypographyToDocument(prefs);
+    writeStoredTypography(prefs);
+  }, [lastPosition.data]);
   const unreadCounts = useResource(
     'conversation-unread-counts',
     (signal) => read('conversations.unread_counts', {}, signal),

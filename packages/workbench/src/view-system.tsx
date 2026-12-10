@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { mutate, read, type Data } from './lib-api.ts';
 import { reloadCapabilities, useCapabilities } from './lib-caps.ts';
 import { href, useResource } from './lib-hooks.ts';
@@ -16,6 +16,122 @@ import './styles-settings.css';
 import { t, useLocale, setLocale, liveMessages, type Locale } from './lib-i18n.ts';
 import { Select } from './ui-select.tsx';
 import { usageLimitAutoContinuePreference } from './lib-usage-limit-continue.ts';
+import {
+  applyTypographyToDocument,
+  normalizeTypographyPreferences,
+  readStoredTypography,
+  sanitizeLocalFontFamily,
+  writeStoredTypography,
+  type ReplyFontStyle,
+  type TypographyPreferences,
+} from './lib-typography.ts';
+
+type TypographyFontField = 'local_font_family' | 'ui_font_family' | 'mono_font_family';
+
+function FontFamilyForm({
+  value,
+  datalistId,
+  disabled,
+  label,
+  placeholder,
+  hint,
+  onApply,
+  onReset,
+}: {
+  value: string | null;
+  datalistId: string;
+  disabled: boolean;
+  label: string;
+  placeholder: string;
+  hint?: string | null;
+  onApply: (font: string) => void;
+  onReset: () => void;
+}) {
+  const inputId = useId();
+  const [draft, setDraft] = useState(() => value ?? '');
+  const [inputError, setInputError] = useState('');
+  const lastSyncedRef = useRef<string | null>(value);
+  useEffect(() => {
+    if (lastSyncedRef.current !== value) {
+      lastSyncedRef.current = value;
+      setDraft(value ?? '');
+      setInputError('');
+    }
+  }, [value]);
+
+  const handleSubmit = (event: { preventDefault(): void }) => {
+    event.preventDefault();
+    if (disabled) return;
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setInputError('');
+      if (value !== null) onReset();
+      return;
+    }
+    const sanitized = sanitizeLocalFontFamily(trimmed);
+    if (!sanitized) {
+      setInputError(
+        t(
+          '字体名称需在 100 个字符内，且不能包含控制字符或 ; { } < > \\ " \' `。',
+          'Font name must be 100 characters or fewer and cannot contain control characters or ; { } < > \\ " \' `.',
+        ),
+      );
+      return;
+    }
+    setInputError('');
+    setDraft(sanitized);
+    if (sanitized !== value) onApply(sanitized);
+  };
+
+  const handleReset = () => {
+    if (disabled) return;
+    setInputError('');
+    setDraft('');
+    if (value !== null) onReset();
+  };
+
+  return (
+    <form className="settings-font-form" onSubmit={handleSubmit}>
+      <div className="settings-font-input-row">
+        <label className="sr" htmlFor={inputId}>
+          {label}
+        </label>
+        <input
+          id={inputId}
+          type="text"
+          className="input settings-font-input"
+          list={datalistId}
+          value={draft}
+          maxLength={100}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={event => {
+            setDraft(event.target.value);
+            if (inputError) setInputError('');
+          }}
+        />
+        <div className="settings-font-actions">
+          <Button type="submit" variant="primary" small disabled={disabled}>
+            {t('应用', 'Apply')}
+          </Button>
+          <Button
+            small
+            variant="quiet"
+            disabled={disabled || (!value && !draft.trim())}
+            onClick={handleReset}
+          >
+            {t('恢复默认', 'Reset')}
+          </Button>
+        </div>
+      </div>
+      {inputError ? (
+        <p className="settings-font-error" role="alert">{inputError}</p>
+      ) : hint ? (
+        <p className="settings-font-hint">{hint}</p>
+      ) : null}
+    </form>
+  );
+}
 
 type SettingsSection = 'preferences' | 'animations' | 'archive' | 'data' | 'help' | 'updates';
 const sections: Array<{ id: SettingsSection; label: string }> = liveMessages(() => ([
@@ -126,6 +242,7 @@ function Preferences() {
   const notifyAction = useAction();
   const memoryAction = useAction();
   const autoContinueAction = useAction();
+  const typographyAction = useAction();
   const preferences = useResource('settings-preferences', signal =>
     read('system.preferences.get', {}, signal),
   );
@@ -135,6 +252,153 @@ function Preferences() {
     window.addEventListener('crossnode:preferences-changed', sync);
     return () => window.removeEventListener('crossnode:preferences-changed', sync);
   }, [reloadPreferences]);
+  const refreshFontsRef = useRef(false);
+  const fonts = useResource('settings-system-fonts', signal => {
+    const refresh = refreshFontsRef.current;
+    refreshFontsRef.current = false;
+    return read('system.fonts.list', refresh ? { refresh: true } : {}, signal);
+  });
+  const [typographyOverride, setTypographyOverride] = useState<TypographyPreferences | null>(null);
+  useEffect(() => {
+    setTypographyOverride(null);
+  }, [preferences.data]);
+  const serverTypography = preferences.data
+    ? normalizeTypographyPreferences(preferences.data)
+    : null;
+  const typography = typographyOverride ?? serverTypography ?? readStoredTypography();
+  const [advancedFontsOpen, setAdvancedFontsOpen] = useState(() =>
+    Boolean(typography.ui_font_family || typography.mono_font_family),
+  );
+  const advancedFontsTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!advancedFontsTouchedRef.current && (typography.ui_font_family || typography.mono_font_family)) {
+      setAdvancedFontsOpen(true);
+    }
+  }, [typography.ui_font_family, typography.mono_font_family]);
+  const localFontListId = useId();
+
+  const updateTypography = async (
+    patch: Partial<TypographyPreferences>,
+    label: string,
+    successToast?: string,
+  ) => {
+    if (typographyAction.busy || preferences.loading) return;
+    const previous = typography;
+    const next = normalizeTypographyPreferences({ ...previous, ...patch });
+    setTypographyOverride(next);
+    applyTypographyToDocument(next);
+    writeStoredTypography(next);
+    const saved = await typographyAction.run(
+      'typography',
+      () => mutate('system.preferences.set', patch, label),
+      successToast,
+    );
+    if (saved) {
+      const confirmed = normalizeTypographyPreferences(saved);
+      setTypographyOverride(confirmed);
+      applyTypographyToDocument(confirmed);
+      writeStoredTypography(confirmed);
+      preferences.reload();
+      window.dispatchEvent(new Event('crossnode:preferences-changed'));
+    } else {
+      setTypographyOverride(null);
+      applyTypographyToDocument(previous);
+      writeStoredTypography(previous);
+    }
+  };
+
+  const changeReplyFontStyle = (style: ReplyFontStyle) => {
+    if (style === typography.reply_font_style) return;
+    void updateTypography(
+      { reply_font_style: style },
+      style === 'sans'
+        ? t('切换回复为无衬线字体', 'Use sans-serif for replies')
+        : t('切换回复为衬线字体', 'Use serif for replies'),
+    );
+  };
+
+  const updateFontField = (field: TypographyFontField, font: string | null) => {
+    if (typography[field] === font) return;
+    const labels: Record<
+      TypographyFontField,
+      { apply: string; applied: string; reset: string; resetToast: string }
+    > = {
+      local_font_family: {
+        apply: t('应用回复本地字体', 'Apply reply local font'),
+        applied: t('已应用回复本地字体：{0}', 'Reply local font applied: {0}', { 0: font ?? '' }),
+        reset: t('恢复默认回复字体', 'Reset reply font to default'),
+        resetToast: t('已恢复默认回复字体', 'Default reply font restored'),
+      },
+      ui_font_family: {
+        apply: t('应用界面字体', 'Apply UI font'),
+        applied: t('已应用界面字体：{0}', 'UI font applied: {0}', { 0: font ?? '' }),
+        reset: t('恢复默认界面字体', 'Reset UI font to default'),
+        resetToast: t('已恢复默认界面字体', 'Default UI font restored'),
+      },
+      mono_font_family: {
+        apply: t('应用等宽字体', 'Apply monospace font'),
+        applied: t('已应用等宽字体：{0}', 'Monospace font applied: {0}', { 0: font ?? '' }),
+        reset: t('恢复默认等宽字体', 'Reset monospace font to default'),
+        resetToast: t('已恢复默认等宽字体', 'Default monospace font restored'),
+      },
+    };
+    const copy = labels[field];
+    void updateTypography(
+      { [field]: font },
+      font ? copy.apply : copy.reset,
+      font ? copy.applied : copy.resetToast,
+    );
+  };
+
+  const refreshLocalFonts = () => {
+    refreshFontsRef.current = true;
+    fonts.reload();
+  };
+
+  const fontDiscoveryHint =
+    fonts.data?.source === 'unavailable'
+      ? t(
+          '未能自动枚举系统字体列表，可直接输入本机已安装字体名称。',
+          'System font enumeration is unavailable here. You can still enter any locally installed font name directly.',
+        )
+      : fonts.error
+        ? t(
+            '暂时无法读取本机字体列表，仍可直接输入字体名称并应用。',
+            'Unable to load the local font list right now; you can still enter and apply a font name directly.',
+          )
+        : fonts.loading && !fonts.data
+          ? t('正在读取本机已安装字体…', 'Loading locally installed fonts…')
+          : fonts.data
+            ? fonts.data.fonts.length > 0
+              ? t(
+                  '已检测到 {0} 个本机字体，支持下拉选择或输入后按回车应用。',
+                  '{0} local fonts detected. Pick from suggestions or press Enter to apply.',
+                  { 0: fonts.data.fonts.length },
+                )
+              : t(
+                  '未检测到候选字体，可直接输入本机已安装字体名称后按回车应用。',
+                  'No candidate fonts detected. Type a locally installed font name and press Enter to apply.',
+                )
+            : null;
+
+  const advancedParts: string[] = [];
+  if (typography.ui_font_family) advancedParts.push(`UI: ${typography.ui_font_family}`);
+  if (typography.mono_font_family) advancedParts.push(`Mono: ${typography.mono_font_family}`);
+  const advancedSummary =
+    advancedParts.length > 0
+      ? advancedParts.join(' · ')
+      : t('界面与等宽字体', 'UI & monospace fonts');
+
+  const replyPreviewLabel = typography.local_font_family
+    ? typography.local_font_family
+    : typography.reply_font_style === 'sans'
+      ? t('无衬线体', 'Sans-serif')
+      : t('衬线体', 'Serif');
+  const previewMeta = t('回复：{0} · 界面：{1} · 等宽：{2}', 'Reply: {0} · UI: {1} · Mono: {2}', {
+    0: replyPreviewLabel,
+    1: typography.ui_font_family ?? t('默认', 'Default'),
+    2: typography.mono_font_family ?? t('默认', 'Default'),
+  });
   const memoryEnabled = preferences.data?.memory_enabled !== false;
   const toggleMemory = async () => {
     if (memoryAction.busy || preferences.loading) return;
@@ -355,6 +619,185 @@ function Preferences() {
           </div>
         </section>
       </div>
+
+      <section className="settings-card" aria-labelledby="settings-typography">
+        <div className="settings-card-head settings-card-head-border">
+          <div>
+            <h2 className="h2" id="settings-typography">{t('字体与排版', 'Typography')}</h2>
+            <p>
+              {t(
+                '选择回复正文默认字体风格、指定本地字体，或展开高级自定义独立调整界面与等宽字体。',
+                'Choose the default reply text style, set a local font, or expand Advanced to customize UI and monospace fonts.',
+              )}
+            </p>
+          </div>
+          <div className="settings-actions">
+            <Button
+              small
+              variant="quiet"
+              icon="refresh"
+              busy={fonts.loading}
+              onClick={refreshLocalFonts}
+            >
+              {t('刷新字体列表', 'Refresh fonts')}
+            </Button>
+          </div>
+        </div>
+
+        <datalist id={localFontListId}>
+          {(fonts.data?.fonts ?? []).map(name => (
+            <option key={name} value={name} />
+          ))}
+        </datalist>
+
+        <div className="settings-row settings-font-inline-row" aria-labelledby="settings-reply-font">
+          <div className="settings-row-copy">
+            <h3 className="h2" id="settings-reply-font">{t('回复正文风格', 'Reply text style')}</h3>
+            <p>
+              {t(
+                '决定助手回复正文使用衬线体或无衬线体排版。',
+                'Choose whether assistant replies render in serif or sans-serif.',
+              )}
+            </p>
+            <ErrorNote error={typographyAction.error} />
+          </div>
+          <div className="settings-row-control settings-row-control-wide">
+            <div className="seg settings-font-seg" role="group" aria-labelledby="settings-reply-font">
+              <button
+                type="button"
+                aria-pressed={typography.reply_font_style === 'serif'}
+                disabled={!!typographyAction.busy || preferences.loading}
+                style={{ fontFamily: 'var(--serif)' }}
+                onClick={() => changeReplyFontStyle('serif')}
+              >
+                {t('衬线体（默认）', 'Serif (default)')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={typography.reply_font_style === 'sans'}
+                disabled={!!typographyAction.busy || preferences.loading}
+                style={{ fontFamily: 'var(--sans-base)' }}
+                onClick={() => changeReplyFontStyle('sans')}
+              >
+                {t('无衬线体', 'Sans-serif')}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="settings-row settings-row-stack" aria-labelledby="settings-local-font">
+          <div className="settings-row-copy">
+            <h3 className="h2" id="settings-local-font">{t('回复本地字体', 'Reply local font')}</h3>
+            <p>
+              {t(
+                '可选：从本机已安装字体中选择或直接输入字体名称覆盖回复正文；留空则使用工作台内置字体。',
+                'Optional: choose from locally installed fonts or enter a font family name for replies; leave blank to use built-in fonts.',
+              )}
+            </p>
+          </div>
+          <FontFamilyForm
+            value={typography.local_font_family}
+            datalistId={localFontListId}
+            disabled={!!typographyAction.busy || preferences.loading}
+            label={t('回复本地字体名称', 'Reply local font family')}
+            placeholder={t('例如 PingFang SC、Source Han Sans SC、Inter', 'e.g. SF Pro Text, Inter, Georgia')}
+            hint={fontDiscoveryHint}
+            onApply={font => updateFontField('local_font_family', font)}
+            onReset={() => updateFontField('local_font_family', null)}
+          />
+        </div>
+
+        <details
+          className="settings-font-advanced"
+          open={advancedFontsOpen}
+          onToggle={event => {
+            const next = event.currentTarget.open;
+            if (next !== advancedFontsOpen) {
+              advancedFontsTouchedRef.current = true;
+              setAdvancedFontsOpen(next);
+            }
+          }}
+        >
+          <summary>
+            <span className="settings-font-advanced-title">
+              <b>{t('高级自定义', 'Advanced')}</b>
+            </span>
+            <span className="settings-advanced-right">
+              <span className="settings-summary-hint">{advancedSummary}</span>
+              <span className="settings-adv-chev" aria-hidden="true">
+                <Icon name="chev" size={14} />
+              </span>
+            </span>
+          </summary>
+          <div className="settings-font-advanced-body">
+            <section className="settings-font-subrow" aria-labelledby="settings-ui-font">
+              <div className="settings-row-copy">
+                <h3 className="h2" id="settings-ui-font">{t('界面字体（UI）', 'Interface font (UI)')}</h3>
+                <p>
+                  {t(
+                    '独立设置导航、标题、按钮与表单等界面字体；留空使用默认 UI 字体。',
+                    'Independently set the font for navigation, headings, buttons, and UI controls; leave blank for defaults.',
+                  )}
+                </p>
+              </div>
+              <FontFamilyForm
+                value={typography.ui_font_family}
+                datalistId={localFontListId}
+                disabled={!!typographyAction.busy || preferences.loading}
+                label={t('界面字体名称', 'Interface font family')}
+                placeholder={t('例如 SF Pro Text、PingFang SC、Inter', 'e.g. SF Pro Text, PingFang SC, Inter')}
+                onApply={font => updateFontField('ui_font_family', font)}
+                onReset={() => updateFontField('ui_font_family', null)}
+              />
+            </section>
+
+            <section className="settings-font-subrow" aria-labelledby="settings-mono-font">
+              <div className="settings-row-copy">
+                <h3 className="h2" id="settings-mono-font">{t('等宽 / 代码字体（Mono）', 'Monospace / code font (Mono)')}</h3>
+                <p>
+                  {t(
+                    '独立设置代码块、行内代码与等宽文本字体；留空使用默认等宽字体。',
+                    'Independently set the monospace font for code blocks, inline code, and monospaced text; leave blank for defaults.',
+                  )}
+                </p>
+              </div>
+              <FontFamilyForm
+                value={typography.mono_font_family}
+                datalistId={localFontListId}
+                disabled={!!typographyAction.busy || preferences.loading}
+                label={t('等宽字体名称', 'Monospace font family')}
+                placeholder={t('例如 JetBrains Mono、SF Mono、Fira Code', 'e.g. JetBrains Mono, SF Mono, Fira Code')}
+                onApply={font => updateFontField('mono_font_family', font)}
+                onReset={() => updateFontField('mono_font_family', null)}
+              />
+            </section>
+          </div>
+        </details>
+
+        <div className="settings-row settings-row-stack settings-font-preview-row">
+          <div className="settings-font-preview-head">
+            <span className="settings-font-preview-title">{t('实时排版预览', 'Live typography preview')}</span>
+            <span className="settings-font-preview-meta">{previewMeta}</span>
+          </div>
+          <div className="settings-font-preview-box">
+            <div className="settings-font-preview-ui">
+              <span>{t('界面标签 · 导航、按钮与状态', 'Interface label · Navigation, buttons & status')}</span>
+              <span className="settings-font-preview-tag">UI</span>
+            </div>
+            <p className="settings-font-preview-reply">
+              {t(
+                '这是一段实时排版预览：中文与 English Typography 会随回复字体设置即时切换，界面标签与下方代码片段则分别使用 UI 与 Mono 字体。',
+                'Live typography preview: 中文混排 and English prose follow your reply font choice, while interface labels and the snippet below preview UI and Mono fonts.',
+              )}
+            </p>
+            <div className="settings-font-preview-code">
+              <code className="md-code">
+                {"applyTypography({ reply, ui, mono }); // 0123456789 => !=="}
+              </code>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

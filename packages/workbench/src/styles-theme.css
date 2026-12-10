@@ -41,13 +41,16 @@
   --r-s: 6px;
   --r-m: 8px;
   --r-l: 12px;
-  --sans: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang SC',
+  --sans-base: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang SC',
     'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --sans: var(--sans-base);
   --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti SC', 'Noto Serif CJK SC',
     'Source Han Serif SC', 'PingFang SC', 'Microsoft YaHei', serif;
-  --mono: 'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'SF Mono',
+  --mono-base: 'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'SF Mono',
     Consolas, monospace;
+  --mono: var(--mono-base);
   --font-mono: var(--mono);
+  --reply-font: var(--serif);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --control-h: 34px;
   --control-px: 10px;
@@ -60,7 +63,7 @@
 
 :root[lang='zh-TW'],
 :root[data-locale='zh-TW'] {
-  --sans: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang TC',
+  --sans-base: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang TC',
     'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TC', 'Microsoft JhengHei UI',
     'Microsoft JhengHei', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti TC', 'Noto Serif CJK TC',
