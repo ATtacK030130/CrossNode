@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
+import { resolveZcodeLaunchExecutable } from './zcode-credentials.ts';
 
 async function isRegularFile(target: string): Promise<boolean> {
   try {
@@ -91,7 +92,7 @@ try {
     Object.keys(input).some(
       (key) => !['provider', 'executable', 'executable_args'].includes(key),
     ) ||
-    !['claude', 'codex', 'dsh', 'antigravity', 'minimax'].includes(input.provider) ||
+    !['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(input.provider) ||
     !absolute(input.executable) ||
     !Array.isArray(input.executable_args) ||
     input.executable_args.length > 1 ||
@@ -102,7 +103,9 @@ try {
   const launch =
     input.provider === 'minimax' && /\.cmd$/i.test(selected.executable)
       ? await resolveMinimaxCmdLaunch(selected.executable, input.executable_args)
-      : { executable: selected.executable, executableArgs: input.executable_args };
+      : input.provider === 'zcode' && /\.(?:cmd|bat|cjs|js|mjs)$/i.test(selected.executable)
+        ? await resolveZcodeLaunchExecutable(selected.executable, input.executable_args)
+        : { executable: selected.executable, executableArgs: input.executable_args };
   await new Promise<void>((resolve) => {
     execFile(
       launch.executable,

@@ -107,6 +107,26 @@ import minimaxSquad256 from './assets/minimax/squad-card/portrait-256.mp4';
 import minimaxSquad256Poster from './assets/minimax/squad-card/portrait-256.webp';
 import minimaxSquad512 from './assets/minimax/squad-card/portrait-512.mp4';
 import minimaxSquad512Poster from './assets/minimax/squad-card/portrait-512.webp';
+import grokIdle from './assets/grok/idle.mp4';
+import grokWorking from './assets/grok/working.mp4';
+import grokWaitingUserA from './assets/grok/waiting-user-a.mp4';
+import grokWaitingUserB from './assets/grok/waiting-user-b.mp4';
+import grokLongIdle from './assets/grok/long-idle.mp4';
+import grokMilestoneA from './assets/grok/milestone-a.mp4';
+import grokMilestoneB from './assets/grok/milestone-b.mp4';
+import grokDaily from './assets/grok/non-session-idle.mp4';
+import grokDailyPoster from './assets/grok/non-session-idle-poster.jpg';
+import grokIdlePoster from './assets/grok/idle-poster.jpg';
+import grokWorkingPoster from './assets/grok/working-poster.jpg';
+import grokWaitingUserAPoster from './assets/grok/waiting-user-a-poster.jpg';
+import grokWaitingUserBPoster from './assets/grok/waiting-user-b-poster.jpg';
+import grokLongIdlePoster from './assets/grok/long-idle-poster.jpg';
+import grokMilestoneAPoster from './assets/grok/milestone-a-poster.jpg';
+import grokMilestoneBPoster from './assets/grok/milestone-b-poster.jpg';
+import grokSquad256 from './assets/grok/squad-card/portrait-256.mp4';
+import grokSquad256Poster from './assets/grok/squad-card/portrait-256.webp';
+import grokSquad512 from './assets/grok/squad-card/portrait-512.mp4';
+import grokSquad512Poster from './assets/grok/squad-card/portrait-512.webp';
 
 /**
  * Explicit animation bindings resolve profile, provider and global overrides before the
@@ -132,6 +152,7 @@ const CLAUDE_REF = 'claude';
 const CODEX_REF = 'codex';
 const ANTIGRAVITY_REF = 'antigravity';
 const MINIMAX_REF = 'minimax';
+const GROK_REF = 'grok';
 
 const CharacterProviders = createContext<ReadonlyMap<string, string>>(new Map());
 const CharacterAnimations = createContext<AnimationCatalogue | null>(null);
@@ -232,6 +253,16 @@ const minimaxClips = agentLabels([
   { id: 'milestone_level_up', label: '庆祝 1', usage: '验收通过、正面评价 · 随机 50% · 播放一次', src: minimaxMilestoneA, poster: minimaxMilestoneAPoster },
   { id: 'milestone_level_up_b', label: '庆祝 2', usage: '验收通过、正面评价 · 随机 50% · 播放一次', src: minimaxMilestoneB, poster: minimaxMilestoneBPoster },
 ]);
+const grokClips = agentLabels([
+  { id: 'non_session', label: '日常头像', usage: '列表、消息与档案 · 日常待机', src: grokDaily, poster: grokDailyPoster },
+  { id: 'idle', label: '日常待机', usage: '待机、连接中 · 上 3/5 取景', src: grokIdle, poster: grokIdlePoster },
+  { id: 'working', label: '敲键盘', usage: '工作、等待协作 · 工作 1+2 无缝循环', src: grokWorking, poster: grokWorkingPoster },
+  { id: 'waiting_user', label: '挥手打招呼', usage: '等待回答问题或核对权限 · 随机 50%', src: grokWaitingUserA, poster: grokWaitingUserAPoster },
+  { id: 'waiting_user_b', label: '歪头期待', usage: '等待回答问题或核对权限 · 随机 50%', src: grokWaitingUserB, poster: grokWaitingUserBPoster },
+  { id: 'long_idle', label: '盖被睡觉', usage: '长时间未有新活动', src: grokLongIdle, poster: grokLongIdlePoster },
+  { id: 'milestone_level_up', label: '庆祝 1', usage: '验收通过、正面评价 · 随机 50% · 播放一次', src: grokMilestoneA, poster: grokMilestoneAPoster },
+  { id: 'milestone_level_up_b', label: '庆祝 2', usage: '验收通过、正面评价 · 随机 50% · 播放一次', src: grokMilestoneB, poster: grokMilestoneBPoster },
+]);
 interface CharacterVideoPack {
   character: string; idle: string; working: string; milestone: string;
   waitingUser?: string; waitingUserPoster?: string; longIdle?: string; longIdlePoster?: string;
@@ -309,12 +340,38 @@ const minimaxPack: CharacterVideoPack = {
   ...minimaxWaitingClips[0],
   ...minimaxCelebrations[0],
 };
+// Grok loops working 1+2 continuously and picks equally (50%/50%) among variants whenever waiting-user or milestone starts.
+const grokBase = {
+  character: 'grok',
+  idle: grokIdle,
+  idlePoster: grokIdlePoster,
+  working: grokWorking,
+  workingPoster: grokWorkingPoster,
+  longIdle: grokLongIdle,
+  longIdlePoster: grokLongIdlePoster,
+  daily: grokDaily,
+  dailyPoster: grokDailyPoster,
+};
+const grokWaitingClips = [
+  { waitingUser: grokWaitingUserA, waitingUserPoster: grokWaitingUserAPoster },
+  { waitingUser: grokWaitingUserB, waitingUserPoster: grokWaitingUserBPoster },
+] as const;
+const grokCelebrations = [
+  { milestone: grokMilestoneA, milestonePoster: grokMilestoneAPoster },
+  { milestone: grokMilestoneB, milestonePoster: grokMilestoneBPoster },
+] as const;
+const grokPack: CharacterVideoPack = {
+  ...grokBase,
+  ...grokWaitingClips[0],
+  ...grokCelebrations[0],
+};
 const dailyAvatarPacks = {
   deepseek: { character: 'deepseek', full: { src: nonSessionIdle, poster: statusPoster, width: 444 }, compact: smallAvatarSources.deepseek },
   claude: { character: 'claude', full: { src: claudeDaily, poster: claudeDailyPoster, width: 444 }, compact: smallAvatarSources.claude },
   codex: { character: 'codex', full: { src: codexDaily, poster: codexDailyPoster, width: 444 }, compact: smallAvatarSources.codex },
   antigravity: { character: 'antigravity', full: { src: antigravityDailyA, poster: antigravityDailyAPoster, width: 440 }, compact: smallAvatarSources.antigravityA },
   minimax: { character: 'minimax', full: { src: minimaxDaily, poster: minimaxDailyPoster, width: 444 }, compact: smallAvatarSources.minimax },
+  grok: { character: 'grok', full: { src: grokDaily, poster: grokDailyPoster, width: 444 }, compact: smallAvatarSources.grok },
 };
 /** Compact surfaces (`board`) keep only the smallest tier, so tiny stills are never scaled down hard. */
 const smallestDailyPacks = Object.fromEntries(Object.entries(dailyAvatarPacks)
@@ -342,9 +399,16 @@ const minimaxSquadDailyPack: DailyAvatarPack = {
     { src: minimaxSquad512, poster: minimaxSquad512Poster, width: 512 },
   ],
 };
+const grokSquadDailyPack: DailyAvatarPack = {
+  character: 'grok', full: { src: grokSquad512, poster: grokSquad512Poster, width: 512 }, compactAbove64: true,
+  compact: [
+    { src: grokSquad256, poster: grokSquad256Poster, width: 256 },
+    { src: grokSquad512, poster: grokSquad512Poster, width: 512 },
+  ],
+};
 export function characterClipsFor(profileId: string, appearance?: Appearance | null, provider?: string) {
   const ref = characterRefFor(profileId, appearance, provider);
-  return ref === DEEPSEEK_REF ? deepseekClips : ref === CLAUDE_REF ? claudeClips : ref === CODEX_REF ? codexClips : ref === ANTIGRAVITY_REF ? antigravityClips : ref === MINIMAX_REF ? minimaxClips : [];
+  return ref === DEEPSEEK_REF ? deepseekClips : ref === CLAUDE_REF ? claudeClips : ref === CODEX_REF ? codexClips : ref === ANTIGRAVITY_REF ? antigravityClips : ref === MINIMAX_REF ? minimaxClips : ref === GROK_REF ? grokClips : [];
 }
 export function characterStateLabel(profileId: string, state: PresenceState, appearance?: Appearance | null, provider?: string) {
   const ref = characterRefFor(profileId, appearance, provider);
@@ -364,6 +428,11 @@ export function characterStateLabel(profileId: string, state: PresenceState, app
     return state === 'working' || state === 'waiting_dependency' ? agentT("执行任务", "Working") : agentT("日常待机", "Idle");
   }
   if (ref === MINIMAX_REF) {
+    if (state === 'waiting_approval') return agentT("等待用户回答", "Waiting for answer");
+    if (state === 'stale') return agentT("盖被睡觉", "Sleeping");
+    return state === 'working' || state === 'waiting_dependency' ? agentT("敲键盘", "Typing") : agentT("日常待机", "Idle");
+  }
+  if (ref === GROK_REF) {
     if (state === 'waiting_approval') return agentT("等待用户回答", "Waiting for answer");
     if (state === 'stale') return agentT("盖被睡觉", "Sleeping");
     return state === 'working' || state === 'waiting_dependency' ? agentT("敲键盘", "Typing") : agentT("日常待机", "Idle");
@@ -615,12 +684,38 @@ function MinimaxVideo(props: Parameters<CharacterRenderer>[0]) {
   return <ClaudeVideo {...props} pack={pack} extraClips={minimaxExtraClips} />;
 }
 
+const grokExtraClips = [
+  ...grokWaitingClips.map((clip) => clip.waitingUser),
+  ...grokCelebrations.map((clip) => clip.milestone),
+];
+/** Uses concatenated working 1+2 loop and picks equally (50%/50%) each time waiting-user or milestone starts. */
+function GrokVideo(props: Parameters<CharacterRenderer>[0]) {
+  const waiting = props.actionId === 'waiting_user' || props.state === 'waiting_approval';
+  const celebrating = props.actionId === 'milestone_level_up';
+  const wait = useMemo(() => {
+    void waiting;
+    return grokWaitingClips[Math.floor(Math.random() * grokWaitingClips.length)]!;
+  }, [waiting]);
+  const celebration = useMemo(() => {
+    void celebrating;
+    return grokCelebrations[Math.floor(Math.random() * grokCelebrations.length)]!;
+  }, [celebrating]);
+  const pack = useMemo<CharacterVideoPack>(
+    () => ({ ...grokBase, ...wait, ...celebration }),
+    [wait, celebration],
+  );
+  return <ClaudeVideo {...props} pack={pack} extraClips={grokExtraClips} />;
+}
+
 registerCharacter(ANTIGRAVITY_REF, (props) => props.animated || props.preview
   ? <AntigravityVideo {...props} />
   : <DailyAvatar size={props.size} label={props.label} pack={props.surface === 'squad-card' ? antigravitySquadDailyPack : dailyPackFor(props.surface, 'antigravity')} />);
 registerCharacter(MINIMAX_REF, (props) => props.animated || props.preview
   ? <MinimaxVideo {...props} />
   : <DailyAvatar size={props.size} label={props.label} pack={props.surface === 'squad-card' ? minimaxSquadDailyPack : dailyPackFor(props.surface, 'minimax')} />);
+registerCharacter(GROK_REF, (props) => props.animated || props.preview
+  ? <GrokVideo {...props} />
+  : <DailyAvatar size={props.size} label={props.label} pack={props.surface === 'squad-card' ? grokSquadDailyPack : dailyPackFor(props.surface, 'grok')} />);
 registerCharacter(CODEX_REF, (props) => props.animated || props.preview
   ? <CodexVideo {...props} />
   : <DailyAvatar size={props.size} label={props.label} pack={props.surface === 'squad-card' ? codexSquadDailyPack : dailyPackFor(props.surface, 'codex')} />);
@@ -650,10 +745,11 @@ function BuiltinAnimationFrame({ provider, slot, size, label, moving, framing = 
   if (moving) return renderer({ state, actionId: slot === 'milestone' ? 'milestone_level_up' : null, size, label, framing,
     animated: slot !== 'daily', preview: slot !== 'daily', surface, onActionEnd });
   const clip = slot === 'daily' ? 'daily' : slot === 'milestone' ? 'celebration' : state === 'waiting_approval' ? 'waiting_user' : state === 'stale' ? 'long_idle' : state === 'working' || state === 'waiting_dependency' ? 'working' : 'idle';
-  const pack = ref === 'codex' ? codexPack : ref === 'antigravity' ? antigravityPacks[0] : ref === 'deepseek' ? deepseekPack : ref === 'minimax' ? minimaxPack : claudePack;
+  const pack = ref === 'codex' ? codexPack : ref === 'antigravity' ? antigravityPacks[0] : ref === 'deepseek' ? deepseekPack : ref === 'minimax' ? minimaxPack : ref === 'grok' ? grokPack : claudePack;
   const poster = clip === 'daily' ? surface === 'squad-card' && ref === 'codex' ? codexSquad512Poster
       : surface === 'squad-card' && ref === 'antigravity' ? antigravitySquadA512Poster
-      : surface === 'squad-card' && ref === 'minimax' ? minimaxSquad512Poster : pack.dailyPoster : clip === 'celebration' ? pack.milestonePoster : clip === 'waiting_user' ? (pack.waitingUserPoster ?? pack.idlePoster) : clip === 'long_idle' ? (pack.longIdlePoster ?? pack.idlePoster) : clip === 'working' ? pack.workingPoster : pack.idlePoster;
+      : surface === 'squad-card' && ref === 'minimax' ? minimaxSquad512Poster
+      : surface === 'squad-card' && ref === 'grok' ? grokSquad512Poster : pack.dailyPoster : clip === 'celebration' ? pack.milestonePoster : clip === 'waiting_user' ? (pack.waitingUserPoster ?? pack.idlePoster) : clip === 'long_idle' ? (pack.longIdlePoster ?? pack.idlePoster) : clip === 'working' ? pack.workingPoster : pack.idlePoster;
   return <span className={`character-video character-video-${ref}`} data-framing={framing} style={{ width: size, height: size }}>
     <img className="character-video-layer" src={poster} data-clip={clip} alt="" draggable={false} decoding="async" />
   </span>;

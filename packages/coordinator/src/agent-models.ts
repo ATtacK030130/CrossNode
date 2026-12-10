@@ -14,8 +14,13 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import { ModelCatalogCache } from './model-catalog-cache.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
-import { dshNativeResolutionOptions, readDshNativeProfile } from '../../agent-host/src/dsh-native.ts';
+import {
+  dshNativeResolutionOptions,
+  readDshNativeProfile,
+} from '../../agent-host/src/dsh-native.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
+import { zcodeV2Dir } from '../../agent-host/src/zcode-credentials.ts';
+import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
 import { quotaExecutable } from '../../agent-host/src/quota-executable.ts';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -359,7 +364,11 @@ async function effectiveCatalogProfile(
             ? node.remote_claude
             : profile.provider === 'minimax'
               ? node.remote_minimax
-              : undefined))
+              : profile.provider === 'zcode'
+                ? node.remote_zcode
+                : profile.provider === 'grok'
+                  ? node.remote_grok
+                  : undefined))
     : await quotaExecutable(profile);
   return { ...profile, executable };
 }
@@ -403,6 +412,25 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
         path.join(dataDir, 'auth.json'),
         path.join(dataDir, 'config.json'),
         path.join(dataDir, 'settings.json'),
+      );
+    }
+    if (profile.provider === 'zcode') {
+      const v2Dir = zcodeV2Dir(process.env, native?.kind === 'zcode' ? native.data_dir : undefined);
+      localFiles.push(
+        path.join(v2Dir, 'credentials.json'),
+        path.join(v2Dir, 'provider_config.json'),
+        path.join(v2Dir, 'coding-plan-cache.json'),
+      );
+    }
+    if (profile.provider === 'grok') {
+      const grokHome = grokHomeDirectory(
+        native?.kind === 'grok' ? native : { kind: 'grok' },
+        process.env,
+        executable,
+      );
+      localFiles.push(
+        path.join(grokHome, 'auth.json'),
+        path.join(grokHome, 'config.toml'),
       );
     }
     if (native?.kind === 'dsh') {
@@ -449,7 +477,9 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
       local_environment: !node ? hash(canonical(Object.fromEntries(
         [...new Set([...profile.environment_keys, 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY',
           'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
-          ...(profile.provider === 'minimax' ? ['MINIMAX_DATA_DIR', 'MINIMAX_API_KEY'] : [])])]
+          ...(profile.provider === 'minimax' ? ['MINIMAX_DATA_DIR', 'MINIMAX_API_KEY'] : []),
+          ...(profile.provider === 'zcode' ? ['ZCODE_DATA_BASE_DIR', 'ZAI_API_KEY', 'ZHIPU_API_KEY', 'BIGMODEL_API_KEY'] : []),
+          ...(profile.provider === 'grok' ? ['GROK_HOME', 'XAI_API_KEY'] : [])])]
           .sort().map(key => [key, process.env[key] ?? null]),
       ))) : null,
       versions,
@@ -513,9 +543,9 @@ export async function readAgentModels(
                 await nodes.beforeAutomaticConnect?.(node.id, signal);
               }
               signal.throwIfAborted();
-              // Claude, Antigravity, and MiniMax share their resident session catalog for cold display;
+              // Claude, Antigravity, MiniMax, and ZCode share their resident session catalog for cold display;
               // Codex's resident reader performs a fresh model/list, including refreshes.
-              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity' || effectiveProfile.provider==='minimax')) && options.readResident) {
+              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity' || effectiveProfile.provider==='minimax' || effectiveProfile.provider==='zcode' || effectiveProfile.provider==='grok')) && options.readResident) {
                 let reads = residentReads.get(nodes);
                 if (!reads) { reads = new Map(); residentReads.set(nodes, reads); }
                 let pending = reads.get(key);

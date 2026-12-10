@@ -22,13 +22,27 @@ function Inspect-Arguments([string]$value) {
     Emit-Program $file
   }
 }
-foreach ($entry in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'claude.exe' OR Name = 'codex.exe' OR Name = 'dsh.exe' OR Name = 'agy.exe' OR Name = 'mcode.exe' OR Name = 'bun.exe'") {
-  if ($entry.Name -in @('claude.exe','codex.exe','dsh.exe','agy.exe','mcode.exe')) { Emit-Program $entry.ExecutablePath }
+foreach ($entry in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'claude.exe' OR Name = 'codex.exe' OR Name = 'dsh.exe' OR Name = 'agy.exe' OR Name = 'mcode.exe' OR Name = 'zcode.exe' OR Name = 'ZCode.exe' OR Name = 'grok.exe' OR Name = 'bun.exe'") {
+  if ($entry.Name -in @('claude.exe','codex.exe','dsh.exe','agy.exe','mcode.exe','zcode.exe','ZCode.exe','grok.exe')) {
+    Emit-Program $entry.ExecutablePath
+    if ($entry.Name -ieq 'ZCode.exe' -and $entry.ExecutablePath) {
+      $zcodeGlm = Join-Path ([IO.Path]::GetDirectoryName($entry.ExecutablePath)) 'resources\glm'
+      if (Test-Path -LiteralPath $zcodeGlm) { Emit-Directory $zcodeGlm }
+    }
+  }
   else { Inspect-Arguments $entry.CommandLine }
 }
+if (Test-Path -LiteralPath 'D:\zcode') { Emit-Directory 'D:\zcode' }
+if (Test-Path -LiteralPath 'D:\GrokCLI\bin') { Emit-Directory 'D:\GrokCLI\bin' }
 foreach ($base in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
   foreach ($entry in Get-ItemProperty -Path ($base + '\*')) {
-    if ($entry.DisplayName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode') { Emit-Directory $entry.InstallLocation }
+    if ($entry.DisplayName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode|zcode|grok') {
+      Emit-Directory $entry.InstallLocation
+      if ($entry.DisplayName -match '(?i)zcode' -and $entry.InstallLocation) {
+        $zcodeGlm = Join-Path $entry.InstallLocation 'resources\glm'
+        if (Test-Path -LiteralPath $zcodeGlm) { Emit-Directory $zcodeGlm }
+      }
+    }
   }
 }
 $shell = New-Object -ComObject WScript.Shell
@@ -37,9 +51,15 @@ foreach ($root in $roots) {
   foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse) {
     $link = $shell.CreateShortcut($file.FullName)
     $name = [IO.Path]::GetFileName($link.TargetPath)
-    if ($name -match '^(?i:codex|claude|dsh|deepseek-harness|mcode)\.exe$') { Emit-Program $link.TargetPath }
+    if ($name -match '^(?i:codex|claude|dsh|deepseek-harness|mcode|zcode|grok)\.(?:exe|cmd)$') {
+      Emit-Program $link.TargetPath
+      if ($name -ieq 'ZCode.exe' -and $link.TargetPath) {
+        $zcodeGlm = Join-Path ([IO.Path]::GetDirectoryName($link.TargetPath)) 'resources\glm'
+        if (Test-Path -LiteralPath $zcodeGlm) { Emit-Directory $zcodeGlm }
+      }
+    }
     if ($name -match '^(?i:node|bun)\.exe$') { Inspect-Arguments $link.Arguments }
-    if ($file.BaseName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode') { Emit-Directory $link.WorkingDirectory }
+    if ($file.BaseName -match '(?i)codex|claude|deepseek|deep.seek.harness|minimax|mcode|zcode|grok') { Emit-Directory $link.WorkingDirectory }
   }
 }
 `;

@@ -28,6 +28,8 @@ export type DiscoverySourceApp =
   | 'dsh'
   | 'antigravity'
   | 'minimax'
+  | 'zcode'
+  | 'grok'
   | 'cursor'
   | 'project'
   | 'json';
@@ -354,6 +356,7 @@ export async function discoverLocalSkills(
   const codexDir = env.CODEX_HOME?.trim() || path.join(home, '.codex');
   const dshDir = env.DSH_HOME?.trim() || path.join(home, '.dsh');
   const minimaxDir = env.MINIMAX_DATA_DIR?.trim() || path.join(home, '.minimax');
+  const grokDir = env.GROK_HOME?.trim() || path.join(home, '.grok');
 
   const roots: Array<{ dir: string; app: DiscoverySourceApp; label: string }> = [
     { dir: path.join(home, '.agents', 'skills'), app: 'agents', label: '~/.agents/skills' },
@@ -364,6 +367,9 @@ export async function discoverLocalSkills(
     { dir: path.join(home, '.gemini', 'antigravity-cli', 'skills'), app: 'antigravity', label: 'Antigravity' },
     { dir: path.join(home, '.gemini', 'skills'), app: 'antigravity', label: 'Antigravity' },
     { dir: path.join(minimaxDir, 'skills'), app: 'minimax', label: 'MiniMax Code' },
+    { dir: path.join(home, '.zcode', 'cli', 'skills'), app: 'zcode', label: 'ZCode' },
+    { dir: path.join(home, '.zcode', 'skills'), app: 'zcode', label: 'ZCode' },
+    { dir: path.join(grokDir, 'skills'), app: 'grok', label: 'Grok Build' },
   ];
 
   if (options.projectRoot) {
@@ -372,6 +378,8 @@ export async function discoverLocalSkills(
       { dir: path.join(options.projectRoot, '.agents', 'skills'), app: 'project', label: 'Project (.agents/skills)' },
       { dir: path.join(options.projectRoot, '.codex', 'skills'), app: 'project', label: 'Project (.codex/skills)' },
       { dir: path.join(options.projectRoot, '.minimax', 'skills'), app: 'project', label: 'Project (.minimax/skills)' },
+      { dir: path.join(options.projectRoot, '.zcode', 'skills'), app: 'project', label: 'Project (.zcode/skills)' },
+      { dir: path.join(options.projectRoot, '.grok', 'skills'), app: 'project', label: 'Project (.grok/skills)' },
     );
   }
 
@@ -972,6 +980,12 @@ function extractMcpMapFromJson(parsed: unknown): Record<string, RawMcpServerEntr
   if (obj.mcpServers && typeof obj.mcpServers === 'object' && !Array.isArray(obj.mcpServers)) {
     return obj.mcpServers as Record<string, RawMcpServerEntry>;
   }
+  if (obj.mcp && typeof obj.mcp === 'object' && !Array.isArray(obj.mcp)) {
+    const nestedServers = (obj.mcp as Record<string, unknown>).servers;
+    if (nestedServers && typeof nestedServers === 'object' && !Array.isArray(nestedServers)) {
+      return nestedServers as Record<string, RawMcpServerEntry>;
+    }
+  }
   if (obj.servers && typeof obj.servers === 'object' && !Array.isArray(obj.servers)) {
     return obj.servers as Record<string, RawMcpServerEntry>;
   }
@@ -1071,6 +1085,7 @@ export async function discoverLocalMcps(
     { file: path.join(home, '.gemini', 'config', 'mcp_config.json'), app: 'antigravity', label: 'Antigravity' },
     { file: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), app: 'antigravity', label: 'Antigravity' },
     { file: path.join(minimaxDir, 'mcp.json'), app: 'minimax', label: 'MiniMax Code' },
+    { file: path.join(home, '.zcode', 'cli', 'config.json'), app: 'zcode', label: 'ZCode' },
     { file: path.join(home, '.cursor', 'mcp.json'), app: 'cursor', label: 'Cursor' },
   ];
 
@@ -1078,6 +1093,8 @@ export async function discoverLocalMcps(
     jsonSources.push(
       { file: path.join(options.projectRoot, '.mcp.json'), app: 'project', label: 'Project (.mcp.json)' },
       { file: path.join(options.projectRoot, '.agents', 'mcp_config.json'), app: 'project', label: 'Project (.agents/mcp_config.json)' },
+      { file: path.join(options.projectRoot, '.zcode', 'config.json'), app: 'project', label: 'Project (.zcode/config.json)' },
+      { file: path.join(options.projectRoot, 'zcode.json'), app: 'project', label: 'Project (zcode.json)' },
     );
   }
 
@@ -1138,6 +1155,18 @@ export async function discoverLocalMcps(
         src.file,
         defaultCwd,
       );
+    }
+    if (obj.mcp && typeof obj.mcp === 'object' && !Array.isArray(obj.mcp)) {
+      const nestedServers = (obj.mcp as Record<string, unknown>).servers;
+      if (nestedServers && typeof nestedServers === 'object' && !Array.isArray(nestedServers)) {
+        await registerMap(
+          nestedServers as Record<string, RawMcpServerEntry>,
+          src.app,
+          src.label,
+          src.file,
+          defaultCwd,
+        );
+      }
     }
     if (
       src.includeClaudeProjects &&

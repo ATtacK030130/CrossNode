@@ -281,7 +281,9 @@ function normalizeProvider(provider: string): SwarmProvider {
     provider === 'codex' ||
     provider === 'antigravity' ||
     provider === 'dsh' ||
-    provider === 'minimax'
+    provider === 'minimax' ||
+    provider === 'zcode' ||
+    provider === 'grok'
   ) {
     return provider;
   }
@@ -810,11 +812,29 @@ export class SwarmService {
         `Member "${callerName}" is not authorized to cancel "${target.name}".`,
       );
     }
+    const key = this.memberKey(swarm.id, target.name);
     this.clearWakeTimer(swarm.id, target.name);
+    this.wakeOrigin.delete(key);
+    this.pendingWatchdogNudge.delete(key);
+    this.deferredUncountedWakes.delete(key);
     const cancelled = target.active_session_id
       ? this.cancelActiveSessionQuietly(swarm.project_id, target)
       : false;
-    if (target.member_state === 'queued' || target.member_state === 'working') {
+    if (target.member_state !== 'killed') {
+      const consumeSeq = Math.max(target.delivered_seq, target.acked_seq, target.pending_wake_seq);
+      if (consumeSeq > target.delivered_seq) {
+        this.store.advanceDeliveredSeq(swarm.id, target.name, consumeSeq);
+      }
+      if (consumeSeq > target.acked_seq) {
+        this.store.advanceAckedSeq(swarm.id, target.name, consumeSeq);
+      }
+    }
+    if (
+      target.member_state === 'spawning' ||
+      target.member_state === 'queued' ||
+      target.member_state === 'working' ||
+      target.member_state === 'failed'
+    ) {
       this.updateMemberStateAndEmit(
         swarm.id,
         target.name,
@@ -823,6 +843,7 @@ export class SwarmService {
           runtime_state: 'cold',
           active_session_id: null,
           active_grant_id: null,
+          last_error: null,
         },
         swarm.project_id,
       );
@@ -3073,42 +3094,56 @@ export class SwarmService {
           if (sendResult.replayed) {
             return this.store.snapshot(swarm.id);
           }
-          const displayText = fromMainChat
-            ? input.text
-            : input.text
-              ? '/swarm ' + input.text
-              : '';
-          const prevPending = this.pendingMainTurnText.get(swarm.id);
-          this.pendingMainTurnText.set(
-            swarm.id,
-            prevPending && displayText
-              ? `${prevPending}\n\n${displayText}`
-              : prevPending || displayText,
-          );
-          if (attachments.length > 0) {
-            const existingAttachments = this.pendingMainTurnAttachments.get(swarm.id) ?? [];
-            const seen = new Set(existingAttachments.map((a) => a.artifact_id));
-            const merged = [...existingAttachments];
-            for (const a of attachments) {
-              if (!seen.has(a.artifact_id)) {
-                seen.add(a.artifact_id);
-                merged.push({ artifact_id: a.artifact_id });
-              }
-            }
-            this.pendingMainTurnAttachments.set(swarm.id, merged);
-          }
-          if (sendResult.addedSlots.length > 0) {
-            const existingSlots = this.pendingMainTurnSlots.get(swarm.id) ?? [];
-            const incomingSlots = sendResult.addedSlots.map((slot) =>
-              toConversationTurnSwarmSlot(slot),
+          let steeredCoordMidTurn = false;
+          if (input.priority === 'urgent' && attachments.length === 0) {
+            const urgentReceipts = await this.deliverUrgentToWorkingTargets(
+              this.store.getSwarm(swarm.id),
+              sendResult.routed.message.seq,
+              [SWARM_COORDINATOR_NAME],
+              input.interrupt_if_unsteerable,
             );
-            this.pendingMainTurnSlots.set(
+            steeredCoordMidTurn = urgentReceipts.some(
+              (r) => r.target_name === SWARM_COORDINATOR_NAME && r.status === 'accepted',
+            );
+          }
+          if (!steeredCoordMidTurn) {
+            const displayText = fromMainChat
+              ? input.text
+              : input.text
+                ? '/swarm ' + input.text
+                : '';
+            const prevPending = this.pendingMainTurnText.get(swarm.id);
+            this.pendingMainTurnText.set(
               swarm.id,
-              mergePendingMainTurnSlots(existingSlots, incomingSlots),
+              prevPending && displayText
+                ? `${prevPending}\n\n${displayText}`
+                : prevPending || displayText,
             );
-          }
-          if (preferredSessionId) {
-            this.pendingMainTurnSessionId.set(swarm.id, preferredSessionId);
+            if (attachments.length > 0) {
+              const existingAttachments = this.pendingMainTurnAttachments.get(swarm.id) ?? [];
+              const seen = new Set(existingAttachments.map((a) => a.artifact_id));
+              const merged = [...existingAttachments];
+              for (const a of attachments) {
+                if (!seen.has(a.artifact_id)) {
+                  seen.add(a.artifact_id);
+                  merged.push({ artifact_id: a.artifact_id });
+                }
+              }
+              this.pendingMainTurnAttachments.set(swarm.id, merged);
+            }
+            if (sendResult.addedSlots.length > 0) {
+              const existingSlots = this.pendingMainTurnSlots.get(swarm.id) ?? [];
+              const incomingSlots = sendResult.addedSlots.map((slot) =>
+                toConversationTurnSwarmSlot(slot),
+              );
+              this.pendingMainTurnSlots.set(
+                swarm.id,
+                mergePendingMainTurnSlots(existingSlots, incomingSlots),
+              );
+            }
+            if (preferredSessionId) {
+              this.pendingMainTurnSessionId.set(swarm.id, preferredSessionId);
+            }
           }
           const coordNow = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
           if (coordNow.member_state === 'waiting_for_user') {
@@ -3117,14 +3152,6 @@ export class SwarmService {
               SWARM_COORDINATOR_NAME,
               { member_state: 'queued' },
               swarm.project_id,
-            );
-          }
-          if (input.priority === 'urgent' && attachments.length === 0) {
-            await this.deliverUrgentToWorkingTargets(
-              this.store.getSwarm(swarm.id),
-              sendResult.routed.message.seq,
-              [SWARM_COORDINATOR_NAME],
-              input.interrupt_if_unsteerable,
             );
           }
           this.emit('swarm.board.posted', {
@@ -3848,6 +3875,28 @@ export class SwarmService {
       });
       grantId = issued.id;
 
+      // Re-check member & swarm state after async grant/workspace awaits so a cancellation,
+      // kill, or pause arriving mid-dispatch aborts cleanly before launching the runtime.
+      const freshSwarm = this.store.getSwarm(swarmId);
+      const freshMember = this.store.getMember(swarmId, memberName);
+      if (
+        this.closed ||
+        freshSwarm.status !== 'active' ||
+        freshMember.member_state === 'killed' ||
+        freshMember.member_state === 'killing' ||
+        freshMember.member_state === 'unknown' ||
+        freshMember.member_state === 'working' ||
+        freshMember.member_state === 'waiting_for_user' ||
+        freshMember.runtime_state === 'reconnecting' ||
+        (freshMember.pending_wake_seq <= freshMember.delivered_seq && watchdogNudge === null)
+      ) {
+        this.authorizedForks.delete(sessionId);
+        try {
+          this.ports.host(swarm.project_id).store.revoke(grantId);
+        } catch {}
+        return;
+      }
+
       const protocolBlock =
         member.depth === 0
           ? [
@@ -3863,7 +3912,7 @@ export class SwarmService {
               '- Swarm Board (`swarm_post` / `swarm_spawn`, Team channel): Strictly for agent-to-agent coordination (task briefs, review feedback, blockers, and `[done]` team closure). Do not duplicate long user summaries onto the Board.',
               'When delegating to a user-authorized cross-vendor agent listed in <swarm_authorized_slots>, call `swarm_spawn` with its exact `authorized_slot_id` (and a clear `brief` + unique `idempotency_key`; do not override locked model/reasoning_effort).',
               'When user messages include attachments (artifact_ids on board posts), you can materialize them into the workspace with `artifacts_save` or inspect bytes via `artifacts_read`, and forward relevant artifact_ids to workers via swarm_spawn(artifact_ids=[...]) or swarm_post(artifact_ids=[...]) so they can also inspect or save the images or files.',
-              'Use `swarm_overview_update` to track workstreams. Once all workstreams are `verified` or `landed` and you have delivered your final report to the user, the Swarm automatically enters quiet standby awaiting the user.',
+              'Use `swarm_overview_update` to track workstreams. If the user cancels or skips a worker task (or a worker hits quota/rate limits and is no longer needed), immediately call `swarm_cancel_turn` (or `swarm_kill`) on that worker to stop its active/queued turn and clear any failure alert, and mark its workstream `cancelled` via `swarm_overview_update`. Once all workstreams are `verified`, `landed`, or `cancelled` and you have delivered your final report to the user, the Swarm automatically enters quiet standby awaiting the user.',
               '</swarm_protocol>',
             ].join('\n')
           : (() => {

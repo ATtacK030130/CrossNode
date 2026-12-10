@@ -58,6 +58,13 @@ export type MenuSection = {
 
 const OFFSCREEN: CSSProperties = { left: -10000, top: 0 };
 
+function viewportTopInset(): number {
+  const bar = document.querySelector<HTMLElement>(".app-titlebar");
+  if (!bar) return 8;
+  const rect = bar.getBoundingClientRect();
+  return rect.height > 0 && rect.bottom > 0 ? Math.ceil(rect.bottom) + 8 : 8;
+}
+
 /**
  * A compact button that opens a menu above it (the composer sits at the bottom of the
  * page). Follows the WAI-ARIA menu button pattern: focus moves into the menu, arrows /
@@ -168,38 +175,51 @@ export function MenuButton({
 
   useLayoutEffect(() => {
     if (!open) return;
-    const place = () => {
+    const placeMenu = () => {
       const rect = trigger.current?.getBoundingClientRect();
-      const box = menu.current?.getBoundingClientRect();
-      if (!rect || !box) return;
-      const room = rect.top - 8;
-      const above =
-        room >= box.height || room > window.innerHeight - rect.bottom;
+      const boxEl = menu.current;
+      if (!rect || !boxEl) return;
+      if (rect.width === 0 && rect.height === 0) {
+        hide(false);
+        return;
+      }
+      const boxRect = boxEl.getBoundingClientRect();
+      const boxWidth = boxEl.offsetWidth || boxRect.width;
+      const boxHeight = boxEl.offsetHeight || boxRect.height;
+      const topInset = viewportTopInset();
+      const roomAbove = Math.max(0, rect.top - topInset - 6);
+      const roomBelow = Math.max(0, window.innerHeight - rect.bottom - 8 - 6);
+      const above = roomAbove >= boxHeight || roomAbove >= roomBelow;
       const left =
         align === "end"
           ? Math.max(
               8,
               Math.min(
-                rect.right - box.width,
-                window.innerWidth - box.width - 8,
+                rect.right - boxWidth,
+                window.innerWidth - boxWidth - 8,
               ),
             )
-          : Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8));
+          : Math.max(8, Math.min(rect.left, window.innerWidth - boxWidth - 8));
       setPlace({
         left,
-        maxHeight: Math.max(
-          160,
-          (above ? room : window.innerHeight - rect.bottom - 8) - 4,
-        ),
+        maxHeight: Math.max(120, above ? roomAbove : roomBelow),
         ...(above
           ? { bottom: window.innerHeight - rect.top + 6 }
           : { top: rect.bottom + 6 }),
       });
     };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [open, align]);
+    placeMenu();
+    const observer = new ResizeObserver(placeMenu);
+    if (menu.current) observer.observe(menu.current);
+    if (trigger.current) observer.observe(trigger.current);
+    window.addEventListener("resize", placeMenu);
+    window.addEventListener("scroll", placeMenu, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", placeMenu);
+      window.removeEventListener("scroll", placeMenu, true);
+    };
+  }, [open, align]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     if (!open || !activeSubmenuId) {
@@ -212,6 +232,7 @@ export function MenuButton({
       const flyBox = submenuPanel.current?.getBoundingClientRect();
       if (!mainBox || !rowBox || !flyBox) return;
       const gap = 6;
+      const topInset = viewportTopInset();
       const preferLeft = align === "end";
       const leftOption = mainBox.left - flyBox.width - gap;
       const rightOption = mainBox.right + gap;
@@ -229,20 +250,22 @@ export function MenuButton({
             ? leftOption
             : Math.max(8, window.innerWidth - flyBox.width - 8);
       const preferredTop = Math.min(rowBox.top - 6, mainBox.bottom - flyBox.height);
-      const top = Math.max(8, Math.min(preferredTop, window.innerHeight - flyBox.height - 8));
+      const top = Math.max(topInset, Math.min(preferredTop, window.innerHeight - flyBox.height - 8));
       setSubmenuPlace({
         left,
         top,
-        maxHeight: Math.max(160, window.innerHeight - 16),
+        maxHeight: Math.max(160, window.innerHeight - topInset - 8),
       });
     };
     placeSubmenu();
     const observer = new ResizeObserver(placeSubmenu);
     if (submenuPanel.current) observer.observe(submenuPanel.current);
     window.addEventListener("resize", placeSubmenu);
+    window.addEventListener("scroll", placeSubmenu, true);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", placeSubmenu);
+      window.removeEventListener("scroll", placeSubmenu, true);
     };
   }, [open, activeSubmenuId, place, align]);
 
@@ -352,6 +375,7 @@ export function MenuButton({
         onClick={() => {
           if (open) return hide();
           setExpanded({});
+          setPlace(OFFSCREEN);
           onOpen?.();
           setOpen(true);
         }}
@@ -361,7 +385,10 @@ export function MenuButton({
             hide();
           } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
-            if (!open) setExpanded({});
+            if (!open) {
+              setExpanded({});
+              setPlace(OFFSCREEN);
+            }
             onOpen?.();
             setOpen(true);
           }
@@ -379,16 +406,17 @@ export function MenuButton({
         <span className="menu-trigger-label">{label}</span>
         <Icon name="chev" size={12} className="menu-trigger-chev" />
       </button>
-      {open ? (
-        <div
-          ref={menu}
-          id={menuId}
-          className={"menu-pop" + (menuClassName ? " " + menuClassName : "")}
-          role="menu"
-          aria-label={title}
-          style={place}
-          onKeyDown={onMenuKey}
-        >
+      {open
+        ? createPortal(
+            <div
+              ref={menu}
+              id={menuId}
+              className={"menu-pop" + (menuClassName ? " " + menuClassName : "")}
+              role="menu"
+              aria-label={title}
+              style={place}
+              onKeyDown={onMenuKey}
+            >
           {sections.map((section, sectionIndex) => {
             const row = section.layout === "segmented" || section.layout === "actions";
             const open = isExpanded(section, sectionIndex);
@@ -578,8 +606,10 @@ export function MenuButton({
             </div>
             );
           })}
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
       {open && activeSubmenuItem?.submenu
         ? createPortal(
             <div

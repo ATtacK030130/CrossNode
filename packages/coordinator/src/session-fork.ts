@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hash } from '../../p0-host/src/hash.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 
-type Provider = 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax';
+type Provider = 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
 type Rec = Record<string, any>;
 const record = (value: unknown): value is Rec =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -29,8 +29,8 @@ export function sessionForkAnchor(
   expectedPrompt: string,
   boundary?: 'after',
 ): NativeForkSpec | null {
-  if (provider === 'minimax') return null;
-  if (provider === 'antigravity' && boundary !== 'after') return null;
+  if (provider === 'minimax' || provider === 'zcode') return null;
+  if ((provider === 'antigravity' || provider === 'grok') && boundary !== 'after') return null;
   const expectedHash = hash(expectedPrompt);
   const events = db
     .prepare('SELECT payload_json FROM session_events WHERE session_id=? ORDER BY seq')
@@ -62,7 +62,7 @@ export function sessionForkAnchor(
   for (const anchor of anchors) {
     if (provider === 'codex' && nativeId(anchor.turn_id))
       anchored.push({ ...source, before_turn_id: anchor.turn_id });
-    if ((provider === 'claude' || provider === 'antigravity') && nativeId(anchor.message_id))
+    if ((provider === 'claude' || provider === 'antigravity' || provider === 'grok') && nativeId(anchor.message_id))
       anchored.push({ ...source, before_message_id: anchor.message_id });
     if (
       provider === 'dsh' &&

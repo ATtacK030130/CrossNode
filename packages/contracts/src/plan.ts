@@ -90,7 +90,7 @@ export function extractPlanUpdate(
     };
   }
   if (
-    provider === 'antigravity' &&
+    (provider === 'antigravity' || provider === 'grok') &&
     native.method === 'session/update' &&
     isRec(native.params?.update) &&
     native.params.update.sessionUpdate === 'plan' &&

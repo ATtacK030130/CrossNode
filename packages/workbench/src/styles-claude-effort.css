@@ -89,7 +89,7 @@
 }
 .ce-pop {
   position: fixed;
-  z-index: 60;
+  z-index: 180;
   width: min(400px, calc(100vw - 16px));
   overflow: hidden auto;
   overscroll-behavior: contain;

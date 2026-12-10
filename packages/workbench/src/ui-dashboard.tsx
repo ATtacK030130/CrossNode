@@ -158,6 +158,8 @@ const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
   antigravity: 'Antigravity',
   dsh: 'DeepSeek',
   minimax: 'MiniMax',
+  zcode: 'ZCode',
+  grok: 'Grok',
 };
 
 /** Initial-context wording names the conversation's own agent instead of assuming Claude. */
@@ -620,10 +622,11 @@ function DashboardSurface({
   const quotaStale = stale || !!quota?.stale || !!quotaStatus?.error;
   const quotaTemporary =
     !!quota && (quotaTemporarilyUnavailable(quota) || quota.status === 'error');
-  // Claude and DSH keep their quota surface while the next reading is pending.
+  // Claude, DSH and Grok keep their quota surface while the next reading is pending, so the
+  // toolbar does not shift when it arrives (Grok's first CLI read can take many seconds).
   // Codex can use an API/proxy configuration with no readable account quota.
   const showQuota =
-    views.length > 0 || data?.provider === 'claude' || data?.provider === 'dsh' || quotaTemporary;
+    views.length > 0 || data?.provider === 'claude' || data?.provider === 'dsh' || data?.provider === 'grok' || quotaTemporary;
   const retryAt =
     quota?.reason === 'rate_limited' && quota.retry_after ? Date.parse(quota.retry_after) : NaN;
   const quotaRateLimited = Number.isFinite(retryAt) && retryAt > Date.now();

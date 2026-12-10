@@ -3,6 +3,7 @@ import antigravityCardArt from './assets/antigravity/collectible-card.webp';
 import codexCardArt from './assets/codex/collectible-card.webp';
 import deepseekCardArt from './assets/deepseek/collectible-card.webp';
 import minimaxCardArt from './assets/minimax/collectible-card.webp';
+import grokCardArt from './assets/grok/collectible-card.svg';
 import { t } from './lib-i18n.ts';
 import type { Profile, Project } from './lib-types.ts';
 
@@ -10,7 +11,7 @@ import type { Profile, Project } from './lib-types.ts';
  * Member collectible cards: a one-time reveal shown right after a new member profile is
  * registered. Each member type brings its own card; members without one skip the reveal.
  */
-export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek' | 'minimax';
+export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek' | 'minimax' | 'grok';
 
 export type MemberCardArt = {
   /** Which printed design the reveal uses (member-card-*.tsx and its styles). */
@@ -87,6 +88,21 @@ const CARD_ART: Partial<Record<Profile['provider'], MemberCardArt>> = {
         'From MiniMax, MiniMax Code is a coding agent that reads your codebase, makes the change and runs it to check. From today, it is a member of your Crossnode crew.',
       ),
   },
+  // Keyed loosely: the provider union gains 'grok' with the shared contracts.
+  ...({
+    grok: {
+      theme: 'grok',
+      src: grokCardArt,
+      title: 'Grok',
+      house: 'xAI',
+      maker: 'by xAI',
+      blurb: () =>
+        t(
+          'Grok 来自 xAI，Grok Build 让它在终端里读懂代码库、动手修改并运行验证，还能实时联网查证。从今天起，它是你在 Crossnode 里的一位成员。',
+          'From xAI, Grok works in your terminal through Grok Build: it reads the codebase, makes the change, runs it to check and looks things up live. From today, it is a member of your Crossnode crew.',
+        ),
+    },
+  } as Partial<Record<string, MemberCardArt>>),
 };
 
 export function memberCardArt(provider: Profile['provider']): MemberCardArt | null {

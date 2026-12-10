@@ -2,7 +2,7 @@
 
 export interface SwarmSlotInput {
   agent_profile_id: string;
-  provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax';
+  provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok';
   node_id: string;
   model: string | null;
   reasoning_effort: string | null;
@@ -12,7 +12,7 @@ export interface SwarmSlotInput {
 
 const OPEN_STATUSES = new Set(['active', 'paused', 'needs_attention']);
 const MAIN_CHAT_ACTIVE_STATUSES = new Set(['active', 'needs_attention']);
-const SWARM_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'minimax']);
+const SWARM_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok']);
 
 export const isSwarmOpen = (swarm?: { status: string } | null) => !!swarm && OPEN_STATUSES.has(swarm.status);
 

@@ -75,7 +75,7 @@ export function matchesExecutionUser(expected: unknown, actual: string, platform
  * by their directory UID before reading their restricted cmdline/cwd. */
 export async function scanLinuxRuntimeProcesses(input: RemoteRuntimeRecoveryInput, options: {
   uid: number; selfPid: number; procRoot?: string;
-  io?: Pick<typeof fs, 'readdir' | 'stat' | 'readFile' | 'readlink'>;
+  io?: Pick<typeof fs, 'readdir' | 'stat' | 'readFile' | 'readlink'> & Partial<Pick<typeof fs, 'lstat'>>;
 }): Promise<boolean> {
   const io = options.io ?? fs, procRoot = options.procRoot ?? '/proc';
   const bootstrap = path.join(input.runtime_directory, 'runtime-bootstrap.json');
@@ -89,11 +89,24 @@ export async function scanLinuxRuntimeProcesses(input: RemoteRuntimeRecoveryInpu
       // not a live userspace runtime waiting to execute another instruction.
       if (!command.length) continue;
       if (command.includes(bootstrap) || (input.dsh_home && command.includes(input.dsh_home))) return true;
+      const cwdPath = path.join(directory, 'cwd');
       let cwd: string;
       try {
-        cwd = await io.readlink(path.join(directory, 'cwd'));
+        cwd = await io.readlink(cwdPath);
       } catch (cwdError) {
-        if (accessDenied(cwdError) && isNonDumpableLinuxSessionDaemon(command)) continue;
+        // Non-dumpable system daemons that dropped privileges from root (such as
+        // `sshd: <user>@notty`, `sshd-session`, `systemd --user`, and `(sd-pam)`)
+        // expose `/proc/<pid>` under the target UID while Linux `task_dump_owner`
+        // keeps `/proc/<pid>/cwd` unreadable (`EACCES`). Their cmdline was already
+        // checked above; tolerate `EACCES` only for known non-dumpable OS session
+        // daemons or when `lstat` confirms a foreign UID on `/proc/<pid>/cwd`.
+        if (accessDenied(cwdError)) {
+          if (isNonDumpableLinuxSessionDaemon(command)) continue;
+          if (io.lstat) {
+            const cwdStat = await io.lstat(cwdPath);
+            if (cwdStat.uid !== options.uid) continue;
+          }
+        }
         throw cwdError;
       }
       if (samePath(cwd, input.runtime_directory) || cwd.startsWith(input.runtime_directory + path.sep)) return true;
@@ -130,7 +143,7 @@ export async function probeRemoteRuntimeStopped(input: RemoteRuntimeRecoveryInpu
   if (platform !== 'linux' && platform !== 'win32')
     return {stopped:false,reason:'REMOTE_PLATFORM_UNSUPPORTED'};
   try {
-    if (!['dsh','claude','codex','antigravity','minimax'].includes(input.provider) || !path.isAbsolute(input.runtime_directory) ||
+    if (!['dsh','claude','codex','antigravity','minimax','zcode','grok'].includes(input.provider) || !path.isAbsolute(input.runtime_directory) ||
         (input.dsh_home !== undefined && !path.isAbsolute(input.dsh_home))) throw new Error('Invalid binding.');
     const uid = platform === 'linux' ? (options.uid ?? process.getuid?.()) : 0;
     if (uid === undefined) throw new Error('Execution user unavailable.');

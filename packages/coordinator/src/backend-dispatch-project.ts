@@ -97,8 +97,8 @@ export async function dispatchProjectProcedure(
           else if (row.id === p.id) fail('VERSION_CONFLICT', 'Project ID belongs to a different retained folder.');
           continue;
         }
-        if (inside(cfg.workspace.root, files.root) || inside(files.root, cfg.workspace.root))
-          fail('VERSION_CONFLICT', 'Project roots may not overlap another registered workspace.');
+        if (path.relative(cfg.workspace.root, files.root) === '')
+          fail('VERSION_CONFLICT', 'This folder is already registered as a project.');
       }
     } catch (error) {
       // All checks above are read-only. Opening/restoring a Host and creating

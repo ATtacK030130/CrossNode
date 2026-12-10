@@ -434,3 +434,35 @@ test('trimResidentCapacity respects canHibernateRuntime for local runtimes of al
   assert.equal(f.internal.entries.has('local-reclaimable-agy'), false, 'eligible local antigravity must be evicted');
   assert.equal(f.internal.entries.has('local-reclaimable-claude'), false, 'eligible local claude must be evicted');
 });
+
+test('trimResidentCapacity does not leak settled trimmingEntries or spin when canHibernateRuntime synchronously denies a durable/remote runtime', async (t) => {
+  const f = makeLocalFixture(t, 60_000);
+  f.addLocal('remote-protected', 'antigravity', {
+    node: 'node-remote-1',
+    durable: true,
+    idleAt: 100,
+  });
+  f.addLocal('local-reclaimable', 'codex', {
+    node: 'local',
+    durable: false,
+    idleAt: 200,
+  });
+  f.pool.canHibernateRuntime = ({ conversationId }) => ({
+    allowed: conversationId !== 'remote-protected',
+    reason: conversationId === 'remote-protected' ? 'subagent_unsettled' : 'settled',
+  });
+
+  // Excess of 1 with target=1 (2 entries -> picks oldest 'remote-protected' first).
+  // Previously, the async IIFE finished synchronously without hitting await, so finally ran
+  // before trimmingEntries.set(entry, task), leaking an already-resolved Promise into
+  // trimmingEntries and deadlocking the while loop in an infinite microtask spin.
+  await f.internal.trimResidentCapacity(1);
+  assert.equal(f.internal.trimmingEntries.size, 0, 'trimmingEntries must have no leaked settled promises');
+  assert.equal(f.internal.entries.has('remote-protected'), true, 'protected remote durable runtime must remain');
+  assert.equal(f.internal.entries.has('local-reclaimable'), false, 'next eligible runtime must be evicted');
+
+  // Calling trimResidentCapacity again when only the protected remote runtime remains must terminate cleanly.
+  await f.internal.trimResidentCapacity(0);
+  assert.equal(f.internal.trimmingEntries.size, 0);
+  assert.equal(f.internal.entries.has('remote-protected'), true);
+});

@@ -3,18 +3,24 @@ import { antigravityAccountSchema, unavailableAntigravityAccount } from './antig
 import { claudeAccountSchema, unavailableClaudeAccount } from './claude-account.ts';
 import { codexAccountSchema, unavailableCodexAccount } from './codex-account.ts';
 import { minimaxAccountSchema, unavailableMinimaxAccount } from './minimax-account.ts';
+import { unavailableZcodeAccount, zcodeAccountSchema } from './zcode-account.ts';
+import { grokAccountSchema, unavailableGrokAccount } from './grok-account.ts';
 
 export const agentAccountSchema = z.discriminatedUnion('source', [
   claudeAccountSchema,
   codexAccountSchema,
   antigravityAccountSchema,
   minimaxAccountSchema,
+  zcodeAccountSchema,
+  grokAccountSchema,
 ]);
 export type AgentAccount = z.infer<typeof agentAccountSchema>;
-export type AccountProvider = 'claude' | 'codex' | 'antigravity' | 'minimax';
+export type AccountProvider = 'claude' | 'codex' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
 export function unavailableAgentAccount(provider: AccountProvider, reason: string): AgentAccount {
   if (provider === 'codex') return unavailableCodexAccount(reason);
   if (provider === 'antigravity') return unavailableAntigravityAccount(reason);
   if (provider === 'minimax') return unavailableMinimaxAccount(reason);
+  if (provider === 'zcode') return unavailableZcodeAccount(reason);
+  if (provider === 'grok') return unavailableGrokAccount(reason);
   return unavailableClaudeAccount(reason);
 }

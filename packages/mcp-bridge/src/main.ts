@@ -65,7 +65,7 @@ const descriptions: Record<string, string> = {
   swarm_switch_model:
     'Switch a managed Swarm member (including cross-vendor workers or yourself) to another model and/or reasoning effort (at least one required). Applies immediately when idle/waiting/stopped/failed; when working, queues a deferred switch for the next turn (or pass cancel_active_turn:true to interrupt a working worker and apply immediately). Preserve idempotency_key.',
   swarm_cancel_turn:
-    'Interrupt an active turn of a managed Swarm member. Preserve idempotency_key.',
+    'Interrupt an active or queued turn (or clear a failed/rate-limited state) of a managed Swarm member so it stops and does not re-run the cancelled wake. Preserve idempotency_key.',
   swarm_kill:
     'Terminate an idle, stopped, or failed managed member (does not cascade to helpers). Worktrees with unlanded changes require worktree_action: keep_branch or force_discard. Preserve idempotency_key.',
   swarm_overview_update:

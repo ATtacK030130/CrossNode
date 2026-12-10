@@ -15,6 +15,8 @@ import {
 } from './dsh-native.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
+import { zcodeDataDirectory } from './zcode-account.ts';
+import { grokHomeDirectory } from './grok-account.ts';
 
 export const nativeContentHash = (bytes: string | Buffer) =>
   'sha256:' + createHash('sha256').update(bytes).digest('hex');
@@ -446,6 +448,30 @@ export async function inspectNativeConfiguration(
       reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
     };
   }
+  if (native.kind === 'zcode') {
+    if (native.data_dir) await existingDirectory(native.data_dir);
+    const directory = zcodeDataDirectory(native, source);
+    return {
+      ...base,
+      reference: directory,
+      profile: native.profile ?? null,
+      status: 'valid',
+      binding_status: 'not_applicable',
+      reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
+    };
+  }
+  if (native.kind === 'grok') {
+    if (native.grok_home) await existingDirectory(native.grok_home);
+    const directory = grokHomeDirectory(native, source);
+    return {
+      ...base,
+      reference: directory,
+      profile: null,
+      status: 'valid',
+      binding_status: 'not_applicable',
+      reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
+    };
+  }
   if (native.kind === 'dsh') {
     const { provider: selected, contentHash } = await readDshProviderReference(
       native,
@@ -577,6 +603,12 @@ export async function nativeAgentEnvironment(
     if (native?.kind === 'minimax' && native.data_dir) environment.MINIMAX_DATA_DIR = native.data_dir;
     environment.MCODE_DISABLE_TELEMETRY = '1';
     environment.DO_NOT_TRACK = '1';
+  }
+  if (provider === 'zcode') {
+    if (native?.kind === 'zcode' && native.data_dir) environment.ZCODE_DATA_BASE_DIR = native.data_dir;
+  }
+  if (provider === 'grok') {
+    if (native?.kind === 'grok' && native.grok_home) environment.GROK_HOME = native.grok_home;
   }
   for (const name of inspected.environment_keys)
     if (!runtime.environment_keys.includes(name) || !environment[name])

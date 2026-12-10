@@ -12,6 +12,7 @@ import {
   retirementBackoffMs,
 } from '../packages/coordinator/src/remote-durable-retirement.ts';
 import { ConversationRuntimes } from '../packages/coordinator/src/conversation-runtimes.ts';
+import { CrossnodeError } from '../packages/contracts/src/index.ts';
 import { RemoteControlClient } from '../packages/coordinator/src/remote-control-client.ts';
 import { ControlFrameDecoder, encodeControlFrame } from '../packages/agent-host/src/remote-control-protocol.ts';
 import { Nodes } from '../packages/coordinator/src/nodes.ts';
@@ -109,6 +110,87 @@ test('Wave 3A: trimResidentCapacity retires idle runtimes with bounded paralleli
   assert.equal(internal.entries.has('protected-reserved'), true, 'reserved entry must not be evicted');
   assert.deepEqual(droppedKeys.sort(), ['old-a', 'old-b'], 'concurrent trims must target distinct victims without collisions');
   assert.equal(maxConcurrentDrops, 2);
+});
+
+test('Wave 3A: trimResidentCapacity isolates concurrent eviction failures and backs off unconfirmed victims', async (t) => {
+  const pool = new ConversationRuntimes({ live: new Map() } as unknown as Nodes, 2);
+  t.after(() => pool.close());
+  const internal = pool as any;
+  internal.failedEvictionBaseCooldownMs = 40;
+  internal.failedEvictionMaxCooldownMs = 160;
+
+  const makeEntry = (key: string, idleAt: number, extra: Record<string, unknown> = {}) => ({
+    key,
+    provider: 'antigravity',
+    node: 'remote-1',
+    durable: true,
+    alive: true,
+    active: false,
+    preparing: false,
+    closing: false,
+    idleAt,
+    host: { shutdownHooks: new Set() },
+    shutdown: async () => {},
+    ...extra,
+  });
+
+  internal.entries.set('stuck-remote', makeEntry('stuck-remote', 100));
+  internal.entries.set('healthy-1', makeEntry('healthy-1', 200, { node: 'local', durable: false }));
+  internal.entries.set('healthy-2', makeEntry('healthy-2', 300, { node: 'local', durable: false }));
+
+  let stuckDropAttempts = 0;
+  let stuckCanStop = false;
+  const droppedKeys: string[] = [];
+
+  internal.drop = async (entry: any) => {
+    if (entry.key === 'stuck-remote') {
+      stuckDropAttempts++;
+      await delay(25);
+      if (!stuckCanStop) {
+        throw new CrossnodeError(
+          'RUNTIME_TERMINATION_UNCONFIRMED',
+          'The durable stop could not be verified; ownership is retained.',
+        );
+      }
+      droppedKeys.push(entry.key);
+      internal.entries.delete(entry.key);
+      return;
+    }
+    await delay(5);
+    droppedKeys.push(entry.key);
+    internal.entries.delete(entry.key);
+  };
+
+  // Two concurrent trim callers hit target=2 on 3 idle entries (excess=1):
+  // Caller 1 starts evicting stuck-remote while Caller 2 waits on inFlightPromises.
+  // When stuck-remote rejects with RUNTIME_TERMINATION_UNCONFIRMED, neither caller
+  // may throw, stuck-remote enters backoff, and healthy-1 is evicted instead.
+  const firstTrim = internal.trimResidentCapacity(2);
+  await delay(5);
+  const secondTrim = internal.trimResidentCapacity(2);
+  await Promise.all([firstTrim, secondTrim]);
+
+  assert.equal(stuckDropAttempts, 1, 'stuck victim must only be attempted once across concurrent trims');
+  assert.equal(internal.entries.has('stuck-remote'), true, 'unconfirmed victim must retain ownership in entries');
+  assert.deepEqual(droppedKeys, ['healthy-1'], 'healthy fallback candidate must be evicted after stuck victim fails');
+
+  // A subsequent trim within the cooldown window must skip stuck-remote without blocking
+  // and immediately evict the next healthy idle entry instead.
+  await internal.trimResidentCapacity(1);
+  assert.equal(stuckDropAttempts, 1, 'stuck victim must remain skipped during cooldown window');
+  assert.deepEqual(droppedKeys, ['healthy-1', 'healthy-2']);
+
+  // Another trim with only stuck-remote remaining during cooldown must exit cleanly without retrying.
+  await internal.trimResidentCapacity(0);
+  assert.equal(stuckDropAttempts, 1, 'no retry while only backed-off victim remains in cooldown');
+
+  // After the cooldown expires and the remote recovers, trim retries stuck-remote and evicts it cleanly.
+  await delay(50);
+  stuckCanStop = true;
+  await internal.trimResidentCapacity(0);
+  assert.equal(stuckDropAttempts, 2, 'stuck victim must be retried once cooldown expires');
+  assert.equal(internal.entries.has('stuck-remote'), false, 'recovered victim must be removed once stop confirms');
+  assert.deepEqual(droppedKeys, ['healthy-1', 'healthy-2', 'stuck-remote']);
 });
 
 test('Wave 3B: RemoteControlClient tracks connection generation/attempt identity and ignores stale channel callbacks', async () => {

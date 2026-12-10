@@ -1,8 +1,8 @@
 import type { AgentProvider } from '../../agent-host/src/profile.ts';
 import type { NodeConfig } from './nodes.ts';
 
-export type ProviderRemoteExecutableField = 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax';
-export type ProviderAccountProbeSource = 'claude_auth_status' | 'codex_account_read' | 'antigravity_acp' | 'minimax_acp';
+export type ProviderRemoteExecutableField = 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok';
+export type ProviderAccountProbeSource = 'claude_auth_status' | 'codex_account_read' | 'antigravity_acp' | 'minimax_acp' | 'zcode_cli' | 'grok_acp';
 export type ProviderPlatform = 'linux' | 'darwin' | 'win32';
 export type ProviderNativeForkScope = 'turn_cut' | 'head_only' | 'unsupported';
 
@@ -24,6 +24,8 @@ export interface ProviderCapabilitySnapshot {
   readonly native_web_search: 'adapter_configurable' | 'unsupported';
   readonly live_inference_update: boolean;
   readonly idle_retirement: boolean;
+  readonly fresh_prewarm: boolean;
+  readonly resume_prewarm: boolean;
   readonly prompt_anchor_receipt: boolean;
   readonly native_fork: boolean;
   readonly native_fork_scope: ProviderNativeForkScope;
@@ -45,6 +47,8 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     native_web_search: 'adapter_configurable',
     live_inference_update: true,
     idle_retirement: true,
+    fresh_prewarm: true,
+    resume_prewarm: false,
     prompt_anchor_receipt: true,
     native_fork: true,
     native_fork_scope: 'turn_cut',
@@ -70,6 +74,8 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     native_web_search: 'adapter_configurable',
     live_inference_update: true,
     idle_retirement: true,
+    fresh_prewarm: true,
+    resume_prewarm: true,
     prompt_anchor_receipt: true,
     native_fork: true,
     native_fork_scope: 'turn_cut',
@@ -95,6 +101,8 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     native_web_search: 'unsupported',
     live_inference_update: false,
     idle_retirement: true,
+    fresh_prewarm: false,
+    resume_prewarm: false,
     prompt_anchor_receipt: false,
     native_fork: false,
     native_fork_scope: 'unsupported',
@@ -125,6 +133,8 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     native_web_search: 'adapter_configurable',
     live_inference_update: true,
     idle_retirement: true,
+    fresh_prewarm: true,
+    resume_prewarm: true,
     prompt_anchor_receipt: true,
     native_fork: true,
     native_fork_scope: 'head_only',
@@ -150,6 +160,8 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     native_web_search: 'unsupported',
     live_inference_update: true,
     idle_retirement: true,
+    fresh_prewarm: true,
+    resume_prewarm: true,
     prompt_anchor_receipt: true,
     native_fork: false,
     native_fork_scope: 'unsupported',
@@ -167,6 +179,60 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
       per_task_stop: false,
       native_attempt_tracking: false,
       notes: 'ACP session transport wired; native subagent runtime tracking pending CLI verification.',
+    }),
+  }),
+  zcode: Object.freeze({
+    provider: 'zcode',
+    supported_platforms: Object.freeze(['linux', 'darwin', 'win32'] as const),
+    native_web_search: 'unsupported',
+    live_inference_update: true,
+    idle_retirement: true,
+    fresh_prewarm: false,
+    resume_prewarm: false,
+    prompt_anchor_receipt: true,
+    native_fork: false,
+    native_fork_scope: 'unsupported',
+    native_compact: true,
+    native_goal: false,
+    native_interjection: false,
+    max_turns_enforced: false,
+    requires_exclusive_home: false,
+    dsh_restrictions: Object.freeze([] as const),
+    account_probe_source: 'zcode_cli',
+    remote_executable_field: 'remote_zcode',
+    subagents: Object.freeze({
+      status: 'pending_runtime_verification',
+      runtime_surface: 'ZCode CLI app-server',
+      per_task_stop: false,
+      native_attempt_tracking: false,
+      notes: 'ZCode Protocol stdio app-server wired; native subagent runtime tracking pending CLI verification.',
+    }),
+  }),
+  grok: Object.freeze({
+    provider: 'grok',
+    supported_platforms: Object.freeze(['linux', 'darwin', 'win32'] as const),
+    native_web_search: 'unsupported',
+    live_inference_update: true,
+    idle_retirement: true,
+    fresh_prewarm: true,
+    resume_prewarm: true,
+    prompt_anchor_receipt: true,
+    native_fork: true,
+    native_fork_scope: 'head_only',
+    native_compact: true,
+    native_goal: false,
+    native_interjection: false,
+    max_turns_enforced: false,
+    requires_exclusive_home: false,
+    dsh_restrictions: Object.freeze([] as const),
+    account_probe_source: 'grok_acp',
+    remote_executable_field: 'remote_grok',
+    subagents: Object.freeze({
+      status: 'pending_runtime_verification',
+      runtime_surface: 'Grok Build CLI ACP (grok agent stdio)',
+      per_task_stop: false,
+      native_attempt_tracking: false,
+      notes: 'Grok Build ACP v1 stdio runtime wired with native weekly quota, model catalog, compact, and head-only fork (assumes no concurrent external native session mutations).',
     }),
   }),
 });
@@ -195,7 +261,7 @@ export function providerSupportsPlatform(
 
 export function resolveRemoteProviderExecutable(
   provider: AgentProvider,
-  node: Pick<NodeConfig, 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax'> | null | undefined,
+  node: Pick<NodeConfig, 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok'> | null | undefined,
 ): string | undefined {
   const field = PROVIDER_CAPABILITIES[provider].remote_executable_field;
   return field && node ? node[field] : undefined;

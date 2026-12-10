@@ -674,3 +674,25 @@ test('MiniMax launch resolution and discovery prefer bundled Node from .mcode-la
   assert.equal(candidate.executable_args.length, 1);
   assert.equal(await fs.realpath(candidate.executable_args[0]!), await fs.realpath(cliJs));
 });
+
+test('MiniMax keeps a configured Node when the managed launcher no longer has its Node', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-mm-missing-node-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = path.join(root, 'node_modules', '@minimax-ai', 'code');
+  const cli = path.join(pkg, 'cli.js');
+  const savedNode = path.join(root, 'node.exe');
+  const launcher = path.join(root, '.mcode-launcher.cmd');
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(cli, '// synthetic cli.js\n');
+  await fs.writeFile(savedNode, 'MZsynthetic-saved-node');
+  await fs.writeFile(launcher, '"%~dp0missing\\node.exe" "%~dp0node_modules\\@minimax-ai\\code\\cli.js" %*\r\n');
+
+  assert.deepEqual(await resolveMinimaxLaunchExecutable(savedNode, [cli]), {
+    executable: savedNode,
+    executableArgs: [cli],
+  });
+  assert.deepEqual(await resolveMinimaxLaunchExecutable(launcher), {
+    executable: process.execPath,
+    executableArgs: [cli],
+  });
+});

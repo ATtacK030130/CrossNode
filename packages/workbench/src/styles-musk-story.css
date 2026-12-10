@@ -1,0 +1,82 @@
+/* The strip above an empty conversation's composer: Musk's companies in pixel art (ui-musk-story.tsx). */
+.musk-story-slot {
+  position: absolute;
+  right: -1px;
+  left: -1px;
+  bottom: calc(100% + 8px);
+  z-index: 1;
+  pointer-events: none;
+}
+/* .chat-foot scrolls and so clips its children: leave room for the strip (at most about 110px) and the gap under it. */
+.chat-foot:has(.musk-story-slot) {
+  padding-top: 122px;
+}
+/* The component sets the exact height: 32 art rows of whole device pixels, about 96 CSS px, twice the composer. */
+.musk-story {
+  position: relative;
+  width: 100%;
+  height: 96px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+/* The canvas holds whole device pixels per art pixel, so it must never be smoothed when it is shown. */
+.musk-story-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+/* Laid over the card the canvas draws; the numbers come from the same grid, so the two always line up. */
+.musk-story-card {
+  position: absolute;
+  box-sizing: border-box;
+  left: var(--card-x, 0);
+  top: var(--card-y, 0);
+  width: var(--card-w, 0);
+  height: var(--card-h, 0);
+  padding: var(--card-head, 0) var(--card-pad, 0) 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.musk-story-card[data-veiled='1'] {
+  visibility: hidden;
+}
+.musk-story-line {
+  margin: 0;
+  min-height: 14px;
+  overflow: hidden;
+  color: #dbe4fa;
+  font: 500 12px/14px var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.musk-story-line[data-tone='result'] {
+  color: #ffd37a;
+}
+.musk-story-line[data-tone='note'] {
+  color: #8fa1cf;
+  font-size: 11.5px;
+}
+/* A narrow strip gets a narrow card: smaller type keeps the lines whole. */
+.musk-story-card[data-size='small'] .musk-story-line {
+  font-size: 11px;
+}
+.musk-story-card[data-size='small'] .musk-story-line[data-tone='note'] {
+  font-size: 10.5px;
+}
+/* A block caret while a line is being typed; it blinks by visibility, so it never gets a layer of its own. */
+.musk-story-line[data-typing='1']::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  background: currentColor;
+  animation: musk-story-caret 0.6s steps(1) infinite;
+}
+@keyframes musk-story-caret {
+  50% {
+    visibility: hidden;
+  }
+}

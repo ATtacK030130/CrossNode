@@ -103,6 +103,10 @@ function diffFieldLabel(field: string): string {
       return agentT('DSH 路径', 'DSH path');
     case 'remote_minimax':
       return agentT('MiniMax 路径', 'MiniMax path');
+    case 'remote_zcode':
+      return agentT('ZCode 路径', 'ZCode path');
+    case 'remote_grok':
+      return agentT('Grok 路径', 'Grok path');
     case 'private_key_file':
       return agentT('私钥路径', 'Private key path');
     default:

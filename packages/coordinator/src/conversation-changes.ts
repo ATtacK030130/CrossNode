@@ -17,7 +17,7 @@ const parse = (value: unknown): any => {
   if (typeof value !== 'string') return value;
   try { return JSON.parse(value); } catch { return value; }
 };
-const toolName = (value: unknown) => str(value).replace(/^mcp__crossnode__|^crossnode_/, '');
+const toolName = (value: unknown) => str(value).replace(/^mcp__crossnode__|^crossnode__|^crossnode_/, '');
 
 export interface ChangeSession { id: string; member_id?: string }
 export interface ConversationChangedFile {

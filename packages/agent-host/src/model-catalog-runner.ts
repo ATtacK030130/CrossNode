@@ -15,9 +15,11 @@ try {
         { ...profile, executable },
         profile.provider === 'antigravity'
           ? 22000
-          : profile.provider === 'minimax'
+          : profile.provider === 'minimax' || profile.provider === 'grok'
             ? 25000
-            : 15000,
+            : profile.provider === 'zcode'
+              ? 20000
+              : 15000,
         undefined,
         { configOnly },
       ),

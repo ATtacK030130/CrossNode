@@ -169,6 +169,13 @@ export interface MinimaxRuntime {
   close(): Promise<void>;
 }
 
+export type PreparedMinimaxRuntime = {
+  readonly alive: boolean;
+  readonly sessionId: undefined;
+  activateSession(options: MinimaxRuntimeOptions): Promise<MinimaxRuntime>;
+  close(): Promise<void>;
+};
+
 async function isExistingFile(filePath: string): Promise<boolean> {
   try {
     const stat = await fs.stat(filePath);
@@ -270,7 +277,7 @@ function expandCmdDp0(raw: string, cmdDir: string): string {
 
 async function parseMinimaxLauncherCmd(
   launcherPath: string,
-): Promise<{ nodePath: string; cliPath: string } | null> {
+): Promise<{ nodePath: string | null; cliPath: string } | null> {
   let content: string;
   try {
     const stat = await fs.stat(launcherPath);
@@ -292,7 +299,7 @@ async function parseMinimaxLauncherCmd(
       const candidateNode = expandCmdDp0(quotedMatch[1]!, launcherDir);
       const candidateCli = expandCmdDp0(quotedMatch[2]!, launcherDir);
       if (await isExistingFile(candidateCli)) {
-        const nodePath = (await isExistingFile(candidateNode)) ? candidateNode : process.execPath;
+        const nodePath = (await isExistingFile(candidateNode)) ? candidateNode : null;
         return { nodePath, cliPath: candidateCli };
       }
     }
@@ -301,14 +308,14 @@ async function parseMinimaxLauncherCmd(
     if (shimMatch) {
       const candidateCli = expandCmdDp0(shimMatch[1]!, launcherDir);
       if (await isExistingFile(candidateCli)) {
-        return { nodePath: process.execPath, cliPath: candidateCli };
+        return { nodePath: null, cliPath: candidateCli };
       }
     }
   }
   // Fallback: standard release layout next to launcher
   const fallbackCli = path.join(launcherDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
   if (await isExistingFile(fallbackCli)) {
-    return { nodePath: process.execPath, cliPath: fallbackCli };
+    return { nodePath: null, cliPath: fallbackCli };
   }
   return null;
 }
@@ -321,13 +328,12 @@ async function resolveMinimaxBundledNodeForScript(scriptPath: string): Promise<s
   const releaseDir = path.resolve(scriptPath, '..', '..', '..', '..');
   const launcherCmd = path.join(releaseDir, '.mcode-launcher.cmd');
   const parsed = await parseMinimaxLauncherCmd(launcherCmd);
-  if (!parsed) return null;
+  if (!parsed?.nodePath) return null;
   const sameScript =
     process.platform === 'win32'
       ? path.resolve(parsed.cliPath).toLowerCase() === path.resolve(scriptPath).toLowerCase()
       : path.resolve(parsed.cliPath) === path.resolve(scriptPath);
-  if (!sameScript) return null;
-  return (await isExistingFile(parsed.nodePath)) ? parsed.nodePath : null;
+  return sameScript ? parsed.nodePath : null;
 }
 
 /**
@@ -363,7 +369,7 @@ export async function resolveMinimaxLaunchExecutable(
           const parsed = await parseMinimaxLauncherCmd(launcherCmd);
           if (parsed) {
             return {
-              executable: parsed.nodePath,
+              executable: parsed.nodePath ?? process.execPath,
               executableArgs: [parsed.cliPath, ...baseArgs],
             };
           }
@@ -383,7 +389,7 @@ export async function resolveMinimaxLaunchExecutable(
     const parsedDirect = await parseMinimaxLauncherCmd(resolvedPath);
     if (parsedDirect) {
       return {
-        executable: parsedDirect.nodePath,
+        executable: parsedDirect.nodePath ?? process.execPath,
         executableArgs: [parsedDirect.cliPath, ...baseArgs],
       };
     }
@@ -509,14 +515,18 @@ function isBridgeToolName(value: unknown, bridgePrefixes: string[]): value is st
   });
 }
 
-/**
- * MiniMax Code (`mcode@0.8.5`, ACP v1) resident runtime implementing Crossnode's
- * persistent `Runtime` interface over NDJSON JSON-RPC 2.0 stdin/stdout.
- */
-export async function createMinimaxRuntime(
-  options: MinimaxRuntimeOptions,
-): Promise<MinimaxRuntime> {
-  options.signal?.throwIfAborted();
+function validateMinimaxExecutableArgs(executableArgs?: string[]): void {
+  if (
+    (executableArgs ?? []).some((arg) => BLOCKED_EXECUTABLE_ARG_PATTERN.test(arg))
+  ) {
+    throw makeError(
+      'INVALID_CONFIG',
+      'MiniMax runtime policy cannot be overridden by executable arguments.',
+    );
+  }
+}
+
+function validateMinimaxSessionOptions(options: MinimaxRuntimeOptions): void {
   if (options.fork !== undefined && options.resume !== undefined) {
     throw makeError('INVALID_CONFIG', 'MiniMax cannot resume and fork in the same runtime launch.');
   }
@@ -531,22 +541,29 @@ export async function createMinimaxRuntime(
   if (options.resume !== undefined && !validId(options.resume)) {
     throw makeError('INVALID_CONFIG', 'Invalid MiniMax session identity.');
   }
-  if (
-    (options.executableArgs ?? []).some((arg) => BLOCKED_EXECUTABLE_ARG_PATTERN.test(arg))
-  ) {
-    throw makeError(
-      'INVALID_CONFIG',
-      'MiniMax runtime policy cannot be overridden by executable arguments.',
-    );
-  }
+}
 
-  const mcpServers = await parseMcpServers(options);
-  const bridgePrefixes = buildBridgePrefixes(mcpServers);
-  const environment = prepareMinimaxChildEnvironment(
-    options.env ?? process.env,
-    options.nativeConfig,
-  );
-  const launch = await resolveMinimaxLaunchExecutable(options.executable, options.executableArgs);
+async function startMinimaxProcess(
+  initialOptions: MinimaxRuntimeOptions,
+  precomputed: {
+    environment: NodeJS.ProcessEnv;
+    launch: { executable: string; executableArgs: string[] };
+    mcpServers?: MinimaxMcpServer[];
+    parkAfterInit: boolean;
+  },
+): Promise<{
+  readonly alive: boolean;
+  activateSession(
+    turnOptions: MinimaxRuntimeOptions,
+    precomputedMcpServers?: MinimaxMcpServer[],
+  ): Promise<MinimaxRuntime>;
+  close(): Promise<void>;
+}> {
+  let options: MinimaxRuntimeOptions = initialOptions;
+  const { environment, launch } = precomputed;
+  let bridgePrefixes = precomputed.mcpServers
+    ? buildBridgePrefixes(precomputed.mcpServers)
+    : [];
   // Place `--no-ptc` before `acp` so both mcode <=0.8.2 (root option only) and >=0.8.5 (inherited root option) accept it.
   const acpArgs = [...launch.executableArgs, '--no-ptc', 'acp'];
   if (options.nativeConfig?.profile?.trim()) {
@@ -568,7 +585,7 @@ export async function createMinimaxRuntime(
     windowsHide: true,
   });
 
-  const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+  let maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
   const pending = new Map<
     number,
     {
@@ -581,6 +598,7 @@ export async function createMinimaxRuntime(
   let sequence = 0;
   let closed = false;
   let poisoned = false;
+  let parked = false;
   let closing: Promise<void> | undefined;
   let sessionId: string | undefined;
   let observedSessionTitle: string | null = null;
@@ -643,10 +661,16 @@ export async function createMinimaxRuntime(
     return options.model;
   };
 
-  const dashboardCallback = options.dashboard ?? options.onDashboard;
-  const dashboard = dashboardCallback
-    ? new MinimaxDashboardCollector(dashboardCallback, currentModel)
-    : undefined;
+  const createDashboard = (): MinimaxDashboardCollector | undefined => {
+    const dashboardCallback = options.dashboard ?? options.onDashboard;
+    return dashboardCallback
+      ? new MinimaxDashboardCollector((update) => {
+          if (parked) return;
+          (options.dashboard ?? options.onDashboard)?.(update);
+        }, currentModel)
+      : undefined;
+  };
+  let dashboard = createDashboard();
 
   const finishPending = (reason: unknown) => {
     for (const entry of pending.values()) {
@@ -681,7 +705,7 @@ export async function createMinimaxRuntime(
   child.stderr.on('data', (chunk: Buffer) => {
     const text = chunk.toString('utf8');
     stderrTail = (stderrTail + text).slice(-STDERR_DIAGNOSTIC_LIMIT);
-    options.stderr?.(chunk);
+    if (!parked) options.stderr?.(chunk);
   });
   child.stdin.on('error', () => {
     poisoned = true;
@@ -732,8 +756,10 @@ export async function createMinimaxRuntime(
     });
   };
 
-  const emit = (value: ObjectValue) =>
+  const emit = (value: ObjectValue) => {
+    if (parked) return;
     (active ? active.options.emit : initializing ? options.emit : undefined)?.(value);
+  };
 
   const lifecycle = (event: string, extra: ObjectValue = {}) =>
     emit({ method: 'crossnode/minimax', params: { event, sessionId, ...extra } });
@@ -1049,7 +1075,7 @@ export async function createMinimaxRuntime(
             if (normalized) observedSessionTitle = normalized;
           }
           if (!active) {
-            if (options.onSessionInfo) {
+            if (!parked && options.onSessionInfo) {
               options.onSessionInfo({ sessionId: value.params.sessionId, title: update.title });
             }
             return;
@@ -1309,6 +1335,18 @@ export async function createMinimaxRuntime(
     return cause;
   };
 
+  const startupSignal = options.signal;
+  const onStartupAbort = () => {
+    void close();
+  };
+  if (startupSignal) {
+    if (startupSignal.aborted) {
+      await close();
+      startupSignal.throwIfAborted();
+    }
+    startupSignal.addEventListener('abort', onStartupAbort, { once: true });
+  }
+
   try {
     options.progress?.('initializing_agent');
     const init = await request('initialize', {
@@ -1331,161 +1369,20 @@ export async function createMinimaxRuntime(
     if (extMeta && Array.isArray(extMeta.methods)) {
       supportsSteering = extMeta.methods.includes('mcode/session/steer');
     }
-
-    const agentCapabilities = initialized.agentCapabilities as ObjectValue;
-    const sessionCapabilities = record(agentCapabilities.sessionCapabilities)
-      ? agentCapabilities.sessionCapabilities
-      : {};
-    if (options.resume && agentCapabilities.loadSession !== true) {
-      throw makeError(
-        'NATIVE_RESUME_UNAVAILABLE',
-        'MiniMax did not advertise exact-session loading.',
-      );
-    }
-    if (options.fork && !record(sessionCapabilities.fork)) {
-      throw makeError('NATIVE_FORK_UNAVAILABLE', 'MiniMax did not advertise ACP session/fork.');
-    }
-
-    const openSession = async (): Promise<unknown> => {
-      sessionId = options.resume;
-      replaying = !!options.resume;
-      if (replaying) options.progress?.('restoring_session');
-      else if (options.fork) options.progress?.('forking_session');
-      try {
-        return await request(
-          options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
-          {
-            ...(options.fork
-              ? { sessionId: options.fork.source_native_session_id }
-              : options.resume
-                ? { sessionId: options.resume }
-                : {}),
-            cwd: options.cwd,
-            mcpServers,
-          },
-        );
-      } finally {
-        replaying = false;
-      }
-    };
-
-    let created: unknown;
-    try {
-      created = await openSession();
-    } catch (firstCause) {
-      const isAuthRequired =
-        record(firstCause) && firstCause.rpcCode === -32000;
-      const apiKeyPresent = Boolean(environment.MCODE_PROVIDER_API_KEY?.trim());
-      if (isAuthRequired && apiKeyPresent) {
-        const methodId =
-          environment.MAVIS_REGION === 'en'
-            ? 'minimax-code-api-key-global'
-            : 'minimax-code-api-key';
-        await request('authenticate', { methodId });
-        created = await openSession();
-      } else {
-        if (options.fork && record(firstCause) && firstCause.code === 'ACP_RPC_ERROR') {
-          if (firstCause.rpcCode === -32601) {
-            throw makeError(
-              'NATIVE_FORK_UNAVAILABLE',
-              'Installed MiniMax CLI does not implement ACP session/fork.',
-            );
-          }
-          if (firstCause.rpcCode === -32002) {
-            throw makeError(
-              'NATIVE_FORK_UNAVAILABLE',
-              'Source MiniMax native session was not found on the execution node.',
-            );
-          }
-        }
-        throw firstCause;
-      }
-    }
-
-    if (options.fork) {
-      if (
-        !record(created) ||
-        !validId(created.sessionId) ||
-        created.sessionId === options.fork.source_native_session_id
-      ) {
-        throw makeError(
-          'NATIVE_SESSION_MISMATCH',
-          'MiniMax did not confirm a distinct forked native session.',
-        );
-      }
-      sessionId = created.sessionId;
-    } else if (options.resume) {
-      if (
-        !record(created) ||
-        (created.sessionId !== undefined && created.sessionId !== options.resume)
-      ) {
-        throw makeError(
-          'NATIVE_SESSION_MISMATCH',
-          'MiniMax returned an unexpected resumed session identity.',
-        );
-      }
-      sessionId = options.resume;
-    } else {
-      if (!record(created) || !validId(created.sessionId)) {
-        throw makeError('NATIVE_SESSION_MISMATCH', 'MiniMax did not return a valid session ID.');
-      }
-      sessionId = created.sessionId;
-    }
-
-    session = {
-      sessionId,
-      ...(record(created.modes) ? { modes: structuredClone(created.modes) } : {}),
-      ...(record(created.models) ? { models: structuredClone(created.models) } : {}),
-      ...(Array.isArray(created.configOptions)
-        ? { configOptions: structuredClone(created.configOptions) }
-        : {}),
-      ...(availableCommands ? { availableCommands: structuredClone(availableCommands) } : {}),
-    };
-    dashboard?.setSession(sessionId);
-
-    // Apply initial permission mode, model, reasoning effort, and mode cleanly.
-    const initialPermission = options.nativeControls?.permission_mode ?? 'default';
-    if (SUPPORTED_PERMISSION_MODES.has(initialPermission)) {
-      await applyPermissionMode(initialPermission);
-    }
-    if (options.model && options.model !== currentModel()) {
-      const modelOption = findConfigOption('model');
-      if (modelOption && optionAdvertises(modelOption, options.model)) {
-        await applyConfigOption(modelOption, options.model);
-      } else if (
-        record(session.models) &&
-        Array.isArray(session.models.availableModels) &&
-        session.models.availableModels.some(
-          (row) => record(row) && row.modelId === options.model,
-        )
-      ) {
-        const res = await request('session/set_model', { sessionId, modelId: options.model });
-        if (record(res)) {
-          if (Array.isArray(res.configOptions)) session.configOptions = res.configOptions;
-          if (record(res.models)) session.models = res.models;
-        }
-      }
-    }
-    if (options.reasoningEffort) {
-      const thoughtOption =
-        findConfigOption('thinkingEffort') ?? findConfigOption('thought_level');
-      if (
-        thoughtOption &&
-        optionAdvertises(thoughtOption, options.reasoningEffort) &&
-        thoughtOption.currentValue !== options.reasoningEffort
-      ) {
-        await applyConfigOption(thoughtOption, options.reasoningEffort);
-      }
-    }
-    if (options.initialMode === 'plan' || initialPermission === 'plan') {
-      await applySessionMode('plan');
-    }
-    options.signal?.throwIfAborted();
+    startupSignal?.throwIfAborted();
   } catch (cause) {
     await close();
+    if (startupSignal?.aborted) {
+      startupSignal.throwIfAborted();
+    }
     throw mapDiagnosticError(cause);
+  } finally {
+    if (startupSignal) startupSignal.removeEventListener('abort', onStartupAbort);
   }
-  initializing = false;
+  if (precomputed.parkAfterInit) {
+    parked = true;
+    initializing = false;
+  }
 
   const turnCancelledMessageIds = (turn: Turn): string[] =>
     [turn.nativeInputId, ...turn.steeredIds].filter(Boolean);
@@ -1499,7 +1396,7 @@ export async function createMinimaxRuntime(
     availableCommands === undefined ||
     availableCommands.some((cmd) => record(cmd) && cmd.name === 'compact');
 
-  return {
+  const runtimeHandle: MinimaxRuntime = {
     get alive() {
       return !closed && !poisoned;
     },
@@ -2035,7 +1932,12 @@ export async function createMinimaxRuntime(
       }
       const id = sessionId;
       const title = selection.title
-        ? ((await readMinimaxSessionTitle(id, options.nativeConfig, environment, signal)) ??
+        ? ((await readMinimaxSessionTitle(
+            id,
+            options.nativeConfig ?? initialOptions.nativeConfig,
+            environment,
+            signal,
+          )) ??
           (observedSessionTitle ? { value: observedSessionTitle, source: 'provider' as const } : undefined))
         : undefined;
       if (closed || poisoned || active || preparingPrompt || configuring || signal?.aborted || sessionId !== id) {
@@ -2049,4 +1951,282 @@ export async function createMinimaxRuntime(
     },
     close,
   };
+
+  let activated = false;
+  const activateSession = async (
+    turnOptions: MinimaxRuntimeOptions,
+    precomputedMcpServers?: MinimaxMcpServer[],
+  ): Promise<MinimaxRuntime> => {
+    if (activated) {
+      throw makeError('INVALID_STATE', 'Prepared MiniMax runtime has already been activated.');
+    }
+    if (closed || poisoned || child.exitCode !== null || child.signalCode !== null) {
+      throw makeError('RUNTIME_TRANSPORT_LOST', 'Prepared MiniMax runtime is closed.');
+    }
+    activated = true;
+    parked = false;
+    initializing = true;
+    options = turnOptions;
+    maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+    dashboard?.close();
+    dashboard = createDashboard();
+
+    const activateSignal = options.signal;
+    const onActivateAbort = () => {
+      void close();
+    };
+    if (activateSignal) {
+      if (activateSignal.aborted) {
+        await close();
+        activateSignal.throwIfAborted();
+      }
+      activateSignal.addEventListener('abort', onActivateAbort, { once: true });
+    }
+
+    try {
+      validateMinimaxSessionOptions(options);
+      const mcpServers =
+        precomputedMcpServers !== undefined
+          ? precomputedMcpServers
+          : await parseMcpServers(options);
+      bridgePrefixes = buildBridgePrefixes(mcpServers);
+      activateSignal?.throwIfAborted();
+
+      const agentCapabilities = initialized.agentCapabilities as ObjectValue;
+      const sessionCapabilities = record(agentCapabilities.sessionCapabilities)
+        ? agentCapabilities.sessionCapabilities
+        : {};
+      if (options.resume && agentCapabilities.loadSession !== true) {
+        throw makeError(
+          'NATIVE_RESUME_UNAVAILABLE',
+          'MiniMax did not advertise exact-session loading.',
+        );
+      }
+      if (options.fork && !record(sessionCapabilities.fork)) {
+        throw makeError('NATIVE_FORK_UNAVAILABLE', 'MiniMax did not advertise ACP session/fork.');
+      }
+
+      const openSession = async (): Promise<unknown> => {
+        sessionId = options.resume;
+        replaying = !!options.resume;
+        if (replaying) options.progress?.('restoring_session');
+        else if (options.fork) options.progress?.('forking_session');
+        try {
+          return await request(
+            options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
+            {
+              ...(options.fork
+                ? { sessionId: options.fork.source_native_session_id }
+                : options.resume
+                  ? { sessionId: options.resume }
+                  : {}),
+              cwd: options.cwd,
+              mcpServers,
+            },
+          );
+        } finally {
+          replaying = false;
+        }
+      };
+
+      let created: unknown;
+      try {
+        created = await openSession();
+      } catch (firstCause) {
+        const isAuthRequired =
+          record(firstCause) && firstCause.rpcCode === -32000;
+        const apiKeyPresent = Boolean(environment.MCODE_PROVIDER_API_KEY?.trim());
+        if (isAuthRequired && apiKeyPresent) {
+          const methodId =
+            environment.MAVIS_REGION === 'en'
+              ? 'minimax-code-api-key-global'
+              : 'minimax-code-api-key';
+          await request('authenticate', { methodId });
+          created = await openSession();
+        } else {
+          if (options.fork && record(firstCause) && firstCause.code === 'ACP_RPC_ERROR') {
+            if (firstCause.rpcCode === -32601) {
+              throw makeError(
+                'NATIVE_FORK_UNAVAILABLE',
+                'Installed MiniMax CLI does not implement ACP session/fork.',
+              );
+            }
+            if (firstCause.rpcCode === -32002) {
+              throw makeError(
+                'NATIVE_FORK_UNAVAILABLE',
+                'Source MiniMax native session was not found on the execution node.',
+              );
+            }
+          }
+          throw firstCause;
+        }
+      }
+
+      if (options.fork) {
+        if (
+          !record(created) ||
+          !validId(created.sessionId) ||
+          created.sessionId === options.fork.source_native_session_id
+        ) {
+          throw makeError(
+            'NATIVE_SESSION_MISMATCH',
+            'MiniMax did not confirm a distinct forked native session.',
+          );
+        }
+        sessionId = created.sessionId;
+      } else if (options.resume) {
+        if (
+          !record(created) ||
+          (created.sessionId !== undefined && created.sessionId !== options.resume)
+        ) {
+          throw makeError(
+            'NATIVE_SESSION_MISMATCH',
+            'MiniMax returned an unexpected resumed session identity.',
+          );
+        }
+        sessionId = options.resume;
+      } else {
+        if (!record(created) || !validId(created.sessionId)) {
+          throw makeError('NATIVE_SESSION_MISMATCH', 'MiniMax did not return a valid session ID.');
+        }
+        sessionId = created.sessionId;
+      }
+
+      session = {
+        sessionId,
+        ...(record(created.modes) ? { modes: structuredClone(created.modes) } : {}),
+        ...(record(created.models) ? { models: structuredClone(created.models) } : {}),
+        ...(Array.isArray(created.configOptions)
+          ? { configOptions: structuredClone(created.configOptions) }
+          : {}),
+        ...(availableCommands ? { availableCommands: structuredClone(availableCommands) } : {}),
+      };
+      dashboard?.setSession(sessionId);
+
+      // Apply initial permission mode, model, reasoning effort, and mode cleanly.
+      const initialPermission = options.nativeControls?.permission_mode ?? 'default';
+      if (SUPPORTED_PERMISSION_MODES.has(initialPermission)) {
+        await applyPermissionMode(initialPermission);
+      }
+      if (options.model && options.model !== currentModel()) {
+        const modelOption = findConfigOption('model');
+        if (modelOption && optionAdvertises(modelOption, options.model)) {
+          await applyConfigOption(modelOption, options.model);
+        } else if (
+          record(session.models) &&
+          Array.isArray(session.models.availableModels) &&
+          session.models.availableModels.some(
+            (row) => record(row) && row.modelId === options.model,
+          )
+        ) {
+          const res = await request('session/set_model', { sessionId, modelId: options.model });
+          if (record(res)) {
+            if (Array.isArray(res.configOptions)) session.configOptions = res.configOptions;
+            if (record(res.models)) session.models = res.models;
+          }
+        }
+      }
+      if (options.reasoningEffort) {
+        const thoughtOption =
+          findConfigOption('thinkingEffort') ?? findConfigOption('thought_level');
+        if (
+          thoughtOption &&
+          optionAdvertises(thoughtOption, options.reasoningEffort) &&
+          thoughtOption.currentValue !== options.reasoningEffort
+        ) {
+          await applyConfigOption(thoughtOption, options.reasoningEffort);
+        }
+      }
+      if (options.initialMode === 'plan' || initialPermission === 'plan') {
+        await applySessionMode('plan');
+      }
+      activateSignal?.throwIfAborted();
+    } catch (cause) {
+      await close();
+      if (activateSignal?.aborted) {
+        activateSignal.throwIfAborted();
+      }
+      throw mapDiagnosticError(cause);
+    } finally {
+      initializing = false;
+      if (activateSignal) activateSignal.removeEventListener('abort', onActivateAbort);
+    }
+
+    return runtimeHandle;
+  };
+
+  return {
+    get alive() {
+      return !closed && !poisoned && child.exitCode === null && child.signalCode === null;
+    },
+    activateSession,
+    close,
+  };
+}
+
+/**
+ * Spawn and initialize a MiniMax Code (`mcode`) ACP process up through `initialize`,
+ * stopping right before `session/new|load|fork` so it can be parked warm without
+ * creating empty sessions on disk.
+ */
+export async function prepareMinimaxRuntime(
+  options: MinimaxRuntimeOptions,
+): Promise<PreparedMinimaxRuntime> {
+  options.signal?.throwIfAborted();
+  validateMinimaxExecutableArgs(options.executableArgs);
+
+  const environment = prepareMinimaxChildEnvironment(
+    options.env ?? process.env,
+    options.nativeConfig,
+  );
+  const launch = await resolveMinimaxLaunchExecutable(options.executable, options.executableArgs);
+  options.signal?.throwIfAborted();
+
+  const core = await startMinimaxProcess(options, {
+    environment,
+    launch,
+    parkAfterInit: true,
+  });
+  return {
+    get alive() {
+      return core.alive;
+    },
+    get sessionId() {
+      return undefined;
+    },
+    activateSession(turnOptions) {
+      return core.activateSession(turnOptions);
+    },
+    close: core.close,
+  };
+}
+
+/**
+ * MiniMax Code (`mcode@0.8.5`, ACP v1) resident runtime implementing Crossnode's
+ * persistent `Runtime` interface over NDJSON JSON-RPC 2.0 stdin/stdout.
+ */
+export async function createMinimaxRuntime(
+  options: MinimaxRuntimeOptions,
+): Promise<MinimaxRuntime> {
+  options.signal?.throwIfAborted();
+  validateMinimaxSessionOptions(options);
+  validateMinimaxExecutableArgs(options.executableArgs);
+
+  const environment = prepareMinimaxChildEnvironment(
+    options.env ?? process.env,
+    options.nativeConfig,
+  );
+  const [mcpServers, launch] = await Promise.all([
+    parseMcpServers(options),
+    resolveMinimaxLaunchExecutable(options.executable, options.executableArgs),
+  ]);
+  options.signal?.throwIfAborted();
+
+  const core = await startMinimaxProcess(options, {
+    environment,
+    launch,
+    mcpServers,
+    parkAfterInit: false,
+  });
+  return core.activateSession(options, mcpServers);
 }

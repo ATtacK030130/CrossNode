@@ -15,7 +15,7 @@ import {discoverySeeds} from '../packages/coordinator/src/agent-discovery-source
 import {prepareAntigravityChildEnvironment} from '../packages/agent-host/src/antigravity-runtime.ts';
 import {ExtensionRegistry} from '../packages/extensions/src/registry.ts';
 import {ManagedExtensions} from '../packages/coordinator/src/extensions.ts';
-import {skillDefinitionSchema} from '../packages/extensions/src/contracts.ts';
+import {ALL_EXTENSION_PROVIDERS,skillDefinitionSchema} from '../packages/extensions/src/contracts.ts';
 import type {Nodes} from '../packages/coordinator/src/nodes.ts';
 
 const profile=agentProfileSchema.parse({id:'agy-fixture',name:'Antigravity fixture',node_id:'local',provider:'antigravity',executable:'agy'});
@@ -68,7 +68,7 @@ test('Antigravity extension preview resolves skills and provider-scoped bindings
     const preview=extensions.preview(context);assert.equal(preview.blocking_issues.length,0);assert.ok(preview.effective_hash);
     const snapshot=extensions.prepare(context,preview.effective_hash!);assert.equal(snapshot.extensions.length,0);registry.validateSnapshot(snapshot);
     const skill=skillDefinitionSchema.parse({id:'fixture-skill',kind:'skill',metadata:{name:'Fixture',description:'Synthetic',version:'1'},files:[{path:'SKILL.md',content:'Synthetic',encoding:'utf8'}]});
-    assert.deepEqual(skill.metadata.providers,['claude','codex','dsh','antigravity','minimax']);
+    assert.deepEqual(skill.metadata.providers,[...ALL_EXTENSION_PROVIDERS]);
     registry.create(skill);
     registry.setExtensionProviders('fixture-skill',['antigravity']);
     const agPreview=extensions.preview(context);assert.equal(agPreview.blocking_issues.length,0);

@@ -83,7 +83,11 @@ export async function readRemoteModelCatalog(
           ? node.remote_claude
           : profile.provider === 'minimax'
             ? node.remote_minimax
-            : undefined);
+            : profile.provider === 'zcode'
+              ? node.remote_zcode
+              : profile.provider === 'grok'
+                ? node.remote_grok
+                : undefined);
   if (!executable) return emptyModelCatalog(profile.provider, 'EXECUTABLE_REQUIRED');
   const bundle = await readRemoteBundleText(
     'crossnode-agent-models.mjs',

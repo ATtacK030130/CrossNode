@@ -4,6 +4,7 @@ import { formatClaudeDuration, formatClaudeTokens } from './lib-claude-spinner.t
 import {
   CODEX_SPINNER_VERBS,
   DSH_SPINNER_VERBS,
+  GROK_SPINNER_VERBS,
   MINIMAX_SPINNER_VERBS,
   resolveProviderSpinnerText,
   spinnerShape,
@@ -228,7 +229,29 @@ function MinimaxWaveGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reduc
   );
 }
 
-function SpinnerLine({ provider, glyph, text, meta }: { provider: 'codex' | 'dsh' | 'minimax'; glyph: ReactNode; text: string; meta: string | null }) {
+/** Grok: the slash through an event horizon. The slash and ring stay put; only a short arc of light travels
+ *  the ring (stroke-dashoffset, never a transform), its pace and length set by the phase. */
+function GrokOrbitGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+  return (
+    <svg
+      className="pv-grok-orbit"
+      data-shape={shape}
+      data-reduced={reducedMotion ? '1' : undefined}
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle className="pv-gk-track" cx="10" cy="10" r="7" />
+      {/* A dash period of 50 on a 100-long ring gives the run phase its two opposed arcs. */}
+      <circle className="pv-gk-arc" cx="10" cy="10" r="7" pathLength={100} transform="rotate(-90 10 10)" />
+      <path className="pv-gk-slash" d="M4.2 15.8 15.8 4.2" />
+    </svg>
+  );
+}
+
+function SpinnerLine({ provider, glyph, text, meta }: { provider: 'codex' | 'dsh' | 'minimax' | 'grok'; glyph: ReactNode; text: string; meta: string | null }) {
   return (
     <div className="pv-spinner" data-provider={provider} role="status" aria-live="polite">
       {glyph}
@@ -268,6 +291,22 @@ export function DshLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed 
       glyph={<HalftoneWhale shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
       text={resolveProviderSpinnerText(DSH_SPINNER_VERBS, seed, activity)}
       meta={meta}
+    />
+  );
+}
+
+export function GrokLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
+  useLocale();
+  const reducedMotion = useReducedMotion();
+  const elapsed = useElapsedSeconds(startedAt);
+  const readout = useTokenReadout(tokens, seed, reducedMotion);
+  const meta = [hideElapsed ? null : formatClaudeDuration(elapsed), readout].filter(Boolean).join(' · ');
+  return (
+    <SpinnerLine
+      provider="grok"
+      glyph={<GrokOrbitGlyph shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
+      text={resolveProviderSpinnerText(GROK_SPINNER_VERBS, seed, activity)}
+      meta={meta || null}
     />
   );
 }

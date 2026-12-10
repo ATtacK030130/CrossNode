@@ -69,7 +69,11 @@ export function previewAgentProfile(
             ? profile.native_config.gemini_dir
             : profile.native_config?.kind === 'minimax'
               ? profile.native_config.data_dir
-              : undefined;
+              : profile.native_config?.kind === 'zcode'
+                ? profile.native_config.data_dir
+                : profile.native_config?.kind === 'grok'
+                  ? profile.native_config.grok_home
+                  : undefined;
   if (nativePath && !absoluteOnNode(nativePath))
     fail(
       'INVALID_CONFIG',
@@ -171,6 +175,16 @@ export function antigravityLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): stri
 
 export function minimaxLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
   if (snapshot.provider !== 'minimax') return undefined;
+  return liveInferenceRuntimeHash(snapshot);
+}
+
+export function zcodeLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
+  if (snapshot.provider !== 'zcode') return undefined;
+  return liveInferenceRuntimeHash(snapshot);
+}
+
+export function grokLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
+  if (snapshot.provider !== 'grok') return undefined;
   return liveInferenceRuntimeHash(snapshot);
 }
 
@@ -367,7 +381,22 @@ export async function probeAgentProfile(
                 MCODE_DISABLE_TELEMETRY: '1',
                 DO_NOT_TRACK: '1',
               }
-            : agentEnvironment(profile.environment_keys);
+            : profile.provider === 'zcode'
+              ? {
+                  ...agentEnvironment(profile.environment_keys),
+                  ...(profile.native_config?.kind === 'zcode' && profile.native_config.data_dir
+                    ? { ZCODE_DATA_BASE_DIR: profile.native_config.data_dir }
+                    : {}),
+                  DO_NOT_TRACK: '1',
+                }
+              : profile.provider === 'grok'
+                ? {
+                    ...agentEnvironment(profile.environment_keys),
+                    ...(profile.native_config?.kind === 'grok' && profile.native_config.grok_home
+                      ? { GROK_HOME: profile.native_config.grok_home }
+                      : {}),
+                  }
+                : agentEnvironment(profile.environment_keys);
       nativeResolved = profile.native_config?.kind === 'dsh';
     } catch {
       environment = {};
@@ -418,7 +447,9 @@ export async function probeAgentProfile(
       ? 'env AGY_CLI_DISABLE_AUTO_UPDATE=true '
       : profile.provider === 'minimax'
         ? 'env MCODE_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 '
-        : '') +
+        : profile.provider === 'zcode'
+          ? 'env DO_NOT_TRACK=1 '
+          : '') +
     [preview.executable, ...preview.executable_args, '--version'].map(shellQuote).join(' ');
   let probeBundle: string | undefined;
   if (

@@ -136,7 +136,7 @@ export class Dashboard {
   capabilities() {
     return {
       schema_version: 1 as const,
-      providers: ['codex', 'claude', 'dsh', 'antigravity', 'minimax'],
+      providers: ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'],
       context_scope: 'native_conversation',
       quota_scope: 'provider_account',
       speed_scope: 'selected_agent',
@@ -821,7 +821,7 @@ export class Dashboard {
     const profile = profileId ? this.ports.profile(profileId) : null;
     const rawProvider = session?.provider ?? profile?.provider;
     const provider =
-      rawProvider === 'codex' || rawProvider === 'claude' || rawProvider === 'dsh' || rawProvider === 'antigravity' || rawProvider === 'minimax'
+      rawProvider === 'codex' || rawProvider === 'claude' || rawProvider === 'dsh' || rawProvider === 'antigravity' || rawProvider === 'minimax' || rawProvider === 'zcode' || rawProvider === 'grok'
         ? rawProvider
         : null;
     const row = sessionId

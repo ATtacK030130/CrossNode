@@ -28,7 +28,9 @@ export function codexFastChoice(model: CatalogModel | undefined, controls: Nativ
 
 /**
  * Format a native model ID for display. MiniMax-owned models omit the redundant
- * `minimax/` prefix (e.g. `minimax/MiniMax-M4` -> `MiniMax-M4`), while third-party
+ * `minimax/` prefix (e.g. `minimax/MiniMax-M4` -> `MiniMax-M4`), and ZCode models
+ * strip leading `account:<provider>/` or `<providerId>/` display noise (e.g.
+ * `account:zai-individual-coding-plan/GLM-5.4` -> `GLM-5.4`), while third-party
  * routed models keep their provider prefix intact.
  */
 export function formatDisplayModel(
@@ -44,6 +46,20 @@ export function formatDisplayModel(
       const bare = match[1]!.trim();
       if (!bare) return trimmed;
       return /^minimax(?=[-_\s.]|[A-Z0-9])/i.test(bare) ? bare : `MiniMax-${bare}`;
+    }
+  }
+  if (provider === 'zcode' || /^account:[^/\s]+\//i.test(trimmed)) {
+    const accountMatch = /^account:[^/\s]+\/(.+)$/i.exec(trimmed);
+    if (accountMatch) {
+      const bare = accountMatch[1]!.trim();
+      if (bare) return bare;
+    }
+    if (provider === 'zcode') {
+      const slashMatch = /^[^/\s]+\/(.+)$/.exec(trimmed);
+      if (slashMatch) {
+        const bare = slashMatch[1]!.trim();
+        if (bare) return bare;
+      }
     }
   }
   return trimmed;

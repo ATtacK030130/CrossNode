@@ -1,5 +1,7 @@
 import { claudeStartupCauses } from './claude-startup.ts';
 import { dshFailureDiagnostic } from './dsh-errors.ts';
+import { classifyZcodeRpcError, classifyZcodeText } from './zcode-diagnostics.ts';
+import { classifyGrokRpcError, classifyGrokText } from './grok-diagnostics.ts';
 
 /** Public runtime diagnostics are fixed descriptions, never provider error text or stacks. */
 export type RuntimeFailurePhase =
@@ -16,7 +18,7 @@ export type RuntimeFailurePhase =
   | 'waiting_model'
   | 'running';
 
-export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax';
+export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
 const phases = new Set<RuntimeFailurePhase>([
   'preparing_bridge', 'forking_session', 'checking_configuration', 'preparing_agent', 'starting_cli',
   'initializing_agent', 'restoring_session', 'validating_message', 'configuring_permissions', 'submitting_message', 'waiting_model', 'running',
@@ -84,6 +86,12 @@ const causes: Record<string, {reason: string; message: string}> = {
   GRANT_REVOKED: {reason: 'authorization_unavailable', message: '本轮会话的授权已结束。'},
   ETIMEDOUT: {reason: 'runtime_timeout', message: '等待 Agent 响应超时。'},
 };
+const grokCauses: Record<string, {reason: string; message: string}> = {
+  AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 Grok Build CLI（grok login）或配置 XAI_API_KEY，再重试。本轮消息未发送。'},
+  NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 Grok / xAI 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  GROK_RATE_LIMITED: {reason:'grok_rate_limited',message:'已达到 Grok 每周使用额度或频率限制，请等待额度重置或升级套餐后重试。'},
+  ACP_PROTOCOL_UNSUPPORTED: {reason:'acp_protocol_unsupported',message:'当前 Grok CLI 未提供已验证的 ACP v1 协议，本轮消息未发送。'},
+};
 const minimaxCauses: Record<string, {reason: string; message: string}> = {
   AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 MiniMax Code CLI（mcode）或配置认证信息，再重试。本轮消息未发送。'},
   NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 MiniMax 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
@@ -93,8 +101,21 @@ const minimaxCauses: Record<string, {reason: string; message: string}> = {
   ACP_REQUEST_TIMEOUT: {reason:'acp_request_timeout',message:'等待 MiniMax Code CLI 响应超时。'},
   RUNTIME_TRANSPORT_LOST: {reason:'runtime_transport_lost',message:'MiniMax Code CLI 进程在完成当前步骤前意外退出或断开连接。'},
 };
+const zcodeCauses: Record<string, {reason: string; message: string}> = {
+  AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 ZCode CLI（zcode login）或配置 API Key，再重试。本轮消息未发送。'},
+  NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 ZCode 服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  ZCODE_RATE_LIMITED: {reason:'rate_limited',message:'ZCode 账号额度不足或触发限流，请检查账户余额或稍后重试。'},
+  CONFIGURATION_ERROR: {reason:'configuration_invalid',message:'ZCode 模型或供应商配置无效，请检查 ZCode 本地配置与所选模型后重试。'},
+  ZCODE_PROTOCOL_ERROR: {reason:'zcode_protocol_invalid',message:'ZCode app-server 返回了无效的协议消息，本轮交付状态需要核实；不会自动重发。'},
+  ZCODE_FRAME_LIMIT: {reason:'zcode_frame_limit',message:'ZCode app-server 返回的单条消息体积超出传输上限，连接已中断。'},
+  ZCODE_RPC_ERROR: {reason:'zcode_rpc_error',message:'ZCode app-server 执行请求时返回错误。'},
+  SESSION_UNAVAILABLE: {reason:'native_session_unavailable',message:'ZCode 原生会话已失效或不可用，请重新开始会话。'},
+  CONVERSATION_BUSY: {reason:'conversation_busy',message:'ZCode 会话当前正在处理另一条消息，请稍后重试。'},
+  REQUEST_TIMEOUT: {reason:'runtime_timeout',message:'等待 ZCode app-server 响应超时。'},
+  RUNTIME_TRANSPORT_LOST: {reason:'runtime_transport_lost',message:'ZCode app-server 进程在完成当前步骤前意外退出或断开连接。'},
+};
 const unavailable = new Set([
-  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.', 'MiniMax executable unavailable.',
+  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.', 'MiniMax executable unavailable.', 'ZCode executable unavailable.',
 ]);
 const busyReasons: Record<string, {reason: string; message: string}> = {
   lease_in_use: {reason: 'lease_in_use', message: 'DSH 运行目录仍被占用，暂时无法启动。'},
@@ -134,9 +155,15 @@ export function runtimeFailure(error: unknown, context: {
 }) {
   const dsh = context.provider === 'dsh' ? dshFailureDiagnostic(error) : undefined;
   const record = error && typeof error === 'object' ? error as {code?: unknown; message?: unknown; reason?: unknown; stage?: unknown} : {};
+  const zcodeClassified = context.provider === 'zcode'
+    ? (classifyZcodeRpcError(error) ?? (typeof record.message === 'string' ? classifyZcodeText(record.message) : null))
+    : null;
+  const grokClassified = context.provider === 'grok'
+    ? (classifyGrokRpcError(error) ?? (typeof record.message === 'string' ? classifyGrokText(record.message) : null))
+    : null;
   // Native adapters intentionally replace spawn exceptions with these exact fixed strings.
-  const code = typeof record.code === 'string' && Object.hasOwn(causes, record.code) ? record.code
-    : typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined;
+  const code = typeof record.code === 'string' && (Object.hasOwn(causes, record.code) || (context.provider === 'zcode' && Object.hasOwn(zcodeCauses, record.code)) || (context.provider === 'grok' && Object.hasOwn(grokCauses, record.code))) ? record.code
+    : zcodeClassified ?? grokClassified ?? (typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined);
   const fork = code === 'NATIVE_FORK_UNAVAILABLE' || code === 'NATIVE_FORK_TIMEOUT';
   const forkReason = fork && typeof record.reason === 'string' && Object.hasOwn(forkReasons, record.reason) ? record.reason : undefined;
   return {
@@ -149,7 +176,7 @@ export function runtimeFailure(error: unknown, context: {
     ...(fork && typeof record.stage === 'string' && forkStages.has(record.stage) ? {fork_stage: record.stage} : {}),
     ...(context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
       && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
-      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : code ? causes[code] : fallback[context.phase]),
+      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : context.provider === 'zcode' && code && Object.hasOwn(zcodeCauses, code) ? zcodeCauses[code] : context.provider === 'grok' && code && Object.hasOwn(grokCauses, code) ? grokCauses[code] : code ? causes[code] : fallback[context.phase]),
     ...dsh,
   };
 }

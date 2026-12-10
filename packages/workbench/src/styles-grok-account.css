@@ -1,0 +1,472 @@
+/* Grok — "event horizon".
+   grok.com and x.ai are strictly monochrome: obsidian on white by day, white on obsidian by night, with cool
+   space-silver for everything secondary. The card keeps that: no brand hue at all; the only light is a faint
+   silver horizon washing in behind the token. The official slashed black-hole mark sits in an obsidian token
+   that is also the refresh control. Grok reports its plan and one shared weekly allowance, so the card ends in
+   a fixed-width plate (tier + 4 orbit dots for rank, then a 2px weekly meter) that never resizes between
+   loading, stale and fresh readings. Colour appears only for state: amber when the week is nearly spent,
+   red when it is gone or signed out.
+   Slot geometry matches the other account cards: 400 × 42, 30px token and badge, 16px + 14px text lines.
+   Nothing loops at rest; while a read is in flight only a stroke-dashoffset orbit runs (no transforms). */
+
+.gk-account {
+  --gk-card: #ffffff;
+  --gk-ink: #0a0a0a;
+  --gk-ink-2: #3c4047;
+  --gk-ink-3: #8b9099;
+  --gk-silver: #c9cdd3;
+  --gk-edge: rgba(10, 10, 10, 0.1);
+  --gk-edge-strong: rgba(10, 10, 10, 0.22);
+  --gk-token: #0a0a0a;
+  --gk-token-ink: #ffffff;
+  --gk-horizon: rgba(139, 144, 153, 0.16);
+  --gk-track: rgba(10, 10, 10, 0.1);
+  --gk-high: #b45309;
+  --gk-warn: #c62828;
+  --gk-lift: 0 10px 22px -16px rgba(10, 10, 10, 0.45), 0 1px 2px rgba(10, 10, 10, 0.07);
+  --gk-sans: 'Inter', 'Geist', ui-sans-serif, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --gk-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--gk-sans);
+  color: var(--gk-ink);
+}
+
+:root[lang='zh-TW'] .gk-account,
+:root[data-locale='zh-TW'] .gk-account {
+  --gk-sans: 'Inter', 'Geist', ui-sans-serif, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'PingFang TC',
+    'Noto Sans TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', sans-serif;
+}
+
+:root[data-theme='dark'] .gk-account {
+  --gk-card: #0f1012;
+  --gk-ink: #f5f5f7;
+  --gk-ink-2: #c9cdd3;
+  --gk-ink-3: #8b9099;
+  --gk-silver: #3a3e45;
+  --gk-edge: rgba(255, 255, 255, 0.1);
+  --gk-edge-strong: rgba(255, 255, 255, 0.24);
+  --gk-token: #f5f5f7;
+  --gk-token-ink: #0a0a0a;
+  --gk-horizon: rgba(201, 205, 211, 0.1);
+  --gk-track: rgba(255, 255, 255, 0.12);
+  --gk-high: #f5a524;
+  --gk-warn: #ff6b6b;
+  --gk-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.8), 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .gk-account {
+    --gk-card: #0f1012;
+    --gk-ink: #f5f5f7;
+    --gk-ink-2: #c9cdd3;
+    --gk-ink-3: #8b9099;
+    --gk-silver: #3a3e45;
+    --gk-edge: rgba(255, 255, 255, 0.1);
+    --gk-edge-strong: rgba(255, 255, 255, 0.24);
+    --gk-token: #f5f5f7;
+    --gk-token-ink: #0a0a0a;
+    --gk-horizon: rgba(201, 205, 211, 0.1);
+    --gk-track: rgba(255, 255, 255, 0.12);
+    --gk-high: #f5a524;
+    --gk-warn: #ff6b6b;
+    --gk-lift: 0 12px 26px -16px rgba(0, 0, 0, 0.8), 0 1px 2px rgba(0, 0, 0, 0.4);
+  }
+}
+
+.gk-account {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 240px;
+  min-width: 0;
+  margin-inline-start: 16px;
+}
+
+/* ---------- card ---------- */
+
+.gk-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 400px;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 16px 0 5px;
+  border: 1px solid var(--gk-edge);
+  border-radius: 15px;
+  background: var(--gk-card);
+  box-shadow: var(--gk-lift);
+}
+
+/* A faint silver horizon behind the token, fading out before the copy. */
+.gk-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(60px 42px at 20px 50%, var(--gk-horizon), transparent 100%);
+  pointer-events: none;
+}
+
+.gk-card > * {
+  position: relative;
+}
+
+.gk-card[data-badge='true'] {
+  padding-inline-end: 5px;
+}
+
+/* ---------- token ---------- */
+
+.gk-token {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--gk-token);
+  color: var(--gk-token-ink);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    opacity 0.3s ease,
+    box-shadow 0.2s ease;
+}
+
+.gk-token > * {
+  grid-area: 1 / 1;
+}
+
+.gk-token-mark {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  transition: opacity 0.18s ease;
+}
+
+/* The orbit hugs the token's rim and only exists while a read is in flight. */
+.gk-token-orbit {
+  width: 30px;
+  height: 30px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 18 82;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gk-account[data-state='loading'] .gk-token-orbit,
+.gk-token[aria-busy='true'] .gk-token-orbit {
+  opacity: 0.9;
+  animation: gk-orbit 1.3s linear infinite;
+}
+
+.gk-token-refresh {
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.gk-token:not(:disabled):is(:hover, :focus-visible) .gk-token-mark {
+  opacity: 0;
+}
+
+.gk-token:not(:disabled):is(:hover, :focus-visible) .gk-token-refresh {
+  opacity: 1;
+}
+
+.gk-token:not(:disabled):active {
+  box-shadow: inset 0 0 0 2px var(--gk-ink-3);
+}
+
+.gk-token:focus-visible {
+  outline: 2px solid var(--gk-ink);
+  outline-offset: 2px;
+}
+
+.gk-token:disabled {
+  cursor: progress;
+}
+
+/* Muted: signed out, unreachable or unsupported. */
+.gk-account[data-state='grounded'] .gk-token {
+  opacity: 0.55;
+}
+
+.gk-account[data-state='grounded'] .gk-card {
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.07);
+}
+
+.gk-account[data-state='grounded'] .gk-card::before {
+  opacity: 0;
+}
+
+/* ---------- copy ---------- */
+
+.gk-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.gk-headline {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 16px;
+}
+
+.gk-account[data-unauthenticated='true'] .gk-headline {
+  color: var(--gk-warn);
+}
+
+.gk-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 14px;
+  font-size: 11.5px;
+  line-height: 14px;
+  color: var(--gk-ink-3);
+}
+
+.gk-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A 10px slashed ring: the mark reduced to geometry. 1.5px strokes stay crisp at 1x. */
+.gk-glyph {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--gk-ink-3);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.gk-account[data-state='available'] .gk-glyph {
+  stroke: var(--gk-ink);
+}
+
+.gk-account[data-unauthenticated='true'] .gk-glyph {
+  stroke: var(--gk-warn);
+}
+
+/* ---------- trailing plate (fixed width: never pushes the copy) ---------- */
+
+.gk-plate,
+.gk-signedout {
+  flex: none;
+  box-sizing: border-box;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.gk-plate {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  width: 112px;
+  padding: 0 9px;
+  border-color: var(--gk-edge);
+  background: color-mix(in srgb, var(--gk-ink) 3%, var(--gk-card));
+}
+
+.gk-plan {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 12px;
+  font-size: 11px;
+  line-height: 12px;
+}
+
+.gk-plan-brand {
+  color: var(--gk-ink-3);
+  font-weight: 500;
+}
+
+.gk-plan-tier {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--gk-ink);
+}
+
+.gk-tier-orbit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.gk-tier-orbit i {
+  width: 4px;
+  height: 4px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid var(--gk-ink-3);
+}
+
+.gk-tier-orbit i[data-on='true'] {
+  border-color: var(--gk-ink);
+  background: var(--gk-ink);
+}
+
+/* Ultra is the full orbit: the plate itself takes the inverted obsidian finish. */
+.gk-plate[data-tier='ultra'] {
+  border-color: var(--gk-ink);
+  background: var(--gk-ink);
+}
+.gk-plate[data-tier='ultra'] :is(.gk-plan-tier, .gk-meter-value) {
+  color: var(--gk-card);
+}
+.gk-plate[data-tier='ultra'] .gk-plan-brand {
+  color: color-mix(in srgb, var(--gk-card) 62%, var(--gk-ink));
+}
+.gk-plate[data-tier='ultra'] .gk-tier-orbit i {
+  border-color: var(--gk-card);
+  background: var(--gk-card);
+}
+.gk-plate[data-tier='ultra'] .gk-meter-track {
+  background: color-mix(in srgb, var(--gk-card) 24%, transparent);
+}
+.gk-plate[data-tier='ultra'] .gk-meter-fill {
+  background: var(--gk-card);
+}
+
+/* Without a weekly reading the plate shows the tier alone, centred, at the same size. */
+.gk-plate[data-meter='none'] .gk-plan {
+  height: 14px;
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.gk-meter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 10px;
+}
+
+.gk-meter-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--gk-track);
+  overflow: hidden;
+}
+
+.gk-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--gk-ink);
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gk-meter-value {
+  flex: none;
+  width: 30px;
+  text-align: end;
+  font-family: var(--gk-mono);
+  font-size: 10px;
+  line-height: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--gk-ink-2);
+}
+
+.gk-plate[data-level='high'] .gk-meter-fill {
+  background: var(--gk-high);
+}
+.gk-plate[data-level='high'] .gk-meter-value {
+  color: var(--gk-high);
+}
+.gk-plate[data-level='full'] .gk-meter-fill {
+  background: var(--gk-warn);
+}
+.gk-plate[data-level='full'] .gk-meter-value {
+  color: var(--gk-warn);
+}
+
+.gk-account[data-state='stale'] .gk-plate {
+  opacity: 0.62;
+}
+
+.gk-signedout {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  border-color: color-mix(in srgb, var(--gk-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--gk-warn) 8%, var(--gk-card));
+  color: var(--gk-warn);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* ---------- motion ---------- */
+
+@keyframes gk-orbit {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+.gk-account[data-visible='false'] .gk-token-orbit {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .gk-token-orbit {
+    animation: none !important;
+  }
+
+  :root .gk-meter-fill {
+    transition: none;
+  }
+}
+
+@container (max-width: 500px) {
+  .gk-account {
+    margin-inline-start: 0;
+    flex-basis: 100%;
+    padding-block: 4px;
+  }
+
+  .gk-card {
+    flex: 1 1 auto;
+  }
+}

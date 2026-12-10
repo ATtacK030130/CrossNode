@@ -304,6 +304,377 @@
     transform: translateY(-10px) scale(0.85);
   }
 }
+/* The Grok Bot doll (ui-grok-mascot.tsx): a flat white ball with slanted pill eyes.
+   On the light theme a faint rim keeps it off the ivory page; nothing animates at rest. */
+.chat-foot:has(.composer-mascot-grok),
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane > .chat-foot:has(.composer-mascot-grok) {
+  padding-top: 70px;
+}
+.composer-mascot-grok {
+  --gb-ink: #16181c;
+  --gb-body: #ffffff;
+  --gb-rim: rgba(22, 24, 28, 0.16);
+  --gb-eye: #16181c;
+  --gb-spark: #f5a524;
+  right: 4px;
+  bottom: 0;
+  width: 96px;
+  height: 70px;
+}
+:root[data-theme='dark'] .composer-mascot-grok {
+  --gb-ink: #f2f3f5;
+  --gb-rim: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .composer-mascot-grok {
+    --gb-ink: #f2f3f5;
+    --gb-rim: transparent;
+  }
+}
+/* Clipped at the bottom edge on purpose: the doll rises from behind the composer. */
+.composer-mascot-grok-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.composer-gb-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.composer-gb-extras,
+.composer-gb-extras * {
+  pointer-events: none !important;
+}
+.composer-gb-body {
+  fill: var(--gb-body);
+  stroke: var(--gb-rim);
+  stroke-width: 1.5;
+}
+.composer-gb-e { fill: var(--gb-eye); }
+.composer-gb-stroke {
+  fill: none;
+  stroke: var(--gb-eye);
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.composer-gb-ball { transform-origin: 48px 64px; }
+/* Gaze and look turn about the midpoint of the two eyes. */
+.composer-gb-gaze,
+.composer-gb-look {
+  transform-origin: 55.05px 36.45px;
+}
+/* Half-closed lids: a softened corner where the lid meets the side of the pill. */
+.composer-gb-lid {
+  stroke: var(--gb-eye);
+  stroke-width: 0.8;
+  stroke-linejoin: round;
+}
+.composer-gb-e-open {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+/* Pointer and typing gaze: a short ease that then holds still. */
+.composer-gb-gaze { transition: transform 220ms cubic-bezier(0.3, 0.7, 0.4, 1); }
+.composer-mascot-grok[data-reduced='1'] .composer-gb-gaze { transition: none; }
+
+/* One eye shape at a time; a blink only replaces open eyes. */
+.composer-gb-e { display: none; }
+.composer-mascot-grok[data-eyes='open']:not([data-blink]) .composer-gb-e-open,
+.composer-mascot-grok[data-eyes='open'][data-blink] .composer-gb-e-shut,
+.composer-mascot-grok[data-eyes='shut'] .composer-gb-e-shut,
+.composer-mascot-grok[data-eyes='round'] .composer-gb-e-round,
+.composer-mascot-grok[data-eyes='happy'] .composer-gb-e-happy,
+.composer-mascot-grok[data-eyes='x'] .composer-gb-e-x,
+.composer-mascot-grok[data-eyes='flat'] .composer-gb-e-flat,
+.composer-mascot-grok[data-eyes='grump'] .composer-gb-e-grump {
+  display: inline;
+}
+
+/* ---------- arrival ---------- */
+.composer-mascot-grok[data-phase='arrive'][data-arrival='rise'] .composer-gb-ball {
+  animation: composer-gb-rise 640ms cubic-bezier(0.3, 1.3, 0.45, 1) 100ms both;
+}
+.composer-mascot-grok[data-phase='arrive'][data-arrival='rise'] .composer-gb-e-open {
+  animation: composer-gb-open 260ms cubic-bezier(0.3, 1.5, 0.45, 1) 760ms both;
+}
+/* The cautious one: eyes over the edge, a look left and right, then up it comes. */
+.composer-mascot-grok[data-phase='arrive'][data-arrival='peek'] .composer-gb-ball { animation: composer-gb-peek 2000ms both; }
+.composer-mascot-grok[data-phase='arrive'][data-arrival='peek'] .composer-gb-look { animation: composer-gb-peek-look 2000ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-gb-rise {
+  from { transform: translateY(54px); }
+  to { transform: translateY(0); }
+}
+@keyframes composer-gb-open {
+  from { transform: scaleY(0.2); }
+  to { transform: scaleY(1); }
+}
+@keyframes composer-gb-peek {
+  0% { transform: translateY(54px); animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1); }
+  22%, 62% { transform: translateY(20px); animation-timing-function: cubic-bezier(0.3, 1.4, 0.45, 1); }
+  84%, 100% { transform: translateY(0); }
+}
+@keyframes composer-gb-peek-look {
+  0%, 24% { transform: translate(0, 0) rotate(0); }
+  32%, 42% { transform: translate(-12px, 4px) rotate(14deg); }
+  50%, 58% { transform: translate(2px, 0) rotate(0); }
+  66%, 100% { transform: translate(0, 0) rotate(0); }
+}
+
+/* ---------- daily actions ---------- */
+/* Glance: a look down at what you are writing. */
+.composer-mascot-grok[data-action='glance'] .composer-gb-look { animation: composer-gb-glance 1800ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+.composer-mascot-grok[data-action='glance'] .composer-gb-ball { animation: composer-gb-lean 1800ms ease-in-out both; }
+@keyframes composer-gb-glance {
+  0% { transform: translate(0, 0) rotate(0); }
+  16%, 78% { transform: translate(-14px, 13px) rotate(21deg); }
+  100% { transform: translate(0, 0) rotate(0); }
+}
+@keyframes composer-gb-lean {
+  0%, 100% { transform: rotate(0); }
+  18%, 76% { transform: rotate(-4deg); }
+}
+
+/* Look around: left, blink, right, back. */
+.composer-mascot-grok[data-action='lookaround'] .composer-gb-look { animation: composer-gb-around 2400ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-gb-around {
+  0% { transform: translate(0, 0) rotate(0); }
+  14%, 40% { transform: translate(-17px, 8px) rotate(17deg); }
+  56%, 80% { transform: translate(3px, -1px) rotate(0); }
+  100% { transform: translate(0, 0) rotate(0); }
+}
+
+/* Wobble: rocks on its base and settles. */
+.composer-mascot-grok[data-action='wobble'] .composer-gb-ball { animation: composer-gb-wobble 1300ms ease-in-out both; }
+@keyframes composer-gb-wobble {
+  0%, 100% { transform: rotate(0); }
+  22% { transform: rotate(-8deg); }
+  48% { transform: rotate(6deg); }
+  72% { transform: rotate(-3deg); }
+  88% { transform: rotate(1deg); }
+}
+
+/* Stretch: tall and squinting, then a squash back down. */
+.composer-mascot-grok[data-action='stretch'] .composer-gb-ball { animation: composer-gb-stretch 1900ms both; }
+@keyframes composer-gb-stretch {
+  0% { transform: scale(1, 1); animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1); }
+  34%, 62% { transform: scale(0.92, 1.13); animation-timing-function: cubic-bezier(0.5, 0, 0.7, 0.4); }
+  74% { transform: scale(1.07, 0.93); animation-timing-function: ease-out; }
+  86% { transform: scale(0.99, 1.01); }
+  100% { transform: scale(1, 1); }
+}
+
+/* Sink: ducks behind the composer, peeks left and right, pops back up. */
+.composer-mascot-grok[data-action='sink'] .composer-gb-ball { animation: composer-gb-sink 2600ms both; }
+.composer-mascot-grok[data-action='sink'] .composer-gb-look { animation: composer-gb-sink-look 2600ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-gb-sink {
+  0% { transform: translateY(0); animation-timing-function: cubic-bezier(0.5, 0, 0.6, 1); }
+  28%, 68% { transform: translateY(18px); animation-timing-function: cubic-bezier(0.3, 1.5, 0.45, 1); }
+  86%, 100% { transform: translateY(0); }
+}
+@keyframes composer-gb-sink-look {
+  0%, 28% { transform: translate(0, 0) rotate(0); }
+  34%, 44% { transform: translate(-10px, 3px) rotate(12deg); }
+  52%, 62% { transform: translate(2px, 0) rotate(0); }
+  70%, 100% { transform: translate(0, 0) rotate(0); }
+}
+
+/* Doze: droops, two slow breaths, z's drift up, then it startles awake. */
+.composer-mascot-grok[data-action='doze'] .composer-gb-ball { animation: composer-gb-doze 4600ms both; }
+.composer-mascot-grok[data-action='doze'] .composer-gb-look { animation: composer-gb-doze-look 4600ms ease-in-out both; }
+@keyframes composer-gb-doze {
+  0% { transform: translateY(0) scale(1, 1); animation-timing-function: ease-in-out; }
+  26% { transform: translateY(3px) scale(1.03, 0.97); animation-timing-function: ease-in-out; }
+  40% { transform: translateY(3px) scale(1.05, 0.95); animation-timing-function: ease-in-out; }
+  54% { transform: translateY(3px) scale(1.02, 0.98); animation-timing-function: ease-in-out; }
+  68% { transform: translateY(3px) scale(1.05, 0.95); animation-timing-function: ease-in-out; }
+  79% { transform: translateY(3px) scale(1.03, 0.97); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  84% { transform: translateY(-8px) scale(0.96, 1.05); animation-timing-function: cubic-bezier(0.5, 0, 0.75, 0.4); }
+  92% { transform: translateY(0) scale(1.05, 0.95); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes composer-gb-doze-look {
+  0%, 8% { transform: translate(0, 0) rotate(0); }
+  26%, 79% { transform: translate(-2px, 3px) rotate(8deg); }
+  84%, 100% { transform: translate(0, 0) rotate(0); }
+}
+.composer-gb-z {
+  fill: var(--gb-ink);
+  opacity: 0;
+  font-family: var(--mono, 'Geist Mono Variable', ui-monospace, monospace);
+  font-weight: 700;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: composer-gb-z 1400ms ease-out both;
+  animation-delay: calc(1200ms + var(--i) * 550ms);
+}
+@keyframes composer-gb-z {
+  0% { opacity: 0; transform: translate(-4px, 6px) scale(0.6); }
+  30% { opacity: 0.75; }
+  100% { opacity: 0; transform: translate(3px, -4px) scale(1); }
+}
+
+/* Stargaze: leans back, a star twinkles up and to the right, a little smile at it. */
+.composer-mascot-grok[data-action='stargaze'] .composer-gb-ball { animation: composer-gb-lean-back 2800ms ease-in-out both; }
+.composer-mascot-grok[data-action='stargaze'] .composer-gb-look { animation: composer-gb-up 2800ms ease-in-out both; }
+@keyframes composer-gb-lean-back {
+  0%, 100% { transform: rotate(0); }
+  20%, 84% { transform: rotate(4deg); }
+}
+@keyframes composer-gb-up {
+  0%, 100% { transform: translate(0, 0); }
+  18%, 86% { transform: translate(1.4px, -1.4px); }
+}
+.composer-gb-polaris {
+  fill: var(--gb-spark);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: composer-gb-polaris 2000ms ease-in-out 300ms both;
+}
+@keyframes composer-gb-polaris {
+  0% { opacity: 0; transform: scale(0.3) rotate(0); }
+  25% { opacity: 1; transform: scale(1.15) rotate(20deg); }
+  45% { transform: scale(0.85) rotate(30deg); }
+  65% { opacity: 1; transform: scale(1.05) rotate(40deg); }
+  100% { opacity: 0; transform: scale(0.4) rotate(60deg); }
+}
+
+/* ---------- click reactions ---------- */
+/* Hop: turns to look at you mid-air, blinks, looks away again. */
+.composer-mascot-grok[data-action='hop'] .composer-gb-ball { animation: composer-gb-hop 1500ms both; }
+.composer-mascot-grok[data-action='hop'] .composer-gb-look { animation: composer-gb-turn 1500ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-gb-hop {
+  0% { transform: translateY(0) scale(1, 1); animation-timing-function: ease-out; }
+  9% { transform: translateY(1px) scale(1.07, 0.93); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  26% { transform: translateY(-7px) scale(0.97, 1.04); animation-timing-function: ease-in-out; }
+  36% { transform: translateY(-7.5px) scale(1, 1); animation-timing-function: cubic-bezier(0.5, 0, 0.75, 0.4); }
+  48% { transform: translateY(0) scale(1.06, 0.94); animation-timing-function: ease-out; }
+  56%, 100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes composer-gb-turn {
+  0%, 14% { transform: translate(0, 0) rotate(0); }
+  30%, 80% { transform: translate(-7px, 9.5px) rotate(22deg); }
+  96%, 100% { transform: translate(0, 0) rotate(0); }
+}
+
+/* Spin: the face rolls off the left edge and comes back round from the right. */
+.composer-mascot-grok[data-action='spin'] .composer-gb-look { animation: composer-gb-spin 1300ms both; }
+.composer-mascot-grok[data-action='spin'] .composer-gb-ball { animation: composer-gb-spin-ball 1300ms ease-in-out both; }
+@keyframes composer-gb-spin {
+  0% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.5); }
+  42% { transform: translate(-36px, 4px); }
+  42.01% { transform: translate(36px, -4px); animation-timing-function: cubic-bezier(0.1, 0.5, 0.3, 1); }
+  100% { transform: translate(0, 0); }
+}
+@keyframes composer-gb-spin-ball {
+  0%, 100% { transform: scale(1, 1) rotate(0); }
+  10% { transform: scale(1.04, 0.96) rotate(0); }
+  45% { transform: scale(0.98, 1.02) rotate(-5deg); }
+  80% { transform: scale(1.02, 0.98) rotate(2deg); }
+}
+
+/* Squish: flattened against the composer, springs back, happy about it. */
+.composer-mascot-grok[data-action='squish'] .composer-gb-ball { animation: composer-gb-squish 1200ms both; }
+@keyframes composer-gb-squish {
+  0% { transform: scale(1, 1); animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1); }
+  12%, 32% { transform: scale(1.26, 0.64); animation-timing-function: cubic-bezier(0.3, 1.6, 0.4, 1); }
+  50% { transform: scale(0.92, 1.1); }
+  66% { transform: scale(1.05, 0.96); }
+  82% { transform: scale(0.99, 1.01); }
+  100% { transform: scale(1, 1); }
+}
+
+/* Surprise: round eyes on you, a jump, an exclamation mark. */
+.composer-mascot-grok[data-action='surprise'] .composer-gb-ball { animation: composer-gb-jump 1400ms both; }
+.composer-mascot-grok[data-action='surprise'] .composer-gb-look { animation: composer-gb-at-you 1400ms cubic-bezier(0.3, 0.7, 0.4, 1) both; }
+@keyframes composer-gb-jump {
+  0% { transform: translateY(0) scale(1, 1); animation-timing-function: ease-out; }
+  8% { transform: translateY(0) scale(1.06, 0.94); animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1); }
+  26% { transform: translateY(-10px) scale(0.95, 1.06); animation-timing-function: cubic-bezier(0.5, 0, 0.75, 0.4); }
+  44% { transform: translateY(0) scale(1.05, 0.95); animation-timing-function: ease-out; }
+  56%, 100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes composer-gb-at-you {
+  0% { transform: translate(0, 0) rotate(0); }
+  10%, 85% { transform: translate(-7px, 9.5px) rotate(22deg); }
+  100% { transform: translate(0, 0) rotate(0); }
+}
+.composer-gb-bang {
+  fill: var(--gb-ink);
+  font: 800 15px var(--sans, 'Figtree Variable', sans-serif);
+  text-anchor: middle;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: composer-gb-bang 1100ms cubic-bezier(0.3, 1.6, 0.45, 1) 60ms both;
+}
+@keyframes composer-gb-bang {
+  0% { opacity: 0; transform: scale(0.2) rotate(-20deg); }
+  25% { opacity: 1; transform: scale(1.15) rotate(6deg); }
+  40%, 80% { opacity: 1; transform: scale(1) rotate(0); }
+  100% { opacity: 0; transform: scale(0.9) rotate(0); }
+}
+
+/* Happy: ^^ eyes on you, two little bounces, sparkles. */
+.composer-mascot-grok[data-action='happy'] .composer-gb-ball { animation: composer-gb-bounce2 1500ms both; }
+.composer-mascot-grok[data-action='happy'] .composer-gb-look { animation: composer-gb-at-you 1500ms cubic-bezier(0.3, 0.7, 0.4, 1) both; }
+@keyframes composer-gb-bounce2 {
+  0% { transform: translateY(0) scale(1, 1); animation-timing-function: ease-out; }
+  14% { transform: translateY(-6px) scale(0.97, 1.03); animation-timing-function: ease-in; }
+  28% { transform: translateY(0) scale(1.05, 0.95); animation-timing-function: ease-out; }
+  42% { transform: translateY(-5px) scale(0.98, 1.02); animation-timing-function: ease-in; }
+  56% { transform: translateY(0) scale(1.04, 0.96); }
+  68%, 100% { transform: translateY(0) scale(1, 1); }
+}
+.composer-gb-spark {
+  fill: var(--gb-spark);
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: composer-gb-twinkle 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(120ms + var(--i) * 140ms);
+}
+@keyframes composer-gb-twinkle {
+  0% { opacity: 0; transform: scale(0.3); }
+  35% { opacity: 1; transform: scale(1.15); }
+  100% { opacity: 0; transform: scale(0.8); }
+}
+
+/* Dizzy (four quick clicks): x eyes, a big wobble, stars round its head. */
+.composer-mascot-grok[data-action='dizzy'] .composer-gb-ball { animation: composer-gb-dizzy 2200ms ease-in-out both; }
+.composer-mascot-grok[data-action='dizzy'] .composer-gb-look { animation: composer-gb-at-you 2200ms cubic-bezier(0.3, 0.7, 0.4, 1) both; }
+.composer-gb-dizzy-stars .composer-gb-spark {
+  animation-duration: 700ms;
+  animation-iteration-count: 2;
+  animation-delay: calc(var(--i) * 230ms);
+}
+@keyframes composer-gb-dizzy {
+  0%, 100% { transform: rotate(0); }
+  12% { transform: rotate(-11deg); }
+  28% { transform: rotate(9deg); }
+  44% { transform: rotate(-8deg); }
+  60% { transform: rotate(6deg); }
+  76% { transform: rotate(-3deg); }
+  90% { transform: rotate(1deg); }
+}
+
+/* Sulk (six quick clicks): a huff, then it sinks and glares over the edge before coming back. */
+.composer-mascot-grok[data-action='sulk'] .composer-gb-ball { animation: composer-gb-sulk 3600ms both; }
+.composer-mascot-grok[data-action='sulk'] .composer-gb-look { animation: composer-gb-glare 3600ms cubic-bezier(0.3, 0.7, 0.4, 1) both; }
+@keyframes composer-gb-sulk {
+  0% { transform: translateY(0) scale(1, 1); animation-timing-function: ease-out; }
+  8% { transform: translateY(0) scale(1.04, 0.96); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  28%, 78% { transform: translateY(16px) scale(1, 1); animation-timing-function: cubic-bezier(0.3, 1.3, 0.45, 1); }
+  94%, 100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes composer-gb-glare {
+  0% { transform: translate(0, 0) rotate(0); }
+  10%, 88% { transform: translate(-7px, 2px) rotate(16deg); }
+  100% { transform: translate(0, 0) rotate(0); }
+}
+.composer-mascot-grok[data-reduced='1'] * {
+  animation: none !important;
+}
 .composer-mascot path:not([fill-opacity='0']) {
   pointer-events: auto;
 }
@@ -323,7 +694,8 @@
   .composer-mascot-player > svg {
     animation: none;
   }
-  .composer-mascot-minimax * {
+  .composer-mascot-minimax *,
+  .composer-mascot-grok * {
     animation: none !important;
   }
 }

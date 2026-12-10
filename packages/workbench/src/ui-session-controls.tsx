@@ -237,13 +237,15 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
     return !!result;
   };
 
-  // Claude/Antigravity/MiniMax surface plan mode in the permission/mode trigger and Claude
+  // Claude/Antigravity/MiniMax/ZCode/Grok surface plan mode in the permission/mode trigger and Claude
   // modes (fast/output-style/advisor) inside the model menu trigger. Keep a compact
   // toolbar pill only when another provider enters plan mode without a native slot.
   const planShownInPermissionTrigger =
     c.agent_profile?.provider === 'claude' ||
     c.agent_profile?.provider === 'antigravity' ||
-    c.agent_profile?.provider === 'minimax';
+    c.agent_profile?.provider === 'minimax' ||
+    c.agent_profile?.provider === 'zcode' ||
+    c.agent_profile?.provider === 'grok';
   const modeIndicator =
     workMode === 'plan' && !planShownInPermissionTrigger ? (
       <span className="session-mode-pill">

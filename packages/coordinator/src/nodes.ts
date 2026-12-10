@@ -53,6 +53,8 @@ const nodeBaseSchema = z
     remote_codex: remotePath.optional(),
     remote_dsh: remotePath.optional(),
     remote_minimax: remotePath.optional(),
+    remote_zcode: remotePath.optional(),
+    remote_grok: remotePath.optional(),
   })
   .strict();
 const validateNodePlatform = (config: z.infer<typeof nodeBaseSchema>, ctx: z.RefinementCtx) => {
@@ -64,7 +66,7 @@ const validateNodePlatform = (config: z.infer<typeof nodeBaseSchema>, ctx: z.Ref
   }
   if (windows && config.execution_user && config.execution_user !== config.username)
     ctx.addIssue({ code: 'custom', path: ['execution_user'], message: 'Windows nodes use the SSH login account as execution user.' });
-  for (const field of ['remote_root', 'remote_node', 'remote_claude', 'remote_codex', 'remote_dsh', 'remote_minimax'] as const) {
+  for (const field of ['remote_root', 'remote_node', 'remote_claude', 'remote_codex', 'remote_dsh', 'remote_minimax', 'remote_zcode', 'remote_grok'] as const) {
     if (config[field] !== undefined && !(windows ? windowsPath(config[field]!) : posixPath(config[field]!)))
       ctx.addIssue({ code: 'custom', path: [field], message: windows ? 'Expected an absolute Windows path.' : 'Expected an absolute POSIX path.' });
   }
@@ -128,9 +130,9 @@ export function sameNodeRuntimeIgnoringHostKey(
 ) {
   const runtime = (config: NodeConfig) => {
     const { id, name, private_key_file, host_key_sha256: _hostKey, ...value } = config;
-    if (provider && ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].includes(provider)) {
-      for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
-        if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
+    if (provider && ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(provider)) {
+      for (const candidate of ['codex', 'claude', 'dsh', 'minimax', 'zcode', 'grok'])
+        if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok'];
     }
     return definedEntries(value);
   };
@@ -145,16 +147,16 @@ export function sameNodeRuntimeForProvider(
   options?: { allowHostKeyRotation?: boolean },
 ) {
   if (options?.allowHostKeyRotation) {
-    return ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].includes(provider) &&
+    return ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(provider) &&
       sameNodeRuntimeIgnoringHostKey(previous, current, provider);
   }
   const runtime = (config: NodeConfig) => {
     const { id, name, private_key_file, ...value } = config;
-    for (const candidate of ['codex', 'claude', 'dsh', 'minimax'])
-      if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax'];
+    for (const candidate of ['codex', 'claude', 'dsh', 'minimax', 'zcode', 'grok'])
+      if (candidate !== provider) delete value[('remote_' + candidate) as 'remote_codex' | 'remote_claude' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok'];
     return definedEntries(value);
   };
-  return ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].includes(provider) &&
+  return ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(provider) &&
     previous.id === current.id && canonical(runtime(previous)) === canonical(runtime(current));
 }
 
@@ -599,7 +601,7 @@ export class Nodes {
           runtimeChanged &&
           this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='agent_sessions'").get()
         ) {
-          const unaffected = ['codex', 'claude', 'dsh', 'antigravity', 'minimax'].filter(provider =>
+          const unaffected = ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].filter(provider =>
             sameNodeRuntimeForProvider(previous, next, provider));
           this.db.prepare(
             'INSERT OR IGNORE INTO node_grant_revocations SELECT project_id,grant_id FROM agent_sessions WHERE node_id=?' +

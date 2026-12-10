@@ -84,6 +84,12 @@ export function clampSwarmNativeControls(
     if (provider === 'minimax') {
       return { provider: 'minimax', permission_mode: 'read_only' };
     }
+    if (provider === 'zcode') {
+      return { provider: 'zcode', permission_mode: 'read_only' };
+    }
+    if (provider === 'grok') {
+      return { provider: 'grok', permission_mode: 'read_only' };
+    }
     return { provider: 'antigravity', permission_mode: 'read_only' };
   }
   if (swarm.worktree_jailed_writes) {
@@ -105,6 +111,12 @@ export function clampSwarmNativeControls(
     }
     if (provider === 'minimax') {
       return { provider: 'minimax', permission_mode: 'read_only' };
+    }
+    if (provider === 'zcode') {
+      return { provider: 'zcode', permission_mode: 'read_only' };
+    }
+    if (provider === 'grok') {
+      return { provider: 'grok', permission_mode: 'read_only' };
     }
   }
   return controls;
@@ -226,6 +238,43 @@ export function minimaxSwarmPolicyContext(
     : swarm.depth < 2
       ? 'Do not use native MiniMax subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
       : 'Do not use native MiniMax subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+  const unattendedLine = swarm.unattended
+    ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
+    : '';
+  const worktreeLine = swarm.worktree_jailed_writes
+    ? ' All file edits and commands must execute via Crossnode MCP tools inside the assigned isolated worktree.'
+    : '';
+  return (
+    '\n\n[Crossnode subagent policy]\n' +
+    JSON.stringify({
+      mode: 'swarm',
+      role: swarm.role,
+      depth: swarm.depth,
+      unattended: swarm.unattended,
+      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+    }) +
+    '\n' +
+    roleLine +
+    unattendedLine +
+    worktreeLine
+  );
+}
+
+export function zcodeSwarmPolicyContext(
+  swarm: SwarmRuntimeControls,
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
+): string {
+  const isCoordinator = swarm.role === 'coordinator';
+  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
+    ? 'off'
+    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
+      ? subagentPolicy
+      : 'balanced';
+  const roleLine = isCoordinator
+    ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
+    : swarm.depth < 2
+      ? 'Do not use native ZCode subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+      : 'Do not use native ZCode subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';

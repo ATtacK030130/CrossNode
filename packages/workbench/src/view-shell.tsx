@@ -43,7 +43,6 @@ import {
   bumpSubagentSignal,
   bumpSwarmSignal,
   bumpSystemSignal,
-  setLastProjectKindSignal,
   toast,
   useEventCallback,
   useStore,
@@ -87,6 +86,8 @@ export interface AppState {
   projectLifecycle?: ProjectLifecycle;
   pending: Data<'pending.summary'> | undefined;
   reloadPending: () => void;
+  refreshProjectEvents: (projectId: string, kind?: string) => void;
+  onProjectEvent: (projectId: string, event: StreamEvent) => void;
   /** Increments whenever the project event stream delivers something. */
   projectTick: number;
   lastProjectKind: string | null;
@@ -423,13 +424,36 @@ export function App() {
     return scratch.id;
   });
 
-  activeProjectIdRef.current = project?.open ? project.id : null;
-  const lastProjectKindRef = useRef<string | null>(null);
-  const bumpProject = useCoalesced(() => {
-    bumpProjectSignal(activeProjectIdRef.current, lastProjectKindRef.current);
+  const projectId = project?.open ? project.id : null;
+  activeProjectIdRef.current = projectId;
+  const projectRefreshes = useRef(new Map<string, string | undefined>());
+  const flushProjectRefreshes = useCoalesced(() => {
+    for (const [id, kind] of projectRefreshes.current) bumpProjectSignal(id, kind);
+    projectRefreshes.current.clear();
     pending.reload();
     unreadCounts.reload();
   }, 300);
+  const refreshProjectEvents = useCallback((id: string, kind?: string) => {
+    // Use the stream's project, not whichever pane is focused when the batch flushes.
+    projectRefreshes.current.set(id, kind ?? projectRefreshes.current.get(id));
+    flushProjectRefreshes();
+  }, [flushProjectRefreshes]);
+  const onProjectEvent = useCallback((id: string, event: StreamEvent) => {
+    if (event.kind === 'subagent.updated') {
+      bumpSubagentSignal(event.payload);
+      return;
+    }
+    if (event.kind.startsWith('memory.')) {
+      bumpMemorySignal();
+      return;
+    }
+    if (event.kind.startsWith('swarm.')) {
+      bumpSwarmSignal(event.payload);
+      // Board/overview chatter doesn't change sidebar working/attention state.
+      if (!SWARM_SIDEBAR_SYNC_EVENTS.has(event.kind)) return;
+    }
+    refreshProjectEvents(id, event.kind);
+  }, [refreshProjectEvents]);
   const unreadByProject = useMemo(
     () =>
       Object.fromEntries(
@@ -514,46 +538,18 @@ export function App() {
       window.removeEventListener('crossnode:preferences-changed', refreshPreferences);
     };
   }, [reloadUnreadCounts, reloadLastPosition]);
-  const projectId = project?.open ? project.id : null;
   const projectStream = useEventStream<StreamEvent>(
     projectId ? 'project:' + projectId : null,
     (after, signal, onOpen, options) => client.events(projectId ?? '', after, signal, onOpen, options),
-    (event) => {
-      if (event.kind === 'subagent.updated') {
-        bumpSubagentSignal(event.payload);
-        return;
-      }
-      if (event.kind.startsWith('memory.')) {
-        bumpMemorySignal();
-        return;
-      }
-      // Swarm board/overview churn is frequent; Swarm views always listen to it,
-      // while lifecycle & member-activity transitions also refresh the sidebar list.
-      if (event.kind.startsWith('swarm.')) {
-        bumpSwarmSignal(event.payload);
-        if (SWARM_SIDEBAR_SYNC_EVENTS.has(event.kind)) {
-          lastProjectKindRef.current = event.kind;
-          setLastProjectKindSignal(event.kind);
-          bumpProject();
-        }
-        return;
-      }
-      lastProjectKindRef.current = event.kind;
-      setLastProjectKindSignal(event.kind);
-      bumpProject();
-    },
-    (reconnected) => { if (reconnected) bumpProject(); },
-    () => {
-      lastProjectKindRef.current = 'stream.reset';
-      setLastProjectKindSignal('stream.reset');
-      bumpProject();
-    },
+    (event) => { if (projectId) onProjectEvent(projectId, event); },
+    (reconnected) => { if (projectId && reconnected) refreshProjectEvents(projectId); },
+    () => { if (projectId) refreshProjectEvents(projectId, 'stream.reset'); },
   );
 
   // Snapshot polling remains available while streams wait for a shared transport slot.
   useVisiblePoll(() => {
     if (system.status !== 'live') refreshSystem();
-    if (projectId && projectStream.status !== 'live') bumpProject();
+    if (projectId && projectStream.status !== 'live') refreshProjectEvents(projectId);
   }, 5000);
 
   // Alt+1…9, Alt+0 jump between sections; Ctrl/Cmd+Shift+F opens global history search.
@@ -587,6 +583,8 @@ export function App() {
       projectLifecycle: navigationMemory.lifecycle,
       pending: pending.data,
       reloadPending: pending.reload,
+      refreshProjectEvents,
+      onProjectEvent,
       // High-frequency SSE ticks live in workbenchLiveStore (useProjectTick / useSystemTick)
       // so SSE broadcasts never re-render the entire AppContext consumer tree.
       projectTick: 0,
@@ -612,6 +610,8 @@ export function App() {
       navigationMemory.lifecycle,
       pending.data,
       pending.reload,
+      refreshProjectEvents,
+      onProjectEvent,
       projectStream.status,
       theme,
       setTheme,

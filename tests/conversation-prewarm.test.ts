@@ -355,3 +355,182 @@ for(const fault of ['lease','command','hash','native'] as const)test('stop ident
   await ready;abort.abort();await assert.rejects(sent);
   assert(!f.collected.some(event=>event.method==='crossnode/runtimeContextRetained'));
 });
+
+test('local non-Claude prewarm (codex, antigravity, grok, minimax) works for fresh and idle-resume and matches local runOwned binding', async t => {
+  const f = await fixture(t);
+  const localHost: any = { ...f.host, files: { root: f.host.config.state_dir } };
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
+    const localProfile: any = {
+      provider,
+      node_id: 'local',
+      runtime_hash: `${provider}-local-hash`,
+      runtime: { web_search: 'disabled', environment_keys: [] },
+      executable: process.execPath,
+      executable_args: [],
+    };
+    const startsBefore = f.starts.length;
+    await f.pool.prepareFreshConversation({
+      conversationId: `chat-${provider}`,
+      host: localHost,
+      profile: localProfile,
+      mode: 'resume',
+      valid: () => true,
+    });
+    assert.equal(f.starts.length, startsBefore + 1, `${provider} local prewarm should start a worker`);
+    const started = f.starts[f.starts.length - 1];
+    assert.equal(started.durable, false);
+    assert.equal(started.prewarm?.input.provider, provider);
+    assert.equal(started.prewarm?.input.mcp_config, undefined);
+
+    // Claude rejects resume mode; codex/antigravity/grok accept it and reuse the exact same worker on send.
+    const reserved = f.pool.freshConversationDirectory(`chat-${provider}`, localProfile, undefined, 'resume');
+    assert.ok(reserved, `${provider} should reserve prewarmed directory for resume`);
+    assert.equal(reserved, started.directory);
+
+    const turnId = `turn-${provider}`;
+    await fs.writeFile(path.join(f.host.config.state_dir, 'capabilities', `${turnId}.token`), `grant-${provider}`);
+    await f.pool.run({
+      conversationId: `chat-${provider}`,
+      args: { id: turnId, provider, node_id: 'local', grant_id: turnId },
+      host: localHost,
+      profile: localProfile,
+      directory: reserved,
+      prompt: `hello-${provider}`,
+      images: [],
+      resume: `native-${provider}-session`,
+      signal: new AbortController().signal,
+      confirmedStop: () => false,
+      onDispatch: () => {},
+      collect: () => {},
+    } as any);
+    assert.equal(f.starts.length, startsBefore + 1, `${provider} local runOwned must reuse the prewarmed entry without restarting`);
+    assert.equal(f.pool.hasAliveResident(`chat-${provider}`), true);
+
+    // Once a live resident exists, another resume prewarm must be a no-op.
+    await f.pool.prepareFreshConversation({
+      conversationId: `chat-${provider}`,
+      host: localHost,
+      profile: localProfile,
+      mode: 'resume',
+      valid: () => true,
+    });
+    assert.equal(f.starts.length, startsBefore + 1);
+  }
+});
+
+test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-resume while skipping active residents', async () => {
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
+    const profile = {
+      ...agentProfileSchema.parse({
+        id: `profile-${provider}`,
+        name: provider,
+        provider,
+        node_id: 'local',
+        executable: process.execPath,
+      }),
+      revision: 1,
+      created_at: 'now',
+      updated_at: 'now',
+      archived_at: null,
+    };
+    const calls: any[] = [];
+    let residentAlive = false;
+    let current: any = {
+      id: `chat-${provider}`,
+      project_id: 'project',
+      agent_profile_id: profile.id,
+      expected_profile_revision: 1,
+      revision: 1,
+      turn_count: 2,
+      last_session_id: 'prev-session',
+      active_session_id: null,
+      archived: false,
+      deleted: false,
+      forked: false,
+      native_fork_pending: false,
+      settings: {},
+      runtime_options: {},
+    };
+    const fake: any = {
+      closing: false,
+      recordClaudePrewarm: () => {},
+      agentProfiles: { get: () => profile },
+      conversations: { get: () => current },
+      open: async () => ({ closed: false, files: { root: process.cwd() } }),
+      nodes: { live: new Map(), config: () => null },
+      sessions: {
+        conversationRuntimes: {
+          hasAliveResident: () => residentAlive,
+          prepareFreshConversation: async (input: any) => { calls.push(input); },
+        },
+      },
+    };
+    const prepare = (Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
+    await prepare(current, 'selected');
+    assert.equal(calls.length, 1, `${provider} idle resumed conversation should prewarm locally`);
+    assert.equal(calls[0].mode, 'resume');
+    assert.equal(calls[0].valid(), true);
+
+    residentAlive = true;
+    assert.equal(calls[0].valid(), false);
+    await prepare(current, 'selected');
+    assert.equal(calls.length, 1, `${provider} must skip prewarm when a live resident already exists`);
+  }
+});
+
+test('remote non-Claude prewarm sets native_cwd to the runtime directory matching dispatched command input', async t => {
+  const f = await fixture(t);
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
+    const remoteProfile: any = {
+      provider,
+      node_id: 'server',
+      runtime_hash: `${provider}-remote-hash`,
+      runtime: { web_search: 'disabled', environment_keys: [] },
+      executable: `/usr/bin/${provider}`,
+      executable_args: [],
+    };
+    const startsBefore = f.starts.length;
+    const cmdsBefore = f.commands.length;
+    await f.pool.prepareFreshConversation({
+      conversationId: `remote-${provider}`,
+      host: f.host,
+      profile: remoteProfile,
+      mode: 'fresh',
+      valid: () => true,
+    });
+    assert.equal(f.starts.length, startsBefore + 1);
+    const started = f.starts[f.starts.length - 1];
+    assert.equal(started.durable, true);
+    assert.equal(
+      started.prewarm?.input.native_cwd,
+      started.directory,
+      `${provider} remote prewarm native_cwd must match entry.directory`,
+    );
+
+    const reserved = f.pool.freshConversationDirectory(`remote-${provider}`, remoteProfile, undefined, 'fresh');
+    assert.equal(reserved, started.directory);
+
+    const turnId = `remote-turn-${provider}`;
+    await fs.writeFile(path.join(f.host.config.state_dir, 'capabilities', `${turnId}.token`), `grant-${provider}`);
+    await f.pool.run({
+      conversationId: `remote-${provider}`,
+      args: { id: turnId, provider, node_id: 'server', grant_id: turnId },
+      host: f.host,
+      profile: remoteProfile,
+      directory: reserved!,
+      prompt: `hello-remote-${provider}`,
+      images: [],
+      signal: new AbortController().signal,
+      confirmedStop: () => false,
+      onDispatch: () => {},
+      collect: () => {},
+    } as any);
+    assert.equal(f.starts.length, startsBefore + 1, `${provider} remote send must reuse prewarmed entry`);
+    assert.equal(f.commands.length, cmdsBefore + 1);
+    assert.equal(
+      f.commands[f.commands.length - 1].input.native_cwd,
+      started.prewarm?.input.native_cwd,
+      `${provider} dispatched native_cwd must equal prewarm native_cwd to avoid configuration_changed miss`,
+    );
+  }
+});

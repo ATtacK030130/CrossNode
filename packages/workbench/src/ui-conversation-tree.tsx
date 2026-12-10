@@ -23,6 +23,7 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   isPriority,
   menuOpenId,
   onOpenMenu,
+  onOpenInSplit,
   children,
 }: {
   entries: T[];
@@ -35,6 +36,7 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   isPriority?: (entry: T) => boolean;
   menuOpenId?: string | null;
   onOpenMenu?: (entry: T, origin: HTMLButtonElement) => void;
+  onOpenInSplit?: (entry: T) => void;
   children: (entry: T) => ReactElement<HTMLAttributes<HTMLElement>>;
 }) {
   useLocale();
@@ -111,6 +113,7 @@ export function ConversationTree<T extends ConversationTreeEntry>({
       className="chat-tree-row"
       data-has-children={node.children.length ? '1' : undefined}
       data-has-menu={onOpenMenu ? '1' : undefined}
+      data-has-split={onOpenInSplit ? '1' : undefined}
       data-selected={selectedId === node.entry.id ? '1' : undefined}
       data-menu-open={menuOpenId === node.entry.id ? '1' : undefined}
       style={depth ? { paddingInlineStart: depth * 14 } : undefined}>
@@ -126,13 +129,23 @@ export function ConversationTree<T extends ConversationTreeEntry>({
           ...{ 'data-conversation-id': node.entry.id },
         })}
       </div>
-      {node.children.length || onOpenMenu ? (
+      {node.children.length || onOpenMenu || onOpenInSplit ? (
         <div className="chat-row-actions">
           {node.children.length ? <button type="button" className="chat-tree-toggle"
             aria-label={(collapsed.has(node.entry.id) ? tr('展开分支：', 'Expand branches: ') : tr('收起分支：', 'Collapse branches: ')) + (node.entry.value.title ?? '')}
             aria-expanded={!collapsed.has(node.entry.id)}
             onClick={() => toggle(node.entry.id)}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d={collapsed.has(node.entry.id) ? 'm6 4 4 4-4 4' : 'm4 6 4 4 4-4'} /></svg>
+          </button> : null}
+          {onOpenInSplit ? <button type="button" className="chat-row-split-btn"
+            tabIndex={-1}
+            aria-label={tr('在分屏中打开：', 'Open in split pane: ') + (node.entry.value.title ?? '')}
+            title={tr('在分屏中打开', 'Open in split pane')}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenInSplit(node.entry);
+            }}>
+            <Icon name="split" size={13} />
           </button> : null}
           {onOpenMenu ? <button type="button" className="chat-row-more"
             aria-label={tr('会话操作：', 'Conversation actions: ') + (node.entry.value.title ?? '')}

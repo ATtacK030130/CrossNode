@@ -1,0 +1,775 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {
+  createZcodeRuntime,
+  type ZcodeRuntimeOptions,
+} from '../packages/agent-host/src/zcode-runtime.ts';
+import { normalizeZcodeEvent } from '../packages/agent-host/src/zcode-events.ts';
+import {
+  classifyZcodeRpcError,
+  classifyZcodeText,
+} from '../packages/agent-host/src/zcode-diagnostics.ts';
+import {
+  assistantOutputView,
+  projectAssistantOutput,
+  type AssistantOutputProjection,
+} from '../packages/coordinator/src/assistant-output.ts';
+import type { DashboardUpdate } from '../packages/contracts/src/dashboard.ts';
+
+const fakeZcodeAppServer = `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const logPath = process.env.ZCODE_LOG;
+const scenario = process.env.ZCODE_SCENARIO || 'stream-and-tools';
+const record = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+// ZCode Protocol V4 strictly omits "jsonrpc" on all frames.
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
+
+let sessionId = 'zc-sess-1';
+let currentMode = 'build';
+let currentThoughtLevel = 'high';
+let currentModel = { providerId: 'account:zai-individual-coding-plan', modelId: 'GLM-5.4' };
+let activeTurn = false;
+
+const sessionEvent = (type, payload) =>
+  send({
+    method: 'session/event',
+    params: {
+      sessionId,
+      event: { sessionId, type, payload },
+    },
+  });
+
+const snapshotPayload = () => ({
+  session: { sessionId, title: null },
+  settings: {
+    mode: { current: currentMode },
+    thoughtLevel: currentThoughtLevel,
+    model: {
+      current: currentModel,
+      available: [
+        {
+          providerId: 'account:zai-individual-coding-plan',
+          providerName: 'Z.AI Coding Plan',
+          modelId: 'GLM-5.4',
+          label: 'GLM 5.4',
+          reasoningLevels: [
+            { value: 'low', label: 'Low' },
+            { value: 'medium', label: 'Medium' },
+            { value: 'high', label: 'High' },
+          ],
+          defaultReasoningLevel: 'high',
+        },
+      ],
+    },
+  },
+});
+
+record({
+  boot: true,
+  argv: process.argv.slice(2),
+  dataBaseDir: process.env.ZCODE_DATA_BASE_DIR ?? null,
+});
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('close', () => {
+  record({ eof: true });
+  process.exit(0);
+});
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const f = JSON.parse(line);
+  if ('jsonrpc' in f) {
+    record({ protocolViolation: 'jsonrpc_present', frame: f });
+    process.stderr.write('PROTOCOL VIOLATION: incoming frame must not have jsonrpc property\\n');
+    process.exit(99);
+  }
+  record({ rx: f });
+
+  // Client -> Server requests
+  if (typeof f.method === 'string') {
+    if (f.method === 'runtime/capabilities') {
+      send({
+        id: f.id,
+        result: {
+          protocolVersion: 4,
+          capabilities: { compact: true, fork: true, mcpServers: true },
+        },
+      });
+      return;
+    }
+
+    if (f.method === 'provider/updateAccountConfig') {
+      send({ id: f.id, result: { applied: true } });
+      return;
+    }
+
+    if (f.method === 'session/create') {
+      if (scenario === 'auth-error') {
+        send({
+          id: f.id,
+          error: { code: -32000, message: 'Authentication required for ZCode session' },
+        });
+        return;
+      }
+      if (typeof f.params?.mode === 'string') currentMode = f.params.mode;
+      if (typeof f.params?.thoughtLevel === 'string') currentThoughtLevel = f.params.thoughtLevel;
+      send({ id: f.id, result: snapshotPayload() });
+      return;
+    }
+
+    if (f.method === 'session/subscribe') {
+      send({ id: f.id, result: { subscribed: true } });
+      return;
+    }
+
+    if (f.method === 'session/setModel') {
+      if (f.params?.model) currentModel = f.params.model;
+      send({ id: f.id, result: snapshotPayload() });
+      return;
+    }
+
+    if (f.method === 'session/setThoughtLevel') {
+      if (typeof f.params?.thoughtLevel === 'string') currentThoughtLevel = f.params.thoughtLevel;
+      send({ id: f.id, result: snapshotPayload() });
+      return;
+    }
+
+    if (f.method === 'session/setMode') {
+      if (typeof f.params?.mode === 'string') currentMode = f.params.mode;
+      send({ id: f.id, result: snapshotPayload() });
+      return;
+    }
+
+    if (f.method === 'session/compact') {
+      send({
+        id: f.id,
+        result: {
+          compact: { state: 'completed' },
+          snapshot: snapshotPayload(),
+        },
+      });
+      return;
+    }
+
+    if (f.method === 'session/stop') {
+      send({ id: f.id, result: { stopped: true } });
+      if (activeTurn) {
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'cancelled' });
+      }
+      return;
+    }
+
+    if (f.method === 'session/close') {
+      send({ id: f.id, result: { closed: true } });
+      return;
+    }
+
+    if (f.method === 'session/send') {
+      if (scenario === 'rate-limited') {
+        send({
+          id: f.id,
+          error: {
+            code: -32099,
+            message: 'Upstream returned [1113] insufficient balance (HTTP 429)',
+          },
+        });
+        return;
+      }
+
+      if (scenario === 'auth-send-error') {
+        send({
+          id: f.id,
+          error: { code: -32000, message: 'Token expired' },
+        });
+        return;
+      }
+
+      send({ id: f.id, result: { accepted: true, inputId: f.params?.inputId ?? null } });
+      activeTurn = true;
+
+      if (scenario === 'stream-and-tools') {
+        sessionEvent('model.streaming', { kind: 'reasoning_delta', delta: 'analyzing request' });
+        sessionEvent('model.streaming', { kind: 'text_delta', delta: 'Checking workspace.' });
+        sessionEvent('tool.updated', {
+          kind: 'scheduled',
+          toolCallId: 'tc-zc-1',
+          toolName: 'mcp__crossnode__files_read',
+          input: { path: 'README.md' },
+        });
+        sessionEvent('tool.updated', {
+          kind: 'started',
+          toolCallId: 'tc-zc-1',
+        });
+        sessionEvent('tool.updated', {
+          kind: 'result',
+          toolCallId: 'tc-zc-1',
+          result: { ok: true, lines: 12 },
+        });
+        sessionEvent('model.streaming', { kind: 'text_delta', delta: 'Hello ' });
+        sessionEvent('model.streaming', {
+          kind: 'text_delta',
+          delta: 'from ZCode: ' + (f.params?.content ?? ''),
+        });
+        sessionEvent('session.titleUpdated', { title: 'ZCode Stream Title' });
+        sessionEvent('model_request_completed', {
+          usage: { inputTokens: 150, outputTokens: 40, totalTokens: 190 },
+          contextWindow: 200000,
+        });
+        activeTurn = false;
+        sessionEvent('turn.completed', {
+          resultType: 'success',
+          usage: { inputTokens: 150, outputTokens: 40, totalTokens: 190 },
+        });
+        return;
+      }
+
+      if (scenario === 'reverse-rpcs') {
+        send({
+          id: 'rev-prefs',
+          method: 'session/requestRuntimePreferences',
+          params: { sessionId },
+        });
+        return;
+      }
+
+      if (scenario === 'reverse-perm-broker') {
+        send({
+          id: 'rev-headers-missing',
+          method: 'interaction/requestProviderRuntimeHeaders',
+          params: { sessionId, providerId: 'account:zai-individual-coding-plan' },
+        });
+        return;
+      }
+
+      if (scenario === 'cancel') {
+        sessionEvent('model.streaming', { kind: 'reasoning_delta', delta: 'working...' });
+        return;
+      }
+
+      if (scenario === 'turn-failed-rate-limit') {
+        activeTurn = false;
+        sessionEvent('turn.failed', {
+          error: { code: 'UPSTREAM', message: 'Quota exceeded [1113] HTTP 429' },
+        });
+        return;
+      }
+    }
+    return;
+  }
+
+  // Client -> Server responses to reverse RPCs
+  record({ reverseReply: { id: f.id, result: f.result ?? null, error: f.error ?? null } });
+
+  if (f.id === 'rev-prefs') {
+    send({
+      id: 'rev-lang',
+      method: 'session/readReplyLanguage',
+      params: { sessionId },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-lang') {
+    send({
+      id: 'rev-headers',
+      method: 'interaction/requestProviderRuntimeHeaders',
+      params: { sessionId, providerId: 'account:zai-individual-coding-plan' },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-headers') {
+    send({
+      id: 'rev-perm-bridge',
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId,
+        toolCallId: 'tc-bridge-1',
+        toolName: 'mcp__crossnode__files_read',
+        input: { paths: ['a.ts'] },
+      },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-perm-bridge') {
+    send({
+      id: 'rev-perm-readonly',
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId,
+        toolCallId: 'tc-bash-1',
+        toolName: 'Bash',
+        input: { command: 'rm -rf /tmp/never' },
+      },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-perm-readonly') {
+    send({
+      id: 'rev-user-input',
+      method: 'interaction/requestUserInput',
+      params: {
+        sessionId,
+        toolCallId: 'tc-ask-1',
+        toolName: 'AskUserQuestion',
+        questions: [
+          {
+            id: 'env',
+            header: 'Environment',
+            question: 'Which environment should we deploy?',
+            options: [
+              { label: 'Staging', description: 'Pre-production cluster' },
+              { label: 'Production', description: 'Live cluster' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-user-input') {
+    sessionEvent('model.streaming', { kind: 'text_delta', delta: 'reverse-rpc-complete' });
+    activeTurn = false;
+    sessionEvent('turn.completed', { resultType: 'success' });
+    return;
+  }
+
+  if (f.id === 'rev-headers-missing') {
+    send({
+      id: 'rev-broker-allow',
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId,
+        toolCallId: 'tc-edit-1',
+        toolName: 'Edit',
+        input: { file: 'src/app.ts' },
+      },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-broker-allow') {
+    send({
+      id: 'rev-broker-deny',
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId,
+        toolCallId: 'tc-bash-2',
+        toolName: 'Bash',
+        input: { command: 'shutdown now' },
+      },
+    });
+    return;
+  }
+
+  if (f.id === 'rev-broker-deny') {
+    sessionEvent('model.streaming', { kind: 'text_delta', delta: 'broker-complete' });
+    activeTurn = false;
+    sessionEvent('turn.completed', { resultType: 'success' });
+    return;
+  }
+});
+`;
+
+async function setupFixture(
+  t: TestContext,
+  scenario = 'stream-and-tools',
+  extra: Partial<ZcodeRuntimeOptions> = {},
+  env: Record<string, string> = {},
+) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-zcode-runtime-'));
+  const script = path.join(dir, 'fake-zcode-app-server.mjs');
+  const log = path.join(dir, 'wire.jsonl');
+  const mcpConfigPath = path.join(dir, 'mcp-config.json');
+  await fs.writeFile(script, fakeZcodeAppServer, 'utf8');
+  await fs.writeFile(
+    mcpConfigPath,
+    JSON.stringify({
+      mcpServers: {
+        crossnode: {
+          command: process.execPath,
+          args: ['bridge.mjs'],
+          env: { CROSSNODE_TOKEN: 'redacted-test' },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  let runtime: Awaited<ReturnType<typeof createZcodeRuntime>> | undefined;
+  t.after(async () => {
+    await runtime?.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  });
+
+  const options: ZcodeRuntimeOptions = {
+    executable: process.execPath,
+    executableArgs: [script],
+    cwd: dir,
+    mcpConfig: mcpConfigPath,
+    env: {
+      ...process.env,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: '',
+      ZCODE_API_KEY: '',
+      ZAI_API_KEY: '',
+      BIGMODEL_API_KEY: '',
+      ZHIPU_API_KEY: '',
+      ...env,
+      ZCODE_SCENARIO: scenario,
+      ZCODE_LOG: log,
+    },
+    nativeConfig: { kind: 'zcode', data_dir: path.join(dir, 'zcode-data') },
+    ...extra,
+  };
+
+  return {
+    dir,
+    create: async () => (runtime = await createZcodeRuntime(options)),
+    wire: async (): Promise<Record<string, any>[]> =>
+      (await fs.readFile(log, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((row) => JSON.parse(row)),
+  };
+}
+
+test('ZCode app-server handshake omits jsonrpc, passes user-scoped mcpServers and read_only toolDenylist, and streams deltas + tools into projectAssistantOutput', async (t) => {
+  const dashboards: DashboardUpdate[] = [];
+  const emitted: Record<string, any>[] = [];
+  const f = await setupFixture(t, 'stream-and-tools', {
+    nativeControls: { provider: 'zcode', permission_mode: 'read_only' },
+    onDashboard: (u) => dashboards.push(u),
+  });
+  const runtime = await f.create();
+
+  assert.equal(runtime.alive, true);
+  assert.equal(runtime.sessionId, 'zc-sess-1');
+
+  const result = await runtime.prompt({
+    prompt: 'hello zcode',
+    nativeControls: { provider: 'zcode', permission_mode: 'read_only' },
+    signal: new AbortController().signal,
+    emit: (ev) => emitted.push(ev as Record<string, any>),
+  });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.reusable, true);
+
+  const wire = await f.wire();
+  assert.ok(
+    wire.every((row) => !row.protocolViolation),
+    'no incoming frame may carry a jsonrpc property',
+  );
+  const rxFrames = wire.filter((row) => row.rx).map((row) => row.rx);
+  assert.ok(rxFrames.length >= 4);
+  assert.ok(
+    rxFrames.every((frame) => !('jsonrpc' in frame)),
+    'every ZCode Protocol V4 request must omit jsonrpc',
+  );
+
+  const boot = wire.find((row) => row.boot);
+  assert.ok(boot);
+  assert.ok(boot.argv.includes('app-server'));
+  assert.ok(boot.argv.includes('--stdio'));
+
+  const methods = rxFrames.map((frame) => frame.method);
+  assert.equal(methods[0], 'runtime/capabilities');
+  assert.equal(methods[1], 'session/create');
+  assert.equal(methods[2], 'session/subscribe');
+  assert.equal(methods[3], 'session/send');
+
+  const createReq = rxFrames.find((frame) => frame.method === 'session/create');
+  assert.equal(createReq.params.mode, 'plan');
+  assert.deepEqual(createReq.params.toolDenylist, [
+    'Bash',
+    'Edit',
+    'Write',
+    'MultiEdit',
+    'NotebookEdit',
+  ]);
+  assert.equal(createReq.params.mcpServers.length, 1);
+  assert.equal(createReq.params.mcpServers[0].name, 'crossnode');
+  assert.equal(createReq.params.mcpServers[0].scope, 'user');
+
+  // Verify ACP session/update translations
+  const updates = emitted
+    .filter((ev) => ev.method === 'session/update')
+    .map((ev) => ev.params.update);
+  assert.ok(
+    updates.some(
+      (u) => u.sessionUpdate === 'agent_thought_chunk' && u.content?.text === 'analyzing request',
+    ),
+  );
+  assert.ok(
+    updates.some(
+      (u) => u.sessionUpdate === 'agent_message_chunk' && u.content?.text === 'Hello ',
+    ),
+  );
+  assert.ok(
+    updates.some(
+      (u) =>
+        u.sessionUpdate === 'tool_call' &&
+        u.status === 'pending' &&
+        u.toolCallId === 'tc-zc-1' &&
+        u.name === 'mcp__crossnode__files_read',
+    ),
+  );
+  assert.ok(
+    updates.some(
+      (u) =>
+        u.sessionUpdate === 'tool_call_update' &&
+        u.status === 'in_progress' &&
+        u.toolCallId === 'tc-zc-1',
+    ),
+  );
+  assert.ok(
+    updates.some(
+      (u) =>
+        u.sessionUpdate === 'tool_call_update' &&
+        u.status === 'completed' &&
+        u.toolCallId === 'tc-zc-1' &&
+        u.rawOutput?.ok === true,
+    ),
+  );
+
+  // Verify normalizeZcodeEvent + projectAssistantOutput (projectZcode)
+  const normalized = emitted.map((ev) => normalizeZcodeEvent(ev)) as Array<Record<string, unknown>>;
+  assert.ok(normalized.some((e) => e.kind === 'reasoning.delta' && e.text === 'analyzing request'));
+  assert.ok(normalized.some((e) => e.kind === 'tool.requested' && e.tool_call_id === 'tc-zc-1'));
+  assert.ok(normalized.some((e) => e.kind === 'native.event' && e.native_type === 'zcode.tool_call_update'));
+  assert.ok(normalized.some((e) => e.kind === 'message.delta' && e.text === 'Hello '));
+  assert.ok(normalized.some((e) => e.kind === 'turn.finished' && e.status === 'completed'));
+
+  let projection: AssistantOutputProjection | undefined;
+  let seq = 0;
+  for (const ev of emitted) {
+    const norm = normalizeZcodeEvent(ev);
+    projection = projectAssistantOutput('zcode', projection, {
+      ...norm,
+      native: ev,
+      event_seq: ++seq,
+    });
+  }
+  const view = assistantOutputView(projection!);
+  assert.equal(view.status, 'completed');
+  assert.equal(view.messages.length, 2, 'tool boundary splits commentary and final reply');
+  assert.equal(view.messages[0]!.text, 'Checking workspace.');
+  assert.equal(view.messages[1]!.text, 'Hello from ZCode: hello zcode');
+  assert.equal(view.messages[1]!.status, 'complete');
+  assert.equal(view.final_message_id, view.messages[1]!.id);
+
+  const anchorEvent = emitted.find((ev) => ev.method === 'crossnode/promptAnchor');
+  assert.ok(anchorEvent && typeof (anchorEvent.params as Record<string, unknown>)?.prompt_sha256 === 'string');
+
+  assert.ok(dashboards.some((d) => (d.provider as string) === 'zcode'));
+});
+
+test('ZCode reverse RPCs handle runtime preferences, reply language, provider headers, permissions, and AskUserQuestion', async (t) => {
+  const askedQuestions: Array<{ tool_name: string; questionCount: number }> = [];
+  const f = await setupFixture(
+    t,
+    'reverse-rpcs',
+    {
+      nativeControls: { provider: 'zcode', permission_mode: 'read_only' },
+      webSearchEnabled: false,
+      nativeUserInput: async (req) => {
+        askedQuestions.push({ tool_name: req.tool_name, questionCount: req.questions.length });
+        assert.equal(req.tool_name, 'AskUserQuestion');
+        assert.equal(req.questions[0]!.id, 'env');
+        return [{ id: 'env', selected: ['Staging'] }];
+      },
+    },
+    { ZAI_API_KEY: 'sk-test-zai-runtime-key' },
+  );
+  const runtime = await f.create();
+
+  const res = await runtime.prompt({
+    prompt: 'exercise reverse rpcs',
+    nativeControls: { provider: 'zcode', permission_mode: 'read_only' },
+    signal: new AbortController().signal,
+    emit: () => {},
+  });
+  assert.equal(res.status, 'completed');
+  assert.equal(askedQuestions.length, 1);
+
+  const wire = await f.wire();
+  assert.ok(wire.every((row) => !row.protocolViolation));
+  const replyFor = (id: string) => wire.find((row) => row.reverseReply?.id === id)?.reverseReply;
+
+  assert.deepEqual(replyFor('rev-prefs')?.result, { nativeSearchEnhancementsEnabled: false });
+  assert.deepEqual(replyFor('rev-lang')?.result, { language: null });
+  assert.deepEqual(replyFor('rev-headers')?.result, {
+    headersApplied: true,
+    requestAuth: { apiKey: 'sk-test-zai-runtime-key' },
+  });
+  assert.equal(replyFor('rev-perm-bridge')?.result?.decision, 'allow');
+  assert.equal(replyFor('rev-perm-readonly')?.result?.decision, 'deny');
+  assert.deepEqual(replyFor('rev-user-input')?.result, {
+    action: 'accept',
+    content: {
+      answers: {
+        'Which environment should we deploy?': 'Staging',
+        env: 'Staging',
+      },
+    },
+  });
+
+  // Broker native tools through nativeApproval (allow + deny) and handle missing provider headers
+  const brokered: string[] = [];
+  const brokerFixture = await setupFixture(t, 'reverse-perm-broker', {
+    nativeControls: { provider: 'zcode', permission_mode: 'default' },
+    nativeApproval: async (req) => {
+      brokered.push(req.tool_name);
+      if (req.tool_name === 'Edit') return { behavior: 'allow' };
+      return { behavior: 'deny', message: 'Blocked by policy' };
+    },
+  });
+  const brokerRuntime = await brokerFixture.create();
+  const brokerRes = await brokerRuntime.prompt({
+    prompt: 'broker native tools',
+    nativeControls: { provider: 'zcode', permission_mode: 'default' },
+    signal: new AbortController().signal,
+    emit: () => {},
+  });
+  assert.equal(brokerRes.status, 'completed');
+  assert.deepEqual(brokered, ['Edit', 'Bash']);
+
+  const brokerWire = await brokerFixture.wire();
+  assert.ok(brokerWire.every((row) => !row.protocolViolation));
+  const brokerReplyFor = (id: string) =>
+    brokerWire.find((row) => row.reverseReply?.id === id)?.reverseReply;
+  assert.equal(brokerReplyFor('rev-headers-missing')?.result?.headersApplied, false);
+  assert.equal(brokerReplyFor('rev-broker-allow')?.result?.decision, 'allow');
+  assert.deepEqual(brokerReplyFor('rev-broker-deny')?.result, {
+    decision: 'deny',
+    reason: 'Blocked by policy',
+  });
+});
+
+test('ZCode runtime supports configureTurn, control(compact), interruptCurrent, and clean close', async (t) => {
+  const f = await setupFixture(t, 'cancel');
+  const runtime = await f.create();
+
+  // configureTurn -> session/setModel + session/setThoughtLevel
+  const configured = await runtime.configureTurn(
+    {
+      model: 'account:bigmodel-individual-coding-plan/GLM-5.3',
+      reasoningEffort: 'medium',
+    },
+    new AbortController().signal,
+  );
+  assert.equal(configured, true);
+
+  // control('compact') -> session/compact
+  const compactEvents: Record<string, any>[] = [];
+  const compactRes = await runtime.control({
+    action: 'compact',
+    instructions: 'Preserve architecture decisions',
+    signal: new AbortController().signal,
+    emit: (ev) => compactEvents.push(ev as Record<string, any>),
+  });
+  assert.equal(compactRes.status, 'completed');
+  assert.equal(compactRes.reusable, true);
+
+  // interruptCurrent -> session/stop
+  let submitted!: () => void;
+  const submittedReady = new Promise<void>((resolve) => {
+    submitted = resolve;
+  });
+  const promptPromise = runtime.prompt({
+    prompt: 'long running task',
+    signal: new AbortController().signal,
+    onSubmissionStarted: submitted,
+    emit: () => {},
+  });
+  await submittedReady;
+  const interruptRes = await runtime.interruptCurrent();
+  assert.equal(interruptRes.status, 'stopped');
+  assert.equal(interruptRes.reusable, true);
+  assert.equal(interruptRes.cancelledMessageIds.length, 1);
+
+  const promptRes = await promptPromise;
+  assert.equal(promptRes.status, 'cancelled');
+  assert.equal(promptRes.reusable, true);
+  assert.ok(promptRes.interrupt_receipt);
+
+  // close -> session/close + EOF clean exit
+  await runtime.close();
+  assert.equal(runtime.alive, false);
+
+  const wire = await f.wire();
+  assert.ok(wire.every((row) => !row.protocolViolation));
+  const rxFrames = wire.filter((row) => row.rx).map((row) => row.rx);
+
+  const setModelReq = rxFrames.find((frame) => frame.method === 'session/setModel');
+  assert.deepEqual(setModelReq?.params?.model, {
+    providerId: 'account:bigmodel-individual-coding-plan',
+    modelId: 'GLM-5.3',
+    options: { reasoningLevel: 'medium' },
+  });
+  const setThoughtReq = rxFrames.find((frame) => frame.method === 'session/setThoughtLevel');
+  assert.equal(setThoughtReq?.params?.thoughtLevel, 'medium');
+  const compactReq = rxFrames.find((frame) => frame.method === 'session/compact');
+  assert.equal(compactReq?.params?.instructions, 'Preserve architecture decisions');
+  const stopReq = rxFrames.find((frame) => frame.method === 'session/stop');
+  assert.equal(stopReq?.params?.sessionId, 'zc-sess-1');
+  const closeReq = rxFrames.find((frame) => frame.method === 'session/close');
+  assert.equal(closeReq?.params?.sessionId, 'zc-sess-1');
+  assert.ok(wire.some((row) => row.eof === true), 'app-server should exit cleanly on stdin EOF');
+});
+
+test('ZCode error classification maps [1113] / HTTP 429 to ZCODE_RATE_LIMITED and -32000 to AUTHENTICATION_REQUIRED', async (t) => {
+  // Direct diagnostic classifier checks
+  assert.equal(
+    classifyZcodeText('Upstream provider error [1113]: insufficient balance'),
+    'ZCODE_RATE_LIMITED',
+  );
+  assert.equal(classifyZcodeText('HTTP 429 Too Many Requests'), 'ZCODE_RATE_LIMITED');
+  assert.equal(
+    classifyZcodeRpcError({ rpcCode: -32000, message: 'Unauthorized' }),
+    'AUTHENTICATION_REQUIRED',
+  );
+
+  // Runtime RPC error on session/send: [1113] / 429 -> ZCODE_RATE_LIMITED
+  const rateLimitFixture = await setupFixture(t, 'rate-limited');
+  const rateLimitRuntime = await rateLimitFixture.create();
+  await assert.rejects(
+    () =>
+      rateLimitRuntime.prompt({
+        prompt: 'trigger rate limit',
+        signal: new AbortController().signal,
+        emit: () => {},
+      }),
+    { code: 'ZCODE_RATE_LIMITED' },
+  );
+
+  // Runtime turn.failed event with [1113] -> turn_finished error code ZCODE_RATE_LIMITED
+  const failedEvents: Record<string, any>[] = [];
+  const turnFailedFixture = await setupFixture(t, 'turn-failed-rate-limit');
+  const turnFailedRuntime = await turnFailedFixture.create();
+  const failedRes = await turnFailedRuntime.prompt({
+    prompt: 'trigger turn failed',
+    signal: new AbortController().signal,
+    emit: (ev) => failedEvents.push(ev as Record<string, any>),
+  });
+  assert.equal(failedRes.status, 'failed');
+  const finishedEv = failedEvents.find(
+    (ev) => ev.method === 'crossnode/zcode' && ev.params?.event === 'turn_finished',
+  );
+  assert.equal(finishedEv?.params?.error?.code, 'ZCODE_RATE_LIMITED');
+
+  // Runtime RPC error on session/create: -32000 -> AUTHENTICATION_REQUIRED
+  const authFixture = await setupFixture(t, 'auth-error');
+  await assert.rejects(() => authFixture.create(), { code: 'AUTHENTICATION_REQUIRED' });
+});

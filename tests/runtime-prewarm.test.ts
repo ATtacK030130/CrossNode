@@ -142,3 +142,109 @@ test('identity ignores only the changing gate endpoint and detects permission, M
     assert.notEqual((await runtimePrewarmIdentity(input)).identity,first);
   } finally {await fs.rm(directory,{recursive:true,force:true});}
 });
+
+test('non-Claude prewarm inputs (codex, antigravity, grok, minimax) omit MCP template and preserve identity across model/effort changes', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-prewarm-multi-'));
+  try {
+    const grokHome = path.join(directory, 'grok-home');
+    await fs.mkdir(grokHome);
+    const authFile = path.join(grokHome, 'auth.json');
+    await fs.writeFile(authFile, '{"token":"v1"}\n', 'utf8');
+
+    for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
+      const parsed = runtimePrewarmInputSchema.safeParse({
+        provider,
+        executable: process.execPath,
+        native_cwd: directory,
+      });
+      assert.equal(parsed.success, true, `${provider} should parse without mcp_config or native_controls`);
+      assert.equal(
+        runtimePrewarmInputSchema.safeParse({
+          provider,
+          executable: process.execPath,
+          native_controls: { provider: 'claude', permission_mode: 'default' },
+        }).success,
+        false,
+        `${provider} must reject mismatched native_controls.provider`,
+      );
+      for (const forbidden of ['prompt', 'resume', 'fork']) {
+        assert.equal(
+          runtimePrewarmInputSchema.safeParse({ provider, executable: process.execPath, [forbidden]: 'x' }).success,
+          false,
+        );
+      }
+    }
+
+    const grokBase = runtimePrewarmInputSchema.parse({
+      provider: 'grok',
+      executable: process.execPath,
+      native_cwd: directory,
+      model: 'grok-4.7',
+      native_controls: { provider: 'grok', permission_mode: 'auto' },
+      runtime: {
+        reasoning_effort: 'medium',
+        native_config: { kind: 'grok', grok_home: grokHome },
+      },
+    });
+    const first = await runtimePrewarmIdentity(grokBase);
+    assert.equal(first.scope, null);
+
+    // Changing model or reasoning_effort before send must NOT invalidate a parked non-Claude prewarm.
+    const differentInference = await runtimePrewarmIdentity({
+      ...grokBase,
+      model: 'composer-2.5',
+      runtime: { ...grokBase.runtime!, reasoning_effort: 'high' },
+    });
+    assert.equal(differentInference.identity, first.identity);
+
+    // Changing permission_mode MUST invalidate.
+    const differentMode = await runtimePrewarmIdentity({
+      ...grokBase,
+      native_controls: { provider: 'grok', permission_mode: 'full_access' },
+    });
+    assert.notEqual(differentMode.identity, first.identity);
+
+    // Real auth.json rewrite MUST invalidate.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await fs.writeFile(authFile, '{"token":"v2-rotated"}\n', 'utf8');
+    const rotated = await runtimePrewarmIdentity(grokBase);
+    assert.notEqual(rotated.identity, first.identity);
+
+    // MiniMax: preserves identity across model/effort changes, invalidates when Windows .cmd sibling `current` switches release.
+    const minimaxBin = path.join(directory, 'minimax-bin');
+    const minimaxData = path.join(directory, 'minimax-data');
+    await fs.mkdir(minimaxBin);
+    await fs.mkdir(minimaxData);
+    const mcodeCmd = path.join(minimaxBin, 'mcode.cmd');
+    const currentFile = path.join(minimaxBin, 'current');
+    await fs.writeFile(mcodeCmd, '@echo off\n', 'utf8');
+    await fs.writeFile(currentFile, '0.8.5\n', 'utf8');
+    await fs.writeFile(path.join(minimaxData, 'config.yaml'), 'region: cn\n', 'utf8');
+
+    const minimaxBase = runtimePrewarmInputSchema.parse({
+      provider: 'minimax',
+      executable: mcodeCmd,
+      native_cwd: directory,
+      model: 'MiniMax-M2.5',
+      runtime: {
+        reasoning_effort: 'medium',
+        native_config: { kind: 'minimax', data_dir: minimaxData, profile: 'default' },
+      },
+    });
+    const mmFirst = await runtimePrewarmIdentity(minimaxBase);
+    assert.equal(mmFirst.scope, null);
+    const mmDifferentInference = await runtimePrewarmIdentity({
+      ...minimaxBase,
+      model: 'MiniMax-M2.5-Highspeed',
+      runtime: { ...minimaxBase.runtime!, reasoning_effort: 'high' },
+    });
+    assert.equal(mmDifferentInference.identity, mmFirst.identity);
+
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await fs.writeFile(currentFile, '0.8.6-next\n', 'utf8');
+    const mmUpgraded = await runtimePrewarmIdentity(minimaxBase);
+    assert.notEqual(mmUpgraded.identity, mmFirst.identity);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

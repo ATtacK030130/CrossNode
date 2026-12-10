@@ -18,8 +18,8 @@ import { extractClaudeTurnTokens } from './lib-claude-spinner.ts';
 import { ClaudeLiveSpinner } from './ui-claude-spinner.tsx';
 import { extractAntigravityTurnTokens } from './lib-antigravity-spinner.ts';
 import { AntigravityLiveSpinner } from './ui-antigravity-spinner.tsx';
-import { extractCodexTurnTokens, extractDshTurnTokens, extractMinimaxTurnTokens } from './lib-provider-spinner.ts';
-import { CodexLiveSpinner, DshLiveSpinner, MinimaxLiveSpinner } from './ui-provider-spinner.tsx';
+import { extractCodexTurnTokens, extractDshTurnTokens, extractGrokTurnTokens, extractMinimaxTurnTokens } from './lib-provider-spinner.ts';
+import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner } from './ui-provider-spinner.tsx';
 
 export type TurnExecution = {
   provider: string;
@@ -137,7 +137,8 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const codexLive = provider === 'codex' && live;
   const dshLive = provider === 'dsh' && live;
   const minimaxLive = provider === 'minimax' && live;
-  const customLiveSpinner = claudeLive || antigravityLive || codexLive || dshLive || minimaxLive;
+  const grokLive = provider === 'grok' && live;
+  const customLiveSpinner = claudeLive || antigravityLive || codexLive || dshLive || minimaxLive || grokLive;
   const claudeTokens = useMemo(() => {
     void liveUsageTick;
     return claudeLive ? extractClaudeTurnTokens(events ?? [], liveUsage) : undefined;
@@ -158,6 +159,10 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
     void liveUsageTick;
     return minimaxLive ? extractMinimaxTurnTokens(events ?? [], sessionId) : undefined;
   }, [minimaxLive, sessionId, events, liveUsageTick]);
+  const grokTokens = useMemo(() => {
+    void liveUsageTick;
+    return grokLive ? extractGrokTurnTokens(events ?? [], sessionId) : undefined;
+  }, [grokLive, sessionId, events, liveUsageTick]);
   const streamText = !!streaming && assistantOutput?.status === 'streaming' && !assistantOutput.rebuilding;
   const lastGroup = segments.findLastIndex(segment => segment.kind === 'steps');
   // A group is still in progress only while nothing has been said after it.
@@ -253,6 +258,8 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
       <DshLiveSpinner seed={sessionId} startedAt={startedAt} tokens={dshTokens} activity={activity} hideElapsed={hideElapsed} />
     ) : minimaxLive ? (
       <MinimaxLiveSpinner seed={sessionId} startedAt={startedAt} tokens={minimaxTokens} activity={activity} hideElapsed={hideElapsed} />
+    ) : grokLive ? (
+      <GrokLiveSpinner seed={sessionId} startedAt={startedAt} tokens={grokTokens} activity={activity} hideElapsed={hideElapsed} />
     ) : null}
     {cloneElement(element, {
       key: 'tail',

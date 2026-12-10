@@ -29,7 +29,7 @@ import { StepImages } from './ui-step-images.tsx';
 import { stepImageIdentity } from './lib-media-tools.ts';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { applyClaudeStreamUsage, type ClaudeStreamUsageEntry } from './lib-claude-spinner.ts';
-import { captureDshUsage, captureMinimaxUsage } from './lib-provider-spinner.ts';
+import { captureDshUsage, captureGrokUsage, captureMinimaxUsage } from './lib-provider-spinner.ts';
 import { ambiguousNames, conciseStep, objectText, type StepObject } from './lib-step-presentation.ts';
 import { copyText, useReplyActions } from './ui-file-refs.tsx';
 import { menuAnchor, selectionAt, useContextMenuState, type ContextMenuItem } from './ui-context-menu.tsx';
@@ -266,6 +266,9 @@ export function useStepEvents(sessionId: string, live: boolean, provider?: strin
     if (providerRef.current === 'dsh' && event.kind === 'message.delta' && captureDshUsage(sessionIdRef.current, event.payload))
       setLiveUsageTick((value) => value + 1);
     if (providerRef.current === 'minimax' && (event.kind === 'message.delta' || event.kind === 'stream.event') && captureMinimaxUsage(sessionIdRef.current, event.payload))
+      setLiveUsageTick((value) => value + 1);
+    // Grok reports usage on adapter receipts and `_x.ai` notifications, which are not message rows.
+    if (providerRef.current === 'grok' && captureGrokUsage(sessionIdRef.current, event.payload))
       setLiveUsageTick((value) => value + 1);
     if (event.sequence <= last.current) return;
     last.current = event.sequence;

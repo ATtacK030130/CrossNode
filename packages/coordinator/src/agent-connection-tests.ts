@@ -31,6 +31,8 @@ import { startSessionDeadline } from '../../agent-host/src/session-time-limit.ts
 import { agentTestResponseDiagnosticsSchema } from '../../agent-host/src/agent-test-diagnostics.ts';
 import { readAntigravityModelCatalog } from '../../agent-host/src/antigravity-model-catalog.ts';
 import { readMinimaxModelCatalog } from '../../agent-host/src/minimax-model-catalog.ts';
+import { readZcodeModelCatalog } from '../../agent-host/src/zcode-model-catalog.ts';
+import { readGrokModelCatalog } from '../../agent-host/src/grok-model-catalog.ts';
 import { readRemoteModelCatalog } from './remote-model-reader.ts';
 import { readLocalModelCatalog } from '../../agent-host/src/model-catalog.ts';
 import type { CatalogProfile } from '../../agent-host/src/model-catalog.ts';
@@ -331,7 +333,7 @@ export class AgentConnectionTests {
       }
       // agy and mcode start and answer `initialize` without credentials; only a prompt-free
       // `session/new` shows whether the CLI is authenticated and its API is reachable.
-      if (record.mode === 'configuration' && (draft.profile.provider === 'antigravity' || draft.profile.provider === 'minimax')) {
+      if (record.mode === 'configuration' && (draft.profile.provider === 'antigravity' || draft.profile.provider === 'minimax' || draft.profile.provider === 'zcode' || draft.profile.provider === 'grok')) {
         const access = record.node_id === 'local'
           ? draft.profile.provider === 'minimax'
             ? await readMinimaxModelCatalog(
@@ -339,7 +341,26 @@ export class AgentConnectionTests {
                 Math.min(timeoutMs ?? 30000, 30000),
                 state.abort.signal,
               )
-            : await readAntigravityModelCatalog(
+            : draft.profile.provider === 'zcode'
+              ? await readZcodeModelCatalog(
+                  {
+                    provider: 'zcode',
+                    executable: draft.resolved_executable,
+                    executable_args: draft.profile.executable_args,
+                    environment_keys: draft.profile.environment_keys,
+                    native_config: draft.profile.native_config?.kind === 'zcode' ? draft.profile.native_config : null,
+                  },
+                  {
+                    timeoutMs: Math.min(timeoutMs ?? 30000, 30000),
+                    signal: state.abort.signal,
+                  },
+                )
+              : draft.profile.provider === 'grok'
+                ? await readGrokModelCatalog(
+                    { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
+                    state.abort.signal,
+                  )
+                : await readAntigravityModelCatalog(
                 { ...draft.profile, executable: draft.resolved_executable } as CatalogProfile,
                 Math.min(timeoutMs ?? 30000, 30000),
                 state.abort.signal,

@@ -281,9 +281,57 @@ function preference(key: string): TaskBrowserPreference {
   }
 }
 
+export type DockHostRect = {
+  top: number;
+  bottom: number;
+  width: number;
+  right: number;
+  /** Width taken by the shared collaborator rail/panel outside the split grid. */
+  callReserve?: number;
+  /** Minimum chat-grid width to protect when the dock opens in split mode. */
+  minChatWidth?: number;
+};
+
 /** Only display preferences persist here. Page state remains in its task-bound backend browser. */
-export function TaskBrowserWorkspace({ projectId, target, workspaceId, initiallyOpen = false, viewer = false, children }: {
-  projectId: string; target: TaskBrowserTarget; workspaceId?: string | null; initiallyOpen?: boolean; viewer?: boolean; children?: ReactNode;
+export function TaskBrowserWorkspace({
+  projectId,
+  target,
+  workspaceId,
+  initiallyOpen = false,
+  viewer = false,
+  active = true,
+  dockHostRect = null,
+  dockHostElement = null,
+  onDockReservedWidth,
+  onDockResizingChange,
+  canPinDock = false,
+  dockPinned = false,
+  dockTargetLabel,
+  onToggleDockPin,
+  children,
+}: {
+  projectId: string;
+  target: TaskBrowserTarget;
+  workspaceId?: string | null;
+  initiallyOpen?: boolean;
+  viewer?: boolean;
+  /** In split-workspace mode, only the active dock target owns the shared right dock & titlebar tools. */
+  active?: boolean;
+  /** Shared outer workspace rect so the dock aligns to the full window edge instead of a single split pane. */
+  dockHostRect?: DockHostRect | null;
+  /** Shared split-mode dock host element for macOS-style synchronized slide-in/out & cross-fade transitions. */
+  dockHostElement?: HTMLElement | null;
+  /** Reports reserved split-dock width to the outer split workspace shell. */
+  onDockReservedWidth?: (width: number) => void;
+  /** Notifies the outer split shell while the user drags the dock resizer so width transitions pause for 1:1 tracking. */
+  onDockResizingChange?: (resizing: boolean) => void;
+  /** Show a pin button to lock the right dock to this pane across focus switches. */
+  canPinDock?: boolean;
+  dockPinned?: boolean;
+  /** Optional short badge (e.g. "#1") shown next to Pin when locked to a specific split pane. */
+  dockTargetLabel?: string;
+  onToggleDockPin?: () => void;
+  children?: ReactNode;
 }) {
   useLocale();
   const titlebarSlots = useTitlebarSlots();
@@ -761,6 +809,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
     }
   }, [listCanPrewarm, open, tool, schedulePrewarm]);
   useEffect(()=>{
+    if(!active)return;
     const shortcut=(event:KeyboardEvent)=>{
       if(!event.ctrlKey || event.altKey || event.metaKey || event.code!=='Backquote')return;
       event.preventDefault();event.stopPropagation();
@@ -776,7 +825,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
     };
     window.addEventListener('keydown',shortcut,true);window.addEventListener('storage',storage);
     return()=>{window.removeEventListener('keydown',shortcut,true);window.removeEventListener('storage',storage);};
-  },[preferenceKey,open,viewer]);
+  },[active,preferenceKey,open,viewer]);
   const mergeRevealed = useCallback(() => {
     revealed.current = mergeBrowserRevealed(revealed.current, preference(preferenceKey).revealed);
   }, [preferenceKey]);
@@ -824,9 +873,10 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
   // Retire any legacy expanded/detached dock, but never open a separate native window.
   // The shared tools panel now belongs to this Owner document.
   useBrowserDock({ project_id: projectId, ...target }, false, width, viewer, collapsePanel);
+  const hasDockHostRect = Boolean(dockHostRect);
   useLayoutEffect(() => {
     const element = wrapper.current;
-    if (!element || viewer) return;
+    if (!element || viewer || hasDockHostRect) return;
     const measure = () => {
       const rect = element.getBoundingClientRect();
       const next={top:Math.max(0,rect.top),bottom:Math.max(0,window.innerHeight-rect.bottom),width:rect.width,right:rect.right};
@@ -837,7 +887,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
     observer.observe(element);
     window.addEventListener('resize', measure);
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
-  }, [open, viewer]);
+  }, [open, viewer, hasDockHostRect]);
   const closePanel = () => {
     collapsePanel();
   };
@@ -1772,15 +1822,54 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
   const activeMinWidth = isOverviewTool ? OVERVIEW_FIXED_WIDTH : 320;
   const activeMaxWidth = isOverviewTool ? OVERVIEW_FIXED_WIDTH : 960;
   const desiredWidth = isOverviewTool ? OVERVIEW_FIXED_WIDTH : width;
-  const split=panelBounds.width>=700;
-  const maxSplitWidth=split?Math.max(activeMinWidth,panelBounds.width-372-chatReserve):desiredWidth;
+  const effectiveBounds = dockHostRect ?? panelBounds;
+  const effectiveReserve = dockHostRect?.callReserve ?? chatReserve;
+  const effectiveMinChat = dockHostRect?.minChatWidth ?? 372;
+  const split=effectiveBounds.width>=700;
+  const maxSplitWidth=split?Math.max(activeMinWidth,effectiveBounds.width-effectiveMinChat-effectiveReserve):desiredWidth;
   const panelWidth=split?Math.min(desiredWidth,maxSplitWidth):desiredWidth;
   const wideTarget=Math.min(900,maxSplitWidth);
   const canToggleWide=!isOverviewTool&&split&&wideTarget>=600;
   const isWide=panelWidth>=660;
+  const hostedInSplitDock = Boolean(dockHostElement && split);
+  const [dockMounted, setDockMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setDockMounted(true);
+      return;
+    }
+    if (!hostedInSplitDock) {
+      setDockMounted(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setDockMounted(false), 340);
+    return () => window.clearTimeout(timer);
+  }, [open, hostedInSplitDock]);
+  const onDockReservedWidthRef = useRef(onDockReservedWidth);
+  onDockReservedWidthRef.current = onDockReservedWidth;
+  const onDockResizingChangeRef = useRef(onDockResizingChange);
+  onDockResizingChangeRef.current = onDockResizingChange;
+  const reportedDockWidth = open && split && (dockHostElement ? true : active) ? panelWidth : 0;
+  const hasDockReporter = Boolean(onDockReservedWidth);
+  useLayoutEffect(() => {
+    if (!hasDockReporter) return;
+    onDockReservedWidthRef.current?.(reportedDockWidth);
+  }, [reportedDockWidth, hasDockReporter]);
+  useLayoutEffect(() => () => {
+    onDockReservedWidthRef.current?.(0);
+    onDockResizingChangeRef.current?.(false);
+  }, []);
 
   const panelActions = (
     <div className="task-browser-panel-actions">
+      {canPinDock && onToggleDockPin ? (
+        <Button small variant="quiet" iconOnly icon="pin" aria-pressed={dockPinned}
+          className={dockPinned ? 'task-browser-pin-btn is-pinned' : 'task-browser-pin-btn'}
+          title={dockPinned ? tr('取消锁定右侧面板（随聚焦切换）', 'Unpin right dock (follow focused pane)') : tr('锁定右侧面板到当前会话', 'Pin right dock to this pane')}
+          onClick={onToggleDockPin}>
+          {dockPinned ? tr('取消锁定右侧面板', 'Unpin right dock') : tr('锁定右侧面板', 'Pin right dock')}
+        </Button>
+      ) : null}
       {canToggleWide ? (
         <Button small variant="quiet" iconOnly icon="expand" aria-pressed={isWide}
           onClick={() => adjustWidth(isWide ? 480 : wideTarget)}>
@@ -1935,6 +2024,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             resizer.current = { pointer: event.pointerId, startX: event.clientX, startWidth: panelWidth };
+            onDockResizingChangeRef.current?.(true);
           }}
           onPointerMove={(event) => {
             if (resizer.current?.pointer === event.pointerId)
@@ -1942,9 +2032,10 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
           }}
           onPointerUp={(event) => {
             resizer.current = null;
+            onDockResizingChangeRef.current?.(false);
             if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           }}
-          onPointerCancel={() => { resizer.current = null; }} /> : null}
+          onPointerCancel={() => { resizer.current = null; onDockResizingChangeRef.current?.(false); }} /> : null}
         <aside ref={panelRef} className="task-browser-panel" data-active-tool={tool} aria-label={tr("会话工具", "Conversation tools")}>
           {viewer ? (
             <header className="task-browser-panel-head">
@@ -2020,7 +2111,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
               </div>
             )
           ) : null}
-          {terminalVisited?<TerminalPane base={base} active={tool==='terminal'} focusRequest={terminalFocus} onPreview={tab=>{
+          {terminalVisited?<TerminalPane base={base} active={active && open && tool==='terminal'} focusRequest={terminalFocus} onPreview={tab=>{
             setList(previous=>previous?{...previous,tabs:[tab,...previous.tabs.filter(item=>item.browser_id!==tab.browser_id)]}:previous);
             setSelected(tab.browser_id);setAdding(false);selectTool('browser',false);void reload();
           }}/>:null}
@@ -2303,6 +2394,7 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
               );
             })()
           ) : current ? <BrowserContents key={current.browser_id} base={base} browserId={current.browser_id}
+            active={active && open && tool === 'browser'}
             initialState={current.state} agentEnabled={current.source === 'local' || current.source === 'service' ||
               (!current.source && current.service_id !== '') || list?.web_enabled !== false}
             source={current.source}
@@ -2317,12 +2409,29 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
           {!viewer ? <button type="button" className="task-browser-mobile-back" onClick={closePanel}><Icon name="back" size={15} />{tr("返回对话", "Return to chat")}</button> : null}
         </aside>
       </>;
-  return <div className="task-browser-workspace" ref={wrapper} data-open={open ? 'true' : 'false'} data-viewer={viewer || undefined}
+  return <div className="task-browser-workspace" ref={wrapper} data-open={open ? 'true' : 'false'} data-active-dock={active ? 'true' : 'false'} data-viewer={viewer || undefined}
     style={{ '--task-browser-width': desiredWidth + 'px' } as CSSProperties}>
-    {hostedInTitlebar ? (
+    {hostedInTitlebar && active ? (
       <TitlebarToolsPortal>
         <div className="app-titlebar-tools-inner">
           <TaskBrowserToolStrip tools={toolsContextValue} />
+          {canPinDock && onToggleDockPin ? (
+            <Tip
+              label={dockPinned ? tr('取消锁定右侧面板（随聚焦切换）', 'Unpin right dock (follow focused pane)') : tr('锁定右侧面板到当前会话', 'Pin right dock to this pane')}
+              side="bottom"
+            >
+              <button
+                type="button"
+                className={'chat-header-tool app-titlebar-pin-btn' + (dockPinned ? ' is-pinned' : '')}
+                aria-pressed={dockPinned}
+                aria-label={dockPinned ? tr('取消锁定右侧面板', 'Unpin right dock') : tr('锁定右侧面板', 'Pin right dock')}
+                onClick={onToggleDockPin}
+              >
+                <Icon name="pin" size={14} />
+                {dockPinned && dockTargetLabel ? <span className="app-titlebar-pin-badge">{dockTargetLabel}</span> : null}
+              </button>
+            </Tip>
+          ) : null}
           {open && canToggleWide ? (
             <Tip
               label={isWide ? tr('恢复默认宽度', 'Restore panel width') : tr('加宽面板', 'Widen panel')}
@@ -2349,16 +2458,40 @@ export function TaskBrowserWorkspace({ projectId, target, workspaceId, initially
             <TaskBrowserToolsContext.Provider value={toolsContextValue}>{children}</TaskBrowserToolsContext.Provider>
           </div>
         </div>
-        {open ? <>
-          {split?<div aria-hidden="true" data-tool-layout-space="true" style={{flex:`0 0 ${panelWidth}px`,width:panelWidth,minWidth:0,minHeight:0}}/>:null}
-          {createPortal(<div className="task-browser-dock" data-mode={split?'embedded':'overlay'} data-tool-layout={split?'split':'overlay'} style={{
-            '--task-browser-width': desiredWidth + 'px',
-            top: split ? panelBounds.top : Math.max(8, panelBounds.top),
-            bottom: split ? panelBounds.bottom : Math.max(8, panelBounds.bottom),
-            width: split ? panelWidth : panelWidth + 12,
-            ...(split ? { left: panelBounds.right - panelWidth } : {}),
-          } as CSSProperties & { '--task-browser-width': string; '--task-browser-gap'?: string }}>{panel}</div>, document.body)}
-        </>:null}
+        {open || (hostedInSplitDock && dockMounted) ? (() => {
+          const dockVisible = open && active;
+          return <>
+            {split && active && !dockHostRect ? <div aria-hidden="true" data-tool-layout-space="true" style={{flex:`0 0 ${panelWidth}px`,width:panelWidth,minWidth:0,minHeight:0}}/> : null}
+            {createPortal(
+              <div
+                className="task-browser-dock"
+                data-hosted={hostedInSplitDock ? 'split' : undefined}
+                data-inactive={!dockVisible ? 'true' : undefined}
+                data-mode={split ? 'embedded' : 'overlay'}
+                data-tool-layout={split ? 'split' : 'overlay'}
+                aria-hidden={!dockVisible || undefined}
+                style={
+                  hostedInSplitDock
+                    ? ({
+                        '--task-browser-width': desiredWidth + 'px',
+                        '--dock-panel-width': panelWidth + 'px',
+                      } as CSSProperties & { '--task-browser-width': string; '--dock-panel-width': string })
+                    : ({
+                        '--task-browser-width': desiredWidth + 'px',
+                        top: split ? effectiveBounds.top : Math.max(8, effectiveBounds.top),
+                        bottom: split ? effectiveBounds.bottom : Math.max(8, effectiveBounds.bottom),
+                        width: split ? panelWidth : panelWidth + 12,
+                        ...(split ? { left: effectiveBounds.right - panelWidth } : {}),
+                        ...(!dockVisible ? { display: 'none', pointerEvents: 'none' } : {}),
+                      } as CSSProperties & { '--task-browser-width': string; '--task-browser-gap'?: string })
+                }
+              >
+                {panel}
+              </div>,
+              hostedInSplitDock && dockHostElement ? dockHostElement : document.body,
+            )}
+          </>;
+        })() : null}
       </div>
       }
     </ReplyActionsContext.Provider>

@@ -166,6 +166,8 @@ const english: Record<string,string> = {
   "Claude Code 路径": "Claude Code path",
   "DeepseekHarness 路径": "DeepSeek Harness path",
   "MiniMax 路径": "MiniMax path",
+  "ZCode 路径": "ZCode path",
+  "Grok 路径": "Grok path",
   "等待工作台空位": "Waiting for a workbench slot",
   "等待节点空位": "Waiting for a node slot",
   "等待工作区空闲": "Waiting for workspace",

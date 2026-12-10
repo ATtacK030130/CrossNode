@@ -1,5 +1,5 @@
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { mutate } from './lib-api.ts';
 import type { Project } from './lib-types.ts';
 import { Segmented } from './ui-forms.tsx';
@@ -30,18 +30,20 @@ export function SessionsView({
   // Route changes must choose the view in this render. Mirroring them through
   // an effect leaves the chat mounted long enough to redirect back to its selection.
   const records = executions || (!!focus && !chatFocus(focus) && !/^(teamchat|teamrun)-/.test(focus));
-  const [creating, setCreating] = useState(false);
+  const [creatingProject, setCreatingProject] = useState<Project | null>(null);
+  const projectRef = useRef(project);
+  projectRef.current = project;
   useEffect(() => {
     try {
       if (sessionStorage.getItem(PENDING_NEW) === project.id) {
         sessionStorage.removeItem(PENDING_NEW);
-        setCreating(true);
+        setCreatingProject(projectRef.current);
         return;
       }
     } catch {
       /* storage unavailable: the folder button simply switches project */
     }
-    setCreating(false);
+    setCreatingProject(null);
   }, [project.id]);
   const profiles = useAgentProfiles(true);
   const [tick, setTick] = useState(0);
@@ -73,7 +75,7 @@ export function SessionsView({
               small
               icon="plus"
               title={tr('新建会话', 'New conversation')}
-              onClick={() => setCreating(true)}
+              onClick={() => setCreatingProject(project)}
             >
               {tr('新建会话', 'New conversation')}
             </Button>
@@ -86,7 +88,7 @@ export function SessionsView({
               project={project}
               focus={chatFocus(focus) ? null : focus}
               executions={executions}
-              onNew={() => setCreating(true)}
+              onNew={() => setCreatingProject(project)}
             />
           ) : (
             <ConversationsView
@@ -94,30 +96,32 @@ export function SessionsView({
               focus={chatFocus(focus) ? focus : null}
               profiles={profiles.data}
               tick={tick}
-              onNew={() => setCreating(true)}
+              creating={Boolean(creatingProject)}
+              onNew={() => setCreatingProject(project)}
+              onNewInProject={(target) => setCreatingProject(target)}
             />
           )}
         </div>
       </section>
-      {creating ? (
+      {creatingProject ? (
         <NewConversationDialog
-          executionNode={project.node_id}
-          projectId={project.id}
-          allowScratch={!!openScratch && !isScratchProject(project)}
+          executionNode={creatingProject.node_id}
+          projectId={creatingProject.id}
+          allowScratch={!!openScratch && !isScratchProject(creatingProject)}
           profiles={profiles.data}
           profilesError={profiles.error}
           onRetry={profiles.reload}
-          onClose={() => setCreating(false)}
+          onClose={() => setCreatingProject(null)}
           onCreate={async (choice, options) => {
             // "No folder" puts the conversation in the shared scratch workspace instead.
-            const projectId = options?.scratch && openScratch ? await openScratch() : project.id;
+            const projectId = options?.scratch && openScratch ? await openScratch() : creatingProject.id;
             const conversation = await mutate(
               'conversations.create',
               { project_id: projectId, ...choice },
               tr('创建会话', 'Create conversation'),
               { project_id: projectId },
             );
-            setCreating(false);
+            setCreatingProject(null);
             setTick((value) => value + 1);
             go({ project: projectId, view: 'sessions', item: conversation.id });
           }}

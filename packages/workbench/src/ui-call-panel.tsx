@@ -120,11 +120,13 @@ type PanelView = { kind: 'bottom' } | { kind: 'call'; id: string } | { kind: 'fr
 export function CallPanel({
   member, calls, projectId, focus, mainActive, readOnly, busy, unavailable, settings, draftKey, followError, onClearFollowError,
   recordsHref, feedback, renderChanges, onClose, onJump, onStop, onToggleIncluded, onContinue, onFollowUp, onConfigure,
+  active = true,
 }: {
   member: AudienceMember;
   /** This collaborator's calls, oldest first. */
   calls: CallRun[];
   projectId: string;
+  active?: boolean;
   /** The call to show first (from a transcript entry or the rail); a new nonce applies it again. */
   focus: { callId?: string; nonce: number };
   mainActive: boolean;
@@ -189,6 +191,7 @@ export function CallPanel({
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    if (!active) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -199,7 +202,7 @@ export function CallPanel({
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
-  }, []);
+  }, [active]);
 
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);

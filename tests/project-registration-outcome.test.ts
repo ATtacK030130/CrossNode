@@ -60,14 +60,12 @@ test('project vault rejection is definite, replays that rejection, and allows a 
   assert.equal(f.backend.requireOpen('source').files.root, f.projectRoot);
 });
 
-test('missing folders, duplicate IDs and overlapping roots all reject before project state changes', async t => {
+test('missing folders, duplicate IDs and duplicate roots all reject before project state changes', async t => {
   const f = await fixture(t);
-  const child = path.join(f.host.files.root, 'nested');
-  await fs.mkdir(child);
   for (const params of [
     { id: 'missing', name: 'Missing', root: path.join(f.directory, 'missing') },
     { id: f.host.config.workspace.id, name: 'Duplicate', root: f.projectRoot },
-    { id: 'nested', name: 'Nested', root: child },
+    { id: 'duplicate-root', name: 'Duplicate root', root: f.host.files.root },
   ]) {
     const requestId = randomUUID();
     await assert.rejects(f.register(params, requestId), error => {
@@ -77,6 +75,32 @@ test('missing folders, duplicate IDs and overlapping roots all reject before pro
     assert.equal(f.receipt(requestId).status, 'rejected');
   }
   assert.equal(f.backend.db.prepare('SELECT COUNT(*) AS n FROM projects').get()!.n, 1);
+});
+
+test('parent and child directories can both be registered as independent projects in either order', async t => {
+  const f = await fixture(t);
+  const childOfPrimary = path.join(f.host.files.root, 'nested');
+  await fs.mkdir(childOfPrimary);
+  const childResult = await f.register({ id: 'nested-child', name: 'Nested child', root: childOfPrimary });
+  assert.equal((childResult as { data: { id: string } }).data.id, 'nested-child');
+  assert.equal(f.backend.requireOpen('nested-child').files.root, childOfPrimary);
+
+  const parentDir = path.join(f.directory, 'monorepo');
+  const subDir = path.join(parentDir, 'packages', 'video');
+  await fs.mkdir(subDir, { recursive: true });
+  await f.register({ id: 'sub-first', name: 'Video subproject', root: subDir });
+  await f.register({ id: 'parent-second', name: 'Monorepo parent', root: parentDir });
+  assert.equal(f.backend.requireOpen('sub-first').files.root, subDir);
+  assert.equal(f.backend.requireOpen('parent-second').files.root, parentDir);
+
+  await assert.rejects(
+    f.register({ id: 'sub-duplicate', name: 'Video duplicate', root: subDir }),
+    error => {
+      assert.equal((error as CrossnodeError).code, 'VERSION_CONFLICT');
+      assert.equal(requestErrorOutcome(error), 'rejected');
+      return true;
+    },
+  );
 });
 
 test('a failure after Host creation remains uncertain even when its error code is SCOPE_DENIED', async t => {

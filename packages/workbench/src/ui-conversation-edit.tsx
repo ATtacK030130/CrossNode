@@ -78,7 +78,7 @@ function strategyNote(strategy: Data<'conversations.edit_preview'>['strategy']) 
  * text and new uploads, and this strip above it names the edit, keeps the original
  * attachments and owns the resend request through `controller`.
  */
-export function ConversationEditBanner({ conversation, turn, projectId, controller, onSent, onCancel, onContextUnavailable, onStartNewContext }: {
+export function ConversationEditBanner({ conversation, turn, projectId, controller, onSent, onCancel, onContextUnavailable, onStartNewContext, active = true }: {
   conversation: Conversation;
   turn: Turn;
   projectId: string;
@@ -87,6 +87,7 @@ export function ConversationEditBanner({ conversation, turn, projectId, controll
   onCancel: () => void;
   onContextUnavailable?: (code: string) => void;
   onStartNewContext?: () => void;
+  active?: boolean;
 }) {
   useChatLocale();
   const saved = useStore(intents);
@@ -120,12 +121,13 @@ export function ConversationEditBanner({ conversation, turn, projectId, controll
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
   useEffect(() => {
+    if (!active) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role="dialog"]')) cancelRef.current();
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
-  }, []);
+  }, [active]);
   // The composer's attachment tray already holds the original attachments (seeded on edit)
   // plus any new uploads, so its ids are the complete attachment list.
   const send = async (text: string, uploadIds: string[]) => {

@@ -30,15 +30,18 @@ test('lightweight runtime errors retain the protocol error identity and public r
 const lease='e'.repeat(48);
 const errno=(code:string)=>Object.assign(new Error(code),{code});
 const input={provider:'claude',runtime_directory:'/home/dev/crossnode/run-1'};
-function procIo(rows:Record<string,{uid:number;cmd?:string;cwd?:string;error?:string;gone?:boolean}>){
+function procIo(rows:Record<string,{uid:number;cmd?:string;cwd?:string;cwdUid?:number;cwdError?:string;error?:string;gone?:boolean}>){
   return {
     readdir:async()=>Object.keys(rows),
     stat:async(p:string)=>{
       const row=rows[path.basename(p)];if(!row||row.gone)throw errno('ENOENT');return{uid:row.uid};
     },
+    lstat:async(p:string)=>{
+      const row=rows[path.basename(path.dirname(p))];if(!row||row.gone)throw errno('ENOENT');return{uid:row.cwdUid??row.uid};
+    },
     readFile:async(p:string)=>{const row=rows[path.basename(path.dirname(p))];if(row.error)throw errno(row.error);return row.cmd??'';},
-    readlink:async(p:string)=>{const row=rows[path.basename(path.dirname(p))];if(row.error)throw errno(row.error);return row.cwd??'/home/dev';},
-  } as unknown as Pick<typeof fs,'readdir'|'stat'|'readFile'|'readlink'>;
+    readlink:async(p:string)=>{const row=rows[path.basename(path.dirname(p))];if(row.error)throw errno(row.error);if(row.cwdError)throw errno(row.cwdError);return row.cwd??'/home/dev';},
+  } as unknown as Pick<typeof fs,'readdir'|'stat'|'readFile'|'readlink'|'lstat'>;
 }
 test('remote scan ignores foreign UIDs and its own helper, and never reads their restricted data',async()=>{
   assert.equal(await scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,io:procIo({
@@ -56,8 +59,21 @@ test('remote scan catches orphan provider processes by cwd as well as bootstrap 
 test('own-user permission errors fail verification while an exited proc entry is harmless',async()=>{
   await assert.rejects(scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,
     io:procIo({'42':{uid:1000,error:'EACCES'}})}),{code:'EACCES'});
+  await assert.rejects(scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,
+    io:procIo({'42':{uid:1000,cmd:'node\0other.js',cwdUid:1000,cwdError:'EACCES'}})}),{code:'EACCES'});
   assert.equal(await scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,
     io:procIo({'42':{uid:1000,gone:true}})}),false);
+});
+test('remote scan skips root-owned non-dumpable /proc/<pid>/cwd (sshd, sd-pam) after checking cmdline',async()=>{
+  assert.equal(await scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,io:procIo({
+    '110570':{uid:1000,cmd:'sshd: crossnode@notty\0',cwdUid:0,cwdError:'EACCES'},
+    '2933':{uid:1000,cmd:'(sd-pam)\0',cwdUid:0,cwdError:'EACCES'},
+    '42':{uid:1000,cmd:'node\0other.js',cwd:'/tmp/other'},
+  })}),false);
+  // Cmdline match is still detected even if cwd is root-owned and unreadable.
+  assert.equal(await scanLinuxRuntimeProcesses(input,{uid:1000,selfPid:99,io:procIo({
+    '110570':{uid:1000,cmd:'node\0'+path.join(input.runtime_directory,'runtime-bootstrap.json'),cwdUid:0,cwdError:'EACCES'},
+  })}),true);
 });
 async function fixture(t:{after:(fn:()=>Promise<void>)=>void},provider='dsh'){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-remote-recovery-'));

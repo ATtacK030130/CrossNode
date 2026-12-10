@@ -1,0 +1,915 @@
+/* Multi-space split workspace — Option A: Paper Cards on a recessed base
+ * Loaded AFTER styles-redesign.css so split overrides win cleanly without touching single-pane layout.
+ */
+
+.split-workspace-shell {
+  --split-gap: 8px;
+  --split-radius: 12px;
+  --split-accent: var(--persimmon);
+  --split-card-shadow-focus:
+    0 0 0 1px rgb(31 30 29 / 0.16),
+    0 2px 6px rgb(48 36 24 / 0.08),
+    0 16px 36px -14px rgb(48 36 24 / 0.3);
+  --split-card-rim-focus: none;
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+:root[data-theme='dark'] .split-workspace-shell {
+  --split-card-shadow-focus:
+    0 0 0 1px rgb(255 255 255 / 0.28),
+    0 0 0 3px rgb(255 255 255 / 0.045),
+    0 18px 42px -14px rgb(0 0 0 / 0.85);
+  --split-card-rim-focus: inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .split-workspace-shell {
+    --split-card-shadow-focus:
+      0 0 0 1px rgb(255 255 255 / 0.28),
+      0 0 0 3px rgb(255 255 255 / 0.045),
+      0 18px 42px -14px rgb(0 0 0 / 0.85);
+    --split-card-rim-focus: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  }
+}
+
+:root[data-theme='claude-code'] .split-workspace-shell {
+  --split-accent: var(--cc-accent, var(--persimmon));
+}
+
+/* Recessed paper-card base activates strictly in split mode (2/3/4 panes) */
+.split-workspace-shell[data-split='1'] {
+  background: var(--bg, var(--paper-2));
+  padding: 4px 8px 8px 8px;
+  gap: 0;
+}
+
+@media (max-width: 1366px) {
+  .split-workspace-shell[data-split='1'] {
+    --split-gap: 5px;
+    padding: 4px 5px 5px 5px;
+  }
+}
+
+.split-workspace-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
+
+.split-shared-call-host {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 100%;
+  min-height: 0;
+  margin-inline-start: var(--split-gap);
+  z-index: 25;
+}
+
+.split-shared-call-host:empty {
+  display: none;
+  margin-inline-start: 0;
+}
+
+.split-shared-call-host > * {
+  animation: split-call-enter 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes split-call-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Split-mode inspector drawer.
+ * The reserved column (.split-dock-host) changes width in ONE frame: animating it would resize
+ * the stage, and with it every pane, on every frame (text re-wrap, scroll pinning, toolbar fit).
+ * The drawer itself is anchored to the column's right edge and only slides (transform), so on
+ * close it rides out over the already-widened panes, and on open it slides into the freed space. */
+.split-workspace-shell {
+  --split-dock-slide-ms: 300ms;
+  --split-dock-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --split-dock-offscreen: translate3d(calc(100% + 24px), 0, 0);
+}
+
+.split-dock-host {
+  position: relative;
+  flex: 0 0 0;
+  width: 0;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin-inline-start: 0;
+  overflow: visible;
+  z-index: 26;
+  pointer-events: none;
+}
+
+.split-dock-host[data-open='1'] {
+  margin-inline-start: var(--split-gap);
+  pointer-events: auto;
+}
+
+.split-workspace-shell[data-dock-resizing='1'] .split-dock-host > .task-browser-dock[data-hosted='split'] {
+  transition: none !important;
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: auto;
+  right: 0;
+  width: var(--dock-panel-width, 100%);
+  height: 100%;
+  z-index: 2;
+  border-radius: var(--split-radius);
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line);
+  overflow: hidden;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 200ms ease-out,
+    transform var(--split-dock-slide-ms) var(--split-dock-ease),
+    visibility 0s linear 0s;
+}
+
+/* Owner change while the column stays open: short cross-fade. */
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-inactive='true'] {
+  z-index: 1;
+  opacity: 0;
+  transform: translate3d(20px, 0, 0);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease-out,
+    transform 260ms var(--split-dock-ease),
+    visibility 0s linear 260ms;
+}
+
+/* Column opens or closes: the drawer slides fully, opaque, like a sheet. */
+.split-workspace-shell[data-split='1'][data-dock-motion='slide'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-inactive='true'] {
+  opacity: 1;
+  transform: var(--split-dock-offscreen);
+  transition:
+    transform var(--split-dock-slide-ms) var(--split-dock-ease),
+    visibility 0s linear var(--split-dock-slide-ms);
+}
+
+@starting-style {
+  .split-workspace-shell[data-split='1'][data-dock-motion='slide'] .split-dock-host > .task-browser-dock[data-hosted='split']:not([data-inactive='true']) {
+    transform: var(--split-dock-offscreen);
+  }
+  .split-workspace-shell[data-split='1'][data-dock-motion='swap'] .split-dock-host > .task-browser-dock[data-hosted='split']:not([data-inactive='true']) {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-panel {
+  border: 0;
+  border-radius: var(--split-radius);
+  background: var(--paper);
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer {
+  left: 0;
+  width: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .split-dock-host,
+  .split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'],
+  .split-workspace-shell[data-split='1'] .split-pane-cell {
+    transition: none !important;
+  }
+  .split-shared-call-host > * {
+    animation: none !important;
+  }
+}
+
+/* Flat absolutely positioned paper cards (zero remount across layout changes, smooth 200ms reflow) */
+.split-pane-cell {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell {
+  border-radius: var(--split-radius);
+  background: var(--paper);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--line) 82%, transparent);
+  /* Do not use `contain: layout` here: layout containment traps non-portaled
+     position:fixed descendants inside the overflow:hidden card. */
+  contain: style;
+  z-index: 1;
+  /* Geometry never transitions: left/top/width/height would re-lay the whole chat every frame.
+     Layout moves are replayed with clip-path/transform from SplitWorkspace (animatePaneCell). */
+  transition:
+    box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0s linear 0s;
+}
+
+.split-workspace-stage[data-resizing='1'] .split-pane-cell {
+  transition: none;
+}
+
+/* Focus = floating elevation shadow (no orange line); unfocused = flat card */
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] {
+  box-shadow: var(--split-card-shadow-focus);
+  z-index: 4;
+}
+
+/* Hidden after the maximized card has finished growing over it, so nothing flashes empty.
+   No content-visibility here: un-skipping a whole chat on restore cost a long frame. */
+.split-pane-cell[data-hidden-by-maximize='1'] {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0 !important;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-hidden-by-maximize='1'] {
+  transition:
+    box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0s linear 260ms;
+}
+
+.split-pane-cell[data-maximized='1'] {
+  z-index: 10 !important;
+}
+
+.split-pane-cell > .task-browser-workspace {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/* ============================================================================
+ * Split-mode card internals (scoped strictly to [data-split='1'])
+ * ============================================================================ */
+
+/* 1. Two-tier 50px card header: title on line 1, agent · model · workspace on line 2 */
+.split-workspace-shell[data-split='1'] .chat-pane {
+  --chat-pad: 16px;
+  --chat-scrollbar: 10px;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--paper);
+}
+
+.split-workspace-shell[data-split='1'] .chat-pane > .solo-chat-header {
+  position: relative;
+  inset: auto;
+  z-index: 5;
+  height: 50px;
+  min-height: 50px;
+  padding: 0 10px 0 12px;
+  background: var(--paper);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  transition: background-color 140ms ease;
+}
+
+.split-workspace-shell[data-split='1'] .chat-pane > .solo-chat-header:active {
+  cursor: grabbing;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane > .solo-chat-header {
+  box-shadow: var(--split-card-rim-focus);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .chat-pane > .solo-chat-header {
+  background-color: color-mix(in srgb, var(--paper-2) 55%, var(--paper));
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0']:hover .chat-pane > .solo-chat-header {
+  background-color: color-mix(in srgb, var(--paper-2) 78%, var(--paper));
+}
+
+/* Orange wash reserved strictly for unfocused panes that actually need user attention */
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-attention='1'][data-focused='0'] .chat-pane > .solo-chat-header {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--persimmon-tint, rgb(201 100 66 / 0.14)) 88%, transparent),
+    transparent 74%
+  );
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .solo-agent-strip .ts-name b {
+  color: var(--ink-2);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .solo-agent-strip .ts-avatar {
+  filter: saturate(0.84);
+}
+
+.split-workspace-shell[data-split='1'] .solo-chat-header > .solo-agent-strip {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-track {
+  padding-inline: 0;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-members {
+  --ts-avatar-size: 32px;
+  min-height: 49px;
+  height: 100%;
+  padding-block: 0;
+  gap: 8px;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-avatar {
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .solo-agent-seat {
+  flex: 1 1 auto;
+  width: 100%;
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 0;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-seat-copy {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-name b {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split-pane-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.split-pane-agent-sub,
+.split-pane-model-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+
+.split-pane-meta-sep {
+  opacity: 0.45;
+  flex: 0 0 auto;
+}
+
+.split-pane-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 128px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-state {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+
+.split-workspace-shell[data-split='1'] .solo-agent-strip .ts-state i {
+  width: 6px;
+  height: 6px;
+}
+
+/* Trailing header actions: subtle monospace ⌃1..⌃4 shortcut hint (never looks like unread count) */
+.solo-agent-pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.split-pane-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  border-radius: 5px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  opacity: 0.5;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.split-pane-cell[data-focused='1'] .split-pane-kbd {
+  opacity: 1;
+  font-weight: 600;
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.split-workspace-shell[data-kbd='1'] .split-pane-kbd {
+  opacity: 1;
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  color: var(--ink);
+}
+
+.split-workspace-shell[data-kbd='1'] .split-pane-cell[data-focused='1'] .split-pane-kbd {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.split-pane-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.split-pane-hover-action {
+  opacity: 0;
+}
+
+.split-pane-cell:hover .split-pane-hover-action,
+.split-pane-cell:focus-within .split-pane-hover-action,
+.split-pane-hover-action:focus-visible {
+  opacity: 0.8;
+}
+
+@media (hover: none) {
+  .split-pane-hover-action {
+    opacity: 0.8;
+  }
+}
+
+.split-pane-action-btn:hover,
+.split-pane-action-btn:focus-visible {
+  opacity: 1 !important;
+  color: var(--ink);
+  background: var(--hover, var(--paper-2));
+}
+
+.split-pane-stop-btn {
+  color: var(--split-accent);
+  background: color-mix(in srgb, var(--split-accent) 12%, transparent);
+  opacity: 0.92;
+}
+
+.split-pane-stop-btn:hover {
+  color: #fff;
+  background: var(--split-accent);
+}
+
+.split-pane-placeholder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 50px;
+  min-height: 50px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.split-pane-placeholder-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 2. Transcript area: quiet hover scrollbar, comfortable 860px max width, soft bottom fade when unfocused */
+.split-workspace-shell[data-split='1'] .chat-pane > .chat-log {
+  grid-row: 2;
+  padding-top: 12px;
+  padding-inline: var(--chat-pad);
+  scroll-padding-top: 0;
+  scrollbar-gutter: stable;
+}
+
+.split-workspace-shell[data-split='1'] .chat-pane > .chat-log::-webkit-scrollbar {
+  width: 9px;
+}
+
+.split-workspace-shell[data-split='1'] .chat-pane > .chat-log::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell:hover .chat-pane > .chat-log::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--ink-3) 34%, transparent);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .chat-pane > .chat-log {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+
+.split-workspace-shell[data-split='1'] .chat-column {
+  max-width: 860px;
+  margin-inline: auto;
+}
+
+/* Fixed 28px left gutter when TurnNavigator exists so text never shifts on focus switch */
+.split-workspace-shell[data-split='1'] .chat-pane:has(> .turn-nav-anchor) > .chat-log,
+.split-workspace-shell[data-split='1'] .chat-pane:has(> .turn-nav-anchor) > .chat-foot {
+  padding-left: 28px;
+}
+
+.split-workspace-shell[data-split='1'] .chat-pane:has(> .turn-nav-anchor) > .solo-chat-header {
+  padding-left: 12px;
+}
+
+/* TurnNavigator tucked inside card, hidden on unfocused panes */
+.split-workspace-shell[data-split='1'] .turn-nav-anchor {
+  left: 6px;
+  transition: opacity 120ms ease;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .turn-nav-anchor {
+  opacity: 0;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0']:hover .turn-nav-anchor {
+  opacity: 1;
+}
+
+/* Scroll-to-bottom button tucked cleanly on the right edge */
+.split-workspace-shell[data-split='1'] .chat-jump {
+  left: auto;
+  right: calc(var(--chat-scrollbar) + 12px);
+  translate: none;
+  height: 26px;
+  min-width: 26px;
+}
+
+/* 3. Composer & Ghost input on unfocused paper cards */
+.chat-composer-full[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-composer-full:not([hidden]) {
+    animation: split-composer-reveal 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .chat-composer-ghost {
+    animation: split-ghost-reveal 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes split-composer-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes split-ghost-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane > .chat-foot {
+  padding: 16px var(--chat-pad) 12px;
+  background: linear-gradient(to top, var(--paper) calc(100% - 16px), transparent);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane:has(> .turn-nav-anchor) > .chat-foot {
+  padding-left: 28px;
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .chat-pane > .chat-foot {
+  padding: 6px var(--chat-pad) 10px;
+  background: linear-gradient(to top, var(--paper) 65%, transparent);
+}
+
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='0'] .chat-pane:has(> .turn-nav-anchor) > .chat-foot {
+  padding-left: 28px;
+}
+
+.chat-composer-ghost {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-2) 60%, var(--paper));
+  color: var(--ink-3);
+  font-size: 12.5px;
+  cursor: text;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.chat-composer-ghost:hover {
+  border-color: var(--line-2, var(--line));
+  color: var(--ink-2);
+  background: var(--paper);
+}
+
+.chat-composer-ghost[data-has-draft='1'] {
+  color: var(--ink-2);
+  border-style: dashed;
+}
+
+.chat-composer-ghost-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-composer-ghost-key {
+  margin-inline-start: auto;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  opacity: 0.55;
+}
+
+.chat-composer-box-compact {
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* ============================================================================
+ * Invisible gutter resize handles sitting cleanly inside the 8px card gap
+ * ============================================================================ */
+
+.split-resizer {
+  position: absolute;
+  background: transparent;
+  z-index: 20;
+  user-select: none;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+}
+
+.split-resizer-col {
+  width: 14px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.split-resizer-row {
+  height: 14px;
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.split-resizer::after {
+  content: '';
+  border-radius: 99px;
+  background: var(--ink-3);
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.split-resizer-col::after {
+  width: 4px;
+  height: 36px;
+}
+
+.split-resizer-row::after {
+  width: 36px;
+  height: 4px;
+}
+
+.split-resizer:hover::after,
+.split-resizer:focus-visible::after,
+.split-resizer[data-dragging='1']::after {
+  opacity: 0.55;
+}
+
+.split-resizer:focus-visible {
+  outline: none;
+}
+
+/* ============================================================================
+ * Dashed-slot drag-and-drop preview overlay (paper card aesthetic)
+ * ============================================================================ */
+
+.split-drop-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  overflow: hidden;
+}
+
+.split-drop-preview {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 4px;
+  transition:
+    left 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    top 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.split-drop-preview-surface {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border-radius: var(--split-radius);
+  border: 1.5px dashed var(--ink-3);
+  background: color-mix(in srgb, var(--bg, var(--paper-2)) 78%, transparent);
+}
+
+.split-drop-preview-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(340px, calc(100% - 20px));
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--split-card-shadow-focus);
+}
+
+/* ============================================================================
+ * Titlebar Pin button & Sidebar split indicators (ink neutral, never orange)
+ * ============================================================================ */
+
+.app-titlebar-pin-btn.is-pinned,
+.task-browser-pin-btn.is-pinned {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.app-titlebar-pin-badge {
+  margin-inline-start: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-list .list > .li .top > .chat-split-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-inline-start: 2px;
+  border-radius: 4px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  background: color-mix(in srgb, var(--ink-3) 12%, transparent);
+}
+
+.chat-list .list > .li .top > .chat-split-badge[data-focused='1'] {
+  color: var(--paper);
+  background: var(--ink);
+}
+
+.chat-list .chat-tree-row[data-has-split='1'][data-has-menu='1']:not(:has(.li[data-split-open='1'])):is(:hover, :has(:focus-visible)) > .list > .li {
+  padding-inline-end: 56px;
+}
+
+.chat-list .chat-tree-row[data-has-split='1'][data-has-menu='1'][data-has-children='1']:not(:has(.li[data-split-open='1'])):is(:hover, :has(:focus-visible)) > .list > .li {
+  padding-inline-end: 80px;
+}
+
+.chat-row-split-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  flex: 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.chat-tree-row:has(.li[data-split-open='1']) .chat-row-split-btn {
+  display: none;
+}
+
+.chat-tree-row:hover .chat-row-split-btn,
+.chat-tree-row:has(:focus-visible) .chat-row-split-btn {
+  opacity: 0.88;
+  pointer-events: auto;
+}
+
+.chat-row-split-btn:hover {
+  opacity: 1;
+  color: var(--ink);
+  background: var(--paper-2);
+}
+
+.li[draggable='true'] {
+  cursor: grab;
+}
+
+.li[draggable='true']:active {
+  cursor: grabbing;
+}

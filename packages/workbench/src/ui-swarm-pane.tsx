@@ -697,6 +697,10 @@ function OverviewTab({
                       onClick={() => void run('retry:' + member.name, () => mutate('swarm.resume', { swarm_id: swarm.id }, tr('重试失败成员', 'Retry failed member'), scope), tr('已重新触发', 'Retried'))}>
                       {tr('重试', 'Retry')}
                     </Button>
+                    <Button small variant="quiet" busy={action.busy === 'dismiss:' + member.name} disabled={!!action.busy}
+                      onClick={() => void run('dismiss:' + member.name, () => mutate('swarm.member_cancel', { swarm_id: swarm.id, target_name: member.name, reason: 'Dismissed failed member by owner.', idempotency_key: newId('swcan') }, tr('跳过失败成员', 'Dismiss failed member'), scope), tr('已跳过', 'Dismissed'))}>
+                      {tr('跳过', 'Dismiss')}
+                    </Button>
                   </div>
                 ) : null}
               </div>

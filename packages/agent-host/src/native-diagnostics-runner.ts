@@ -4,6 +4,8 @@ import { readClaudeAccount } from './claude-account.ts';
 import { readCodexAccount } from './codex-account.ts';
 import { readAntigravityAccount } from './antigravity-account.ts';
 import { readMinimaxAccount } from './minimax-account.ts';
+import { readZcodeAccount } from './zcode-account.ts';
+import { readGrokAccount } from './grok-account.ts';
 
 // Profile references only, never environment values or credentials. No disk input/output file.
 try {
@@ -27,7 +29,11 @@ try {
         ? await readAntigravityAccount(profile)
         : profile.provider === 'minimax'
           ? await readMinimaxAccount(profile)
-          : await readClaudeAccount(profile);
+          : profile.provider === 'zcode'
+            ? await readZcodeAccount(profile)
+            : profile.provider === 'grok'
+              ? await readGrokAccount(profile)
+              : await readClaudeAccount(profile);
     process.stdout.write(JSON.stringify(account) + '\n');
   } else if (process.argv.includes('--executable-only')) {
     const result = await checkNativeExecutable(profile);

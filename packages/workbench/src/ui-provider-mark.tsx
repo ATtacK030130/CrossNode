@@ -29,13 +29,25 @@ const ANTIGRAVITY_COLOURS = 'data:image/svg+xml,' + encodeURIComponent(
   + blob('M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z', '#FFEE48', 3.303)
   + '</g></svg>');
 
+// Geometric ZCode monogram drawn on a 24 grid (180-degree symmetric, uniform ~3.6u stroke weight).
+export const ZCODE_MARK = 'M4.5 3.5H19.5a1 1 0 0 1 1 1v2.2a1.2 1.2 0 0 1-.42.91L9.1 16.9H19.5a1 1 0 0 1 1 1v1.6a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1v-2.2a1.2 1.2 0 0 1 .42-.91L14.9 7.1H4.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z';
+
+// The official Grok (xAI) mark: a black hole cut by a single slash (lobehub icons-static-svg `grok`), drawn on a
+// 24 grid. Monochrome by design, so it inherits the ink like the OpenAI blossom.
+export const GROK_MARK = 'M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815';
+
 const marks: Record<string, { d: string; fill?: string; gradient?: readonly [string, string]; evenodd?: boolean; image?: string }> = {
   claude: { d: CLAUDE_MARK, fill: '#D97757' },
   codex: { d: OPENAI, fill: 'currentColor', evenodd: true },
   dsh: { d: DEEPSEEK, fill: '#4D6BFE' },
   antigravity: { d: ANTIGRAVITY, evenodd: true, image: ANTIGRAVITY_COLOURS },
   minimax: { d: MINIMAX_MARK, gradient: ['#EB2C6B', '#FB5A45'] },
+  zcode: { d: ZCODE_MARK, gradient: ['#3B82F6', '#6366F1'] },
+  grok: { d: GROK_MARK, fill: 'currentColor', evenodd: true },
 };
+
+/** Every provider that has an official mark, for callers that must check before rendering. */
+export const PROVIDER_MARKS: ReadonlySet<string> = new Set(Object.keys(marks));
 
 /** The official mark of the CLI behind a conversation, so rows can be told apart at a glance. Unknown
  *  providers show nothing. */

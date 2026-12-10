@@ -178,9 +178,11 @@
 /* ---------- popover ---------- */
 .effort-pop {
   position: fixed;
-  z-index: 60;
+  z-index: 180;
   box-sizing: border-box;
   width: min(340px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px 14px;
   border: 1px solid var(--es-edge);
   border-radius: 18px;

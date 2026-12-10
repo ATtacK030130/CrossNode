@@ -5,9 +5,12 @@ import { executionHome } from './native-config.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 import { codexConfigurationScopeSnapshot } from './codex-config-scope.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
+import { zcodeDataDirectory } from './zcode-account.ts';
+import { zcodeV2Dir } from './zcode-credentials.ts';
+import { grokHomeDirectory } from './grok-account.ts';
 
 type RuntimeConfigurationInput = {
-  provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax';
+  provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
   executable: string;
   executable_args?: string[];
   model?: string;
@@ -58,12 +61,18 @@ export async function claudeConfigurationScopeSnapshot(input: RuntimeConfigurati
   };
 }
 
-async function configurationMetadata(files: Set<string>): Promise<string[][]> {
+async function configurationMetadata(
+  files: Set<string>,
+  options: { omitCtime?: ReadonlySet<string> } = {},
+): Promise<string[][]> {
   return Promise.all([...files].sort().map(async filename => {
     try {
       const link = await fs.lstat(filename, { bigint: true });
       const stat = link.isSymbolicLink() ? await fs.stat(filename, { bigint: true }) : link;
-      return [filename, link.ino, link.mtimeNs, link.ctimeNs, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
+      const fields = options.omitCtime?.has(filename)
+        ? [filename, link.ino, link.mtimeNs, stat.ino, stat.size, stat.mtimeNs]
+        : [filename, link.ino, link.mtimeNs, link.ctimeNs, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+      return fields.map(String);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [filename, 'missing'];
       throw new Error('Native runtime configuration metadata is unavailable.');
@@ -84,6 +93,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   inferenceInvariantStamp: string;
 }> {
   const files = new Set<string>();
+  const omitCtime = new Set<string>();
   let claudeCredentials: string | undefined;
   if (path.isAbsolute(input.executable)) files.add(input.executable);
   for (const arg of input.executable_args ?? []) if (path.isAbsolute(arg)) files.add(arg);
@@ -105,6 +115,32 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   } else if (input.provider === 'minimax') {
     const directory = minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env);
     files.add(path.join(directory, 'config.yaml'));
+    if (path.isAbsolute(input.executable) && /\.(?:cmd|bat)$/i.test(input.executable)) {
+      files.add(path.join(path.dirname(input.executable), 'current'));
+    }
+  } else if (input.provider === 'grok') {
+    const directory = grokHomeDirectory(
+      native?.kind === 'grok' ? native : { kind: 'grok' },
+      process.env,
+      input.executable,
+    );
+    // Every `grok` invocation locks/re-permissions auth.json, bumping ctimeNs without modifying
+    // the credential (matching localAccountCredentialStamp in agent-account.ts). Real logins,
+    // logouts, or rewrites still move mtimeNs, size, ino, or ENOENT state.
+    for (const name of ['config.toml', 'auth.json']) {
+      const file = path.join(directory, name);
+      files.add(file);
+      if (name === 'auth.json') omitCtime.add(file);
+    }
+  } else if (input.provider === 'zcode') {
+    const dataDir = native?.kind === 'zcode' ? native.data_dir : undefined;
+    const v2 = zcodeV2Dir(process.env, dataDir);
+    for (const name of ['provider_config.json', 'credentials.json'])
+      files.add(path.join(v2, name));
+    if (process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE && path.isAbsolute(process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE))
+      files.add(process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE);
+    if (process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE && path.isAbsolute(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE))
+      files.add(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE);
   } else if (native?.kind === 'dsh') {
     if (native.provider_file) files.add(native.provider_file);
     if (native.home) {
@@ -114,10 +150,42 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
     }
   }
   const [metadata, claudeScope, codexScope] = await Promise.all([
-    configurationMetadata(files),
+    configurationMetadata(files, { omitCtime }),
     input.provider === 'claude' ? claudeConfigurationScopeSnapshot(input) : undefined,
     input.provider === 'codex' ? codexConfigurationScopeSnapshot(input) : undefined,
   ]);
+  const zcodeEnv = input.provider === 'zcode'
+    ? {
+        ZCODE_DATA_BASE_DIR: zcodeDataDirectory(native?.kind === 'zcode' ? native : { kind: 'zcode' }, process.env),
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? null,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE ?? null,
+      }
+    : undefined;
+  const minimaxScope = input.provider === 'minimax'
+    ? {
+        data_dir: minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env),
+        profile: native?.kind === 'minimax' ? (native.profile ?? null) : null,
+        api_key_sha256:
+          input.runtime?.environment_keys?.includes('MINIMAX_API_KEY') && process.env.MINIMAX_API_KEY
+            ? createHash('sha256').update(process.env.MINIMAX_API_KEY).digest('hex')
+            : null,
+      }
+    : undefined;
+  const grokScope = input.provider === 'grok'
+    ? {
+        grok_home: grokHomeDirectory(
+          native?.kind === 'grok' ? native : { kind: 'grok' },
+          process.env,
+          input.executable,
+        ),
+        permission_mode: input.native_controls?.permission_mode ?? 'default',
+        unattended: Boolean(input.runtime?.swarm?.unattended),
+        api_key_sha256:
+          input.runtime?.environment_keys?.includes('XAI_API_KEY') && process.env.XAI_API_KEY
+            ? createHash('sha256').update(process.env.XAI_API_KEY).digest('hex')
+            : null,
+      }
+    : undefined;
   const stamp = (metadata: string[][], inferenceInvariant = false) => createHash('sha256')
     .update(
       JSON.stringify({
@@ -144,6 +212,9 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
         metadata,
         claude_scope: claudeScope?.stamp,
         codex_scope: codexScope?.stamp,
+        ...(zcodeEnv ? { zcode_env: zcodeEnv } : {}),
+        ...(minimaxScope ? { minimax_scope: minimaxScope } : {}),
+        ...(grokScope ? { grok_scope: grokScope } : {}),
         ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: 3 } : {}),
       }),
     )
@@ -151,7 +222,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   const full = stamp(metadata);
   return {
     stamp: full,
-    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax'].includes(input.provider)
+    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok'].includes(input.provider)
       ? stamp(metadata, true)
       : full,
     startupInvariantStamp: claudeCredentials

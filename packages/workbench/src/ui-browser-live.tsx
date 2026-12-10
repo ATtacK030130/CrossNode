@@ -126,6 +126,7 @@ export function LiveBrowser({
   initialState,
   agentEnabled = true,
   opening = false,
+  active = true,
   source = 'web',
   preview,
   dismissedPopupIds,
@@ -138,6 +139,7 @@ export function LiveBrowser({
   browserId: string;
   initialState: LiveState | null;
   agentEnabled?: boolean;
+  active?: boolean;
   opening?: boolean;
   source?: 'web' | 'service' | 'local';
   preview?: BrowserPreviewProvenance;
@@ -292,7 +294,7 @@ export function LiveBrowser({
   }, [state?.controller_session_id]);
 
   useEffect(() => {
-    if (!pageVisible) return;
+    if (!pageVisible || !active) return;
     const currentSession = ++frameSession.current;
     const controller = new AbortController();
     let disposed = false;
@@ -655,7 +657,7 @@ export function LiveBrowser({
       controller.abort();
       void disconnect();
     };
-  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, acceptState, disconnect]);
+  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, active, acceptState, disconnect]);
 
   const refreshState = useCallback(async () => {
     try {
@@ -840,7 +842,7 @@ export function LiveBrowser({
   };
   useEffect(() => {
     const element = viewport.current;
-    if (!element || !pageVisible) return;
+    if (!element || !pageVisible || !active) return;
     let disposed = false, working = false, pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Moving the window between screens changes devicePixelRatio without resizing the panel.
@@ -877,7 +879,7 @@ export function LiveBrowser({
       disposed = true; clearTimeout(timer); observer.disconnect(); window.removeEventListener('resize', fit);
       ratioQuery?.removeEventListener('change', onRatio);
     };
-  }, [fitViewport, pageVisible, retry, viewportMode]);
+  }, [fitViewport, pageVisible, active, retry, viewportMode]);
 
   const point = (event: { clientX: number; clientY: number }, clamp = false) => {
     const frame = lastFrame.current, element = canvas.current;

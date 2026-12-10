@@ -274,16 +274,53 @@ export function MinimaxSprite({ x, y, size, mood }: { x: number; y: number; size
   );
 }
 
+/** Grok speed companion: a monochrome singularity wearing an orbit tilted like the slash of the Grok mark,
+ *  standing on `y`. Idle is perfectly still; running sends a spark round the near half of the orbit
+ *  (stroke-dashoffset, never a transform), dashing adds streaks, sleeping dims it. */
+export function GrokSprite({ x, y, size, mood }: { x: number; y: number; size: number; mood: ClawdMood }) {
+  const r = 3.2 * size;
+  const cy = y - r - 0.4 * size;
+  const rx = 6.6 * size;
+  const ry = 1.9 * size;
+  const tilt = `rotate(-18 ${x} ${cy})`;
+  const back = `M${x - rx} ${cy}A${rx} ${ry} 0 0 1 ${x + rx} ${cy}`;
+  const front = `M${x - rx} ${cy}A${rx} ${ry} 0 0 0 ${x + rx} ${cy}`;
+  const stroke = Math.max(1.5, 0.9 * size);
+  return (
+    <g className="dashboard-grok" data-mood={mood}>
+      {mood === 'dash' && <Streaks x={x - rx - size} unit={size} ys={[cy - 2.5 * size, cy, cy + 2.5 * size]} />}
+      {mood === 'sleep' &&
+        [0, 1].map((index) => (
+          <circle
+            key={index}
+            className="dashboard-grok-dot"
+            cx={x + (index === 0 ? 4.2 : 7.4) * size}
+            cy={cy - (index === 0 ? 4.4 : 6.4) * size}
+            r={Math.max(0.85, size * 0.6)}
+            style={{ animationDelay: `${-index * 1.25}s` }}
+          />
+        ))}
+      <path className="dashboard-grok-ring dashboard-grok-ring-back" d={back} transform={tilt} strokeWidth={stroke} />
+      <circle className="dashboard-grok-orb" cx={x} cy={cy} r={r} />
+      <path className="dashboard-grok-ring" d={front} transform={tilt} strokeWidth={stroke} />
+      {(mood === 'run' || mood === 'dash') && (
+        <path className="dashboard-grok-spark" d={front} transform={tilt} strokeWidth={stroke + 0.3} pathLength={100} />
+      )}
+    </g>
+  );
+}
+
 function MascotSprite(props: { mascot: SpeedMascot; x: number; y: number; size: number; mood: ClawdMood; stride: number }) {
   const { mascot, stride, ...sprite } = props;
   if (mascot === 'cat') return <CatSprite x={sprite.x} y={sprite.y} mood={sprite.mood} />;
   if (mascot === 'dragon') return <DragonSprite x={sprite.x} y={sprite.y} mood={sprite.mood} stride={stride} />;
   if (mascot === 'minimax') return <MinimaxSprite {...sprite} />;
+  if (mascot === 'grok') return <GrokSprite {...sprite} />;
   return mascot === 'whale' ? <WhaleSprite {...sprite} /> : <ClawdSprite {...sprite} />;
 }
 
 /** Pixel edge on the speed trail: the whale is shorter than Clawd, so its pixels are larger; the cat and dragon are drawn at their own scale. */
-const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1, minimax: 2 };
+const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1, minimax: 2, grok: 2 };
 
 const strideStyle = (stride: number) => ({ '--clawd-stride': `${stride.toFixed(2)}s` }) as CSSProperties;
 
@@ -329,7 +366,7 @@ export function SpeedTrail({ samples, mascot, mood, stride }: {
     samples.forEach((value, index) => { if (index) line += `H${x(index)}V${y(value)}`; });
     // The whale is wider than Clawd; keep its raised tail inside the chart. The cat's whiskers reach
     // well past its middle, so it stands a little further left.
-    endX = mascot === 'whale' ? Math.min(W - 20, END) : mascot === 'cat' ? END - 4 : mascot === 'minimax' ? END - 2 : END;
+    endX = mascot === 'whale' ? Math.min(W - 20, END) : mascot === 'cat' ? END - 4 : mascot === 'minimax' ? END - 2 : mascot === 'grok' ? END - 4 : END;
     endY = y(samples.at(-1)!);
     line += `H${W - 4}`;
     if (samples.length > 1) peakY = y(Math.max(...samples));

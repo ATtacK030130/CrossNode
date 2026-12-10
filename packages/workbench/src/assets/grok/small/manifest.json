@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "generator": "scripts/build-minimax-session-avatars.py",
+  "source": "日常状态",
+  "full": "non-session-idle.mp4",
+  "crop": [
+    464,
+    464,
+    152,
+    0
+  ],
+  "small": {
+    "portrait-80": {
+      "video": "portrait-80.mp4",
+      "poster": "portrait-80.webp",
+      "px": 80,
+      "bytes": 112160,
+      "poster_bytes": 3348,
+      "sha256": "96e7b977d4c9edb8e5333d34d49ab749111304b959739e305c6521e3f2b8e63e",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=80:80:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.25:3:3:0",
+      "crf": 14
+    },
+    "portrait-192": {
+      "video": "portrait-192.mp4",
+      "poster": "portrait-192.webp",
+      "px": 192,
+      "bytes": 426828,
+      "poster_bytes": 14342,
+      "sha256": "ae271f4781b5456a8a9eae1189dddabfa48ffdc307cd4747b6324fcab8c10099",
+      "crop": [
+        464,
+        464,
+        152,
+        0
+      ],
+      "filter": "crop=464:464:152:0,scale=192:192:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=3:3:0.30:3:3:0",
+      "crf": 14
+    }
+  }
+}

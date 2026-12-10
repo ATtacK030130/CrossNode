@@ -168,6 +168,41 @@ import minimax_milestone_b_74 from './assets/minimax/session/milestone-b-74.mp4'
 import minimax_milestone_b_74_poster from './assets/minimax/session/milestone-b-74.webp';
 import minimax_milestone_b_148 from './assets/minimax/session/milestone-b-148.mp4';
 import minimax_milestone_b_148_poster from './assets/minimax/session/milestone-b-148.webp';
+import grok_idle from './assets/grok/idle.mp4';
+import grok_idle_74 from './assets/grok/session/idle-74.mp4';
+import grok_idle_74_poster from './assets/grok/session/idle-74.webp';
+import grok_idle_148 from './assets/grok/session/idle-148.mp4';
+import grok_idle_148_poster from './assets/grok/session/idle-148.webp';
+import grok_working from './assets/grok/working.mp4';
+import grok_working_74 from './assets/grok/session/working-74.mp4';
+import grok_working_74_poster from './assets/grok/session/working-74.webp';
+import grok_working_148 from './assets/grok/session/working-148.mp4';
+import grok_working_148_poster from './assets/grok/session/working-148.webp';
+import grok_waiting_user_a from './assets/grok/waiting-user-a.mp4';
+import grok_waiting_user_a_74 from './assets/grok/session/waiting-user-a-74.mp4';
+import grok_waiting_user_a_74_poster from './assets/grok/session/waiting-user-a-74.webp';
+import grok_waiting_user_a_148 from './assets/grok/session/waiting-user-a-148.mp4';
+import grok_waiting_user_a_148_poster from './assets/grok/session/waiting-user-a-148.webp';
+import grok_waiting_user_b from './assets/grok/waiting-user-b.mp4';
+import grok_waiting_user_b_74 from './assets/grok/session/waiting-user-b-74.mp4';
+import grok_waiting_user_b_74_poster from './assets/grok/session/waiting-user-b-74.webp';
+import grok_waiting_user_b_148 from './assets/grok/session/waiting-user-b-148.mp4';
+import grok_waiting_user_b_148_poster from './assets/grok/session/waiting-user-b-148.webp';
+import grok_long_idle from './assets/grok/long-idle.mp4';
+import grok_long_idle_74 from './assets/grok/session/long-idle-74.mp4';
+import grok_long_idle_74_poster from './assets/grok/session/long-idle-74.webp';
+import grok_long_idle_148 from './assets/grok/session/long-idle-148.mp4';
+import grok_long_idle_148_poster from './assets/grok/session/long-idle-148.webp';
+import grok_milestone_a from './assets/grok/milestone-a.mp4';
+import grok_milestone_a_74 from './assets/grok/session/milestone-a-74.mp4';
+import grok_milestone_a_74_poster from './assets/grok/session/milestone-a-74.webp';
+import grok_milestone_a_148 from './assets/grok/session/milestone-a-148.mp4';
+import grok_milestone_a_148_poster from './assets/grok/session/milestone-a-148.webp';
+import grok_milestone_b from './assets/grok/milestone-b.mp4';
+import grok_milestone_b_74 from './assets/grok/session/milestone-b-74.mp4';
+import grok_milestone_b_74_poster from './assets/grok/session/milestone-b-74.webp';
+import grok_milestone_b_148 from './assets/grok/session/milestone-b-148.mp4';
+import grok_milestone_b_148_poster from './assets/grok/session/milestone-b-148.webp';
 
 /** Prepared session compositions: every built-in character uses 148px preframed variants (upper 3/5 on standing clips, full composition on scenes). */
 export interface SessionAvatarSource { src: string; poster: string; width: number }
@@ -206,6 +241,13 @@ export const sessionAvatarSources: Readonly<Record<string, readonly SessionAvata
   [minimax_long_idle]: [{ src: minimax_long_idle_148, poster: minimax_long_idle_148_poster, width: 148 }],
   [minimax_milestone_a]: [{ src: minimax_milestone_a_148, poster: minimax_milestone_a_148_poster, width: 148 }],
   [minimax_milestone_b]: [{ src: minimax_milestone_b_148, poster: minimax_milestone_b_148_poster, width: 148 }],
+  [grok_idle]: [{ src: grok_idle_148, poster: grok_idle_148_poster, width: 148 }],
+  [grok_working]: [{ src: grok_working_148, poster: grok_working_148_poster, width: 148 }],
+  [grok_waiting_user_a]: [{ src: grok_waiting_user_a_148, poster: grok_waiting_user_a_148_poster, width: 148 }],
+  [grok_waiting_user_b]: [{ src: grok_waiting_user_b_148, poster: grok_waiting_user_b_148_poster, width: 148 }],
+  [grok_long_idle]: [{ src: grok_long_idle_148, poster: grok_long_idle_148_poster, width: 148 }],
+  [grok_milestone_a]: [{ src: grok_milestone_a_148, poster: grok_milestone_a_148_poster, width: 148 }],
+  [grok_milestone_b]: [{ src: grok_milestone_b_148, poster: grok_milestone_b_148_poster, width: 148 }],
 };
 
 /** Half-resolution session compositions for compact animated surfaces (e.g. Swarm board 52px): 74px for every built-in character. */
@@ -244,6 +286,13 @@ export const sessionAvatarHalfSources: Readonly<Record<string, SessionAvatarSour
   [minimax_long_idle]: { src: minimax_long_idle_74, poster: minimax_long_idle_74_poster, width: 74 },
   [minimax_milestone_a]: { src: minimax_milestone_a_74, poster: minimax_milestone_a_74_poster, width: 74 },
   [minimax_milestone_b]: { src: minimax_milestone_b_74, poster: minimax_milestone_b_74_poster, width: 74 },
+  [grok_idle]: { src: grok_idle_74, poster: grok_idle_74_poster, width: 74 },
+  [grok_working]: { src: grok_working_74, poster: grok_working_74_poster, width: 74 },
+  [grok_waiting_user_a]: { src: grok_waiting_user_a_74, poster: grok_waiting_user_a_74_poster, width: 74 },
+  [grok_waiting_user_b]: { src: grok_waiting_user_b_74, poster: grok_waiting_user_b_74_poster, width: 74 },
+  [grok_long_idle]: { src: grok_long_idle_74, poster: grok_long_idle_74_poster, width: 74 },
+  [grok_milestone_a]: { src: grok_milestone_a_74, poster: grok_milestone_a_74_poster, width: 74 },
+  [grok_milestone_b]: { src: grok_milestone_b_74, poster: grok_milestone_b_74_poster, width: 74 },
 };
 
 export function selectSessionAvatarSource(

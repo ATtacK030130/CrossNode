@@ -7,22 +7,47 @@ import { runtimeSettingsSchema } from './runtime-settings.ts';
 import { runtimeConfigurationSnapshot } from './runtime-config-stamp.ts';
 import { claudeCatalogScopeStamp } from './resident-model-catalog.ts';
 
+export const PREWARM_PROVIDERS = ['claude', 'codex', 'antigravity', 'grok', 'minimax'] as const;
+export type PrewarmProvider = (typeof PREWARM_PROVIDERS)[number];
+
+export type PreparedSessionStarter<TRuntime = unknown> = {
+  readonly alive: boolean;
+  readonly sessionId: undefined;
+  activateSession(options: any): Promise<TRuntime>;
+  close(): Promise<void>;
+};
+
 const absolutePath = z.string().min(1).refine(value => path.isAbsolute(value));
 export const runtimePrewarmInputSchema = z.object({
-  provider: z.literal('claude'),
+  provider: z.enum(PREWARM_PROVIDERS),
   executable: z.string().min(1),
   executable_args: z.array(z.string()).max(10).default([]),
-  mcp_config: absolutePath,
-  native_controls: nativeControlsSchema.refine(value => value.provider === 'claude' && value.permission_mode !== 'crossnode_read_only'),
+  mcp_config: absolutePath.optional(),
+  native_controls: nativeControlsSchema.optional(),
   native_cwd: absolutePath.optional(),
   model: z.string().min(1).max(200).optional(),
   runtime: runtimeSettingsSchema.optional(),
-}).strict();
+}).strict().superRefine((data, ctx) => {
+  if (data.provider === 'claude') {
+    if (!data.mcp_config) {
+      ctx.addIssue({ code: 'custom', path: ['mcp_config'], message: 'Claude prewarm requires mcp_config.' });
+    }
+    if (!data.native_controls || data.native_controls.provider !== 'claude' || data.native_controls.permission_mode === 'crossnode_read_only') {
+      ctx.addIssue({ code: 'custom', path: ['native_controls'], message: 'Claude prewarm requires Claude native_controls outside crossnode_read_only.' });
+    }
+  } else if (data.native_controls && data.native_controls.provider !== data.provider) {
+    ctx.addIssue({ code: 'custom', path: ['native_controls'], message: `Prewarm native_controls provider must match ${data.provider}.` });
+  }
+});
 export const runtimePrewarmSchema = z.object({
   expires_at: z.number().int().positive(),
   input: runtimePrewarmInputSchema,
-  mcp: z.object({command: z.string().min(1), args: z.array(z.string()).max(20)}).strict(),
-}).strict();
+  mcp: z.object({ command: z.string().min(1), args: z.array(z.string()).max(20) }).strict().optional(),
+}).strict().superRefine((data, ctx) => {
+  if (data.input.provider === 'claude' && !data.mcp) {
+    ctx.addIssue({ code: 'custom', path: ['mcp'], message: 'Claude prewarm requires mcp executable metadata.' });
+  }
+});
 export type RuntimePrewarmInput = z.infer<typeof runtimePrewarmInputSchema>;
 export type RuntimePrewarm = z.infer<typeof runtimePrewarmSchema>;
 export type RuntimePrewarmState = 'preparing' | 'ready' | 'claimed' | 'discarded' | 'failed';
@@ -41,24 +66,40 @@ export function canFallbackClaudePrewarm(error: unknown, submitted: boolean): bo
 /** Bind the parked CLI to the future turn's configuration, never to a grant.
  * The gate replaces only its own endpoint variables when it activates. */
 export async function runtimePrewarmIdentity(input: RuntimePrewarmInput) {
-  const [snapshot, scope, raw] = await Promise.all([
-    runtimeConfigurationSnapshot(input),
-    claudeCatalogScopeStamp(input, { includeProjectSettings: true }),
-    fs.readFile(input.mcp_config, 'utf8'),
-  ]);
-  if (!scope) throw new Error('Claude prewarm configuration scope is unavailable.');
-  const entry = JSON.parse(raw)?.mcpServers?.crossnode;
-  if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args) ||
-      !entry.args.every((arg: unknown) => typeof arg === 'string'))
-    throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
-  const environment = Object.entries(entry.env ?? {}).filter(([key]) =>
-    key !== 'CROSSNODE_BRIDGE_CONFIG' && key !== 'CROSSNODE_GATE_WAIT' &&
-    key !== 'CROSSNODE_TOOL_CATALOG_SIGNAL').sort(([a], [b]) => a.localeCompare(b));
+  if (input.provider === 'claude') {
+    if (!input.mcp_config) throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
+    const [snapshot, scope, raw] = await Promise.all([
+      runtimeConfigurationSnapshot(input),
+      claudeCatalogScopeStamp(input, { includeProjectSettings: true }),
+      fs.readFile(input.mcp_config, 'utf8'),
+    ]);
+    if (!scope) throw new Error('Claude prewarm configuration scope is unavailable.');
+    const entry = JSON.parse(raw)?.mcpServers?.crossnode;
+    if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args) ||
+        !entry.args.every((arg: unknown) => typeof arg === 'string'))
+      throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
+    const environment = Object.entries(entry.env ?? {}).filter(([key]) =>
+      key !== 'CROSSNODE_BRIDGE_CONFIG' && key !== 'CROSSNODE_GATE_WAIT' &&
+      key !== 'CROSSNODE_TOOL_CATALOG_SIGNAL').sort(([a], [b]) => a.localeCompare(b));
+    return {
+      snapshot,
+      scope: scope as string | null,
+      identity: createHash('sha256').update(JSON.stringify({
+        stamp: snapshot.stamp, scope, controls: input.native_controls,
+        mcp: { command: entry.command, args: entry.args, environment },
+      })).digest('hex'),
+    };
+  }
+  const snapshot = await runtimeConfigurationSnapshot(input);
   return {
-    snapshot, scope,
+    snapshot,
+    scope: null as string | null,
     identity: createHash('sha256').update(JSON.stringify({
-      stamp: snapshot.stamp, scope, controls: input.native_controls,
-      mcp: { command: entry.command, args: entry.args, environment },
+      provider: input.provider,
+      invariant: snapshot.inferenceInvariantStamp,
+      controls: input.native_controls
+        ? { provider: input.native_controls.provider, permission_mode: input.native_controls.permission_mode }
+        : null,
     })).digest('hex'),
   };
 }

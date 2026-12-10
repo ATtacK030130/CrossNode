@@ -164,9 +164,18 @@
 :root[data-theme='dark'] .call-seg[data-provider='minimax'] {
   --seg-tint: #ff5c93;
 }
+.call-seg[data-provider='grok'] {
+  --seg-tint: #0a0a0a;
+}
+:root[data-theme='dark'] .call-seg[data-provider='grok'] {
+  --seg-tint: #e8e9ec;
+}
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .call-seg[data-provider='minimax'] {
     --seg-tint: #ff5c93;
+  }
+  :root[data-theme='auto'] .call-seg[data-provider='grok'] {
+    --seg-tint: #e8e9ec;
   }
 }
 /* The segment being written to: a faint wash in the agent's colour. */

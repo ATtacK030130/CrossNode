@@ -140,7 +140,7 @@ export function commandActivity(profile: CommandProfile | undefined): SessionAct
 
 function toolActivity(name: unknown): ActivityHint | undefined {
   if (typeof name !== 'string') return;
-  const tool = name.replace(/^mcp__crossnode__/, '').replace(/^crossnode_/, '');
+  const tool = name.replace(/^mcp__crossnode__/, '').replace(/^crossnode__/, '').replace(/^crossnode_/, '');
   if (
     [
       'files_read',
@@ -232,11 +232,11 @@ export function nativeSessionActivity(
   )
     return activityHint('waiting_model');
   if (kind === 'message.delta') return activityHint('responding');
-  if (provider === 'antigravity' || provider === 'minimax') {
+  if (provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok') {
     if (native.crossnode?.replay === true) return;
     if (kind === 'reasoning.delta') return activityHint('thinking');
     if (
-      (native.method === 'crossnode/antigravity' || native.method === 'crossnode/minimax') &&
+      (native.method === 'crossnode/antigravity' || native.method === 'crossnode/minimax' || native.method === 'crossnode/zcode' || native.method === 'crossnode/grok') &&
       (params.event === 'awaiting_subagents' || params.event === 'awaiting_generated_images')
     )
       return activityHint('finishing', 'lifecycle');

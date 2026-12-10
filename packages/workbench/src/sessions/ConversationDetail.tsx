@@ -17,7 +17,8 @@ import { lazyOptional } from '../ui-lazy-optional.tsx';
 import { lazyView } from '../ui-lazy-view.tsx';
 import { takeBootstrapConversationField } from '../lib-bootstrap.ts';
 import { StartupStage } from '../ui-boot-stage.tsx';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { SessionEvent } from '../../../client/src/index.ts';
 import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
@@ -83,6 +84,7 @@ import { useApp } from '../view-shell.tsx';
 import { queueWaitLabel, queueWaitLabelEn } from '../lib-connections.ts';
 import { QueueBlockerNotice } from './QueueBlockerNotice.tsx';
 import {
+  shortWorktreeBranch,
   WorktreeComposerToggle,
   WorktreeHeaderChip,
   worktreeAvailability,
@@ -116,6 +118,8 @@ import { CompactTurn, ConversationControls } from '../ui-session-controls.tsx';
 import { ClaudeAccount } from '../ui-claude-account.tsx';
 import { AntigravityAccount } from '../ui-antigravity-account.tsx';
 import { MinimaxAccount } from '../ui-minimax-account.tsx';
+import { ZcodeAccountStrip } from '../ui-zcode-account.tsx';
+import { GrokAccount } from '../ui-grok-account.tsx';
 import { AntigravityReloginBanner } from '../ui-antigravity-relogin.tsx';
 import { modelCatalogLookupProfile } from '../lib-model-catalog-profile.ts';
 import { goalReplyOutput, goalReplyText } from '../lib-goal-presentation.ts';
@@ -161,6 +165,7 @@ const CodexTibo = lazyOptional(async () => ({ default: (await import('../ui-code
 const DeepseekWhale = lazyOptional(async () => ({ default: (await import('../ui-deepseek-whale.tsx')).DeepseekWhale }));
 const AntigravityCat = lazyOptional(async () => ({ default: (await import('../ui-antigravity-cat.tsx')).AntigravityCat }));
 const MinimaxWaveMascot = lazyOptional(async () => ({ default: (await import('../ui-minimax-wave.tsx')).MinimaxWaveMascot }));
+const GrokMascot = lazyOptional(async () => ({ default: (await import('../ui-grok-mascot.tsx')).GrokMascot }));
 // Multi-agent call UI loads on demand so 1-on-1 chats open faster.
 const CallAgentPicker = lazyView(
   async () => ({ default: (await import('../ui-agent-call.tsx')).CallAgentPicker }),
@@ -282,6 +287,17 @@ export function ConversationDetail({
   onChanged,
   managementTick,
   onNew,
+  paneMode = 'single',
+  isFocused = true,
+  showProjectBadge = false,
+  paneActions,
+  sharedCallHost = null,
+  onNavigateConversation,
+  onWorkspaceResolved,
+  onAttentionChange,
+  onHeaderDragStart,
+  onHeaderDragEnd,
+  onHeaderDoubleClick,
 }: {
   project: Project;
   conversationId: string;
@@ -292,12 +308,24 @@ export function ConversationDetail({
   profiles?: Profile[];
   /** Starts a new conversation in this project (offered from the log's context menu). */
   onNew?: () => void;
+  paneMode?: 'single' | 'split';
+  isFocused?: boolean;
+  showProjectBadge?: boolean;
+  paneActions?: ReactNode;
+  sharedCallHost?: HTMLElement | null;
+  onNavigateConversation?: (conversationId: string) => void;
+  onWorkspaceResolved?: (checkoutId: string | null) => void;
+  onAttentionChange?: (needsAttention: boolean) => void;
+  onHeaderDragStart?: (event: ReactDragEvent<HTMLElement>) => void;
+  onHeaderDragEnd?: () => void;
+  onHeaderDoubleClick?: () => void;
 }) {
   const chatLocale = useChatLocale();
   const { go, projectTick: appProjectTick, systemTick: appSystemTick } = useApp();
   const browserTools = useTaskBrowserTools();
   const titlebarSlots = useTitlebarSlots();
-  const hostedInTitlebar = Boolean(titlebarSlots?.centerEl);
+  const isSplit = paneMode === 'split';
+  const hostedInTitlebar = Boolean(titlebarSlots?.centerEl) && isFocused;
   const projectTick = useProjectTick(project.id, appProjectTick);
   const systemTick = useSystemTick(appSystemTick);
   const [bootstrapData] = useState(() => ({
@@ -903,8 +931,9 @@ export function ConversationDetail({
   // Called agents are capsules inside the main composer; adding one puts the caret in its own input.
   const focusComposer = (seatKey?: string, caret?: number) =>
     requestAnimationFrame(() => {
+      const root = chatPane.current ?? document;
       if (seatKey) {
-        const seatTarget = document.querySelector<HTMLTextAreaElement>(
+        const seatTarget = root.querySelector<HTMLTextAreaElement>(
           `.chat-composer .call-target-input[data-call-seat-key="${CSS.escape(seatKey)}"]`,
         );
         if (seatTarget) {
@@ -918,7 +947,7 @@ export function ConversationDetail({
         mainSegment.current.focus(caret);
         return;
       }
-      const target = document.querySelector<HTMLElement>('.chat-composer .chat-input');
+      const target = root.querySelector<HTMLElement>('.chat-composer .chat-input');
       if (!target) return;
       target.focus();
       if (target instanceof HTMLTextAreaElement) {
@@ -1021,12 +1050,13 @@ export function ConversationDetail({
   const { read: readCalls, markRead: markCallsRead } = useReadCalls(conversationId, callRuns);
   const [openCall, setOpenCall] = useState<{ seatId: string; callId?: string; nonce: number } | null>(null);
   const callFocus = useRef(0);
-  const [layoutWidth, setLayoutWidth] = useState(0);
+  const [layoutWideEnough, setLayoutWideEnough] = useState(false);
   const layoutRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
     const syncWidth = (width: number) => {
       if (document.hidden || width <= 0) return;
-      setLayoutWidth(width);
+      const wide = width >= CALL_PANEL_DOCK_WIDTH;
+      setLayoutWideEnough((prev) => (prev === wide ? prev : wide));
     };
     const observer = new ResizeObserver(([entry]) => syncWidth(entry.contentRect.width));
     observer.observe(node);
@@ -1196,7 +1226,7 @@ export function ConversationDetail({
       lastScrollDistance.current = Math.max(0, maxTop - log.scrollTop);
     }
   };
-  const panelDocked = layoutWidth >= CALL_PANEL_DOCK_WIDTH;
+  const panelDocked = isSplit || layoutWideEnough;
   const callPlace = useRef<{ element: Element; offset: number } | null>(null);
   /** The panel changes the transcript width; someone reading mid-way keeps their place. */
   const showCallPanel = (seatId: string | null, callId?: string) => {
@@ -1969,8 +1999,13 @@ export function ConversationDetail({
             <div className="app-titlebar-drag-spacer" aria-hidden="true" />
           </div>
         </TitlebarCenterPortal>
-      ) : (
+      ) : !isSplit ? (
         <div className="panel-head">{listToggle}</div>
+      ) : (
+        <div className="panel-head split-pane-placeholder-head">
+          <span className="split-pane-placeholder-title">{project.name}</span>
+          {paneActions}
+        </div>
       )}
       <div className="panel-body">{body}</div>
     </section>
@@ -2027,6 +2062,22 @@ export function ConversationDetail({
     currentConversation?.checkout_id && currentConversation.checkout_id !== 'primary'
       ? currentConversation.checkout_id
       : null;
+  const onWorkspaceResolvedRef = useRef(onWorkspaceResolved);
+  onWorkspaceResolvedRef.current = onWorkspaceResolved;
+  useEffect(() => {
+    if (!currentConversation) return;
+    onWorkspaceResolvedRef.current?.(boundCheckoutId);
+  }, [currentConversation, boundCheckoutId]);
+  const paneNeedsAttention =
+    questions.records.some((question) => question.status === 'pending') ||
+    externalApprovals.records.some((approval) => approval.approval_state === 'pending') ||
+    currentConversation?.attention === 'input' ||
+    currentConversation?.attention === 'failed';
+  const onAttentionChangeRef = useRef(onAttentionChange);
+  onAttentionChangeRef.current = onAttentionChange;
+  useEffect(() => {
+    onAttentionChangeRef.current?.(paneNeedsAttention);
+  }, [paneNeedsAttention]);
   const boundWorkspaces = useResource(
     boundCheckoutId ? 'worktrees:' + project.id : null,
     (signal) => read('workspaces.list', { project_id: project.id }, signal),
@@ -2525,7 +2576,8 @@ export function ConversationDetail({
     onDismiss: dismissFromAudience,
     onOpenCall: () => setCallPickerOpen(true),
     theme: audienceTheme(c.agent_profile?.provider),
-    reserveExtra: panelMember && panelDocked ? CALL_PANEL_WIDTH : 0,
+    reserveExtra: !isSplit && panelMember && panelDocked ? CALL_PANEL_WIDTH : 0,
+    suppressReserve: isSplit,
   };
   /**
    * Sends each capsule's own text to its agent; each runs in its own sidecar. `messageTurnId` names
@@ -2760,41 +2812,55 @@ export function ConversationDetail({
   const turnProvider = (turn: ConversationTurn) => turn.session?.provider ?? c.agent_profile?.provider;
   const turnSettling = (turn: ConversationTurn) =>
     ACTIVE.has(turn.status) || !!turn.timing?.cleanup_pending || turn.status === 'unknown';
-  const latestAntigravityTurnIdByNativeSession = new Map<string, string>();
+  const latestHeadOnlyTurnIdByNativeSession = new Map<string, string>();
   for (const item of visibleTurns) {
+    const provider = turnProvider(item);
     if (
-      turnProvider(item) === 'antigravity' &&
+      (provider === 'antigravity' || provider === 'grok') &&
       item.session?.native_session_id &&
       item.session.result?.model_started !== false
     ) {
-      latestAntigravityTurnIdByNativeSession.set(item.session.native_session_id, item.id);
+      latestHeadOnlyTurnIdByNativeSession.set(`${provider}:${item.session.native_session_id}`, item.id);
     }
   }
-  const antigravityBranchBlocked = (turn: ConversationTurn) => {
-    if (turnProvider(turn) !== 'antigravity') return false;
+  const headOnlyBranchBlocked = (turn: ConversationTurn) => {
+    const provider = turnProvider(turn);
+    if (provider !== 'antigravity' && provider !== 'grok') return false;
     const nativeId = turn.session?.native_session_id;
     if (!nativeId) return true;
-    return latestAntigravityTurnIdByNativeSession.get(nativeId) !== turn.id;
+    return latestHeadOnlyTurnIdByNativeSession.get(`${provider}:${nativeId}`) !== turn.id;
   };
   const branchDisabledFor = (turn: ConversationTurn) =>
-    antigravityBranchBlocked(turn) || !!editBlockReason || !!branchingTurnId || turnSettling(turn);
-  const branchHintFor = (turn: ConversationTurn) =>
-    branchingTurnId
+    headOnlyBranchBlocked(turn) || !!editBlockReason || !!branchingTurnId || turnSettling(turn);
+  const branchHintFor = (turn: ConversationTurn) => {
+    const provider = turnProvider(turn);
+    return branchingTurnId
       ? tr('正在创建分支会话，请稍候…', 'Creating branch conversation, please wait…')
-      : antigravityBranchBlocked(turn)
+      : headOnlyBranchBlocked(turn)
         ? turn.session?.native_session_id
-          ? tr(
-              'Antigravity 仅支持从当前原生会话的最新一轮之后分支（需 agy ≥ 1.5.23）。',
-              'Antigravity only supports branching after the latest turn of the current native session (requires agy ≥ 1.5.23).',
-            )
-          : tr(
-              '这一轮尚未生成可分支的 Antigravity 原生上下文。',
-              'This turn does not have a branchable Antigravity native context yet.',
-            )
+          ? provider === 'grok'
+            ? tr(
+                'Grok 仅支持从当前原生会话的最新一轮之后分支。',
+                'Grok only supports branching after the latest turn of the current native session.',
+              )
+            : tr(
+                'Antigravity 仅支持从当前原生会话的最新一轮之后分支（需 agy ≥ 1.5.23）。',
+                'Antigravity only supports branching after the latest turn of the current native session (requires agy ≥ 1.5.23).',
+              )
+          : provider === 'grok'
+            ? tr(
+                '这一轮尚未生成可分支的 Grok 原生上下文。',
+                'This turn does not have a branchable Grok native context yet.',
+              )
+            : tr(
+                '这一轮尚未生成可分支的 Antigravity 原生上下文。',
+                'This turn does not have a branchable Antigravity native context yet.',
+              )
         : (editBlockReason ??
           (turn.status === 'unknown'
             ? tr('请先核对这次执行结果。', 'Reconcile this execution first.')
             : tr('执行结束后可以分支。', 'You can branch after the execution finishes.')));
+  };
   const branchFrom = async (turn: ConversationTurn) => {
     if (branchingTurnId) return;
     setBranchingTurnId(turn.id);
@@ -2810,11 +2876,15 @@ export function ConversationDetail({
           tr('从这里分支', 'Branch from here'),
           { project_id: project.id },
         );
-        window.location.hash = href({
-          project: project.id,
-          view: 'sessions',
-          item: fork.id,
-        });
+        if (onNavigateConversation) {
+          onNavigateConversation(fork.id);
+        } else {
+          window.location.hash = href({
+            project: project.id,
+            view: 'sessions',
+            item: fork.id,
+          });
+        }
         toast(tr('已创建分支会话', 'Branch conversation created'), 'ok');
       });
     } catch (error) {
@@ -3132,8 +3202,109 @@ export function ConversationDetail({
     </>
   );
 
+  const splitWorktreeLabel =
+    boundCheckoutId ? shortWorktreeBranch(boundWorkspace?.branch_ref, boundCheckoutId) : null;
+  const splitScopeBadge =
+    isSplit && (showProjectBadge || splitWorktreeLabel) ? (
+      <span
+        className="split-pane-scope-badge"
+        title={[project.name, splitWorktreeLabel].filter(Boolean).join(' · ')}
+      >
+        {showProjectBadge ? project.name : null}
+        {showProjectBadge && splitWorktreeLabel ? ' · ' : null}
+        {splitWorktreeLabel}
+      </span>
+    ) : null;
+
+  const callControls = (
+    <>
+      {panelMember ? (
+        <aside
+          className="call-panel"
+          data-docked={isSplit ? '1' : panelDocked ? '1' : '0'}
+          aria-label={tr('{0} 的协作', "{0}'s calls", { 0: panelMember.name })}
+        >
+          <CallPanel
+            key={panelMember.seat.id}
+            member={panelMember}
+            calls={panelCalls}
+            projectId={project.id}
+            active={isFocused}
+            focus={{ callId: openCall?.callId, nonce: openCall?.nonce ?? 0 }}
+            mainActive={active}
+            readOnly={c.archived || c.deleted}
+            busy={!!callAction.busy || !!followAction.busy || action.busy === 'send'}
+            unavailable={callProfile(panelMember.seat) ? undefined : tr('该 Agent 档案不可用', 'This agent profile is unavailable')}
+            settings={panelLast
+              ? [callSettingsLabel(panelLast) || tr('默认模型', 'Default model'),
+                permissionText(panelLast.permission_mode as CallSeatDraft['permissionMode'])].join(' · ')
+              : ''}
+            draftKey={conversationId + ':' + panelMember.seat.id}
+            followError={followAction.error}
+            onClearFollowError={followAction.clear}
+            recordsHref={(call) => (call.session ? href({ project: project.id, view: 'sessions', item: call.session.id }) : undefined)}
+            feedback={(call) =>
+              call.status === 'succeeded' && !c.archived && !c.deleted ? feedbackControl('call', call.id, call.agent_profile_id) : undefined}
+            renderChanges={(call) =>
+              call.session ? (
+                <ConversationChangesCard
+                  conversationId={call.sidecar_conversation_id}
+                  sessionId={call.session.id}
+                  projectId={project.id}
+                  active={isActiveCall(call)}
+                  refreshKey={call.status}
+                />
+              ) : null}
+            onClose={() => showCallPanel(null)}
+            onJump={showCallOrigin}
+            onStop={stopCall}
+            onToggleIncluded={setCallIncluded}
+            onContinue={() => void continueInMainChat()}
+            onFollowUp={(text) => followUpCall(panelMember, text)}
+            onConfigure={() => inviteFromAudience(panelMember)}
+          />
+        </aside>
+      ) : null}
+      <CallAudience {...audienceProps} />
+    </>
+  );
+
+  const stopCurrentTurn = () => {
+    void action
+      .run('cancel', () =>
+        mutate(
+          'conversations.cancel',
+          { conversation_id: c.id },
+          tr('停止回复', 'Stop response'),
+          { project_id: project.id },
+        ),
+      )
+      .then((result) => result && refresh());
+  };
+
+  const splitHeaderActions = isSplit ? (
+    <>
+      {!isFocused && active ? (
+        <button
+          type="button"
+          className="split-pane-action-btn split-pane-stop-btn"
+          disabled={action.busy === 'cancel'}
+          title={tr('停止回复', 'Stop response')}
+          aria-label={tr('停止回复', 'Stop response')}
+          onClick={(event) => {
+            event.stopPropagation();
+            stopCurrentTurn();
+          }}
+        >
+          <Icon name="stop" size={11} />
+        </button>
+      ) : null}
+      {paneActions}
+    </>
+  ) : undefined;
+
   return (
-    <div className="call-audience-layout" ref={layoutRef}>
+    <div className="call-audience-layout" ref={layoutRef} data-split-pane={isSplit ? '1' : undefined} data-split-focused={isFocused ? '1' : '0'}>
     <NativeSubagentLayout projectId={project.id} conversationId={conversationId} refreshKey={managementTick} readOnly={c.archived || c.deleted}>
     <section ref={chatPane} className="panel chat-pane" aria-label={tr('聊天详情', 'Chat details')}>
       {activeCallRuns.map((run) => (
@@ -3157,8 +3328,29 @@ export function ConversationDetail({
           </div>
         </TitlebarCenterPortal>
       ) : null}
-      <header className="solo-chat-header" data-titlebar-hosted={hostedInTitlebar ? 'true' : undefined}>
-        {!hostedInTitlebar ? (
+      <header
+        className="solo-chat-header"
+        data-titlebar-hosted={hostedInTitlebar || isSplit ? 'true' : undefined}
+        data-split-header={isSplit ? '1' : undefined}
+        draggable={isSplit && Boolean(onHeaderDragStart)}
+        onDragStart={(event) => {
+          if (!isSplit || !onHeaderDragStart) return;
+          const target = event.target instanceof HTMLElement ? event.target : null;
+          if (target?.closest('button, a, input, textarea, [role="button"]')) {
+            event.preventDefault();
+            return;
+          }
+          onHeaderDragStart(event);
+        }}
+        onDragEnd={onHeaderDragEnd}
+        onDoubleClick={(event) => {
+          if (!isSplit || !onHeaderDoubleClick) return;
+          const target = event.target instanceof HTMLElement ? event.target : null;
+          if (target?.closest('button, a, input, textarea, [role="button"]')) return;
+          onHeaderDoubleClick();
+        }}
+      >
+        {!hostedInTitlebar && !isSplit ? (
           <div className="panel-head">
             {listToggle}
             <div className="grow stack tight" style={{ minWidth: 0, gap: 3 }}>
@@ -3174,15 +3366,24 @@ export function ConversationDetail({
         <SoloAgentStrip
           profileId={c.agent_profile_id}
           celebrationScope={c.id}
-          account={c.agent_profile && !c.deleted && !c.archived
+          compact={isSplit}
+          avatarSize={isSplit ? 32 : undefined}
+          title={c.title || tr('新会话', 'New conversation')}
+          badge={splitScopeBadge}
+          actions={splitHeaderActions}
+          account={isSplit ? undefined : (c.agent_profile && !c.deleted && !c.archived
             ? ['claude','codex'].includes(c.agent_profile.provider)
               ? <ClaudeAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} provider={c.agent_profile.provider==='codex'?'codex':'claude'}/>
               : c.agent_profile.provider === 'antigravity'
                 ? <AntigravityAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} isLocal={c.agent_profile.node_id === 'local'} onRelogin={() => setAntigravityReloginOpen(true)} />
                 : c.agent_profile.provider === 'minimax'
                   ? <MinimaxAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} nodeId={c.agent_profile.node_id} turn={latestTurn && `${latestTurn.id}:${latestTurn.status}`} />
-                  : undefined
-            : undefined}
+                  : c.agent_profile.provider === 'zcode'
+                    ? <ZcodeAccountStrip key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} nodeId={c.agent_profile.node_id} turn={latestTurn && `${latestTurn.id}:${latestTurn.status}`} />
+                    : c.agent_profile.provider === 'grok'
+                      ? <GrokAccount key={`${c.agent_profile_id}:${c.agent_profile.revision}`} profileId={c.agent_profile_id} nodeId={c.agent_profile.node_id} projectId={c.project_id} turn={latestTurn && `${latestTurn.id}:${latestTurn.status}`} />
+                      : undefined
+            : undefined)}
           provider={currentTurn?.session?.provider ?? c.agent_profile?.provider}
           name={agentName}
           model={c.runtime_options.model}
@@ -3757,7 +3958,7 @@ export function ConversationDetail({
       ) : null}
       <TextSelectionQuotePopover
         containerRef={messageLog}
-        enabled={quoteInteractive && !editing}
+        enabled={quoteInteractive && !editing && isFocused}
         onQuote={handleQuoteSelection}
         onSideQuestion={handleSideQuestionSelection}
       />
@@ -4208,6 +4409,8 @@ export function ConversationDetail({
                 <ChatComposer
                   key={messageScope + (editing ? ':edit:' + editing.id : '')}
                   provider={c.agent_profile?.provider}
+                  isFocused={isFocused}
+                  unfocusedHidden={isSplit && !isFocused}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
                   inlineQuoteKey={quoteInteractive && !editing ? mainQuoteKey : null}
                   quoteInsertRequest={
@@ -4324,6 +4527,7 @@ export function ConversationDetail({
                             conversation={c}
                             turn={editing}
                             projectId={project.id}
+                            active={isFocused}
                             controller={editController}
                             onCancel={endEdit}
                             onContextUnavailable={setContextUnavailableCode}
@@ -4365,7 +4569,9 @@ export function ConversationDetail({
                               ? <AntigravityCat />
                               : c.agent_profile?.provider === 'minimax'
                                 ? <MinimaxWaveMascot />
-                                : null
+                                : c.agent_profile?.provider === 'grok'
+                                  ? <GrokMascot />
+                                  : null
                   }
                 attachmentLimits={attachmentLimitsForProvider(
                   c.agent_profile?.provider,
@@ -4415,18 +4621,7 @@ export function ConversationDetail({
                 active={active}
                 allowWhileActive
                 stopping={action.busy === 'cancel'}
-                onStop={() => {
-                  void action
-                    .run('cancel', () =>
-                      mutate(
-                        'conversations.cancel',
-                        { conversation_id: c.id },
-                        tr('停止回复', 'Stop response'),
-                        { project_id: project.id },
-                      ),
-                    )
-                    .then((result) => result && refresh());
-                }}
+                onStop={stopCurrentTurn}
                 onSend={async (text, attachmentIds, mentions, sentAttachments) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
@@ -4755,53 +4950,7 @@ export function ConversationDetail({
       ) : null}
     </section>
     </NativeSubagentLayout>
-    {panelMember ? (
-      <aside
-        className="call-panel"
-        data-docked={panelDocked ? '1' : '0'}
-        aria-label={tr('{0} 的协作', "{0}'s calls", { 0: panelMember.name })}
-      >
-        <CallPanel
-          key={panelMember.seat.id}
-          member={panelMember}
-          calls={panelCalls}
-          projectId={project.id}
-          focus={{ callId: openCall?.callId, nonce: openCall?.nonce ?? 0 }}
-          mainActive={active}
-          readOnly={c.archived || c.deleted}
-          busy={!!callAction.busy || !!followAction.busy || action.busy === 'send'}
-          unavailable={callProfile(panelMember.seat) ? undefined : tr('该 Agent 档案不可用', 'This agent profile is unavailable')}
-          settings={panelLast
-            ? [callSettingsLabel(panelLast) || tr('默认模型', 'Default model'),
-              permissionText(panelLast.permission_mode as CallSeatDraft['permissionMode'])].join(' · ')
-            : ''}
-          draftKey={conversationId + ':' + panelMember.seat.id}
-          followError={followAction.error}
-          onClearFollowError={followAction.clear}
-          recordsHref={(call) => (call.session ? href({ project: project.id, view: 'sessions', item: call.session.id }) : undefined)}
-          feedback={(call) =>
-            call.status === 'succeeded' && !c.archived && !c.deleted ? feedbackControl('call', call.id, call.agent_profile_id) : undefined}
-          renderChanges={(call) =>
-            call.session ? (
-              <ConversationChangesCard
-                conversationId={call.sidecar_conversation_id}
-                sessionId={call.session.id}
-                projectId={project.id}
-                active={isActiveCall(call)}
-                refreshKey={call.status}
-              />
-            ) : null}
-          onClose={() => showCallPanel(null)}
-          onJump={showCallOrigin}
-          onStop={stopCall}
-          onToggleIncluded={setCallIncluded}
-          onContinue={() => void continueInMainChat()}
-          onFollowUp={(text) => followUpCall(panelMember, text)}
-          onConfigure={() => inviteFromAudience(panelMember)}
-        />
-      </aside>
-    ) : null}
-    <CallAudience {...audienceProps} />
+    {!isSplit ? callControls : isFocused && sharedCallHost ? createPortal(callControls, sharedCallHost) : null}
     </div>
   );
 }

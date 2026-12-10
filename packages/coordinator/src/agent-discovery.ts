@@ -19,7 +19,7 @@ const absolutePath = (value: string) =>
   (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) && !/[\x00-\x1f\x7f]/.test(value);
 export const agentDiscoverySchema = z
   .object({
-    providers: z.array(agentProviderSchema).min(1).max(5).optional(),
+    providers: z.array(agentProviderSchema).min(1).max(DISCOVERY_PROVIDERS.length).optional(),
     additional_directories: z
       .array(z.string().min(1).max(32768).refine(absolutePath, 'Use an absolute directory.'))
       .optional(),
@@ -300,9 +300,18 @@ async function wrapperTargetFromScript(filename: string, provider: AgentProvider
   const text = await boundedText(filename, 65536, io);
   if (!text) return null;
   const expression =
-    /["'](?:%dp0%|%~dp0|\$basedir)[\\/]?(?:global[\\/]\d+[\\/])?(node_modules[\\/][^"'\r\n]+?\.(?:mjs|cjs|js|exe))["']/gi;
+    /["'](?:%dp0%|%~dp0|\$basedir)[\\/]?(?:global[\\/]\d+[\\/])?([^"'\r\n]+?\.(?:mjs|cjs|js|exe))["']/gi;
+  const candidates = new Set<string>();
   for (const match of text.matchAll(expression)) {
     const raw = match[0].slice(1, -1).replace(/^(?:%dp0%|%~dp0|\$basedir)[\\/]?/i, '');
+    candidates.add(raw);
+  }
+  const psJoinExpression =
+    /Join-Path\s+\$PSScriptRoot\s+['"]([^'"\r\n]+?\.(?:mjs|cjs|js|exe))['"]/gi;
+  for (const match of text.matchAll(psJoinExpression)) {
+    if (match[1]) candidates.add(match[1]);
+  }
+  for (const raw of candidates) {
     const relative = raw.replace(/[\\/]/g, path.sep);
     if (relative.split(path.sep).some((part) => part === '..' || /[$%\x00-\x1f]/.test(part)))
       continue;

@@ -11,6 +11,9 @@ import type { AgentProfileRecord } from '../../agent-host/src/profile.ts';
 import { agentProfileSchema } from '../../agent-host/src/profile.ts';
 import { readAntigravityAccount } from '../../agent-host/src/antigravity-account.ts';
 import { minimaxDataDirectory, readMinimaxAccount } from '../../agent-host/src/minimax-account.ts';
+import { readZcodeAccount } from '../../agent-host/src/zcode-account.ts';
+import { zcodeV2Dir } from '../../agent-host/src/zcode-credentials.ts';
+import { grokHomeDirectory, readGrokAccount } from '../../agent-host/src/grok-account.ts';
 import { readClaudeAccount } from '../../agent-host/src/claude-account.ts';
 import { readCodexAccount } from '../../agent-host/src/codex-account.ts';
 import { agentAccountSchema, unavailableAgentAccount, type AgentAccount, type AccountProvider } from '../../agent-host/src/agent-account-contracts.ts';
@@ -49,13 +52,17 @@ const expectedSource = (provider: AccountProvider) =>
       ? 'antigravity_acp'
       : provider === 'minimax'
         ? 'minimax_acp'
-        : 'claude_auth_status';
+        : provider === 'zcode'
+          ? 'zcode_cli'
+          : provider === 'grok'
+            ? 'grok_acp'
+            : 'claude_auth_status';
 
 /** Login location, not a conversation/model/display-profile revision. No remote probe. */
 export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string {
   const remote=profile.node_id==='local'?null:nodes.config(profile.node_id);
   const execution=remote?.execution_user??remote?.username;
-  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:profile.provider==='minimax'?remote?.remote_minimax:undefined)??'';
+  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:profile.provider==='minimax'?remote?.remote_minimax:profile.provider==='zcode'?remote?.remote_zcode:profile.provider==='grok'?remote?.remote_grok:undefined)??'';
   const selectedKeys=[...(profile.environment_keys??[])].sort();
   const managedExecutable = profile.provider === 'codex' || profile.provider === 'claude'
     ? managedAgentInstallation(profile.provider, executable)?.installationRoot ?? executable
@@ -69,10 +76,16 @@ export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string
         ?profile.native_config?.kind==='antigravity'?profile.native_config.gemini_dir??'execution-home/.gemini':'execution-home/.gemini'
         :profile.provider==='minimax'
           ?profile.native_config?.kind==='minimax'?profile.native_config.data_dir??'execution-home/.minimax':'execution-home/.minimax'
-          :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
+          :profile.provider==='zcode'
+            ?profile.native_config?.kind==='zcode'?profile.native_config.data_dir??'execution-home/.zcode':'execution-home/.zcode'
+            :profile.provider==='grok'
+              ?profile.native_config?.kind==='grok'?profile.native_config.grok_home??'execution-home/.grok':'execution-home/.grok'
+              :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
     ...(profile.provider==='codex'&&profile.native_config?.kind==='codex'
       ?{config_profile:profile.native_config.profile??null,config_generation:profile.native_config.config_sha256??null}:{}),
     ...(profile.provider==='minimax'&&profile.native_config?.kind==='minimax'
+      ?{config_profile:profile.native_config.profile??null}:{}),
+    ...(profile.provider==='zcode'&&profile.native_config?.kind==='zcode'
       ?{config_profile:profile.native_config.profile??null}:{}),
     executable:managedExecutable,
     executable_args:profile.executable_args??[],
@@ -125,6 +138,28 @@ function localAccountCredentialFiles(profile: CatalogProfile): string[] {
       path.join(dataDir, 'auth', 'prod', 'en', 'mcode-public', 'auth.json'),
     ];
   }
+  if (profile.provider === 'zcode') {
+    const v2Dir = zcodeV2Dir(
+      process.env,
+      profile.native_config?.kind === 'zcode' ? profile.native_config.data_dir : undefined,
+    );
+    return [
+      path.join(v2Dir, 'credentials.json'),
+      path.join(v2Dir, 'provider_config.json'),
+      path.join(v2Dir, 'coding-plan-cache.json'),
+    ];
+  }
+  if (profile.provider === 'grok') {
+    const grokHome = grokHomeDirectory(
+      profile.native_config?.kind === 'grok' ? profile.native_config : { kind: 'grok' },
+      process.env,
+      profile.executable,
+    );
+    return [
+      path.join(grokHome, 'auth.json'),
+      path.join(grokHome, 'config.toml'),
+    ];
+  }
   return [];
 }
 
@@ -133,11 +168,17 @@ export async function localAccountCredentialStamp(profile: CatalogProfile): Prom
   if (profile.node_id !== 'local') return null;
   const files = localAccountCredentialFiles(profile);
   if (!files.length) return null;
+  // Every `grok` invocation (whoami/about/sessions) locks auth.json, which bumps its ctime without
+  // changing the credential. Counting ctime there would mark every Grok read as "changed mid-read" and
+  // leave the account permanently stale; a real login or logout rewrites the file and moves mtime/size.
+  const withCtime = profile.provider !== 'grok';
   const stamps = await Promise.all(files.map(async filename => {
     try {
       const link = await fs.lstat(filename, { bigint: true });
       const stat = await fs.stat(filename, { bigint: true });
-      return [filename, link.ino, link.mtimeNs, link.ctimeNs, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
+      return (withCtime
+        ? [filename, link.ino, link.mtimeNs, link.ctimeNs, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs]
+        : [filename, link.ino, link.mtimeNs, stat.ino, stat.size, stat.mtimeNs]).map(String);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       return [filename, code === 'ENOENT' ? 'missing' : `error:${code ?? 'unknown'}`];
@@ -153,11 +194,13 @@ const publicAccount=(value:AgentAccount)=>agentAccountSchema.parse({status:value
   stale:value.stale,source:value.source,...(value.reason?{reason:value.reason}:{}),
   ...(value.source==='codex_account_read'?{workspace_name:value.workspace_name,requires_openai_auth:value.requires_openai_auth}:{}),
   ...(value.source==='antigravity_acp'?{tier_id:value.tier_id}:{}),
-  ...(value.source==='minimax_acp'?{signed_in:value.signed_in,plan:value.plan,region:value.region,profile:value.profile,message:value.message}:{})});
+  ...(value.source==='minimax_acp'?{signed_in:value.signed_in,plan:value.plan,region:value.region,profile:value.profile,message:value.message}:{}),
+  ...(value.source==='zcode_cli'?{signed_in:value.signed_in,plan:value.plan,region:value.region,profile:value.profile,account_label:value.account_label,active_provider:value.active_provider,default_model:value.default_model,message:value.message}:{})});
 const content=(value:AgentAccount|undefined)=>value?JSON.stringify([value.status,value.email,value.subscription,value.auth_method,value.stale,value.reason??null,
   ...(value.source==='codex_account_read'?[value.workspace_name,value.requires_openai_auth]:[]),
   ...(value.source==='antigravity_acp'?[value.tier_id]:[]),
-  ...(value.source==='minimax_acp'?[value.signed_in,value.plan,value.region,value.profile,value.message]:[])]):'';
+  ...(value.source==='minimax_acp'?[value.signed_in,value.plan,value.region,value.profile,value.message]:[]),
+  ...(value.source==='zcode_cli'?[value.signed_in,value.plan,value.region,value.profile,value.account_label,value.active_provider,value.default_model,value.message]:[])]):'';
 
 /** Display snapshots only. This cache never authenticates or authorizes work. */
 export class AgentAccounts {
@@ -288,7 +331,11 @@ export class AgentAccounts {
             ...(result.source==='antigravity_acp'&&owned.value.source==='antigravity_acp'
               ?{tier_id:owned.value.tier_id}:{}),
             ...(result.source==='minimax_acp'&&owned.value.source==='minimax_acp'&&'tier_id'in owned.value
-              ?{tier_id:(owned.value as {tier_id:string|null}).tier_id}:{})};
+              ?{tier_id:(owned.value as {tier_id:string|null}).tier_id}:{}),
+            ...(result.source==='zcode_cli'&&owned.value.source==='zcode_cli'
+              ?{signed_in:owned.value.signed_in,plan:owned.value.plan,region:owned.value.region,profile:owned.value.profile,account_label:owned.value.account_label,active_provider:owned.value.active_provider,default_model:owned.value.default_model,message:owned.value.message}:{}),
+            ...(result.source==='grok_acp'&&owned.value.source==='grok_acp'
+              ?{signed_in:owned.value.signed_in,plan:owned.value.plan,user_name:owned.value.user_name,message:owned.value.message}:{})};
         }
         const before=content(owned.value);
         if(before===content(result)&&owned.value?.observed_at)result={...result,observed_at:owned.value.observed_at};
@@ -336,13 +383,13 @@ await import(pathToFileURL(file).href);
 }
 
 export async function readAgentAccount(profile:AgentProfileRecord,nodes:Nodes,signal?:AbortSignal):Promise<AgentAccount> {
-  const provider:AccountProvider=profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':'claude';
+  const provider:AccountProvider=profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':profile.provider==='zcode'?'zcode':profile.provider==='grok'?'grok':'claude';
   const unavailable=(reason:string)=>unavailableAgentAccount(provider,reason);
-  if(!['claude','codex','antigravity','minimax'].includes(profile.provider))return {...unavailable('PROVIDER_UNSUPPORTED'),status:'unsupported'};
+  if(!['claude','codex','antigravity','minimax','zcode','grok'].includes(profile.provider))return {...unavailable('PROVIDER_UNSUPPORTED'),status:'unsupported'};
   const preview=previewAgentProfile(profile,nodes);
   const {revision:_revision,created_at:_createdAt,updated_at:_updatedAt,archived_at:_archivedAt,...input}=profile;
   const selected=agentProfileSchema.parse({...input,executable:preview.executable});
-  if(profile.node_id==='local')return provider==='antigravity'?readAntigravityAccount(selected,signal):provider==='minimax'?readMinimaxAccount(selected,signal):provider==='codex'?readCodexAccount(selected,signal):readClaudeAccount(selected,signal);
+  if(profile.node_id==='local')return provider==='antigravity'?readAntigravityAccount(selected,signal):provider==='minimax'?readMinimaxAccount(selected,signal):provider==='zcode'?readZcodeAccount({executable:selected.executable,executable_args:selected.executable_args,environment_keys:selected.environment_keys,native_config:selected.native_config?.kind==='zcode'?selected.native_config:null},signal):provider==='grok'?readGrokAccount({provider:'grok',executable:selected.executable,executable_args:selected.executable_args,environment_keys:selected.environment_keys,nativeConfig:selected.native_config?.kind==='grok'?selected.native_config:null,signal}):provider==='codex'?readCodexAccount(selected,signal):readClaudeAccount(selected,signal);
   // Viewing account details must never reconnect a deliberately disconnected node.
   if(!nodes.get(profile.node_id).connected)return unavailable('NODE_NOT_CONNECTED');
   const config=nodes.config(profile.node_id);
@@ -387,7 +434,7 @@ child.stdin.on('error',()=>{});child.stdin.end(source);`;
           const raw=JSON.parse(output);
           if(raw?.cache_status==='missing'||raw?.cache_status==='unavailable')return finish({cache_status:raw.cache_status});
           const value=agentAccountSchema.parse(raw);
-          const expectedSource=provider==='codex'?'codex_account_read':provider==='antigravity'?'antigravity_acp':provider==='minimax'?'minimax_acp':'claude_auth_status';
+          const expectedSource=provider==='codex'?'codex_account_read':provider==='antigravity'?'antigravity_acp':provider==='minimax'?'minimax_acp':provider==='zcode'?'zcode_cli':provider==='grok'?'grok_acp':'claude_auth_status';
           finish(value.source===expectedSource?value:unavailable('ACCOUNT_PROVIDER_CHANGED'));
         }catch{finish(unavailable('ACCOUNT_READ_INVALID'));}
       });

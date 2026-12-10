@@ -63,7 +63,10 @@ import {
   unauthenticatedAntigravityAccount,
 } from '../../agent-host/src/antigravity-account.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
+import { zcodeDataDirectory } from '../../agent-host/src/zcode-account.ts';
+import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
 import { readMinimaxSessionTitle } from '../../agent-host/src/minimax-runtime.ts';
+import { readGrokSessionTitle } from '../../agent-host/src/grok-runtime.ts';
 import { ModelCatalogRefreshLoop } from './model-catalog-refresh.ts';
 import { loadAgent } from './agent-loading.ts';
 import { SwarmStore } from '../../swarm/src/index.ts';
@@ -141,7 +144,7 @@ import { ProjectionStore, type ThreadCheckoutSummary } from './projection-store.
 import { HistorySearch, type HistorySourceKind } from './history-search.ts';
 import { MemoryStore, type MemoryEntryRecord, type MemoryScopeKind } from './memory-store.ts';
 import { CheckoutStatusCache, PRIMARY_CHECKOUT_ID } from './checkout-status-cache.ts';
-import { resolveRemoteProviderExecutable } from './provider-capabilities.ts';
+import { providerCapabilitiesFor, resolveRemoteProviderExecutable } from './provider-capabilities.ts';
 import { eventState } from '../../p0-host/src/event-cursor.ts';
 import { CharacterAssets } from './character-assets.ts';
 import { CharacterAnimations } from './character-animations.ts';
@@ -615,15 +618,29 @@ export class Backend {
   async prepareFreshClaudeConversation(conversation: Conversation, trigger: 'created' | 'selected' | 'updated' = 'created') {
     const skipped = (reason: string) => this.recordClaudePrewarm({ conversation_id: conversation.id,
       stage: 'selection', trigger, reason });
-    const eligible = (value: Conversation) => !this.closing && !value.turn_count && !value.last_session_id &&
-      !value.active_session_id && !value.archived && !value.deleted && !value.forked && !value.native_fork_pending;
+    const isFresh = !conversation.turn_count && !conversation.last_session_id;
+    const mode: 'fresh' | 'resume' = isFresh ? 'fresh' : 'resume';
+    const eligible = (value: Conversation) => !this.closing &&
+      !value.active_session_id && !value.archived && !value.deleted && !value.forked && !value.native_fork_pending &&
+      (isFresh ? (!value.turn_count && !value.last_session_id) : (value.turn_count > 0 || !!value.last_session_id));
     if (!eligible(conversation)) { skipped('not_empty_or_unavailable'); return; }
-    if (!conversation.settings.native_controls) { skipped('native_controls_missing'); return; }
     const profile = this.agentProfiles.get(conversation.agent_profile_id);
-    if (profile.provider !== 'claude' || profile.node_id === 'local' || profile.archived_at ||
-        !this.nodes.live.has(profile.node_id)) {
-      skipped(profile.provider !== 'claude' ? 'not_claude' : profile.node_id === 'local' ? 'local_node' :
-        profile.archived_at ? 'profile_archived' : 'node_disconnected');
+    const caps = providerCapabilitiesFor(profile.provider);
+    if (profile.archived_at) { skipped('profile_archived'); return; }
+    if (!(mode === 'resume' ? caps?.resume_prewarm : caps?.fresh_prewarm)) {
+      skipped(mode === 'resume' ? 'resume_prewarm_unsupported' : 'fresh_prewarm_unsupported');
+      return;
+    }
+    if (profile.provider === 'claude' && !conversation.settings.native_controls) {
+      skipped('native_controls_missing');
+      return;
+    }
+    if (mode === 'resume' && this.sessions.conversationRuntimes.hasAliveResident?.(conversation.id)) {
+      skipped('resident_alive');
+      return;
+    }
+    if (profile.node_id !== 'local' && !this.nodes.live.has(profile.node_id)) {
+      skipped('node_disconnected');
       return;
     }
     const inference = conversation.runtime_options;
@@ -637,19 +654,28 @@ export class Backend {
     await (async () => {
       const host = await this.open(conversation.project_id);
       const runtimeOptions = canonical(conversation.runtime_options);
-      const nativeControls = canonical(conversation.settings.native_controls);
+      const nativeControls = canonical(conversation.settings.native_controls ?? null);
       const valid = () => {
-        if (host.closed || !this.nodes.live.has(profile.node_id)) return false;
+        if (host.closed || (profile.node_id !== 'local' && !this.nodes.live.has(profile.node_id))) return false;
+        if (mode === 'resume' && this.sessions.conversationRuntimes.hasAliveResident?.(conversation.id)) return false;
         const current = this.conversations.get(conversation.id);
         return eligible(current) &&
           canonical(current.runtime_options) === runtimeOptions &&
-          canonical(current.settings.native_controls) === nativeControls &&
+          canonical(current.settings.native_controls ?? null) === nativeControls &&
           current.agent_profile_id === profile.id && this.agentProfiles.get(profile.id).revision === profile.revision;
       };
       this.recordClaudePrewarm({ conversation_id: conversation.id, node_id: profile.node_id,
         stage: 'selection', trigger, reason: 'eligible' });
-      await this.sessions.conversationRuntimes.prepareFreshConversation({ conversationId: conversation.id,
-        host, profile: snapshot, nativeControls: conversation.settings.native_controls!, valid });
+      const localCwd = profile.node_id === 'local' ? (host.files?.root ?? host.config?.workspace?.root) : undefined;
+      await this.sessions.conversationRuntimes.prepareFreshConversation({
+        conversationId: conversation.id,
+        host,
+        profile: snapshot,
+        ...(conversation.settings.native_controls ? { nativeControls: conversation.settings.native_controls } : {}),
+        mode,
+        ...(localCwd ? { nativeCwd: localCwd } : {}),
+        valid,
+      });
     })().catch(error => {
       if (!this.closing) try {
         this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
@@ -1000,7 +1026,7 @@ export class Backend {
     this.extensions.onElicitation = async (grant,request,signal) => {
       const projectHost = this.requireOpen(grant.workspace_id);
       const session = this.db.prepare('SELECT provider,node_id FROM agent_sessions WHERE id=? AND project_id=? AND grant_id=?').get(grant.session_id,grant.workspace_id,grant.id);
-      if (!session || session.provider === 'antigravity' || session.provider === 'minimax') return {action:'cancel'};
+      if (!session || session.provider === 'antigravity' || session.provider === 'minimax' || session.provider === 'zcode' || session.provider === 'grok') return {action:'cancel'};
       const parent = projectHost.store.lookup(grant.id,request.parent_key);
       if (!parent || parent.tool !== 'mcp_call' || !['accepted','running'].includes(parent.status)) return {action:'cancel'};
       const intent = projectHost.store.operationRequest(parent.id) as {extension_id?:string;tool?:string};
@@ -1140,7 +1166,9 @@ export class Backend {
           provider === 'codex' ||
           provider === 'claude' ||
           provider === 'antigravity' ||
-          provider === 'minimax'
+          provider === 'minimax' ||
+          provider === 'zcode' ||
+          provider === 'grok'
             ? provider
             : 'claude';
         validateSessionAttachments(infos, imageLimitsForProvider(normalizedProvider));
@@ -1526,6 +1554,28 @@ export class Backend {
       !this.updates.gated &&
       !this.conversationPermissionChanges.has(id) &&
       !this.conversationForksInFlight.has(id);
+    this.conversations.routeInterjectionSend = async (input, queueId) => {
+      const openSwarm = this.swarmService.findOpenSwarmForConversation(input.conversation_id);
+      if (!openSwarm) return false;
+      const convRow = this.db
+        .prepare('SELECT id, deleted_at, archived_at FROM conversations WHERE id=?')
+        .get(input.conversation_id) as
+        | { id?: unknown; deleted_at?: unknown; archived_at?: unknown }
+        | undefined;
+      if (!convRow) fail('NOT_FOUND', 'Conversation not found.');
+      if (convRow.deleted_at) fail('CONVERSATION_DELETED', '此会话已删除。');
+      if (convRow.archived_at) fail('CONVERSATION_ARCHIVED', '此会话已归档，请取消归档后继续。');
+      await this.swarmService.ownerInvoke('swarm.send', {
+        swarm_id: openSwarm.id,
+        text: input.text,
+        attachments: input.attachments,
+        from_main_chat: true,
+        preferred_session_id: input.id,
+        await_dispatch: true,
+        idempotency_key: 'main_interject_' + queueId,
+      });
+      return true;
+    };
     this.conversations.interjections.onChange = (event) => {
       if (!this.closing)
         this.db
@@ -1832,7 +1882,7 @@ export class Backend {
       startupDelayMs: 8_000,
       intervalMs:60_000,
       profiles: () => this.agentProfiles.list().filter(profile=>
-        ['claude','codex','antigravity','minimax'].includes(profile.provider)),
+        ['claude','codex','antigravity','minimax','zcode','grok'].includes(profile.provider)),
       identity: async profile=>{const key=agentAccountScope(profile,this.nodes);return key+':'+this.agentAccounts.revision(key);},
       eligible: async profile=>{
         if(this.closing||this.updates.gated)return false;
@@ -1955,7 +2005,7 @@ export class Backend {
   accountChanged(scope:string,profileIds?:string[]) {
     if(this.closing||!this.agentProfiles)return;
     const profiles=this.agentProfiles.list().filter(profile=>{
-      try{return ['claude','codex','antigravity','minimax'].includes(profile.provider)&&agentAccountScope(profile,this.nodes)===scope;}catch{return false;}
+      try{return ['claude','codex','antigravity','minimax','zcode','grok'].includes(profile.provider)&&agentAccountScope(profile,this.nodes)===scope;}catch{return false;}
     });
     this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
       .run('agent_account.updated',JSON.stringify({scope_key:scope,node_id:profiles[0]?.node_id??null,
@@ -1968,7 +2018,7 @@ export class Backend {
   }
   refreshAccount(profile:AgentProfileRecord,force:boolean) {
     const key=agentAccountScope(profile,this.nodes);
-    const provider = profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':'claude';
+    const provider = profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':profile.provider==='zcode'?'zcode':profile.provider==='grok'?'grok':'claude';
     const credentialStamp = profile.node_id==='local' ? () => localAccountCredentialStamp(profile) : undefined;
     return this.agentAccounts.read(profile.id,key,()=>agentAccountScope(this.agentProfiles.get(profile.id),this.nodes),
       async()=>{
@@ -3792,6 +3842,10 @@ export class Backend {
         ? native.gemini_dir : path.join(executionHome().directory, '.gemini'));
     if (profile.provider === 'minimax')
       references.push(minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env));
+    if (profile.provider === 'zcode')
+      references.push(zcodeDataDirectory(native?.kind === 'zcode' ? native : { kind: 'zcode' }, process.env));
+    if (profile.provider === 'grok')
+      references.push(grokHomeDirectory(native?.kind === 'grok' ? native : { kind: 'grok' }, process.env));
     return Promise.all(references.map((location) => prospectiveDirectory(location)));
   }
   async dispatchProject(method: keyof typeof procedures, p: any, requestId?: string): Promise<unknown> {
@@ -3822,7 +3876,7 @@ export class Backend {
     this.requireOpen(conversation.project_id);
     const completedCleanup=!!expectedSession&&conversation.active_session_id===expectedSession&&conversation.last_session_id===expectedSession&&this.sessions.get(expectedSession).status==='succeeded';
     const provider = conversation.agent_profile?.provider;
-    if (provider !== 'claude' && !(title && (provider === 'codex' || provider === 'minimax'))) return null;
+    if (provider !== 'claude' && !(title && (provider === 'codex' || provider === 'minimax' || provider === 'zcode' || provider === 'grok'))) return null;
     if(conversation.deleted||conversation.archived||conversation.active_session_id&&!completedCleanup||!conversation.last_session_id)return null;
     const sessionId=conversation.last_session_id;
     if(expectedSession&&sessionId!==expectedSession)return null;
@@ -3847,6 +3901,26 @@ export class Backend {
       if (localTitle) {
         metadata = {
           source: 'minimax_session_store',
+          native_session_id: session.native_session_id,
+          title: localTitle,
+        };
+      }
+    }
+    if (!metadata?.title && title && provider === 'grok' && profile.node_id === 'local') {
+      const nativeConfig =
+        profile.native_config && profile.native_config.kind === 'grok'
+          ? profile.native_config
+          : undefined;
+      const localTitle = await readGrokSessionTitle(
+        session.native_session_id,
+        undefined,
+        nativeConfig,
+        process.env,
+        metadataSignal,
+      );
+      if (localTitle) {
+        metadata = {
+          source: 'grok_session_store',
           native_session_id: session.native_session_id,
           title: localTitle,
         };

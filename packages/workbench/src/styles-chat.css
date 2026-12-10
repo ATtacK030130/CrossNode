@@ -882,7 +882,7 @@
 }
 .menu-pop {
   position: fixed;
-  z-index: 60;
+  z-index: 180;
   min-width: 248px;
   max-width: min(340px, calc(100vw - 16px));
   padding: 5px;
@@ -890,6 +890,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--paper);
+  color: var(--ink);
   box-shadow: var(--shadow-lift);
 }
 .menu-section + .menu-section {
@@ -1052,7 +1053,7 @@
 :root[data-theme='dark'] .menu-pop-model .menu-item-check,
 :root[data-theme='dark'] .menu-flyout .menu-item-check { color: #60a5fa; }
 .menu-flyout {
-  z-index: 70;
+  z-index: 190;
   width: min(272px, calc(100vw - 16px));
   min-width: 236px;
   padding: 6px;

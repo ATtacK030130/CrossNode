@@ -33,6 +33,10 @@
   --minimax-mid: #f4425b;
   --minimax-end: #fb5a45;
   --minimax-tint: rgb(235 44 107 / 0.14);
+  /* Grok singularity: obsidian with a space-silver orbit; silver-white by night. */
+  --grok: #0a0a0a;
+  --grok-silver: #8b9099;
+  --grok-tint: rgb(10 10 10 / 0.08);
   font-variant-numeric: lining-nums tabular-nums;
   letter-spacing: normal;
 }
@@ -715,6 +719,20 @@
   --speed-ink: var(--minimax);
   --speed-tint: var(--minimax-tint);
 }
+.dashboard-speed-trail[data-mascot='grok'] {
+  --speed-ink: var(--grok);
+  --speed-tint: var(--grok-tint);
+}
+:root[data-theme='dark'] :is(.session-dashboard, .dashboard-popover) {
+  --grok: #eceef1;
+  --grok-tint: rgb(236 238 241 / 0.1);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] :is(.session-dashboard, .dashboard-popover) {
+    --grok: #eceef1;
+    --grok-tint: rgb(236 238 241 / 0.1);
+  }
+}
 /* The dragon's canvas reaches past its 32 x 20 box for raised wings, z's and speed lines. */
 .dashboard-dragon {
   overflow: visible;
@@ -1215,6 +1233,48 @@
   }
 }
 
+/* Grok speed singularity (idle / run / dash / sleep). Only the spark moves, via stroke-dashoffset. */
+.dashboard-grok-orb {
+  fill: var(--grok, #0a0a0a);
+}
+.dashboard-grok-ring {
+  fill: none;
+  stroke: var(--grok-silver, #8b9099);
+  stroke-linecap: round;
+}
+.dashboard-grok-ring-back {
+  opacity: 0.55;
+}
+.dashboard-grok-spark {
+  fill: none;
+  stroke: var(--grok, #0a0a0a);
+  stroke-linecap: round;
+  stroke-dasharray: 22 78;
+  animation: dashboard-grok-orbit calc(var(--clawd-stride, 0.36s) * 3) linear infinite;
+}
+.dashboard-grok[data-mood='dash'] .dashboard-grok-spark {
+  stroke-dasharray: 14 36;
+  animation-duration: calc(var(--clawd-stride, 0.36s) * 2);
+}
+.dashboard-grok[data-mood='dash'] .dashboard-clawd-streaks line {
+  stroke: var(--grok-silver, #8b9099);
+}
+.dashboard-grok[data-mood='sleep'] :is(.dashboard-grok-orb, .dashboard-grok-ring) {
+  opacity: 0.5;
+}
+.dashboard-grok-dot {
+  fill: var(--grok-silver, #8b9099);
+  animation: dashboard-clawd-z 2.6s ease-in-out infinite;
+}
+@keyframes dashboard-grok-orbit {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dashboard-icon-button[aria-busy='true'] svg,
   .dashboard-usage[data-expanding='spring'],
@@ -1223,7 +1283,8 @@
   .dashboard-clawd *,
   .dashboard-whale *,
   .dashboard-cat *,
-  .dashboard-minimax * {
+  .dashboard-minimax *,
+  .dashboard-grok * {
     animation: none !important;
   }
   .dashboard-cat .dashboard-cat-frame:is([data-first], [data-pose='upright']) {

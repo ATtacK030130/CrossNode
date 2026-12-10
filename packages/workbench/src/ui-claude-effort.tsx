@@ -72,6 +72,12 @@ const RULER_W = 360;
 /** 360 − 2 × 20 splits into whole 8px tick steps, so every tick renders equally crisp. */
 const RULER_PAD = 20;
 const OFFSCREEN: CSSProperties = { left: -10000, top: 0 };
+const viewportTopInset = () => {
+  const bar = document.querySelector<HTMLElement>('.app-titlebar');
+  if (!bar) return 8;
+  const rect = bar.getBoundingClientRect();
+  return rect.height > 0 && rect.bottom > 0 ? Math.ceil(rect.bottom) + 8 : 8;
+};
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const reducedMotion = () =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1088,6 +1094,8 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
     setOpen(false);
     if (restore) chip.current?.focus();
   };
+  const closeRef = useRef(close);
+  closeRef.current = close;
   const show = () => {
     if (shut) return;
     onOpen?.();
@@ -1106,10 +1114,15 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
       const anchor = chip.current?.getBoundingClientRect();
       const box = pop.current;
       if (!anchor || !box || !content) return;
+      if (anchor.width === 0 && anchor.height === 0) {
+        closeRef.current(false);
+        return;
+      }
       // offsetWidth/Height ignore the entrance transform, so the right edges line up exactly.
       const width = box.offsetWidth;
-      const above = anchor.top - 16;
-      const below = window.innerHeight - anchor.bottom - 16;
+      const topInset = viewportTopInset();
+      const above = Math.max(0, anchor.top - topInset - 8);
+      const below = Math.max(0, window.innerHeight - anchor.bottom - 16);
       const up = above >= content.offsetHeight + 2 || above >= below;
       const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8));
       const maxHeight = Math.max(160, up ? above : below);
@@ -1120,8 +1133,9 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
       );
     };
     placeIt();
-    const watch = content ? new ResizeObserver(placeIt) : null;
-    if (content) watch?.observe(content);
+    const watch = new ResizeObserver(placeIt);
+    if (content) watch.observe(content);
+    if (chip.current) watch.observe(chip.current);
     window.addEventListener('resize', placeIt);
     window.addEventListener('scroll', placeIt, true);
     slider.current?.focus({ preventScroll: true });

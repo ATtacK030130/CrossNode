@@ -21,6 +21,7 @@ import { parseBrowserDockRoute, browserDockTargetKey } from './lib-browser-dock.
 import { lazyView } from './ui-lazy-view.tsx';
 const TaskBrowserWorkspace = lazyView(async () => ({ default: (await import('./ui-task-browser.tsx')).TaskBrowserWorkspace }));
 import './styles-redesign.css';
+import './styles-split-workspace.css';
 import { AppUpdateObserver } from './ui-app-updates.tsx';
 import { BetaWatermark } from './ui-beta-watermark.tsx';
 

@@ -1367,3 +1367,332 @@ test('Swarm synthetic sconv_ IDs do not throw NOT_FOUND in durableIdleTimeoutMs 
     inMemorySnapshot.resume_compatibility.binding_hash,
   );
 });
+
+test('swarm_cancel_turn consumes pending wakes, clears failed/rate-limited state, and prevents swarm.resume resurrection', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_cancel_hardening',
+    prompt: 'Implement feature and review',
+    permission_ceiling: 'workspace_full',
+    idempotency_key: 'start_cancel_hardening',
+  })) as SwarmSnapshot;
+
+  await h.service.dispatchMemberTurn(snap.swarm.id, SWARM_COORDINATOR_NAME);
+  const coord = h.store.getMember(snap.swarm.id, SWARM_COORDINATOR_NAME);
+  const coordGrant = h.getGrant(coord.active_grant_id!);
+
+  // Spawn a reviewer worker (leaves it queued on brief seq 2)
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
+    idempotency_key: 'spawn_claude_rev',
+    name: 'claude-reviewer',
+    brief: 'Review the UI changes.',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+
+  // 1. Cancel while queued: consumes pending_wake_seq so dispatchMemberTurn & swarm.resume will NOT run it
+  await h.service.invoke(coordGrant, 'swarm_cancel_turn', {
+    idempotency_key: 'cancel_queued_rev',
+    target_name: 'claude-reviewer',
+    reason: 'User cancelled Claude review because quota is exhausted.',
+  });
+  const afterQueuedCancel = h.store.getMember(snap.swarm.id, 'claude-reviewer');
+  assert.equal(afterQueuedCancel.member_state, 'stopped');
+  assert.equal(afterQueuedCancel.delivered_seq, afterQueuedCancel.pending_wake_seq);
+  assert.equal(afterQueuedCancel.acked_seq, afterQueuedCancel.pending_wake_seq);
+
+  const dispatchesBefore = h.dispatched.filter((d) => d.member.name === 'claude-reviewer').length;
+  await h.service.ownerInvoke('swarm.resume', { swarm_id: snap.swarm.id });
+  await h.service.dispatchMemberTurn(snap.swarm.id, 'claude-reviewer');
+  assert.equal(
+    h.dispatched.filter((d) => d.member.name === 'claude-reviewer').length,
+    dispatchesBefore,
+    'cancelled queued worker must not be resurrected by swarm.resume or dispatchMemberTurn',
+  );
+
+  // 2. Wake reviewer again, let it fail with CLAUDE_RATE_LIMITED, then cancel/dismiss it
+  await h.service.invoke(coordGrant, 'swarm_post', {
+    idempotency_key: 'post_rev_2',
+    kind: 'review_request',
+    body: '@claude-reviewer please review epoch 3',
+    mentions: ['claude-reviewer'],
+  });
+  await h.service.dispatchMemberTurn(snap.swarm.id, 'claude-reviewer');
+  const revWorking = h.store.getMember(snap.swarm.id, 'claude-reviewer');
+  assert.equal(revWorking.member_state, 'working');
+
+  await h.service.settleTurn(
+    snap.swarm.id,
+    'claude-reviewer',
+    revWorking.active_session_id!,
+    revWorking.active_grant_id!,
+    SWARM_COORDINATOR_NAME,
+    {
+      outcome: 'failed',
+      error: {
+        code: 'CLAUDE_RATE_LIMITED',
+        message: 'Claude 模型服务达到用量或速率上限，请等待恢复或选择其他可用模型；原会话上下文仍保留。',
+      },
+    },
+  );
+  const revFailed = h.store.getMember(snap.swarm.id, 'claude-reviewer');
+  assert.equal(revFailed.member_state, 'failed');
+  assert.equal(revFailed.last_error?.code, 'CLAUDE_RATE_LIMITED');
+  assert.ok(revFailed.pending_wake_seq > revFailed.delivered_seq);
+
+  // Cancel / dismiss the failed member: transitions failed -> stopped, clears last_error & consumes pending wake
+  await h.service.invoke(coordGrant, 'swarm_cancel_turn', {
+    idempotency_key: 'cancel_failed_rev',
+    target_name: 'claude-reviewer',
+    reason: 'Skip Claude review due to CLAUDE_RATE_LIMITED.',
+  });
+  const revDismissed = h.store.getMember(snap.swarm.id, 'claude-reviewer');
+  assert.equal(revDismissed.member_state, 'stopped');
+  assert.equal(revDismissed.last_error, null);
+  assert.equal(revDismissed.delivered_seq, revDismissed.pending_wake_seq);
+  assert.equal(revDismissed.acked_seq, revDismissed.pending_wake_seq);
+
+  const dispatchesAfterFail = h.dispatched.filter((d) => d.member.name === 'claude-reviewer').length;
+  await h.service.ownerInvoke('swarm.resume', { swarm_id: snap.swarm.id });
+  await h.service.dispatchMemberTurn(snap.swarm.id, 'claude-reviewer');
+  assert.equal(
+    h.dispatched.filter((d) => d.member.name === 'claude-reviewer').length,
+    dispatchesAfterFail,
+    'dismissed failed worker must not re-run on swarm.resume',
+  );
+});
+
+test('dispatchMemberTurn aborts before launching runtime if member is cancelled while awaiting issueGrant', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const store = new SwarmStore(db);
+  const revokedGrants: string[] = [];
+  const dispatched: SwarmTurnDispatchContext[] = [];
+  let releaseWorkerGrant: (() => void) | null = null;
+  let workerGrantEntered: (() => void) | null = null;
+  const workerGrantStarted = new Promise<void>((resolve) => {
+    workerGrantEntered = resolve;
+  });
+  let grantSeq = 0;
+  const grants: Grant[] = [];
+  const mockHost = {
+    closed: false,
+    config: {
+      workspace: { id: 'proj_1' },
+      state_dir: path.join(os.tmpdir(), 'crossnode-swarm-race-state'),
+      grants,
+    },
+    store: {
+      revoke: (id: string) => revokedGrants.push(id),
+      localGet: () => {
+        throw new Error('NOT_FOUND');
+      },
+      reconciliation: () => null,
+      event: () => {},
+      db: new DatabaseSync(':memory:'),
+    },
+    commands: { running: new Map() },
+  } as unknown as Host;
+
+  const service = new SwarmService(db, store, {
+    host: () => mockHost,
+    profiles: {
+      get: () =>
+        ({
+          id: 'prof_claude',
+          provider: 'claude' as const,
+          node_id: 'local',
+          model: 'claude-opus-4-6',
+          reasoning_effort: 'high',
+          revision: 1,
+        }) as ReturnType<SwarmService['ports']['profiles']['get']>,
+    },
+    sessions: {
+      create: () => {
+        throw new Error('Unexpected sessions.create');
+      },
+      cancel: (sid: string) => ({ id: sid, status: 'cancelled' }) as never,
+      get: () => ({ id: 's' }) as never,
+    },
+    resolveHostConversation: () => ({
+      agent_profile_id: 'prof_claude',
+      checkout_id: PRIMARY_CHECKOUT_ID,
+      model: 'claude-opus-4-6',
+      reasoning_effort: 'high',
+    }),
+    issueGrant: async (input) => {
+      const id = `grant_race_${++grantSeq}`;
+      const grant: Grant = {
+        id,
+        token_hash: 'sha256:' + '0'.repeat(64),
+        session_id: input.session_id,
+        workspace_id: input.project_id,
+        permission_mode: input.permission_mode,
+        modes: input.modes,
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        command_profiles: [],
+        browser_ids: [],
+        visual_origins: [],
+        artifact_ids: [],
+        approval_tools: [],
+        workspace_jailed: input.workspace_jailed,
+        swarm: input.swarm,
+      };
+      grants.push(grant);
+      if (input.swarm?.member_name === 'claude-reviewer') {
+        workerGrantEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWorkerGrant = resolve;
+        });
+      }
+      return { id };
+    },
+    dispatchTurn: async (ctx) => {
+      dispatched.push(ctx);
+      return undefined;
+    },
+  });
+  t.after(async () => {
+    await service.close();
+    db.close();
+  });
+
+  const snap = (await service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_race_cancel',
+    prompt: 'Start race test',
+    permission_ceiling: 'workspace_full',
+    idempotency_key: 'start_race_1',
+  })) as SwarmSnapshot;
+  await service.dispatchMemberTurn(snap.swarm.id, SWARM_COORDINATOR_NAME);
+  const coord = store.getMember(snap.swarm.id, SWARM_COORDINATOR_NAME);
+  const coordGrant = grants.find((g) => g.id === coord.active_grant_id)!;
+
+  await service.invoke(coordGrant, 'swarm_spawn', {
+    idempotency_key: 'spawn_race_rev',
+    name: 'claude-reviewer',
+    brief: 'Audit UI',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+
+  // Begin dispatching claude-reviewer; pause inside issueGrant
+  const dispatchPromise = service.dispatchMemberTurn(snap.swarm.id, 'claude-reviewer');
+  await workerGrantStarted;
+
+  // Cancel claude-reviewer while issueGrant is still in flight
+  await service.invoke(coordGrant, 'swarm_cancel_turn', {
+    idempotency_key: 'cancel_mid_grant',
+    target_name: 'claude-reviewer',
+    reason: 'Cancelled before worker launch',
+  });
+
+  releaseWorkerGrant!();
+  await dispatchPromise;
+
+  assert.equal(
+    dispatched.filter((d) => d.member.name === 'claude-reviewer').length,
+    0,
+    'worker cancelled during async issueGrant must not launch a turn',
+  );
+  assert.ok(revokedGrants.includes('grant_race_2'), 'unused grant must be revoked cleanly');
+  assert.equal(store.getMember(snap.swarm.id, 'claude-reviewer').member_state, 'stopped');
+});
+
+test('queued main-chat interjection routes through open Swarm instead of solo Conversations.send', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'swarm-interject-route-'));
+  const fixture = await createFixture(path.join(dir, 'fixture'));
+  const host = await Host.open(fixture.config);
+  const backend = new Backend(host, {
+    connectionServiceDirectory: path.join(fixture.config.state_dir, 'conn-service'),
+    allowQuotaReads: false,
+  });
+  t.after(async () => {
+    await backend.close();
+    await host.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  // Wire spies on swarmService so we verify exact routing without spawning external agent binaries
+  const swarmSendCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const origFindOpen = backend.swarmService.findOpenSwarmForConversation.bind(backend.swarmService);
+  const origOwnerInvoke = backend.swarmService.ownerInvoke.bind(backend.swarmService);
+  backend.swarmService.findOpenSwarmForConversation = (convId: string) =>
+    convId === 'conv_open_swarm_ij' ? ({ id: 'swarm_live_ij' } as never) : origFindOpen(convId);
+  backend.swarmService.ownerInvoke = (async (method: string, params: Record<string, unknown>) => {
+    if (method === 'swarm.send') {
+      swarmSendCalls.push({ method, params });
+      return {} as never;
+    }
+    return origOwnerInvoke(method as never, params as never);
+  }) as typeof backend.swarmService.ownerInvoke;
+
+  const profile = backend.agentProfiles.create({
+    id: 'agent-ij-test',
+    name: 'Claude Test',
+    provider: 'claude',
+    node_id: 'local',
+    executable: process.execPath,
+    executable_args: [],
+    model: 'claude-opus-4-6',
+    reasoning_effort: 'high',
+  });
+  const conv = backend.conversations.create({
+    id: 'conv_open_swarm_ij',
+    project_id: fixture.config.workspace.id,
+    agent_profile_id: profile.id,
+    expected_profile_revision: profile.revision,
+    runtime_options: { model: 'claude-opus-4-6', reasoning_effort: 'high' },
+  });
+
+  // Also test the full ConversationInterjections.drain() path via submit + reconcile
+  const origConvSend = backend.conversations.send.bind(backend.conversations);
+  let soloSendCalls = 0;
+  backend.conversations.send = (async (...args: Parameters<typeof origConvSend>) => {
+    soloSendCalls += 1;
+    return origConvSend(...args);
+  }) as typeof backend.conversations.send;
+
+  const submitted = backend.conversations.interjections.submit({
+    conversation_id: conv.id,
+    id: 'ij_swarm_1',
+    expected_revision: conv.revision,
+    idempotency_key: 'ij_key_swarm_1',
+    text: '不要让claude审核了，它没额度了',
+    mode: 'queue',
+  });
+  assert.equal(submitted.status, 'queued');
+  await backend.conversations.interjections.reconcile();
+
+  assert.equal(soloSendCalls, 0, 'queued interjection on an open Swarm must NOT call solo Conversations.send');
+  assert.equal(swarmSendCalls.length, 1);
+  assert.equal(swarmSendCalls[0]!.params.swarm_id, 'swarm_live_ij');
+  assert.equal(swarmSendCalls[0]!.params.text, '不要让claude审核了，它没额度了');
+  assert.equal(swarmSendCalls[0]!.params.from_main_chat, true);
+  assert.match(String(swarmSendCalls[0]!.params.preferred_session_id), /^input-turn-/);
+  assert.equal(swarmSendCalls[0]!.params.await_dispatch, true);
+  assert.equal(swarmSendCalls[0]!.params.idempotency_key, 'main_interject_ij_swarm_1');
+
+  const drainedRecord = backend.conversations.interjections.get({
+    conversation_id: 'conv_open_swarm_ij',
+    id: 'ij_swarm_1',
+  });
+  assert.equal(drainedRecord.status, 'accepted');
+
+  // Non-swarm conversation falls back to normal Conversations.send (returns false)
+  const routedOther = await backend.conversations.routeInterjectionSend?.(
+    {
+      conversation_id: 'conv_no_swarm',
+      id: 'input-turn-other',
+      text: 'plain chat',
+      attachments: [],
+    },
+    'ij-queue-2',
+  );
+  assert.equal(routedOther, false);
+});

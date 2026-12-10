@@ -106,7 +106,7 @@ export const nativeDiagnosticResultSchema = z
       .max(128),
     native_configuration: z
       .object({
-        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'implicit']),
+        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'implicit']),
         reference: z.string().max(4096).nullable(),
         profile: z.string().max(100).nullable(),
         status: z.enum(['valid', 'unavailable', 'invalid', 'unknown']),
@@ -521,6 +521,13 @@ export async function checkNativeExecutable(
         if (rawArgs)
           launchArgs = rawArgs.filter((item): item is string => typeof item === 'string');
       }
+    } catch {}
+  } else if (profile.provider === 'zcode' && /\.(?:cmd|bat|cjs|js|mjs)$/i.test(launchExecutable)) {
+    try {
+      const { resolveZcodeLaunchExecutable } = await import('./zcode-credentials.ts');
+      const resolved = await resolveZcodeLaunchExecutable(launchExecutable, launchArgs, env);
+      launchExecutable = resolved.executable;
+      launchArgs = resolved.executableArgs;
     } catch {}
   }
   return new Promise((resolve) => {

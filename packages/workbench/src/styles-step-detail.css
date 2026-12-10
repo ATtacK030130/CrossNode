@@ -93,6 +93,13 @@
 :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
   --agent-dot: #eb2c6b;
 }
+/* Grok: monochrome, obsidian by day and silver-white by night. */
+:is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+  --agent-dot: #0a0a0a;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+  --agent-dot: #e8e9ec;
+}
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
   --agent-dot: #3fcf9f;
 }
@@ -117,6 +124,9 @@
   }
   :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
     --agent-dot: #ff5c93;
+  }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+    --agent-dot: #e8e9ec;
   }
 }
 .status-dot {

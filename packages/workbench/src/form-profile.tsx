@@ -47,6 +47,8 @@ interface Draft {
   agy_app_data_dir: string;
   minimax_data_dir: string;
   minimax_profile: string;
+  zcode_data_dir: string;
+  grok_home: string;
   dsh_provider_file: string;
   dsh_native_home: string;
   dsh_native_profile: string;
@@ -109,6 +111,8 @@ function fromProfile(p: Profile | null): Draft {
     agy_app_data_dir: native?.kind === "antigravity" ? (native.app_data_dir ?? "crossnode") : "crossnode",
     minimax_data_dir: native?.kind === "minimax" ? (native.data_dir ?? "") : "",
     minimax_profile: native?.kind === "minimax" ? (native.profile ?? "") : "",
+    zcode_data_dir: native?.kind === "zcode" ? (native.data_dir ?? "") : "",
+    grok_home: native?.kind === "grok" ? (native.grok_home ?? "") : "",
     dsh_provider_file:
       native?.kind === "dsh" ? (native.provider_file ?? "") : "",
     dsh_native_home: native?.kind === "dsh" ? (native.home ?? "") : "",
@@ -151,12 +155,12 @@ function configProblems(d: Draft): string[] {
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(d.reasoning_effort)
   )
     out.push(agentT("推理强度格式不对", "Invalid reasoning effort"));
-  if ((d.provider === "claude" || d.provider === "antigravity") && d.web_search === "cached")
-    out.push(
-      d.provider === "claude"
-        ? agentT("Claude Code 只支持关闭或实时联网", "Claude Code supports only off or live web search")
-        : agentT("Antigravity 只支持关闭或实时联网", "Antigravity supports only off or live web search"),
-    );
+  if (d.provider === "claude" && d.web_search === "cached")
+    out.push(agentT("Claude Code 只支持关闭或实时联网", "Claude Code supports only off or live web search"));
+  if (d.provider === "antigravity" && d.web_search === "cached")
+    out.push(agentT("Antigravity 只支持关闭或实时联网", "Antigravity supports only off or live web search"));
+  if (d.provider === "grok" && d.web_search === "cached")
+    out.push(agentT("Grok 只支持关闭或实时联网", "Grok supports only off or live web search"));
   if (
     d.max_turns &&
     (d.provider !== "claude" ||
@@ -190,6 +194,14 @@ function configProblems(d: Draft): string[] {
         out.push(agentT('MiniMax 数据目录须为绝对路径', 'MiniMax data directory must be an absolute path'));
       if (d.minimax_profile && !CONFIG_NAME.test(d.minimax_profile))
         out.push(agentT('MiniMax 配置名格式不对', 'Invalid MiniMax profile name'));
+    }
+    if (d.provider === 'zcode') {
+      if (d.zcode_data_dir && !isAbsolutePath(d.zcode_data_dir))
+        out.push(agentT('ZCode 数据目录须为绝对路径', 'ZCode data directory must be an absolute path'));
+    }
+    if (d.provider === 'grok') {
+      if (d.grok_home && !isAbsolutePath(d.grok_home))
+        out.push(agentT('GROK_HOME 目录须为绝对路径', 'GROK_HOME directory must be an absolute path'));
     }
     if (d.provider === "codex") {
       if (!d.codex_home && !d.codex_profile)
@@ -226,6 +238,8 @@ function configProblems(d: Draft): string[] {
   }
   if (d.provider === "minimax" && d.web_search !== "disabled")
     out.push(agentT("MiniMax 不支持联网搜索", "MiniMax does not support web search"));
+  if (d.provider === "zcode" && d.web_search !== "disabled")
+    out.push(agentT("ZCode 不支持联网搜索", "ZCode does not support web search"));
   return out;
 }
 
@@ -265,6 +279,12 @@ function toProfile(d: Draft): Params<"agent_profiles.create"> {
             kind: 'minimax' as const,
             ...(d.minimax_data_dir.trim() ? { data_dir: d.minimax_data_dir.trim() } : {}),
             ...(d.minimax_profile.trim() ? { profile: d.minimax_profile.trim() } : {}),
+          } : d.provider === 'zcode' ? {
+            kind: 'zcode' as const,
+            ...(d.zcode_data_dir.trim() ? { data_dir: d.zcode_data_dir.trim() } : {}),
+          } : d.provider === 'grok' ? {
+            kind: 'grok' as const,
+            ...(d.grok_home.trim() ? { grok_home: d.grok_home.trim() } : {}),
           } : {
             kind: "dsh" as const,
             ...(d.dsh_native_home
@@ -370,9 +390,9 @@ function AdvancedProfileEditor({
     ...base,
     provider,
     web_search:
-      provider === "dsh" || provider === 'minimax'
+      provider === "dsh" || provider === 'minimax' || provider === 'zcode'
         ? "disabled"
-        : (provider === "claude" || provider === 'antigravity') && base.web_search === "cached"
+        : (provider === "claude" || provider === 'antigravity' || provider === 'grok') && base.web_search === "cached"
           ? "disabled"
           : base.web_search,
     max_turns: provider === "claude" ? base.max_turns : "",
@@ -579,7 +599,7 @@ function AdvancedProfileEditor({
           <Select
             className="select"
             value={draft.web_search}
-            disabled={draft.provider === "dsh" || draft.provider === 'minimax'}
+            disabled={draft.provider === "dsh" || draft.provider === 'minimax' || draft.provider === 'zcode'}
             onChange={(e) => set("web_search", e.target.value as WebSearch)}
           >
             <option value="disabled">{agentT("关闭", "Off")}</option>
@@ -682,6 +702,14 @@ function AdvancedProfileEditor({
                   <input className="input mono" {...text('minimax_profile')} />
                 </Field>
               </>
+            ) : draft.provider === 'zcode' ? (
+              <Field label={agentT('ZCode 数据目录（可选）', 'ZCode data directory (optional)')}>
+                <input className="input mono" {...text('zcode_data_dir')} />
+              </Field>
+            ) : draft.provider === 'grok' ? (
+              <Field label={agentT('GROK_HOME 目录（可选）', 'GROK_HOME directory (optional)')} hint={agentT('留空沿用系统的 GROK_HOME 或 ~/.grok', 'Leave blank to use GROK_HOME or ~/.grok')}>
+                <input className="input mono" {...text('grok_home')} />
+              </Field>
             ) : (
               <>
                 <Field

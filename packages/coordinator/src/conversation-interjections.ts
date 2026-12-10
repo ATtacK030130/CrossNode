@@ -46,7 +46,7 @@ interface Ports {
   host: (project: string) => Host;
   capability: (conversation: string, session: string) => NativeInterjectionCapability;
   deliver: (conversation: string, session: string, input: {id: string; text: string}) => Promise<NativeInterjectionResult>;
-  send: (input: unknown, queueId: string) => Promise<{turn: ConversationTurn}>;
+  send: (input: unknown, queueId: string) => Promise<{turn: ConversationTurn} | void>;
   allowed: (id: string) => boolean;
   ensureBranch: (id: string) => string;
   pathIds: (id: string) => string[];

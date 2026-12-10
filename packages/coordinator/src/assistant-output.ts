@@ -10,7 +10,7 @@ import { z } from 'zod';
 import {nativeAgentSourceSchema} from '../../contracts/src/native-subagents.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../contracts/src/codex-native-goal.ts';
 
-type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
+type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
 type ObjectValue = Record<string, any>;
 type Phase = 'commentary' | 'partial_answer' | 'final_answer';
 
@@ -148,6 +148,10 @@ export interface AssistantOutputProjection extends AssistantOutput {
   antigravity_tool_ids?: string[];
   minimax_session_id?: string;
   minimax_tool_ids?: string[];
+  zcode_session_id?: string;
+  zcode_tool_ids?: string[];
+  grok_session_id?: string;
+  grok_tool_ids?: string[];
 }
 
 const record = (value: unknown): value is ObjectValue =>
@@ -294,6 +298,12 @@ function initial(provider: Provider, current: unknown): AssistantOutputProjectio
   if (id(old.minimax_session_id)) state.minimax_session_id = old.minimax_session_id;
   if (Array.isArray(old.minimax_tool_ids))
     state.minimax_tool_ids = old.minimax_tool_ids.filter((value: unknown) => id(value)).slice(-512);
+  if (id(old.zcode_session_id)) state.zcode_session_id = old.zcode_session_id;
+  if (Array.isArray(old.zcode_tool_ids))
+    state.zcode_tool_ids = old.zcode_tool_ids.filter((value: unknown) => id(value)).slice(-512);
+  if (id(old.grok_session_id)) state.grok_session_id = old.grok_session_id;
+  if (Array.isArray(old.grok_tool_ids))
+    state.grok_tool_ids = old.grok_tool_ids.filter((value: unknown) => id(value)).slice(-512);
   if (record(old.dsh)) {
     state.dsh = {
       session_id: id(old.dsh.session_id),
@@ -1360,6 +1370,108 @@ function projectMinimax(state: AssistantOutputProjection, payload: ObjectValue, 
   if (target) write(state, target, payload.text, true);
 }
 
+/** ZCode app-server translated session updates mirror ACP: tool boundaries delimit visible messages. */
+function projectZcode(state: AssistantOutputProjection, payload: ObjectValue, native: ObjectValue) {
+  if (native.crossnode?.replay === true) return;
+  const params = record(native.params) ? native.params : {};
+  const sessionId = id(params.sessionId);
+  if (!sessionId || (state.zcode_session_id && state.zcode_session_id !== sessionId)) return;
+  if (native.method === 'crossnode/zcode') {
+    if (params.event === 'session_started') state.zcode_session_id = sessionId;
+    if (!state.zcode_session_id) return;
+    if (params.event === 'interjection_accepted') {
+      anchorInput(state, params.nativeInputId);
+      return;
+    }
+    if (params.event === 'turn_finished') {
+      if (payload.kind !== 'turn.finished' || payload.status !== 'completed' ||
+          params.status !== 'completed' || params.stopReason !== 'end_turn') {
+        interrupted(state, payload.status === 'unverified');
+        return;
+      }
+      const active = find(state, state.active_id);
+      if (active && !active.has_tools) {
+        active.settled = true;
+        active.candidate = true;
+        active.status = 'complete';
+      }
+      complete(state, active);
+    }
+    return;
+  }
+  if (!state.zcode_session_id || native.method !== 'session/update') return;
+  const update = params.update;
+  if (!record(update)) return;
+  if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+    const toolId = id(update.toolCallId);
+    if (!toolId) return;
+    const seen = state.zcode_tool_ids ??= [];
+    if (!seen.includes(toolId)) {
+      if (seen.length >= 512) { state.truncated = true; return; }
+      seen.push(toolId);
+      toolsAfter(state);
+    }
+    return;
+  }
+  if (update.sessionUpdate !== 'agent_message_chunk' || update.content?.type !== 'text' ||
+      typeof update.content.text !== 'string' || payload.kind !== 'message.delta' ||
+      payload.text !== update.content.text) return;
+  let target = find(state, state.active_id);
+  if (!target || target.has_tools) target = message(state, generatedId(state, 'zcode'), 'protocol');
+  if (target) write(state, target, payload.text, true);
+}
+
+/** Grok Build CLI ACP session updates: tool boundaries delimit visible messages. */
+function projectGrok(state: AssistantOutputProjection, payload: ObjectValue, native: ObjectValue) {
+  if (native.crossnode?.replay === true) return;
+  const params = record(native.params) ? native.params : {};
+  const sessionId = id(params.sessionId);
+  if (!sessionId || (state.grok_session_id && state.grok_session_id !== sessionId)) return;
+  if (native.method === 'crossnode/grok') {
+    if (params.event === 'session_started' || params.event === 'turn_started') state.grok_session_id = sessionId;
+    if (!state.grok_session_id) return;
+    if (params.event === 'interjection_accepted') {
+      anchorInput(state, params.nativeInputId);
+      return;
+    }
+    if (params.event === 'turn_finished') {
+      if (payload.kind !== 'turn.finished' || payload.status !== 'completed' ||
+          params.status !== 'completed' || params.stopReason !== 'end_turn') {
+        interrupted(state, payload.status === 'unverified');
+        return;
+      }
+      const active = find(state, state.active_id);
+      if (active && !active.has_tools) {
+        active.settled = true;
+        active.candidate = true;
+        active.status = 'complete';
+      }
+      complete(state, active);
+    }
+    return;
+  }
+  if (!state.grok_session_id || native.method !== 'session/update') return;
+  const update = params.update;
+  if (!record(update)) return;
+  if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+    const toolId = id(update.toolCallId);
+    if (!toolId) return;
+    const seen = state.grok_tool_ids ??= [];
+    if (!seen.includes(toolId)) {
+      if (seen.length >= 512) { state.truncated = true; return; }
+      seen.push(toolId);
+      toolsAfter(state);
+    }
+    return;
+  }
+  if (update.sessionUpdate !== 'agent_message_chunk' || update.content?.type !== 'text' ||
+      typeof update.content.text !== 'string' || payload.kind !== 'message.delta' ||
+      payload.text !== update.content.text) return;
+  let target = find(state, state.active_id);
+  if (!target || target.has_tools) target = message(state, generatedId(state, 'grok'), 'protocol');
+  if (target) write(state, target, payload.text, true);
+}
+
 /** Incremental, immutable projection of already-sanitized native events. */
 export function projectAssistantOutput(
   provider: Provider,
@@ -1410,6 +1522,8 @@ export function projectAssistantOutput(
         anchorInput(state, payload.native.params.native_message_id ?? payload.native.params.id);
       if (provider === 'antigravity') projectAntigravity(state, payload, payload.native);
       else if (provider === 'minimax') projectMinimax(state, payload, payload.native);
+      else if (provider === 'zcode') projectZcode(state, payload, payload.native);
+      else if (provider === 'grok') projectGrok(state, payload, payload.native);
       else if (provider === 'dsh') projectDsh(state, payload, payload.native);
       else if (provider === 'codex') projectCodex(state, payload, payload.native);
       else projectClaude(state, payload, payload.native);

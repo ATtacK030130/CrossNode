@@ -6,6 +6,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { catalogProfileSchema, type CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import { readQuotaProfile } from '../../agent-host/src/quota-reader.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
+import { zcodeV2Dir } from '../../agent-host/src/zcode-credentials.ts';
+import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { quotaReaderResultSchema, unavailableQuota, type QuotaReaderResult } from '../../agent-host/src/quota-reader-contract.ts';
 import type { DashboardQuota, DashboardSnapshot, DashboardUpdate } from '../../contracts/src/dashboard.ts';
@@ -27,6 +29,9 @@ const antigravityLocalRefreshIntervalMs = 10 * 60000;
 // Remote Antigravity quota reads cross SSH and run two agy CLI processes on the remote Windows host;
 // use a gentler idle background cadence while manual refresh stays immediate (5s cooldown).
 const antigravityRemoteRefreshIntervalMs = 5 * 60000;
+// Grok standalone quota reads spawn `grok usage --json`; active sessions already push live
+// `_x.ai/account/usage` after every turn, so idle background polls use a gentler 5-minute cadence.
+const grokRefreshIntervalMs = 5 * 60000;
 const manualRefreshCooldownMs = 5000;
 const rateLimitCooldownMs = 120000;
 const providerRefreshIntervalMs = (provider?: CatalogProfile['provider'], remote = false) =>
@@ -36,7 +41,9 @@ const providerRefreshIntervalMs = (provider?: CatalogProfile['provider'], remote
       ? remote
         ? antigravityRemoteRefreshIntervalMs
         : antigravityLocalRefreshIntervalMs
-      : refreshIntervalMs;
+      : provider === 'grok'
+        ? grokRefreshIntervalMs
+        : refreshIntervalMs;
 type Reader = (profile: CatalogProfile, signal: AbortSignal, refresh: boolean) => Promise<QuotaReaderResult>;
 
 /** Model and reasoning choices do not identify a billing account; native routes and credential references do. */
@@ -213,7 +220,7 @@ export class DashboardQuotas {
     // projection compatible with existing cached readings.
     const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
     const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : undefined);
+      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : undefined);
     const binding = { ...source, executable, web_search: 'disabled', environment_keys: [...source.environment_keys].sort() };
     // Invalidate a local cached account immediately after native sign-in changes.
     const files: string[] = [];
@@ -242,9 +249,32 @@ export class DashboardQuotas {
       const dataDir = minimaxDataDirectory(profile.native_config?.kind === 'minimax' ? profile.native_config : { kind: 'minimax' }, process.env);
       files.push(path.join(dataDir, 'auth.json'), path.join(dataDir, 'config.json'));
     }
+    if (!node && profile.provider === 'zcode') {
+      const v2Dir = zcodeV2Dir(process.env, profile.native_config?.kind === 'zcode' ? profile.native_config.data_dir : undefined);
+      files.push(
+        path.join(v2Dir, 'credentials.json'),
+        path.join(v2Dir, 'provider_config.json'),
+        path.join(v2Dir, 'coding-plan-cache.json'),
+      );
+    }
+    let grokApiKeyHash: string | null = null;
+    if (!node && profile.provider === 'grok') {
+      const grokHome = grokHomeDirectory(
+        profile.native_config?.kind === 'grok' ? profile.native_config : { kind: 'grok' },
+        process.env,
+        executable,
+      );
+      files.push(
+        path.join(grokHome, 'auth.json'),
+        path.join(grokHome, 'config.toml'),
+      );
+      if (profile.environment_keys?.includes('XAI_API_KEY') && process.env.XAI_API_KEY) {
+        grokApiKeyHash = hash(process.env.XAI_API_KEY);
+      }
+    }
     const stamps = await Promise.all(files.map(async filename => {try{const stat=await fs.stat(filename);return [filename,stat.mtimeMs,stat.size];}catch{return [filename,null];}}));
     // Projection changes must re-read old numeric caches without rewriting their history.
-    return hash(canonical({reader_projection_version:2,binding,node:node?nodeRuntimeHash(node):null,stamps}));
+    return hash(canonical({reader_projection_version:2,binding,node:node?nodeRuntimeHash(node):null,stamps,...(grokApiKeyHash?{grok_api_key:grokApiKeyHash}:{})}));
   }
   private nativeQuotaMatches(profile: CatalogProfile, base: DashboardSnapshot): boolean {
     if (!base.quota.windows.length) return true;
@@ -262,7 +292,7 @@ export class DashboardQuotas {
       if (!parsed.success) return false;
       const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
       const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-        : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : undefined);
+        : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : undefined);
       return canonical(quotaBinding(profile, executable, node ? nodeRuntimeHash(node) : null)) ===
         canonical(quotaBinding(parsed.data, frozen.executable, frozen.node_runtime_hash));
     } catch { return false; }

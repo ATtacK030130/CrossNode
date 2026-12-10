@@ -308,6 +308,8 @@ const AGENT_KEYS: Array<[keyof typeof providerLabel, string[]]> = [
   ['codex', ['codex']],
   ['dsh', ['dsh', 'deepseek-harness']],
   ['minimax', ['minimax']],
+  ['zcode', ['zcode']],
+  ['grok', ['grok']],
 ];
 
 export function foundAgents(exes: Record<string, string> | undefined): Array<{ name: string; path: string }> {

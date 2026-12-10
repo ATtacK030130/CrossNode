@@ -46,6 +46,13 @@ export function errorPresentation(error: { code: string; message: string }, opti
       ? t('未找到目标 · 未执行', 'Target not found · not executed')
       : t('未找到目标', 'Not found'), reason: error.message,
       ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}) };
+  if (error.code === 'VERSION_CONFLICT' && /already registered as a project/i.test(error.message))
+    return {
+      category: 'invalid_input',
+      label: t('项目已存在', 'Project already open'),
+      reason: error.message,
+      ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}),
+    };
 }
 
 function jsonFailureReason(input: unknown): string | undefined {

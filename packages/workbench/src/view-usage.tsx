@@ -22,6 +22,9 @@ const PROVIDER_COLORS: Record<string, string> = {
   dsh: 'var(--plum)',
   antigravity: 'var(--saffron)',
   minimax: '#eb2c6b',
+  zcode: '#3b82f6',
+  // Space silver: Grok's brand is monochrome, and ink would read as Codex.
+  grok: '#8b9099',
 };
 
 function providerColor(provider: string) {
@@ -58,7 +61,7 @@ export function UsageView() {
       tz_offset_minutes: tzOffset,
       ...(projectId ? { project_id: projectId } : {}),
       ...(providerFilter
-        ? { provider: providerFilter as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' }
+        ? { provider: providerFilter as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' }
         : {}),
       ...(modelFilter ? { model: modelFilter } : {}),
       ...(nodeFilter ? { node_id: nodeFilter } : {}),

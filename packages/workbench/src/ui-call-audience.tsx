@@ -97,6 +97,8 @@ interface AudienceProps {
   theme?: AudienceTheme;
   /** Extra width the docked collaborator panel takes beside the chat. */
   reserveExtra?: number;
+  /** In split mode, the outer workspace measures the shared collaborator host directly. */
+  suppressReserve?: boolean;
 }
 
 /** Hover card in the spirit of Claude Code's welcome box: who it is, what it ran, how often it helped. */
@@ -370,7 +372,7 @@ export function CallAudience(props: AudienceProps) {
   const narrow = useNarrowWindow();
   const visible = props.members.length > 0 && !narrow;
   const claudeCode = props.theme === 'claude-code';
-  useReservedChatWidth((visible ? (claudeCode ? CLAUDE_CODE_AUDIENCE_WIDTH : CALL_AUDIENCE_WIDTH) : 0) + (props.reserveExtra ?? 0));
+  useReservedChatWidth(props.suppressReserve ? 0 : (visible ? (claudeCode ? CLAUDE_CODE_AUDIENCE_WIDTH : CALL_AUDIENCE_WIDTH) : 0) + (props.reserveExtra ?? 0));
   const watch = useRef(createAudienceWatch());
   const openTimer = useRef<number | null>(null);
   const exitTimer = useRef<number | null>(null);

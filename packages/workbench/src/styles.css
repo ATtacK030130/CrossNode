@@ -2386,6 +2386,9 @@ summary {
 /* MiniMax assets follow the same preframing (scripts/build-minimax-session-avatars.py). */
 .character-video-minimax[data-framing="portrait"] [data-clip] { transform: none; }
 
+/* Grok assets follow the same preframing (scripts/build-minimax-session-avatars.py). */
+.character-video-grok[data-framing="portrait"] [data-clip] { transform: none; }
+
 /* Session variants already contain the clip-specific crop. Do not scale the decoded surface again. */
 .character-video[data-framing="portrait"] > .character-video-layer[data-preframed="true"] {
   transform: none;

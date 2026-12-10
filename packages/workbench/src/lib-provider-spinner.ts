@@ -6,6 +6,7 @@ import { resolveEnglishSpinnerLabel, type SpinnerActivityLike } from './lib-agen
 export const CODEX_SPINNER_VERBS: readonly string[] = ['Thinking', 'Reasoning', 'Considering'];
 export const DSH_SPINNER_VERBS: readonly string[] = ['Surfacing', 'Plankton-sifting', 'Schooling'];
 export const MINIMAX_SPINNER_VERBS: readonly string[] = ['Resonating', 'Harmonizing', 'Modulating', 'Synthesizing'];
+export const GROK_SPINNER_VERBS: readonly string[] = ['Grokking', 'Orbiting', 'Reasoning', 'Computing'];
 
 /** What the glyph draws. Only recorded phases pick a shape; anything else reads as thinking. */
 export type SpinnerShape = 'think' | 'read' | 'run' | 'edit' | 'reply';
@@ -219,6 +220,69 @@ export function captureMinimaxUsage(sessionId: string, payload: unknown): boolea
     minimaxStreamUsage.delete(minimaxStreamUsage.keys().next().value!);
   }
   return true;
+}
+
+/** Reads token usage from Grok Build native traffic: the `_x.ai/session_notification` `turn_completed`
+ *  usage, the `session/prompt` result `_meta` counters, or an ACP `session/update` `usage_update`. Grok spells
+ *  its counters in camelCase (`inputTokens`, `outputTokens`); snake_case is accepted for forwarded copies. */
+export function readGrokUsage(payload: unknown): ProviderTurnTokens | null {
+  const root = record(payload);
+  if (!root) return null;
+  const native = record(root.native);
+  const params = record(native?.params);
+  const update = record(params?.update);
+  const notification = record(params?.notification) ?? record(params?.event);
+  const result = record(native?.result);
+  const candidates: Array<Record<string, unknown> | null> = [
+    record(root.usage),
+    record(native?.usage),
+    record(params?.usage),
+    record(record(params?.data)?.usage),
+    record(notification?.usage),
+    record(record(notification?.data)?.usage),
+    record(update?.usage),
+    record(result?._meta),
+    record(record(result?._meta)?.usage),
+  ];
+  if (native?.method === 'session/update' && update?.sessionUpdate === 'usage_update') candidates.push(update);
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const candidate of candidates) {
+    const parsed = readUsageCounts(candidate);
+    if (parsed.inputTokens > inputTokens) inputTokens = parsed.inputTokens;
+    if (parsed.outputTokens > outputTokens) outputTokens = parsed.outputTokens;
+  }
+  if (!inputTokens && !outputTokens) return null;
+  return { inputTokens, outputTokens };
+}
+
+const grokStreamUsage = new Map<string, ProviderTurnTokens>();
+const GROK_SESSION_LIMIT = 40;
+
+export function captureGrokUsage(sessionId: string, payload: unknown): boolean {
+  const usage = readGrokUsage(payload);
+  if (!usage) return false;
+  const prev = grokStreamUsage.get(sessionId);
+  const nextInput = Math.max(prev?.inputTokens ?? 0, usage.inputTokens);
+  const nextOutput = Math.max(prev?.outputTokens ?? 0, usage.outputTokens);
+  if (prev && prev.inputTokens === nextInput && prev.outputTokens === nextOutput) return false;
+  grokStreamUsage.set(sessionId, { inputTokens: nextInput, outputTokens: nextOutput });
+  if (grokStreamUsage.size > GROK_SESSION_LIMIT) grokStreamUsage.delete(grokStreamUsage.keys().next().value!);
+  return true;
+}
+
+/** Extracts Grok turn token counters from step events and any captured live stream usage. */
+export function extractGrokTurnTokens(events: readonly StepEvent[], sessionId?: string): ProviderTurnTokens {
+  const cached = sessionId ? grokStreamUsage.get(sessionId) : undefined;
+  let inputTokens = cached?.inputTokens ?? 0;
+  let outputTokens = cached?.outputTokens ?? 0;
+  for (const event of events) {
+    const usage = readGrokUsage(event.payload);
+    if (!usage) continue;
+    if (usage.inputTokens > inputTokens) inputTokens = usage.inputTokens;
+    if (usage.outputTokens > outputTokens) outputTokens = usage.outputTokens;
+  }
+  return { inputTokens, outputTokens };
 }
 
 /** Extracts MiniMax turn token counters from step events and any captured live stream usage. */

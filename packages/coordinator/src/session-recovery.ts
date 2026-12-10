@@ -116,8 +116,10 @@ export function classifySessionInterruption(
 function nativeReadOnly(provider: string, name: unknown): boolean {
   if (typeof name !== 'string') return false;
   if (name.startsWith('mcp__crossnode__')) return readOnlyOperations.has(name.slice(16));
-  if ((provider === 'antigravity' || provider === 'minimax') && name.startsWith('mcp_crossnode_'))
+  if ((provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok') && name.startsWith('mcp_crossnode_'))
     return readOnlyOperations.has(name.slice(14));
+  if (provider === 'grok' && name.startsWith('crossnode__'))
+    return readOnlyOperations.has(name.slice(11));
   if (provider === 'codex' && name.startsWith('crossnode_'))
     return readOnlyOperations.has(name.slice(10));
   if (provider === 'claude')
@@ -201,7 +203,9 @@ export function deriveNativeRecoveryEffects(
     }
     if (
       (provider === 'antigravity' && native.method === 'crossnode/antigravity') ||
-      (provider === 'minimax' && native.method === 'crossnode/minimax')
+      (provider === 'minimax' && native.method === 'crossnode/minimax') ||
+      (provider === 'zcode' && native.method === 'crossnode/zcode') ||
+      (provider === 'grok' && native.method === 'crossnode/grok')
     ) {
       if (
         ['native_permission_blocked', 'native_permission_cancelled'].includes(String(params.event))
@@ -214,7 +218,7 @@ export function deriveNativeRecoveryEffects(
       }
       continue;
     }
-    if ((provider === 'antigravity' || provider === 'minimax') && native.method === 'session/update') {
+    if ((provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok') && native.method === 'session/update') {
       if (native.crossnode?.replay === true) continue;
       const update = params.update;
       if (!object(update)) return 'unconfirmed';
@@ -222,10 +226,20 @@ export function deriveNativeRecoveryEffects(
         if (typeof params.sessionId !== 'string' || !params.sessionId) return 'unconfirmed';
         const callIdentity = key(params.sessionId, update.toolCallId);
         if (!callIdentity) return 'unconfirmed';
-        if (typeof update.name === 'string' && update.name.length > 0) {
+        const grokMcpName =
+          provider === 'grok' &&
+          object(update.rawInput) &&
+          update.rawInput.variant === 'MCPTool' &&
+          typeof update.rawInput.tool_name === 'string' &&
+          update.rawInput.tool_name.length > 0
+            ? update.rawInput.tool_name
+            : null;
+        const announcedName =
+          grokMcpName ?? (typeof update.name === 'string' && update.name.length > 0 ? update.name : null);
+        if (announcedName) {
           const previousName = antigravityToolNames.get(callIdentity);
-          if (previousName === undefined) antigravityToolNames.set(callIdentity, update.name);
-          else if (previousName !== update.name) antigravityToolNames.set(callIdentity, null);
+          if (previousName === undefined) antigravityToolNames.set(callIdentity, announcedName);
+          else if (previousName !== announcedName) antigravityToolNames.set(callIdentity, null);
         }
         const toolName = antigravityToolNames.get(callIdentity) ?? null;
         // Partial updates can omit title/kind/name, so preserve the announced tool name per toolCallId.
@@ -289,7 +303,7 @@ export function deriveNativeRecoveryEffects(
   return pending.size ? 'read_only' : 'settled';
 }
 
-const providers = new Set(['codex', 'claude', 'dsh', 'antigravity', 'minimax']);
+const providers = new Set(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok']);
 const interruptions = new Set([
   'host_restart',
   'runtime_transport_lost',

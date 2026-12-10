@@ -14,7 +14,9 @@
         "codex",
         "dsh",
         "antigravity",
-        "minimax"
+        "minimax",
+        "zcode",
+        "grok"
       ]
     },
     "native_tool": {

@@ -115,6 +115,8 @@ export const providerLabel: Record<string, string> = {
   codex: 'Codex',
   dsh: 'DeepseekHarness',
   minimax: 'MiniMax',
+  zcode: 'ZCode',
+  grok: 'Grok',
 };
 
 export const sessionStatus: Record<string, [string, Tone]> = liveMessages(() => ({
@@ -307,6 +309,9 @@ export function localizeBackendErrorMessage(code: string, message: string): stri
   }
   if (code === "SSH_AUTH_FAILED" && /SSH server rejected the supplied credentials/i.test(message)) {
     return t("SSH 服务器拒绝了所提供的凭据。请核对密码以及服务器是否允许密码登录。", message);
+  }
+  if (code === "VERSION_CONFLICT" && /already registered as a project/i.test(message)) {
+    return t("这个文件夹已经作为项目打开了。", message);
   }
   return localizeZh(message);
 }

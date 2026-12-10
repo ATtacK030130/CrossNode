@@ -183,6 +183,19 @@ type Shape = {
   action?: Step['action'];
 };
 
+/**
+ * Grok wraps an MCP call as `rawInput: { variant: 'MCPTool', tool_name: 'crossnode__files_read', ... }`
+ * (its own tool is the generic `use_tool`). Returns the real tool and its arguments, or null.
+ */
+function grokMcpCall(raw: unknown): { name: string; input: unknown } | null {
+  if (!isRec(raw) || !str(raw.tool_name) || (raw.variant !== undefined && raw.variant !== 'MCPTool')) return null;
+  const { variant: _variant, tool_name, ...rest } = raw;
+  return {
+    name: str(tool_name).replace(/^crossnode__/, ''),
+    input: raw.tool_input ?? raw.arguments ?? raw.args ?? raw.input ?? rest,
+  };
+}
+
 /** Classify a Crossnode tool call by name and pull out the thing it acted on. */
 export function describeTool(rawName: string, input: unknown): Shape {
   const name = rawName.replace(/^mcp__crossnode__/, '').replace(/^crossnode_/, '');
@@ -877,7 +890,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     const payload = isRec(event.payload) ? event.payload : {};
     const native: Rec = isRec(payload.native) ? payload.native : {};
     const id = 'e' + event.sequence;
-    if ((provider === 'antigravity' || provider === 'minimax') && native.method === 'session/update') {
+    if ((provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok') && native.method === 'session/update') {
       const params = isRec(native.params) ? native.params : {};
       const update = isRec(params.update) ? params.update : {};
       if (native.crossnode?.replay === true) continue;
@@ -887,10 +900,11 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const previous = acpTools.get(callId) ?? {};
         const merged = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)) };
         acpTools.set(callId, merged);
-        const name = (str(merged.name) || str(merged.title) || 'ACP tool').replace(/^mcp_crossnode_/, '');
+        const wrapped = provider === 'grok' ? grokMcpCall(merged.rawInput) : null;
+        const name = wrapped?.name ?? (str(merged.name) || str(merged.title) || 'ACP tool').replace(/^mcp_crossnode_/, '');
         // ask_question is surfaced through Crossnode's interactive UserQuestionCard, not as an opaque step.
         if (name === 'ask_question' || name === 'Run ask_question') continue;
-        const input = merged.rawInput ?? merged.args;
+        const input = wrapped ? wrapped.input : merged.rawInput ?? merged.args;
         const step = addTool(callId, name, input);
         // Partial ACP updates retain their previous identity and input. Host image
         // receipts remain separate; matching by name/path would invent correlation.
@@ -912,7 +926,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       const input = payload.input;
       const result = payload.result;
       const imageReceipt = tool === 'images_read' ? toolReceiptImages(payload.projection) : undefined;
-      if (imageReceipt && (provider === 'antigravity' || provider === 'minimax')) {
+      if (imageReceipt && (provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok')) {
         // ACP does not expose MCP image blocks or this transport's request ID.
         // Display only the Host's actual returned bytes; never guess a native call by path.
         const step = addTool('host:' + imageReceipt.receiptId, tool, input);

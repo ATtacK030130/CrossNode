@@ -33,6 +33,7 @@ const USAGE_LIMIT_CODES = new Set([
   'CLAUDE_RATE_LIMITED',
   'CODEX_USAGE_LIMIT',
   'ANTIGRAVITY_RATE_LIMITED',
+  'GROK_RATE_LIMITED',
   'RATE_LIMIT',
 ]);
 
@@ -51,6 +52,8 @@ const PROVIDER_NAMES: Record<string, string> = {
   antigravity: 'Antigravity',
   dsh: 'DSH',
   minimax: 'MiniMax',
+  zcode: 'ZCode',
+  grok: 'Grok',
 };
 
 export function usageLimitProviderName(provider: string | null | undefined): string {

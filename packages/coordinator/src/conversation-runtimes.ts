@@ -25,7 +25,7 @@ import { releaseDshLease } from '../../agent-host/src/dsh.ts';
 import { runtimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
-import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash } from './agent-runtime.ts';
+import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash } from './agent-runtime.ts';
 import type { SessionInput } from './sessions.ts';
 import { Nodes, durableNodeRuntimeMatches, nodeControlBinding, nodeRuntimeHash, remoteCommand, sameRemoteExecutionUser, shellQuote, windowsFramedNodeStdinCommand } from './nodes.ts';
 import { isClientInstanceId } from './client-instance.ts';
@@ -51,11 +51,11 @@ import {nativeMcpStatusResultSchema,nativeMcpReconnectResultSchema,nativeMcpRelo
 import {nativeMcpOAuthResultSchema,type NativeMcpOAuthResult} from '../../contracts/src/native-mcp-oauth.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema,type CodexNativeGoalState,type CodexNativeGoalResult} from '../../contracts/src/codex-native-goal.ts';
 import type { RuntimeFailurePhase } from '../../agent-host/src/runtime-failure.ts';
-import type { RuntimePrewarm } from '../../agent-host/src/runtime-prewarm.ts';
+import type { PrewarmProvider, RuntimePrewarm } from '../../agent-host/src/runtime-prewarm.ts';
 import type { NativeControls } from '../../agent-host/src/native-controls.ts';
 import { z } from 'zod';
 import { dashboardContextSchema, type DashboardContext } from '../../contracts/src/dashboard.ts';
-import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
+import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor,readGrokPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
 import { runtimeTransportLoss } from './runtime-transport-loss.ts';
 import type { RuntimeTransportClose } from './runtime-transport-loss.ts';
 import { writeRemoteRuntimeFile, writeRemoteRuntimeBatch, RemoteRuntimeFileError } from './remote-runtime-files.ts';
@@ -91,17 +91,17 @@ const ownerFilename = 'runtime-owner.json';
 /** Model choices do not identify the catalogue; all launch/configuration references do. */
 function residentCatalogKey(input: unknown): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(parsed.data.provider)) return undefined;
   const { id: _id, name: _name, model: _model, reasoning_effort: _effort, subagent_policy: _subagentPolicy, ...profile } = parsed.data;
   return hash(canonical({ ...profile, environment_keys: [...profile.environment_keys].sort() }));
 }
 /** Billing-source binding for resident quota reuse; mirrors DashboardQuotas key rules. */
 function residentQuotaKey(
   input: unknown,
-  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string; remote_minimax?: string } | null,
+  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string; remote_minimax?: string; remote_zcode?: string; remote_grok?: string } | null,
 ): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(parsed.data.provider)) return undefined;
   const {
     id: _id,
     name: _name,
@@ -122,7 +122,11 @@ function residentQuotaKey(
           ? node?.remote_dsh
           : parsed.data.provider === 'minimax'
             ? node?.remote_minimax
-            : undefined);
+            : parsed.data.provider === 'zcode'
+              ? node?.remote_zcode
+              : parsed.data.provider === 'grok'
+                ? node?.remote_grok
+                : undefined);
   return hash(
     canonical({
       ...source,
@@ -335,17 +339,18 @@ export interface RetainedDurableRuntime {
   cursor: DurableCursor;
   provider: string;
 }
+export interface CheckoutIdentity {
+  id: string;
+  generation: number;
+  code_root: string;
+  root_fs_id: string;
+}
 interface ConversationRun {
   conversationId: string;
   retainOnDisconnect?: boolean;
   args: SessionInput;
   host: Host;
-  checkout?: {
-    id: string;
-    generation: number;
-    code_root: string;
-    root_fs_id: string;
-  };
+  checkout?: CheckoutIdentity;
   profile: AgentRuntimeSnapshot;
   directory: string;
   prompt: string;
@@ -546,6 +551,7 @@ interface Entry {
 
 interface FreshPreparation {
   node: string;
+  mode: 'fresh' | 'resume';
   directory: string;
   profile: string;
   controls: string;
@@ -636,6 +642,9 @@ export class ConversationRuntimes {
   /** Shared capacity reservations between concurrent runtime launches and idle trimming. */
   private capacityReservations = new Set<string>();
   private trimmingEntries = new Map<Entry, Promise<void>>();
+  private failedEvictionBackoff = new WeakMap<Entry, { until: number; failures: number }>();
+  private failedEvictionBaseCooldownMs = 60_000;
+  private failedEvictionMaxCooldownMs = 5 * 60_000;
   private freshPreparationRetries = new WeakMap<FreshPreparation, number>();
   private bundles = new RuntimeBundleVersion(path.join(root, 'dist/remote'));
   private remoteBundles = new RemoteRuntimeBundles();
@@ -1473,6 +1482,18 @@ export class ConversationRuntimes {
     }
     return sidecarPenalty;
   }
+  private isEvictionBackedOff(entry: Entry, now = Date.now()): boolean {
+    const backoff = this.failedEvictionBackoff.get(entry);
+    return backoff !== undefined && backoff.until > now;
+  }
+  private recordFailedEviction(entry: Entry, now = Date.now()): void {
+    const failures = (this.failedEvictionBackoff.get(entry)?.failures ?? 0) + 1;
+    const cooldownMs = Math.min(
+      this.failedEvictionMaxCooldownMs,
+      this.failedEvictionBaseCooldownMs * 2 ** Math.min(failures - 1, 4),
+    );
+    this.failedEvictionBackoff.set(entry, { until: now + cooldownMs, failures });
+  }
   /** Retire idle runtimes with bounded parallelism (up to 3) while respecting
    * active capacity reservations so concurrent starts neither over-trim nor
    * collide on the same idle victim. Failed retirements retain recoverable state. */
@@ -1480,6 +1501,7 @@ export class ConversationRuntimes {
     const TRIM_CONCURRENCY=3;
     const attempted=new WeakSet<Entry>();
     while(!this.closed){
+      const now=Date.now();
       let inFlight=0;
       const inFlightPromises:Promise<void>[]=[];
       for(const [entry,pending] of this.trimmingEntries){
@@ -1493,7 +1515,7 @@ export class ConversationRuntimes {
       const remainingExcess=rawExcess-inFlight;
       if(remainingExcess<=0){
         if(!inFlightPromises.length)break;
-        await Promise.race(inFlightPromises);
+        await Promise.race(inFlightPromises).catch(()=>{});
         continue;
       }
       const batch:Entry[]=[];
@@ -1504,7 +1526,7 @@ export class ConversationRuntimes {
         .map(item=>item.entry);
       for(const entry of candidates){
         if(batch.length>=Math.min(remainingExcess,TRIM_CONCURRENCY))break;
-        if(attempted.has(entry)||this.trimmingEntries.has(entry)||
+        if(attempted.has(entry)||this.trimmingEntries.has(entry)||this.isEvictionBackedOff(entry,now)||
             entry.active||entry.preparing||entry.closing||entry.mcpMaintenance||
             entry.idleRetirement||this.admissions.has(entry.key)||this.capacityReservations.has(entry.key))continue;
         attempted.add(entry);
@@ -1512,15 +1534,17 @@ export class ConversationRuntimes {
       }
       if(!batch.length){
         if(inFlightPromises.length){
-          await Promise.race(inFlightPromises);
+          await Promise.race(inFlightPromises).catch(()=>{});
           continue;
         }
         break;
       }
       const tasks=batch.map(entry=>{
-        const task=(async()=>{
+        let settled=false;
+        let task!:Promise<void>;
+        task=(async()=>{
           try{
-            if(entry.durable&&entry.provider==='claude'&&providerCapabilitiesFor(entry.provider)?.idle_retirement===true){
+            if(entry.durable&&(entry.idleRetirementSupported===true||entry.provider==='claude')&&providerCapabilitiesFor(entry.provider)?.idle_retirement===true){
               await this.retireIdle(entry);
             }else if(this.canHibernateRuntime){
               if(entry.node==='local'&&!entry.durable&&providerCapabilitiesFor(entry.provider)?.idle_retirement===true){
@@ -1535,11 +1559,26 @@ export class ConversationRuntimes {
             }else{
               await this.drop(entry);
             }
+            if(this.entries.get(entry.key)!==entry){
+              this.failedEvictionBackoff.delete(entry);
+            }
+          }catch{
+            // Failed eviction retains recoverable ownership and must never abort
+            // either the initiating launch or concurrent trim waiters; cool down
+            // this entry so subsequent launches do not repeatedly stall on it.
+            if(this.entries.get(entry.key)===entry&&!entry.active&&!entry.preparing){
+              this.recordFailedEviction(entry);
+            }
           }finally{
-            this.trimmingEntries.delete(entry);
+            settled=true;
+            if(this.trimmingEntries.get(entry)===task){
+              this.trimmingEntries.delete(entry);
+            }
           }
         })();
-        this.trimmingEntries.set(entry,task);
+        if(!settled){
+          this.trimmingEntries.set(entry,task);
+        }
         return task;
       });
       await Promise.allSettled(tasks);
@@ -1548,7 +1587,7 @@ export class ConversationRuntimes {
   private async expireFreshPreparation(conversationId:string,candidate:FreshPreparation){
     if(this.closed||this.freshPreparations.get(conversationId)!==candidate||candidate.claimed||this.admissions.has(conversationId))return;
     const entry=this.entries.get(conversationId);
-    if(entry&&await this.retireIdle(entry))return;
+    if(entry&&(entry.durable?await this.retireIdle(entry):await this.retireLocalIdle(entry)))return;
     if(this.closed||this.freshPreparations.get(conversationId)!==candidate||this.admissions.has(conversationId))return;
     // Expiry does not authorize killing a SessionStart hook or native child.
     // Keep the original candidate with staged backoff until its worker acknowledges idle exit.
@@ -1560,20 +1599,33 @@ export class ConversationRuntimes {
     candidate.timer.unref?.();
   }
 
+  hasAliveResident(conversationId: string): boolean {
+    const entry = this.entries.get(conversationId);
+    return !!(
+      entry &&
+      entry.alive &&
+      !entry.closing &&
+      !entry.preparing &&
+      (!entry.prewarm || !!entry.lastSessionId) &&
+      !entry.transportLost
+    );
+  }
+
   /** Local projection only: reading the dashboard never prepares or claims a process. */
   initialConversationContext(conversationId:string):InitialConversationContext|undefined {
     const candidate=this.freshPreparations.get(conversationId);
-    if(!candidate||candidate.claimed||this.admissions.has(conversationId))return;
+    if(!candidate||candidate.claimed||(candidate.mode??'fresh')!=='fresh'||this.admissions.has(conversationId))return;
     const entry=this.entries.get(conversationId);
+    if(entry&&entry.provider!=='claude')return;
     const identity=hash(canonical({directory:candidate.directory,profile:candidate.profile,controls:candidate.controls,
       lease:entry?.lease??null,native:entry?.initialContext?.native_session_id??null}));
     try {
       if(this.closed||candidate.abort.signal.aborted||candidate.expiresAt<=Date.now()||!candidate.valid()||
-          !this.nodes.live.has(candidate.node)||entry&&(!entry.alive||entry.closing||entry.transportLost||
+          (candidate.node!=='local'&&!this.nodes.live.has(candidate.node))||entry&&(!entry.alive||entry.closing||entry.transportLost||
           // Before the first sample, a not-yet-synchronized observer is normal
           // startup. After a sample exists it must never remain visible offline.
           entry.initialContextConnected===false&&entry.initialContext!==undefined||
-          entry.nodeBinding!==nodeRuntimeHash(this.nodes.config(candidate.node))))
+          (candidate.node!=='local'&&entry.nodeBinding!==nodeRuntimeHash(this.nodes.config(candidate.node)))))
         return {phase:'unavailable',identity:hash(identity+':unavailable')};
     }catch{return {phase:'unavailable',identity:hash(identity+':unavailable')};}
     if(entry?.lastSessionId||entry?.active)return;
@@ -1587,31 +1639,105 @@ export class ConversationRuntimes {
       : {phase:'initializing',identity};
   }
 
-  /** Prepare one explicitly selected empty conversation. No session row, model
+  /** Prepare one explicitly selected conversation (fresh or idle resume). No session row, model
    * input or project capability is created by this path. */
-  async prepareFreshConversation(options: { conversationId: string; host: Host;
-    profile: AgentRuntimeSnapshot; nativeControls: NativeControls; valid: () => boolean }): Promise<void> {
+  async prepareFreshConversation(options: {
+    conversationId: string;
+    host: Host;
+    profile: AgentRuntimeSnapshot;
+    nativeControls?: NativeControls;
+    mode?: 'fresh' | 'resume';
+    nativeCwd?: string;
+    checkout?: CheckoutIdentity;
+    valid: () => boolean;
+  }): Promise<void> {
     const { conversationId, profile, host } = options;
+    const mode = options.mode ?? 'fresh';
     const observe = (reason: string) => this.prewarmDiagnostic(conversationId, profile.node_id, 'prepare', reason);
-    if (this.closed || profile.provider !== 'claude' || profile.node_id === 'local' ||
-        options.nativeControls.provider !== 'claude' || options.nativeControls.permission_mode === 'crossnode_read_only' ||
-        !this.onDurableTurnRegistered || !this.onDurableFrame || !options.valid()) {
-      observe('ineligible'); return;
+    const caps = providerCapabilitiesFor(profile.provider);
+    if (
+      this.closed ||
+      !(mode === 'resume' ? caps?.resume_prewarm : caps?.fresh_prewarm) ||
+      !options.valid()
+    ) {
+      observe('ineligible');
+      return;
     }
-    const config = this.nodes.config(profile.node_id);
-    if (config.remote_platform === 'windows' || !path.posix.isAbsolute(config.remote_root) ||
-        path.posix.normalize(config.remote_root) !== config.remote_root) { observe('unsupported_platform'); return; }
+    if (profile.provider === 'claude') {
+      if (
+        mode !== 'fresh' ||
+        options.nativeControls?.provider !== 'claude' ||
+        options.nativeControls.permission_mode === 'crossnode_read_only'
+      ) {
+        observe('ineligible');
+        return;
+      }
+    } else if (options.nativeControls && options.nativeControls.provider !== profile.provider) {
+      observe('ineligible');
+      return;
+    }
+    if (this.hasAliveResident(conversationId) || this.entries.get(conversationId)?.active) {
+      observe('existing_runtime');
+      return;
+    }
+    const isLocal = profile.node_id === 'local';
+    let remoteConfig: ReturnType<Nodes['config']> | null = null;
+    if (isLocal) {
+      if (!host.config?.state_dir) {
+        observe('ineligible');
+        return;
+      }
+    } else {
+      if (!this.onDurableTurnRegistered || !this.onDurableFrame || !this.nodes.live.has(profile.node_id)) {
+        observe('ineligible');
+        return;
+      }
+      remoteConfig = this.nodes.config(profile.node_id);
+      if (remoteConfig.remote_platform === 'windows') {
+        if (
+          !supportsRemoteControl(
+            remoteConfig.remote_root,
+            remoteConfig.remote_root + '/session-prewarm',
+            Buffer.alloc(1),
+            remoteConfig.remote_platform,
+          )
+        ) {
+          observe('unsupported_platform');
+          return;
+        }
+      } else if (
+        !path.posix.isAbsolute(remoteConfig.remote_root) ||
+        path.posix.normalize(remoteConfig.remote_root) !== remoteConfig.remote_root
+      ) {
+        observe('unsupported_platform');
+        return;
+      }
+    }
     const existing = this.freshPreparations.get(conversationId);
-    const controls = canonical(options.nativeControls);
-    if (existing && existing.profile === profile.runtime_hash && existing.controls === controls &&
-        !existing.abort.signal.aborted && existing.expiresAt > Date.now() && existing.valid()) { observe('already_prepared'); return existing.done; }
+    const controls = canonical(options.nativeControls ?? null);
+    const existingMode = existing?.mode ?? 'fresh';
+    const existingModeMatches =
+      mode === 'resume' ? existingMode === 'resume' || existingMode === 'fresh' : existingMode === 'fresh';
+    if (
+      existing &&
+      existing.node === profile.node_id &&
+      existing.profile === profile.runtime_hash &&
+      existing.controls === controls &&
+      existingModeMatches &&
+      !existing.abort.signal.aborted &&
+      existing.expiresAt > Date.now() &&
+      existing.valid()
+    ) {
+      observe('already_prepared');
+      return existing.done;
+    }
     if (existing?.claimed || this.admissions.has(conversationId)) { observe('input_admitted'); return; }
     const selection=(this.freshSelectionSequence.get(profile.node_id)??0)+1;
     this.freshSelectionSequence.set(profile.node_id,selection);
     if (existing) await this.discardFreshPreparation(conversationId);
     if(this.freshSelectionSequence.get(profile.node_id)!==selection){observe('selection_changed');return;}
     if (this.entries.has(conversationId)) { observe('existing_runtime'); return; }
-    // Only explicit create/select may replace an idle empty chat. Dashboard
+    // Only explicit create/select may replace an idle chat. Dashboard
     // polling never enters this path, and a reserved/admitted turn owns its slot.
     for (const [key, other] of this.freshPreparations) {
       if (other.node !== profile.node_id) continue;
@@ -1622,9 +1748,13 @@ export class ConversationRuntimes {
     }
     if (this.closed || this.admissions.has(conversationId) || !options.valid()||
         this.freshSelectionSequence.get(profile.node_id)!==selection) { observe('selection_changed'); return; }
-    const directory = executionRuntimeRoot(config.remote_root, config.execution_user ?? config.username) +
-      '/session-prewarm-' + randomBytes(18).toString('hex');
-    const candidate: FreshPreparation = { node: profile.node_id, directory, profile: profile.runtime_hash,
+    const directory = isLocal
+      ? path.join(host.config.state_dir, 'agent-runs', 'prewarm-' + randomBytes(12).toString('hex'))
+      : remoteConfig!.remote_platform === 'windows'
+        ? remoteConfig!.remote_root + '/session-prewarm-' + randomBytes(18).toString('hex')
+        : executionRuntimeRoot(remoteConfig!.remote_root, remoteConfig!.execution_user ?? remoteConfig!.username) +
+            '/session-prewarm-' + randomBytes(18).toString('hex');
+    const candidate: FreshPreparation = { node: profile.node_id, mode, directory, profile: profile.runtime_hash,
       controls, claimed: false, expiresAt: Date.now() + 300_000, abort: new AbortController(), done: Promise.resolve(),valid:options.valid };
     this.freshPreparations.set(conversationId, candidate);
     observe('started');
@@ -1637,27 +1767,76 @@ export class ConversationRuntimes {
       let entry: Entry | undefined;
       try {
         const bundleVersion = await this.bundles.identity();
+        const environment = isLocal
+          ? await nativeAgentEnvironment(profile.provider, profile.runtime, process.env)
+          : undefined;
         candidate.abort.signal.throwIfAborted();
         if (this.closed || !options.valid() || this.entries.has(conversationId)) return;
-        const nodeBinding = nodeRuntimeHash(this.nodes.config(profile.node_id));
-        const binding = hash(canonical({ directory, runtime: profile.runtime_hash, nodeBinding,
-          environment: undefined, bundleVersion }));
+        const currentRemoteConfig = isLocal ? null : this.nodes.config(profile.node_id);
+        const nodeBinding = currentRemoteConfig ? nodeRuntimeHash(currentRemoteConfig) : null;
+        const checkoutBinding =
+          options.checkout && (options.checkout.id !== 'primary' || options.checkout.generation > 1)
+            ? {
+                checkout_id: options.checkout.id,
+                checkout_generation: options.checkout.generation,
+                checkout_root_fs_id: options.checkout.root_fs_id,
+                ...(isLocal ? { native_cwd: options.checkout.code_root } : {}),
+              }
+            : {};
+        const binding = hash(canonical({
+          directory,
+          runtime: profile.runtime_hash,
+          nodeBinding,
+          environment,
+          bundleVersion,
+          ...checkoutBinding,
+        }));
+        const nativeCwd = isLocal
+          ? (options.nativeCwd ?? options.checkout?.code_root ?? host.files?.root ?? host.config?.workspace?.root)
+          : (options.nativeCwd ?? directory);
+        const mcpConfig = profile.provider === 'claude'
+          ? (isLocal ? path.join(directory, 'runtime-prewarm-mcp.json') : directory + '/runtime-prewarm-mcp.json')
+          : undefined;
         let readyResolve!: () => void, readyReject!: (error: Error) => void;
         const ready = new Promise<void>((yes, no) => { readyResolve = yes; readyReject = no; });
         void ready.catch(() => {});
-        entry = { key: conversationId, node: profile.node_id, provider: 'claude', host, directory,
-          binding, nodeBinding, lease: randomBytes(24).toString('hex'), ready, readyResolve, readyReject,
-          alive: true, preparing: true, idleAt: Date.now(), intentionalStop: false, durable: true,
-          shutdown: async () => {}, prewarm: { expires_at: candidate.expiresAt, input: {
-            provider: 'claude', executable: profile.executable, executable_args: profile.executable_args,
-            mcp_config: directory + '/runtime-prewarm-mcp.json', native_controls: options.nativeControls,
-            native_cwd: directory, ...(profile.model ? {model: profile.model} : {}), runtime: profile.runtime,
-          } } };
+        entry = {
+          key: conversationId,
+          node: profile.node_id,
+          provider: profile.provider,
+          host,
+          directory,
+          binding,
+          nodeBinding,
+          lease: randomBytes(24).toString('hex'),
+          ready,
+          readyResolve,
+          readyReject,
+          alive: true,
+          preparing: true,
+          idleAt: Date.now(),
+          intentionalStop: false,
+          durable: !isLocal,
+          shutdown: async () => {},
+          prewarm: {
+            expires_at: candidate.expiresAt,
+            input: {
+              provider: profile.provider as PrewarmProvider,
+              executable: profile.executable,
+              executable_args: profile.executable_args,
+              ...(mcpConfig ? { mcp_config: mcpConfig } : {}),
+              ...(options.nativeControls ? { native_controls: options.nativeControls } : {}),
+              ...(nativeCwd ? { native_cwd: nativeCwd } : {}),
+              ...(profile.model ? { model: profile.model } : {}),
+              runtime: profile.runtime,
+            },
+          },
+        };
         const owned = entry;
         entry.shutdown = () => this.drop(owned);
         this.entries.set(conversationId, entry);
         host.shutdownHooks.add(entry.shutdown);
-        const transport = await this.start(entry, undefined, candidate.abort.signal);
+        const transport = await this.start(entry, environment, candidate.abort.signal);
         entry.transport = transport;
         if (!entry.alive || candidate.abort.signal.aborted) {
           await transport.close();
@@ -1680,14 +1859,23 @@ export class ConversationRuntimes {
     return candidate.done;
   }
 
-  /** Called before recording the first real session's directory. History and
-   * fork/resume callers never use this method. */
-  freshConversationDirectory(conversationId: string, profile: AgentRuntimeSnapshot, controls?: NativeControls): string | undefined {
-    if (profile.provider !== 'claude') return;
+  /** Called before recording a session's directory for fresh or idle-resume prewarm adoption. */
+  freshConversationDirectory(
+    conversationId: string,
+    profile: AgentRuntimeSnapshot,
+    controls?: NativeControls,
+    mode: 'fresh' | 'resume' = 'fresh',
+  ): string | undefined {
+    const caps = providerCapabilitiesFor(profile.provider);
+    if (!(mode === 'resume' ? caps?.resume_prewarm : caps?.fresh_prewarm)) return;
     const candidate = this.freshPreparations.get(conversationId);
+    const candidateMode = candidate?.mode ?? 'fresh';
+    const modeMatches =
+      mode === 'resume' ? candidateMode === 'resume' || candidateMode === 'fresh' : candidateMode === 'fresh';
     const reason = !candidate ? 'not_prepared' : candidate.abort.signal.aborted ? 'cancelled' :
       candidate.expiresAt <= Date.now() ? 'expired' : candidate.node !== profile.node_id ? 'node_changed' :
-      candidate.profile !== profile.runtime_hash ? 'profile_changed' : candidate.controls !== canonical(controls) ? 'controls_changed' :
+      candidate.profile !== profile.runtime_hash ? 'profile_changed' : candidate.controls !== canonical(controls ?? null) ? 'controls_changed' :
+      !modeMatches ? 'mode_changed' :
       this.admissions.has(conversationId) ? 'input_admitted' : undefined;
     if (reason || !candidate) { this.prewarmDiagnostic(conversationId, profile.node_id, 'reserve', reason ?? 'not_prepared'); return; }
     const entry = this.entries.get(conversationId);
@@ -1775,7 +1963,7 @@ export class ConversationRuntimes {
 
   async readNativeMetadata(conversationId:string,sessionId:string,nativeId:string,title=false,signal=AbortSignal.timeout(5000)):Promise<NativeMetadata|null>{
     const entry=this.nativeMcpEntry(conversationId,sessionId,nativeId);
-    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&(entry.provider==='codex'||entry.provider==='minimax')))return null;
+    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&(entry.provider==='codex'||entry.provider==='minimax'||entry.provider==='zcode'||entry.provider==='grok')))return null;
     const transport=entry.transport;
     const id = 'catalog-' + randomBytes(16).toString('hex');
     const filename = controlFilename(entry.lease, id), expires = Date.now() + 5000;
@@ -2203,7 +2391,7 @@ export class ConversationRuntimes {
   }
 
   canInterruptSession(sessionId: string): boolean {
-    return [...this.entries.values()].some(entry => ['claude','codex','antigravity','minimax'].includes(entry.provider) && entry.alive &&
+    return [...this.entries.values()].some(entry => ['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && entry.alive &&
       !entry.closing && !entry.preparing && entry.interruptSupported && entry.controlVersion === 3 &&
       entry.active?.id === sessionId && !entry.active.controlAction && !!entry.active.nativeInputId &&
       !entry.active.signal?.aborted && !!entry.transport);
@@ -2361,7 +2549,7 @@ export class ConversationRuntimes {
         ...checkoutBinding,
     };
     const binding = hash(canonical({ ...runtimeBinding, ...(options.fork ? { fork: options.fork } : {}) }));
-    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile);
+    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile) ?? zcodeLiveRuntimeHash(profile) ?? grokLiveRuntimeHash(profile);
     const liveSettingsBinding = inferenceIndependent
       ? hash(canonical({ ...runtimeBinding, runtime: inferenceIndependent })) : undefined;
     const effectiveDshHome =
@@ -2523,7 +2711,7 @@ export class ConversationRuntimes {
     current.lastRuntimePhase = 'preparing_bridge';
     current.lastFrameAt = undefined;
     current.active = {
-      ...(['claude','codex','antigravity','minimax'].includes(args.provider) ? {
+      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) ? {
         ...(!args.control ? { expectedPromptHash: hash(args.native_goal === undefined ? options.prompt : '/goal ' + args.native_goal) } : {}),
         ...(options.resume ? {expectedNativeId:options.resume} : {})} : {}),
       id: args.id,
@@ -2534,14 +2722,14 @@ export class ConversationRuntimes {
       signal: options.signal,
       validateInterjection: options.validateInterjection,
       controlAction: args.control,
-      ...(['claude','codex','antigravity','minimax'].includes(args.provider) ? { nativeIdentity: {
+      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) ? { nativeIdentity: {
         ...(!options.resume&&!options.fork&&current.initialContext
           ? {id:current.initialContext.native_session_id} : {}),
         conflict: false, completed: false } } : {}),
       ...(liveSettingsBinding ? { liveSettingsBinding: {
         exact: hash(canonical(runtimeBinding)), reusable: liveSettingsBinding,
       } } : {}),
-      ...(['claude','codex','antigravity','minimax'].includes(args.provider) && options.fork ? { forkReuse: {
+      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) && options.fork ? { forkReuse: {
         binding: hash(canonical(runtimeBinding)), source: options.fork.source_native_session_id,
         completed: false, conflicting: false,
       } } : {}),
@@ -2710,7 +2898,9 @@ export class ConversationRuntimes {
             (entry.provider==='claude' ? frame.claude_live_settings===true
               : entry.provider==='codex' ? frame.codex_live_settings===true
               : entry.provider==='antigravity' ? frame.antigravity_live_settings===true
-              : entry.provider==='minimax' && frame.minimax_live_settings===true);
+              : entry.provider==='minimax' ? frame.minimax_live_settings===true
+              : entry.provider==='zcode' ? frame.zcode_live_settings===true
+              : entry.provider==='grok' && frame.grok_live_settings===true);
           entry.interruptSupported = entry.controlVersion === 3 && frame.native_interrupt === true;
           entry.nativeMcpSupported = entry.controlVersion === 3 && frame.native_mcp === true;
           entry.metadataSupported=entry.controlVersion===3&&frame.native_metadata===true;
@@ -2737,7 +2927,7 @@ export class ConversationRuntimes {
           if(!candidate||candidate.claimed||this.admissions.has(entry.key)||entry.lastSessionId||entry.active||
               this.entries.get(entry.key)!==entry||!entry.initialContextSupported||!parsed?.success||parsed.data.lease!==entry.lease||
               !entry.alive||entry.closing||entry.transportLost||candidate.abort.signal.aborted||candidate.expiresAt<=Date.now())continue;
-          try{if(!candidate.valid()||entry.nodeBinding!==nodeRuntimeHash(this.nodes.config(candidate.node)))continue;}
+          try{if(!candidate.valid()||(candidate.node!=='local'&&entry.nodeBinding!==nodeRuntimeHash(this.nodes.config(candidate.node))))continue;}
           catch{continue;}
           const value=parsed.data;
           if(value.status==='unavailable'){
@@ -3013,12 +3203,14 @@ export class ConversationRuntimes {
             if(parsed.data.goal)turn.nativeGoalCreatedAt=parsed.data.goal.createdAt;
             turn.nativeGoalState=parsed.data;
           }
-          if (['claude','codex','antigravity','minimax'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
+          if (['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
             const codex=entry.provider==='codex'?readCodexPromptAnchor(frame.event):undefined;
             const antigravity=entry.provider==='antigravity'?readAntigravityPromptAnchor(frame.event):undefined;
             const minimax=entry.provider==='minimax'?readMinimaxPromptAnchor(frame.event):undefined;
+            const zcode=entry.provider==='zcode'?readZcodePromptAnchor(frame.event):undefined;
+            const grok=entry.provider==='grok'?readGrokPromptAnchor(frame.event):undefined;
             const anchor=entry.provider==='claude'?readClaudePromptAnchor(frame.event):codex?{
-              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity??minimax;
+              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity??minimax??zcode??grok;
             try {
               if(!anchor)throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The native input anchor is invalid.');
               this.acceptContextAnchor(turn,anchor,entry.provider==='codex'?frame.event.params?.goal_id:undefined);
@@ -3057,7 +3249,7 @@ export class ConversationRuntimes {
               if(fork)fork.completed=native.completed && !fork.conflicting && fork.nativeId===native.id;
             }
           }
-          if(((entry.provider==='antigravity' && event?.method==='crossnode/antigravity') || (entry.provider==='minimax' && event?.method==='crossnode/minimax')) && native && event.params && typeof event.params==='object') {
+          if(((entry.provider==='antigravity' && event?.method==='crossnode/antigravity') || (entry.provider==='minimax' && event?.method==='crossnode/minimax') || (entry.provider==='zcode' && event?.method==='crossnode/zcode') || (entry.provider==='grok' && event?.method==='crossnode/grok')) && native && event.params && typeof event.params==='object') {
             const agyEvent=event.params.event;
             if(agyEvent==='session_started' || agyEvent==='turn_started' || agyEvent==='turn_finished') {
               const id=event.params.sessionId;
@@ -3118,7 +3310,7 @@ export class ConversationRuntimes {
             codexInterrupt.data.request_id===turn.interruptRequestId && codexInterrupt.data.native_turn_id===turn.nativeInputId &&
             codexInterrupt.data.native_session_id===turn.nativeIdentity?.id;
           const cancelledReusable = frame.status === 'cancelled' && frame.reusable === true &&
-            entry.interruptSupported && (codexStopped || ['claude','antigravity','minimax'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
+            entry.interruptSupported && (codexStopped || ['claude','antigravity','minimax','zcode','grok'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
             interrupt.data.request_id === turn.interruptRequestId &&
             interrupt.data.native_input_id === turn.nativeInputId &&
             interrupt.data.native_session_id === turn.nativeIdentity?.id) &&
@@ -3206,6 +3398,10 @@ export class ConversationRuntimes {
       void this.drop(entry).catch(() => {});
     };
     const commandFile = entry.directory + '/runtime-command-' + entry.lease + '.json';
+    const localMcpCommand = isProtectedRuntime() ? protectedLauncherPath() : process.execPath;
+    const localMcpScript = isProtectedRuntime()
+      ? 'crossnode-mcp'
+      : path.join(root, 'dist/remote/crossnode-mcp.mjs');
     const bootstrap = JSON.stringify({
       protocol_version: 3,
       model_catalog_seed: true,
@@ -3214,6 +3410,16 @@ export class ConversationRuntimes {
       runtime_directory: entry.directory,
       parent_stdin: entry.node !== 'local' || process.platform !== 'win32',
       ...(entry.node === 'local' && entry.dshHome ? { local_boot_identity: await runtimeBootIdentity() } : {}),
+      ...(entry.node === 'local' && entry.prewarm
+        ? {
+            ...(entry.provider === 'claude' ? { initial_context: true } : {}),
+            safe_prewarm_expiry: true,
+            prewarm: {
+              ...entry.prewarm,
+              ...(entry.provider === 'claude' ? { mcp: { command: localMcpCommand, args: [localMcpScript] } } : {}),
+            },
+          }
+        : {}),
     });
     if (entry.node === 'local') {
       await fs.mkdir(entry.directory, { recursive: true, mode: 0o700 });
@@ -3292,10 +3498,8 @@ export class ConversationRuntimes {
           return bytes;
         },
         endpoint: 'http://127.0.0.1:' + address.port,
-        mcpCommand: isProtectedRuntime() ? protectedLauncherPath() : process.execPath,
-        mcpScript: isProtectedRuntime()
-          ? 'crossnode-mcp'
-          : path.join(root, 'dist/remote/crossnode-mcp.mjs'),
+        mcpCommand: localMcpCommand,
+        mcpScript: localMcpScript,
         write: async (name, bytes, atomic, beforePublish) => {
           const file = path.join(entry.directory, name),
             temp = file + '.' + randomBytes(12).toString('hex') + '.tmp';
@@ -3690,8 +3894,18 @@ export class ConversationRuntimes {
         command_file: entry.directory + '/runtime-command-' + entry.lease + '.json',
         runtime_directory: entry.directory, parent_stdin: false, durable: true,
         idle_timeout_ms: this.durableIdleTimeoutMs(entry.node, entry.key),
-        ...(entry.prewarm ? { initial_context:true,safe_prewarm_expiry:true,prewarm: { ...entry.prewarm,
-          mcp: { command: config.remote_node, args: [record.mcpScript] } } } : {}),
+        ...(entry.prewarm
+          ? {
+              ...(entry.provider === 'claude' ? { initial_context: true } : {}),
+              safe_prewarm_expiry: true,
+              prewarm: {
+                ...entry.prewarm,
+                ...(entry.provider === 'claude'
+                  ? { mcp: { command: config.remote_node, args: [record.mcpScript] } }
+                  : {}),
+              },
+            }
+          : {}),
       }),
       onFrame: (frame, seq, offset) => {
         const apply = () => receive('stdout', Buffer.from(JSON.stringify(frame) + '\n'));
@@ -3701,7 +3915,7 @@ export class ConversationRuntimes {
       },
       onConnection: (connected, synchronized) => {
         entry.observerConnected=connected&&synchronized!==false;
-        if(entry.prewarm&&!entry.lastSessionId)entry.initialContextConnected=connected&&synchronized!==false;
+        if(entry.prewarm&&entry.provider==='claude'&&!entry.lastSessionId)entry.initialContextConnected=connected&&synchronized!==false;
         if (entry.durableTurn) this.onDurableConnection?.(entry.durableTurn.session_id, connected, synchronized);
       },
       onTerminal: error => {
@@ -3807,7 +4021,7 @@ export class ConversationRuntimes {
             record.lease_sha256 === createHash('sha256').update(entry.lease).digest('hex'))
           this.onOwnedDurableRuntimeStopped?.(record);
         if (turn && entry.active === turn) {
-          if(['claude','codex','antigravity','minimax'].includes(entry.provider) && stopped?.context){
+          if(['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && stopped?.context){
             const receipt=runtimeContextReceiptSchema.parse(stopped.context);
             if(('provider'in receipt?receipt.provider:'claude')!==entry.provider||receipt.command_id!==turn.id || receipt.lease_sha256!==createHash('sha256').update(entry.lease).digest('hex'))
               throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The stopped runtime context belongs to another input.');

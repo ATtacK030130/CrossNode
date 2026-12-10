@@ -24,7 +24,7 @@ import { AssistantOutputBody } from "./ui-assistant-output.tsx";
 import { ReplyImageContext, type ReplyImageContextValue } from "./ui-reply-image.tsx";
 import { ClaudeLiveSpinner } from "./ui-claude-spinner.tsx";
 import { AntigravityLiveSpinner } from "./ui-antigravity-spinner.tsx";
-import { CodexLiveSpinner, DshLiveSpinner, MinimaxLiveSpinner } from "./ui-provider-spinner.tsx";
+import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner } from "./ui-provider-spinner.tsx";
 import { englishPendingLabel, type SpinnerActivityLike } from "./lib-agent-activity.ts";
 import './styles-conversation-motion.css';
 import { SmoothHeight } from './ui-smooth-height.tsx';
@@ -906,6 +906,8 @@ export function ChatMessage({
           <DshLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
         ) : provider === 'minimax' ? (
           <MinimaxLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
+        ) : provider === 'grok' ? (
+          <GrokLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
         ) : (
           <p className="msg-pending">
             {englishPendingLabel(pendingActivity ?? { label: pendingLabel })}
@@ -1018,9 +1020,15 @@ export function ChatComposer({
   onRemoveQuote,
   onClearQuotes,
   quoteFocusNonce,
+  isFocused = true,
+  unfocusedHidden = false,
 }: {
   /** Agent provider of this conversation; selects the command accent palette. */
   provider?: string;
+  /** Whether this pane currently has focus in split-workspace mode. */
+  isFocused?: boolean;
+  /** Hide the full input chrome on unfocused split panes while keeping draft state alive. */
+  unfocusedHidden?: boolean;
   /** Enables Antigravity-style inline rich quotes directly inside the composer text flow. */
   inlineQuoteKey?: string | null;
   /** Imperative request to insert a newly selected quote at the composer's current/saved caret. */
@@ -1237,7 +1245,7 @@ export function ChatComposer({
   useLayoutEffect(() => {
     activeInputRef.current = useRichQuotes ? (richInputRef.current?.getElement() ?? null) : input.current;
   });
-  const focusComposerInput = (caret?: number) => {
+  const focusComposerInput = useEventCallback((caret?: number) => {
     if (useRichQuotes) {
       richInputRef.current?.focus(caret);
       return;
@@ -1247,7 +1255,7 @@ export function ChatComposer({
     element.focus();
     const at = Math.min(caret ?? element.value.length, element.value.length);
     element.setSelectionRange(at, at);
-  };
+  });
   const summon = useCallMention(mention, null);
   useTerminalSelectionDraft({projectId:attachmentProjectId,target:terminalTarget,draft:effectiveText,setDraft:updateText,input:activeInputRef,maximum:100000,label:tr('终端输出','Terminal output')});
   const composer = useRef<HTMLFormElement>(null);
@@ -1811,10 +1819,15 @@ export function ChatComposer({
     if (!acknowledgedSubmission) return;
     clearAcknowledgedSubmission(acknowledgedSubmission);
   }, [acknowledgedSubmission, clearAcknowledgedSubmission]);
+  const isSplitDragTransfer = (transfer: DataTransfer | null | undefined) => {
+    if (!transfer) return false;
+    const types = Array.from(transfer.types ?? []);
+    return types.includes('application/x-crossnode-conversation') || types.includes('application/x-crossnode-split-pane');
+  };
   useEffect(() => {
-    if (!attachmentProjectId) return;
+    if (!attachmentProjectId || !isFocused) return;
     const preventFileNavigation = (event: DragEvent) => {
-      if (event.defaultPrevented || !event.dataTransfer) return;
+      if (event.defaultPrevented || !event.dataTransfer || isSplitDragTransfer(event.dataTransfer)) return;
       if (event.type === 'dragover') {
         if (hasFileTransfer(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = 'none'; }
       } else {
@@ -1837,7 +1850,7 @@ export function ChatComposer({
       window.removeEventListener('dragend', clearDrag);
       window.removeEventListener('blur', clearDrag);
     };
-  }, [attachmentProjectId, reportAttachmentError]);
+  }, [attachmentProjectId, isFocused, reportAttachmentError]);
   const receiveFiles = (transfer: DataTransfer) => {
     const incoming = readAttachmentTransfer(transfer);
     if (!incoming.handled) return false;
@@ -1932,6 +1945,14 @@ export function ChatComposer({
     submitTriggerRef.current = () => { void submit(); };
     return () => { submitTriggerRef.current = null; };
   });
+  const pendingGhostFocusRef = useRef(false);
+  useEffect(() => {
+    if (unfocusedHidden || !pendingGhostFocusRef.current) return;
+    pendingGhostFocusRef.current = false;
+    const frame = requestAnimationFrame(() => focusComposerInput());
+    return () => cancelAnimationFrame(frame);
+  }, [unfocusedHidden, focusComposerInput]);
+  const hasUnfocusedChrome = Boolean(topBanner);
   return (
     <form
       ref={composer}
@@ -1939,7 +1960,9 @@ export function ChatComposer({
       data-provider={provider || undefined}
       data-disabled={inputBlocked ? "1" : "0"}
       data-dragging={dragging ? '1' : '0'}
+      data-unfocused-hidden={unfocusedHidden ? '1' : undefined}
       onDragOver={(event) => {
+        if (isSplitDragTransfer(event.dataTransfer)) return;
         if (!acceptsAttachmentDrag(event.dataTransfer)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = inputBlocked || !attachmentProjectId ? 'none' : 'copy';
@@ -1948,6 +1971,7 @@ export function ChatComposer({
       onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
       onDrop={(event) => {
         setDragging(false);
+        if (isSplitDragTransfer(event.dataTransfer)) return;
         // A called-agent capsule already took this drop for its own agent.
         if (event.defaultPrevented) return;
         if (receiveFiles(event.dataTransfer)) { event.preventDefault(); event.stopPropagation(); }
@@ -1959,7 +1983,31 @@ export function ChatComposer({
     >
       {attachmentProjectId && <input ref={picker} className="chat-attachment-input" type="file" multiple aria-label={tr("选择附件", "Choose attachments")} disabled={inputBlocked}
         onChange={(event) => { attachments.add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />}
-      {slashOpen && createPortal(<div className="chat-slash-menu" ref={slashPanel} id={slashId} role="listbox" aria-label={tr("会话命令", "Conversation commands")}
+      {unfocusedHidden ? (
+        hasUnfocusedChrome ? (
+          <div className="chat-composer-box chat-composer-box-compact">
+            <SmoothHeight className="chat-composer-top">{topBanner}</SmoothHeight>
+          </div>
+        ) : (
+          <div
+            className="chat-composer-ghost"
+            role="button"
+            tabIndex={-1}
+            data-has-draft={hasContent ? '1' : undefined}
+            aria-label={hasContent ? tr("继续编辑草稿", "Continue editing draft") : tr("继续对话", "Continue the conversation")}
+            onClick={() => { pendingGhostFocusRef.current = true; }}
+          >
+            <span className="chat-composer-ghost-text">
+              {hasContent
+                ? tr("继续编辑草稿…", "Continue editing draft…")
+                : tr("继续对话…", "Continue the conversation…")}
+            </span>
+            <span className="chat-composer-ghost-key" aria-hidden="true">↵</span>
+          </div>
+        )
+      ) : null}
+      <div className="chat-composer-full" hidden={unfocusedHidden}>
+      {!unfocusedHidden && slashOpen && createPortal(<div className="chat-slash-menu" ref={slashPanel} id={slashId} role="listbox" aria-label={tr("会话命令", "Conversation commands")}
         onMouseLeave={() => setHoveredSlash(null)}
         style={{left:slashPosition?.left ?? 0,top:slashPosition?.top ?? 0,width:slashPosition?.width ?? 0,visibility:slashPosition ? 'visible' : 'hidden'}}>
         {slashFiltered.length ? slashFiltered.map(command => {
@@ -2361,6 +2409,7 @@ export function ChatComposer({
       <div className="chat-composer-toolbar" ref={toolbar}>
         <div className="chat-composer-start">{toolbarStart}</div>
         <div className="chat-composer-end">{toolbarEnd}</div>
+      </div>
       </div>
     </form>
   );

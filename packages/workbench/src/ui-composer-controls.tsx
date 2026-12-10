@@ -308,6 +308,9 @@ export function ModelMenu({
     "deepseek-official": tr("DeepSeek 官方 API", "DeepSeek official API"),
     "deepseek-account": tr("DeepSeek 账号", "DeepSeek account"),
     minimax: "MiniMax",
+    zcode: "ZCode",
+    grok: "Grok",
+    xai: "xAI",
     opencodego: "OpenCode Go",
   };
   const routeLabel = (provider: string) =>
@@ -321,7 +324,11 @@ export function ModelMenu({
             ? "Antigravity"
             : profile.provider === "minimax"
               ? "MiniMax"
-              : "Agent"));
+              : profile.provider === "zcode"
+                ? "ZCode"
+                : profile.provider === "grok"
+                  ? "Grok"
+                  : "Agent"));
 
   const groups = useMemo(() => {
     const groups = new Map<string, MenuItem[]>();

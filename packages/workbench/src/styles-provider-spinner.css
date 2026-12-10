@@ -63,6 +63,30 @@
   }
 }
 
+/* Grok: strictly monochrome, obsidian ink by day and white by night, space silver for the track. */
+.pv-spinner[data-provider='grok'] {
+  --pv-gk-ink: #0a0a0a;
+  --pv-gk-track: #c9cdd3;
+  --pv-lo: #6b7078;
+  --pv-hi: #000000;
+}
+
+:root[data-theme='dark'] .pv-spinner[data-provider='grok'] {
+  --pv-gk-ink: #f5f5f7;
+  --pv-gk-track: #3a3e45;
+  --pv-lo: #9aa0a6;
+  --pv-hi: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .pv-spinner[data-provider='grok'] {
+    --pv-gk-ink: #f5f5f7;
+    --pv-gk-track: #3a3e45;
+    --pv-lo: #9aa0a6;
+    --pv-hi: #ffffff;
+  }
+}
+
 .pv-label {
   min-width: 0;
   overflow: hidden;
@@ -453,7 +477,92 @@
   }
 }
 
+/* ---------- Grok: an arc of light orbiting the slashed event horizon ---------- */
+/* Only stroke-dashoffset / stroke-dasharray move, so the glyph never gets its own scaled GPU layer. */
+.pv-grok-orbit {
+  flex: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+}
+.pv-grok-orbit .pv-gk-track {
+  stroke: var(--pv-gk-track, #c9cdd3);
+  stroke-width: 1.75;
+}
+.pv-grok-orbit .pv-gk-arc {
+  stroke: var(--pv-gk-ink, #0a0a0a);
+  stroke-width: 2;
+  stroke-dasharray: 22 78;
+  stroke-dashoffset: 0;
+}
+.pv-grok-orbit .pv-gk-slash {
+  stroke: var(--pv-gk-ink, #0a0a0a);
+  stroke-width: 2;
+}
+
+/* think: one unhurried orbit */
+.pv-grok-orbit[data-shape='think'] .pv-gk-arc {
+  animation: pv-gk-orbit 1.7s linear infinite;
+}
+/* read: a long arc sweeping steadily, like a scan line */
+.pv-grok-orbit[data-shape='read'] .pv-gk-arc {
+  stroke-dasharray: 38 62;
+  animation: pv-gk-orbit 1.15s linear infinite;
+}
+/* run: two short arcs racing opposite each other */
+.pv-grok-orbit[data-shape='run'] .pv-gk-arc {
+  stroke-dasharray: 14 36;
+  animation: pv-gk-orbit-half 0.6s linear infinite;
+}
+/* edit: the arc ticks round in steps, a cursor setting characters */
+.pv-grok-orbit[data-shape='edit'] .pv-gk-arc {
+  stroke-dasharray: 12 88;
+  animation: pv-gk-orbit 1.2s steps(8, end) infinite;
+}
+/* reply: the arc breathes long and short while it travels */
+.pv-grok-orbit[data-shape='reply'] .pv-gk-arc {
+  animation: pv-gk-orbit 1.4s linear infinite, pv-gk-breathe 1.4s ease-in-out infinite;
+}
+.pv-grok-orbit[data-reduced='1'] .pv-gk-arc {
+  animation: none !important;
+  stroke-dashoffset: 0;
+}
+
+@keyframes pv-gk-orbit {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes pv-gk-orbit-half {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -50;
+  }
+}
+
+@keyframes pv-gk-breathe {
+  0%,
+  100% {
+    stroke-dasharray: 10 90;
+  }
+  50% {
+    stroke-dasharray: 42 58;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .pv-spinner .pv-grok-orbit .pv-gk-arc {
+    animation: none;
+  }
   .pv-label {
     color: var(--pv-lo);
     background: none;

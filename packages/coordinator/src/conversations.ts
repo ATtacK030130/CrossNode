@@ -252,6 +252,15 @@ export class Conversations {
   private nativeTitleStopped = false;
   canAutoResume?: (conversationId: string) => boolean;
   canAcceptInput?: (conversationId: string) => boolean;
+  routeInterjectionSend?: (
+    input: {
+      conversation_id: string;
+      id: string;
+      text: string;
+      attachments: Array<{ artifact_id: string }>;
+    },
+    queueId: string,
+  ) => Promise<boolean>;
   private approvalReconciliation?: Promise<void>;
   private branchMutations = new Set<string>();
   private backgroundSubmissions = new Set<string>();
@@ -420,7 +429,29 @@ export class Conversations {
         this.sessions.conversationRuntimes.interjectionCapability(conversation, session),
       deliver: (conversation, session, input) =>
         this.sessions.conversationRuntimes.interject(conversation, session, input),
-      send: (input, queueId) => this.send(input, queueId),
+      send: async (input, queueId) => {
+        const req = input as {
+          conversation_id: string;
+          id: string;
+          text: string;
+          attachments?: Array<{ artifact_id: string }>;
+        };
+        if (
+          this.routeInterjectionSend &&
+          (await this.routeInterjectionSend(
+            {
+              conversation_id: req.conversation_id,
+              id: req.id,
+              text: req.text,
+              attachments: req.attachments ?? [],
+            },
+            queueId,
+          ))
+        ) {
+          return;
+        }
+        return this.send(input, queueId);
+      },
       allowed: (id) => !this.branchMutations.has(id) && (this.canAcceptInput?.(id) ?? true),
       ensureBranch: (id) => this.branchStore.ensure(id),
       pathIds: (id) => this.pathRows(id).map((row) => String(row.id)),
@@ -4669,7 +4700,7 @@ export class Conversations {
     const provider = this.profile(row)?.provider;
     if (row.deleted_at || row.archived_at || row.title_source === 'manual' ||
         session?.status !== 'succeeded' || !session.native_session_id ||
-        this.pathRows(conversationId).at(-1)?.id !== sessionId || (provider !== 'claude' && provider !== 'codex' && provider !== 'minimax')) return;
+        this.pathRows(conversationId).at(-1)?.id !== sessionId || (provider !== 'claude' && provider !== 'codex' && provider !== 'minimax' && provider !== 'zcode' && provider !== 'grok')) return;
     const job = { sessionId, nativeId: session.native_session_id, revision: Number(row.revision),
       attempts: 0, retry: row.title_source !== 'native' };
     // Keep the exhausted decision until a new turn, so duplicate completion
@@ -4715,7 +4746,7 @@ export class Conversations {
     const session = this.session(sessionId);
     if (session?.status !== 'succeeded' || !session.native_session_id) return;
     const profile = this.profile(row);
-    if (!profile || profile.archived_at || (profile.provider !== 'claude' && profile.provider !== 'codex' && profile.provider !== 'minimax')) return;
+    if (!profile || profile.archived_at || (profile.provider !== 'claude' && profile.provider !== 'codex' && profile.provider !== 'minimax' && profile.provider !== 'zcode' && profile.provider !== 'grok')) return;
     if (latest.native_title && latest.native_title_session_id === session.native_session_id) return true;
     this.nativeTitleInFlight.add(conversationId);
     const observation: {version: number; conversation_id: string; native_lookup: string; native_read_ms?: number;

@@ -23,6 +23,8 @@ export interface NodeDraft {
   remote_codex: string;
   remote_dsh: string;
   remote_minimax: string;
+  remote_zcode: string;
+  remote_grok: string;
 }
 
 export const IDENTITY_FIELDS: Array<keyof NodeDraft> = ['host', 'port', 'username', 'host_key_sha256', 'execution_user'];
@@ -44,6 +46,8 @@ export function emptyNode(): NodeDraft {
     remote_codex: '',
     remote_dsh: '',
     remote_minimax: '',
+    remote_zcode: '',
+    remote_grok: '',
   };
 }
 
@@ -65,6 +69,8 @@ export function nodeDraftFrom(node: Partial<NodeRecord> & Record<string, unknown
     remote_codex: s(node.remote_codex),
     remote_dsh: s(node.remote_dsh),
     remote_minimax: s(node.remote_minimax),
+    remote_zcode: s(node.remote_zcode),
+    remote_grok: s(node.remote_grok),
   };
 }
 
@@ -91,6 +97,8 @@ export function nodeProblems(d: NodeDraft, withId = true) {
     [agentT("Codex 路径", "Codex path"), d.remote_codex, false],
     [agentT("DSH 路径", "DSH path"), d.remote_dsh, false],
     [agentT("MiniMax 路径", "MiniMax path"), d.remote_minimax, false],
+    [agentT("ZCode 路径", "ZCode path"), d.remote_zcode, false],
+    [agentT("Grok 路径", "Grok path"), d.remote_grok, false],
   ] as const)
     if ((required || value) && !remoteOk(value, d.remote_platform)) out.push(label + agentT("必须是远端主机上的有效绝对路径", " must be a valid absolute path on the remote host"));
   return out;
@@ -114,6 +122,8 @@ export function nodeConfig(d: NodeDraft) {
     ...(d.remote_codex.trim() ? { remote_codex: remotePath(d.remote_codex) } : {}),
     ...(d.remote_dsh.trim() ? { remote_dsh: remotePath(d.remote_dsh) } : {}),
     ...(d.remote_minimax.trim() ? { remote_minimax: remotePath(d.remote_minimax) } : {}),
+    ...(d.remote_zcode.trim() ? { remote_zcode: remotePath(d.remote_zcode) } : {}),
+    ...(d.remote_grok.trim() ? { remote_grok: remotePath(d.remote_grok) } : {}),
   };
 }
 
@@ -264,6 +274,12 @@ export function NodeFields({
         </Field>
         <Field label={agentT("MiniMax（可选）", "MiniMax (optional)")}>
           <input className="input mono" value={draft.remote_minimax} onChange={set('remote_minimax')} />
+        </Field>
+        <Field label={agentT("ZCode（可选）", "ZCode (optional)")}>
+          <input className="input mono" value={draft.remote_zcode} onChange={set('remote_zcode')} />
+        </Field>
+        <Field label={agentT("Grok（可选）", "Grok (optional)")}>
+          <input className="input mono" value={draft.remote_grok} onChange={set('remote_grok')} />
         </Field>
       </div>
     </div>

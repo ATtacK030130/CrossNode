@@ -1,6 +1,6 @@
 import type { AgentProvider, SubagentPolicy } from './profile.ts';
 import { antigravitySubagentPolicyContext } from './antigravity-subagents.ts';
-import { minimaxSwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
+import { minimaxSwarmPolicyContext, zcodeSwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
 
 export const SUBAGENT_POLICY_OFF_DENY_REASON =
   'Subagent delegation is disabled by the current Crossnode subagent policy (off); complete the task directly using batched parallel Crossnode MCP tools.';
@@ -24,8 +24,12 @@ export function providerSubagentPolicyContext(
   if (provider === 'antigravity') {
     return antigravitySubagentPolicyContext(policy, swarm);
   }
-  if (provider === 'minimax') {
-    if (swarm) return minimaxSwarmPolicyContext(swarm, policy);
+  if (provider === 'minimax' || provider === 'zcode' || provider === 'grok') {
+    if (swarm) {
+      return provider === 'zcode'
+        ? zcodeSwarmPolicyContext(swarm, policy)
+        : minimaxSwarmPolicyContext(swarm, policy);
+    }
     const mode = normalizeSubagentPolicy(policy);
     if (mode === 'off') {
       return (

@@ -36,6 +36,8 @@ export interface ConversationOutputProjection {
   dsh?: DshOutputState;
   antigravity_session_id?: string;
   minimax_session_id?: string;
+  zcode_session_id?: string;
+  grok_session_id?: string;
 }
 
 function addInputAnchor(
@@ -51,7 +53,7 @@ function addInputAnchor(
   state.input_anchors = anchors.slice(-64);
 }
 
-type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax';
+type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
 
 function record(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -112,6 +114,10 @@ function initial(current: string | ConversationOutputProjection | null | undefin
     state.antigravity_session_id = source.antigravity_session_id;
   if (typeof source.minimax_session_id === 'string' && source.minimax_session_id.length > 0 && source.minimax_session_id.length <= 512)
     state.minimax_session_id = source.minimax_session_id;
+  if (typeof source.zcode_session_id === 'string' && source.zcode_session_id.length > 0 && source.zcode_session_id.length <= 512)
+    state.zcode_session_id = source.zcode_session_id;
+  if (typeof source.grok_session_id === 'string' && source.grok_session_id.length > 0 && source.grok_session_id.length <= 512)
+    state.grok_session_id = source.grok_session_id;
   const previous = source.claude;
   if (record(previous)) {
     const start =
@@ -343,6 +349,34 @@ export function projectConversationOutput(
     if (native?.method === 'crossnode/minimax' && native.params.event === 'session_started')
       state.minimax_session_id = sid;
     if (!state.minimax_session_id) return state;
+    if (native?.crossnode?.replay !== true && native?.method === 'session/update' &&
+        native.params?.update?.sessionUpdate === 'agent_message_chunk' &&
+        native.params.update.content?.type === 'text' && payload.kind === 'message.delta' &&
+        typeof payload.text === 'string' && native.params.update.content.text === payload.text)
+      append(state, payload.text);
+    return state;
+  }
+  if (provider === 'zcode') {
+    const sid = native?.params?.sessionId;
+    if (typeof sid !== 'string' || !sid || sid.length > 512 || native?.crossnode?.replay === true ||
+        (state.zcode_session_id && state.zcode_session_id !== sid)) return state;
+    if (native?.method === 'crossnode/zcode' && native.params.event === 'session_started')
+      state.zcode_session_id = sid;
+    if (!state.zcode_session_id) return state;
+    if (native?.crossnode?.replay !== true && native?.method === 'session/update' &&
+        native.params?.update?.sessionUpdate === 'agent_message_chunk' &&
+        native.params.update.content?.type === 'text' && payload.kind === 'message.delta' &&
+        typeof payload.text === 'string' && native.params.update.content.text === payload.text)
+      append(state, payload.text);
+    return state;
+  }
+  if (provider === 'grok') {
+    const sid = native?.params?.sessionId;
+    if (typeof sid !== 'string' || !sid || sid.length > 512 || native?.crossnode?.replay === true ||
+        (state.grok_session_id && state.grok_session_id !== sid)) return state;
+    if (native?.method === 'crossnode/grok' && (native.params.event === 'session_started' || native.params.event === 'turn_started'))
+      state.grok_session_id = sid;
+    if (!state.grok_session_id) return state;
     if (native?.crossnode?.replay !== true && native?.method === 'session/update' &&
         native.params?.update?.sessionUpdate === 'agent_message_chunk' &&
         native.params.update.content?.type === 'text' && payload.kind === 'message.delta' &&

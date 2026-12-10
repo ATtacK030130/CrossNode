@@ -692,7 +692,7 @@ body {
   min-width: 0;
 }
 
-.chat-list .list > .li .top > :not(b):not(.pill):not(.cs-slot):not(.provider-mark) {
+.chat-list .list > .li .top > :not(b):not(.pill):not(.cs-slot):not(.provider-mark):not(.chat-split-badge) {
   display: none !important;
 }
 
@@ -1876,6 +1876,11 @@ body {
   --cmd-ink: #d92662;
   --cmd-grad: linear-gradient(100deg, #eb2c6b 0%, #f4425b 55%, #fb5a45 100%);
 }
+/* Grok: obsidian into cool space silver (strictly monochrome, colder than Codex's graphite). */
+.chat-composer[data-provider='grok'] {
+  --cmd-ink: #1d1f23;
+  --cmd-grad: linear-gradient(100deg, #000000 0%, #2b2e33 50%, #8b9099 100%);
+}
 
 :root[data-theme='dark'],
 :root[data-theme='dark'] .chat-composer[data-provider='antigravity'] {
@@ -1898,10 +1903,18 @@ body {
   --cmd-ink: #ff6b98;
   --cmd-grad: linear-gradient(100deg, #ff5c93 0%, #ff717f 55%, #ff866b 100%);
 }
+:root[data-theme='dark'] .chat-composer[data-provider='grok'] {
+  --cmd-ink: #e8e9ec;
+  --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8dd 50%, #9aa0a6 100%);
+}
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .chat-composer[data-provider='minimax'] {
     --cmd-ink: #ff6b98;
     --cmd-grad: linear-gradient(100deg, #ff5c93 0%, #ff717f 55%, #ff866b 100%);
+  }
+  :root[data-theme='auto'] .chat-composer[data-provider='grok'] {
+    --cmd-ink: #e8e9ec;
+    --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8dd 50%, #9aa0a6 100%);
   }
 }
 

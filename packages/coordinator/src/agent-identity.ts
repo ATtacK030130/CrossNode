@@ -6,6 +6,8 @@ import type { AgentProfile } from '../../agent-host/src/profile.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
 import { managedAgentInstallation } from '../../agent-host/src/agent-executable-update.ts';
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
+import { zcodeDataDirectory } from '../../agent-host/src/zcode-account.ts';
+import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
 
 export type AgentIdentityContext = {
   executable?: (profile: AgentProfile) => string | undefined;
@@ -81,6 +83,27 @@ export function agentConnectionIdentity(profile: AgentProfile, context: AgentIde
           ? location(minimaxDataDirectory(selected ?? { kind: 'minimax' }, process.env))
           : null,
       profile: selected?.profile ?? null,
+    };
+  } else if (profile.provider === 'zcode') {
+    const selected = native?.kind === 'zcode' ? native : undefined;
+    auth = {
+      kind: 'zcode',
+      data_dir: selected?.data_dir
+        ? location(selected.data_dir)
+        : local
+          ? location(zcodeDataDirectory(selected ?? { kind: 'zcode' }, process.env))
+          : null,
+      profile: selected?.profile ?? null,
+    };
+  } else if (profile.provider === 'grok') {
+    const selected = native?.kind === 'grok' ? native : undefined;
+    auth = {
+      kind: 'grok',
+      grok_home: selected?.grok_home
+        ? location(selected.grok_home)
+        : local
+          ? location(grokHomeDirectory(selected ?? { kind: 'grok' }, process.env))
+          : null,
     };
   } else {
     auth =

@@ -5,6 +5,8 @@ const anchor = z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/);
 /** Execution-node anchors. Never accepted directly from an unverified UI/native transcript. */
 export const nativeForkSchema = z.object({
   source_native_session_id: anchor,
+  /** Optional execution-node working directory where the source native session was created (needed by providers whose fork RPC keys sessions by cwd). */
+  source_cwd: z.string().min(1).max(1024).refine((value) => !/[\x00-\x1f\x7f]/.test(value)).optional(),
   /** By default cut before this user input; after retains its complete native turn. */
   boundary: z.literal('after').optional(),
   before_turn_id: anchor.optional(),

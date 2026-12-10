@@ -27,28 +27,63 @@ export interface SoloAgentStripProps {
   waitingForUser?: boolean;
   /** Timestamp of the last conversation activity for detecting long-idle poses. */
   idleSince?: string | null;
+  /** Compact split-pane header mode: smaller board-surface avatar, hides account card on narrow widths. */
+  compact?: boolean;
+  /** Conversation title shown as primary label in compact split mode (agent name becomes secondary). */
+  title?: string;
+  /** Optional low-profile project / worktree badge rendered next to the agent name in split mode. */
+  badge?: ReactNode;
+  /** Optional trailing pane action controls (maximize / close) in split mode. */
+  actions?: ReactNode;
+  /** Override avatar pixel size (defaults to 34 in compact mode, 74 in single mode). */
+  avatarSize?: number;
 }
 
 const LONG_IDLE_THRESHOLD_MS = 10 * 60 * 1000;
 
 /** The same character surface as a team, with activity supplied by the recorded turn. */
-export function SoloAgentStrip({ profileId, provider, name, model, state, activityLabel, activityPhase, activityTone, appearance, timing, account, celebrationScope, waitingForUser = false, idleSince }: SoloAgentStripProps) {
+export function SoloAgentStrip({ profileId, provider, name, model, state, activityLabel, activityPhase, activityTone, appearance, timing, account, celebrationScope, waitingForUser = false, idleSince, compact = false, title, badge, actions, avatarSize }: SoloAgentStripProps) {
   useChatLocale();
   const isCalmIdle = (state === 'standby' || state === 'completed') && !waitingForUser;
   const idleNow = useNow(60000, isCalmIdle && !!idleSince);
   const idleSinceMs = idleSince ? Date.parse(idleSince) : Number.NaN;
   const longIdle = state === 'stale' || (isCalmIdle && Number.isFinite(idleSinceMs) && idleNow - idleSinceMs >= LONG_IDLE_THRESHOLD_MS);
   const displayModel = formatDisplayModel(model, provider);
-  return <section className="team-strip solo-agent-strip" aria-label={tr("当前 Agent 状态", "Current agent status")}>
+  const resolvedAvatarSize = avatarSize ?? (compact ? 32 : 74);
+  const primaryLabel = compact && title ? title : name;
+  return <section className={'team-strip solo-agent-strip' + (compact ? ' solo-agent-strip-compact' : '')} data-compact={compact ? '1' : undefined} aria-label={tr("当前 Agent 状态", "Current agent status")}>
     <div className="ts-track"><div className="ts-members">
       <div className={'ts-seat solo-agent-seat' + (account ? ' solo-account-seat' : '')} data-state={state}>
-        <span className="ts-avatar"><span className="ts-figure"><Avatar seedId={profileId} provider={provider} size={74} framing="portrait" animated label={name} state={state} activityPhase={activityPhase} appearance={appearance} celebrationScope={celebrationScope} waitingForUser={waitingForUser} longIdle={longIdle} /></span></span>
-        <span className="ts-seat-copy">
-          <span className="ts-name"><b>{name}</b></span>
-          {displayModel ? <span className="solo-agent-model">{displayModel}</span> : null}
-          <span className="ts-state" data-tone={activityTone} role="status"><i key={activityTone} aria-hidden="true" /><span key={activityLabel} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
-        </span>
-        {account}
+        <span className="ts-avatar"><span className="ts-figure"><Avatar seedId={profileId} provider={provider} size={resolvedAvatarSize} surface={compact ? 'board' : undefined} framing="portrait" animated label={name} state={state} activityPhase={activityPhase} appearance={appearance} celebrationScope={celebrationScope} waitingForUser={waitingForUser} longIdle={longIdle} /></span></span>
+        {compact ? (
+          <>
+            <span className="ts-seat-copy">
+              <span className="ts-name" title={title ? `${title} · ${name}` : name}>
+                <b>{primaryLabel}</b>
+              </span>
+              <span className="split-pane-meta">
+                <span className="split-pane-agent-sub">{name}</span>
+                {displayModel ? <><span className="split-pane-meta-sep" aria-hidden="true">·</span><span className="split-pane-model-sub">{displayModel}</span></> : null}
+                {badge ? <><span className="split-pane-meta-sep" aria-hidden="true">·</span>{badge}</> : null}
+              </span>
+            </span>
+            <span className="ts-state" data-tone={activityTone} role="status"><i key={activityTone} aria-hidden="true" /><span key={activityLabel} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
+            {actions ? <span className="solo-agent-pane-actions">{actions}</span> : null}
+          </>
+        ) : (
+          <>
+            <span className="ts-seat-copy">
+              <span className="ts-name" title={name}>
+                <b>{primaryLabel}</b>
+                {badge}
+              </span>
+              {displayModel ? <span className="solo-agent-model">{displayModel}</span> : null}
+              <span className="ts-state" data-tone={activityTone} role="status"><i key={activityTone} aria-hidden="true" /><span key={activityLabel} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
+            </span>
+            {account}
+            {actions ? <span className="solo-agent-pane-actions">{actions}</span> : null}
+          </>
+        )}
       </div>
     </div></div>
   </section>;

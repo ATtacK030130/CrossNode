@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { ScrollingTitle } from '../ui-scrolling-title.tsx';
 import { ConversationStatus } from '../ui-conversation-status.tsx';
 import { UsageLimitAwareStatus, UsageLimitSidebarHint } from '../ui-usage-limit-continue.tsx';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { client, read } from '../lib-api.ts';
 import { href } from '../lib-hooks.ts';
 import { useCachedList } from '../lib-list-cache.ts';
@@ -20,7 +20,33 @@ import { ProviderMark } from '../ui-provider-mark.tsx';
 import { Button, Empty, ErrorNote, Loading, useAction } from '../ui-kit.tsx';
 import { useApp } from '../view-shell.tsx';
 import { takeBootstrapSessionList } from '../lib-bootstrap.ts';
-import { TaskBrowserWorkspace } from '../ui-task-browser.tsx';
+import {
+  closePane,
+  ensurePrimaryPane,
+  findPaneByConversation,
+  focusPane,
+  getFocusedPane,
+  insertConversationAtDrop,
+  openInSplitPane,
+  pruneInvalidPanes,
+  readSplitWorkspaceState,
+  replacePaneConversation,
+  selectSidebarConversation,
+  setSplitRatios,
+  swapPanes,
+  toggleMaximizePane,
+  togglePinDock,
+  writeSplitWorkspaceState,
+  type SplitDropTarget,
+  type SplitRatios,
+  type SplitWorkspaceState,
+} from '../lib-split-workspace.ts';
+import {
+  clearActiveSplitDrag,
+  setActiveSplitDrag,
+  SPLIT_CONVERSATION_DRAG_MIME,
+  SplitWorkspace,
+} from './SplitWorkspace.tsx';
 import {
   ConversationActionDialog,
   type ConversationActionChoice,
@@ -34,7 +60,6 @@ import type { ConversationSort } from '../lib-conversation-tree.ts';
 const SIDEBAR_BLANK = '.chat-list, .chat-list-top, .chat-list-body, .chat-folder, .chat-folder-body, .chat-conversation-tree, .chat-list-none, .chat-folder-none, .chat-list-divider';
 import { Icon } from '../ui-icons.tsx';
 import { PAGE, PENDING_NEW, actionTarget, mergeConversations, type Conversation, type ConversationEntry } from './session-helpers.tsx';
-import { ConversationDetail } from './ConversationDetail.tsx';
 
 
 const SIDEBAR_HOST = 'workspace-conversation-list';
@@ -78,13 +103,17 @@ export function ConversationsView({
   focus,
   profiles,
   tick,
+  creating = false,
   onNew,
+  onNewInProject,
 }: {
   project: Project;
   focus: string | null;
   profiles: Profile[] | undefined;
   tick: number;
+  creating?: boolean;
   onNew: () => void;
+  onNewInProject?: (target: Project) => void;
 }) {
   useChatLocale();
   const { projectTick: appProjectTick, systemTick: appSystemTick, go, projects, unreadByProject, onProjectAction, projectActionsBusy, ensureProjectOpen } = useApp();
@@ -97,6 +126,10 @@ export function ConversationsView({
   const newIn = async (target: Project) => {
     if (target.id === project.id) return onNew();
     if (ensureProjectOpen && !(await ensureProjectOpen(target))) return;
+    if (onNewInProject) {
+      onNewInProject(target);
+      return;
+    }
     try {
       sessionStorage.setItem(PENDING_NEW, target.id);
     } catch {
@@ -255,11 +288,17 @@ export function ConversationsView({
     if (change) {
       setVisibilityChanges((previous) => new Map(previous).set(change.conversationId, change));
       const hidden = change.deleted || change.archived;
-      if (hidden && currentId === change.conversationId) {
-        go({
-          view: 'sessions',
-          item: entries.find((entry) => entry.id !== change.conversationId)?.id ?? null,
-        });
+      if (hidden) {
+        const closedInSplit = findPaneByConversation(splitStateRef.current.panes, project.id, change.conversationId)
+          ?? splitStateRef.current.panes.find((pane) => pane.conversationId === change.conversationId);
+        if (closedInSplit && splitStateRef.current.panes.length > 1) {
+          applySplitState((prev) => closePane(prev, closedInSplit.id), true);
+        } else if (currentId === change.conversationId) {
+          go({
+            view: 'sessions',
+            item: entries.find((entry) => entry.id !== change.conversationId)?.id ?? null,
+          });
+        }
       }
     }
     setOlder([]);
@@ -299,11 +338,182 @@ export function ConversationsView({
   useEffect(() => {
     lastShownConversation.current = currentId ? { projectId: project.id, id: currentId } : undefined;
   }, [project.id, currentId]);
+
+  const [maxSplitPanes, setMaxSplitPanes] = useState<1 | 2 | 4>(4);
+  const [splitState, setSplitState] = useState<SplitWorkspaceState>(() => {
+    const restored = readSplitWorkspaceState(typeof window !== 'undefined' ? window.localStorage : null);
+    if (focus) return ensurePrimaryPane(restored, project.id, focus);
+    if (restored.panes.length > 1) return restored;
+    if (currentId) return ensurePrimaryPane(restored, project.id, currentId);
+    return restored;
+  });
+  const splitStateRef = useRef(splitState);
+  splitStateRef.current = splitState;
+
+  // Persist split layout whenever non-empty.
+  useEffect(() => {
+    if (splitState.panes.length === 0 || typeof window === 'undefined') return;
+    writeSplitWorkspaceState(window.localStorage, splitState);
+  }, [splitState]);
+
+  // Drop panes whose project no longer exists once the project list is loaded.
+  useEffect(() => {
+    if (!projects.length) return;
+    const validIds = new Set(projects.map((item) => item.id));
+    validIds.add(project.id);
+    setSplitState((prev) => {
+      const next = pruneInvalidPanes(prev, (pane) => validIds.has(pane.projectId));
+      splitStateRef.current = next;
+      return next;
+    });
+  }, [projects, project.id]);
+
+  const syncRouteToFocused = useCallback(
+    (nextState: SplitWorkspaceState) => {
+      const focused = getFocusedPane(nextState);
+      if (!focused) return;
+      const targetProject = projects.find((item) => item.id === focused.projectId);
+      if (targetProject && !targetProject.open && ensureProjectOpen) {
+        const expectedPaneId = focused.id;
+        void ensureProjectOpen(targetProject).then((opened) => {
+          if (!opened) return;
+          // Re-verify focus hasn't moved elsewhere while the project was opening.
+          const latestFocused = getFocusedPane(splitStateRef.current);
+          if (!latestFocused || latestFocused.id !== expectedPaneId) return;
+          go({ project: latestFocused.projectId, view: 'sessions', item: latestFocused.conversationId });
+        });
+        return;
+      }
+      if (focused.projectId !== project.id || focused.conversationId !== currentId) {
+        go({ project: focused.projectId, view: 'sessions', item: focused.conversationId });
+      }
+    },
+    [projects, ensureProjectOpen, go, project.id, currentId],
+  );
+
+  const applySplitState = useCallback(
+    (updater: (prev: SplitWorkspaceState) => SplitWorkspaceState, syncRoute = false) => {
+      const next = updater(splitStateRef.current);
+      splitStateRef.current = next;
+      setSplitState(next);
+      if (syncRoute) syncRouteToFocused(next);
+    },
+    [syncRouteToFocused],
+  );
+
+  // Synchronize external route changes into split state.
+  // When focus is absent while multi-pane layout is active, steer the route back to the focused pane
+  // instead of overwriting the user's arranged split layout with entries[0].
+  useEffect(() => {
+    if (creating) return;
+    try {
+      if (sessionStorage.getItem(PENDING_NEW) === project.id) return;
+    } catch {
+      /* ignore */
+    }
+    if (!focus && splitStateRef.current.panes.length > 1) {
+      syncRouteToFocused(splitStateRef.current);
+      return;
+    }
+    if (!currentId) return;
+    const next = selectSidebarConversation(splitStateRef.current, project.id, currentId);
+    if (next !== splitStateRef.current) {
+      splitStateRef.current = next;
+      setSplitState(next);
+    }
+  }, [project.id, currentId, focus, creating, syncRouteToFocused]);
+
+  const ensureProjectReady = useCallback(
+    async (projectId: string): Promise<boolean> => {
+      const target = projects.find((item) => item.id === projectId);
+      if (!target || target.open || !ensureProjectOpen) return true;
+      return ensureProjectOpen(target);
+    },
+    [projects, ensureProjectOpen],
+  );
+
+  const refocus = useRef<string | null>(null);
+  const closeList = useEventCallback((target = currentId) => {
+    setListOpen(false);
+    refocus.current = target ?? null;
+  });
+
+  const handleSelectSidebarConversation = useCallback(
+    (targetProject: Project, conversationId: string) => {
+      void (async () => {
+        if (!(await ensureProjectReady(targetProject.id))) return;
+        applySplitState((prev) => selectSidebarConversation(prev, targetProject.id, conversationId), true);
+        if (listOpen) closeList(conversationId);
+      })();
+    },
+    [ensureProjectReady, applySplitState, listOpen, closeList],
+  );
+
+  const handleOpenInSplit = useCallback(
+    (targetProject: Project, conversationId: string) => {
+      if (maxSplitPanes <= 1) {
+        toast(tr('当前窗口空间不足，请拉宽窗口后再开启分屏', 'Window is too narrow for split panes'), 'bad');
+        handleSelectSidebarConversation(targetProject, conversationId);
+        return;
+      }
+      void (async () => {
+        if (!(await ensureProjectReady(targetProject.id))) return;
+        applySplitState((prev) => openInSplitPane(prev, targetProject.id, conversationId, maxSplitPanes), true);
+        if (listOpen) closeList(conversationId);
+      })();
+    },
+    [maxSplitPanes, handleSelectSidebarConversation, ensureProjectReady, applySplitState, listOpen, closeList],
+  );
+
+  const handleDropConversation = useCallback(
+    (target: SplitDropTarget, projectId: string, conversationId: string) => {
+      void (async () => {
+        if (!(await ensureProjectReady(projectId))) return;
+        applySplitState(
+          (prev) => insertConversationAtDrop(prev, target, projectId, conversationId, maxSplitPanes),
+          true,
+        );
+      })();
+    },
+    [ensureProjectReady, applySplitState, maxSplitPanes],
+  );
+
+  const handleDragStartConversation = useCallback(
+    (event: ReactDragEvent<HTMLElement>, targetProject: Project, conversationId: string, title?: string) => {
+      setActiveSplitDrag({ kind: 'conversation', projectId: targetProject.id, conversationId, title });
+      event.dataTransfer.clearData();
+      event.dataTransfer.effectAllowed = 'copyMove';
+      event.dataTransfer.setData(
+        SPLIT_CONVERSATION_DRAG_MIME,
+        JSON.stringify({ projectId: targetProject.id, conversationId, title }),
+      );
+    },
+    [],
+  );
+
+  const splitBadges = useMemo(() => {
+    const map = new Map<string, { index: number; focused: boolean }>();
+    if (splitState.panes.length < 2) return map;
+    splitState.panes.forEach((pane, idx) => {
+      map.set(pane.projectId + ':' + pane.conversationId, {
+        index: idx + 1,
+        focused: pane.id === splitState.focusedPaneId,
+      });
+    });
+    return map;
+  }, [splitState.panes, splitState.focusedPaneId]);
+
+  const entriesByConversationId = useMemo(() => {
+    const map = new Map<string, Conversation>();
+    for (const entry of entries) map.set(entry.id, entry.value);
+    return map;
+  }, [entries]);
   useEffect(() => {
     // The automatically displayed conversation is also a real navigation target.
+    if (creating || splitStateRef.current.panes.length > 1) return;
     if (!focus && currentId && !list.loading)
       location.replace(href({ project: project.id, view: 'sessions', item: currentId }));
-  }, [focus, currentId, project.id, list.loading]);
+  }, [focus, currentId, project.id, list.loading, creating]);
   const readInFlight = useRef(new Set<string>());
   useEffect(() => {
     for (const entry of entries)
@@ -368,7 +578,18 @@ export function ConversationsView({
         toast(tr('复制失败，请重试', 'Copy failed. Try again.'), 'bad');
       }
     };
+    const alreadyInSplit = Boolean(findPaneByConversation(splitState.panes, menuProject.id, menu.entry.id));
     menuGroups.push([
+      {
+        id: 'open-split',
+        label: alreadyInSplit
+          ? tr('聚焦到此分屏', 'Focus split pane')
+          : tr('在分屏中打开', 'Open in split pane'),
+        icon: <Icon name="split" size={16} />,
+        onSelect: () => {
+          handleOpenInSplit(menuProject, menu.entry.id);
+        },
+      },
       {
         id: 'rename',
         label: tr('重命名', 'Rename'),
@@ -442,11 +663,6 @@ export function ConversationsView({
   const hasOlderAgents = !end && (older.length > 0 || (list.data?.length ?? 0) >= PAGE);
   // Picking a conversation remounts the chat pane (and its toggle), so focus returns only
   // once the pane for the target conversation is showing.
-  const refocus = useRef<string | null>(null);
-  const closeList = useEventCallback((target = currentId) => {
-    setListOpen(false);
-    refocus.current = target ?? null;
-  });
   useEffect(() => {
     if (!refocus.current || refocus.current !== currentId) return;
     const toggle = layout.current?.querySelector<HTMLElement>('.chat-list-toggle');
@@ -669,6 +885,18 @@ export function ConversationsView({
                   }
                   visibilityChanges={visibilityChanges}
                   refreshTick={managementTick}
+                  splitBadges={splitBadges}
+                  onSelectConversation={handleSelectSidebarConversation}
+                  onOpenInSplit={handleOpenInSplit}
+                  onDragStartConversation={(event, targetProject, entry) =>
+                    handleDragStartConversation(
+                      event,
+                      targetProject,
+                      entry.id,
+                      entry.value.title || tr('新会话', 'New conversation'),
+                    )
+                  }
+                  onDragEndConversation={clearActiveSplitDrag}
                 />
               </ProjectFolder>
             ) : (
@@ -703,6 +931,7 @@ export function ConversationsView({
                 hasMoreRemote={hasOlderAgents}
                 menuOpenId={menu?.entry.id ?? null}
                 onOpenMenu={(entry, origin) => openMenuAtButton(project, entry, origin)}
+                onOpenInSplit={(entry) => handleOpenInSplit(project, entry.id)}
                 isPriority={(entry) => {
                   const item = entry.value;
                   const { swarmWorking, swarmAttention } = conversationSwarmFlags(item);
@@ -724,17 +953,28 @@ export function ConversationsView({
                   const forkTitle = conversationForkTitle(item.title || tr('新会话', 'New conversation'));
                   const working = (active && !item.response_completed_at) || swarmWorking;
                   const finishing = active && !!item.response_completed_at && !!item.cleanup_pending;
+                  const splitBadge = splitBadges.get(project.id + ':' + item.id);
                   return (
                     <button
                       key={item.id}
                       type="button"
                       role="option"
                       className="li"
+                      draggable
+                      data-split-open={splitBadge ? '1' : undefined}
                       {...rowMenu(entry)}
                       aria-selected={currentId === item.id}
+                      onDragStart={(event) =>
+                        handleDragStartConversation(
+                          event,
+                          project,
+                          item.id,
+                          item.title || tr('新会话', 'New conversation'),
+                        )
+                      }
+                      onDragEnd={clearActiveSplitDrag}
                       onClick={() => {
-                        go({ view: 'sessions', item: item.id });
-                        if (listOpen) closeList(item.id);
+                        handleSelectSidebarConversation(project, item.id);
                       }}
                     >
                       <span className="top">
@@ -750,6 +990,15 @@ export function ConversationsView({
                           <span className="chat-fork-name">{forkTitle.title}</span>
                           <span className="chat-fork-number">{forkTitle.suffix}</span>
                         </b> : <ScrollingTitle text={item.title || tr('新会话', 'New conversation')}>{forkTitle.title}</ScrollingTitle>}
+                        {splitBadge ? (
+                          <span
+                            className="chat-split-badge"
+                            data-focused={splitBadge.focused ? '1' : '0'}
+                            title={tr('分屏 {0}', 'Pane {0}', { 0: splitBadge.index })}
+                          >
+                            {splitBadge.index}
+                          </span>
+                        ) : null}
                         <UsageLimitAwareStatus
                           conversation={item}
                           suppress={working || finishing || item.attention === 'input'}
@@ -804,33 +1053,37 @@ export function ConversationsView({
         </aside>
         </SidebarPortal>
         <div className="chat-scrim" aria-hidden="true" onClick={() => closeList()} />
-        {currentId ? (() => {
-          const activeAgentEntry = entries.find((entry) => entry.id === currentId);
-          const activeCheckoutId =
-            activeAgentEntry?.value.checkout_id && activeAgentEntry.value.checkout_id !== 'primary'
-              ? activeAgentEntry.value.checkout_id
-              : null;
-          return (
-          <TaskBrowserWorkspace
-            key={currentId}
-            projectId={project.id}
-            target={{ kind: 'conversation', id: currentId }}
-            workspaceId={activeCheckoutId}
-          >
-            <ConversationDetail
-              profiles={profiles}
-              key={currentId}
-              project={project}
-              conversationId={currentId}
-              initialConversation={activeAgentEntry?.value}
-              listToggle={listToggle}
-              onChanged={reload}
-              managementTick={managementTick}
-              onNew={onNew}
-            />
-          </TaskBrowserWorkspace>
-          );
-        })() : (
+        {splitState.panes.length > 0 || currentId ? (
+          <SplitWorkspace
+            state={
+              splitState.panes.length > 0
+                ? splitState
+                : currentId
+                  ? ensurePrimaryPane(splitState, project.id, currentId)
+                  : splitState
+            }
+            activeProject={project}
+            projects={projects}
+            profiles={profiles}
+            entriesByConversationId={entriesByConversationId}
+            listToggle={listToggle}
+            managementTick={managementTick}
+            onChanged={reload}
+            onNew={onNew}
+            onEnsureProjectOpen={ensureProjectOpen}
+            onFocusPane={(paneId) => applySplitState((prev) => focusPane(prev, paneId), true)}
+            onClosePane={(paneId) => applySplitState((prev) => closePane(prev, paneId), true)}
+            onToggleMaximizePane={(paneId) => applySplitState((prev) => toggleMaximizePane(prev, paneId), false)}
+            onTogglePinDock={(paneId) => applySplitState((prev) => togglePinDock(prev, paneId), false)}
+            onSetRatios={(patch: Partial<SplitRatios>) => applySplitState((prev) => setSplitRatios(prev, patch), false)}
+            onDropConversation={handleDropConversation}
+            onSwapPanes={(sourceId, targetId) => applySplitState((prev) => swapPanes(prev, sourceId, targetId), true)}
+            onReplacePaneConversation={(paneId, projectId, conversationId) =>
+              applySplitState((prev) => replacePaneConversation(prev, paneId, projectId, conversationId), true)
+            }
+            onMaxPanesChange={setMaxSplitPanes}
+          />
+        ) : (
           <section className="panel chat-pane chat-pane-empty">
             <div className="panel-head">{listToggle}</div>
             {list.data ? (
