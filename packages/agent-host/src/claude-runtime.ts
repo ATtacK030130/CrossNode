@@ -33,6 +33,7 @@ import { ClaudeMcpControl, unavailableMcpStatus } from './claude-mcp-control.ts'
 import type { NativeMcpStatusResult, NativeMcpReconnectResult } from '../../contracts/src/native-mcp.ts';
 import {claudeAccountMetadata,readClaudeSessionTitle,type ClaudeAccountMetadata,type ClaudeNativeMetadata} from './claude-metadata.ts';
 import { SWARM_UNATTENDED_DENY_MESSAGE, type SwarmRuntimeControls } from './swarm-controls.ts';
+import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import { classifyClaudeUsageError, claudeAccountKey, projectClaudeQuota } from './quota-native.ts';
 import { quotaReaderResultSchema, type QuotaReaderResult } from './quota-reader-contract.ts';
 
@@ -213,7 +214,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   if(nativeFork)await assertClaudeNativeForkSource(nativeFork,options.signal);
   const launchArgs = [...(options.executableArgs ?? []), ...spec.args];
   const effectiveEnvironment = claudeArgsDisableUserSettings(launchArgs)
-    ? await mergeClaudeSettingsSafeEnvFromDisk(environment)
+    ? await mergeClaudeSettingsSafeEnvFromDisk(environment, { nativeConfig: options.nativeConfig })
     : environment;
   options.signal?.throwIfAborted();
   const launchEnvironment = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
@@ -922,12 +923,14 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       const toolName = typeof request?.tool_name === 'string' ? request.tool_name : '';
       if (
         request?.subtype === 'can_use_tool' &&
-        options.swarm?.unattended === true &&
-        (toolName.startsWith('mcp__crossnode__') || toolName === 'TodoWrite')
+        ((options.swarm?.unattended === true &&
+          (toolName.startsWith('mcp__crossnode__') || toolName === 'TodoWrite' || toolName === 'ToolSearch')) ||
+          (!claudeUsesNativeControls(native) && toolName === 'ToolSearch'))
       ) {
         // Crossnode's P0 Host & Swarm MCP server strictly enforce the worker's grant,
         // permission_ceiling, and workspace_jailed_writes; never block Crossnode MCP tools
         // (such as swarm_post / files_read) with an interactive user-prompt denial.
+        // ToolSearch only loads deferred MCP tool schemas; it executes no local commands or I/O.
         send({
           type: 'control_response',
           response: {
@@ -961,10 +964,22 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       permissionRequests.set(value.request_id, controller);
       const cancel = () => controller.abort();
       turn?.options.signal.addEventListener('abort', cancel, { once: true });
+      const defaultDenyMessage = claudeUsesNativeControls(native)
+        ? 'This native permission request requires an available Crossnode approval handler.'
+        : 'Use Crossnode tools on the execution node. Read workspace_info for the current grant; full_access commands need no additional owner approval.';
+      const isDisabledNativeLocalTool =
+        request?.subtype === 'can_use_tool' &&
+        !claudeUsesNativeControls(native) &&
+        toolName.length > 0 &&
+        !toolName.startsWith('mcp__') &&
+        toolName !== 'AskUserQuestion' &&
+        toolName !== 'TodoWrite' &&
+        toolName !== 'ToolSearch';
       let response: { behavior: 'allow'; updatedInput?: unknown } | { behavior: 'deny'; message: string } = {
-        behavior: 'deny', message: native
-          ? 'This native permission request requires an available Crossnode approval handler.'
-          : 'Use Crossnode tools on the execution node. Read workspace_info for the current grant; full_access commands need no additional owner approval.',
+        behavior: 'deny',
+        message: isDisabledNativeLocalTool
+          ? formatNativeToolRedirectMessage(toolName, defaultDenyMessage)
+          : defaultDenyMessage,
       };
       const source = subagents.source(request?.agent_id);
       const releaseWait = subagents.wait(source?.native_id, request?.tool_name === 'AskUserQuestion' ? 'input' : 'approval');

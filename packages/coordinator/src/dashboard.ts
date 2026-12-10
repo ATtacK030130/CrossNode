@@ -90,6 +90,20 @@ export function joinSpeedSamples(history: SpeedSamples | undefined, incoming: Sp
     .slice(-SPEED_SAMPLE_LIMIT);
 }
 
+function parseJsonRecord(value: unknown): Record<string, any> | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value);
+  if (!text) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, any>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Owner-only numeric projection. No messages, prompts, credentials, or inferred bills. */
 export class Dashboard {
   private db: DatabaseSync;
@@ -172,9 +186,9 @@ export class Dashboard {
       const row = this.db
         .prepare('SELECT status,agent_profile_json,request_json FROM agent_sessions WHERE id=?')
         .get(selected.session_id);
-      const frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+      const frozen = parseJsonRecord(row?.agent_profile_json);
       if (frozen && (input.session_id || active.has(String(row?.status)))) {
-        const request = JSON.parse(String(row!.request_json));
+        const request = parseJsonRecord(row?.request_json) ?? {};
         const { swarm: _swarm, ...runtime } =
           frozen.runtime && typeof frozen.runtime === 'object' ? frozen.runtime : {};
         target = {
@@ -223,7 +237,7 @@ export class Dashboard {
   }
   emptyProfileSnapshot(
     input: z.infer<(typeof dashboardProcedures)['dashboard.profile_quota']>,
-  ): { profile: CatalogProfile; snapshot: DashboardSnapshot } {
+  ): { profile: CatalogProfile | null; snapshot: DashboardSnapshot } {
     this.ports.project(input.project_id);
     const profile = this.ports.profile(input.agent_profile_id);
     const {
@@ -233,7 +247,8 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    const catalogProfile = catalogProfileSchema.parse(definition);
+    const parsedProfile = catalogProfileSchema.safeParse(definition);
+    const catalogProfile = parsedProfile.success ? parsedProfile.data : null;
     const snapshot: DashboardSnapshot = {
       schema_version: 1,
       project_id: input.project_id,
@@ -258,8 +273,8 @@ export class Dashboard {
       )
       .get(id);
     if (!row) fail('NOT_FOUND', 'Session not found.');
-    const request = JSON.parse(String(row.request_json));
-    const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    const request = parseJsonRecord(row.request_json) ?? {};
+    const profile = parseJsonRecord(row.agent_profile_json);
     return {
       id,
       project_id: String(row.project_id),

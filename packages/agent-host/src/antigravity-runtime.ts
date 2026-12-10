@@ -1973,6 +1973,7 @@ async function startAntigravityProcess(
           webSearch: options.webSearch ?? 'disabled',
           subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
           mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
+          brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
           ...(options.swarm ? { swarm: options.swarm } : {}),
         });
       }
@@ -2137,6 +2138,7 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
       webSearch: options.webSearch ?? 'disabled',
       subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
       mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
+      brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
       ...(options.swarm ? { swarm: options.swarm } : {}),
     }),
   ]);

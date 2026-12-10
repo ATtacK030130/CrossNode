@@ -156,6 +156,8 @@ export interface SwarmUrgentDeliveryReceipt {
 export interface SwarmServicePorts {
   host: (projectId: string) => Host;
   profiles: Pick<AgentProfiles, 'get'>;
+  /** Refreshes data-only DSH configuration pins before a DSH member launches (owner parity). */
+  refreshDshConfiguration?: (profileId: string) => Promise<unknown>;
   sessions: Pick<Sessions, 'create' | 'cancel' | 'get'> & {
     live?: Sessions['live'];
     forkEligibility?: Sessions['forkEligibility'];
@@ -4191,6 +4193,12 @@ export class SwarmService {
 
       const turnAttachments = turnArtifactIds.map((artifact_id) => ({ artifact_id }));
       const updatedMember = this.store.getMember(swarmId, memberName);
+      if (updatedMember.provider === 'dsh' && this.ports.refreshDshConfiguration) {
+        // Owner turns refresh data-only DSH pins before every launch; without the same step a
+        // routine pin update fails every Swarm DSH turn with NATIVE_CONFIG_CHANGED. A real
+        // connection-binding change still throws and fails this turn visibly.
+        await this.ports.refreshDshConfiguration(updatedMember.agent_profile_id);
+      }
       if (resumeFrom) {
         this.resumedSessions.add(sessionId);
       }

@@ -15,8 +15,16 @@ import type { NativeInterjectionCapability } from './native-interjection.ts';
 import { hasCrossnodePromptContext, normalizeNativeTitle } from './native-title.ts';
 import type { NativeUserDialogHandler } from './native-user-dialog.ts';
 import { nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
+import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import { terminateOwned } from './owned-process.ts';
-import type { SwarmRuntimeControls } from './swarm-controls.ts';
+import { SUBAGENT_POLICY_OFF_DENY_REASON } from './subagent-policy.ts';
+import {
+  SWARM_UNATTENDED_DENY_MESSAGE,
+  isNativeInteractivePromptTool,
+  isNativeSubagentTool,
+  isNativeSwarmOrchestrationTool,
+  type SwarmRuntimeControls,
+} from './swarm-controls.ts';
 import {
   buildZcodeAccountConfigOverlay,
   decryptZcodeCredentialValue,
@@ -59,6 +67,36 @@ const BLOCKED_EXECUTABLE_ARG_PATTERN =
 const DEFAULT_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const STDERR_DIAGNOSTIC_LIMIT = 16 * 1024;
 const READ_ONLY_TOOL_DENYLIST = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const;
+const ZCODE_SWARM_ORCHESTRATION_DENYLIST = [
+  'SendMessage',
+  'ListAgents',
+  'EnterWorktree',
+  'ExitWorktree',
+  'Workflow',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'Monitor',
+  'RemoteTrigger',
+  'TeamCreate',
+  'TeamDelete',
+  'Swarm',
+] as const;
+const ZCODE_SWARM_UNATTENDED_DENYLIST = [
+  'AskUserQuestion',
+  'EnterPlanMode',
+  'ExitPlanMode',
+] as const;
+const ZCODE_NATIVE_SUBAGENT_DENYLIST = [
+  'Agent',
+  'Task',
+  'Subagent',
+  'subagent',
+  'subagent_fork',
+  'spawn_agent',
+  'invoke_subagent',
+] as const;
 const SUPPORTED_PERMISSION_MODES = new Set([
   'read_only',
   'default',
@@ -296,14 +334,143 @@ function mapZcodeSessionMode(
   return 'build';
 }
 
-function computeToolDenylist(
+export interface ZcodePermissionGateInput {
+  toolName: string | null | undefined;
+  isBridge: boolean;
+  activePermission: string;
+  disableTools?: boolean;
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
+  swarm?: SwarmRuntimeControls;
+}
+
+export type ZcodePermissionGateDecision =
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | {
+      action: 'deny';
+      reason:
+        | 'READ_ONLY'
+        | 'SWARM_NATIVE_ORCHESTRATION_DENIED'
+        | 'SUBAGENT_POLICY_OFF'
+        | 'SWARM_UNATTENDED';
+      message: string;
+    }
+  | { action: 'delegate' };
+
+/**
+ * Pure permission gate for ZCode `interaction/requestPermission` requests.
+ * Priority order:
+ *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
+ *   2. `read_only` / `crossnode_read_only` / `disableTools` -> deny (`READ_ONLY`) with MCP redirect
+ *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
+ *   4. `subagentPolicy === 'off'` or Swarm worker + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
+ *   5. `full_access` -> allow (`FULL_ACCESS`) — checked BEFORE `swarm.unattended`
+ *   6. `swarm.unattended` without `full_access` -> fail-closed deny (`SWARM_UNATTENDED`) with MCP redirect
+ *   7. Otherwise -> delegate to Crossnode's `nativeApproval` handler
+ */
+export function evaluateZcodePermissionGate(
+  input: ZcodePermissionGateInput,
+): ZcodePermissionGateDecision {
+  if (input.isBridge) {
+    return { action: 'allow', reason: 'CROSSNODE_BRIDGE' };
+  }
+
+  const toolLabel = input.toolName?.trim() || 'zcode_tool';
+
+  if (
+    input.disableTools ||
+    input.activePermission === 'read_only' ||
+    input.activePermission === 'crossnode_read_only'
+  ) {
+    return {
+      action: 'deny',
+      reason: 'READ_ONLY',
+      message: formatNativeToolRedirectMessage(
+        toolLabel,
+        'Read-only mode disables native ZCode tools; use Crossnode MCP tools instead.',
+      ),
+    };
+  }
+
+  if (input.swarm) {
+    if (isNativeSwarmOrchestrationTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: formatNativeToolRedirectMessage(
+          toolLabel,
+          `Native ZCode orchestration tool "${toolLabel}" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.`,
+        ),
+      };
+    }
+    if (input.swarm.unattended && isNativeInteractivePromptTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: SWARM_UNATTENDED_DENY_MESSAGE,
+      };
+    }
+  }
+
+  if (
+    (input.subagentPolicy === 'off' || input.swarm?.role === 'worker') &&
+    isNativeSubagentTool(input.toolName)
+  ) {
+    return {
+      action: 'deny',
+      reason: 'SUBAGENT_POLICY_OFF',
+      message: SUBAGENT_POLICY_OFF_DENY_REASON,
+    };
+  }
+
+  if (input.activePermission === 'full_access') {
+    return { action: 'allow', reason: 'FULL_ACCESS' };
+  }
+
+  if (input.swarm?.unattended) {
+    return {
+      action: 'deny',
+      reason: 'SWARM_UNATTENDED',
+      message: formatNativeToolRedirectMessage(toolLabel, SWARM_UNATTENDED_DENY_MESSAGE),
+    };
+  }
+
+  return { action: 'delegate' };
+}
+
+export function computeToolDenylist(
   permissionMode: string | undefined,
   disableTools: boolean | undefined,
+  controls?: {
+    subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
+    swarm?: SwarmRuntimeControls;
+  },
 ): string[] | undefined {
-  if (disableTools || permissionMode === 'read_only') {
-    return [...READ_ONLY_TOOL_DENYLIST];
+  const denied: string[] = [];
+  const seen = new Set<string>();
+  const add = (tool: string) => {
+    if (!seen.has(tool)) {
+      seen.add(tool);
+      denied.push(tool);
+    }
+  };
+  if (
+    disableTools ||
+    permissionMode === 'read_only' ||
+    permissionMode === 'crossnode_read_only' ||
+    controls?.swarm?.worktree_jailed_writes
+  ) {
+    for (const tool of READ_ONLY_TOOL_DENYLIST) add(tool);
   }
-  return undefined;
+  if (controls?.swarm) {
+    for (const tool of ZCODE_SWARM_ORCHESTRATION_DENYLIST) add(tool);
+    if (controls.swarm.unattended) {
+      for (const tool of ZCODE_SWARM_UNATTENDED_DENYLIST) add(tool);
+    }
+  }
+  if (controls?.subagentPolicy === 'off' || controls?.swarm?.role === 'worker') {
+    for (const tool of ZCODE_NATIVE_SUBAGENT_DENYLIST) add(tool);
+  }
+  return denied.length > 0 ? denied : undefined;
 }
 
 function mapZcodeQuestionsToUserQuestions(rawQuestions: unknown[]): UserQuestion[] {
@@ -440,6 +607,7 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     options.initialMode,
     options.nativeControls?.permission_mode,
   );
+  let currentSubagentPolicy = options.subagentPolicy;
   let observedSessionTitle: string | null = null;
   let stderrTail = '';
   const nativeSession: Record<string, unknown> = {};
@@ -813,34 +981,49 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
         return;
       }
 
-      // 1. Crossnode bridge MCP tools are authorized by Crossnode's RuntimeBridgeGate.
-      if (isBridgeToolName(toolName, bridgePrefixes)) {
-        lifecycle('native_permission_allowed', {
-          toolCallId,
-          tool: safeLabel(toolName),
-          reason: 'CROSSNODE_BRIDGE',
-        });
-        reply('allow', 'Authorized by Crossnode RuntimeBridgeGate');
-        return;
-      }
-
-      // 2. Read-only mode denies native tool execution unconditionally.
       const activePermission =
         turn.options.nativeControls?.permission_mode ??
         options.nativeControls?.permission_mode ??
         'default';
-      if (activePermission === 'read_only' || options.disableTools) {
+      const activeSubagentPolicy = turn.options.subagentPolicy ?? currentSubagentPolicy;
+
+      const gate = evaluateZcodePermissionGate({
+        toolName,
+        isBridge: isBridgeToolName(toolName, bridgePrefixes),
+        activePermission,
+        disableTools: options.disableTools,
+        subagentPolicy: activeSubagentPolicy,
+        swarm: options.swarm,
+      });
+
+      if (gate.action === 'allow') {
+        lifecycle('native_permission_allowed', {
+          toolCallId,
+          tool: safeLabel(toolName),
+          reason: gate.reason,
+        });
+        reply(
+          'allow',
+          gate.reason === 'CROSSNODE_BRIDGE'
+            ? 'Authorized by Crossnode RuntimeBridgeGate'
+            : 'Authorized by Crossnode full_access permission mode',
+        );
+        return;
+      }
+
+      if (gate.action === 'deny') {
         turn.blockedTools.push(safeLabel(toolName) ?? toolCallId);
         lifecycle('native_permission_blocked', {
           toolCallId,
           tool: safeLabel(toolName),
-          reason: 'READ_ONLY',
+          reason: gate.reason,
+          message: gate.message,
         });
-        reply('deny', 'Read-only mode denies native tool execution');
+        reply('deny', gate.message);
         return;
       }
 
-      // 3. Forward to Crossnode's nativeApproval broker.
+      // 7. Forward to Crossnode's nativeApproval broker.
       const approvalHandler = turn.options.nativeApproval ?? options.nativeApproval;
       if (!approvalHandler) {
         turn.blockedTools.push(safeLabel(toolName) ?? toolCallId);
@@ -916,7 +1099,12 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
         const userInputHandler = turn.options.nativeUserInput ?? options.nativeUserInput;
         const questions = mapZcodeQuestionsToUserQuestions(params.questions);
         if (!userInputHandler || options.swarm?.unattended || questions.length === 0) {
-          replyInput({ action: 'cancel', reason: 'User input unavailable' });
+          replyInput({
+            action: 'cancel',
+            reason: options.swarm?.unattended
+              ? SWARM_UNATTENDED_DENY_MESSAGE
+              : 'User input unavailable',
+          });
           return;
         }
         activeInteractionCancels.set(requestId, cancel);
@@ -1405,6 +1593,9 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
         });
         updateNativeSessionFromSnapshot(result);
       }
+      if (settings.subagentPolicy !== undefined) {
+        currentSubagentPolicy = settings.subagentPolicy;
+      }
       return true;
     } catch {
       return false;
@@ -1435,7 +1626,10 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     const initialSessionMode = mapZcodeSessionMode(options.initialMode, initialPermission);
     const initialModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
     const initialThoughtLevel = normalizeZcodeReasoningLevel(options.reasoningEffort);
-    const initialToolDenylist = computeToolDenylist(initialPermission, options.disableTools);
+    const initialToolDenylist = computeToolDenylist(initialPermission, options.disableTools, {
+      subagentPolicy: currentSubagentPolicy,
+      swarm: options.swarm,
+    });
     const workspace = { workspacePath: options.cwd, workspaceKey: options.cwd };
 
     let snapshot: unknown;
@@ -1673,7 +1867,10 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
         lifecycle('session_started');
         dashboard?.beginTurn(sessionId);
 
-        const toolDenylist = computeToolDenylist(selectedPermission, options.disableTools);
+        const toolDenylist = computeToolDenylist(selectedPermission, options.disableTools, {
+          subagentPolicy: input.subagentPolicy ?? currentSubagentPolicy,
+          swarm: options.swarm,
+        });
         const promptHash =
           'sha256:' + createHash('sha256').update(input.prompt).digest('hex');
 

@@ -7,7 +7,8 @@ import { NativeLineBuffer } from './native-line-buffer.ts';
 import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
-import { toolNames, toolSchemas, agentToolSchemas, publicError } from '../../contracts/src/index.ts';
+import { toolNames, toolSchemas, agentToolSchemas, publicError, CrossnodeError } from '../../contracts/src/index.ts';
+import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import type { ToolName } from '../../contracts/src/index.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
 import { sanitizeToolEvent, toolCodexResult, mediaToolDescriptions } from '../../mcp-bridge/src/content.ts';
@@ -273,12 +274,17 @@ function codexConfigOverrides(options: CodexRuntimeOptions): Record<string, unkn
   return overrides;
 }
 
-function buildDeveloperInstructions(nativeControls: NativeControls | undefined): string {
+export function codexDeveloperInstructions(options: {
+  nativeControls?: NativeControls;
+  swarm?: SwarmRuntimeControls;
+}): string {
   return (
-    (nativeControls
+    (options.nativeControls
       ? 'Native tools operate on the Agent host; Crossnode tools operate on the execution node from workspace_info (which may be a different machine). When agent_cwd_is_workspace is false, this process cwd is an isolated runtime directory: always use Crossnode tools (files_list, files_search, files_read, changes_apply, commands_exec) for the project instead of searching the Agent host, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots. '
       : 'All project files and commands belong to the Crossnode execution node. Use Crossnode tools exclusively for project work. ') +
-    'Use request_user_input for choices or typed answers. ' +
+    (options.swarm?.unattended
+      ? 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. '
+      : 'Use request_user_input for choices or typed answers. ') +
     contextPolicy
   );
 }
@@ -417,7 +423,10 @@ async function bootCodexRuntime(
   let configurationRead: Promise<Record<string,any>> | undefined;
   let startupConfigRead: { cwd: string; value: Record<string, any> } | undefined;
   let refreshThreadTools = true;
-  let developerInstructions = buildDeveloperInstructions(options.nativeControls);
+  let developerInstructions = codexDeveloperInstructions({
+    nativeControls: options.nativeControls,
+    swarm: options.swarm,
+  });
   const capabilities = (signal?: AbortSignal) =>
     codexSessionCapabilities({
       ...options,
@@ -749,10 +758,15 @@ async function bootCodexRuntime(
             turn.interrupt ||
             turn.options.signal.aborted ||
             !ownsRequest(message.params ?? {}, turn) ||
-            typeof message.params?.tool !== 'string' ||
-            !message.params.tool.startsWith('crossnode_')
+            typeof message.params?.tool !== 'string'
           )
             throw new Error('Tool turn scope mismatch.');
+          if (!message.params.tool.startsWith('crossnode_')) {
+            throw new CrossnodeError(
+              'TOOL_DISABLED',
+              formatNativeToolRedirectMessage(message.params.tool, 'Tool turn scope mismatch.'),
+            );
+          }
           if (message.params.tool === codexTitleTool.name) {
             if (turn.naming !== 'tool' || message.params.threadId !== threadId || !turn.id ||
                 message.params.turnId !== turn.id || message.params.namespace != null)
@@ -1829,7 +1843,10 @@ async function bootCodexRuntime(
           })
         : undefined;
     }
-    developerInstructions = buildDeveloperInstructions(options.nativeControls);
+    developerInstructions = codexDeveloperInstructions({
+      nativeControls: options.nativeControls,
+      swarm: options.swarm,
+    });
     initialPermissions = codexPermissionPlan(options.nativeControls, options.initialMode);
     permissionPlan = initialPermissions;
     effectiveModel = options.model;

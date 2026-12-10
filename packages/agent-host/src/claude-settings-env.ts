@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { NativeConfig } from './profile.ts';
 
 /**
  * Strictly allowlisted non-sensitive network, proxy, CA bundle, and telemetry
@@ -38,6 +39,17 @@ export type ClaudeSettingsSafeEnvKey = (typeof CLAUDE_SETTINGS_SAFE_ENV_KEYS)[nu
 const MAX_SETTINGS_BYTES = 512 * 1024;
 const MAX_ENV_VALUE_LENGTH = 4096;
 
+const CLAUDE_PROXY_URL_KEYS = new Set<string>([
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+]);
+
+const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+
 function safeHomedir(): string | undefined {
   try {
     const dir = os.homedir();
@@ -47,11 +59,21 @@ function safeHomedir(): string | undefined {
   }
 }
 
-function sanitizeSafeEnvValue(value: unknown): string | undefined {
+function sanitizeSafeEnvValue(key: ClaudeSettingsSafeEnvKey, value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  if (value.length > MAX_ENV_VALUE_LENGTH || /[\0\r\n]/.test(value)) return undefined;
+  if (value.length > MAX_ENV_VALUE_LENGTH || /[\x00-\x1f\x7f]/.test(value)) return undefined;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  if (trimmed.length === 0) return undefined;
+  if (CLAUDE_PROXY_URL_KEYS.has(key)) {
+    if (/\s/.test(trimmed)) return undefined;
+    try {
+      const parsed = new URL(trimmed);
+      if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return trimmed;
 }
 
 /**
@@ -95,8 +117,15 @@ function lookupEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefine
   return undefined;
 }
 
-/** Resolve Claude's user `settings.json` path from `CLAUDE_CONFIG_DIR` or home. */
-export function resolveClaudeSettingsPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+/** Resolve Claude's user `settings.json` path from `nativeConfig.config_dir`, `CLAUDE_CONFIG_DIR`, or home. */
+export function resolveClaudeSettingsPath(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { nativeConfig?: NativeConfig },
+): string | undefined {
+  if (options?.nativeConfig?.kind === 'claude') {
+    const configDir = options.nativeConfig.config_dir?.trim();
+    if (configDir) return path.join(configDir, 'settings.json');
+  }
   const explicitDir = lookupEnvValue(env, 'CLAUDE_CONFIG_DIR');
   if (explicitDir) return path.join(explicitDir, 'settings.json');
   const home =
@@ -118,7 +147,7 @@ export function extractSafeClaudeSettingsEnv(parsed: unknown): Record<string, st
   const extracted: Record<string, string> = {};
   for (const key of CLAUDE_SETTINGS_SAFE_ENV_KEYS) {
     if (!Object.hasOwn(rawEnv, key)) continue;
-    const sanitized = sanitizeSafeEnvValue((rawEnv as Record<string, unknown>)[key]);
+    const sanitized = sanitizeSafeEnvValue(key, (rawEnv as Record<string, unknown>)[key]);
     if (sanitized !== undefined) extracted[key] = sanitized;
   }
   return extracted;
@@ -131,9 +160,10 @@ export function extractSafeClaudeSettingsEnv(parsed: unknown): Record<string, st
  */
 export async function readClaudeSettingsSafeEnv(
   env: NodeJS.ProcessEnv = process.env,
+  options?: { nativeConfig?: NativeConfig },
 ): Promise<Record<string, string>> {
   try {
-    const file = resolveClaudeSettingsPath(env);
+    const file = resolveClaudeSettingsPath(env, options);
     if (!file) return {};
     const handle = await fs.open(file, 'r');
     try {
@@ -171,7 +201,7 @@ export function mergeClaudeSettingsSafeEnv(
   const merged: NodeJS.ProcessEnv = { ...targetEnv };
   for (const key of CLAUDE_SETTINGS_SAFE_ENV_KEYS) {
     if (!Object.hasOwn(safeEnv, key)) continue;
-    const sanitized = sanitizeSafeEnvValue(safeEnv[key]);
+    const sanitized = sanitizeSafeEnvValue(key, safeEnv[key]);
     if (sanitized === undefined) continue;
     if (explicitKeysLower.has(key.toLowerCase())) continue;
     for (const existingKey of Object.keys(merged)) {
@@ -191,7 +221,8 @@ export function mergeClaudeSettingsSafeEnv(
 /** Read allowlisted env vars from Claude `settings.json` and merge into `targetEnv`. */
 export async function mergeClaudeSettingsSafeEnvFromDisk(
   targetEnv: NodeJS.ProcessEnv,
+  options?: { nativeConfig?: NativeConfig },
 ): Promise<NodeJS.ProcessEnv> {
-  const safeEnv = await readClaudeSettingsSafeEnv(targetEnv);
+  const safeEnv = await readClaudeSettingsSafeEnv(targetEnv, options);
   return mergeClaudeSettingsSafeEnv(targetEnv, safeEnv);
 }

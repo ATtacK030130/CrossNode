@@ -22,9 +22,17 @@ import type {
   NativeInterjectionResult,
 } from './native-interjection.ts';
 import type { NativeUserInputHandler } from './native-user-input.ts';
+import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import { terminateOwned } from './owned-process.ts';
 import { parseGrokUsageToQuota } from './quota-grok.ts';
-import type { SwarmRuntimeControls } from './swarm-controls.ts';
+import { SUBAGENT_POLICY_OFF_DENY_REASON } from './subagent-policy.ts';
+import {
+  SWARM_UNATTENDED_DENY_MESSAGE,
+  isNativeInteractivePromptTool,
+  isNativeSubagentTool,
+  isNativeSwarmOrchestrationTool,
+  type SwarmRuntimeControls,
+} from './swarm-controls.ts';
 
 type ObjectValue = Record<string, unknown>;
 const record = (value: unknown): value is ObjectValue =>
@@ -238,6 +246,109 @@ function findPermissionOptionByKind(
   return undefined;
 }
 
+export interface GrokPermissionGateInput {
+  toolName: string | null | undefined;
+  isBridge: boolean;
+  activePermission: string;
+  isCompact?: boolean;
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
+  swarm?: SwarmRuntimeControls;
+}
+
+export type GrokPermissionGateDecision =
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | {
+      action: 'deny';
+      reason:
+        | 'READ_ONLY'
+        | 'SWARM_NATIVE_ORCHESTRATION_DENIED'
+        | 'SUBAGENT_POLICY_OFF'
+        | 'SWARM_UNATTENDED';
+      message: string;
+    }
+  | { action: 'delegate' };
+
+/**
+ * Pure permission gate for Grok ACP `session/request_permission` requests.
+ * Priority order:
+ *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
+ *   2. `read_only` / `crossnode_read_only` / `isCompact` -> deny (`READ_ONLY`) with MCP redirect
+ *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
+ *   4. `subagentPolicy === 'off'` or Swarm worker + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
+ *   5. `full_access` -> allow (`FULL_ACCESS`) — checked BEFORE `swarm.unattended`
+ *   6. `swarm.unattended` without `full_access` -> fail-closed deny (`SWARM_UNATTENDED`) with MCP redirect
+ *   7. Otherwise -> delegate to Crossnode's `nativeApproval` handler
+ */
+export function evaluateGrokPermissionGate(
+  input: GrokPermissionGateInput,
+): GrokPermissionGateDecision {
+  if (input.isBridge) {
+    return { action: 'allow', reason: 'CROSSNODE_BRIDGE' };
+  }
+
+  const toolLabel = input.toolName?.trim() || 'grok_tool';
+
+  if (
+    input.isCompact ||
+    input.activePermission === 'read_only' ||
+    input.activePermission === 'crossnode_read_only'
+  ) {
+    return {
+      action: 'deny',
+      reason: 'READ_ONLY',
+      message: formatNativeToolRedirectMessage(
+        toolLabel,
+        'Read-only mode disables native Grok tools; use Crossnode MCP tools instead.',
+      ),
+    };
+  }
+
+  if (input.swarm) {
+    if (isNativeSwarmOrchestrationTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: formatNativeToolRedirectMessage(
+          toolLabel,
+          `Native Grok orchestration tool "${toolLabel}" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.`,
+        ),
+      };
+    }
+    if (input.swarm.unattended && isNativeInteractivePromptTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: SWARM_UNATTENDED_DENY_MESSAGE,
+      };
+    }
+  }
+
+  if (
+    (input.subagentPolicy === 'off' || input.swarm?.role === 'worker') &&
+    isNativeSubagentTool(input.toolName)
+  ) {
+    return {
+      action: 'deny',
+      reason: 'SUBAGENT_POLICY_OFF',
+      message: SUBAGENT_POLICY_OFF_DENY_REASON,
+    };
+  }
+
+  if (input.activePermission === 'full_access') {
+    return { action: 'allow', reason: 'FULL_ACCESS' };
+  }
+
+  if (input.swarm?.unattended) {
+    return {
+      action: 'deny',
+      reason: 'SWARM_UNATTENDED',
+      message: formatNativeToolRedirectMessage(toolLabel, SWARM_UNATTENDED_DENY_MESSAGE),
+    };
+  }
+
+  return { action: 'delegate' };
+}
+
 export async function readGrokSessionTitle(
   sessionId: string,
   cwd: string | undefined,
@@ -318,6 +429,7 @@ async function startGrokProcess(
   let requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   let interruptTimeoutMs = options.interruptTimeoutMs ?? DEFAULT_INTERRUPT_TIMEOUT_MS;
   let maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+  let currentSubagentPolicy = options.subagentPolicy;
 
   const launchArgs = [...(options.executableArgs ?? []), 'agent', '--no-leader', 'stdio'];
   const child = spawn(executable, launchArgs, {
@@ -590,12 +702,13 @@ async function startGrokProcess(
         reply({ outcome: 'cancelled' });
       }
     };
-    const deny = (reason: string) => {
+    const deny = (reason: string, message?: string) => {
       active?.blockedTools.push(nativeToolName);
       emitLifecycle('native_permission_blocked', {
         toolCallId: toolCall.toolCallId ?? null,
         tool: nativeToolName,
         reason,
+        ...(message ? { message } : {}),
       });
       if (denyOpt && validId(denyOpt.optionId)) {
         reply({ outcome: 'selected', optionId: denyOpt.optionId });
@@ -610,41 +723,32 @@ async function startGrokProcess(
       return;
     }
 
-    // 1. Crossnode MCP bridge tools (strictly single-source bound to crossnode__):
-    // RuntimeBridgeGate enforces the authoritative Crossnode grant & policy.
-    if (bridgeToolName) {
-      allow();
-      return;
-    }
-
     const activePermission =
       active?.options.nativeControls?.permission_mode ??
       options.nativeControls?.permission_mode ??
       'default';
+    const activeSubagentPolicy = active?.options.subagentPolicy ?? currentSubagentPolicy;
 
-    // 2. read_only / crossnode_read_only / compact denies all non-bridge native tools unconditionally.
-    if (
-      active?.isCompact ||
-      activePermission === 'read_only' ||
-      activePermission === 'crossnode_read_only'
-    ) {
-      deny('READ_ONLY');
-      return;
-    }
+    const gate = evaluateGrokPermissionGate({
+      toolName: nativeToolName,
+      isBridge: bridgeToolName !== null,
+      activePermission,
+      isCompact: Boolean(active?.isCompact),
+      subagentPolicy: activeSubagentPolicy,
+      swarm: options.swarm,
+    });
 
-    // 3. full_access allows non-bridge native tools via allow_once only (never allow_always).
-    if (activePermission === 'full_access') {
+    if (gate.action === 'allow') {
       allow();
       return;
     }
 
-    // 4. Unattended workers without full_access fail closed before interactive approval.
-    if (options.swarm?.unattended) {
-      deny('APPROVAL_REQUIRED');
+    if (gate.action === 'deny') {
+      deny(gate.reason, gate.message);
       return;
     }
 
-    // 5. Delegate `auto` / `ask` / `default` to Crossnode nativeApproval handler; fail closed if absent.
+    // 7. Delegate `auto` / `ask` / `default` to Crossnode nativeApproval handler; fail closed if absent.
     const approvalHandler = active?.options.nativeApproval ?? options.nativeApproval;
     if (!approvalHandler) {
       deny('APPROVAL_REQUIRED');
@@ -1053,6 +1157,9 @@ async function startGrokProcess(
           await applyConfigOption(effortOption, settings.reasoningEffort, signal);
         }
       }
+      if (settings.subagentPolicy !== undefined) {
+        currentSubagentPolicy = settings.subagentPolicy;
+      }
       return true;
     } finally {
       configuring = false;
@@ -1398,6 +1505,7 @@ async function startGrokProcess(
     activated = true;
     parked = false;
     options = turnOptions;
+    currentSubagentPolicy = turnOptions.subagentPolicy;
     requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     interruptTimeoutMs = options.interruptTimeoutMs ?? DEFAULT_INTERRUPT_TIMEOUT_MS;
     maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;

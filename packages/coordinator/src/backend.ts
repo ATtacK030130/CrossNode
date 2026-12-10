@@ -1105,6 +1105,7 @@ export class Backend {
     });
     this.swarmStore = new SwarmStore(this.db);
     this.swarmService = new SwarmService(this.db, this.swarmStore, {
+      refreshDshConfiguration: (profileId) => this.refreshOwnerDshConfiguration(profileId),
       host: (projectId) => this.requireOpen(projectId),
       profiles: this.agentProfiles,
       sessions: this.sessions,

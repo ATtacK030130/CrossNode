@@ -524,13 +524,13 @@ test('SSH builder keeps loopback binding and host checks; no command concatenati
 
 test('Claude launch spec allows user questions and web research while keeping project tools scoped', () => {
   const spec = claudeLaunchSpec({ mcpConfig: path.resolve('mcp.json') });
-  assert.equal(spec.args[spec.args.indexOf('--tools') + 1], 'AskUserQuestion,WebSearch,WebFetch,TodoWrite');
+  assert.equal(spec.args[spec.args.indexOf('--tools') + 1], 'AskUserQuestion,WebSearch,WebFetch,TodoWrite,ToolSearch');
   assert.deepEqual(
     spec.args.slice(
       spec.args.indexOf('--allowedTools') + 1,
       spec.args.indexOf('--setting-sources'),
     ),
-    ['mcp__crossnode__*', 'TodoWrite', 'WebSearch', 'WebFetch'],
+    ['mcp__crossnode__*', 'TodoWrite', 'ToolSearch', 'WebSearch', 'WebFetch'],
   );
   assert.ok(spec.args.includes('--strict-mcp-config'));
   assert.ok(
