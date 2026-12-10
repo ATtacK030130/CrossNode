@@ -57,7 +57,13 @@ import {
 } from '../lib-store.ts';
 import type { Profile, Project, PresenceState } from '../lib-types.ts';
 import { SoloAgentStrip } from '../ui-solo-agent-strip.tsx';
-import { Button, Dialog, Empty, ErrorNote, Loading, Notice, useAction } from '../ui-kit.tsx';
+import { Button, Dialog, Empty, ErrorNote, Loading, Notice, Pill, useAction } from '../ui-kit.tsx';
+import {
+  classifySwarmSnapshotDelivery,
+  isSwarmCoordinatorUnavailableState,
+  readSwarmMainChatDelivery,
+  type SwarmUiDeliveryStatus,
+} from '../../../contracts/src/swarm-delivery.ts';
 import type { ComposerMention } from '../lib-quote.ts';
 import {
   extractSwarmSlots,
@@ -722,6 +728,50 @@ export function ConversationDetail({
     [profiles, fallbackProfiles.data],
   );
   const swarmAction = useAction();
+  type PendingSwarmSend = {
+    key: string;
+    conversationId: string;
+    swarmId: string;
+    text: string;
+    attachments: ChatAttachment[];
+    attachmentCount: number;
+    at: string;
+    status: SwarmUiDeliveryStatus;
+    seq?: number;
+    targetTurnId?: string;
+    knownTurnIds: string[];
+  };
+  const [pendingSwarmSends, setPendingSwarmSends] = useState<PendingSwarmSend[]>([]);
+  const latestTurnIdsRef = useRef<string[]>([]);
+  const beginPendingSwarmSend = (
+    targetConversationId: string,
+    swarmId: string,
+    text: string,
+    attachmentCount: number,
+    sentAttachments?: ChatAttachment[],
+  ) => {
+    const key = newId('swpending');
+    const knownTurnIds = [...latestTurnIdsRef.current];
+    setPendingSwarmSends((current) => [
+      ...current.filter((item) => item.conversationId === targetConversationId),
+      {
+        key,
+        conversationId: targetConversationId,
+        swarmId,
+        text,
+        attachments: sentAttachments ?? [],
+        attachmentCount,
+        at: new Date().toISOString(),
+        status: 'sending',
+        knownTurnIds,
+      },
+    ]);
+    stayAtBottom.current = true;
+    return { key, knownTurnIds };
+  };
+  const clearPendingSwarmSend = (key: string) => {
+    setPendingSwarmSends((current) => current.filter((item) => item.key !== key));
+  };
   const [swarmStart, setSwarmStart] = useState<{
     text: string;
     slots: SwarmSlotInput[];
@@ -786,6 +836,13 @@ export function ConversationDetail({
     const { slots, mentioned } = extractSwarmSlots(merged.text, availableProfiles, merged.mentions);
     const running = conversationSwarm.swarm;
     if (running && isSwarmOpen(running)) {
+      const idempotencyKey = newId('swsend');
+      const { key: pendingSwarmKey, knownTurnIds } = beginPendingSwarmSend(
+        conv.id,
+        running.id,
+        merged.text,
+        merged.attachmentIds.length,
+      );
       const sent = await swarmAction.run('swarm-send', () =>
         mutate(
           'swarm.send',
@@ -796,15 +853,38 @@ export function ConversationDetail({
             ...(merged.attachmentIds.length
               ? { attachments: merged.attachmentIds.map((artifact_id) => ({ artifact_id })) }
               : {}),
-            idempotency_key: newId('swsend'),
+            idempotency_key: idempotencyKey,
           },
           tr('发给协作编队', 'Message swarm'),
           { project_id: project.id },
         ),
       );
-      if (!sent) return false;
+      if (!sent) {
+        clearPendingSwarmSend(pendingSwarmKey);
+        return false;
+      }
+      const classified = classifySwarmSnapshotDelivery({
+        swarmId: running.id,
+        idempotencyKey,
+        snapshot: sent,
+        knownTurnIds: new Set(knownTurnIds),
+      });
+      setPendingSwarmSends((current) =>
+        current.map((item) =>
+          item.key === pendingSwarmKey
+            ? {
+                ...item,
+                swarmId: classified.swarm_id,
+                status: classified.status,
+                ...(classified.seq !== undefined ? { seq: classified.seq } : {}),
+                ...(classified.turn_id ? { targetTurnId: classified.turn_id } : {}),
+              }
+            : item,
+        ),
+      );
       clearMergedSeats();
       conversationSwarm.reload();
+      reloadSwarmStatus();
       reloadForSwarm();
       openSwarmPanel?.();
       return true;
@@ -1256,10 +1336,116 @@ export function ConversationDetail({
     () => mergeTurns(messages.data ?? [], olderScope === messageScope ? older : []),
     [messages.data, older, olderScope, messageScope],
   );
+  latestTurnIdsRef.current = turns.map((turn) => turn.id);
   useEffect(() => {
     if (pendingSend?.turnId && turns.some((turn) => turn.id === pendingSend.turnId))
       setPendingSend(null);
   }, [turns, pendingSend]);
+  useEffect(() => {
+    if (!pendingSwarmSends.length) return;
+    const snap = swarmStatusSnapshot.data;
+    const coord = snap?.members.find((m) => m.role === 'coordinator' || m.name === 'coordinator');
+    let changed = false;
+    let shouldReloadForSwarm = false;
+    const next: PendingSwarmSend[] = [];
+    for (const item of pendingSwarmSends) {
+      if (item.conversationId !== conversationId) {
+        changed = true;
+        continue;
+      }
+      if (item.status === 'sending') {
+        next.push(item);
+        continue;
+      }
+      if (
+        item.targetTurnId &&
+        item.status !== 'delivered_mid_turn' &&
+        turns.some((turn) => turn.id === item.targetTurnId)
+      ) {
+        changed = true;
+        continue;
+      }
+      const known = new Set(item.knownTurnIds);
+      const snapMatches = snap?.swarm.id === item.swarmId;
+      const coordDeliveredSeq = snapMatches ? coord?.delivered_seq : undefined;
+      const trimmedText = item.text.trim();
+      const seqReady =
+        item.seq === undefined ||
+        coordDeliveredSeq === undefined ||
+        coordDeliveredSeq >= item.seq;
+      const matchedDispatchTurn =
+        item.status !== 'delivered_mid_turn' &&
+        seqReady &&
+        turns.some(
+          (turn) =>
+            !known.has(turn.id) &&
+            turn.swarm?.swarm_id === item.swarmId &&
+            turn.swarm.phase === 'dispatch' &&
+            ((item.seq !== undefined &&
+              coordDeliveredSeq !== undefined &&
+              coordDeliveredSeq >= item.seq) ||
+              (trimmedText.length > 0 &&
+                (turn.text.trim() === trimmedText ||
+                  (trimmedText.length >= 16 && turn.text.includes(trimmedText))))),
+        );
+      if (matchedDispatchTurn) {
+        changed = true;
+        continue;
+      }
+      if (snapMatches && item.status !== 'delivered_mid_turn') {
+        const unavailable =
+          snap.swarm.status !== 'active' ||
+          isSwarmCoordinatorUnavailableState(coord?.member_state);
+        if (unavailable) {
+          if (item.status !== 'coordinator_unavailable') {
+            changed = true;
+            next.push({ ...item, status: 'coordinator_unavailable' });
+            continue;
+          }
+        } else if (
+          coord?.active_session_id &&
+          !known.has(coord.active_session_id) &&
+          item.seq !== undefined &&
+          coord.delivered_seq >= item.seq
+        ) {
+          if (turns.some((turn) => turn.id === coord.active_session_id)) {
+            changed = true;
+            continue;
+          }
+          if (item.status !== 'dispatched' || item.targetTurnId !== coord.active_session_id) {
+            changed = true;
+            shouldReloadForSwarm = true;
+            next.push({
+              ...item,
+              status: 'dispatched',
+              targetTurnId: coord.active_session_id,
+            });
+            continue;
+          }
+        } else if (
+          item.seq !== undefined &&
+          coord &&
+          coord.delivered_seq >= item.seq &&
+          (!coord.active_session_id || known.has(coord.active_session_id))
+        ) {
+          changed = true;
+          next.push({
+            ...item,
+            status: 'delivered_mid_turn',
+            ...(coord.active_session_id ? { targetTurnId: coord.active_session_id } : {}),
+          });
+          continue;
+        } else if (item.status === 'coordinator_unavailable') {
+          changed = true;
+          next.push({ ...item, status: 'queued_on_board' });
+          continue;
+        }
+      }
+      next.push(item);
+    }
+    if (changed) setPendingSwarmSends(next);
+    if (shouldReloadForSwarm) reloadForSwarm();
+  }, [conversationId, turns, swarmStatusSnapshot.data, pendingSwarmSends, reloadForSwarm]);
   // Use Host-computed extension changes (including skipped unready extensions) directly so
   // compaction turns, unstarted failed turns, edit forks, and pagination stay exact.
   const extensionChangesByTurn = useMemo(() => {
@@ -1337,7 +1523,7 @@ export function ConversationDetail({
     // Only a changed list (new or updated turn, older page, first load) moves the bottom
     // here; growth inside a rendered turn is followed by the ResizeObserver below.
     // Running after every render forced a synchronous layout for unrelated state.
-  }, [turns, logReady, messageScope, editing?.id]);
+  }, [turns, logReady, messageScope, editing?.id, pendingSwarmSends.length]);
   // Execution steps, code blocks, changes cards and images grow after this component renders;
   // keep a reader who was at the bottom there as the content or viewport settles.
   useEffect(() => {
@@ -1903,6 +2089,43 @@ export function ConversationDetail({
         if (receiptScopeRef.current !== scope) return;
         acknowledgeMainSend(sent.turn);
         setOptimisticActive(sent.conversation.active_session_id);
+        const swarmDelivery = readSwarmMainChatDelivery(sent);
+        if (swarmDelivery) {
+          const baselineIds = latestTurnIdsRef.current;
+          const retryParams =
+            intent.params && typeof intent.params === 'object'
+              ? (intent.params as { text?: unknown; attachments?: unknown[] })
+              : undefined;
+          const retryText = typeof retryParams?.text === 'string' ? retryParams.text : '';
+          const retryAttachmentCount = Array.isArray(retryParams?.attachments)
+            ? retryParams.attachments.length
+            : 0;
+          const deliveredOnExistingTurn =
+            swarmDelivery.status === 'dispatched' &&
+            Boolean(swarmDelivery.turn_id && baselineIds.includes(swarmDelivery.turn_id));
+          if (swarmDelivery.status !== 'dispatched' || deliveredOnExistingTurn) {
+            const knownIds = new Set(baselineIds);
+            if (sent.turn?.id) knownIds.add(sent.turn.id);
+            setPendingSwarmSends((current) => [
+              ...current.filter((item) => item.conversationId === sent.conversation.id),
+              {
+                key: newId('swretry'),
+                conversationId: sent.conversation.id,
+                swarmId: swarmDelivery.swarm_id,
+                text: retryText,
+                attachments: [],
+                attachmentCount: retryAttachmentCount,
+                at: new Date().toISOString(),
+                status: deliveredOnExistingTurn ? 'delivered_mid_turn' : swarmDelivery.status,
+                ...(swarmDelivery.seq !== undefined ? { seq: swarmDelivery.seq } : {}),
+                ...(swarmDelivery.turn_id ? { targetTurnId: swarmDelivery.turn_id } : {}),
+                knownTurnIds: [...knownIds],
+              },
+            ]);
+          }
+          conversationSwarm.reload();
+          reloadSwarmStatus();
+        }
         refresh();
       } catch (error) {
         if (receiptScopeRef.current !== scope) return;
@@ -2726,6 +2949,7 @@ export function ConversationDetail({
   ): Promise<boolean> => {
     const target = conversationOverride ?? c;
     const id = named?.turnId ?? newId('session');
+    const baselineTurnIds = [...latestTurnIdsRef.current];
     const pendingKey = showPendingMessage(target.id, { turnId: id, calls: named?.calls }, text, attachmentIds.length, sentAttachments);
     // The Host resolves the turn's extensions itself: changes apply from this turn on, and one
     // that is not ready yet is skipped rather than blocking the message.
@@ -2771,6 +2995,41 @@ export function ConversationDetail({
     if (!sent) {
       setPendingSend((current) => (current?.key === pendingKey ? null : current));
       return false;
+    }
+    const swarmDelivery = readSwarmMainChatDelivery(sent);
+    if (swarmDelivery) {
+      const deliveredOnExistingTurn =
+        swarmDelivery.status === 'dispatched' &&
+        Boolean(swarmDelivery.turn_id && baselineTurnIds.includes(swarmDelivery.turn_id));
+      if (swarmDelivery.status === 'dispatched' && !deliveredOnExistingTurn) {
+        if (swarmDelivery.turn_id && swarmDelivery.turn_id !== id) {
+          setPendingSend((current) =>
+            current?.key === pendingKey ? { ...current, turnId: swarmDelivery.turn_id } : current,
+          );
+        }
+      } else {
+        setPendingSend((current) => (current?.key === pendingKey ? null : current));
+        const knownIds = new Set(baselineTurnIds);
+        if (sent.turn?.id) knownIds.add(sent.turn.id);
+        setPendingSwarmSends((current) => [
+          ...current.filter((item) => item.conversationId === target.id),
+          {
+            key: pendingKey,
+            conversationId: target.id,
+            swarmId: swarmDelivery.swarm_id,
+            text,
+            attachments: sentAttachments ?? [],
+            attachmentCount: attachmentIds.length,
+            at: new Date().toISOString(),
+            status: deliveredOnExistingTurn ? 'delivered_mid_turn' : swarmDelivery.status,
+            ...(swarmDelivery.seq !== undefined ? { seq: swarmDelivery.seq } : {}),
+            ...(swarmDelivery.turn_id ? { targetTurnId: swarmDelivery.turn_id } : {}),
+            knownTurnIds: [...knownIds],
+          },
+        ]);
+      }
+      conversationSwarm.reload();
+      reloadSwarmStatus();
     }
     setConfirmedVersion(sent.conversation);
     setOptimisticActive(sent.conversation.active_session_id);
@@ -3073,6 +3332,9 @@ export function ConversationDetail({
     pendingSend.conversationId === c.id &&
     !editing &&
     !turns.some((turn) => turn.id === pendingSend.turnId);
+  const visiblePendingSwarmSends = editing
+    ? []
+    : pendingSwarmSends.filter((item) => item.conversationId === c.id);
   const loadedTurnIds = new Set(turns.map((turn) => turn.id));
   const hasEarlierTurns =
     !end &&
@@ -3491,7 +3753,7 @@ export function ConversationDetail({
             {!messages.data && messages.loading ? null : renderCallBatches(placedCalls.after.get(null))}
             {!messages.data && messages.loading ? (
               <DelayedMessagesLoading label={tr('读取消息', 'Loading messages')} />
-            ) : !visibleTurns.length && editIndex >= 0 ? null : !turns.length && !(calls.data?.calls.length) && !showPendingSend ? (
+            ) : !visibleTurns.length && editIndex >= 0 ? null : !turns.length && !(calls.data?.calls.length) && !showPendingSend && !visiblePendingSwarmSends.length ? (
               <Empty
                 title={tr('准备好了，发出第一条消息', 'Ready for your first message')}
                 seedId={c.agent_profile_id}
@@ -3908,6 +4170,79 @@ export function ConversationDetail({
                 />
               </div>
             ) : null}
+            {visiblePendingSwarmSends.map((item) => {
+              const deliveryTone =
+                item.status === 'coordinator_unavailable'
+                  ? 'bad'
+                  : item.status === 'delivered_mid_turn'
+                    ? 'ended'
+                    : item.status === 'dispatched'
+                      ? 'active'
+                      : 'muted';
+              const deliveryLabel =
+                item.status === 'sending'
+                  ? tr('正在发送给协作编队…', 'Sending to Swarm…')
+                  : item.status === 'dispatched'
+                    ? tr('已派发给协作编队协调者', 'Dispatched to Swarm coordinator')
+                    : item.status === 'delivered_mid_turn'
+                      ? tr('已送达协作编队协调者', 'Delivered to Swarm coordinator')
+                      : item.status === 'coordinator_unavailable'
+                        ? tr('已写入消息板 · 协调者当前不可用', 'Posted to board · Coordinator unavailable')
+                        : tr('已加入协作消息板 · 等待协调者处理', 'Queued on Swarm board · waiting for coordinator');
+              return (
+                <div
+                  key={item.key}
+                  className="chat-turn chat-swarm-pending"
+                  data-pending-swarm-send="1"
+                  data-swarm-delivery={item.status}
+                  aria-busy={item.status === 'sending' || item.status === 'dispatched' ? 'true' : undefined}
+                >
+                  <ChatMessage
+                    role="user"
+                    text={item.text}
+                    agentName={agentName}
+                    provider={c.agent_profile?.provider}
+                    at={clock(item.at)}
+                    slashCommands={nativeControls.data?.slash_commands}
+                    attachments={
+                      item.attachments.length ? (
+                        <MessageAttachments
+                          projectId={project.id}
+                          attachments={item.attachments}
+                        />
+                      ) : undefined
+                    }
+                  >
+                    {!item.attachments.length && item.attachmentCount ? (
+                      <span className="tag msg-tag">
+                        {item.attachmentCount +
+                          tr(
+                            ' 个附件',
+                            item.attachmentCount === 1 ? ' attachment' : ' attachments',
+                          )}
+                      </span>
+                    ) : null}
+                  </ChatMessage>
+                  <div className="chat-swarm-pending-state">
+                    <Pill tone={deliveryTone}>{deliveryLabel}</Pill>
+                    {openSwarmPanel && item.status !== 'sending' ? (
+                      <Button small variant="quiet" onClick={() => openSwarmPanel()}>
+                        {tr('查看编队', 'Open Swarm')}
+                      </Button>
+                    ) : null}
+                    {item.status === 'coordinator_unavailable' || item.status === 'delivered_mid_turn' ? (
+                      <Button
+                        small
+                        variant="quiet"
+                        onClick={() => clearPendingSwarmSend(item.key)}
+                      >
+                        {tr('收起', 'Dismiss')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
             {renderInterjections(
               tailOrphanInterjections(settledTranscriptInterjections, tailOrphanWindow),
             )}
@@ -4677,11 +5012,20 @@ export function ConversationDetail({
                   if (mainBlocked) return false;
                   if (toSwarm) {
                     swarmAction.clear();
+                    const swarmId = conversationSwarm.swarm!.id;
+                    const idempotencyKey = newId('swsend');
+                    const { key: pendingSwarmKey, knownTurnIds } = beginPendingSwarmSend(
+                      c.id,
+                      swarmId,
+                      text,
+                      attachmentIds.length,
+                      sentAttachments,
+                    );
                     const sent = await swarmAction.run('swarm-send', () =>
                       mutate(
                         'swarm.send',
                         {
-                          swarm_id: conversationSwarm.swarm!.id,
+                          swarm_id: swarmId,
                           text,
                           authorized_slots: swarmSlots!,
                           ...(attachmentIds.length
@@ -4690,14 +5034,37 @@ export function ConversationDetail({
                           from_main_chat: true,
                           ...(active && !attachmentIds.length ? { priority: 'urgent' as const } : {}),
                           ...(!active ? { await_dispatch: true } : {}),
-                          idempotency_key: newId('swsend'),
+                          idempotency_key: idempotencyKey,
                         },
                         tr('发给协作编队', 'Message swarm'),
                         { project_id: project.id },
                       ),
                     );
-                    if (!sent) return false;
+                    if (!sent) {
+                      clearPendingSwarmSend(pendingSwarmKey);
+                      return false;
+                    }
+                    const classified = classifySwarmSnapshotDelivery({
+                      swarmId,
+                      idempotencyKey,
+                      snapshot: sent,
+                      knownTurnIds: new Set(knownTurnIds),
+                    });
+                    setPendingSwarmSends((current) =>
+                      current.map((item) =>
+                        item.key === pendingSwarmKey
+                          ? {
+                              ...item,
+                              swarmId: classified.swarm_id,
+                              status: classified.status,
+                              ...(classified.seq !== undefined ? { seq: classified.seq } : {}),
+                              ...(classified.turn_id ? { targetTurnId: classified.turn_id } : {}),
+                            }
+                          : item,
+                      ),
+                    );
                     conversationSwarm.reload();
+                    reloadSwarmStatus();
                     reloadForSwarm();
                     stayAtBottom.current = true;
                     return true;

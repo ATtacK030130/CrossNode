@@ -1795,3 +1795,11 @@
   color: var(--ink);
   transform: translateX(2px);
 }
+.chat-swarm-pending-state {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}

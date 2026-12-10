@@ -1,16 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeSwarmBoardOlderPageQuery,
+  effectiveWorkstreamStatus,
   extractSwarmSlots,
   isCoordinatorCalmStandby,
   isSwarmActiveForMainChat,
   isSwarmOpen,
   mergeCallSeatsIntoSwarmInput,
+  mergeSwarmBoardMessages,
   parseSwarmBoardBodyPrefix,
   pickConversationSwarm,
   resolveTurnSentMentions,
   shouldHideSwarmUserBubble,
+  sortSwarmBoardMessagesNewestFirst,
   splitTextWithSentMentions,
+  summarizeSwarmWorkstreams,
   swarmSlotCandidates,
   turnSwarmMeta,
   type SentMentionInfo,
@@ -92,9 +97,31 @@ test('e-mail addresses and archived agents are not authorized', () => {
   assert.deepEqual(extractSwarmSlots('没有提到任何人', profiles).slots, []);
 });
 
-test('the same @ mention twice authorizes the agent once', () => {
-  const { slots } = extractSwarmSlots('@Codex 写测试，写完让 @Codex 再跑一遍', profiles);
-  assert.deepEqual(slots.map((s) => s.agent_profile_id), ['p_codex']);
+test('repeated plain and structured @ mentions authorize one reusable slot per configuration', () => {
+  const plainTwo = extractSwarmSlots('@Codex 写测试，写完让 @Codex 再跑一遍', profiles);
+  assert.deepEqual(plainTwo.slots.map((s) => s.agent_profile_id), ['p_codex']);
+  assert.equal(plainTwo.slots[0]?.max_instances, 1);
+
+  const structuredThree = extractSwarmSlots(
+    '@Codex @Codex @Codex 并行拆分三个模块',
+    profiles,
+    [
+      { profileId: 'p_codex', model: 'gpt-5.4', effort: 'high' },
+      { profileId: 'p_codex', model: 'gpt-5.4', effort: 'high' },
+      { profileId: 'p_codex', model: 'gpt-5.4', effort: 'high' },
+    ],
+  );
+  assert.equal(structuredThree.slots.length, 1);
+  assert.equal(structuredThree.slots[0]?.max_instances, 1);
+  assert.equal(structuredThree.slots[0]?.reasoning_effort, 'high');
+
+  const mixedTwelve = extractSwarmSlots(
+    Array.from({ length: 12 }, () => '@Codex').join(' '),
+    profiles,
+    Array.from({ length: 10 }, () => ({ profileId: 'p_codex', model: 'gpt-5.4', effort: null })),
+  );
+  assert.equal(mixedTwelve.slots.length, 1);
+  assert.equal(mixedTwelve.slots[0]?.max_instances, 1);
 });
 
 const codexMention = mentionQuoteItem('m1', { profileId: 'p_codex', provider: 'codex', name: 'Codex' });
@@ -707,5 +734,183 @@ test('isCoordinatorCalmStandby distinguishes completed standby from genuine deci
       members: [coord, { role: 'worker', member_state: 'failed', runtime_state: 'cold' }],
     }),
     false,
+  );
+});
+
+test('sortSwarmBoardMessagesNewestFirst sorts descending by seq without mutating input', () => {
+  const input = [
+    { seq: 3, body: 'third' },
+    { seq: 1, body: 'first' },
+    { seq: 5, body: 'fifth' },
+    { seq: 2, body: 'second' },
+  ];
+  const snapshot = input.map((m) => m.seq);
+
+  const sorted = sortSwarmBoardMessagesNewestFirst(input);
+
+  assert.deepEqual(
+    sorted.map((m) => m.seq),
+    [5, 3, 2, 1],
+  );
+  assert.deepEqual(
+    input.map((m) => m.seq),
+    snapshot,
+  );
+  assert.notEqual(sorted, input);
+});
+
+test('computeSwarmBoardOlderPageQuery walks contiguous preceding pages down to seq #1', () => {
+  assert.deepEqual(computeSwarmBoardOlderPageQuery(121, 50), {
+    from_seq: 71,
+    to_seq: 120,
+    limit: 50,
+  });
+  assert.deepEqual(computeSwarmBoardOlderPageQuery(71, 50), {
+    from_seq: 21,
+    to_seq: 70,
+    limit: 50,
+  });
+  assert.deepEqual(computeSwarmBoardOlderPageQuery(21, 50), {
+    from_seq: 1,
+    to_seq: 20,
+    limit: 50,
+  });
+  assert.equal(computeSwarmBoardOlderPageQuery(1, 50), null);
+  assert.equal(computeSwarmBoardOlderPageQuery(0, 50), null);
+});
+
+test('mergeSwarmBoardMessages retains slid-out messages, prefers incoming on collision, and sorts ascending', () => {
+  const previousWindow = [
+    { seq: 21, body: 'slid-out-21' },
+    { seq: 22, body: 'slid-out-22' },
+    { seq: 23, body: 'old-23' },
+  ];
+  const newerSnapshot = [
+    { seq: 24, body: 'new-24' },
+    { seq: 23, body: 'updated-23' },
+    { seq: 25, body: 'new-25' },
+  ];
+
+  const merged = mergeSwarmBoardMessages(previousWindow, newerSnapshot);
+
+  assert.deepEqual(merged, [
+    { seq: 21, body: 'slid-out-21' },
+    { seq: 22, body: 'slid-out-22' },
+    { seq: 23, body: 'updated-23' },
+    { seq: 24, body: 'new-24' },
+    { seq: 25, body: 'new-25' },
+  ]);
+});
+
+test('effectiveWorkstreamStatus derives live status from owner state without overriding waiting or terminal statuses', () => {
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'failed' }), 'failed');
+  assert.equal(effectiveWorkstreamStatus({ status: 'review' }, { member_state: 'failed' }), 'failed');
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'stopped' }), 'stopped');
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'killed' }), 'stopped');
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'killing' }), 'stopped');
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'unknown' }), 'blocked');
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'waiting_for_user' }), 'blocked');
+  // Normal waiting is NOT overridden to blocked.
+  assert.equal(effectiveWorkstreamStatus({ status: 'in_progress' }, { member_state: 'waiting' }), 'in_progress');
+  assert.equal(effectiveWorkstreamStatus({ status: 'review' }, { member_state: 'waiting' }), 'review');
+  // Terminal statuses stay terminal even if owner later fails or stops.
+  assert.equal(effectiveWorkstreamStatus({ status: 'completed' }, { member_state: 'failed' }), 'completed');
+  assert.equal(effectiveWorkstreamStatus({ status: 'verified' }, { member_state: 'stopped' }), 'verified');
+  assert.equal(effectiveWorkstreamStatus({ status: 'landed' }, { member_state: 'killed' }), 'landed');
+  assert.equal(effectiveWorkstreamStatus({ status: 'cancelled' }, { member_state: 'failed' }), 'cancelled');
+  // Pending workstreams are not overridden by owner state.
+  assert.equal(effectiveWorkstreamStatus({ status: 'pending' }, { member_state: 'failed' }), 'pending');
+});
+
+test('summarizeSwarmWorkstreams produces single-source-of-truth counts across failed, stopped, waiting, done, and mixed swarms', () => {
+  const members = [
+    { name: 'w-fail', member_state: 'failed' },
+    { name: 'w-stop', member_state: 'stopped' },
+    { name: 'w-unk', member_state: 'unknown' },
+    { name: 'w-ask', member_state: 'waiting_for_user' },
+    { name: 'w-wait', member_state: 'waiting' },
+    { name: 'w-work', member_state: 'working' },
+  ];
+
+  // Single failed owner -> failed (attention = 1)
+  const failedSummary = summarizeSwarmWorkstreams(
+    [{ id: '1', status: 'in_progress' as const, owner: 'w-fail' }],
+    members,
+  );
+  assert.equal(failedSummary.items[0]?.effectiveStatus, 'failed');
+  assert.equal(failedSummary.attention, 1);
+  assert.equal(failedSummary.active, 0);
+
+  // Stopped owner -> stopped
+  const stoppedSummary = summarizeSwarmWorkstreams(
+    [{ id: '2', status: 'in_progress' as const, owner: 'w-stop' }],
+    members,
+  );
+  assert.equal(stoppedSummary.items[0]?.effectiveStatus, 'stopped');
+  assert.equal(stoppedSummary.stopped, 1);
+  assert.equal(stoppedSummary.attention, 0);
+
+  // Unknown & waiting_for_user owners -> blocked (attention)
+  const blockedSummary = summarizeSwarmWorkstreams(
+    [
+      { id: '3', status: 'in_progress' as const, owner: 'w-unk' },
+      { id: '4', status: 'in_progress' as const, owner: 'w-ask' },
+    ],
+    members,
+  );
+  assert.deepEqual(
+    blockedSummary.items.map((item) => item.effectiveStatus),
+    ['blocked', 'blocked'],
+  );
+  assert.equal(blockedSummary.attention, 2);
+
+  // Normal waiting owner -> remains in_progress (active = 1, NOT blocked)
+  const waitingSummary = summarizeSwarmWorkstreams(
+    [{ id: '5', status: 'in_progress' as const, owner: 'w-wait' }],
+    members,
+  );
+  assert.equal(waitingSummary.items[0]?.effectiveStatus, 'in_progress');
+  assert.equal(waitingSummary.active, 1);
+  assert.equal(waitingSummary.attention, 0);
+
+  // Completed / verified / landed stay finished even when owner stopped/failed
+  const doneSummary = summarizeSwarmWorkstreams(
+    [
+      { id: '6', status: 'completed' as const, owner: 'w-fail' },
+      { id: '7', status: 'verified' as const, owner: 'w-stop' },
+      { id: '8', status: 'landed' as const, owner: 'w-fail' },
+    ],
+    members,
+  );
+  assert.equal(doneSummary.done, 3);
+  assert.equal(doneSummary.attention, 0);
+  assert.equal(doneSummary.stopped, 0);
+  assert.equal(doneSummary.items.every((item) => item.finished), true);
+
+  // Mixed swarm: 1 failed workstream + 1 active workstream
+  const mixedSummary = summarizeSwarmWorkstreams(
+    [
+      { id: '9', status: 'in_progress' as const, owner: 'w-fail' },
+      { id: '10', status: 'in_progress' as const, owner: 'w-work' },
+    ],
+    members,
+  );
+  assert.deepEqual(
+    {
+      total: mixedSummary.total,
+      done: mixedSummary.done,
+      active: mixedSummary.active,
+      attention: mixedSummary.attention,
+      stopped: mixedSummary.stopped,
+      pending: mixedSummary.pending,
+    },
+    {
+      total: 2,
+      done: 0,
+      active: 1,
+      attention: 1,
+      stopped: 0,
+      pending: 0,
+    },
   );
 });

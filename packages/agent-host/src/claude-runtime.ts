@@ -4,6 +4,7 @@ import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { randomUUID } from 'node:crypto';
 import { NativeLineBuffer } from './native-line-buffer.ts';
 import { assertClaudeExecutionPermission, claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls, type ClaudeNativePermissionMode } from './claude.ts';
+import { claudeArgsDisableUserSettings, mergeClaudeSettingsSafeEnvFromDisk } from './claude-settings-env.ts';
 import type { NativeControls } from './native-controls.ts';
 import { normalizeNativeQuestions, nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
 import { normalizeClaudeElicitation, type NativeElicitationHandler } from './native-elicitation.ts';
@@ -210,18 +211,23 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   options.progress?.('starting_cli');
   options.signal?.throwIfAborted();
   if(nativeFork)await assertClaudeNativeForkSource(nativeFork,options.signal);
-  const launchEnvironment = { ...environment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: environment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
+  const launchArgs = [...(options.executableArgs ?? []), ...spec.args];
+  const effectiveEnvironment = claudeArgsDisableUserSettings(launchArgs)
+    ? await mergeClaudeSettingsSafeEnvFromDisk(environment)
+    : environment;
+  options.signal?.throwIfAborted();
+  const launchEnvironment = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
     // Print mode hides the checklist tools by default (verified on CLI 2.1.311). TodoWrite sends
     // the whole list on every update, which the workbench shows as the agent's plan; the Task*
     // tools that replace it when tasks are enabled only send increments.
-    CLAUDE_CODE_ENABLE_TODO_TOOLS: environment.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? '1',
-    CLAUDE_CODE_ENABLE_TASKS: environment.CLAUDE_CODE_ENABLE_TASKS ?? '0',
+    CLAUDE_CODE_ENABLE_TODO_TOOLS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? '1',
+    CLAUDE_CODE_ENABLE_TASKS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TASKS ?? '0',
     // Align direct CLI sessions with @anthropic-ai/claude-agent-sdk (which defaults
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
-    CLAUDE_CODE_ENTRYPOINT: environment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
+    CLAUDE_CODE_ENTRYPOINT: effectiveEnvironment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
   const child:ClaudeRuntimeTransport = transportFactory ? await transportFactory({executable:resolved.executable,
-    args:[...(options.executableArgs??[]),...spec.args],cwd:options.cwd,env:launchEnvironment}) : spawn(resolved.executable, [...(options.executableArgs ?? []), ...spec.args], {
+    args:launchArgs,cwd:options.cwd,env:launchEnvironment}) : spawn(resolved.executable, launchArgs, {
     cwd: options.cwd,
     // Ask recent CLIs for a safe machine-readable refusal instead of relying on
     // stderr or waiting for process teardown. Older CLIs ignore this setting.
@@ -1186,6 +1192,20 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       }
       if (subagents.running || (turn.nativeState !== undefined && turn.nativeState !== 'idle')) { turn.pendingResult = value; return; }
       await finishResult(turn, value);
+      return;
+    }
+    if (value.type === 'system' && value.subtype === 'api_retry' && !value.parent_tool_use_id && !value.agent_id) {
+      const retry: Record<string, number | string | null> = {};
+      if (Number.isSafeInteger(value.attempt) && value.attempt >= 0) retry.attempt = value.attempt;
+      if (Number.isSafeInteger(value.max_retries) && value.max_retries >= 0) retry.max_retries = value.max_retries;
+      if (typeof value.retry_delay_ms === 'number' && Number.isFinite(value.retry_delay_ms) && value.retry_delay_ms >= 0)
+        retry.retry_delay_ms = Math.round(value.retry_delay_ms);
+      if (value.error_status === null || (Number.isSafeInteger(value.error_status) && value.error_status >= 100 && value.error_status <= 599))
+        retry.error_status = value.error_status;
+      if (typeof value.error === 'string' && value.error.length > 0 && value.error.length <= 64 && /^[a-z0-9_]+$/i.test(value.error))
+        retry.error = value.error;
+      emit({ method: 'crossnode/runtimeProgress', params: { phase: 'waiting_model', provider: 'claude', api_retry: retry } }, turn);
+      emit(value, turn);
       return;
     }
     // Historical messages replayed by --resume before the current input receipt do not

@@ -38,6 +38,7 @@ import {
   requestErrorOutcome,
   recordRequestOutcome,
 } from '../../contracts/src/request-outcome.ts';
+import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 
 export async function dispatchManagementProcedure(
   backend: Backend,
@@ -928,7 +929,7 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     if (backend.conversationPermissionChanges.has(p.conversation_id))
       fail('BUSY', 'Wait for the permission change to finish before sending.');
-    if (backend.conversationForksInFlight.has(p.conversation_id))
+    if (backend.conversationForksInFlight?.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     await backend.refreshOwnerConversationConfiguration(p);
     // Option A: Route normal main-chat follow-ups into an open (active / needs_attention)
@@ -956,29 +957,40 @@ export async function dispatchManagementProcedure(
       if (!convRow) fail('NOT_FOUND', 'Conversation not found.');
       if (convRow.deleted_at) fail('CONVERSATION_DELETED', '此会话已删除。');
       if (convRow.archived_at) fail('CONVERSATION_ARCHIVED', '此会话已归档，请取消归档后继续。');
-      await backend.swarmService.ownerInvoke('swarm.send', {
+      const swarmIdempotencyKey = 'main_send_' + p.idempotency_key;
+      const swarmResult = await backend.swarmService.ownerInvoke('swarm.send', {
         swarm_id: openSwarm.id,
         text: typeof p.text === 'string' ? p.text : '',
         attachments: hasAttachments ? p.attachments : [],
         from_main_chat: true,
         preferred_session_id: p.id,
         await_dispatch: true,
-        idempotency_key: 'main_send_' + p.idempotency_key,
+        idempotency_key: swarmIdempotencyKey,
       });
-      const hasPreferredTurn = Boolean(
-        backend.db
-          .prepare('SELECT 1 FROM conversation_turns WHERE id=? AND conversation_id=?')
-          .get(p.id, p.conversation_id),
-      );
-      const turnId = hasPreferredTurn
-        ? p.id
-        : backend.conversations.activePathLastTurnId(p.conversation_id);
+      const hasTurnRow = (candidateTurnId: string) =>
+        Boolean(
+          backend.db
+            .prepare('SELECT 1 FROM conversation_turns WHERE id=? AND conversation_id=?')
+            .get(candidateTurnId, p.conversation_id),
+        );
+      const hasPreferredTurn = hasTurnRow(p.id);
+      const swarmDelivery = resolveSwarmMainChatDelivery({
+        swarmId: openSwarm.id,
+        idempotencyKey: swarmIdempotencyKey,
+        preferredTurnId: p.id,
+        hasPreferredTurn,
+        swarmResult,
+        hasTurnRow,
+      });
+      const turnId =
+        swarmDelivery.turn_id ?? backend.conversations.activePathLastTurnId(p.conversation_id);
       if (!turnId) {
         fail('BUSY', 'Swarm coordinator could not accept the follow-up message right now.');
       }
       return {
         conversation: backend.conversations.get(p.conversation_id),
         turn: backend.conversations.getTurn(turnId),
+        swarm_delivery: swarmDelivery,
       };
     }
     let lazyWorktree: { host: Awaited<ReturnType<Backend['open']>>; id: string; projectId: string } | undefined;

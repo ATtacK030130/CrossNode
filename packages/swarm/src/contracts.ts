@@ -28,7 +28,7 @@ export const SWARM_DELTA_MAX_CHARS = 16_000;
 export const SWARM_DELTA_MAX_POSTS = 20;
 export const SWARM_DELTA_KEEP_RECENT_POSTS = 5;
 export const SWARM_DEFAULT_MAX_ACTIVE_WORKERS = 6;
-export const SWARM_MAX_AUTHORIZED_SLOT_INSTANCES = 8;
+export const SWARM_SOFT_ROSTER_WORKER_LIMIT = 16;
 export const SWARM_DEFAULT_PAIR_HARD_CAP = 28;
 export const SWARM_TEXT_ONLY_SOFT_WARN_HOP = 7;
 export const SWARM_TEXT_ONLY_HARD_PAUSE_HOP = 9;
@@ -216,7 +216,8 @@ export const authorizedSlotInputSchema = z
     node_id: id,
     model: z.string().trim().min(1).max(200).nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
-    max_instances: z.number().int().min(1).max(SWARM_MAX_AUTHORIZED_SLOT_INSTANCES).default(1),
+    // Legacy input; a positive value authorizes the slot without limiting spawns.
+    max_instances: z.number().int().min(1).default(1),
     display_label: z.string().trim().min(1).max(200),
   })
   .strict();
@@ -601,7 +602,9 @@ export interface SwarmAuthorizedSlotRecord {
   node_id: string;
   model: string | null;
   reasoning_effort: string | null;
+  /** Legacy field: positive means authorized; zero means retired. Not a quota. */
   max_instances: number;
+  /** Total workers spawned from this slot, for audit only. */
   spawned_count: number;
   display_label: string;
   created_at: string;
@@ -753,6 +756,13 @@ export const swarmOwnerProcedures = {
       swarm_id: id,
       target_name: swarmMemberNameSchema,
       reason: z.string().trim().min(1).max(2000).default('Cancelled by owner.'),
+      idempotency_key: id,
+    })
+    .strict(),
+  'swarm.member_retry': z
+    .object({
+      swarm_id: id,
+      target_name: swarmMemberNameSchema,
       idempotency_key: id,
     })
     .strict(),

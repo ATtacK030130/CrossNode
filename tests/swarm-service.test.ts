@@ -146,6 +146,48 @@ function createMockHarness() {
   };
 }
 
+test('swarm_spawn admits a roster above six and only warns above sixteen enrolled workers', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+  const { swarm: { id: swarmId } } = await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_main',
+    prompt: 'Verify roster capacity',
+    permission_ceiling: 'read_only',
+    idempotency_key: 'start_roster',
+  }) as { swarm: { id: string } };
+  await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+  const grant = h.getGrant(h.dispatched[0]!.grant_id);
+  const spawn = (name: string, n: number) => h.service.invoke(grant, 'swarm_spawn', {
+    idempotency_key: `spawn_${name}`,
+    name,
+    brief: 'Review a slice',
+    permission: 'read_only',
+    workspace: 'inherit',
+    n,
+  });
+
+  assert.equal((await spawn('batch-a', 8)).soft_warning, undefined);
+  assert.equal((await spawn('batch-b', 8)).soft_warning, undefined);
+  h.store.updateMemberState(swarmId, 'batch-a-1', { member_state: 'failed' });
+  h.store.updateMemberState(swarmId, 'batch-a-2', { member_state: 'stopped' });
+  h.store.killMember(swarmId, SWARM_COORDINATOR_NAME, 'batch-a-3', {
+    idempotency_key: 'remove_one',
+    worktree_action: 'keep_branch',
+  });
+  h.store.updateMemberState(swarmId, 'batch-a-4', { member_state: 'waiting' });
+
+  assert.equal((await spawn('batch-c', 3)).soft_warning, undefined, 'failed, stopped, and killed do not count');
+  const over = await spawn('extra-worker', 1);
+  assert.equal((over.members as unknown[]).length, 1);
+  assert.match(String(over.soft_warning), /17 enrolled workers \(soft limit: 16\).*idle workers/);
+  assert.equal(h.store.countEnrolledWorkers(swarmId), 17);
+  assert.equal(h.store.getMember(swarmId, 'batch-a-4').member_state, 'waiting');
+});
+
 test('SwarmService end-to-end: independent grant identity, zero spoofing, piggyback delta, silent fallback, and DSH model switch', async (t) => {
   const h = createMockHarness();
   t.after(async () => {

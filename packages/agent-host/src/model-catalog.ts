@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { agentProfileSchema } from './profile.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
 import { agentEnvironment } from './runtime-settings.ts';
+import { mergeClaudeSettingsSafeEnvFromDisk } from './claude-settings-env.ts';
 import { nativeCodexArguments, readDshProviderCatalogue } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { terminateOwned } from './owned-process.ts';
@@ -366,10 +367,12 @@ export async function readLocalModelCatalog(
       '{"disableAllHooks":true}',
     );
   if (profile.provider === 'dsh') args.push('--dump-config');
+  const effectiveEnv =
+    profile.provider === 'claude' ? await mergeClaudeSettingsSafeEnvFromDisk(env) : env;
   const yaml = profile.provider === 'dsh' ? await import('yaml') : undefined;
   return new Promise((resolve) => {
     const child = spawn(profile.executable!, args, {
-      env,
+      env: effectiveEnv,
       cwd: os.tmpdir(),
       shell: false,
       windowsHide: true,

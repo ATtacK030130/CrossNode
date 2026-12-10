@@ -35,6 +35,7 @@ import type { Sessions } from './sessions.ts';
 import type { Workspaces } from './workspaces.ts';
 import {
   SWARM_COORDINATOR_NAME,
+  SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_WATCHDOG_DEFAULT_INTERVAL_MS,
   SwarmBoardRouter,
   SwarmQuotaCooldownTracker,
@@ -118,6 +119,15 @@ const NON_RESUMABLE_ERRORS = new Set([
   'NODE_CONFIG_CHANGED',
   'SCOPE_DENIED',
   'STATE_UNKNOWN',
+  'NATIVE_SESSION_MISMATCH',
+  'NATIVE_SESSION_UNCONFIRMED',
+]);
+
+// Subset of NON_RESUMABLE_ERRORS that specifically indicates the retained native
+// session itself cannot be resumed (as opposed to policy/scope/config mismatches).
+const UNRESUMABLE_NATIVE_SESSION_ERRORS = new Set([
+  'NATIVE_SESSION_MISMATCH',
+  'NATIVE_SESSION_UNCONFIRMED',
 ]);
 
 export interface SwarmTurnSettlement {
@@ -505,6 +515,10 @@ export class SwarmService {
   private mainAttachedSessions = new Set<string>();
   private shuttingDownSwarms = new Set<string>();
   private deferredUncountedWakes = new Set<string>();
+  private resumedSessions = new Set<string>();
+  private coldFallbackAttempted = new Set<string>();
+  private targetedRetryAllowed = new Set<string>();
+  private busyRetryCount = new Map<string, number>();
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private nowMs: () => number;
   private closed = false;
@@ -663,6 +677,28 @@ export class SwarmService {
     return true;
   }
 
+  private nextTransientBusyRetryDelayMs(
+    swarmId: string,
+    key: string,
+    errObj: { code: string; message: string },
+  ): number | null {
+    if (errObj.code !== 'BUSY' || this.closed) return null;
+    try {
+      const swarm = this.store.getSwarm(swarmId);
+      if (swarm.status !== 'active' && swarm.status !== 'needs_attention') return null;
+    } catch {
+      return null;
+    }
+    const attempts = (this.busyRetryCount.get(key) ?? 0) + 1;
+    if (attempts > 5) {
+      this.busyRetryCount.delete(key);
+      return null;
+    }
+    this.busyRetryCount.set(key, attempts);
+    const delays = [1500, 3000, 5000, 5000, 5000];
+    return delays[attempts - 1] ?? 5000;
+  }
+
   private memberKey(swarmId: string, memberName: string): string {
     return swarmId + ':' + memberName;
   }
@@ -742,7 +778,11 @@ export class SwarmService {
       has_unlanded_changes: hasUnlanded,
     });
     this.clearWakeTimer(swarm.id, target.name);
-    this.pendingTransfer.delete(this.memberKey(swarm.id, target.name));
+    const targetKey = this.memberKey(swarm.id, target.name);
+    this.pendingTransfer.delete(targetKey);
+    this.coldFallbackAttempted.delete(targetKey);
+    this.targetedRetryAllowed.delete(targetKey);
+    this.busyRetryCount.delete(targetKey);
     if (target.active_session_id) {
       this.cancelActiveSessionQuietly(swarm.project_id, target);
     }
@@ -817,6 +857,9 @@ export class SwarmService {
     this.wakeOrigin.delete(key);
     this.pendingWatchdogNudge.delete(key);
     this.deferredUncountedWakes.delete(key);
+    this.coldFallbackAttempted.delete(key);
+    this.targetedRetryAllowed.delete(key);
+    this.busyRetryCount.delete(key);
     const cancelled = target.active_session_id
       ? this.cancelActiveSessionQuietly(swarm.project_id, target)
       : false;
@@ -2156,16 +2199,17 @@ export class SwarmService {
           paused_loop_edges: snap.active_loop_edges.filter((edge) => edge.paused),
           authorized_slots:
             member.depth === 0
-              ? snap.authorized_slots.map((slot) => ({
-                  slot_id: slot.slot_id,
-                  provider: slot.provider,
-                  node_id: slot.node_id,
-                  model: slot.model,
-                  reasoning_effort: slot.reasoning_effort,
-                  max_instances: slot.max_instances,
-                  spawned_count: slot.spawned_count,
-                  display_label: slot.display_label,
-                }))
+              ? snap.authorized_slots
+                  .filter((slot) => slot.max_instances > 0)
+                  .map((slot) => ({
+                    slot_id: slot.slot_id,
+                    provider: slot.provider,
+                    node_id: slot.node_id,
+                    model: slot.model,
+                    reasoning_effort: slot.reasoning_effort,
+                    spawned_count: slot.spawned_count,
+                    display_label: slot.display_label,
+                  }))
               : [],
         };
         break;
@@ -2740,8 +2784,12 @@ export class SwarmService {
             context_transfer: contextTransfer,
           });
         }
+        const enrolledWorkers = this.store.countEnrolledWorkers(swarm.id);
         data = {
           replayed: spawned.replayed,
+          ...(enrolledWorkers > SWARM_SOFT_ROSTER_WORKER_LIMIT
+            ? { soft_warning: `Swarm has ${enrolledWorkers} enrolled workers (soft limit: ${SWARM_SOFT_ROSTER_WORKER_LIMIT}). Consider removing idle workers you no longer need.` }
+            : {}),
           context_transfer: contextTransfer,
           ...(degradeReason ? { degrade_reason: degradeReason } : {}),
           ...(forkAnchorSessionId ? { fork_anchor_session_id: forkAnchorSessionId } : {}),
@@ -3194,6 +3242,7 @@ export class SwarmService {
           const swarm = this.store.pauseSwarm(input.swarm_id, input.reason);
           for (const member of this.store.listMembers(swarm.id)) {
             this.clearWakeTimer(swarm.id, member.name);
+            this.targetedRetryAllowed.delete(this.memberKey(swarm.id, member.name));
           }
           this.emit('swarm.paused', {
             swarm_id: swarm.id,
@@ -3549,6 +3598,93 @@ export class SwarmService {
           };
         }
 
+        case 'swarm.member_retry': {
+          const input = swarmOwnerProcedures['swarm.member_retry'].parse(params);
+          const swarm = this.store.getSwarm(input.swarm_id);
+          const member = this.store.getMember(swarm.id, input.target_name);
+          if (
+            swarm.status === 'completed' ||
+            swarm.status === 'cancelled' ||
+            swarm.status === 'shutdown'
+          ) {
+            fail('SWARM_CLOSED', `Swarm "${swarm.id}" is already ${swarm.status}.`);
+          }
+          if (swarm.status === 'paused') {
+            return {
+              target_name: member.name,
+              queued: false,
+              reason: 'swarm_paused',
+              snapshot: this.store.snapshot(swarm.id),
+            };
+          }
+          const key = this.memberKey(swarm.id, member.name);
+          const trackedActive = [...this.activeSessionToMember.values()].some(
+            (entry) => entry.swarmId === swarm.id && entry.memberName === member.name,
+          );
+          if (
+            member.member_state === 'working' ||
+            member.member_state === 'spawning' ||
+            member.member_state === 'queued' ||
+            member.runtime_state === 'reconnecting' ||
+            member.active_session_id !== null ||
+            this.inFlightTurns.has(key) ||
+            trackedActive
+          ) {
+            return {
+              target_name: member.name,
+              queued: false,
+              reason: 'already_active',
+              snapshot: this.store.snapshot(swarm.id),
+            };
+          }
+          if (member.member_state !== 'failed') {
+            return {
+              target_name: member.name,
+              queued: false,
+              reason: 'member_not_failed',
+              snapshot: this.store.snapshot(swarm.id),
+            };
+          }
+          if (member.pending_wake_seq <= member.acked_seq) {
+            return {
+              target_name: member.name,
+              queued: false,
+              reason: 'no_pending_task',
+              snapshot: this.store.snapshot(swarm.id),
+            };
+          }
+          const currentSnapshot = this.store.snapshot(swarm.id);
+          if (currentSnapshot.budget.exhausted) {
+            return {
+              target_name: member.name,
+              queued: false,
+              reason: 'budget_exhausted',
+              snapshot: currentSnapshot,
+            };
+          }
+          this.updateMemberStateAndEmit(
+            swarm.id,
+            member.name,
+            {
+              ...(member.delivered_seq > member.acked_seq
+                ? { delivered_seq: Math.max(0, member.acked_seq) }
+                : {}),
+              member_state: 'queued',
+            },
+            swarm.project_id,
+          );
+          if (swarm.status === 'needs_attention') {
+            this.targetedRetryAllowed.add(key);
+          }
+          this.scheduleWake(swarm.id, member.name, null, 0);
+          return {
+            target_name: member.name,
+            queued: true,
+            reason: null,
+            snapshot: this.store.snapshot(swarm.id),
+          };
+        }
+
         case 'swarm.member_kill': {
           const input = swarmOwnerProcedures['swarm.member_kill'].parse(params);
           const swarm = this.store.getSwarm(input.swarm_id);
@@ -3694,7 +3830,9 @@ export class SwarmService {
     if (this.inFlightTurns.has(key)) return;
 
     const swarm = this.store.getSwarm(swarmId);
-    if (swarm.status !== 'active') return;
+    const allowNeedsAttention =
+      swarm.status === 'needs_attention' && this.targetedRetryAllowed.has(key);
+    if (swarm.status !== 'active' && !allowNeedsAttention) return;
     let member = this.store.getMember(swarmId, memberName);
     if (
       member.member_state === 'killed' ||
@@ -3879,9 +4017,11 @@ export class SwarmService {
       // kill, or pause arriving mid-dispatch aborts cleanly before launching the runtime.
       const freshSwarm = this.store.getSwarm(swarmId);
       const freshMember = this.store.getMember(swarmId, memberName);
+      const freshAllowNeedsAttention =
+        freshSwarm.status === 'needs_attention' && this.targetedRetryAllowed.has(key);
       if (
         this.closed ||
-        freshSwarm.status !== 'active' ||
+        (freshSwarm.status !== 'active' && !freshAllowNeedsAttention) ||
         freshMember.member_state === 'killed' ||
         freshMember.member_state === 'killing' ||
         freshMember.member_state === 'unknown' ||
@@ -3891,11 +4031,13 @@ export class SwarmService {
         (freshMember.pending_wake_seq <= freshMember.delivered_seq && watchdogNudge === null)
       ) {
         this.authorizedForks.delete(sessionId);
+        this.targetedRetryAllowed.delete(key);
         try {
           this.ports.host(swarm.project_id).store.revoke(grantId);
         } catch {}
         return;
       }
+      this.targetedRetryAllowed.delete(key);
 
       const protocolBlock =
         member.depth === 0
@@ -3905,7 +4047,7 @@ export class SwarmService {
               'Task triage & execution balance (choose lightweight direct/subagent vs formal Swarm — avoid both extremes):',
               '- User-explicit instructions always take precedence (e.g., if the user explicitly asks to use Swarm, names cross-vendor collaborators, or asks to handle directly).',
               '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel.',
-              '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks via `swarm_spawn` (omit `authorized_slot_id` to spawn same-provider helper workers within `<capacity>` remaining slots; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
+              '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks via `swarm_spawn` (omit `authorized_slot_id` to spawn same-provider helper workers — concurrent turns follow `max_concurrent_workers` in `<capacity>` with automatic queueing and `soft_roster_limit` is a soft reminder; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
               '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): use `workspace="worktree"` only when `worktree_available="true"` and isolated Git branches from HEAD are desirable (worktrees exclude uncommitted primary edits). When `worktree_available="false"` (e.g., non-Git repo) or when workers must build on current uncommitted primary edits, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation.',
               'Dual-channel communication:',
               '- Direct assistant reply (User channel): Displayed directly to the user in the main conversation. On launch, concisely summarize your plan (what you handle directly and any team/tasks you dispatched); on completion, present the final deliverables, verified file paths/evidence, and acceptance results directly to the user.',
@@ -4049,6 +4191,9 @@ export class SwarmService {
 
       const turnAttachments = turnArtifactIds.map((artifact_id) => ({ artifact_id }));
       const updatedMember = this.store.getMember(swarmId, memberName);
+      if (resumeFrom) {
+        this.resumedSessions.add(sessionId);
+      }
       let settlement: SwarmTurnSettlement | void;
       if (this.ports.dispatchTurn) {
         settlement = await this.ports.dispatchTurn({
@@ -4124,6 +4269,7 @@ export class SwarmService {
             !sessionAlreadyRegistered;
           if (!canFallbackFromResume) throw createErr;
           resumeFrom = undefined;
+          this.resumedSessions.delete(sessionId);
           if (resumedFromFailedMember) {
             this.store.updateMemberState(swarmId, memberName, { native_session_id: null });
           }
@@ -4155,6 +4301,7 @@ export class SwarmService {
     } catch (error) {
       this.authorizedForks.delete(sessionId);
       this.activeSessionToMember.delete(sessionId);
+      this.resumedSessions.delete(sessionId);
       const errObj = publicError(error);
       if (attachedMainTurn) {
         let sessionRegistered = false;
@@ -4204,6 +4351,7 @@ export class SwarmService {
         /* Non-fatal if member disappeared. */
       }
       const quotaHit = isQuotaOrRateLimitError(errObj);
+      const busyRetryDelayMs = this.nextTransientBusyRetryDelayMs(swarmId, key, errObj);
       if (quotaHit.matched) {
         const cd = this.quotaTracker.recordCooldown(quotaBucket, {
           retryAfterMs: quotaHit.retry_after_ms,
@@ -4233,6 +4381,24 @@ export class SwarmService {
           await this.applyPendingModelSwitchIfAny(swarmId, memberName);
         }
         this.scheduleWake(swarmId, memberName, wakeOrigin, cd.cooldown_ms);
+      } else if (busyRetryDelayMs !== null) {
+        this.updateMemberStateAndEmit(
+          swarmId,
+          memberName,
+          {
+            member_state: 'queued',
+            runtime_state: 'cold',
+            active_session_id: null,
+            active_grant_id: null,
+            last_error: errObj,
+          },
+          swarm.project_id,
+        );
+        if (this.hasPendingModelSwitch(swarmId, memberName)) {
+          await this.applyPendingModelSwitchIfAny(swarmId, memberName);
+        }
+        this.clearWakeTimer(swarmId, memberName);
+        this.scheduleWake(swarmId, memberName, wakeOrigin, busyRetryDelayMs);
       } else {
         this.updateMemberStateAndEmit(
           swarmId,
@@ -4401,6 +4567,7 @@ export class SwarmService {
     const key = this.memberKey(swarmId, memberName);
     this.authorizedForks.delete(sessionId);
     this.activeSessionToMember.delete(sessionId);
+    const wasResumed = this.resumedSessions.delete(sessionId);
     const wasAttachedToMain = this.mainAttachedSessions.delete(sessionId);
     const swarm = this.store.getSwarm(swarmId);
     const member = this.store.getMember(swarmId, memberName);
@@ -4513,13 +4680,145 @@ export class SwarmService {
         this.scheduleWake(swarmId, memberName, wakeOrigin, cd.cooldown_ms);
         return;
       }
+
+      const busyRetryDelayMs = this.nextTransientBusyRetryDelayMs(swarmId, key, errObj);
+      if (busyRetryDelayMs !== null) {
+        const current = this.store.getMember(swarmId, memberName);
+        if (current.pending_wake_seq <= current.delivered_seq && current.delivered_seq > current.acked_seq) {
+          this.store.updateMemberState(swarmId, memberName, {
+            delivered_seq: Math.max(0, current.acked_seq),
+          });
+        }
+        const projectId = this.store.getSwarm(swarmId).project_id;
+        this.updateMemberStateAndEmit(
+          swarmId,
+          memberName,
+          {
+            member_state: 'queued',
+            runtime_state: 'cold',
+            active_session_id: null,
+            active_grant_id: null,
+            last_error: errObj,
+            ...(preservedNativeSessionId ? { native_session_id: preservedNativeSessionId } : {}),
+          },
+          projectId,
+        );
+        if (this.hasPendingModelSwitch(swarmId, memberName)) {
+          await this.applyPendingModelSwitchIfAny(swarmId, memberName);
+        }
+        this.clearWakeTimer(swarmId, memberName);
+        this.scheduleWake(swarmId, memberName, wakeOrigin, busyRetryDelayMs);
+        return;
+      }
       const currentFailed = this.store.getMember(swarmId, memberName);
+      const trackedOtherActive = [...this.activeSessionToMember.values()].some(
+        (entry) => entry.swarmId === swarmId && entry.memberName === memberName,
+      );
+      const oldExecutionSettled =
+        (currentFailed.active_session_id === null ||
+          currentFailed.active_session_id === sessionId) &&
+        !trackedOtherActive;
+      const currentSwarm = this.store.getSwarm(swarmId);
+      const canAttemptColdStartFallback =
+        wasResumed &&
+        UNRESUMABLE_NATIVE_SESSION_ERRORS.has(errObj.code) &&
+        oldExecutionSettled &&
+        !settlement.had_external_evidence &&
+        postsThisTurn === 0 &&
+        !this.coldFallbackAttempted.has(key) &&
+        currentFailed.pending_wake_seq > currentFailed.acked_seq &&
+        !this.closed &&
+        currentSwarm.status === 'active' &&
+        !this.store.snapshot(swarmId).budget.exhausted;
+
+      if (canAttemptColdStartFallback) {
+        const boardMsgs = this.store.readBoardMessages(swarmId, { limit: 100 }).messages;
+        const origBrief =
+          boardMsgs.find((m) => m.kind === 'brief' && m.mentions.includes(currentFailed.name))
+            ?.body ??
+          currentSwarm.goal ??
+          'Continue assigned work.';
+        const wsSnapshot = await this.getWorkspaceSnapshot(
+          currentSwarm.project_id,
+          currentFailed.checkout_id,
+        );
+        const postAwaitSwarm = this.store.getSwarm(swarmId);
+        const postAwaitMember = this.store.getMember(swarmId, memberName);
+        if (postAwaitMember.member_state === 'killed' || postAwaitMember.member_state === 'stopped') {
+          return;
+        }
+        const postAwaitTrackedActive = [...this.activeSessionToMember.values()].some(
+          (entry) => entry.swarmId === swarmId && entry.memberName === memberName,
+        );
+        const stillEligible =
+          !this.closed &&
+          postAwaitSwarm.status === 'active' &&
+          !this.store.snapshot(swarmId).budget.exhausted &&
+          postAwaitMember.member_state !== 'killing' &&
+          (postAwaitMember.active_session_id === null ||
+            postAwaitMember.active_session_id === sessionId) &&
+          !postAwaitTrackedActive &&
+          postAwaitMember.pending_wake_seq > postAwaitMember.acked_seq &&
+          !this.coldFallbackAttempted.has(key);
+        if (stillEligible) {
+          this.coldFallbackAttempted.add(key);
+          const rolledBackDeliveredSeq = Math.max(0, postAwaitMember.acked_seq);
+          const selfHandoff = buildSelfHandoffPack({
+            swarm_id: swarmId,
+            title: postAwaitSwarm.title,
+            goal: postAwaitSwarm.goal,
+            overview: postAwaitSwarm.overview,
+            member_name: postAwaitMember.name,
+            member_role: postAwaitMember.role,
+            member_permission: postAwaitMember.permission,
+            member_workspace: postAwaitMember.workspace_mode,
+            old_model: postAwaitMember.model,
+            new_model: postAwaitMember.model,
+            old_reasoning_effort: postAwaitMember.reasoning_effort,
+            new_reasoning_effort: postAwaitMember.reasoning_effort,
+            member_epoch: postAwaitMember.member_epoch,
+            reason: `One-shot cold-start fallback after non-resumable native session error (${errObj.code}).`,
+            original_brief: origBrief,
+            workspace_state: wsSnapshot,
+            board_messages: boardMsgs,
+            delivered_seq: rolledBackDeliveredSeq,
+            current_epoch: postAwaitSwarm.epoch,
+          });
+          this.pendingTransfer.set(key, {
+            kind: 'self_handoff',
+            prefix_xml: selfHandoff.text,
+          });
+          this.updateMemberStateAndEmit(
+            swarmId,
+            memberName,
+            {
+              ...(postAwaitMember.delivered_seq > postAwaitMember.acked_seq
+                ? { delivered_seq: rolledBackDeliveredSeq }
+                : {}),
+              native_session_id: null,
+              member_state: 'queued',
+              runtime_state: 'cold',
+              active_session_id: null,
+              active_grant_id: null,
+              last_error: errObj,
+            },
+            postAwaitSwarm.project_id,
+          );
+          if (this.hasPendingModelSwitch(swarmId, memberName)) {
+            await this.applyPendingModelSwitchIfAny(swarmId, memberName);
+          }
+          this.scheduleWake(swarmId, memberName, wakeOrigin, 0);
+          return;
+        }
+      }
+
+      const latestFailed = this.store.getMember(swarmId, memberName);
       if (
-        currentFailed.pending_wake_seq <= currentFailed.delivered_seq &&
-        currentFailed.delivered_seq > currentFailed.acked_seq
+        latestFailed.pending_wake_seq <= latestFailed.delivered_seq &&
+        latestFailed.delivered_seq > latestFailed.acked_seq
       ) {
         this.store.updateMemberState(swarmId, memberName, {
-          delivered_seq: Math.max(0, currentFailed.acked_seq),
+          delivered_seq: Math.max(0, latestFailed.acked_seq),
         });
       }
       this.updateMemberStateAndEmit(swarmId, memberName, {
@@ -4590,8 +4889,10 @@ export class SwarmService {
       return;
     }
 
-    // Succeeded: clear any quota backoff for this member's (provider, account) bucket.
+    // Succeeded: clear any quota backoff, busy retry counter, and one-shot cold-fallback guard.
     this.memberActivityMs.set(key, this.nowMs());
+    this.coldFallbackAttempted.delete(key);
+    this.busyRetryCount.delete(key);
     this.quotaTracker.clearCooldown(this.quotaBucketForMember(member));
 
     // Succeeded: check silent-turn fallback for woken Workers (Phase 2 Q1 Option A).
@@ -5400,6 +5701,10 @@ export class SwarmService {
     this.mainAttachedSessions.clear();
     this.shuttingDownSwarms.clear();
     this.deferredUncountedWakes.clear();
+    this.resumedSessions.clear();
+    this.coldFallbackAttempted.clear();
+    this.targetedRetryAllowed.clear();
+    this.busyRetryCount.clear();
     this.quotaTracker.clear();
   }
 }

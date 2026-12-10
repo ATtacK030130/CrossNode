@@ -5,7 +5,7 @@ import { useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr } from './lib-i18n.ts';
 import { useSwarmTick } from './lib-store.ts';
 import type { PresenceState } from './lib-types.ts';
-import { isSwarmOpen, pickConversationSwarm } from './lib-swarm-core.ts';
+import { isSwarmOpen, pickConversationSwarm, type EffectiveWorkstreamStatus } from './lib-swarm-core.ts';
 
 export {
   extractSwarmSlots,
@@ -14,7 +14,7 @@ export {
   swarmSlotCandidates,
   swarmSlotFromProfile,
 } from './lib-swarm-core.ts';
-export type { SwarmSlotInput } from './lib-swarm-core.ts';
+export type { EffectiveWorkstreamStatus, SwarmSlotInput } from './lib-swarm-core.ts';
 
 export type SwarmSnapshot = Data<'swarm.snapshot'>;
 export type SwarmRecord = SwarmSnapshot['swarm'];
@@ -110,7 +110,7 @@ export function boardKindLabel(kind: string): string {
   }
 }
 
-export function workstreamStatusLabel(status: string): string {
+export function workstreamStatusLabel(status: EffectiveWorkstreamStatus): string {
   switch (status) {
     case 'pending': return tr('待开始', 'Pending');
     case 'in_progress': return tr('进行中', 'In progress');
@@ -120,6 +120,7 @@ export function workstreamStatusLabel(status: string): string {
     case 'landed': return tr('已落地', 'Landed');
     case 'blocked': return tr('受阻', 'Blocked');
     case 'failed': return tr('失败', 'Failed');
+    case 'stopped': return tr('已停下', 'Stopped');
     case 'cancelled': return tr('已取消', 'Cancelled');
     default: return status;
   }

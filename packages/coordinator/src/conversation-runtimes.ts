@@ -9,6 +9,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import type { SFTPWrapper, ClientChannel } from 'ssh2';
 import { CrossnodeError, fail, publicError } from '../../contracts/src/index.ts';
+import { readRuntimeStopDiagnostic, type RuntimeStopDiagnostic, type RuntimeStopResult } from '../../contracts/src/runtime-stop-diagnostic.ts';
+import { RuntimeStopVerificationError } from './remote-runtime-stop-verification.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import { localAgentExecution, localAgentSupervisorPath, observeMacRuntime } from './local-agent-execution.ts';
@@ -253,7 +255,7 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       const command = await recoveryJson(path.join(input.runtime_directory, 'runtime-command-' + lease + '.json'), 64 * 1024 * 1024);
       if (command?.input?.provider !== 'dsh' || command.input.dsh_lease_id !== lease ||
-          !samePath(command.input.runtime?.dsh?.home, input.dsh_home))
+          !samePath(command.input.runtime?.swarm?.ephemeral_dsh_home ?? command.input.runtime?.dsh?.home, input.dsh_home))
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       if ((await (deps.observe ?? observeLocalRuntime)(input)).matching_workers)
         return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
@@ -271,16 +273,19 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
 
 /** Explicit continuation only. The helper runs as the node's configured
  * execution user and returns process-absence evidence, never raw /proc data. */
-export async function verifyRemoteRuntimeStopped(nodes: Nodes, input: LocalRecoveryInput): Promise<{
-  stopped: boolean; reason: string; lease_released?: boolean;
-}> {
+export async function verifyRemoteRuntimeStopped(nodes: Nodes, input: LocalRecoveryInput, externalSignal?: AbortSignal): Promise<
+  RuntimeStopResult & {reason:string}
+> {
   if(input.node_id==='local')return verifyLocalRuntimeStopped(input);
   const denied={stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED'};
   const abort=new AbortController();
+  const signal=externalSignal ? AbortSignal.any([abort.signal,externalSignal]) : abort.signal;
   const timeout=setTimeout(()=>abort.abort(),15000);
   try {
     const config=nodes.config(input.node_id);
-    if(!nodes.live?.has(input.node_id))await nodes.ensureConnected(input.node_id,abort.signal);
+    signal.throwIfAborted();
+    if(!nodes.live?.has(input.node_id))await nodes.ensureConnected(input.node_id,signal);
+    signal.throwIfAborted();
     const source=await readRemoteBundleText('crossnode-runtime-recovery.mjs',path.join(root,'dist/remote/crossnode-runtime-recovery.mjs'));
     const request={provider:input.provider,runtime_directory:input.runtime_directory,
       ...(input.dsh_home?{dsh_home:input.dsh_home}:{}),execution_user:config.execution_user??config.username};
@@ -290,14 +295,14 @@ export async function verifyRemoteRuntimeStopped(nodes: Nodes, input: LocalRecov
       :{command:remoteCommand(config,['--input-type=module','-']),payload};
     return await new Promise(resolve=>{
       const chunks:Buffer[]=[]; let channel:ClientChannel|undefined,settled=false,total=0;
-      const finish=(value:typeof denied & {lease_released?:boolean})=>{
-        if(settled)return;settled=true;abort.signal.removeEventListener('abort',cancel);
+      const finish=(value:RuntimeStopResult & {reason:string})=>{
+        if(settled)return;settled=true;signal.removeEventListener('abort',cancel);
         try{channel?.close();}catch{}resolve(value);
       };
       const cancel=()=>finish(denied);
-      abort.signal.addEventListener('abort',cancel,{once:true});
-      if(abort.signal.aborted){cancel();return;}
-      void nodes.exec(input.node_id,framed.command,{signal:abort.signal}).then(stream=>{
+      signal.addEventListener('abort',cancel,{once:true});
+      if(signal.aborted){cancel();return;}
+      void nodes.exec(input.node_id,framed.command,{signal}).then(stream=>{
         channel=stream;if(settled){stream.close();return;}
         stream.on('data',(bytes:Buffer)=>{total+=bytes.length;if(total>8192)finish(denied);else chunks.push(Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes));});
         stream.stderr.resume();
@@ -308,8 +313,9 @@ export async function verifyRemoteRuntimeStopped(nodes: Nodes, input: LocalRecov
             const reasons=new Set(['OWNED_RUNTIME_STOPPED','RUNTIME_STILL_RUNNING','RUNTIME_HOME_IN_USE',
               'REMOTE_PLATFORM_UNSUPPORTED','REMOTE_RUNTIME_UNCONFIRMED']);
             if(code!==0||!sameRemoteExecutionUser(result.execution_user,request.execution_user,config.remote_platform)||typeof result.stopped!=='boolean'||
-              !reasons.has(result.reason)||(result.stopped&&result.reason!=='OWNED_RUNTIME_STOPPED'))return finish(denied);
-            finish({stopped:result.stopped,reason:result.reason,
+              !reasons.has(result.reason)||result.stopped!==(result.reason==='OWNED_RUNTIME_STOPPED'))return finish(denied);
+            const diagnostic=readRuntimeStopDiagnostic(result.diagnostic);
+            finish({stopped:result.stopped,reason:result.reason,...(diagnostic?{diagnostic}:{}),
               ...(typeof result.lease_released==='boolean'?{lease_released:result.lease_released}:{})});
           }catch{finish(denied);}
         });
@@ -668,12 +674,22 @@ export class ConversationRuntimes {
   private capacity: number;
   private configuredLocalIdleTimeoutMs: number | null;
   private compactJobs:RemoteCompactJobs;
-  private verifyRemoteStop(input: LocalRecoveryInput) { return verifyRemoteRuntimeStopped(this.nodes, input); }
+  private verifyRemoteStop(input: LocalRecoveryInput, signal?: AbortSignal) { return verifyRemoteRuntimeStopped(this.nodes, input, signal); }
   private retireDurableOwner(candidate: RetainedDurableRuntime, signal: AbortSignal, onStopPublished?:()=>void) {
+    const started = performance.now();
     return retireRemoteDurableRuntime({ nodes: this.nodes, record: candidate.record,
       provider:candidate.provider,nativeSessionId:candidate.nativeSessionId,
       sessionId: candidate.record.session_id, cursor: candidate.cursor, signal,
-      verifyStopped: () => this.verifyDurableTurnStopped(candidate.record, candidate.provider), onStopPublished });
+      verifyStopped: probeSignal => this.verifyDurableTurnStopped(candidate.record, candidate.provider, probeSignal), onStopPublished
+    }).catch(error => {
+      if (error instanceof RuntimeStopVerificationError) this.recordControlDiagnostic({
+        recorded_at: new Date().toISOString(), node_id: candidate.record.node_id,
+        conversation_id: candidate.record.conversation_id, session_id: candidate.record.session_id,
+        method: 'retire_saved_runtime', phase: 'verify_stopped', code: error.reason,
+        outcome: 'rejected', elapsed_ms: performance.now() - started, diagnostic: error.diagnostic,
+      });
+      throw error;
+    });
   }
   /** Safely retire an orphaned settled durable runtime (e.g. left behind after a Host restart)
    * without touching any live or admitted conversation runtime. */
@@ -836,19 +852,20 @@ export class ConversationRuntimes {
         ...diagnostic,
         node_id: record.node_id,
         conversation_id: record.conversation_id,
+        session_id: record.session_id,
       }),
       onClientReleased: () => { void this.retireSupersededControlClients(record.node_id); },
-      verifyStopped: () => this.verifyRemoteStop({ node_id: record.node_id,
-        provider, runtime_directory: record.runtime_directory }),
+      verifyStopped: probeSignal => this.verifyRemoteStop({ node_id: record.node_id,
+        provider, runtime_directory: record.runtime_directory }, probeSignal),
     });
     try { return await transport.close(); } finally { observer.abort(); this.retireSupersededControlClients(record.node_id); }
   }
 
-  verifyDurableTurnStopped(record: DurableTurnRecord, provider: string) {
+  verifyDurableTurnStopped(record: DurableTurnRecord, provider: string, signal?: AbortSignal) {
     if (!durableNodeRuntimeMatches(this.nodes, record.node_id, record.node_runtime_hash))
       fail('NODE_CONFIG_CHANGED', 'The original runtime node changed.');
     return this.verifyRemoteStop({ node_id: record.node_id, provider,
-      runtime_directory: record.runtime_directory });
+      runtime_directory: record.runtime_directory }, signal);
   }
   readCompactJobReceipt(record:RemoteCompactJobRecord,signal?:AbortSignal){return this.compactJobs.readReceipt(record,signal);}
 
@@ -2615,10 +2632,7 @@ export class ConversationRuntimes {
           exclusive,
           directory: options.directory,
           lease: randomBytes(24).toString('hex'),
-          dshHome:
-            args.provider === 'dsh' && args.node_id === 'local'
-              ? effectiveDshHome
-              : undefined,
+          dshHome: args.provider === 'dsh' ? effectiveDshHome : undefined,
           ready,
           readyResolve,
           readyReject,
@@ -3887,6 +3901,7 @@ export class ConversationRuntimes {
         ...diagnostic,
         node_id: entry.node,
         conversation_id: entry.key,
+        session_id: entry.lastSessionId,
       }),
       onClientReleased: () => { void this.retireSupersededControlClients(entry.node); },
       bootstrap: JSON.stringify({
@@ -3928,8 +3943,8 @@ export class ConversationRuntimes {
         // Transport failure never reaches here. Only owned execution failure
         // does; cleanup remains lease-bound and cannot start a replacement.
       },
-      verifyStopped: () => this.verifyRemoteStop({ node_id: entry.node, provider: entry.provider,
-        runtime_directory: entry.directory, dsh_home: entry.dshHome }),
+      verifyStopped: probeSignal => this.verifyRemoteStop({ node_id: entry.node, provider: entry.provider,
+        runtime_directory: entry.directory, dsh_home: entry.dshHome }, probeSignal),
     }).catch(error=>{
       if(!signal.aborted)
         this.nodes.setRuntimeReadiness?.(entry.node,{state:'failed',user:layout?.user,directory:layout?.directory,error:publicError(error)},record.node_runtime_hash);
@@ -4087,7 +4102,7 @@ export class ConversationRuntimes {
               .map((name) => fs.rm(path.join(entry.directory, name), { force: true })),
           );
         }
-        if (terminated && entry.dshHome) await releaseDshLease(entry.dshHome, entry.lease);
+        if (terminated && entry.node === 'local' && entry.dshHome) await releaseDshLease(entry.dshHome, entry.lease);
         if (terminated && entry.node === 'local') {
           const filename = path.join(entry.directory, ownerFilename);
           const owner = await recoveryJson(filename).catch(() => null);
@@ -4165,9 +4180,11 @@ export class ConversationRuntimes {
 
 export type CnsPrepared={binding:string;version:string;controlVersion:string;layout:RemoteRuntimeLayout|undefined;bundle:{directory:string;reused:boolean};hello:RemoteControlHello|undefined;snapshot?:RuntimeBundleSnapshot;valid:()=>boolean};
 export type CnsControlDiagnostic=Omit<RemoteControlDiagnostic,'method'>&{
-  method:RemoteControlDiagnostic['method']|'prepare_cns'|'publish_manifest';
+  method:RemoteControlDiagnostic['method']|'prepare_cns'|'publish_manifest'|'retire_saved_runtime';
   node_id?:string;
   conversation_id?:string;
+  session_id?:string;
+  diagnostic?:RuntimeStopDiagnostic;
 };
 export type CnsControlTimingSummary={
   node_id:string;

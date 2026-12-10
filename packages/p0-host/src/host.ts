@@ -132,6 +132,7 @@ export class Host {
   /** Trusted application admission gate; rejected before durable tool acceptance. */
   beginOwnerOperation?: () => (() => void);
   private sessionAuthorities = new Map<string, SessionAuthority>();
+  private sessionCheckoutLeaseEpochs = new Map<string, number>();
   private runningCommandEffects = new Map<string, RunningCommandMeta>();
   private waitInterrupts = new Set<() => void>();
   private toolTransportReceipts: DurableToolReceipts;
@@ -271,7 +272,19 @@ export class Host {
         bindFast('node', config.node_id);
         bindFast('root', files.rootIdentity);
         bindFast('path', files.root);
+        // A process-owned credential cannot survive a Host restart. Retained
+        // terminal records stay terminal; reopening must not rewrite completed
+        // sessions as lost. Legacy rolling leases use the same crash rule.
+        for (const [key, value] of existing) {
+          if (!key.startsWith('session-authority:') && !key.startsWith('session-lease:')) continue;
+          if (!store!.revoked(value)) store!.revoke(value, 'session_lost');
+        }
         for (const grant of config.grants) {
+          // Historical revoked grants (including legacy worktree grants whose
+          // runtime lease_epoch drifted before pruneRevokedGrants ran) can
+          // never authenticate again; skip re-binding them so Host.open()
+          // succeeds and Coordinator can prune them cleanly.
+          if (store!.revoked(grant.id)) continue;
           if (grant.checkout) {
             bindFast(
               'grant-v2:' + grant.id,
@@ -296,13 +309,6 @@ export class Host {
               ),
             );
           }
-        }
-        // A process-owned credential cannot survive a Host restart. Retained
-        // terminal records stay terminal; reopening must not rewrite completed
-        // sessions as lost. Legacy rolling leases use the same crash rule.
-        for (const [key, value] of existing) {
-          if (!key.startsWith('session-authority:') && !key.startsWith('session-lease:')) continue;
-          if (!store!.revoked(value)) store!.revoke(value, 'session_lost');
         }
       });
       store.recover();
@@ -347,22 +353,36 @@ export class Host {
     this.checkGrantLifetime(grant);
     return grant;
   }
+  private grantWithBoundCheckoutLease(grant: Grant): Grant {
+    const leaseEpoch = this.sessionCheckoutLeaseEpochs.get(grant.id);
+    if (leaseEpoch === undefined || !grant.checkout || grant.checkout.lease_epoch === leaseEpoch) {
+      return grant;
+    }
+    return {
+      ...grant,
+      checkout: {
+        ...grant.checkout,
+        lease_epoch: leaseEpoch,
+      },
+    };
+  }
   private leaseScope(grant: Grant) {
     // Freeze the complete granted policy and its command definitions. Legacy v1
     // grants keep their exact byte-identical fingerprint; v2 checkout grants bind checkout truth.
+    const effectiveGrant = this.grantWithBoundCheckoutLease(grant);
     const base = {
-      grant,
+      grant: effectiveGrant,
       node_id: this.config.node_id,
       workspace: this.config.workspace,
-      profiles: grant.command_profiles.map(
+      profiles: effectiveGrant.command_profiles.map(
         (id) => this.config.command_profiles.find((p) => p.id === id) ?? null,
       ),
     };
-    if (!grant.checkout) return hash(canonical(base));
+    if (!effectiveGrant.checkout) return hash(canonical(base));
     return hash(
       canonical({
         ...base,
-        checkout_resolved: this.checkouts.bindingSnapshot(grant.checkout.id),
+        checkout_resolved: this.checkouts.bindingSnapshot(effectiveGrant.checkout.id),
       }),
     );
   }
@@ -402,6 +422,49 @@ export class Host {
     this.sessionAuthorities.set(grantId, {session_id:sessionId,scope_hash:this.leaseScope(grant)});
     this.store.event('local-owner', null, 'grant.session_authority_started', {grant_id:grantId,session_id:sessionId});
   }
+  /** Trusted Coordinator admission only: bind an exclusive checkout write-lease
+   * epoch to an active session without mutating `config.grants` (preserving
+   * immutable `grant-v2:*` metadata hashes across restarts) and re-anchor the
+   * session authority scope hash atomically. */
+  bindSessionCheckoutLeaseEpoch(grantId: string, sessionId: string, leaseEpoch: number): void {
+    if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
+    if (!Number.isInteger(leaseEpoch) || leaseEpoch < 1)
+      fail('INVALID_REQUEST', 'Checkout lease epoch must be a positive integer.');
+    const grant = this.config.grants.find((g) => g.id === grantId);
+    if (!grant || grant.session_id !== sessionId)
+      fail('SCOPE_DENIED', 'Session authority requires its own grant.');
+    if (this.store.revoked(grantId)) fail('GRANT_REVOKED', 'Session capability was revoked.');
+    if (!grant.checkout)
+      fail('SCOPE_DENIED', 'Checkout lease epoch requires a checkout-bound grant.');
+    const hasAuthority = this.sessionAuthorities.has(grantId);
+    if (hasAuthority) this.requireSessionAuthority(grant, sessionId);
+    else if (Date.parse(grant.expires_at) <= Date.now())
+      fail('GRANT_EXPIRED', 'An expired capability cannot bind a checkout write lease.');
+    const existingEpoch =
+      this.sessionCheckoutLeaseEpochs.get(grantId) ?? grant.checkout.lease_epoch;
+    if (existingEpoch !== undefined && existingEpoch !== leaseEpoch) {
+      fail('SCOPE_DENIED', 'Checkout write lease epoch is already bound to a different epoch.');
+    }
+    const record = this.checkouts.getOptional(grant.checkout.id);
+    if (record) {
+      if (record.generation !== grant.checkout.generation)
+        fail('CHECKOUT_MOVED', 'Checkout generation changed since authorization was issued.');
+      if (record.root_fs_id !== grant.checkout.root_identity)
+        fail('CHECKOUT_MOVED', 'Checkout physical directory identity changed since authorization.');
+      const highest = this.checkouts.highestLeaseEpoch(record.physical_key);
+      if (leaseEpoch < highest)
+        fail('LEASE_FENCED', 'Checkout write lease has been superseded by a newer epoch.');
+      this.checkouts.recordLeaseEpoch(record.physical_key, leaseEpoch);
+    }
+    if (existingEpoch === leaseEpoch) return;
+    this.sessionCheckoutLeaseEpochs.set(grantId, leaseEpoch);
+    if (hasAuthority) {
+      this.sessionAuthorities.set(grantId, {
+        session_id: sessionId,
+        scope_hash: this.leaseScope(grant),
+      });
+    }
+  }
   assertSessionAuthority(grantId: string, sessionId: string): void {
     if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
     const grant = this.config.grants.find((g) => g.id === grantId);
@@ -413,6 +476,7 @@ export class Host {
     if((authority&&authority.session_id!==sessionId)||(grant&&grant.session_id!==sessionId)||(!authority&&!grant))
       fail('SCOPE_DENIED','Session authority ownership does not match.');
     this.sessionAuthorities.delete(grantId);
+    this.sessionCheckoutLeaseEpochs.delete(grantId);
     // Multiple finally/stop paths may finish the same execution. Preserve its
     // recorded terminal reason instead of replacing cancellation with completion.
     if(!this.closed&&!this.store.revoked(grantId))this.store.revoke(grantId,reason);
@@ -737,9 +801,19 @@ export class Host {
       );
     const current = this.config.grants.find((item) => item.id === op.grant_id);
     if (current) {
+      const effectiveCurrent = this.grantWithBoundCheckoutLease(current);
+      const stripRuntimeLeaseEpoch =
+        effectiveCurrent.checkout?.lease_epoch === undefined &&
+        grant.checkout?.lease_epoch !== undefined;
+      const normalizeCheckout = (checkout: Grant['checkout'] | undefined) => {
+        if (!checkout) return null;
+        if (!stripRuntimeLeaseEpoch) return checkout;
+        const { lease_epoch: _leaseEpoch, ...stable } = checkout;
+        return stable;
+      };
       const scope = (value: Grant) => ({
         modes: value.modes,
-        checkout: value.checkout ?? null,
+        checkout: normalizeCheckout(value.checkout),
         permission_mode: (value as any).permission_mode,
         native_permissions: value.native_permissions,
         command_profiles: value.command_profiles,
@@ -749,7 +823,7 @@ export class Host {
         workspace_jailed: value.workspace_jailed ?? false,
         swarm: value.swarm ?? null,
       });
-      if (canonical(scope(current)) !== canonical(scope(grant)))
+      if (canonical(scope(effectiveCurrent)) !== canonical(scope(grant)))
         fail('VERSION_CONFLICT', 'Authorization changed after this operation was proposed.');
     }
     const command =
@@ -769,7 +843,10 @@ export class Host {
       if (!policy || policy.policy_hash !== envelope.policy.resource_policy_hash)
         fail('VERSION_CONFLICT', 'The assigned MCP tool policy changed.');
     }
-    const ctx = await this.checkouts.resolveContext(grant, envelope.checkout?.id);
+    const ctx = await this.checkouts.resolveContext(
+      this.grantWithBoundCheckoutLease(grant),
+      envelope.checkout?.id,
+    );
     if (envelope.version === 2) {
       if (
         !envelope.checkout ||
@@ -842,7 +919,10 @@ export class Host {
         expires_at: new Date(Date.now() + 60000).toISOString(),
       } as Grant);
     const existingEnvelope = this.store.approvalEnvelope(operationId);
-    const ctx = await this.checkouts.resolveContext(grant, op.checkout_id ?? undefined);
+    const ctx = await this.checkouts.resolveContext(
+      this.grantWithBoundCheckoutLease(grant),
+      op.checkout_id ?? undefined,
+    );
     let approvalExtra:
       | Pick<ApprovalEnvelope, 'approval_reason' | 'external_paths' | 'preview_files'>
       | undefined;
@@ -1259,7 +1339,10 @@ export class Host {
     this.checkMode(grant, mode);
     if (grant.permission_mode === 'read_only' && mode !== 'read')
       fail('SCOPE_DENIED', 'This session is read-only.');
-    const ctx = await this.checkouts.resolveContext(grant, explicitCheckoutId);
+    const ctx = await this.checkouts.resolveContext(
+      this.grantWithBoundCheckoutLease(grant),
+      explicitCheckoutId,
+    );
     if (mode !== 'read') this.assertMutationAuthority(grant, approvedOperation);
     if(!approvedOperation&&typeof args.idempotency_key==='string'&&
       (request.tool==='agent_native_approval'||(approvalTools as readonly string[]).includes(request.tool))){
@@ -1978,7 +2061,10 @@ export class Host {
         }
         const restoreCtx =
           grant.id === 'local-owner' && origCheckoutId !== ctx.checkout_id
-            ? await this.checkouts.resolveContext(grant, origCheckoutId)
+            ? await this.checkouts.resolveContext(
+                this.grantWithBoundCheckoutLease(grant),
+                origCheckoutId,
+              )
             : ctx;
         if (
           originalOp.checkout_generation != null &&
@@ -2502,6 +2588,7 @@ export class Host {
     this.store.cancelUserInputs(undefined, 'host_closed');
     for (const grantId of this.sessionAuthorities.keys()) if(!this.store.revoked(grantId))this.store.revoke(grantId, 'host_closed');
     this.sessionAuthorities.clear();
+    this.sessionCheckoutLeaseEpochs.clear();
     // Stop session-owned processes before draining HTTP requests which can be
     // waiting for those very processes. Stores remain open until work settles.
     // A remote stop can remain unconfirmed after its local reader has stopped.

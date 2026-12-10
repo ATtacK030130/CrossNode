@@ -3637,11 +3637,11 @@ export class Backend {
       await host.listen();
       this.revokeUncertainSessions(host);
       await this.pruneRevokedGrants(host);
-      void this.swarmService.recoverProject(id).catch(() => {});
       this.bindResources(host);
-      this.hosts.set(id, host);
       this.closedPendingSummaryCache.delete(id);
       await this.refreshBridges(host);
+      this.hosts.set(id, host);
+      void this.swarmService.recoverProject(id).catch(() => {});
       return host;
     } catch (error) {
       await host.close();

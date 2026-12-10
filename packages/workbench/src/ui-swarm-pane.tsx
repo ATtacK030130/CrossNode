@@ -16,11 +16,15 @@ import { getLocale, t as tr, useLocale } from './lib-i18n.ts';
 import { modelCatalogLookupProfile } from './lib-model-catalog-profile.ts';
 import { modelOptionDescription, modelOptionLabel } from './lib-model-display.ts';
 import {
+  computeSwarmBoardOlderPageQuery,
   countWorkstreamProgress,
   filterSwarmBoardMessages,
   isCoordinatorCalmStandby,
   isSwarmRoundStandby,
+  mergeSwarmBoardMessages,
   parseSwarmBoardBodyPrefix,
+  sortSwarmBoardMessagesNewestFirst,
+  summarizeSwarmWorkstreams,
 } from './lib-swarm-core.ts';
 import {
   boardKindLabel,
@@ -77,8 +81,50 @@ function plainSummary(text: string | null | undefined, max = 600) {
   return excerpt(plain, max);
 }
 
-/** Finished workstreams render as a check mark instead of a status pill. */
-const WORKSTREAM_FINISHED_STATUSES = new Set(['verified', 'landed', 'completed']);
+function memberRetryFeedback(result: { queued: boolean; reason: string | null }): {
+  message: string;
+  tone: 'ok' | 'info' | 'bad';
+} {
+  if (result.queued) {
+    return { message: tr('已重新触发', 'Retried'), tone: 'ok' };
+  }
+  switch (result.reason) {
+    case 'no_pending_task':
+      return { message: tr('该成员没有待重试的任务', 'No pending task to retry'), tone: 'info' };
+    case 'already_active':
+      return { message: tr('该成员已在运行中', 'Member is already active'), tone: 'info' };
+    case 'member_not_failed':
+      return { message: tr('该成员当前不处于失败状态', 'Member is not in a failed state'), tone: 'info' };
+    case 'swarm_paused':
+      return { message: tr('编队已暂停，请先继续编队', 'Swarm is paused; resume swarm first'), tone: 'bad' };
+    case 'budget_exhausted':
+      return { message: tr('本轮唤醒额度已用完，请先补充额度', 'Wake budget exhausted; add more wakes first'), tone: 'bad' };
+    default:
+      return { message: tr('当前无法重新触发该成员', 'Cannot retry this member right now'), tone: 'bad' };
+  }
+}
+
+async function retryMemberAction(
+  action: ReturnType<typeof useAction>,
+  swarmId: string,
+  targetName: string,
+  scope: { project_id: string },
+  onChanged: () => void,
+) {
+  const result = await action.run('retry:' + targetName, () =>
+    mutate(
+      'swarm.member_retry',
+      { swarm_id: swarmId, target_name: targetName, idempotency_key: newId('swret') },
+      tr('重试失败成员', 'Retry failed member'),
+      scope,
+    ),
+  );
+  if (result) {
+    const feedback = memberRetryFeedback(result);
+    toast(feedback.message, feedback.tone);
+  }
+  onChanged();
+}
 
 function formatFullTime(iso: string): string {
   const ms = Date.parse(iso);
@@ -632,7 +678,10 @@ function OverviewTab({
   const conflicts = data.landings.filter((l) => l.status === 'conflict');
   const pausedEdges = data.active_loop_edges.filter((e) => e.paused);
   const workstreams = swarm.overview.workstreams;
-  const wsProgress = countWorkstreamProgress(workstreams);
+  const wsSummary = useMemo(
+    () => summarizeSwarmWorkstreams(workstreams, data.members),
+    [workstreams, data.members],
+  );
   const budgetOut = data.budget.exhausted || swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
   const attentionCount = failed.length + unknown.length + held.length + conflicts.length + pausedEdges.length + (budgetOut ? 1 : 0);
 
@@ -652,8 +701,48 @@ function OverviewTab({
     ? memberErrorText(focusedMember)
     : null;
 
-  const wsPct = wsProgress.total > 0 ? Math.round((wsProgress.done / wsProgress.total) * 100) : 0;
-  const wsAllDone = wsProgress.total > 0 && wsProgress.done === wsProgress.total;
+  const wsPct = wsSummary.total > 0 ? Math.round((wsSummary.done / wsSummary.total) * 100) : 0;
+  const wsAllDone = wsSummary.total > 0 && wsSummary.done === wsSummary.total;
+  const wsHasFailed = wsSummary.items.some((item) => item.effectiveStatus === 'failed');
+
+  let wsProgressLabel: string;
+  let wsProgressDotTone: 'live' | 'attention' | 'bad' | 'idle' = 'live';
+  if (wsAllDone) {
+    wsProgressLabel = tr(
+      `${wsSummary.done} / ${wsSummary.total} 项任务已完成`,
+      `${wsSummary.done} / ${wsSummary.total} tasks completed`,
+    );
+  } else if (wsSummary.attention > 0 && wsSummary.active > 0) {
+    wsProgressLabel = tr(
+      `${wsSummary.attention} 项需处理 · 另有 ${wsSummary.active} 项进行中`,
+      `${wsSummary.attention} need attention · ${wsSummary.active} in progress`,
+    );
+    wsProgressDotTone = 'attention';
+  } else if (wsSummary.attention > 0) {
+    wsProgressLabel = tr(
+      `${wsSummary.attention} 项需处理 · ${wsSummary.done} / ${wsSummary.total} 项已完成`,
+      `${wsSummary.attention} need attention · ${wsSummary.done} / ${wsSummary.total} completed`,
+    );
+    wsProgressDotTone = wsHasFailed ? 'bad' : 'attention';
+  } else if (wsSummary.stopped > 0 && wsSummary.active > 0) {
+    wsProgressLabel = tr(
+      `${wsSummary.active} 项进行中 · ${wsSummary.stopped} 项已停下`,
+      `${wsSummary.active} in progress · ${wsSummary.stopped} stopped`,
+    );
+    wsProgressDotTone = 'live';
+  } else if (wsSummary.stopped > 0) {
+    wsProgressLabel = tr(
+      `已停下 · ${wsSummary.done} / ${wsSummary.total} 项已完成`,
+      `Stopped · ${wsSummary.done} / ${wsSummary.total} completed`,
+    );
+    wsProgressDotTone = 'idle';
+  } else {
+    wsProgressLabel = tr(
+      `进行中 · ${wsSummary.done} / ${wsSummary.total} 项已完成`,
+      `In progress · ${wsSummary.done} / ${wsSummary.total} completed`,
+    );
+    wsProgressDotTone = wsSummary.active > 0 ? 'live' : 'idle';
+  }
 
   // A manual toggle sticks only until the all-done state flips: finishing the last task
   // folds the list away again, and a new round of work re-opens it.
@@ -664,7 +753,6 @@ function OverviewTab({
     setWorkstreamsOpenOverride(null);
   }, [wsAllDone]);
   const workstreamsOpen = workstreamsOpenOverride ?? !wsAllDone;
-  const membersByName = useMemo(() => new Map(data.members.map((m) => [m.name, m])), [data.members]);
 
   return (
     <div className="swarm-overview">
@@ -694,7 +782,7 @@ function OverviewTab({
                 {isSwarmOpen(swarm) ? (
                   <div className="swarm-card-actions">
                     <Button small busy={action.busy === 'retry:' + member.name} disabled={!!action.busy}
-                      onClick={() => void run('retry:' + member.name, () => mutate('swarm.resume', { swarm_id: swarm.id }, tr('重试失败成员', 'Retry failed member'), scope), tr('已重新触发', 'Retried'))}>
+                      onClick={() => void retryMemberAction(action, swarm.id, member.name, scope, onChanged)}>
                       {tr('重试', 'Retry')}
                     </Button>
                     <Button small variant="quiet" busy={action.busy === 'dismiss:' + member.name} disabled={!!action.busy}
@@ -779,13 +867,9 @@ function OverviewTab({
                 {wsAllDone ? (
                   <Icon name="check" size={14} className="swarm-progress-toggle-check" />
                 ) : (
-                  <i className="swarm-progress-toggle-dot" aria-hidden="true" />
+                  <i className="swarm-progress-toggle-dot" data-tone={wsProgressDotTone} aria-hidden="true" />
                 )}
-                <b>
-                  {wsAllDone
-                    ? tr(`${wsProgress.done} / ${wsProgress.total} 项任务已完成`, `${wsProgress.done} / ${wsProgress.total} tasks completed`)
-                    : tr(`进行中 · ${wsProgress.done} / ${wsProgress.total} 项已完成`, `In progress · ${wsProgress.done} / ${wsProgress.total} completed`)}
-                </b>
+                <b>{wsProgressLabel}</b>
               </span>
               <Icon
                 name="chev"
@@ -805,27 +889,25 @@ function OverviewTab({
 
           {workstreamsOpen ? (
             <div className="swarm-ws" role="list" aria-label={tr('工作流', 'Workstreams')}>
-              {workstreams.map((ws) => {
-                const finished = WORKSTREAM_FINISHED_STATUSES.has(ws.status);
+              {wsSummary.items.map(({ workstream: ws, owner, effectiveStatus, finished }) => {
                 const summary = plainSummary(ws.summary);
-                const owner = ws.owner ? membersByName.get(ws.owner) : undefined;
                 return (
                   <div
                     key={ws.id}
                     className="swarm-ws-row"
-                    data-status={ws.status}
+                    data-status={effectiveStatus}
                     data-finished={finished ? 'true' : undefined}
                     role="listitem"
                   >
                     <span className="swarm-ws-mark" aria-hidden="true">
-                      {finished ? <Icon name="check" size={11} /> : <i className="swarm-ws-dot" data-status={ws.status} />}
+                      {finished ? <Icon name="check" size={11} /> : <i className="swarm-ws-dot" data-status={effectiveStatus} />}
                     </span>
                     <span className="swarm-ws-text">
                       <span className="swarm-ws-title" title={ws.title}>{ws.title}</span>
                       {summary ? <span className="swarm-ws-summary" title={summary}>{summary}</span> : null}
                     </span>
                     {!finished ? (
-                      <span className="swarm-ws-status" title={ws.status}>{workstreamStatusLabel(ws.status)}</span>
+                      <span className="swarm-ws-status" title={effectiveStatus}>{workstreamStatusLabel(effectiveStatus)}</span>
                     ) : null}
                     {ws.owner ? (
                       <button
@@ -1315,36 +1397,95 @@ function BoardTab({
 }) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
   const [search, setSearch] = useState('');
-  const [older, setOlder] = useState<SwarmBoardMessage[]>([]);
+  const [retainedState, setRetainedState] = useState<{ swarmId: string; messages: SwarmBoardMessage[] }>(() => ({
+    swarmId: data.swarm.id,
+    messages: data.recent_messages,
+  }));
+  const [noOlderForSwarm, setNoOlderForSwarm] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const boardRootRef = useRef<HTMLDivElement | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
-  const jumpAttemptsRef = useRef<{ nonce: number; count: number }>({ nonce: 0, count: 0 });
+  const jumpAttemptsRef = useRef<{ nonce: number; count: number; gapTried: boolean }>({
+    nonce: 0,
+    count: 0,
+    gapTried: false,
+  });
+
+  useEffect(() => {
+    setRetainedState((current) => {
+      if (current.swarmId !== data.swarm.id) {
+        return { swarmId: data.swarm.id, messages: data.recent_messages };
+      }
+      return {
+        swarmId: data.swarm.id,
+        messages: mergeSwarmBoardMessages(current.messages, data.recent_messages),
+      };
+    });
+  }, [data.swarm.id, data.recent_messages]);
 
   const providers = useMemo(() => new Map(data.members.map((m) => [m.name, m])), [data.members]);
   const messages = useMemo(() => {
-    const seen = new Set<number>();
-    return [...older, ...data.recent_messages].filter((m) => (seen.has(m.seq) ? false : (seen.add(m.seq), true)));
-  }, [older, data.recent_messages]);
+    const base = retainedState.swarmId === data.swarm.id ? retainedState.messages : [];
+    return mergeSwarmBoardMessages(base, data.recent_messages);
+  }, [retainedState, data.swarm.id, data.recent_messages]);
 
   const totalAgentMessages = useMemo(
     () => messages.filter((m) => !(m.sender_name === null && m.kind === 'directive')).length,
     [messages],
   );
   const shown = useMemo(
-    () => filterSwarmBoardMessages(messages, { mode: filter, member: memberFilter, query: search }),
+    () => sortSwarmBoardMessagesNewestFirst(filterSwarmBoardMessages(messages, { mode: filter, member: memberFilter, query: search })),
     [messages, filter, memberFilter, search],
   );
 
   const hasActiveFilter = filter !== 'all' || Boolean(memberFilter) || Boolean(search.trim());
-  const firstSeq = messages[0]?.seq ?? 1;
+  const oldestSeq = messages[0]?.seq ?? 1;
+  const hasOlder = oldestSeq > 1 && noOlderForSwarm !== data.swarm.id;
 
   const loadOlder = async () => {
-    if (firstSeq <= 1) return;
+    const query = computeSwarmBoardOlderPageQuery(oldestSeq, 50);
+    if (!query) return;
+    const swarmId = data.swarm.id;
     setLoadingOlder(true);
     try {
-      const page = await read('swarm.board_read', { swarm_id: data.swarm.id, to_seq: firstSeq - 1, limit: 50 });
-      setOlder((current) => [...page.messages, ...current]);
+      const page = await read('swarm.board_read', { swarm_id: swarmId, ...query });
+      if (page.messages.length === 0) {
+        setNoOlderForSwarm(swarmId);
+        return;
+      }
+      setRetainedState((current) => {
+        if (current.swarmId !== swarmId) return current;
+        return {
+          swarmId,
+          messages: mergeSwarmBoardMessages(page.messages, current.messages),
+        };
+      });
+    } catch {
+      toast(tr('读取更早的消息失败', 'Could not load older messages'), 'bad');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const loadSeqRange = async (fromSeq: number, toSeq: number) => {
+    const swarmId = data.swarm.id;
+    setLoadingOlder(true);
+    try {
+      const page = await read('swarm.board_read', {
+        swarm_id: swarmId,
+        from_seq: Math.max(1, fromSeq),
+        to_seq: Math.max(1, toSeq),
+        limit: 50,
+      });
+      if (page.messages.length > 0) {
+        setRetainedState((current) => {
+          if (current.swarmId !== swarmId) return current;
+          return {
+            swarmId,
+            messages: mergeSwarmBoardMessages(page.messages, current.messages),
+          };
+        });
+      }
     } catch {
       toast(tr('读取更早的消息失败', 'Could not load older messages'), 'bad');
     } finally {
@@ -1362,6 +1503,7 @@ function BoardTab({
 
   const toggleMemberFilterStable = useEventCallback(toggleMemberFilter);
   const loadOlderStable = useEventCallback(loadOlder);
+  const loadSeqRangeStable = useEventCallback(loadSeqRange);
   const onChangeMemberFilterStable = useEventCallback(onChangeMemberFilter);
 
   useEffect(() => {
@@ -1369,9 +1511,12 @@ function BoardTab({
       return;
     }
     const targetSeq = pendingHistoryJump.boardSeq;
-    if (filter !== 'all') setFilter('all');
-    if (search) setSearch('');
-    if (memberFilter) onChangeMemberFilterStable(null);
+    if (filter !== 'all' || search || memberFilter) {
+      if (filter !== 'all') setFilter('all');
+      if (search) setSearch('');
+      if (memberFilter) onChangeMemberFilterStable(null);
+      return;
+    }
     const el = boardRootRef.current?.querySelector<HTMLElement>(`[data-seq="${targetSeq}"]`);
     if (el) {
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1381,17 +1526,36 @@ function BoardTab({
       return () => window.clearTimeout(timer);
     }
     if (jumpAttemptsRef.current.nonce !== pendingHistoryJump.nonce) {
-      jumpAttemptsRef.current = { nonce: pendingHistoryJump.nonce, count: 0 };
+      jumpAttemptsRef.current = { nonce: pendingHistoryJump.nonce, count: 0, gapTried: false };
     }
-    if (targetSeq < firstSeq && firstSeq > 1 && !loadingOlder && jumpAttemptsRef.current.count < 20) {
+    if (loadingOlder) return;
+    const hasTarget = messages.some((m) => m.seq === targetSeq);
+    if (targetSeq < oldestSeq && hasOlder && jumpAttemptsRef.current.count < 20) {
       jumpAttemptsRef.current.count += 1;
       void loadOlderStable();
       return;
     }
-    if (!loadingOlder && (firstSeq <= targetSeq || firstSeq <= 1 || jumpAttemptsRef.current.count >= 20)) {
-      consumeHistoryJump(pendingHistoryJump.nonce);
+    if (!hasTarget && !jumpAttemptsRef.current.gapTried && targetSeq >= 1) {
+      jumpAttemptsRef.current.gapTried = true;
+      void loadSeqRangeStable(Math.max(1, targetSeq - 24), targetSeq + 25);
+      return;
     }
-  }, [pendingHistoryJump, data.swarm.id, filter, search, memberFilter, firstSeq, loadingOlder, shown.length, loadOlderStable, onChangeMemberFilterStable]);
+    consumeHistoryJump(pendingHistoryJump.nonce);
+  }, [
+    pendingHistoryJump,
+    data.swarm.id,
+    filter,
+    search,
+    memberFilter,
+    messages,
+    oldestSeq,
+    hasOlder,
+    loadingOlder,
+    shown.length,
+    loadOlderStable,
+    loadSeqRangeStable,
+    onChangeMemberFilterStable,
+  ]);
 
   return (
     <div className="swarm-board" ref={boardRootRef}>
@@ -1442,12 +1606,6 @@ function BoardTab({
         </div>
       </div>
 
-      {firstSeq > 1 ? (
-        <div className="swarm-board-older">
-          <Button small variant="quiet" busy={loadingOlder} onClick={() => void loadOlder()}>{tr('加载更早的消息', 'Load older messages')}</Button>
-        </div>
-      ) : null}
-
       {shown.length ? (
         <div className="swarm-timeline">
           {shown.map((message) => {
@@ -1488,6 +1646,12 @@ function BoardTab({
           ) : null}
         </div>
       )}
+
+      {hasOlder ? (
+        <div className="swarm-board-older">
+          <Button small variant="quiet" busy={loadingOlder} onClick={() => void loadOlder()}>{tr('加载更早的消息', 'Load older messages')}</Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1603,15 +1767,7 @@ function MembersTab({
                   small
                   busy={action.busy === 'retry:' + member.name}
                   disabled={!!action.busy}
-                  onClick={() =>
-                    void action
-                      .run(
-                        'retry:' + member.name,
-                        () => mutate('swarm.resume', { swarm_id: data.swarm.id }, tr('重试失败成员', 'Retry failed member'), scope),
-                        tr('已重新触发', 'Retried'),
-                      )
-                      .then(onChanged)
-                  }
+                  onClick={() => void retryMemberAction(action, data.swarm.id, member.name, scope, onChanged)}
                 >
                   {tr('重试', 'Retry')}
                 </Button>

@@ -13,6 +13,7 @@ import {
   SWARM_PEER_WAKE_DEBOUNCE_MS,
   SWARM_RATE_LIMIT_MAX_WAKES,
   SWARM_RATE_LIMIT_WINDOW_MS,
+  SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TEXT_ONLY_HARD_PAUSE_HOP,
   SWARM_TEXT_ONLY_SOFT_WARN_HOP,
   swarmBoardPostInputSchema,
@@ -855,9 +856,8 @@ export class SwarmBoardRouter {
 
     const activeMembers = members.filter((m) => m.member_state !== 'killed');
     const killedCount = members.length - activeMembers.length;
-    const activeWorkerCount = activeMembers.filter((m) => m.role === 'worker').length;
-    const remainingWorkerSlots = Math.max(0, swarm.max_active_workers - activeWorkerCount);
-    const capacityLine = `    <capacity active_workers="${activeWorkerCount}" max_active_workers="${swarm.max_active_workers}" remaining_worker_slots="${remainingWorkerSlots}" />`;
+    const enrolledWorkers = this.store.countEnrolledWorkers(swarmId);
+    const capacityLine = `    <capacity enrolled_workers="${enrolledWorkers}" max_concurrent_workers="${swarm.max_active_workers}" soft_roster_limit="${SWARM_SOFT_ROSTER_WORKER_LIMIT}" />`;
     const workspaceLine = options.workspace
       ? `    <workspace checkout_id="${escapeXmlAttr(options.workspace.checkout_id)}" is_git="${options.workspace.is_git ? 'true' : 'false'}" dirty="${options.workspace.dirty ? 'true' : 'false'}" worktree_available="${options.workspace.worktree_available ? 'true' : 'false'}" />`
       : '';

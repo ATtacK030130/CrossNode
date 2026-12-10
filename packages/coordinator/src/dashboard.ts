@@ -167,7 +167,7 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    let target: Record<string, unknown> = definition;
+    let target: Record<string, unknown> = { ...definition };
     if (selected.session_id) {
       const row = this.db
         .prepare('SELECT status,agent_profile_json,request_json FROM agent_sessions WHERE id=?')
@@ -187,7 +187,11 @@ export class Dashboard {
           model: request.model ?? frozen.model ?? undefined,
           ...runtime,
         };
-        return catalogProfileSchema.parse(target);
+        const parsedFrozen = catalogProfileSchema.safeParse(target);
+        if (parsedFrozen.success) return parsedFrozen.data;
+        const fallbackFrozen = catalogProfileSchema.safeParse(definition);
+        if (fallbackFrozen.success) return fallbackFrozen.data;
+        return null;
       }
     }
     if (input.conversation_id) {
@@ -212,7 +216,10 @@ export class Dashboard {
       if (options?.model_provider !== undefined)
         target.model_provider = options.model_provider ?? undefined;
     }
-    return catalogProfileSchema.parse(target);
+    const parsedTarget = catalogProfileSchema.safeParse(target);
+    if (parsedTarget.success) return parsedTarget.data;
+    const fallbackTarget = catalogProfileSchema.safeParse(definition);
+    return fallbackTarget.success ? fallbackTarget.data : null;
   }
   emptyProfileSnapshot(
     input: z.infer<(typeof dashboardProcedures)['dashboard.profile_quota']>,

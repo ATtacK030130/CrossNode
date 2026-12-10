@@ -637,6 +637,12 @@ type KnownResults = {
     reason: string;
     snapshot: SwarmSnapshot;
   };
+  'swarm.member_retry': {
+    target_name: string;
+    queued: boolean;
+    reason: string | null;
+    snapshot: SwarmSnapshot;
+  };
   'swarm.member_kill': {
     replayed: boolean;
     target_name: string;

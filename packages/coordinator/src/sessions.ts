@@ -117,6 +117,61 @@ const durableTurnSchema=z.object({
 }).strict();
 export type SessionDurableTurn=z.infer<typeof durableTurnSchema>;
 
+/** Compute an isolated per-conversation DSH home inside the conversation's runtime directory. */
+export function conversationDshHomePath(
+  runtimeDirectory: string,
+  nodeId: string,
+  remotePlatform?: 'linux' | 'windows',
+): string {
+  if (nodeId === 'local') return path.join(runtimeDirectory, 'dsh-home');
+  if (remotePlatform === 'windows') {
+    return runtimeDirectory.includes('\\') && !runtimeDirectory.includes('/')
+      ? path.win32.join(runtimeDirectory, 'dsh-home')
+      : runtimeDirectory.replace(/[\\/]+$/, '') + '/dsh-home';
+  }
+  return path.posix.join(runtimeDirectory, 'dsh-home');
+}
+
+function sameDshHomePath(
+  left: string | undefined,
+  right: string,
+  nodeId: string,
+  remotePlatform?: 'linux' | 'windows',
+): boolean {
+  if (!left) return false;
+  if ((nodeId === 'local' && process.platform === 'win32') || (nodeId !== 'local' && remotePlatform === 'windows'))
+    return path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
+  return path.posix.normalize(left) === path.posix.normalize(right);
+}
+
+function withConversationDshHome(
+  snapshot: AgentRuntimeSnapshot,
+  home: string,
+): AgentRuntimeSnapshot {
+  if (snapshot.provider !== 'dsh' || !snapshot.runtime.dsh) return snapshot;
+  if (snapshot.runtime.dsh.home === home) return snapshot;
+  const nextRuntime: AgentRuntimeSnapshot['runtime'] = {
+    ...snapshot.runtime,
+    dsh: { ...snapshot.runtime.dsh, home },
+  };
+  const nextBinding = {
+    provider: snapshot.provider,
+    node_id: snapshot.node_id,
+    node_runtime_hash: snapshot.node_runtime_hash,
+    executable: snapshot.executable,
+    executable_args: snapshot.executable_args,
+    model: snapshot.model,
+    runtime: nextRuntime,
+  };
+  const updated: AgentRuntimeSnapshot = {
+    ...snapshot,
+    runtime: nextRuntime,
+    runtime_hash: hash(canonical(nextBinding)),
+  };
+  updated.resume_compatibility = buildResumeCompatibility(updated);
+  return updated;
+}
+
 /** Persisted candidates only. The runtime separately proves lease ownership and process absence. */
 export function localDshRecoveryDirectories(db: DatabaseSync, home: string): string[] {
   const normalize = (value: unknown): string | null => {
@@ -133,8 +188,9 @@ export function localDshRecoveryDirectories(db: DatabaseSync, home: string): str
   for (const row of rows) {
     try {
       const snapshot = JSON.parse(String(row.agent_profile_json));
+      const effectiveHome = snapshot?.runtime?.swarm?.ephemeral_dsh_home ?? snapshot?.runtime?.dsh?.home;
       if (snapshot?.provider !== 'dsh' || snapshot.node_id !== 'local' ||
-          normalize(snapshot.runtime?.dsh?.home) !== expected) continue;
+          normalize(effectiveHome) !== expected) continue;
       const directory = normalize(row.runtime_directory);
       if (!directory || seen.has(directory)) continue;
       seen.add(directory);
@@ -943,6 +999,8 @@ export class Sessions {
              AND json_extract(payload_json,'$.native.error') IS NOT NULL
              AND COALESCE(json_extract(payload_json,'$.native.is_api_error_message'),1)<>0)
             OR json_extract(payload_json,'$.native.type')='rate_limit_event'
+            OR (json_extract(payload_json,'$.native.type')='system'
+                AND json_extract(payload_json,'$.native.subtype')='api_retry')
           ) ORDER BY seq DESC LIMIT 64`)
         .all(sessionId).map(row=>JSON.parse(String(row.payload_json)).native)
       : [];
@@ -1768,13 +1826,14 @@ export class Sessions {
     if (!matchesNode()) return { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
     if (retried === true) return { stopped: true, reason: 'OWNED_RUNTIME_STOPPED' };
     const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
+    const effectiveDshHome = profile?.runtime?.swarm?.ephemeral_dsh_home ?? profile?.runtime?.dsh?.home;
     if (row.node_id !== 'local') {
       const verified = await verifyRemoteRuntimeStopped(this.nodes, { node_id: String(row.node_id), provider: String(row.provider),
-        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: profile?.runtime?.dsh?.home });
+        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome });
       return matchesNode() ? verified : { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
     }
     return verifyLocalRuntimeStopped({ node_id: 'local', provider: String(row.provider),
-      runtime_directory: String(row.runtime_directory ?? ''), dsh_home: profile?.runtime?.dsh?.home });
+      runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome });
   }
 
   private recoveryFacts(id: string, host: Host) {
@@ -2371,10 +2430,29 @@ export class Sessions {
           randomBytes(6).toString('hex');
     const contextSource =
       args.resume_from ?? args.fork_from?.session_id ?? args.materialized_fork?.source_session_id;
+    const sessionConversationId = this.conversationForSession?.(args.id);
+    const dshRemotePlatform =
+      args.node_id !== 'local'
+        ? (this.nodes.config(args.node_id).remote_platform ?? 'linux')
+        : undefined;
     if (!contextSource && agentProfile && !args.control && !args.native_goal) {
-      const conversationId = this.conversationForSession?.(args.id);
-      if (conversationId) runtimeDirectory = this.conversationRuntimes.freshConversationDirectory(
-        conversationId, agentProfile, args.native_controls, 'fresh') ?? runtimeDirectory;
+      if (sessionConversationId) runtimeDirectory = this.conversationRuntimes.freshConversationDirectory(
+        sessionConversationId, agentProfile, args.native_controls, 'fresh') ?? runtimeDirectory;
+    }
+    if (
+      !contextSource &&
+      sessionConversationId &&
+      agentProfile?.provider === 'dsh' &&
+      agentProfile.runtime.dsh &&
+      !agentProfile.runtime.swarm?.ephemeral_dsh_home
+    ) {
+      // Give each DSH conversation its own isolated DSH home under its stable
+      // runtimeDirectory so concurrent conversations on the same profile do not
+      // serialize on the profile's shared dsh.home or evict each other's warm workers.
+      agentProfile = withConversationDshHome(
+        agentProfile,
+        conversationDshHomePath(runtimeDirectory, args.node_id, dshRemotePlatform),
+      );
     }
     if (contextSource) {
       const parent = this.get(contextSource);
@@ -2425,6 +2503,29 @@ export class Sessions {
         }
       }
       const previousProfile = this.resumeSnapshot(contextSource, parent.agent_profile);
+      if (
+        !independentFork &&
+        sessionConversationId &&
+        agentProfile?.provider === 'dsh' &&
+        agentProfile.runtime.dsh &&
+        !agentProfile.runtime.swarm?.ephemeral_dsh_home &&
+        previousProfile?.runtime.dsh?.home
+      ) {
+        const savedParentDir = this.db
+          .prepare('SELECT runtime_directory FROM agent_sessions WHERE id=?')
+          .get(contextSource)?.runtime_directory;
+        if (
+          typeof savedParentDir === 'string' &&
+          sameDshHomePath(
+            previousProfile.runtime.dsh.home,
+            conversationDshHomePath(savedParentDir, args.node_id, dshRemotePlatform),
+            args.node_id,
+            dshRemotePlatform,
+          )
+        ) {
+          agentProfile = withConversationDshHome(agentProfile, previousProfile.runtime.dsh.home);
+        }
+      }
       const currentNode = args.node_id !== 'local' ? this.nodes.config(args.node_id) : undefined;
       const binding = args.node_id !== 'local'
         ? this.db.prepare('SELECT node_runtime_hash FROM agent_sessions WHERE id=?').get(contextSource)
@@ -2749,6 +2850,19 @@ export class Sessions {
                 checkout_physical_key: initialCheckoutRecord.physical_key,
                 checkout_access: 'write' as const,
                 tryClaimCheckoutLease: () => {
+                  if (
+                    state.cancelled ||
+                    state.stop_reason ||
+                    host.closed ||
+                    host.store.revoked(args.grant_id)
+                  ) {
+                    state.queueAbort.abort();
+                    return {
+                      ok: false as const,
+                      reason: 'GRANT_REVOKED',
+                      source: 'checkout_fenced' as const,
+                    };
+                  }
                   const latestRecord = host.checkouts.getOptional(boundCheckoutId);
                   if (
                     !latestRecord ||
@@ -2783,14 +2897,32 @@ export class Sessions {
                       },
                     };
                   }
-                  host.checkouts.recordLeaseEpoch(
-                    latestRecord.physical_key,
-                    claimed.lease.lease_epoch,
-                  );
-                  if (turnGrant?.checkout) {
-                    turnGrant.checkout = {
-                      ...turnGrant.checkout,
-                      lease_epoch: claimed.lease.lease_epoch,
+                  try {
+                    if (turnGrant?.checkout) {
+                      host.bindSessionCheckoutLeaseEpoch(
+                        args.grant_id,
+                        args.id,
+                        claimed.lease.lease_epoch,
+                      );
+                    } else {
+                      host.checkouts.recordLeaseEpoch(
+                        latestRecord.physical_key,
+                        claimed.lease.lease_epoch,
+                      );
+                    }
+                  } catch (error) {
+                    this.checkoutLeases!.completeRelease(latestRecord.physical_key, args.id, {
+                      grant_revoked: true,
+                      host_quiescent: true,
+                      worker_stopped_or_reconciled: true,
+                    });
+                    const code = publicError(error).code;
+                    if (!state.stop_reason) state.stop_reason = code.toLowerCase();
+                    state.queueAbort.abort();
+                    return {
+                      ok: false as const,
+                      reason: code,
+                      source: 'checkout_fenced' as const,
                     };
                   }
                   activeCheckoutLease = {

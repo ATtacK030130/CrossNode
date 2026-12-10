@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { z } from 'zod';
 import { fail, id } from '../../contracts/src/index.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
+import { applySqliteMigrations } from '../../platform/src/sqlite.ts';
 import {
   SWARM_COORDINATOR_NAME,
   SWARM_MAX_BODY_CHARS,
@@ -424,6 +425,14 @@ export class SwarmStore {
     this.migrateSwarmsConversationUniqueness();
     this.migrateSwarmMembersWakeCountedSeq();
     this.migrateSwarmMembersPendingModelSwitch();
+    // Legacy spent and retired slots share the same representation. Keep both closed
+    // until reauthorized rather than accidentally restoring superseded authority.
+    applySqliteMigrations(this.db, 'swarm', [{
+      version: 1,
+      name: 'preserve_inactive_authorized_slots',
+      sql: `UPDATE swarm_authorized_slots SET max_instances = 0
+            WHERE max_instances > 0 AND spawned_count >= max_instances`,
+    }]);
   }
 
   private migrateSwarmMembersPendingModelSwitch(): void {
@@ -912,6 +921,16 @@ export class SwarmStore {
       .map((row) => this.mapMemberRow(row));
   }
 
+  countEnrolledWorkers(swarmId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM swarm_members
+         WHERE swarm_id = ? AND role = 'worker' AND member_state NOT IN ('killed', 'failed', 'stopped')`,
+      )
+      .get(swarmId);
+    return asNumber(row?.cnt);
+  }
+
   listAuthorizedSlots(swarmId: string, epoch?: number): SwarmAuthorizedSlotRecord[] {
     id.parse(swarmId);
     this.getSwarm(swarmId);
@@ -1158,14 +1177,6 @@ export class SwarmStore {
         }
       }
 
-      const activeWorkerCount = this.countActiveWorkersInTx(swarmId);
-      if (activeWorkerCount + specs.length > swarm.max_active_workers) {
-        fail(
-          'MAX_ACTIVE_WORKERS_EXCEEDED',
-          `Cannot spawn ${specs.length} worker(s): active workers (${activeWorkerCount}) would exceed max_active_workers (${swarm.max_active_workers}).`,
-        );
-      }
-
       let agentProfileId = caller.agent_profile_id;
       let provider = caller.provider;
       let nodeId = caller.node_id;
@@ -1182,11 +1193,8 @@ export class SwarmStore {
           );
         }
         const slot = this.getAuthorizedSlot(swarmId, parsed.authorized_slot_id);
-        if (slot.spawned_count + specs.length > slot.max_instances) {
-          fail(
-            'AUTHORIZED_SLOT_EXHAUSTED',
-            `Authorized slot "${slot.slot_id}" has ${slot.max_instances - slot.spawned_count} slot(s) remaining, requested ${specs.length}.`,
-          );
+        if (slot.max_instances <= 0) {
+          fail('SCOPE_DENIED', `Authorized slot "${slot.slot_id}" is retired.`);
         }
         if (parsed.model !== undefined && parsed.model !== slot.model) {
           fail(
@@ -1204,16 +1212,11 @@ export class SwarmStore {
           );
         }
 
-        const updateResult = this.db
+        this.db
           .prepare(
-            `UPDATE swarm_authorized_slots
-             SET spawned_count = spawned_count + ?
-             WHERE slot_id = ? AND swarm_id = ? AND spawned_count + ? <= max_instances`,
+            `UPDATE swarm_authorized_slots SET spawned_count = spawned_count + ? WHERE slot_id = ?`,
           )
-          .run(specs.length, slot.slot_id, swarmId, specs.length);
-        if (Number(updateResult.changes) !== 1) {
-          fail('AUTHORIZED_SLOT_EXHAUSTED', `Authorized slot "${slot.slot_id}" is exhausted.`);
-        }
+          .run(specs.length, slot.slot_id);
 
         agentProfileId = slot.agent_profile_id;
         provider = slot.provider;
@@ -1339,10 +1342,10 @@ export class SwarmStore {
         createdMembers.push(this.getMember(swarmId, spec.name));
       }
 
-      const newActiveWorkers = this.countActiveWorkersInTx(swarmId);
+      const enrolledWorkers = this.countEnrolledWorkers(swarmId);
       const recalculatedLimit = Math.max(
         swarm.epoch_wake_limit,
-        adaptiveEpochWakeLimit(newActiveWorkers),
+        adaptiveEpochWakeLimit(enrolledWorkers),
       );
       this.db
         .prepare(
@@ -1797,8 +1800,8 @@ export class SwarmStore {
     return this.transaction(() => {
       const swarm = this.getSwarm(swarmId);
       this.assertSwarmMutable(swarm);
-      const activeWorkers = this.countActiveWorkersInTx(swarmId);
-      const nextLimit = adaptiveEpochWakeLimit(activeWorkers) + parsedExtra;
+      const enrolledWorkers = this.countEnrolledWorkers(swarmId);
+      const nextLimit = adaptiveEpochWakeLimit(enrolledWorkers) + parsedExtra;
       const nextEpoch = swarm.epoch + 1;
       const nextStatus: SwarmStatus =
         swarm.status === 'needs_attention' &&
@@ -2528,16 +2531,6 @@ export class SwarmStore {
     }
   }
 
-  private countActiveWorkersInTx(swarmId: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM swarm_members
-         WHERE swarm_id = ? AND role = 'worker' AND member_state != 'killed'`,
-      )
-      .get(swarmId);
-    return asNumber(row?.cnt);
-  }
-
   private insertAuthorizedSlotsInTx(
     swarmId: string,
     epoch: number,
@@ -2545,59 +2538,27 @@ export class SwarmStore {
     now: string,
     options?: { dedupeAndSupersede?: boolean },
   ): SwarmAuthorizedSlotRecord[] {
-    const dedupeAndSupersede = options?.dedupeAndSupersede === true;
-    const created: SwarmAuthorizedSlotRecord[] = [];
+    const activeSlots = options?.dedupeAndSupersede
+      ? this.listAuthorizedSlots(swarmId).filter((slot) => slot.max_instances > 0)
+      : [];
+    const batch: SwarmAuthorizedSlotRecord[] = [];
     for (const slot of slots) {
-      if (dedupeAndSupersede && !slot.slot_id) {
-        const incomingModel = slot.model ?? null;
-        const incomingEffort = slot.reasoning_effort ?? null;
-        const existingUnexhausted = this.db
-          .prepare(
-            `SELECT * FROM swarm_authorized_slots
-             WHERE swarm_id = ? AND agent_profile_id = ? AND spawned_count < max_instances
-             ORDER BY epoch DESC, created_at DESC, slot_id DESC`,
+      const exactMatch = !slot.slot_id && options?.dedupeAndSupersede
+        ? activeSlots.findLast(
+            (existing) =>
+              existing.agent_profile_id === slot.agent_profile_id &&
+              existing.provider === slot.provider &&
+              existing.node_id === slot.node_id &&
+              existing.model === (slot.model ?? null) &&
+              existing.reasoning_effort === (slot.reasoning_effort ?? null),
           )
-          .all(swarmId, slot.agent_profile_id)
-          .map((row) => this.mapAuthorizedSlotRow(row));
-
-        const exactMatch = existingUnexhausted.find(
-          (existing) =>
-            existing.provider === slot.provider &&
-            existing.node_id === slot.node_id &&
-            (existing.model ?? null) === incomingModel &&
-            (existing.reasoning_effort ?? null) === incomingEffort,
-        );
-
-        if (exactMatch) {
-          const nextMaxInstances = Math.max(
-            exactMatch.max_instances,
-            exactMatch.spawned_count + slot.max_instances,
-          );
-          this.db
-            .prepare(
-              `UPDATE swarm_authorized_slots
-               SET epoch = ?, display_label = ?, max_instances = ?
-               WHERE slot_id = ?`,
-            )
-            .run(epoch, slot.display_label, nextMaxInstances, exactMatch.slot_id);
-          created.push(this.getAuthorizedSlot(swarmId, exactMatch.slot_id));
-          continue;
-        }
-
-        for (const stale of existingUnexhausted) {
-          if (
-            (stale.model ?? null) !== incomingModel ||
-            (stale.reasoning_effort ?? null) !== incomingEffort
-          ) {
-            this.db
-              .prepare(
-                `UPDATE swarm_authorized_slots
-                 SET max_instances = spawned_count
-                 WHERE slot_id = ?`,
-              )
-              .run(stale.slot_id);
-          }
-        }
+        : undefined;
+      if (exactMatch) {
+        this.db
+          .prepare('UPDATE swarm_authorized_slots SET epoch = ?, display_label = ? WHERE slot_id = ?')
+          .run(epoch, slot.display_label, exactMatch.slot_id);
+        batch.push(this.getAuthorizedSlot(swarmId, exactMatch.slot_id));
+        continue;
       }
 
       const slotId = slot.slot_id ?? this.nextId('slot');
@@ -2624,9 +2585,26 @@ export class SwarmStore {
           slot.display_label,
           now,
         );
-      created.push(this.getAuthorizedSlot(swarmId, slotId));
+      const inserted = this.getAuthorizedSlot(swarmId, slotId);
+      activeSlots.push(inserted);
+      batch.push(inserted);
     }
-    return created;
+    if (options?.dedupeAndSupersede) {
+      // Evaluate the whole batch so a model explicitly reauthorized later in it is kept.
+      const updatedProfiles = new Set(batch.map((slot) => slot.agent_profile_id));
+      for (const existing of activeSlots) {
+        if (!updatedProfiles.has(existing.agent_profile_id)) continue;
+        const retained = batch.some((slot) =>
+          slot.agent_profile_id === existing.agent_profile_id &&
+          slot.model === existing.model && slot.reasoning_effort === existing.reasoning_effort,
+        );
+        if (!retained) {
+          this.db.prepare('UPDATE swarm_authorized_slots SET max_instances = 0 WHERE slot_id = ?')
+            .run(existing.slot_id);
+        }
+      }
+    }
+    return batch;
   }
 
   private expandSpawnSpecs(

@@ -11,6 +11,7 @@ import { dashboardUpdateSchema } from '../../contracts/src/dashboard.ts';
 import type { DashboardQuota, DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import { claudeModelQuotaId, normalizeClaudeQuota } from '../../contracts/src/claude-quota.ts';
 import { agentEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
+import { mergeClaudeSettingsSafeEnvFromDisk } from './claude-settings-env.ts';
 import { executionHome, nativeAgentEnvironment, nativeCodexArguments } from './native-config.ts';
 import { codexQuotaAccountKey, codexQuotaWindows } from './dashboard-codex.ts';
 
@@ -753,7 +754,8 @@ async function claudeCliUsage(
   ];
   let initAccount: RecordValue | undefined;
   let accountKey: string | undefined;
-  const result = await runReader(input, args, environment, signal, {
+  const effectiveEnvironment = await mergeClaudeSettingsSafeEnvFromDisk(environment);
+  const result = await runReader(input, args, effectiveEnvironment, signal, {
     initial: {
       type: 'control_request',
       request_id: initId,
