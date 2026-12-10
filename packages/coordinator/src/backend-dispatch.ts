@@ -688,6 +688,17 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     return backend.conversations.interjections.resume(p);
   }
+  if (method === 'conversations.interjection.pause') {
+    return backend.conversations.interjections.pauseItem(p);
+  }
+  if (method === 'conversations.interjection.edit') {
+    return backend.conversations.interjections.edit(p);
+  }
+  if (method === 'conversations.interjection.send_now') {
+    backend.assertConversationInput(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id);
+    return backend.conversations.interjections.sendNow(p);
+  }
   if (method === 'conversations.goal.get') return backend.conversationGoals.visible(p.conversation_id);
   if (method === 'conversations.goal.set') {
     const chat = backend.conversations.get(p.conversation_id);

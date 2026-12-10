@@ -23,6 +23,7 @@ const TaskBrowserWorkspace = lazyView(async () => ({ default: (await import('./u
 import './styles-redesign.css';
 import './styles-split-workspace.css';
 import './styles-paper-sheet.css';
+import './styles-context-breakdown.css';
 import { AppUpdateObserver } from './ui-app-updates.tsx';
 import { BetaWatermark } from './ui-beta-watermark.tsx';
 

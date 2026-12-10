@@ -3155,6 +3155,27 @@ export class SwarmService {
             steeredCoordMidTurn = urgentReceipts.some(
               (r) => r.target_name === SWARM_COORDINATOR_NAME && r.status === 'accepted',
             );
+          } else if (
+            input.priority === 'urgent' &&
+            attachments.length > 0 &&
+            input.interrupt_if_unsteerable
+          ) {
+            const workingCoord = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+            if (workingCoord.member_state === 'working' && workingCoord.active_session_id) {
+              this.clearWakeTimer(swarm.id, SWARM_COORDINATOR_NAME);
+              this.cancelActiveSessionQuietly(swarm.project_id, workingCoord);
+              this.updateMemberStateAndEmit(
+                swarm.id,
+                SWARM_COORDINATOR_NAME,
+                {
+                  member_state: 'queued',
+                  runtime_state: 'cold',
+                  active_session_id: null,
+                  active_grant_id: null,
+                },
+                swarm.project_id,
+              );
+            }
           }
           if (!steeredCoordMidTurn) {
             const displayText = fromMainChat

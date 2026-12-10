@@ -1,34 +1,31 @@
-import { t as tr, getLocale, useLocale as useChatLocale } from './lib-i18n.ts';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { read, toApiError } from './lib-api.ts';
 import { createStore, useEventCallback, useStoreSelector } from './lib-store.ts';
 import { useFeature } from './lib-caps.ts';
-import {
-  quotaLevel,
-  quotaDisplayViews,
-  quotaCompactSegments,
-  quotaResetPending,
-  quotaResetShortText,
-  quotaResetText,
-} from './lib-quota-presentation.ts';
-import { MascotBadge, SpeedTrail } from './ui-dashboard-speed.tsx';
-import { AntigravityQuota } from './ui-dashboard-antigravity.tsx';
-import { antigravityCompactQuotaSegments } from './lib-antigravity-quota.ts';
-import { QuotaRatioRow } from './ui-dashboard-quota-row.tsx';
-import { SmoothHeight } from './ui-smooth-height.tsx';
-import { clawdMood, clawdRelativeSpeed, clawdStride, speedMascot } from './lib-clawd.ts';
+import { quotaLevel } from './lib-quota-presentation.ts';
+import { MascotBadge } from './ui-dashboard-speed.tsx';
 import {
   dashboardQuotaScopeChanged,
+  formatCompactTokens,
+  formatDashboardNumber,
   mergeDashboardReading,
   staleDashboardReading,
+  validDashboardNumber,
   type DashboardReading,
 } from './lib-dashboard-reading.ts';
+import {
+  DashboardCacheSection,
+  DashboardContextSection,
+  DashboardQuotaSection,
+  DashboardSpeedSection,
+  initializingContextNote,
+  useDashboardDerived,
+} from './ui-dashboard-sections.tsx';
 import './styles-dashboard.css';
-
-/** Completed model calls the status-bar speed averages over, weighted by their output tokens. */
-const RECENT_SPEED_CALLS = 5;
+import './styles-context-breakdown.css';
 
 export interface DashboardMember {
   profileId: string;
@@ -62,20 +59,7 @@ type QuotaReading = {
   quota?: DashboardSnapshot['quota'];
   error?: string;
 };
-const finite = (value: number | null | undefined): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const temporaryQuotaReasons = new Set([
-  'read_failed',
-  'rate_limited',
-  'node_disconnected',
-  'reader_unavailable',
-]);
-function quotaTemporarilyUnavailable(quota: DashboardSnapshot['quota']) {
-  return (
-    temporaryQuotaReasons.has(quota.reason ?? '') ||
-    (quota.reason === 'not_reported' && !!quota.refreshing)
-  );
-}
+
 // Switching conversations or team members must not replace another scope's last sample.
 // Keep a small in-memory history; nothing is persisted or shared across scopes.
 const retainedReadings = new Map<string, DashboardReading>();
@@ -97,15 +81,6 @@ function rememberReading(key: string, data: DashboardReading) {
   next[key] = data;
   dashboardSnapshots.set(next);
 }
-
-const number = (value: number, digits = 1) =>
-  new Intl.NumberFormat(getLocale(), { maximumFractionDigits: digits }).format(value);
-const tokens = (value: number | null | undefined) =>
-  finite(value)
-    ? value >= 1000000
-      ? `${number(value / 1000000, 2)}M`
-      : `${number(value / 1000)}K`
-    : '—';
 
 /** Canonical request key shared between SessionDashboard and right-sidebar Overview. */
 export function dashboardRequestKeyFor(input: {
@@ -152,24 +127,6 @@ export type ContextMeterSummary = {
   compactText: string;
 };
 
-const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  dsh: 'DeepSeek',
-  minimax: 'MiniMax',
-  zcode: 'ZCode',
-  grok: 'Grok',
-};
-
-/** Initial-context wording names the conversation's own agent instead of assuming Claude. */
-function initializingContextNote(provider: string | null | undefined): string {
-  const name = provider ? CONTEXT_PROVIDER_NAMES[provider] : undefined;
-  return name
-    ? tr(`正在建立 ${name} 会话并读取初始上下文…`, `Initializing the ${name} session and reading its initial context…`)
-    : tr('正在建立会话并读取初始上下文…', 'Initializing the session and reading its initial context…');
-}
-
 /** Pure context-meter projection aligned with DashboardSurface calculations and bilingual wording. */
 export function summarizeDashboardContext(
   data: DashboardReading | undefined,
@@ -178,27 +135,35 @@ export function summarizeDashboardContext(
   const context = data?.context;
   const contextKnown = context?.quality !== 'unavailable';
   const reportedPercent =
-    contextKnown && finite(context?.used_percent) ? context.used_percent : null;
+    contextKnown && validDashboardNumber(context?.used_percent) ? context.used_percent : null;
   const derivedPercent =
     contextKnown &&
     reportedPercent === null &&
-    finite(context?.used_tokens) &&
-    finite(context?.window_tokens) &&
+    validDashboardNumber(context?.used_tokens) &&
+    validDashboardNumber(context?.window_tokens) &&
     context.window_tokens > 0
       ? Math.min(100, (context.used_tokens / context.window_tokens) * 100)
       : null;
   const percent = reportedPercent ?? derivedPercent;
-  const percentText = percent !== null ? `${number(percent)}%` : '—';
-  const usedText = contextKnown && finite(context?.used_tokens) ? tokens(context.used_tokens) : '—';
-  const capacityText = finite(context?.window_tokens) ? tokens(context.window_tokens) : '—';
+  const percentText = percent !== null ? `${formatDashboardNumber(percent)}%` : '—';
+  const usedText =
+    contextKnown && validDashboardNumber(context?.used_tokens)
+      ? formatCompactTokens(context.used_tokens)
+      : '—';
+  const capacityText = validDashboardNumber(context?.window_tokens)
+    ? formatCompactTokens(context.window_tokens)
+    : '—';
   const tokenText =
-    (contextKnown && finite(context?.used_tokens)) || finite(context?.window_tokens)
+    (contextKnown && validDashboardNumber(context?.used_tokens)) ||
+    validDashboardNumber(context?.window_tokens)
       ? `${usedText} / ${capacityText}`
       : '';
   const level: ContextMeterSummary['level'] =
     percent === null ? 'unknown' : percent >= 90 ? 'full' : percent >= 70 ? 'warn' : 'ok';
   const stale = Boolean(context?.stale);
-  const hasValue = Boolean(contextKnown && (percent !== null || finite(context?.used_tokens)));
+  const hasValue = Boolean(
+    contextKnown && (percent !== null || validDashboardNumber(context?.used_tokens)),
+  );
   const initialContextPhase = data?.context_phase;
   const contextCompaction =
     !hasValue && (context?.reason === 'compacting' || context?.reason === 'compacted')
@@ -232,7 +197,10 @@ export function summarizeDashboardContext(
                 ? opts?.loading
                   ? tr('读取中', 'Loading')
                   : context?.reason === 'model_changed'
-                    ? tr('已切换模型，发送下一条消息后更新', 'Model changed; updates on the next message')
+                    ? tr(
+                        '已切换模型，发送下一条消息后更新',
+                        'Model changed; updates on the next message',
+                      )
                     : data?.session_id === null
                       ? tr('尚未开始', 'Not started')
                       : opts?.active
@@ -369,7 +337,12 @@ function DashboardSurface({
     idleWarmPollsRef.current = 1;
     const query = JSON.parse(requestKey) as DashboardRequest;
     const resolveDelay = (consumeWarm: boolean) => {
-      if (active || usageOpenRef.current || lastSnapshot?.context_phase === 'initializing') {
+      if (
+        active ||
+        usageOpenRef.current ||
+        lastSnapshot?.context_phase === 'initializing' ||
+        lastSnapshot?.quota.refreshing
+      ) {
         return 2000;
       }
       if (idleWarmPollsRef.current > 0) {
@@ -483,205 +456,49 @@ function DashboardSurface({
         ? { key: requestKey, data: staleDashboardReading(retained), loading: true }
         : undefined;
   const data = current?.data;
-  const context = data?.context;
-  const speed = data?.speed;
   const quotaStatus = quotaReading.key === requestKey ? quotaReading : undefined;
   const quota = data?.quota ?? quotaStatus?.quota;
   const stale = !!current?.error || !visible || !onScreen;
 
-  const contextKnown = context?.quality !== 'unavailable';
-  const reportedPercent =
-    contextKnown && finite(context?.used_percent) ? context.used_percent : null;
-  const derivedPercent =
-    contextKnown &&
-    reportedPercent === null &&
-    finite(context?.used_tokens) &&
-    finite(context?.window_tokens) &&
-    context.window_tokens > 0
-      ? Math.min(100, (context.used_tokens / context.window_tokens) * 100)
-      : null;
-  const contextPercent = reportedPercent ?? derivedPercent;
-  const contextPercentText = contextPercent !== null ? `${number(contextPercent)}%` : '—';
-  const contextUsedText =
-    contextKnown && finite(context?.used_tokens) ? tokens(context.used_tokens) : '—';
-  const contextCapacityText =
-    finite(context?.window_tokens) ? tokens(context.window_tokens) : '—';
-  const contextTokenText =
-    (contextKnown && finite(context?.used_tokens)) || finite(context?.window_tokens)
-      ? `${contextUsedText} / ${contextCapacityText}`
-      : '';
-  const contextLevel = contextPercent === null ? 'unknown' : quotaLevel(contextPercent);
-  const contextStale = stale || !!context?.stale;
-  const contextHasValue = contextKnown && (contextPercent !== null || finite(context?.used_tokens));
-  const initialContextPhase = data?.context_phase;
-  const contextCompaction = !contextHasValue &&
-    (context?.reason === 'compacting' || context?.reason === 'compacted') ? context.reason : null;
-  const contextCompactText = contextCompaction === 'compacted' ? tr('已压缩', 'Compacted')
-    : contextCompaction === 'compacting' ? tr('压缩中', 'Compacting')
-    : !contextHasValue && initialContextPhase === 'initializing' ? tr('初始化中', 'Initializing')
-    : !contextHasValue && initialContextPhase === 'unavailable' ? tr('待初始化', 'Not initialized')
-    : contextPercentText;
-  const contextNote = initialContextPhase === 'initial' && contextHasValue
-    ? null
-    : initialContextPhase === 'initializing' && !contextHasValue
-      ? initializingContextNote(data?.provider ?? provider)
-      : initialContextPhase === 'unavailable' && !contextHasValue
-        ? tr('初始上下文尚未就绪，可以继续发送消息。', 'Initial context is not ready. You can still send a message.')
-        : contextCompaction === 'compacted'
-    ? tr('已压缩，等待更新用量', 'Compacted; waiting for updated usage')
-    : contextCompaction === 'compacting'
-      ? tr('正在压缩上下文', 'Compacting context')
-      : !contextHasValue
-        ? current?.loading
-          ? tr('读取中', 'Loading')
-          : context?.reason === 'model_changed'
-            ? tr('已切换模型，发送下一条消息后更新', 'Model changed; updates on the next message')
-            : !requestKey || data?.session_id === null
-              ? tr('尚未开始', 'Not started')
-              : active
-                ? tr('正在等待本轮用量', "Waiting for this turn's usage")
-                : tr('暂不可用', 'Unavailable')
-        : contextStale
-          ? tr('上次读数，等待新用量', 'Last reading; waiting for new usage')
-          : null;
-
-  const effectiveProvider = data?.provider ?? provider;
-  const isAntigravity = effectiveProvider === 'antigravity';
-  const isCodex = effectiveProvider === 'codex';
-  const speedKnown = speed?.quality !== 'unavailable' && finite(speed?.tokens_per_second);
-  // A completed sample marked stale is the previous output, kept visible while
-  // context maintenance has no generation speed of its own.
-  const previousSpeed = speedKnown && (!!speed?.stale || stale);
-  const speedInactive =
-    !active && (speed?.phase === 'idle' || stale || (!!speed?.stale && !previousSpeed));
-  const speedSamples = (speed?.samples ?? [])
-    .map((sample) => sample.tokens_per_second)
-    .filter((value) => finite(value));
-  // The newest measured call leads. Older Hosts may only supply a single speed reading.
-  const latestSpeed = speedSamples.at(-1) ?? (speedKnown ? speed!.tokens_per_second! : null);
-  // Antigravity emits live per-step estimates during a turn and calibrates them at turn end;
-  // show the rolling recent-sample mean to contrast with latest/peak.
-  const recentAverageSpeed = speedSamples.length
-    ? speedSamples.reduce((sum, value) => sum + value, 0) / speedSamples.length
-    : speedKnown
-      ? speed!.tokens_per_second!
-      : null;
-  const speedAverageLabel = isAntigravity
-    ? tr('近期平均', 'Recent average')
-    : isCodex && previousSpeed ? tr('上次平均', 'Last measured turn average') : tr('本轮平均', 'Turn average');
-  const speedAverageValue = isAntigravity
-    ? recentAverageSpeed
-    : speedKnown && (!isCodex || speedSamples.length > 0)
-      ? speed!.tokens_per_second!
-      : null;
-  // Older Codex snapshots only contain one response rate. It supplies the headline,
-  // but carries neither the per-call history nor a verified aggregate for the turn.
-  const peakSpeed = speedSamples.length ? Math.max(...speedSamples) : isCodex ? null : latestSpeed;
-  // The status bar shows the recent calls weighted by their tokens (their tokens over their time):
-  // a single short tool call measures in a fraction of a second, so its speed swings with network
-  // timing and made the bar jump. The popover still shows every call as it was measured.
-  // Antigravity's samples are live per-step estimates refreshed while a turn streams, so its bar
-  // keeps following the latest one.
-  const recentCalls = (isAntigravity ? [] : speed?.samples ?? [])
-    .filter((sample) => finite(sample.tokens_per_second) && sample.tokens_per_second > 0 &&
-      finite(sample.output_tokens) && sample.output_tokens > 0)
-    .slice(-RECENT_SPEED_CALLS);
-  const recentSeconds = recentCalls.reduce((sum, sample) => sum + sample.output_tokens / sample.tokens_per_second, 0);
-  const recentWeightedSpeed = recentSeconds > 0
-    ? recentCalls.reduce((sum, sample) => sum + sample.output_tokens, 0) / recentSeconds
-    : null;
-  const barSpeed = recentWeightedSpeed ?? latestSpeed;
-  const speedEstimate = isCodex && (speed?.quality === 'estimated' || speedSamples.length > 0) ? '≈' : '';
-  const formatSpeed = (value: number) => speedEstimate + number(value);
-  const speedCompact = barSpeed !== null ? `${formatSpeed(barSpeed)} tok/s` : '—';
-  const speedTitle = speedSamples.length && !(isCodex && previousSpeed)
-    ? tr('最新速度', 'Latest speed')
-    : tr('上次输出速度', 'Last output speed');
-  const lastCall = speed?.samples?.at(-1);
-  const latestTokens = lastCall?.output_tokens ?? speed?.output_tokens;
-  const latestSeconds = lastCall && lastCall.tokens_per_second > 0
-    ? lastCall.output_tokens / lastCall.tokens_per_second
-    : finite(speed?.duration_ms) ? speed.duration_ms / 1000 : null;
-  const speedDetail = isCodex && latestSpeed !== null && finite(latestTokens) && finite(latestSeconds)
-    ? tr('可测文本输出 {0} tok ÷ 计速时长 {1} s', '{0} measured text tokens over {1} s',
-      { 0: number(latestTokens, 0), 1: number(latestSeconds, 3) })
-    : undefined;
-  const recentSpeedDetail = isCodex && recentWeightedSpeed !== null
-    ? tr('最近 {0} 次可测调用的非推理文本输出总量 ÷ 对应计速总时长', 'Non-reasoning text output divided by measured time over the last {0} calls',
-      { 0: recentCalls.length })
-    : speedDetail;
-
-  const rawQuotaWindows = useMemo(() => quota?.windows ?? [], [quota?.windows]);
-  const views = quotaDisplayViews(rawQuotaWindows);
   const now = Date.now();
-  // Antigravity reports a 5-hour + weekly pair per model family; it gets a grouped layout.
-  const antigravityQuota = isAntigravity && views.some((view) => view.kind === 'ratio');
-  const quotaSegments = antigravityQuota
-    ? antigravityCompactQuotaSegments(rawQuotaWindows, data?.model, now)
-    : quotaCompactSegments(rawQuotaWindows, now, data?.provider);
-  const quotaStale = stale || !!quota?.stale || !!quotaStatus?.error;
-  const quotaTemporary =
-    !!quota && (quotaTemporarilyUnavailable(quota) || quota.status === 'error');
-  // Claude, DSH and Grok keep their quota surface while the next reading is pending, so the
-  // toolbar does not shift when it arrives (Grok's first CLI read can take many seconds).
-  // Codex can use an API/proxy configuration with no readable account quota.
-  const showQuota =
-    views.length > 0 || data?.provider === 'claude' || data?.provider === 'dsh' || data?.provider === 'grok' || quotaTemporary;
-  const retryAt =
-    quota?.reason === 'rate_limited' && quota.retry_after ? Date.parse(quota.retry_after) : NaN;
-  const quotaRateLimited = Number.isFinite(retryAt) && retryAt > Date.now();
-  const quotaBusy = !!quotaStatus?.busy || !!quota?.refreshing;
-  const quotaLoading = quotaBusy || current?.loading || (!current && !!requestKey);
-  const allQuotaPending =
-    quotaSegments.length === 0 || quotaSegments.every((segment) => segment.pending);
-  const quotaCompactFallback =
-    showQuota && allQuotaPending
-      ? quota?.reason === 'auth_required'
-        ? tr('额度 未登录', 'Quota signed out')
-        : quota?.reason === 'permission_required'
-          ? tr('额度 无权限', 'Quota no access')
-          : quota?.reason === 'node_disconnected'
-            ? tr('节点离线', 'Node offline')
-            : null
-      : null;
-  const usageLabel = [
-    tr('会话用量', 'Conversation usage'),
-    `${tr('上下文', 'Context')} ${contextCompactText}`,
-    ...(quotaCompactFallback
-      ? [quotaCompactFallback]
-      : quotaSegments.map((segment) => [segment.spoken, segment.reset].filter(Boolean).join(' · '))),
-    `${tr('输出速度', 'Output speed')} ${speedCompact}`,
-  ]
-    .filter((part): part is string => !!part)
-    .join(' · ');
+  const derived = useDashboardDerived(data, {
+    provider,
+    active,
+    now,
+    stale,
+    loading: !!current?.loading,
+    error: current?.error,
+    unscoped: !requestKey,
+    quotaStatus,
+    onScreen: visible && onScreen,
+  });
 
-  // Keep settled notes steady during background/hover refreshes so the popover height never jumps.
-  const rawQuotaNote = quotaStatus?.error ?? current?.error ?? quotaMessage(quota);
-  const quotaNoteText =
-    views.length > 0 && quota?.reason === 'rate_limited'
-      ? ''
-      : !views.length && quotaLoading
-        ? ''
-        : rawQuotaNote;
-  const hasContextBarReading =
-    contextPercent !== null ||
-    contextCompaction !== null ||
-    initialContextPhase === 'initializing' ||
-    initialContextPhase === 'unavailable';
-  const hasSpeedBarReading = latestSpeed !== null;
-  const hasUrgentQuotaAlert =
-    Boolean(quotaCompactFallback) || quotaSegments.some((segment) => segment.level === 'full');
-  // When the toolbar is too narrow for quota numbers they collapse into this dot, so a nearly
-  // exhausted or signed-out quota is never hidden by the compact layout.
-  const quotaAlertLevel = hasUrgentQuotaAlert
-    ? 'full'
-    : quotaSegments.some((segment) => segment.level === 'high')
-      ? 'high'
-      : undefined;
-  // Antigravity collapses to quiet icons until this conversation produces its first real reading
-  // (or an urgent quota/auth warning needs attention), matching Antigrative Dashboard.
-  const compactEmpty =
-    isAntigravity && !hasContextBarReading && !hasSpeedBarReading && !hasUrgentQuotaAlert;
+  const {
+    effectiveProvider,
+    isAntigravity,
+    contextPercent,
+    contextStale,
+    contextCompactText,
+    hasContextBarReading,
+    previousSpeed,
+    speedCompact,
+    recentSpeedDetail,
+    hasSpeedBarReading,
+    clawd,
+    rawQuotaWindows,
+    quotaSegments,
+    quotaStale,
+    showQuota,
+    retryAt,
+    quotaRateLimited,
+    quotaBusy,
+    quotaCompactFallback,
+    quotaAlertLevel,
+    cacheSummary,
+    compactEmpty,
+    usageLabel,
+  } = derived;
+
   const [springExpanding, setSpringExpanding] = useState(false);
   const expandTracker = useRef({
     key: requestKey,
@@ -710,16 +527,6 @@ function DashboardSurface({
     const timer = window.setTimeout(() => setSpringExpanding(false), 480);
     return () => window.clearTimeout(timer);
   }, [requestKey, compactEmpty, data]);
-  // The mascot's gait follows the newest call against the recent window, and rests off screen.
-  const speedRelative = clawdRelativeSpeed(speedSamples);
-  const clawd = {
-    mascot: speedMascot(data?.provider ?? provider),
-    mood:
-      visible && onScreen
-        ? clawdMood({ active, relative: speedRelative, observedAt: speed?.observed_at, now })
-        : ('idle' as const),
-    stride: clawdStride(speedRelative),
-  };
 
   // Relative ages and reset deadlines keep moving even without a fresh sample.
   useEffect(() => {
@@ -760,6 +567,7 @@ function DashboardSurface({
     quotaRequest.current = { key, controller };
     quotaGeneration.current++;
     setQuotaReading({ key, busy: true, quota });
+    // Keep 52s timeout for Antigravity quota probes which can be slower than other providers.
     const timeout = window.setTimeout(
       () => controller.abort(),
       effectiveProvider === 'antigravity' ? 52000 : 30000,
@@ -834,29 +642,33 @@ function DashboardSurface({
     usageOpenRef.current = isOpen;
     if (!isOpen) idleWarmPollsRef.current = 1;
     reschedulePollRef.current?.();
-    if (
-      !isOpen ||
-      !requestKey ||
-      !visible ||
-      !onScreen ||
-      quotaRefreshCapability.flag !== true ||
-      quotaRateLimited ||
-      quotaRequest.current ||
-      quotaBusy
-    )
-      return;
-    // Idle Claude quota does not change without a turn and local reset timers already zero out
-    // expired windows; users can click the explicit refresh button after external CLI usage.
-    if (
-      data?.provider === 'claude' &&
-      quota?.status === 'available' &&
-      rawQuotaWindows.length > 0
-    )
-      return;
+    if (!isOpen || !requestKey || !visible || !onScreen) return;
     const nowMs = Date.now();
     if (nowMs - lastHoverRefresh.current < 5000) return;
     lastHoverRefresh.current = nowMs;
-    void refreshQuotaRef.current();
+    const key = requestKey;
+    const quotaVersion = quotaGeneration.current;
+    const query = JSON.parse(key) as DashboardRequest;
+    // Fetch fresh context breakdown, cache hit rate, and rate-limit-safe quota on popover open.
+    void read('dashboard.get', { ...query, trigger: 'popover_open' as const })
+      .then((opened) => {
+        if (activeScope.current.key !== key || !activeScope.current.active) return;
+        const previousData =
+          latestSnapshot.current?.key === key ? latestSnapshot.current.data : undefined;
+        let merged = mergeDashboardReading(previousData, opened);
+        if (quotaVersion === quotaGeneration.current || latestQuota.current?.key !== key)
+          latestQuota.current = { key, quota: merged.quota };
+        const receivedQuota =
+          latestQuota.current?.key === key ? latestQuota.current.quota : merged.quota;
+        merged = { ...merged, quota: receivedQuota };
+        latestSnapshot.current = { key, data: merged };
+        rememberReading(key, merged);
+        setReading({ key, data: merged, loading: false });
+        if (merged.quota.refreshing) reschedulePollRef.current?.();
+      })
+      .catch(() => {
+        /* Regular poll keeps the popover current on transient open-trigger failure. */
+      });
   };
   useEffect(() => {
     if (
@@ -868,7 +680,8 @@ function DashboardSurface({
       quotaRefreshCapability.flag !== true ||
       quotaBusy ||
       quotaRateLimited ||
-      quotaRequest.current
+      quotaRequest.current ||
+      quota?.reason === 'unsupported_provider'
     )
       return;
     pendingQuotaRefresh.current = null;
@@ -905,6 +718,7 @@ function DashboardSurface({
     data?.provider,
     quota?.status,
     quota?.stale,
+    quota?.reason,
     quota?.observed_at,
     rawQuotaWindows,
   ]);
@@ -915,330 +729,178 @@ function DashboardSurface({
       className="session-dashboard"
       aria-label={tr('会话用量', 'Conversation usage')}
     >
-        <>
-          {choices.length > 1 && (
-            <MetricPopover
-              label={tr('查看 {0} 的用量', 'View usage for {0}', {
-                0: member?.name ?? tr('成员', 'Member'),
-              })}
-              trigger={
-                <>
-                  <span className="dashboard-member-name">
-                    {member?.name ?? tr('成员', 'Member')}
-                  </span>
-                  <Chevron />
-                </>
-              }
-              className="dashboard-member"
-            >
-              {(close) => (
-                <div
-                  className="dashboard-members"
-                  role="group"
-                  aria-label={tr('查看成员', 'View member')}
-                >
-                  {choices.map((option) => (
-                    <button
-                      type="button"
-                      key={option.profileId}
-                      className="dashboard-member-option"
-                      aria-pressed={option.profileId === member?.profileId}
-                      onClick={() => {
-                        setSelected(option.profileId);
-                        close();
-                      }}
-                    >
-                      <span>{option.name}</span>
-                      <span aria-hidden="true">
-                        {option.profileId === member?.profileId ? '✓' : ''}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </MetricPopover>
-          )}
+      <>
+        {choices.length > 1 && (
           <MetricPopover
-            label={usageLabel}
-            className="dashboard-usage"
-            openRequest={contextRequest}
-            onOpenChange={handleUsageOpenChange}
-            triggerProps={{
-              'data-provider': effectiveProvider || undefined,
-              'data-compact-empty': compactEmpty ? 'true' : undefined,
-              'data-expanding': springExpanding ? 'spring' : undefined,
-            }}
+            label={tr('查看 {0} 的用量', 'View usage for {0}', {
+              0: member?.name ?? tr('成员', 'Member'),
+            })}
             trigger={
-              compactEmpty ? (
-                <>
-                  <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
-                    <ContextRing percent={null} stale={contextStale} minimal />
-                  </span>
-                  <span className="dashboard-usage-speed" data-empty="true">
-                    <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
-                    <ContextRing
-                      percent={contextPercent}
-                      stale={contextStale}
-                      minimal={isAntigravity}
-                    />
-                    {(!isAntigravity || hasContextBarReading) && (
-                      <span
-                        className="dashboard-usage-percent"
-                        data-empty={contextPercent === null ? 'true' : undefined}
-                        data-stale={contextStale ? 'true' : undefined}
-                      >
-                        {contextCompactText}
-                      </span>
-                    )}
-                  </span>
-                  {(quotaSegments.length > 0 || showQuota) && (
-                    <span className="dashboard-usage-sep" data-after="context" aria-hidden="true" />
-                  )}
-                  {quotaCompactFallback ? (
-                    <span className="dashboard-usage-quota" data-stale="true">
-                      {quotaCompactFallback}
-                    </span>
-                  ) : (
-                    <>
-                      {quotaSegments.map((segment) => (
-                        <span
-                          className="dashboard-usage-quota"
-                          key={segment.id}
-                          data-level={segment.level}
-                          data-stale={quotaStale ? 'true' : undefined}
-                        >
-                          <span>{segment.text}</span>
-                          {segment.narrowState && (
-                            <span className="dashboard-compact-narrow">{segment.narrowState}</span>
-                          )}
-                          {segment.resetShort && (
-                            <span className="dashboard-compact-reset" title={segment.reset}>
-                              <span aria-hidden="true">↻</span>
-                              {segment.resetShort}
-                            </span>
-                          )}
-                        </span>
-                      ))}
-                      {!quotaSegments.length && showQuota && (
-                        <span className="dashboard-usage-quota">{tr('额度 —', 'Quota —')}</span>
-                      )}
-                    </>
-                  )}
-                  {quotaAlertLevel && (
-                    <span
-                      className="dashboard-quota-dot"
-                      data-level={quotaAlertLevel}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="dashboard-usage-sep" data-after="quota" aria-hidden="true" />
-                  <span
-                    className="dashboard-usage-speed"
-                    data-empty={speedCompact === '—' ? 'true' : undefined}
-                    data-stale={previousSpeed ? 'true' : undefined}
-                    title={recentSpeedDetail}
-                  >
-                    <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
-                    {(!isAntigravity || hasSpeedBarReading) && (
-                      <span className="dashboard-speed-value">{speedCompact}</span>
-                    )}
-                  </span>
-                  <span className="dashboard-usage-chevron">
-                    <Chevron />
-                  </span>
-                </>
-              )
+              <>
+                <span className="dashboard-member-name">
+                  {member?.name ?? tr('成员', 'Member')}
+                </span>
+                <Chevron />
+              </>
             }
+            className="dashboard-member"
           >
-            {() => (
-              <div className="dashboard-usage-panel">
-                <div className="dashboard-panel-body">
-                  <section
-                    className="dashboard-section"
-                    aria-label={tr('当前上下文', 'Current context')}
+            {(close) => (
+              <div
+                className="dashboard-members"
+                role="group"
+                aria-label={tr('查看成员', 'View member')}
+              >
+                {choices.map((option) => (
+                  <button
+                    type="button"
+                    key={option.profileId}
+                    className="dashboard-member-option"
+                    aria-pressed={option.profileId === member?.profileId}
+                    onClick={() => {
+                      setSelected(option.profileId);
+                      close();
+                    }}
                   >
-                    <div className="dashboard-usage-row">
-                      <span className="dashboard-usage-row-label">{tr('上下文', 'Context')}</span>
-                      {contextPercent !== null ? (
-                        <div
-                          className="dashboard-track"
-                          data-level={contextLevel}
-                          data-stale={contextStale ? 'true' : undefined}
-                          aria-hidden="true"
-                        >
-                          <i style={{ width: `${contextPercent}%` }} />
-                        </div>
-                      ) : (
-                        <span className="dashboard-track-empty" aria-hidden="true" />
-                      )}
-                      <strong
-                        className="dashboard-usage-row-value"
-                        data-level={contextLevel === 'unknown' ? undefined : contextLevel}
-                        title={tr('已用', 'Used')}
-                      >
-                        {contextPercentText}
-                      </strong>
-                      <span className="dashboard-usage-row-meta">{contextTokenText}</span>
-                    </div>
-                    {contextNote && <p className="dashboard-note">{contextNote}</p>}
-                  </section>
-                  {showQuota && (
-                    <section
-                      className="dashboard-section"
-                      aria-label={tr('账号额度', 'Account allowance')}
-                    >
-                      <div className="dashboard-section-head">
-                        <h4>{tr('账号额度', 'Account allowance')}</h4>
-                        <div className="dashboard-panel-actions" style={{ gap: '4px' }}>
-                          <span
-                            className="dashboard-quota-status"
-                            data-visible={
-                              quotaBusy || (quotaRateLimited && allQuotaPending)
-                                ? 'true'
-                                : undefined
-                            }
-                            data-busy={quotaBusy ? 'true' : undefined}
-                            aria-live="polite"
-                            aria-hidden={
-                              !(quotaBusy || (quotaRateLimited && allQuotaPending)) || undefined
-                            }
-                          >
-                            {quotaBusy ? (
-                              <>
-                                {quotaRefreshCapability.flag !== true && <RefreshIcon />}
-                                <span>{tr('更新中', 'Updating')}</span>
-                              </>
-                            ) : quotaRateLimited && allQuotaPending ? (
-                              <span>{tr('查询受限', 'Rate limited')}</span>
-                            ) : null}
-                          </span>
-                          {quotaRefreshCapability.flag === true && (
-                            <button
-                              type="button"
-                              className="dashboard-icon-button"
-                              aria-label={tr('刷新账号额度', 'Refresh account quota')}
-                              title={tr('刷新账号额度', 'Refresh account quota')}
-                              aria-busy={quotaBusy || undefined}
-                              disabled={quotaBusy}
-                              onClick={() => {
-                                void refreshQuotaRef.current();
-                              }}
-                            >
-                              <RefreshIcon />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <SmoothHeight className="dashboard-quota-rows">
-                        {antigravityQuota ? (
-                          <AntigravityQuota
-                            windows={rawQuotaWindows}
-                            model={data?.model}
-                            now={now}
-                            stale={quotaStale}
-                          />
-                        ) : (
-                          <>
-                            {views.length === 0 && <p className="dashboard-empty-value">—</p>}
-                            {views.map((view) => {
-                              const pendingReset = quotaResetPending(view, now);
-                              const level = pendingReset ? 'normal' : view.level;
-                              const valueLevel = level === 'normal' ? undefined : level;
-                              if (view.kind === 'amount')
-                                return (
-                                  <div
-                                    className="dashboard-usage-row dashboard-quota-row dashboard-amount-row"
-                                    key={view.id}
-                                    data-quota-id={view.id}
-                                    data-level={level}
-                                  >
-                                    <span className="dashboard-usage-row-label" title={view.label}>
-                                      {view.rowLabel}
-                                    </span>
-                                    <strong
-                                      className="dashboard-usage-row-value"
-                                      data-level={valueLevel}
-                                    >
-                                      {view.text}
-                                    </strong>
-                                    {view.detail && (
-                                      <p className="dashboard-quota-detail">{view.detail}</p>
-                                    )}
-                                  </div>
-                                );
-                              return (
-                                <QuotaRatioRow
-                                  key={view.id}
-                                  view={view}
-                                  now={now}
-                                  stale={quotaStale}
-                                  provider={data?.provider}
-                                />
-                              );
-                            })}
-                          </>
-                        )}
-                      </SmoothHeight>
-                      {quotaNoteText && (
-                        <p className="dashboard-note" role="status">
-                          {quotaNoteText}
-                        </p>
-                      )}
-                    </section>
-                  )}
-                  <section
-                    className="dashboard-section dashboard-speed-section"
-                    aria-label={tr('上次输出速度', 'Last output speed')}
-                  >
-                    <div className="dashboard-speed">
-                      <div className="dashboard-speed-main">
-                        <div className="dashboard-section-head">
-                          <h4 className="dashboard-speed-title">
-                            <MascotBadge mascot={clawd.mascot} mood="idle" stride={clawd.stride} />
-                            {speedTitle}
-                          </h4>
-                        </div>
-                        <div
-                          className="dashboard-speed-value"
-                          data-empty={latestSpeed === null ? 'true' : undefined}
-                        >
-                          <strong title={speedDetail}>{latestSpeed !== null ? formatSpeed(latestSpeed) : '—'}</strong>{' '}
-                          <small>tok/s</small>
-                        </div>
-                      </div>
-                      <SpeedTrail samples={speedSamples} mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
-                    </div>
-                    <dl className="dashboard-speed-stats">
-                      <div>
-                        <dt title={isCodex ? tr('可测速响应的非推理输出总量 ÷ 对应文本计速总时长', 'Non-reasoning output across measured calls divided by their total measured text time') : undefined}>{speedAverageLabel}</dt>
-                        <dd>{speedAverageValue !== null ? <>{formatSpeed(speedAverageValue)}<small> tok/s</small></> : '—'}</dd>
-                      </div>
-                      <div>
-                        <dt>{isCodex && speedKnown
-                          ? previousSpeed ? tr('上次计速输出', 'Last measured output') : tr('计速输出', 'Measured output')
-                          : tr('输出', 'Output')}</dt>
-                        <dd title={isCodex && finite(speed?.output_tokens) ? number(speed.output_tokens, 0) + ' tok' : undefined}>
-                          {finite(speed?.output_tokens) ? <>{isCodex && speed.output_tokens < 1000 ? number(speed.output_tokens, 0) : tokens(speed.output_tokens)}<small> tok</small></> : '—'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt title={isCodex && speedSamples.length ? tr('最近 {0} 次可测调用中的最高均速', 'Highest call average among the last {0} measured calls', { 0: speedSamples.length }) : undefined}>
-                          {isCodex ? tr('近期峰值', 'Recent peak') : tr('峰值', 'Peak')}
-                        </dt>
-                        <dd>{peakSpeed !== null ? <>{formatSpeed(peakSpeed)}<small> tok/s</small></> : '—'}</dd>
-                      </div>
-                    </dl>
-                  </section>
-                </div>
+                    <span>{option.name}</span>
+                    <span aria-hidden="true">
+                      {option.profileId === member?.profileId ? '✓' : ''}
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </MetricPopover>
-        </>
+        )}
+        <MetricPopover
+          label={usageLabel}
+          className="dashboard-usage"
+          openRequest={contextRequest}
+          onOpenChange={handleUsageOpenChange}
+          triggerProps={{
+            'data-provider': effectiveProvider || undefined,
+            'data-compact-empty': compactEmpty ? 'true' : undefined,
+            'data-expanding': springExpanding ? 'spring' : undefined,
+          }}
+          trigger={
+            compactEmpty ? (
+              <>
+                <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
+                  <ContextRing percent={null} stale={contextStale} minimal />
+                </span>
+                <span className="dashboard-usage-speed" data-empty="true">
+                  <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
+                  <ContextRing
+                    percent={contextPercent}
+                    stale={contextStale}
+                    minimal={isAntigravity}
+                  />
+                  {(!isAntigravity || hasContextBarReading) && (
+                    <span
+                      className="dashboard-usage-percent"
+                      data-empty={contextPercent === null ? 'true' : undefined}
+                      data-stale={contextStale ? 'true' : undefined}
+                    >
+                      {contextCompactText}
+                    </span>
+                  )}
+                </span>
+                {(quotaSegments.length > 0 || showQuota) && (
+                  <span className="dashboard-usage-sep" data-after="context" aria-hidden="true" />
+                )}
+                {quotaCompactFallback ? (
+                  <span className="dashboard-usage-quota" data-stale="true">
+                    {quotaCompactFallback}
+                  </span>
+                ) : (
+                  <>
+                    {quotaSegments.map((segment) => (
+                      <span
+                        className="dashboard-usage-quota"
+                        key={segment.id}
+                        data-level={segment.level}
+                        data-stale={quotaStale ? 'true' : undefined}
+                      >
+                        <span>{segment.text}</span>
+                        {segment.narrowState && (
+                          <span className="dashboard-compact-narrow">{segment.narrowState}</span>
+                        )}
+                        {segment.resetShort && (
+                          <span className="dashboard-compact-reset" title={segment.reset}>
+                            <span aria-hidden="true">↻</span>
+                            {segment.resetShort}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                    {!quotaSegments.length && showQuota && (
+                      <span className="dashboard-usage-quota">{tr('额度 —', 'Quota —')}</span>
+                    )}
+                  </>
+                )}
+                {quotaAlertLevel && (
+                  <span
+                    className="dashboard-quota-dot"
+                    data-level={quotaAlertLevel}
+                    aria-hidden="true"
+                  />
+                )}
+                {cacheSummary.showInBar && (
+                  <>
+                    <span className="dashboard-usage-sep" data-after="cache" aria-hidden="true" />
+                    <span
+                      className="dashboard-usage-cache"
+                      data-level={cacheSummary.level}
+                      title={cacheSummary.tooltip}
+                    >
+                      {cacheSummary.compactLabel}
+                    </span>
+                  </>
+                )}
+                <span className="dashboard-usage-sep" data-after="quota" aria-hidden="true" />
+                <span
+                  className="dashboard-usage-speed"
+                  data-empty={speedCompact === '—' ? 'true' : undefined}
+                  data-stale={previousSpeed ? 'true' : undefined}
+                  title={recentSpeedDetail}
+                >
+                  <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
+                  {(!isAntigravity || hasSpeedBarReading) && (
+                    <span className="dashboard-speed-value">{speedCompact}</span>
+                  )}
+                </span>
+                <span className="dashboard-usage-chevron">
+                  <Chevron />
+                </span>
+              </>
+            )
+          }
+        >
+          {() => (
+            <div className="dashboard-usage-panel">
+              <div className="dashboard-panel-body">
+                <DashboardContextSection derived={derived} />
+                {showQuota && (
+                  <DashboardQuotaSection
+                    derived={derived}
+                    canRefresh={quotaRefreshCapability.flag === true}
+                    onRefresh={() => {
+                      void refreshQuotaRef.current();
+                    }}
+                  />
+                )}
+                <DashboardCacheSection derived={derived} />
+                <DashboardSpeedSection derived={derived} />
+              </div>
+            </div>
+          )}
+        </MetricPopover>
+      </>
     </div>
   );
 }
@@ -1285,57 +947,6 @@ function Chevron() {
       <path d="m2 4 3 3 3-3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   );
-}
-function RefreshIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M20 11a8 8 0 0 0-14.6-4.4M4 4v4h4m-4 5a8 8 0 0 0 14.6 4.4M20 20v-4h-4"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-function quotaMessage(quota: DashboardSnapshot['quota'] | undefined) {
-  if (!quota) return tr('尚未读取额度', 'Quota not loaded');
-  switch (quota.reason) {
-    case 'unsupported_provider':
-      return tr(
-        '暂未接入当前供应商的额度查询',
-        'Quota queries are not supported for this provider yet',
-      );
-    case 'unsupported_auth':
-      return tr(
-        '当前认证方式暂未接入额度查询',
-        'Quota queries are not supported for this authentication method yet',
-      );
-    case 'auth_required':
-      return tr(
-        'Agent 认证不可用，请检查其原生配置',
-        'Agent authentication unavailable. Check its native settings.',
-      );
-    case 'permission_required':
-      return tr('当前认证没有额度读取权限', 'Current credentials cannot read quota');
-    case 'rate_limited':
-      return tr('额度查询暂时受限', 'Quota query temporarily rate limited');
-    case 'node_disconnected':
-      return tr('节点未连接', 'Node disconnected');
-    case 'reader_unavailable':
-      return tr('额度读取组件暂不可用', 'Quota component unavailable');
-    case 'read_failed':
-      return '';
-    case 'not_reported':
-      return quota.observed_at
-        ? tr('尚未获得额度数据', 'No quota data yet')
-        : tr('尚未读取额度', 'Quota not loaded');
-    default:
-      return quota.status === 'error' || quota.windows.length
-        ? ''
-        : tr('尚未读取额度', 'Quota not loaded');
-  }
 }
 
 /** Portalled so the composer's scrolling container never clips the small details. */

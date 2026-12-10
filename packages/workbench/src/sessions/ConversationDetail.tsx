@@ -7,7 +7,12 @@ import { ConversationChangesCard } from '../ui-changes-card.tsx';
 import { UserQuestionEntries, useUserQuestions } from '../ui-user-questions.tsx';
 import { ExternalWriteApprovalEntries, useExternalWriteApprovals } from '../ui-external-approvals.tsx';
 import { NativeSubagentLayout } from '../ui-native-subagents.tsx';
-import { ConversationInterjections } from '../ui-conversation-interjections.tsx';
+import {
+  ConversationInterjections,
+  findLastEditableInterjection,
+  type QueuedActionOutcome,
+  type QueuedEditInput,
+} from '../ui-conversation-interjections.tsx';
 import { replyTimelineParts, mergeInterjectionReceipts, renderedCallBatchIds, renderedInterjectionIds, tailOrphanInterjections, type ReplyCallAnchor } from '../lib-interjection-transcript.ts';
 import { InterleavedReply } from '../ui-interleaved-reply.tsx';
 import { PlanCard } from '../ui-plan.tsx';
@@ -20,7 +25,7 @@ import { StartupStage } from '../ui-boot-stage.tsx';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { SessionEvent } from '../../../client/src/index.ts';
-import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, type Data, type Intent } from '../lib-api.ts';
+import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, toApiError, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { sameSnapshot, useLiveResource } from '../lib-live-resource.ts';
@@ -2516,6 +2521,12 @@ export function ConversationDetail({
     },
     [lockActiveTurnNav, resolveTurnNavElement],
   );
+  // Keep queued-edit hooks above early returns so hook order stays unconditional.
+  const [queuedEditRequest, setQueuedEditRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [composerSeedNonce, setComposerSeedNonce] = useState(0);
+  useEffect(() => {
+    setQueuedEditRequest(null);
+  }, [conversationId]);
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
@@ -2692,6 +2703,97 @@ export function ConversationDetail({
                 permissionIntents.length
               ? tr('请先核对尚未确认的操作。', 'Reconcile unconfirmed operations first.')
               : null;
+  const returnDraftToComposer = (draft: string) => {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    const draftKey = 'conversation:' + c.id;
+    const existing = readComposerDraft(project.id, draftKey);
+    const merged = existing.trim() ? existing + '\n' + trimmed : trimmed;
+    seedComposerDraft(project.id, draftKey, merged);
+    setComposerSeedNonce((value) => value + 1);
+  };
+  const pauseInterjection = async (id: string): Promise<QueuedActionOutcome> => {
+    const outcome = await interjectionAction.run<QueuedActionOutcome>(id + ':pause', async () => {
+      try {
+        const updated = await mutate(
+          'conversations.interjection.pause',
+          { conversation_id: c.id, id },
+          tr('暂停排队消息', 'Pause queued message'),
+          { project_id: project.id },
+        );
+        rememberInterjection(updated);
+        refresh();
+        return 'ok';
+      } catch (caught) {
+        if (toApiError(caught).code === 'BUSY') {
+          refresh();
+          return 'busy';
+        }
+        throw caught;
+      }
+    });
+    return outcome ?? 'failed';
+  };
+  const editInterjection = async (input: QueuedEditInput): Promise<QueuedActionOutcome> => {
+    const outcome = await interjectionAction.run<QueuedActionOutcome>(input.id + ':edit', async () => {
+      try {
+        const updated = await mutate(
+          'conversations.interjection.edit',
+          {
+            conversation_id: c.id,
+            id: input.id,
+            text: input.text,
+            ...(input.removeAttachmentIds.length
+              ? { remove_attachment_ids: input.removeAttachmentIds }
+              : {}),
+            // Keep paused when immediately sending so drain cannot race with send_now.
+            resume: input.sendNow ? false : input.resume,
+          },
+          tr('保存排队消息', 'Save queued message'),
+          { project_id: project.id },
+        );
+        rememberInterjection(updated);
+        if (input.sendNow) {
+          const sentNow = await mutate(
+            'conversations.interjection.send_now',
+            { conversation_id: c.id, id: input.id, interrupt_if_unsteerable: true },
+            tr('立即发送排队消息', 'Send queued message now'),
+            { project_id: project.id },
+          );
+          rememberInterjection(sentNow);
+        }
+        refresh();
+        return 'ok';
+      } catch (caught) {
+        if (toApiError(caught).code === 'BUSY') {
+          refresh();
+          return 'busy';
+        }
+        throw caught;
+      }
+    });
+    return outcome ?? 'failed';
+  };
+  const sendNowInterjection = (id: string) => {
+    void interjectionAction.run(id + ':send_now', async () => {
+      const updated = await mutate(
+        'conversations.interjection.send_now',
+        { conversation_id: c.id, id, interrupt_if_unsteerable: true },
+        tr('立即发送排队消息', 'Send queued message now'),
+        { project_id: project.id },
+      );
+      rememberInterjection(updated);
+      refresh();
+    });
+  };
+  const lastEditableQueued = findLastEditableInterjection(queuedInterjections);
+  const editLastQueued = () => {
+    if (!lastEditableQueued) return;
+    setQueuedEditRequest((current) => ({
+      id: lastEditableQueued.id,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+  };
   const renderInterjections = (items: Data<'conversations.interjections'>, compact = false) => (
     <ConversationInterjections
       items={items}
@@ -2703,26 +2805,33 @@ export function ConversationDetail({
       onReload={() => interjections.reload(true)}
       onCancel={(id) =>
         void interjectionAction.run(id + ':cancel', async () => {
-          await mutate(
+          const updated = await mutate(
             'conversations.interjection.cancel',
             { conversation_id: c.id, id },
             tr('取消排队消息', 'Cancel queued message'),
             { project_id: project.id },
           );
+          rememberInterjection(updated);
           refresh();
         })
       }
       onResume={(id) =>
         void interjectionAction.run(id + ':resume', async () => {
-          await mutate(
+          const updated = await mutate(
             'conversations.interjection.resume',
             { conversation_id: c.id, id },
             tr('继续发送排队消息', 'Resume queued message'),
             { project_id: project.id },
           );
+          rememberInterjection(updated);
           refresh();
         })
       }
+      onPause={pauseInterjection}
+      onEdit={editInterjection}
+      onSendNow={sendNowInterjection}
+      onReturnToComposer={returnDraftToComposer}
+      editRequest={compact ? queuedEditRequest : null}
     />
   );
   const callList = calls.data?.calls ?? [];
@@ -4742,7 +4851,11 @@ export function ConversationDetail({
               ) : null;
               return (
                 <ChatComposer
-                  key={messageScope + (editing ? ':edit:' + editing.id : '')}
+                  key={
+                    messageScope +
+                    (editing ? ':edit:' + editing.id : '') +
+                    (composerSeedNonce ? ':seed:' + composerSeedNonce : '')
+                  }
                   provider={c.agent_profile?.provider}
                   isFocused={isFocused}
                   unfocusedHidden={isSplit && !isFocused}
@@ -4955,9 +5068,11 @@ export function ConversationDetail({
                 }
                 active={active}
                 allowWhileActive
+                activeSendBehavior="queue"
+                onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}
                 stopping={action.busy === 'cancel'}
                 onStop={stopCurrentTurn}
-                onSend={async (text, attachmentIds, mentions, sentAttachments) => {
+                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
                   // Each capsule carries its own text to its agent; empty capsules stay for later.
@@ -5083,7 +5198,13 @@ export function ConversationDetail({
                             expected_revision: c.revision,
                             text,
                             idempotency_key: newId('interjection-intent'),
-                            mode: 'auto',
+                            mode:
+                              deliveryMode === 'queue'
+                                ? 'queue'
+                                : deliveryMode === 'steer'
+                                  ? 'steer'
+                                  : 'auto',
+                            interrupt_if_unsteerable: false,
                             ...(attachmentIds.length
                               ? {
                                   attachments: attachmentIds.map((artifact_id) => ({

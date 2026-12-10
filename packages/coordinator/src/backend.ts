@@ -76,6 +76,14 @@ const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
 import { refreshDshAgentConfiguration } from './agent-configuration-refresh.ts';
 import { selectLocalFile } from './file-picker.ts';
 import { InferenceOptionsStore } from '../../agent-host/src/inference-options.ts';
+import {
+  PROVIDER_DEFAULT_CORE_MCP_TOKENS,
+  estimateTokensForText,
+  type ContextBreakdownHints,
+  type ContextBreakdownHintsQuery,
+  type ContextBreakdownMemoryItem,
+  type ContextBreakdownToolItem,
+} from './context-breakdown.ts';
 import { AgentConnectionTests } from './agent-connection-tests.ts';
 import { Sessions } from './sessions.ts';
 import { NativeSubagents } from './native-subagents.ts';
@@ -464,6 +472,59 @@ export class Backend {
       .prepare('SELECT sidecar_of FROM conversations WHERE id=?')
       .get(conversationId);
     return row != null && row.sidecar_of != null;
+  }
+  private buildContextBreakdownHints(input: ContextBreakdownHintsQuery): ContextBreakdownHints {
+    const mcpTools: ContextBreakdownToolItem[] = [
+      {
+        server: 'crossnode',
+        name: 'core_tools',
+        tokens: PROVIDER_DEFAULT_CORE_MCP_TOKENS[input.provider],
+      },
+    ];
+    let skillsTotal = 0;
+    let skillsTokens = 0;
+    try {
+      const snapshot = input.sessionId ? this.extensions.sessionSnapshot(input.sessionId) : null;
+      const extensions = snapshot?.extensions ?? [];
+      for (const record of extensions) {
+        if (record.definition.kind === 'skill') {
+          skillsTotal++;
+          const desc = `${record.definition.metadata.name} ${record.definition.metadata.description ?? ''}`;
+          skillsTokens += Math.max(40, estimateTokensForText(desc));
+        } else if (record.definition.kind === 'mcp') {
+          mcpTools.push({
+            server: record.definition.name,
+            name: record.definition.id,
+            tokens: 450,
+            deferred: true,
+          });
+        }
+      }
+    } catch {
+      /* Extension metadata is advisory only. */
+    }
+    const memoryFiles: ContextBreakdownMemoryItem[] = [];
+    try {
+      if (this.preferences.get().memory_enabled) {
+        const memoryText = this.memoryStore.buildPromptContext({
+          project_id: input.projectId,
+          agent_profile_id: input.agentProfileId ?? undefined,
+        });
+        if (memoryText) {
+          memoryFiles.push({
+            path: 'Crossnode Memory',
+            tokens: estimateTokensForText(memoryText),
+          });
+        }
+      }
+    } catch {
+      /* Memory metadata is advisory only. */
+    }
+    return {
+      mcp_tools: mcpTools,
+      ...(skillsTotal > 0 ? { skills: { total: skillsTotal, included: skillsTotal, tokens: skillsTokens } } : {}),
+      ...(memoryFiles.length > 0 ? { memory_files: memoryFiles } : {}),
+    };
   }
   private reconcileSettledDurableRuntimes(nodeId:string){
     if(this.closing||nodeId==='local'||this.settledRetirements.has(nodeId))return;
@@ -1617,6 +1678,7 @@ export class Backend {
       teamConversation: (id) => this.teamConversations.get(id),
       profile: (id) => this.agentProfiles.get(id),
       initialContext: (id) => this.sessions.conversationRuntimes.initialConversationContext(id),
+      contextBreakdownHints: (hintInput) => this.buildContextBreakdownHints(hintInput),
     });
     if (options.allowQuotaReads !== false)
       this.dashboardQuotas = new DashboardQuotas(
@@ -2210,6 +2272,9 @@ export class Backend {
         'conversations.interjection.get',
         'conversations.interjection.cancel',
         'conversations.interjection.resume',
+        'conversations.interjection.pause',
+        'conversations.interjection.edit',
+        'conversations.interjection.send_now',
         'grants.revoke',
         'extensions.update',
         'extensions.archive',
@@ -2369,6 +2434,9 @@ export class Backend {
             'conversations.interject',
             'conversations.interjection.cancel',
             'conversations.interjection.resume',
+            'conversations.interjection.pause',
+            'conversations.interjection.edit',
+            'conversations.interjection.send_now',
             'conversations.usage_limit_continue.cancel',
             'teams.member_options.set',
             'appearances.set',

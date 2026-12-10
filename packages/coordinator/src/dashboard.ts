@@ -11,7 +11,14 @@ import type {
   DashboardQuota,
   DashboardUpdate,
   DashboardSnapshot,
+  DashboardCacheGroup,
+  DashboardCacheReading,
 } from '../../contracts/src/dashboard.ts';
+import {
+  computeContextBreakdown,
+  type ContextBreakdownHints,
+  type ContextBreakdownHintsQuery,
+} from './context-breakdown.ts';
 import type { Conversations } from './conversations.ts';
 import type { TeamConversations } from './team-conversations.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
@@ -31,13 +38,16 @@ interface Stored {
   quota?: Sample<DashboardQuota>;
   quota_key?: string;
 }
-interface Ports {
+export interface DashboardPorts {
   project: (id: string) => unknown;
   conversation: (id: string) => ReturnType<Conversations['get']>;
   teamConversation: (id: string) => ReturnType<TeamConversations['get']>;
   profile: (id: string) => ReturnType<AgentProfiles['get']>;
   initialContext?: (id:string) => {phase:NonNullable<DashboardSnapshot['context_phase']>;identity:string;
     reading?:{context:DashboardContext;observed_at:string;model?:string}} | undefined;
+  contextBreakdownHints?: (
+    input: ContextBreakdownHintsQuery,
+  ) => ContextBreakdownHints | null | undefined;
 }
 const emptyContext = (): DashboardSnapshot['context'] => ({
   used_tokens: null,
@@ -107,7 +117,7 @@ function parseJsonRecord(value: unknown): Record<string, any> | null {
 /** Owner-only numeric projection. No messages, prompts, credentials, or inferred bills. */
 export class Dashboard {
   private db: DatabaseSync;
-  private ports: Ports;
+  private ports: DashboardPorts;
   private observations = 0;
   private readonly codexSpeedHistory: CodexSpeedHistory;
   private readonly snapshotContext = new WeakMap<
@@ -119,7 +129,7 @@ export class Dashboard {
     }
   >();
   readonly epoch: string;
-  constructor(db: DatabaseSync, ports: Ports) {
+  constructor(db: DatabaseSync, ports: DashboardPorts) {
     this.db = db;
     this.ports = ports;
     this.codexSpeedHistory = new CodexSpeedHistory(db);
@@ -158,7 +168,7 @@ export class Dashboard {
       model_requests: false,
       metric_details_in_model_context: false,
       event_transport: 'dashboard.events',
-      context_details: false,
+      context_details: true,
       independent_quota_read: true,
     };
   }
@@ -546,6 +556,152 @@ export class Dashboard {
     result.speed ??= legacySpeed;
     return result;
   }
+
+  /**
+   * Sessions of the selected continuous native context, newest first: the conversation's resume
+   * chain until a context reset, fork, compaction, or a provider/profile/model change. Without a
+   * conversation, sessions sharing the selected native session ID stand in for the chain.
+   */
+  private cacheLineage(
+    conversationId: string | null,
+    session: ReturnType<Dashboard['session']>,
+  ): string[] {
+    const limit = 400;
+    if (!conversationId) {
+      if (!session.native_session_id) return [session.id];
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM agent_sessions WHERE project_id=? AND node_id=? AND provider=? AND native_session_id=?
+          ORDER BY rowid DESC LIMIT ?`,
+        )
+        .all(session.project_id, session.node_id, session.provider, session.native_session_id, limit)
+        .map((row) => String(row.id));
+      return rows.includes(session.id)
+        ? [session.id, ...rows.filter((id) => id !== session.id)]
+        : [session.id];
+    }
+    const lineage = [session.id];
+    const turnStmt = this.db.prepare(
+      'SELECT parent_session_id,context_reset,context_json,kind FROM conversation_turns WHERE id=? AND conversation_id=?',
+    );
+    const sessionStmt = this.db.prepare(
+      'SELECT provider,node_id,native_session_id,request_json,agent_profile_json FROM agent_sessions WHERE id=?',
+    );
+    const resumeParent = (turnId: string): string | undefined => {
+      const turn = turnStmt.get(turnId, conversationId);
+      if (!turn || Boolean(turn.context_reset) || turn.kind === 'compact') return undefined;
+      try {
+        const context = turn.context_json ? JSON.parse(String(turn.context_json)) : null;
+        if (!context || context.fork_from || typeof context.resume_from !== 'string')
+          return undefined;
+        return context.resume_from === turn.parent_session_id ? context.resume_from : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    let cursor = resumeParent(session.id);
+    while (cursor && lineage.length < limit && !lineage.includes(cursor)) {
+      const parent = sessionStmt.get(cursor);
+      if (!parent) break;
+      try {
+        const request = JSON.parse(String(parent.request_json));
+        if (!request || typeof request !== 'object') break;
+        const frozen = parent.agent_profile_json
+          ? JSON.parse(String(parent.agent_profile_json))
+          : null;
+        const profileId = frozen?.profile_id ?? request.agent_profile_id ?? null;
+        const model = request.model ?? frozen?.model ?? frozen?.runtime?.model ?? null;
+        if (
+          String(parent.provider) !== session.provider ||
+          String(parent.node_id) !== session.node_id ||
+          profileId !== session.profile_id ||
+          model !== session.model ||
+          (session.native_session_id &&
+            parent.native_session_id &&
+            String(parent.native_session_id) !== session.native_session_id)
+        )
+          break;
+      } catch {
+        break;
+      }
+      const parentTurn = turnStmt.get(cursor, conversationId);
+      // A compaction rebuilds the cached prefix: its own turn and older ones are another context.
+      if (!parentTurn || parentTurn.kind === 'compact') break;
+      lineage.push(cursor);
+      cursor = resumeParent(cursor);
+    }
+    return lineage;
+  }
+
+  /** Prompt-cache hit rate from recorded token usage; never calls a provider. */
+  private cacheReading(
+    conversationId: string | null,
+    session: ReturnType<Dashboard['session']>,
+    modelChanged: boolean,
+  ): DashboardCacheReading {
+    const group = (input = 0, read = 0, write = 0, calls = 0): DashboardCacheGroup => {
+      const total = input + read + write;
+      return {
+        hit_rate_percent: total > 0 ? Math.round((read / total) * 1000) / 10 : null,
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        input_tokens: input,
+        calls,
+      };
+    };
+    const empty: DashboardCacheReading = {
+      last_turn: group(),
+      session: group(),
+      observed_at: null,
+      stale: false,
+    };
+    // The next turn runs on another model; the earlier model's cache says nothing about it.
+    if (modelChanged) return { ...empty, stale: true };
+    let lineage: string[];
+    try {
+      lineage = this.cacheLineage(conversationId, session);
+    } catch {
+      lineage = [session.id]; // A malformed lineage record is a hard boundary.
+    }
+    let rows: Record<string, unknown>[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT session_id,SUM(input_tokens) i,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w,
+          SUM(calls) c,MAX(observed_at) o FROM token_usage_entries
+          WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id`,
+        )
+        .all(JSON.stringify(lineage));
+    } catch {
+      return empty; // Minimal databases without the usage ledger.
+    }
+    const bySession = new Map(rows.map((row) => [String(row.session_id), row]));
+    const latestId = lineage.find((id) => bySession.has(id));
+    if (!latestId) return empty;
+    let i = 0,
+      r = 0,
+      w = 0,
+      c = 0;
+    for (const row of bySession.values()) {
+      i += Number(row.i ?? 0);
+      r += Number(row.r ?? 0);
+      w += Number(row.w ?? 0);
+      c += Number(row.c ?? 0);
+    }
+    const latest = bySession.get(latestId)!;
+    return {
+      last_turn: group(
+        Number(latest.i ?? 0),
+        Number(latest.r ?? 0),
+        Number(latest.w ?? 0),
+        Number(latest.c ?? 0),
+      ),
+      session: group(i, r, w, c),
+      observed_at: latest.o ? String(latest.o) : null,
+      stale: latestId !== session.id,
+    };
+  }
+
   /**
    * Call samples of the nearest earlier turn of the same conversation, or of the same team member.
    * An earlier turn on another model ends the curve: its speeds are not comparable.
@@ -656,7 +812,15 @@ export class Dashboard {
         const inheritedWindow = update.context.window_tokens === null && update.context.reason !== 'model_changed'
           ? previous?.value.window_tokens ?? null : null;
         const window = update.context.window_tokens ?? inheritedWindow;
+        const preservedBreakdown =
+          update.context.breakdown ??
+          (usable &&
+          update.context.reason !== 'model_changed' &&
+          !compactedContext(update.context.reason)
+            ? previous?.value.breakdown
+            : undefined);
         state.context = sample({ ...update.context, window_tokens: window,
+          ...(preservedBreakdown ? { breakdown: preservedBreakdown } : {}),
           ...(!usable && update.context.reason !== 'model_changed' && !compactedContext(update.context.reason) &&
             compactedContext(previous?.value.reason) ? { reason: previous!.value.reason } : {}),
           used_percent: update.context.used_tokens !== null && window !== null
@@ -969,6 +1133,9 @@ export class Dashboard {
       if (collectCodexSamples && snapshot.speed.samples?.length && continuity.samples?.length)
         snapshot.speed.samples = joinSpeedSamples(continuity.samples, snapshot.speed.samples);
     }
+    if (session) {
+      snapshot.cache = this.cacheReading(input.conversation_id ?? null, session, modelChanged);
+    }
     let quota = stored.quota;
     if (stored.quota_key) {
       const shared = this.db
@@ -988,6 +1155,35 @@ export class Dashboard {
           resetPassed ||
           now - Math.min(Date.parse(quota.received_at), Date.parse(quota.observed_at)) > 120000,
         shared: !!stored.quota_key,
+      };
+    }
+    if (
+      provider &&
+      snapshot.context.used_tokens !== null &&
+      snapshot.context.quality !== 'unavailable' &&
+      !snapshot.context.breakdown
+    ) {
+      let hints: ContextBreakdownHints | undefined;
+      try {
+        hints =
+          this.ports.contextBreakdownHints?.({
+            projectId: input.project_id,
+            conversationId: input.conversation_id ?? null,
+            sessionId,
+            agentProfileId: profileId,
+            provider,
+          }) ?? undefined;
+      } catch {
+        hints = undefined;
+      }
+      snapshot.context = {
+        ...snapshot.context,
+        breakdown: computeContextBreakdown({
+          provider,
+          used_tokens: snapshot.context.used_tokens,
+          window_tokens: snapshot.context.window_tokens,
+          ...(hints ?? {}),
+        }),
       };
     }
     this.snapshotContext.set(snapshot, {

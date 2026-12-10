@@ -28,7 +28,13 @@ import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner }
 import { englishPendingLabel, type SpinnerActivityLike } from "./lib-agent-activity.ts";
 import './styles-conversation-motion.css';
 import { SmoothHeight } from './ui-smooth-height.tsx';
-import { createComposerKeys, scheduleTextareaScrollToCaretEnd } from "./lib-composer-keys.ts";
+import {
+  alternateDeliveryMode,
+  createComposerKeys,
+  scheduleTextareaScrollToCaretEnd,
+  shouldEditLastQueued,
+  type ComposerDeliveryMode,
+} from "./lib-composer-keys.ts";
 import {
   analyzeComposerSlash,
   buildStagedSlashSegments,
@@ -978,6 +984,9 @@ export function seedComposerDraft(projectId: string, draftKey: string, value: st
   writeChatDraft('crossnode.chat-doc.v1.' + encodedSuffix, null);
   writeTextDraft('crossnode.chat-text.v1.' + encodedSuffix, value);
 }
+/** How a follow-up message sent while a reply is still running is delivered. */
+export type DeliveryMode = ComposerDeliveryMode;
+
 /** The composer's current text draft, e.g. to avoid overwriting what the owner is typing. */
 export function readComposerDraft(projectId: string, draftKey: string) {
   return readTextDraft('crossnode.chat-text.v1.' + encodeURIComponent(projectId) + '.' + encodeURIComponent(draftKey));
@@ -992,6 +1001,8 @@ export function ChatComposer({
   toolbarEnd,
   active,
   allowWhileActive = false,
+  activeSendBehavior = 'queue',
+  onEditLastQueued,
   stopping,
   onStop,
   attachmentProjectId,
@@ -1046,6 +1057,8 @@ export function ChatComposer({
     attachmentIds: string[],
     mentions?: ComposerMention[],
     sentAttachments?: ChatAttachment[],
+    /** How a follow-up sent while a reply runs is delivered; omitted for a normal turn. */
+    deliveryMode?: DeliveryMode,
   ) => Promise<boolean>;
   attachmentProjectId?: string;
   acknowledgedSubmission?: { id: string; text: string; attachmentIds: string[] } | null;
@@ -1065,6 +1078,10 @@ export function ChatComposer({
   active?: boolean;
   /** The parent can persist messages sent while a reply is in progress. */
   allowWhileActive?: boolean;
+  /** What plain Enter does while a reply runs; Alt+Enter alternates between queue and steer. */
+  activeSendBehavior?: DeliveryMode;
+  /** Empty composer + ArrowUp: pull the latest queued/paused interjection for inline editing. */
+  onEditLastQueued?: () => void;
   stopping?: boolean;
   onStop?: () => void;
   aboveBox?: ReactNode;
@@ -1267,7 +1284,7 @@ export function ChatComposer({
   const slashTooltip = useRef<HTMLDivElement>(null);
   const slashItems = useRef(new Map<string, HTMLButtonElement>());
   const submittingRef = useRef(false);
-  const keys = useRef(createComposerKeys());
+  const keys = useRef(createComposerKeys(undefined, { altEnter: true, arrowUp: true }));
   const attachments = useChatAttachments(attachmentProjectId, attachmentLimits, draftKey);
   useBrowserElementDraft({
     projectId: attachmentProjectId,
@@ -1768,6 +1785,19 @@ export function ChatComposer({
   const hasContent = useRichQuotes
     ? composerSegmentsHasContent(segments) || attachments.items.length > 0 || !!externalCanSend
     : !!text.trim() || attachments.items.length > 0 || quotes.length > 0 || !!externalCanSend;
+  // While a reply runs the composer offers two delivery modes: Enter takes primaryMode,
+  // Alt+Enter (and the secondary icon button) alternates between queue and steer.
+  const followUpActive = !!active && allowWhileActive;
+  const primaryMode: DeliveryMode | undefined = followUpActive ? activeSendBehavior : undefined;
+  const alternateMode: DeliveryMode | undefined = followUpActive
+    ? alternateDeliveryMode(activeSendBehavior)
+    : undefined;
+  const activeHint = activeSendBehavior === 'steer'
+    ? tr("补充信息将立即插队发送（Alt+Enter 排队）…", "Your note steers the running reply (Alt+Enter queues it)…")
+    : activeSendBehavior === 'auto'
+      ? tr("补充信息会优先送入当前回合，无法插话时自动排队（Alt+Enter 立即插队）…", "Your note joins the running turn or queues automatically (Alt+Enter steers now)…")
+      : tr("补充信息将排队发送（Alt+Enter 立即插队）…", "Your note queues until the turn ends (Alt+Enter steers now)…");
+  const composerIsEmpty = () => !hasContent;
   const lastQuoteInsertIdRef = useRef<string | null>(null);
   const applyQuoteInsert = useEventCallback((request: { id: string; capture: SelectionQuoteCapture }) => {
     if (lastQuoteInsertIdRef.current === request.id) return;
@@ -1860,7 +1890,7 @@ export function ChatComposer({
     else attachments.add(incoming.files);
     return true;
   };
-  const submit = async () => {
+  const submit = async (deliveryMode?: DeliveryMode) => {
     const canSubmitText = useRichQuotes
       ? composerSegmentsHasContent(segmentsRef.current)
       : !!text.trim() || quotes.length > 0;
@@ -1906,7 +1936,7 @@ export function ChatComposer({
     attachments.removeMany(submittedAttachments, { persist: false });
     let sent = false;
     try {
-      sent = await onSend(outboundText, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords);
+      sent = await onSend(outboundText, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords, deliveryMode);
       if (sent) {
         if (!useRichQuotes && submittedQuotes.length) onClearQuotes?.();
       }
@@ -1942,7 +1972,7 @@ export function ChatComposer({
   };
   useEffect(() => {
     if (!submitTriggerRef) return;
-    submitTriggerRef.current = () => { void submit(); };
+    submitTriggerRef.current = () => { void submit(primaryMode); };
     return () => { submitTriggerRef.current = null; };
   });
   const pendingGhostFocusRef = useRef(false);
@@ -1978,7 +2008,7 @@ export function ChatComposer({
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit(primaryMode);
       }}
     >
       {attachmentProjectId && <input ref={picker} className="chat-attachment-input" type="file" multiple aria-label={tr("选择附件", "Choose attachments")} disabled={inputBlocked}
@@ -2061,7 +2091,7 @@ export function ChatComposer({
       ) : null}
       {modeIndicator}
       {aboveBox}
-      <div className="chat-composer-box" data-actions={(active ? 1 : 0) + ((!active || allowWhileActive) && hasContent ? 1 : 0)}>
+      <div className="chat-composer-box" data-actions={(active ? 1 : 0) + (followUpActive && hasContent ? 2 : (!active || allowWhileActive) && hasContent ? 1 : 0)}>
         <SmoothHeight className="chat-composer-top">{topBanner}</SmoothHeight>
         {attachmentProjectId && <SmoothHeight><PendingAttachments value={attachments} disabled={busy || submitting} /></SmoothHeight>}
         <div
@@ -2109,7 +2139,9 @@ export function ChatComposer({
               placeholder={
                 slashChipActive && slashChipCommand
                   ? (slashChipCommand.argumentHint || slashChipCommand.description || placeholder)
-                  : placeholder
+                  : followUpActive
+                    ? activeHint
+                    : placeholder
               }
               disabled={inputBlocked}
               maxLength={100000}
@@ -2221,13 +2253,24 @@ export function ChatComposer({
                   key: event.key,
                   shiftKey: event.shiftKey,
                   altKey: event.altKey,
+                  ctrlKey: event.ctrlKey,
+                  metaKey: event.metaKey,
                   repeat: event.repeat,
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
                 });
-                if (action === 'native') return false;
+                if (action === 'edit-last') {
+                  if (!shouldEditLastQueued({ action, isEmpty: composerIsEmpty(), hasHandler: !!onEditLastQueued })) {
+                    return false;
+                  }
+                  event.preventDefault();
+                  onEditLastQueued?.();
+                  return true;
+                }
+                if (action === 'native' || (action === 'alt-send' && !alternateMode)) return false;
                 event.preventDefault();
-                if (action === 'send') void submit();
+                if (action === 'send') void submit(primaryMode);
+                else if (action === 'alt-send') void submit(alternateMode);
                 return true;
               }}
             />
@@ -2247,7 +2290,9 @@ export function ChatComposer({
                   ? undefined
                   : slashChipActive && slashChipCommand
                     ? (slashChipCommand.argumentHint || slashChipCommand.description || placeholder)
-                    : placeholder
+                    : followUpActive
+                      ? activeHint
+                      : placeholder
               }
               disabled={inputBlocked}
               rows={1}
@@ -2346,18 +2391,29 @@ export function ChatComposer({
                   key: event.key,
                   shiftKey: event.shiftKey,
                   altKey: event.altKey,
+                  ctrlKey: event.ctrlKey,
+                  metaKey: event.metaKey,
                   repeat: event.repeat,
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
                 });
-                if (action === "native") {
+                if (action === 'edit-last') {
+                  if (!shouldEditLastQueued({ action, isEmpty: composerIsEmpty(), hasHandler: !!onEditLastQueued })) {
+                    return;
+                  }
+                  event.preventDefault();
+                  onEditLastQueued?.();
+                  return;
+                }
+                if (action === "native" || (action === 'alt-send' && !alternateMode)) {
                   if (event.key === 'Enter' && (event.shiftKey || event.altKey)) {
                     scheduleTextareaScrollToCaretEnd(event.currentTarget);
                   }
                   return;
                 }
                 event.preventDefault();
-                if (action === "send") void submit();
+                if (action === "send") void submit(primaryMode);
+                else if (action === 'alt-send') void submit(alternateMode);
               }}
             />
           )}
@@ -2390,7 +2446,49 @@ export function ChatComposer({
             >
               {tr("停止回复", "Stop response")}</Button>
           ) : null}
-          {(!active || allowWhileActive) && hasContent ? (
+          {followUpActive && hasContent ? (
+            <div className="chat-send-split" data-mode={activeSendBehavior}>
+              <Button
+                type="button"
+                className="chat-send chat-send-primary"
+                variant="primary"
+                icon={activeSendBehavior === 'steer' ? 'bolt' : 'send'}
+                iconOnly
+                busy={busy || submitting}
+                disabled={blocked || attachmentBlocked}
+                title={activeSendBehavior === 'steer'
+                  ? tr("立即插队（Enter）· 优先送入当前回合或排在队首", "Steer now (Enter) · sends into running turn or jumps to front of queue")
+                  : activeSendBehavior === 'auto'
+                    ? tr("发送补充消息（Enter）· 优先无损插话，否则排队", "Send follow-up (Enter) · steers losslessly or queues")
+                    : tr("排队发送（Enter）· 等待当前回复结束后发送", "Queue message (Enter) · waits for the current reply to finish")}
+                aria-label={activeSendBehavior === 'steer'
+                  ? tr("立即插队（Enter）", "Steer now (Enter)")
+                  : activeSendBehavior === 'auto'
+                    ? tr("发送补充消息（Enter）", "Send follow-up (Enter)")
+                    : tr("排队发送（Enter）", "Queue message (Enter)")}
+                onClick={() => void submit(primaryMode)}
+              >
+                {activeSendBehavior === 'steer' ? tr("立即插队", "Steer") : activeSendBehavior === 'auto' ? tr("发送", "Send") : tr("排队发送", "Queue")}
+              </Button>
+              <Button
+                type="button"
+                className="chat-send chat-send-alt"
+                variant="quiet"
+                icon={activeSendBehavior === 'steer' ? 'send' : 'bolt'}
+                iconOnly
+                disabled={blocked || attachmentBlocked}
+                title={activeSendBehavior === 'steer'
+                  ? tr("排队发送（Alt+Enter）· 等待当前回复结束后发送", "Queue message (Alt+Enter) · waits for the current reply to finish")
+                  : tr("立即插队（Alt+Enter）· 优先送入当前回合或排在队首（不打断当前回复）", "Steer now (Alt+Enter) · sends into running turn or jumps to front of queue without interrupting")}
+                aria-label={activeSendBehavior === 'steer'
+                  ? tr("排队发送（Alt+Enter）", "Queue message (Alt+Enter)")
+                  : tr("立即插队（Alt+Enter）", "Steer now (Alt+Enter)")}
+                onClick={() => void submit(alternateMode)}
+              >
+                {activeSendBehavior === 'steer' ? tr("排队发送", "Queue") : tr("立即插队", "Steer now")}
+              </Button>
+            </div>
+          ) : (!active || allowWhileActive) && hasContent ? (
             <Button
               type="submit"
               className="chat-send"

@@ -457,6 +457,8 @@ export class Conversations {
       pathIds: (id) => this.pathRows(id).map((row) => String(row.id)),
       accepted: (sessionId, id, nativeId) => this.anchorInterjection(sessionId, id, nativeId),
       displayAnchor: (sessionId) => this.captureDisplayAnchor(sessionId),
+      interrupt: (conversationId, sessionId) =>
+        this.interruptActiveTurnForInterjection(conversationId, sessionId),
       profileRevisionCompatible: (id, revision) =>
         this.profiles.matchesExecutionRevision(this.profiles.get(id), revision),
     });
@@ -4463,6 +4465,39 @@ export class Conversations {
         .prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
         .run('cancelling', new Date().toISOString(), conversation.active_session_id);
     return this.get(id);
+  }
+  interruptActiveTurnForInterjection(id: string, sessionId: string): void {
+    const conversation = this.get(id);
+    if (conversation.active_session_id !== sessionId) return;
+    this.fenceHistory(id);
+    this.background.cancel(id, 'owner_interjected');
+    this.usageLimitContinue.cancelOnOwnerStop(id);
+    const pending = this.pending.get(id);
+    if (pending) pending.cancelled = true;
+    const isLive = this.sessions.live.has(sessionId);
+    const revokeGrantIfNeeded = () => {
+      const source = this.pathRows(id).at(-1);
+      if (source?.grant_id && String(source.id) === sessionId) {
+        try {
+          void this.ports
+            .host(conversation.project_id)
+            .revokeGrant(String(source.grant_id), 'session_cancelled')
+            .catch(() => {});
+        } catch {}
+      }
+    };
+    if (isLive || this.sessions.hasPendingDurableTurn?.(sessionId)) {
+      // sessions.cancel() already revokes the live session's grant synchronously.
+      if (!isLive) revokeGrantIfNeeded();
+      void this.sessions
+        .cancel(sessionId, 'session_cancelled', { nativeInterrupt: true })
+        .catch(() => {});
+    } else if (pending) {
+      revokeGrantIfNeeded();
+      this.db
+        .prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
+        .run('cancelling', new Date().toISOString(), sessionId);
+    }
   }
   private nativeControlState(rows: Row[]): DshNativeControlState | undefined {
     for (let index = rows.length - 1; index >= 0; index--) {

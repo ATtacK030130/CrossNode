@@ -31,6 +31,7 @@ import {
   locateProjectFile,
   locateProjectFiles,
   previewProjectFile,
+  projectRelativePath,
 } from './file-preview-read.ts';
 import { externalCapabilities, openProjectFileExternally } from './file-open-external.ts';
 import { NO_FOLDER_NAME, NO_FOLDER_PROJECT_ID } from './no-folder-project.ts';
@@ -935,6 +936,95 @@ export async function dispatchProjectProcedure(
           })()
         : host.files;
       return { ...(await previewProjectFile(targetFiles, p.path)), root: targetFiles.root, execution_node: host.config.node_id };
+    }
+    case 'files.write': {
+      const MAX_EDITOR_BYTES = 2 * 1024 * 1024;
+      const byteLength = Buffer.byteLength(p.content, 'utf8');
+      if (byteLength > MAX_EDITOR_BYTES) {
+        fail('OUTPUT_LIMIT', 'Document exceeds the 2 MiB text editor limit.');
+      }
+      if (p.content.includes('\0')) {
+        fail('PATH_UNSUPPORTED', 'Binary content cannot be saved through the text editor.');
+      }
+      const checkoutId = p.workspace_id ?? PRIMARY_CHECKOUT_ID;
+      backend.sessions.releaseSettledCheckoutLeases();
+      const lease = backend.checkoutLeases.activeForCheckout(p.project_id, checkoutId);
+      if (lease) {
+        const err = new CrossnodeError(
+          'BUSY',
+          'This checkout has an active write lease. Wait for the running agent turn to finish before saving.',
+        );
+        markRequestRejected(err);
+        throw err;
+      }
+      const targetFiles = p.workspace_id
+        ? await (async () => {
+            const ws = backend.workspaces.get(host, p.workspace_id);
+            if (ws.status !== 'ready' && ws.status !== 'ready_degraded')
+              fail('STATE_UNKNOWN', 'Workspace creation did not finish.');
+            return Files.open(ws.code_root);
+          })()
+        : host.files;
+      const rel = projectRelativePath(targetFiles.root, p.path);
+      const envelope = (await host.invokeLocalOwner(
+        {
+          protocol_version: '0.1',
+          tool: 'changes_apply',
+          arguments: {
+            files: [
+              {
+                path: rel,
+                expected_hash: p.expected_sha256,
+                content: p.content,
+              },
+            ],
+            idempotency_key: p.idempotency_key,
+            response_detail: 'full',
+          },
+        },
+        p.workspace_id ? { checkout_id: p.workspace_id } : undefined,
+      )) as {
+        data?: {
+          id?: string;
+          status?: string;
+          checkout_id?: string;
+          result?: {
+            error?: { code?: string; message?: string };
+            files?: Array<{
+              path: string;
+              before_hash: string | null;
+              after_hash: string | null;
+              diff?: string;
+              additions?: number;
+              deletions?: number;
+            }>;
+          };
+        };
+      };
+      if (envelope.data?.status !== 'succeeded') {
+        const err = envelope.data?.result?.error;
+        fail(
+          err?.code || 'INVALID_STATE',
+          err?.message || 'Unable to write file.',
+        );
+      }
+      invalidateProjectIndex(targetFiles.root);
+      backend.checkoutStatusCache.markStale(p.project_id, checkoutId);
+      invalidateGitReadCaches();
+      const opId = envelope.data?.id ?? '';
+      const fileEntry = envelope.data?.result?.files?.[0];
+      return {
+        operation_id: opId,
+        path: fileEntry?.path ?? rel,
+        before_sha256: fileEntry?.before_hash ?? p.expected_sha256,
+        sha256: fileEntry?.after_hash ?? hash(Buffer.from(p.content, 'utf8')),
+        bytes: byteLength,
+        additions: fileEntry?.additions ?? 0,
+        deletions: fileEntry?.deletions ?? 0,
+        diff: fileEntry?.diff ?? '',
+        checkout_id: envelope.data?.checkout_id ?? checkoutId,
+        execution_node: host.config.node_id,
+      };
     }
     case 'files.list': {
       const targetFiles = p.workspace_id

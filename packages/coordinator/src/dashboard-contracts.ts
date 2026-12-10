@@ -1,17 +1,41 @@
 import { z } from 'zod';
 import { id } from '../../contracts/src/index.ts';
 
-export const dashboardTargetSchema = z.object({
-    project_id: id,
-    conversation_id: id.optional(),
-    team_conversation_id: id.optional(),
-    session_id: id.optional(),
-    agent_profile_id: id.optional(),
-  }).strict().refine(p => [p.conversation_id, p.team_conversation_id, p.session_id].filter(Boolean).length === 1,
-    'Choose exactly one conversation, team conversation, or session.');
+const dashboardTargetFields = {
+  project_id: id,
+  conversation_id: id.optional(),
+  team_conversation_id: id.optional(),
+  session_id: id.optional(),
+  agent_profile_id: id.optional(),
+};
+
+type DashboardTarget = {
+  conversation_id?: string;
+  team_conversation_id?: string;
+  session_id?: string;
+};
+const oneTarget = (p: DashboardTarget) =>
+  [p.conversation_id, p.team_conversation_id, p.session_id].filter(Boolean).length === 1;
+
+export const dashboardTargetSchema = z
+  .object(dashboardTargetFields)
+  .strict()
+  .refine(oneTarget, 'Choose exactly one conversation, team conversation, or session.');
+
+/**
+ * `trigger: 'popover_open'` marks a read caused by the owner opening a usage popover. It may
+ * refresh a stale account reading once (rate-limit safe); ordinary polls never do for Claude.
+ */
+export const dashboardGetSchema = z
+  .object({
+    ...dashboardTargetFields,
+    trigger: z.enum(['popover_open']).optional(),
+  })
+  .strict()
+  .refine(oneTarget, 'Choose exactly one conversation, team conversation, or session.');
 
 export const dashboardProcedures = {
-  'dashboard.get': dashboardTargetSchema,
+  'dashboard.get': dashboardGetSchema,
   'dashboard.quota.refresh': dashboardTargetSchema,
   'dashboard.profile_quota': z.object({
     project_id: id,

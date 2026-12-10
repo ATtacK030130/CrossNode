@@ -262,6 +262,9 @@ type KnownResults = {
   'conversations.interjection.get': ConversationInterjection;
   'conversations.interjection.cancel': ConversationInterjection;
   'conversations.interjection.resume': ConversationInterjection;
+  'conversations.interjection.pause': ConversationInterjection;
+  'conversations.interjection.edit': ConversationInterjection;
+  'conversations.interjection.send_now': ConversationInterjection;
   'conversations.list': Conversation[];
   'conversations.list_deleted': Conversation[];
   'conversations.list_archived': Conversation[];
@@ -615,6 +618,18 @@ type KnownResults = {
   };
   'git.commit': Awaited<ReturnType<Workspaces['commitPaths']>>;
   'files.preview': ProjectFilePreview & { root?: string; execution_node: string };
+  'files.write': {
+    operation_id: string;
+    path: string;
+    before_sha256: string | null;
+    sha256: string;
+    bytes: number;
+    additions: number;
+    deletions: number;
+    diff: string;
+    checkout_id: string;
+    execution_node: string;
+  };
   'files.list': ProjectDirectoryListing & { execution_node: string };
   'files.locate': Awaited<ReturnType<typeof locateProjectFile>>;
   'files.locate_batch': Awaited<ReturnType<typeof locateProjectFiles>>;
