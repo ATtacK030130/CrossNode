@@ -1,11 +1,13 @@
 import { fail } from '../../contracts/src/index.ts';
-import type {
-  SwarmAttestedEvidence,
-  SwarmAttestedOperation,
-  SwarmBoardKind,
-  SwarmMemberRecord,
-  SwarmMemberState,
-  SwarmProvider,
+import {
+  sanitizeSwarmMemberError,
+  type SwarmAttestedEvidence,
+  type SwarmAttestedOperation,
+  type SwarmBoardKind,
+  type SwarmMemberErrorSummary,
+  type SwarmMemberRecord,
+  type SwarmMemberState,
+  type SwarmProvider,
 } from './contracts.ts';
 
 export const SWARM_EVIDENCE_MAX_AUTO_OPERATIONS = 20;
@@ -210,6 +212,7 @@ export interface InspectSwarmMemberEvidenceResult {
   provider: SwarmProvider;
   node_id: string;
   member_state: SwarmMemberState;
+  last_error: SwarmMemberErrorSummary | null;
   operations: SwarmInspectedOperation[];
   selected_operation: SwarmInspectedOperation | null;
   output: SwarmInspectedCommandOutput | null;
@@ -764,6 +767,7 @@ export async function inspectSwarmMemberEvidence(
     provider: target.provider,
     node_id: target.node_id,
     member_state: target.member_state,
+    last_error: sanitizeSwarmMemberError(target.last_error),
     operations: inspectedOps,
     selected_operation: selectedOperation,
     output,

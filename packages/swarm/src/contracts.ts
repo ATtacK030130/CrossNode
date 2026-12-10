@@ -527,6 +527,46 @@ export interface SwarmMemberRecord {
   updated_at: string;
 }
 
+export interface SwarmMemberErrorSummary {
+  code: string | null;
+  message: string | null;
+}
+
+export function sanitizeSwarmMemberError(
+  lastError: Record<string, unknown> | null | undefined,
+): SwarmMemberErrorSummary | null {
+  if (!lastError || typeof lastError !== 'object') return null;
+  const rawCode =
+    typeof lastError.code === 'string'
+      ? lastError.code.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120).trimEnd()
+      : '';
+  const rawMessage =
+    typeof lastError.message === 'string'
+      ? lastError.message
+          .replace(/[\x00-\x1f\x7f]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 512)
+          .trimEnd()
+      : '';
+  const code = rawCode.length > 0 ? rawCode : null;
+  const message = rawMessage.length > 0 ? rawMessage : null;
+  if (code === null && message === null) return null;
+  return { code, message };
+}
+
+export function formatSwarmMemberErrorAttr(
+  lastError: Record<string, unknown> | null | undefined,
+): string | null {
+  const summary = sanitizeSwarmMemberError(lastError);
+  if (!summary) return null;
+  const text =
+    summary.code && summary.message
+      ? `${summary.code}: ${summary.message}`
+      : (summary.message ?? summary.code)!;
+  return text.length <= 240 ? text : `${text.slice(0, 239).trimEnd()}…`;
+}
+
 export interface SwarmBoardMessage {
   swarm_id: string;
   seq: number;

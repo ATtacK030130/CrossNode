@@ -15,6 +15,7 @@ import {
   SWARM_RATE_LIMIT_WINDOW_MS,
   SWARM_TEXT_ONLY_HARD_PAUSE_HOP,
   SWARM_TEXT_ONLY_SOFT_WARN_HOP,
+  formatSwarmMemberErrorAttr,
   swarmBoardPostInputSchema,
 } from './contracts.ts';
 import type {
@@ -864,10 +865,14 @@ export class SwarmBoardRouter {
     const rosterOpenTag =
       killedCount > 0 ? `    <roster killed_count="${killedCount}">` : `    <roster>`;
     const rosterLines = activeMembers
-      .map(
-        (m) =>
-          `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}" />`,
-      )
+      .map((m) => {
+        const errText =
+          m.member_state === 'failed' || m.member_state === 'unknown'
+            ? formatSwarmMemberErrorAttr(m.last_error)
+            : null;
+        const errAttr = errText ? ` error="${escapeXmlAttr(errText)}"` : '';
+        return `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}"${errAttr} />`;
+      })
       .join('\n');
 
     const warningLines =

@@ -8,6 +8,8 @@ import {
   SwarmStore,
   adaptiveEpochWakeLimit,
   computeWakeDebounceMs,
+  formatSwarmMemberErrorAttr,
+  sanitizeSwarmMemberError,
   swarmOwnerProcedures,
 } from '../packages/swarm/src/index.ts';
 
@@ -767,6 +769,110 @@ test('Landing CRUD, base_oid & verified_tree_oid updates, owner RPC schemas, and
         target_checkout_id: 'wt_does_not_exist',
       }),
     { code: 'INVALID_REQUEST' },
+  );
+});
+
+test('sanitizeSwarmMemberError, formatSwarmMemberErrorAttr, and <roster> error attribute visibility', (t) => {
+  assert.equal(sanitizeSwarmMemberError(null), null);
+  assert.equal(sanitizeSwarmMemberError(undefined), null);
+  assert.equal(sanitizeSwarmMemberError({}), null);
+  assert.equal(sanitizeSwarmMemberError({ code: '\x00\n ', message: '\t\x1f\x7f ' }), null);
+
+  const sanitized = sanitizeSwarmMemberError({
+    code: ' \x00CLI_\nSPAWN\x7f_' + 'X'.repeat(150),
+    message: 'Line 1\n\tLine   2\x00\x1b' + 'y'.repeat(600),
+  });
+  assert.ok(sanitized);
+  assert.equal(sanitized.code?.length, 120);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(sanitized.code ?? ''));
+  assert.ok(sanitized.code?.startsWith('CLI_SPAWN_X'));
+  assert.equal(sanitized.message?.length, 512);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(sanitized.message ?? ''));
+  assert.ok(sanitized.message?.startsWith('Line 1 Line 2 '));
+
+  assert.equal(formatSwarmMemberErrorAttr(null), null);
+  assert.equal(formatSwarmMemberErrorAttr({ code: 'ERR_CODE' }), 'ERR_CODE');
+  assert.equal(formatSwarmMemberErrorAttr({ message: 'Only message' }), 'Only message');
+  const longAttr = formatSwarmMemberErrorAttr({
+    code: 'CODEX_EXEC_FAILED',
+    message: 'bad\noutput & "<tag>" ' + 'z'.repeat(300),
+  });
+  assert.ok(longAttr);
+  assert.ok(longAttr.length <= 240);
+  assert.ok(longAttr.startsWith('CODEX_EXEC_FAILED: bad output & "<tag>" '));
+
+  const { db, store, router, created } = setupSwarm();
+  const swarmId = created.swarm.id;
+  t.after(() => db.close());
+
+  store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+    idempotency_key: 'sp_err_fail',
+    name: 'worker-fail',
+    brief: 'Failing task',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+  store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+    idempotency_key: 'sp_err_unknown',
+    name: 'worker-unknown',
+    brief: 'Unknown task',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+  store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+    idempotency_key: 'sp_err_wait',
+    name: 'worker-wait',
+    brief: 'Healthy waiting task',
+    permission: 'read_only',
+    workspace: 'inherit',
+  });
+
+  store.updateMemberState(swarmId, 'worker-fail', {
+    member_state: 'failed',
+    runtime_state: 'cold',
+    last_error: {
+      code: 'CLI_FAILED\n\x00',
+      message: 'Auth <token> & "quote"\nfailed',
+    },
+  });
+  store.updateMemberState(swarmId, 'worker-unknown', {
+    member_state: 'unknown',
+    runtime_state: 'cold',
+    last_error: {
+      code: 'URGENT_STEER_UNCONFIRMED',
+      message: 'Receipt unconfirmed',
+    },
+  });
+  // Even if last_error is present on a non-failed/non-unknown member, <roster> must omit error attribute.
+  store.updateMemberState(swarmId, 'worker-wait', {
+    member_state: 'waiting',
+    runtime_state: 'warm',
+    last_error: {
+      code: 'STALE_ERR',
+      message: 'Should not appear on waiting member',
+    },
+  });
+
+  const delta = router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, { from_seq: 1 });
+  assert.ok(
+    delta.xml.includes(
+      '    <member name="worker-fail" role="worker" depth="1" provider="claude" permission="read_only" state="failed" runtime="cold" checkout_id="primary" error="CLI_FAILED: Auth &lt;token&gt; &amp; &quot;quote&quot; failed" />\n',
+    ),
+  );
+  assert.ok(
+    delta.xml.includes(
+      '    <member name="worker-unknown" role="worker" depth="1" provider="claude" permission="read_only" state="unknown" runtime="cold" checkout_id="primary" error="URGENT_STEER_UNCONFIRMED: Receipt unconfirmed" />\n',
+    ),
+  );
+  assert.ok(
+    delta.xml.includes(
+      '    <member name="worker-wait" role="worker" depth="1" provider="claude" permission="read_only" state="waiting" runtime="warm" checkout_id="primary" />\n',
+    ),
+  );
+  assert.ok(
+    delta.xml.includes(
+      '    <member name="coordinator" role="coordinator" depth="0" provider="claude" permission="workspace_full" state="queued" runtime="cold" checkout_id="primary" />\n',
+    ),
   );
 });
 

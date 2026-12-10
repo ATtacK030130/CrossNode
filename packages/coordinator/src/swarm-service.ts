@@ -58,6 +58,7 @@ import {
   isQuotaOrRateLimitError,
   planSwarmLanding,
   resolveContextTransfer,
+  sanitizeSwarmMemberError,
   swarmOwnerProcedures,
   swarmSpawnInputSchema,
   type CheckoutTreeSnapshot,
@@ -2152,6 +2153,7 @@ export class SwarmService {
             delivered_seq: m.delivered_seq,
             pending_wake_seq: m.pending_wake_seq,
             verified_tree_oid: m.verified_tree_oid,
+            last_error: sanitizeSwarmMemberError(m.last_error),
           })),
           paused_loop_edges: snap.active_loop_edges.filter((edge) => edge.paused),
           authorized_slots:
