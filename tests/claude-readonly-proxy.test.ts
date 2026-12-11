@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { Options, SpareProcess } from '@anthropic-ai/claude-agent-sdk';
@@ -693,4 +694,105 @@ test('mergeClaudeSettingsSafeEnvFromDisk preserves dual-case proxy keys and hand
     assert.equal(merged.https_proxy, 'http://127.0.0.1:7890');
   });
 });
+
+test('agent-test-runner injects allowlisted proxy env from Claude settings.json while blocking secrets', async () => {
+  await withTempDir(async (dir) => {
+    const configDir = path.join(dir, 'claude-config');
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({
+        env: {
+          HTTPS_PROXY: 'http://127.0.0.1:7897',
+          NO_PROXY: 'localhost',
+          ANTHROPIC_API_KEY: 'sk-ant-must-not-leak',
+        },
+      }),
+      'utf8',
+    );
+    const observedEnvFile = path.join(dir, 'observed-env.json');
+    const fakeClaude = path.join(dir, 'fake-claude.mjs');
+    await fs.writeFile(
+      fakeClaude,
+      `import fs from 'node:fs';
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { prompt += chunk; });
+process.stdin.on('end', () => {
+  const m = prompt.match(/CROSSNODE_CONNECTION_TEST_NONCE=([A-Za-z0-9_-]+)/);
+  const nonce = m ? m[1] : '';
+  fs.writeFileSync(${JSON.stringify(observedEnvFile)}, JSON.stringify({
+    HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+    NO_PROXY: process.env.NO_PROXY ?? null,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
+  }));
+  process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: nonce }] } }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: nonce }) + '\\n');
+});
+`,
+      'utf8',
+    );
+    const nonce = 'a'.repeat(64);
+    const inputFile = path.join(dir, 'test-input.json');
+    await fs.writeFile(
+      inputFile,
+      JSON.stringify({
+        profile: {
+          id: 'prof_claude_proxy',
+          name: 'Claude Proxy Test',
+          node_id: 'local',
+          provider: 'claude',
+          executable: process.execPath,
+          executable_args: [fakeClaude],
+          environment_keys: [],
+          web_search: 'disabled',
+          native_config: { kind: 'claude', config_dir: configDir },
+        },
+        nonce,
+        timeout_ms: 15000,
+        monitor_stdin: false,
+      }),
+      'utf8',
+    );
+
+    const envCopy = { ...process.env };
+    for (const key of Object.keys(envCopy)) {
+      if (/^(?:https?_proxy|all_proxy|no_proxy|anthropic_api_key|claude_config_dir)$/i.test(key)) {
+        delete envCopy[key];
+      }
+    }
+
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--experimental-strip-types', path.resolve('packages/agent-host/src/agent-test-runner.ts'), inputFile],
+        { stdio: ['ignore', 'pipe', 'pipe'], env: envCopy },
+      );
+      let out = '';
+      child.stdout.on('data', (chunk) => {
+        out += chunk.toString('utf8');
+      });
+      child.once('error', reject);
+      child.once('close', () => resolve(out));
+    });
+
+    const frames = stdout
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const result = frames.find((frame) => frame.kind === 'agent_test.result');
+    assert.ok(result, 'expected agent_test.result frame');
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.model_response_verified, true);
+
+    const observed = JSON.parse(await fs.readFile(observedEnvFile, 'utf8'));
+    assert.deepEqual(observed, {
+      HTTPS_PROXY: 'http://127.0.0.1:7897',
+      NO_PROXY: 'localhost',
+      ANTHROPIC_API_KEY: null,
+    });
+  });
+});
+
 

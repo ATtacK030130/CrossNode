@@ -256,6 +256,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   // block a normal reply. A disappearing level is not a terminal receipt.
   const interruptTasks = new Map<string, string | undefined>();
   let scheduledWorkSeen = false;
+  let preAckTaskNotificationSeen = false;
   const readCapabilities = (value: unknown) => {
     if (Array.isArray(value)) for (const item of value) if (typeof item === 'string') protocolCapabilities.add(item);
   };
@@ -292,6 +293,8 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     nativeImageReadIds: Set<string>;
     failedResult: boolean;
     pendingResult?: Record<string, any>;
+    backgroundFollowup?: 'queued' | 'awaiting-result';
+    nativeRootQueryOpen?: boolean;
     nativeState?: 'idle' | 'running' | 'requires_action';
     dialogExit?: {
       requestId: string;
@@ -613,6 +616,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     return closing;
   };
   const fail = (error: Error) => {
+    if (active) active.terminal = true;
     rejectInitialization(error);
     active?.reject(error);
     void close();
@@ -637,9 +641,22 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   const acknowledgeInput = (turn: Turn) => {
     if (turn.acknowledged || active !== turn || turn.terminal || !sessionId) return;
     turn.acknowledged = true;
+    preAckTaskNotificationSeen = false;
     if (turn.kind === 'prompt') emit({method:'crossnode/promptAnchor',params:{provider:'claude',
       native_session_id:sessionId,message_id:turn.id,prompt_sha256:promptSha256(turn.options.prompt)}},turn);
     emit({method:'crossnode/runtimeProgress',params:{phase:'waiting_model',provider:'claude'}},turn);
+  };
+  const isPreAckTranscriptOnlyTaskNotificationResult = (value: Record<string, any>, turn: Turn): boolean => {
+    if (!resume && !nativeFork && !preAckTaskNotificationSeen) return false;
+    if (!sessionId || value.session_id !== sessionId) return false;
+    if (value.is_error === true || value.subtype !== 'success') return false;
+    if (value.origin?.kind !== 'task-notification') return false;
+    if (value.num_turns !== 0) return false;
+    if (value.duration_api_ms !== undefined && value.duration_api_ms !== 0) return false;
+    if (value.result !== '' && value.result !== undefined) return false;
+    if (value.user_message_uuid === turn.id) return false;
+    if (Array.isArray(value.user_message_uuids) && value.user_message_uuids.includes(turn.id)) return false;
+    return true;
   };
   let initializedModels: ModelCatalog | undefined;
   let initializedAccount: ClaudeAccountMetadata | undefined;
@@ -1032,6 +1049,17 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       else if(value.value&&typeof value.value==='object'&&typeof value.value.condition==='string')goalNeedsClear=true;
       if(active?.kind==='goal_clear'&&value.value===null)active.goalCleared=true;
     }
+    if (
+      !value.parent_tool_use_id &&
+      !value.agent_id &&
+      value.type === 'system' &&
+      value.subtype === 'task_notification' &&
+      (!sessionId || value.session_id === sessionId) &&
+      (!expectedSessionId || value.session_id === expectedSessionId) &&
+      !active?.acknowledged
+    ) {
+      preAckTaskNotificationSeen = true;
+    }
     if (value.type === 'system' && value.session_id === sessionId) {
       const rememberTask = (task: Record<string, any>) => {
         if (typeof task.task_id !== 'string' || !task.task_id) return;
@@ -1067,16 +1095,22 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     // Native user echoes can be delayed until a result. These exact UUID
     // receipts confirm this input earlier; an uncorrelated init/queued event
     // or replayed historical UUID never establishes the submission boundary.
-    if (!value.parent_tool_use_id && !value.agent_id && value.session_id === sessionId &&
+    const rootEvent = !value.parent_tool_use_id && !value.agent_id && value.session_id === sessionId;
+    if (rootEvent &&
         ((value.type === 'command_lifecycle' && value.state === 'started' && value.command_uuid === turn.id) ||
         (value.type === 'system' && value.subtype === 'init' &&
           Array.isArray(value.user_message_uuids) && value.user_message_uuids.includes(turn.id)))) acknowledgeInput(turn);
-    if (value.type === 'system' && value.subtype === 'session_state_changed' &&
+    if (rootEvent && turn.acknowledged && value.type === 'system' && value.subtype === 'init') {
+      turn.nativeRootQueryOpen = true;
+      if (turn.backgroundFollowup === 'queued') turn.backgroundFollowup = 'awaiting-result';
+    }
+    if (rootEvent && value.type === 'system' && value.subtype === 'session_state_changed' &&
         ['idle','running','requires_action'].includes(value.state)) {
       turn.nativeState = value.state;
       if (turn.interrupt) turn.interrupt.idleObserved = value.state === 'idle';
-      // New CLI versions explicitly signal the end of the background-agent loop.
-      if (value.state === 'idle' && turn.pendingResult && !turn.interrupt) subagents.end('unknown');
+      // An idle frame can describe the parent while a background report is still pending.
+      if (value.state === 'idle' && turn.pendingResult && !turn.interrupt && !subagents.awaitingClaudeBackgroundReport)
+        subagents.end('unknown');
     }
     if (turn.acknowledged) {
       const blocks = value.type === 'assistant' && Array.isArray(value.message?.content) ? value.message.content :
@@ -1085,9 +1119,34 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       // not infer that a later CronDelete cleared every scheduled task.
       if (blocks.some((block: any) => block?.type === 'tool_use' && block.name === 'CronCreate')) scheduledWorkSeen = true;
     }
+    const notifiedTask =
+      turn.acknowledged &&
+      value.type === 'system' &&
+      value.subtype === 'task_notification' &&
+      typeof value.task_id === 'string'
+        ? subagents.get(value.task_id)
+        : undefined;
+    const isStaleTaskNotification =
+      !!notifiedTask &&
+      typeof value.run_id === 'string' &&
+      !!notifiedTask.runId &&
+      value.run_id < notifiedTask.runId;
+    const expectsBackgroundWakeup =
+      !!notifiedTask &&
+      !isStaleTaskNotification &&
+      notifiedTask.backgroundReport === 'pending' &&
+      (value.status === 'completed' || value.status === 'failed') &&
+      value.skip_transcript !== true &&
+      value.ambient !== true;
     const childEvent = turn.acknowledged && subagents.claude(value);
     if (turn.interrupt) await finishInterrupt(turn);
     if (turn.acknowledged) {
+      if (expectsBackgroundWakeup && !turn.interrupt) {
+        // Claude can enqueue the report while an earlier parent query is still
+        // open. That query's result may arrive after the notification.
+        turn.backgroundFollowup = turn.pendingResult && !turn.nativeRootQueryOpen ? 'awaiting-result' : 'queued';
+        turn.pendingResult = undefined;
+      }
       if (!subagents.running && turn.pendingResult && (turn.nativeState === undefined || turn.nativeState === 'idle')) {
         const result = turn.pendingResult; turn.pendingResult = undefined;
         await finishResult(turn, result);
@@ -1144,6 +1203,17 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     if (value.type === 'result') {
       if (typeof value.uuid === 'string' && resultIds.has(value.uuid)) return;
       if (!turn.acknowledged) {
+        // When resuming a session that ended with unfinished background agents,
+        // Claude Code enqueues a transcript-only <task-notification> ahead of our
+        // queued prompt and emits a zero-turn success result for it before
+        // acknowledging our prompt. Ignore only that exact housekeeping flush.
+        if (isPreAckTranscriptOnlyTaskNotificationResult(value, turn)) {
+          if (typeof value.uuid === 'string') {
+            resultIds.add(value.uuid);
+            if (resultIds.size > 256) resultIds.delete(resultIds.values().next().value!);
+          }
+          return;
+        }
         fail(runtimeError('NATIVE_INPUT_UNACKNOWLEDGED', 'Claude result has no matching prompt acknowledgement.'));
         return;
       }
@@ -1181,11 +1251,20 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
         await finishDialogExit(turn);
         return;
       }
+      const backgroundResult = turn.backgroundFollowup !== undefined &&
+        value.origin?.kind === 'task-notification' && value.origin.subkind === undefined;
+      const awaitingBackgroundQuery = turn.backgroundFollowup === 'queued' &&
+        (turn.nativeRootQueryOpen || !backgroundResult);
+      turn.nativeRootQueryOpen = false;
+      if (!awaitingBackgroundQuery) turn.backgroundFollowup = undefined;
       if (turn.interjections.size) {
         const ids = Array.isArray(value.user_message_uuids)
           ? value.user_message_uuids
           : typeof value.user_message_uuid === 'string' ? [value.user_message_uuid] : [];
-        if (!ids.length || ids.length > 64 || ids.some((id: unknown) => typeof id !== 'string' || (id !== turn.id && !turn.interjections.has(id)))) {
+        // A native background response can have no user UUID. It still
+        // cannot acknowledge any user input that is waiting for its receipt.
+        if ((!ids.length && !backgroundResult) || ids.length > 64 ||
+            ids.some((id: unknown) => typeof id !== 'string' || (id !== turn.id && !turn.interjections.has(id)))) {
           fail(new Error('Claude result cannot be correlated with the admitted user inputs.'));
           return;
         }
@@ -1205,6 +1284,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
           return;
         }
       }
+      if (awaitingBackgroundQuery) return;
       if (subagents.running || (turn.nativeState !== undefined && turn.nativeState !== 'idle')) { turn.pendingResult = value; return; }
       await finishResult(turn, value);
       return;
