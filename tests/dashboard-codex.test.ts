@@ -359,6 +359,70 @@ test('Codex measures the text response after a tool request and excludes its wai
   }, 'historical tool items in the turn summary do not invalidate the final response');
 });
 
+test('Codex measures tool-calling responses live from reasoning end to tool dispatch on the native clock', async t => {
+  const s = setup();
+  t.after(() => s.collector.dispose());
+  s.collector.start('thread-test');
+  await s.collector.refresh();
+  s.startTurn();
+  const numbers = () => s.updates.filter(update => typeof update.speed?.tokens_per_second === 'number');
+  // Response 1: reasoning, commentary, then a command whose execution and output take 30 s.
+  s.event('item/started', { item: { type: 'reasoning', id: 'r1', startedAtMs: 1_000 } });
+  s.event('item/completed', { item: { type: 'reasoning', id: 'r1', startedAtMs: 1_000, completedAtMs: 2_000 } });
+  s.event('item/started', { item: { type: 'agentMessage', id: 'm1', startedAtMs: 2_010 } });
+  s.event('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'Checking.', startedAtMs: 2_010, completedAtMs: 3_000 } });
+  s.event('item/tool/call', { callId: 'dyn' });
+  s.event('item/started', { item: { type: 'dynamicToolCall', id: 'dyn', startedAtMs: 5_000 } });
+  s.event('item/started', { item: { type: 'commandExecution', id: 'cmd', startedAtMs: 6_000 } });
+  s.event('item/commandExecution/outputDelta', { itemId: 'cmd', delta: 'frame=1' });
+  s.event('item/completed', { item: { type: 'dynamicToolCall', id: 'dyn', startedAtMs: 5_000, completedAtMs: 5_100 } });
+  s.advance(30_000);
+  s.event('item/completed', { item: { type: 'commandExecution', id: 'cmd', startedAtMs: 6_000, completedAtMs: 36_000 } });
+  s.usage({ outputTokens: 260, reasoningOutputTokens: 60 }, { total: { totalTokens: 1, outputTokens: 260 } });
+  assert.equal(numbers().length, 0, 'settled by the next response boundary');
+  // Response 2: a bare tool call without reasoning or text has no observable first token.
+  s.event('item/started', { item: { type: 'mcpToolCall', id: 'bare', startedAtMs: 40_000 } });
+  let speed = numbers().at(-1)!.speed!;
+  assert.equal(speed.phase, 'streaming');
+  assert.equal(speed.output_tokens, 200);
+  assert.equal(speed.duration_ms, 4_000, 'reasoning end to the last dispatched tool');
+  assert.equal(speed.tokens_per_second, 50);
+  s.usage({ outputTokens: 80, reasoningOutputTokens: 0 }, { total: { totalTokens: 2, outputTokens: 340 } });
+  // Response 3: reasoning resumes after the tool call began, so reasoning time would leak in.
+  s.event('item/started', { item: { type: 'agentMessage', id: 'm3', startedAtMs: 50_000 } });
+  s.event('item/completed', { item: { type: 'agentMessage', id: 'm3', text: 'x', startedAtMs: 50_000, completedAtMs: 51_000 } });
+  s.event('item/started', { item: { type: 'reasoning', id: 'r3', startedAtMs: 51_500 } });
+  s.event('item/completed', { item: { type: 'reasoning', id: 'r3', startedAtMs: 51_500, completedAtMs: 52_000 } });
+  s.event('item/started', { item: { type: 'fileChange', id: 'patch', startedAtMs: 53_000 } });
+  s.usage({ outputTokens: 300, reasoningOutputTokens: 20 }, { total: { totalTokens: 3, outputTokens: 640 } });
+  s.finishTurn();
+  speed = s.updates.at(-1)!.speed!;
+  assert.equal(speed.phase, 'complete');
+  assert.equal(speed.samples?.length, 1, 'only the first response is measurable');
+  assert.equal(speed.tokens_per_second, 50);
+});
+
+test('Codex keeps tool responses unmeasured without native dispatch times or with server-side tools', async t => {
+  for (const scenario of ['request-only', 'untimed-tool', 'web-search'] as const) {
+    const s = setup();
+    t.after(() => s.collector.dispose());
+    s.collector.start('thread-test');
+    await s.collector.refresh();
+    s.startTurn();
+    s.event('item/started', { item: { type: 'agentMessage', id: 'm', startedAtMs: 1_000 } });
+    s.event('item/completed', { item: { type: 'agentMessage', id: 'm', text: 'x', startedAtMs: 1_000, completedAtMs: 2_000 } });
+    if (scenario === 'request-only') s.event('item/tool/call', { callId: 'dyn' });
+    if (scenario === 'untimed-tool') s.event('item/started', { item: { type: 'commandExecution', id: 'cmd' } });
+    if (scenario === 'web-search') {
+      s.event('item/started', { item: { type: 'webSearch', id: 'w', startedAtMs: 2_500 } });
+      s.event('item/started', { item: { type: 'commandExecution', id: 'cmd', startedAtMs: 4_000 } });
+    }
+    s.usage();
+    s.finishTurn();
+    assert.equal(s.updates.some(update => update.speed?.samples?.length), false, scenario);
+  }
+});
+
 test('Codex pairs each response with distinct usage and ignores duplicates while the next response streams', async (t) => {
   const s = setup();
   t.after(() => s.collector.dispose());

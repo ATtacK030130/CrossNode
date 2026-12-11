@@ -136,6 +136,11 @@ interface ResponseSegment {
   disqualified: boolean;
   itemIds: Set<string>;
   output: Map<string, OutputInterval>;
+  /** Client-executed tool items of this response and the native time each one was dispatched. */
+  tools: Map<string, number | undefined>;
+  /** A dynamic-tool request was seen; its item must also be seen with a native start time. */
+  toolRequest: boolean;
+  reasoning: Map<string, { startedAtMs?: number; completedAtMs?: number }>;
   usageSignature?: string;
   visibleOutput: number | null;
   measured?: boolean;
@@ -151,8 +156,16 @@ interface Generation {
   durationMs: number;
 }
 const responseSegment = (): ResponseSegment => ({
-  disqualified: false, itemIds: new Set(), output: new Map(), visibleOutput: null,
+  disqualified: false, itemIds: new Set(), output: new Map(), tools: new Map(), toolRequest: false,
+  reasoning: new Map(), visibleOutput: null,
 });
+
+/** Tools that Crossnode or Codex execute locally. Their item starts once the model has finished
+ * writing the call, so the start time closes the generation span. Server-side tools such as web
+ * search run inside the response and keep it unmeasurable. */
+const CLIENT_TOOL_ITEMS = new Set([
+  'commandExecution', 'dynamicToolCall', 'mcpToolCall', 'fileChange', 'collabAgentToolCall',
+]);
 
 const outputInterval = (): OutputInterval => ({ complete: false, hasText: false, deltaCount: 0 });
 const timestamp = (value: unknown): number | undefined =>
@@ -174,6 +187,33 @@ function streamDuration(items: OutputInterval[]): number {
     end = Math.max(end, right);
   }
   return duration;
+}
+
+/**
+ * A response that calls tools: its non-reasoning output is commentary text plus tool arguments,
+ * generated from the end of hidden reasoning (or the first text token) until the last tool is
+ * dispatched. Tool execution and the token accounting that trails it are not generation time.
+ * Every boundary must use the native clock; a bare tool call without reasoning or text has no
+ * observable first token and stays unmeasured.
+ */
+function toolResponseDuration(segment: ResponseSegment): number {
+  const tools = [...segment.tools.values()];
+  if (!tools.length || tools.some(start => start === undefined)) return 0;
+  const texts = [...segment.output.values()];
+  if (texts.some(item => !item.hasText || item.startedAtMs === undefined || item.completedAtMs === undefined ||
+    item.completedAtMs < item.startedAtMs)) return 0;
+  const reasoning = [...segment.reasoning.values()];
+  if (reasoning.some(item => item.startedAtMs === undefined || item.completedAtMs === undefined)) return 0;
+  const toolStarts = tools as number[];
+  const firstVisible = Math.min(...toolStarts, ...texts.map(item => item.startedAtMs!));
+  // Reasoning that resumes after visible output would sit inside the span while its tokens are excluded.
+  if (reasoning.some(item => item.startedAtMs! > firstVisible || item.completedAtMs! > firstVisible)) return 0;
+  const start = reasoning.length
+    ? Math.max(...reasoning.map(item => item.completedAtMs!))
+    : texts.length ? Math.min(...texts.map(item => item.startedAtMs!)) : undefined;
+  if (start === undefined) return 0;
+  const end = Math.max(...toolStarts, ...texts.map(item => item.completedAtMs!));
+  return Math.max(0, end - start);
 }
 
 export interface CodexDashboardOptions {
@@ -376,7 +416,8 @@ export class CodexDashboardCollector {
       segment.visibleOutput === null || segment.visibleOutput <= 0) return;
     const intervals = [...segment.output.values()];
     if (!g.complete && intervals.some(item => !item.complete)) return;
-    const duration = streamDuration(intervals);
+    if (segment.toolRequest && !segment.tools.size) return;
+    const duration = segment.tools.size ? toolResponseDuration(segment) : streamDuration(intervals);
     if (duration < 100) return;
     this.samples.add(segment.visibleOutput, duration, this.now());
     segment.measured = true;
@@ -582,6 +623,10 @@ export class CodexDashboardCollector {
       return;
     }
     const itemId = text(item?.id ?? params.itemId ?? params.callId);
+    // Progress, output and approval notifications of a dispatched tool arrive while it runs,
+    // after the model finished generating; they neither open nor invalidate a response.
+    if (method.startsWith('item/') && method !== 'item/started' && method !== 'item/completed' &&
+      method !== 'item/tool/call' && itemId && g.segment.tools.has(itemId)) return;
     if (method.startsWith('item/')) {
       // Late completion/delta notifications still belong to their original segment.
       if (itemId && g.seenItems.has(itemId) && !g.segment.itemIds.has(itemId)) return;
@@ -649,7 +694,24 @@ export class CodexDashboardCollector {
           segment.output.set(id, interval);
           if (g.complete) this.settleResponse(g);
         }
-      } else if (!['userMessage', 'reasoning'].includes(String(item?.type))) segment.disqualified = true;
+      } else if (item?.type === 'reasoning') {
+        const id = text(item.id);
+        if (id) {
+          const span = segment.reasoning.get(id) ?? {};
+          span.startedAtMs ??= timestamp(item.startedAtMs) ?? timestamp(params.startedAtMs);
+          if (method === 'item/completed')
+            span.completedAtMs ??= timestamp(item.completedAtMs) ?? timestamp(params.completedAtMs);
+          segment.reasoning.set(id, span);
+        }
+      } else if (CLIENT_TOOL_ITEMS.has(String(item?.type))) {
+        const id = text(item?.id);
+        if (!id) segment.disqualified = true;
+        else segment.tools.set(id, segment.tools.get(id) ??
+          timestamp(item?.startedAtMs) ?? (method === 'item/started' ? timestamp(params.startedAtMs) : undefined));
+      } else if (item?.type !== 'userMessage') segment.disqualified = true;
+    } else if (method === 'item/tool/call') {
+      // The request for a dynamic tool; the matching dynamicToolCall item carries its time.
+      segment.toolRequest = true;
     } else if (method.startsWith('item/') && !method.startsWith('item/reasoning/')) {
       segment.disqualified = true;
     }
