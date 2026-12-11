@@ -914,6 +914,9 @@
                     "$ref": "#/components/schemas/system.preferences.set"
                   },
                   {
+                    "$ref": "#/components/schemas/system.fonts.list"
+                  },
+                  {
                     "$ref": "#/components/schemas/events.state"
                   },
                   {
@@ -19240,6 +19243,78 @@
                     "type": "null"
                   }
                 ]
+              },
+              "reply_font_style": {
+                "type": "string",
+                "enum": [
+                  "serif",
+                  "sans"
+                ]
+              },
+              "local_font_family": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ui_font_family": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "mono_font_family": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "system.fonts.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "system.fonts.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "refresh": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false
@@ -27913,6 +27988,7 @@
     "system.update.status",
     "system.preferences.get",
     "system.preferences.set",
+    "system.fonts.list",
     "events.state",
     "system.diagnostics",
     "backups.list",

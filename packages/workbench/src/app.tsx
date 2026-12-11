@@ -28,6 +28,11 @@ import './styles-swarm-member-telemetry.css';
 import './styles-swarm-member-chat.css';
 import { AppUpdateObserver } from './ui-app-updates.tsx';
 import { BetaWatermark } from './ui-beta-watermark.tsx';
+import {
+  TYPOGRAPHY_STORAGE_KEY,
+  applyTypographyToDocument,
+  readStoredTypography,
+} from './lib-typography.ts';
 
 // Set the saved theme before the first paint so the page and the desktop shell (which
 // observes <html data-theme>) never start in a different mode than the stored choice.
@@ -41,6 +46,7 @@ try {
 } catch {
   document.documentElement.dataset.lightPalette = lightPalette(null);
 }
+applyTypographyToDocument(readStoredTypography());
 
 const root = document.getElementById('root');
 function EntryPoint() {
@@ -56,13 +62,19 @@ function EntryPoint() {
       if (event.key !== LIGHT_PALETTE_KEY) return;
       try { document.documentElement.dataset.lightPalette = lightPalette(JSON.parse(event.newValue ?? 'null')); } catch {}
     };
+    const syncTypography = (event: StorageEvent) => {
+      if (event.key !== TYPOGRAPHY_STORAGE_KEY && event.key !== null) return;
+      applyTypographyToDocument(readStoredTypography());
+    };
     window.addEventListener('hashchange', changed);
     window.addEventListener('storage', syncTheme);
     window.addEventListener('storage', syncPalette);
+    window.addEventListener('storage', syncTypography);
     return () => {
       window.removeEventListener('hashchange', changed);
       window.removeEventListener('storage', syncTheme);
       window.removeEventListener('storage', syncPalette);
+      window.removeEventListener('storage', syncTypography);
     };
   }, []);
   const target = parseBrowserDockRoute(hash);

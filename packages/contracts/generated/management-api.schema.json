@@ -232,6 +232,7 @@
           "system.update.status",
           "system.preferences.get",
           "system.preferences.set",
+          "system.fonts.list",
           "events.state",
           "system.diagnostics",
           "backups.list",
@@ -13461,6 +13462,56 @@
               "type": "null"
             }
           ]
+        },
+        "reply_font_style": {
+          "type": "string",
+          "enum": [
+            "serif",
+            "sans"
+          ]
+        },
+        "local_font_family": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ui_font_family": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mono_font_family": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "system.fonts.list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "refresh": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

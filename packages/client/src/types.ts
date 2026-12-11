@@ -451,6 +451,10 @@ type KnownResults = {
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
+    reply_font_style: 'serif' | 'sans';
+    local_font_family: string | null;
+    ui_font_family: string | null;
+    mono_font_family: string | null;
   };
   'system.preferences.set': {
     locale: 'zh-CN' | 'zh-TW' | 'en';
@@ -459,6 +463,15 @@ type KnownResults = {
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
+    reply_font_style: 'serif' | 'sans';
+    local_font_family: string | null;
+    ui_font_family: string | null;
+    mono_font_family: string | null;
+  };
+  'system.fonts.list': {
+    fonts: string[];
+    source: 'macos' | 'windows' | 'linux' | 'unavailable';
+    cached: boolean;
   };
   'system.diagnostics': ReturnType<Backend['diagnostics']>;
   'projects.get': ProjectSummary;
