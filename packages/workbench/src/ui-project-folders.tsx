@@ -153,6 +153,8 @@ type FolderConversation = {
     working_members: number;
     needs_attention: boolean;
   } | null;
+  /** Collaborator Calls still running for this conversation. */
+  call_activity?: { working_calls: number } | null;
 };
 
 export type FolderConversationEntry = {
@@ -285,7 +287,7 @@ export function FolderConversations({
         }
         isPriority={(entry) => {
           const item = entry.value;
-          const swarmWorking = (item.swarm_activity?.working_members ?? 0) > 0;
+          const swarmWorking = (item.swarm_activity?.working_members ?? 0) > 0 || (item.call_activity?.working_calls ?? 0) > 0;
           const swarmAttention = Boolean(item.swarm_activity?.needs_attention);
           return (
             (!!item.active_session_id && !item.response_completed_at) ||
@@ -300,7 +302,7 @@ export function FolderConversations({
           const item = entry.value;
           const provider = item.agent_profile?.provider ?? profiles?.find((p) => p.id === item.agent_profile_id)?.provider;
           const fork = conversationForkTitle(item.title || tr('新会话', 'New conversation'));
-          const swarmWorking = (item.swarm_activity?.working_members ?? 0) > 0;
+          const swarmWorking = (item.swarm_activity?.working_members ?? 0) > 0 || (item.call_activity?.working_calls ?? 0) > 0;
           const swarmAttention = Boolean(item.swarm_activity?.needs_attention);
           const working = (!!item.active_session_id && !item.response_completed_at) || swarmWorking;
           const badge = splitBadges?.get(project.id + ':' + entry.id);

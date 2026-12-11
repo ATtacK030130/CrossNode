@@ -90,6 +90,10 @@ export interface ConversationSwarmActivity {
   working_members: number;
   needs_attention: boolean;
 }
+/** Collaborator Calls (sidecar conversations) currently running for a host conversation. */
+export interface ConversationCallActivity {
+  working_calls: number;
+}
 export interface Conversation {
   id: string;
   project_id: string;
@@ -134,6 +138,7 @@ export interface Conversation {
   fork_parent_id?: string | null;
   fork_root_id?: string | null;
   swarm_activity?: ConversationSwarmActivity | null;
+  call_activity?: ConversationCallActivity | null;
 }
 export interface ConversationTurnSwarmSlot {
   slot_id?: string;
@@ -747,11 +752,39 @@ export class Conversations {
     }
     return swarmActivityByConvId;
   }
+  /** Running collaborator Calls per host conversation, so the sidebar can show them as working. */
+  private loadCallActivity(ids: string[]): Map<string, ConversationCallActivity> {
+    const callActivityByConvId = new Map<string, ConversationCallActivity>();
+    if (!ids.length) return callActivityByConvId;
+    try {
+      this.forEachChunk(ids, 200, (chunk) => {
+        const placeholders = chunk.map(() => '?').join(',');
+        for (const row of this.db
+          .prepare(
+            `SELECT r.host_conversation_id, COUNT(*) AS working_calls
+             FROM conversation_call_runs r
+             JOIN conversation_turns t ON t.id = r.sidecar_turn_id
+             LEFT JOIN agent_sessions s ON s.id = r.sidecar_turn_id
+             WHERE r.host_conversation_id IN (${placeholders})
+               AND COALESCE(s.status, t.status) IN ('accepted', 'preparing', 'running', 'cancelling')
+             GROUP BY r.host_conversation_id`,
+          )
+          .all(...chunk)) {
+          const working = Number(row.working_calls ?? 0);
+          if (working > 0) callActivityByConvId.set(String(row.host_conversation_id), { working_calls: working });
+        }
+      });
+    } catch {
+      /* conversation_call_runs may not exist in minimal unit-test DBs. */
+    }
+    return callActivityByConvId;
+  }
   private hydrateMany(rows: Row[]): Conversation[] {
     if (!rows.length) return [];
     const ids = rows.map((row) => String(row.id));
     const { branchHeadById, pathsByConv } = this.batchSummaryPaths(ids);
     const swarmActivityByConvId = this.loadSwarmActivity(ids);
+    const callActivityByConvId = this.loadCallActivity(ids);
     const forksById = new Map<
       string,
       {
@@ -947,6 +980,7 @@ export class Conversations {
         deleted_at: row.deleted_at ? String(row.deleted_at) : null,
         approval_resume_error: parse(approvalErrorById.get(id), null),
         swarm_activity: swarmActivityByConvId.get(id) ?? null,
+        call_activity: callActivityByConvId.get(id) ?? null,
       };
     });
   }
@@ -1288,6 +1322,7 @@ export class Conversations {
         null,
       ),
       swarm_activity: this.loadSwarmActivity([id]).get(id) ?? null,
+      call_activity: this.loadCallActivity([id]).get(id) ?? null,
     };
   }
   markRead(input: unknown): { read_at: string } {
