@@ -143,8 +143,10 @@ import { claudeModesPatch, nativePermissionPatch, type NativePermissionOption } 
 import { MessageAttachments, discardAttachmentDraft, hasAttachmentDraft, moveAttachmentDraft, seedAttachmentDraft } from '../ui-chat-attachments.tsx';
 import type { ChatAttachment } from '../lib-chat-attachments.ts';
 import { attachmentLimitsForProvider } from '../lib-chat-attachments.ts';
+import { isLocalExecutionNode } from '../lib-directory-refs.ts';
 import { callSeatAttachmentDraftKey, callSeatDraftKey, readCallSeatDrafts, writeCallSeatDrafts } from '../lib-call-seat-drafts.ts';
 import { TaskBrowserHeaderTools, useTaskBrowserTools } from '../ui-task-browser.tsx';
+import { OverviewCompactBridge, type OverviewCompactState } from '../ui-overview-context.tsx';
 import { sharedFileLocateCache } from '../lib-file-locate-cache.ts';
 import { TitlebarCenterPortal, useTitlebarSlots } from '../ui-titlebar.tsx';
 import { Icon } from '../ui-icons.tsx';
@@ -5038,6 +5040,7 @@ export function ConversationDetail({
                 )}
                 acknowledgedSubmission={editing ? null : acknowledgedSubmission}
                 attachmentProjectId={project.id}
+                directoryRefs={isLocalExecutionNode(project.node_id) ? 'local' : 'remote'}
                 disabled={
                   unavailable ||
                   (!active && needsNewContext && !newContext) ||

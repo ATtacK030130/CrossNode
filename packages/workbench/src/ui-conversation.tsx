@@ -92,6 +92,8 @@ import { Tip } from './ui-tip.tsx';
 import { toast, useEventCallback } from './lib-store.ts';
 import { attachmentLimitsForProvider, type AttachmentLimits } from './lib-chat-attachments.ts';
 import { acceptsAttachmentDrag, hasFileTransfer, readAttachmentTransfer } from './lib-attachment-drop.ts';
+import { appendDirectoryRefs, resolveDroppedDirectoryPaths } from './lib-directory-refs.ts';
+import { useMenu } from './ui-file-refs.tsx';
 import { readChatDraft, writeChatDraft } from './lib-chat-storage.ts';
 import {
   readRecentConversationChoices,
@@ -1006,6 +1008,7 @@ export function ChatComposer({
   stopping,
   onStop,
   attachmentProjectId,
+  directoryRefs,
   acknowledgedSubmission,
   slashCommands = [],
   modeIndicator,
@@ -1061,6 +1064,11 @@ export function ChatComposer({
     deliveryMode?: DeliveryMode,
   ) => Promise<boolean>;
   attachmentProjectId?: string;
+  /**
+   * Folder references by path: 'local' when the execution node is this machine (a folder picked
+   * or dropped here is reachable by the Agent), 'remote' when it is not. Omitted: not offered.
+   */
+  directoryRefs?: 'local' | 'remote';
   acknowledgedSubmission?: { id: string; text: string; attachmentIds: string[] } | null;
   slashCommands?: SlashCommand[];
   modeIndicator?: ReactNode;
@@ -1286,6 +1294,18 @@ export function ChatComposer({
   const submittingRef = useRef(false);
   const keys = useRef(createComposerKeys(undefined, { altEnter: true, arrowUp: true }));
   const attachments = useChatAttachments(attachmentProjectId, attachmentLimits, draftKey);
+  const attachMenu = useMenu();
+  const folderRefsLocal = directoryRefs === 'local';
+  const pickFolder = async () => {
+    try {
+      const selected = await read('system.select_file', { kind: 'directory' });
+      if (selected?.path) attachments.addDirectories([selected.path]);
+    } catch (failure) {
+      const problem = toApiError(failure);
+      if (problem.code !== 'CANCELLED') attachments.reportError(tr("无法打开文件夹选择框：", "Cannot open the folder picker: ") + problem.message);
+    }
+    focusComposerInput();
+  };
   useBrowserElementDraft({
     projectId: attachmentProjectId,
     target: terminalTarget,
@@ -1641,7 +1661,8 @@ export function ChatComposer({
       const original = effectiveText;
       const originalSegments = segmentsRef.current;
       const originalQuotes = quotes;
-      const submittedAttachments = attachments.items.map(item => item.key);
+      // Folder references stay in the draft: native slash payloads carry uploaded files only.
+      const submittedAttachments = attachments.items.filter(item => !item.directory).map(item => item.key);
       const submittedAttachmentIds = attachments.ids;
       const submittedAttachmentRecords = attachments.artifacts;
       const payload = formatNativeSlashPayload(command.name, slashArgs, slashState.hasTrailingQuotes);
@@ -1704,7 +1725,7 @@ export function ChatComposer({
     const originalQuotes = quotes;
     const preservedRestSegments = slashState.restSegments;
     const preservedRestText = slashState.restText;
-    const submittedAttachments = command.acceptsAttachments ? attachments.items.map(item => item.key) : [];
+    const submittedAttachments = command.acceptsAttachments ? attachments.items.filter(item => !item.directory).map(item => item.key) : [];
     const submittedAttachmentIds = command.acceptsAttachments ? attachments.ids : [];
     const submittedAttachmentRecords = command.acceptsAttachments ? attachments.artifacts : [];
     const submittedMentions = useRichQuotes ? composerSegmentsMentions(slashState.chipSegments) : [];
@@ -1882,12 +1903,27 @@ export function ChatComposer({
     };
   }, [attachmentProjectId, isFocused, reportAttachmentError]);
   const receiveFiles = (transfer: DataTransfer) => {
-    const incoming = readAttachmentTransfer(transfer);
+    const incoming = readAttachmentTransfer(transfer, { directories: directoryRefs !== undefined });
     if (!incoming.handled) return false;
     if (!attachmentProjectId) reportAttachmentError(tr("当前会话暂不支持添加附件。", "This conversation does not support attachments yet."));
     else if (inputBlocked) reportAttachmentError(tr("暂时无法添加附件，请先完成当前操作。", "Finish the current operation before adding attachments."));
     else if (incoming.error) reportAttachmentError(incoming.error);
-    else attachments.add(incoming.files);
+    else {
+      if (incoming.files.length) attachments.add(incoming.files);
+      if (incoming.directories?.length) {
+        if (!folderRefsLocal) {
+          reportAttachmentError(tr("这个项目在远程节点上，Agent 访问不到你电脑上的文件夹。", "This project runs on a remote node, so the Agent cannot reach folders on this computer."));
+        } else {
+          const dropped = incoming.directories;
+          void resolveDroppedDirectoryPaths(dropped).then(paths => {
+            if (paths?.length) attachments.addDirectories(paths);
+            else reportAttachmentError(paths === null
+              ? tr("这个窗口拿不到拖入文件夹的路径，请用 + → 添加文件夹。", "This window cannot read the path of a dropped folder. Use + → Add folder.")
+              : tr("没有读到拖入文件夹的路径，请用 + → 添加文件夹。", "Could not read the dropped folder's path. Use + → Add folder."));
+          });
+        }
+      }
+    }
     return true;
   };
   const submit = async (deliveryMode?: DeliveryMode) => {
@@ -1914,13 +1950,15 @@ export function ChatComposer({
     const submittedAttachments = attachments.items.map(item => item.key);
     const submittedAttachmentIds = attachments.ids;
     const submittedAttachmentRecords = attachments.artifacts;
+    const submittedDirectories = attachments.directories;
     const submittedMentions = useRichQuotes ? composerSegmentsMentions(submittedSegments) : [];
     setOpenMentionId(null);
-    const outboundText = useRichQuotes
+    // Folder references ride at the end of the text as a tagged block the Agent reads by path.
+    const outboundText = appendDirectoryRefs(useRichQuotes
       ? formatComposerSegments(submittedSegments)
       : submittedQuotes.length
         ? formatQuotedMessage(submittedQuotes, submittedText.trim())
-        : submittedText.trim();
+        : submittedText.trim(), submittedDirectories);
     // The box (text + attachments) empties the moment the message leaves, so sending feels instant.
     // Defer background chat-storage clear writes until after onSend succeeds so they never compete
     // with writeChatSend/conversations.send for HTTP/1.1 connection slots. If it does not go through,
@@ -1964,6 +2002,7 @@ export function ChatComposer({
           updateText(current => current.trim() ? submittedText + '\n' + current : submittedText);
         }
         if (submittedAttachmentRecords.length) attachments.restoreReady(submittedAttachmentRecords);
+        if (submittedDirectories.length) attachments.restoreDirectories(submittedDirectories);
       }
       submittingRef.current = false;
       setSubmitting(false);
@@ -2423,15 +2462,29 @@ export function ChatComposer({
           <button type="button" className="chat-attach-button chat-attach-inside" title={tr("添加图片、视频或文件", "Add images, videos, or files")} aria-label={tr("添加附件", "Add attachments")} disabled={inputBlocked}
             // Keeps focus in the line being written, so the files go to that segment.
             onMouseDown={event => event.preventDefault()}
-            onClick={() => {
+            aria-haspopup={directoryRefs !== undefined ? 'menu' : undefined}
+            onClick={(event) => {
               const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
               const owner = focused?.closest<HTMLElement>('[data-attach-owner]');
               const own = owner && composer.current?.contains(owner) ? owner.querySelector<HTMLInputElement>('input[data-attach-picker]') : null;
-              (own && !own.disabled ? own : picker.current)?.click();
+              // A Call segment's own picker takes files only; the main box also offers folders.
+              if (own && !own.disabled) own.click();
+              else if (directoryRefs !== undefined) attachMenu.show(event);
+              else picker.current?.click();
             }}>
             <Icon name="plus" size={16} strokeWidth={1.6} />
           </button>
         )}
+        {attachmentProjectId && directoryRefs !== undefined ? attachMenu.render(tr("添加", "Add"), [[
+          { id: 'files', label: tr("添加图片或文件", "Add images or files"), icon: <Icon name="image" size={14} />,
+            onSelect: () => picker.current?.click() },
+          { id: 'folder', label: tr("添加文件夹", "Add folder"), icon: <Icon name="folder" size={14} />,
+            description: folderRefsLocal
+              ? tr("只发送路径，Agent 直接读取，不上传内容", "Sends the path only; the Agent reads it in place")
+              : tr("项目在远程节点上，访问不到本机文件夹", "The project runs on a remote node and cannot reach this computer"),
+            disabled: !folderRefsLocal,
+            onSelect: () => { void pickFolder(); } },
+        ]]) : null}
         <div className="chat-composer-actions">
           {active ? (
             <Button

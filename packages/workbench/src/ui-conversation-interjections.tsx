@@ -7,6 +7,7 @@ import { Button, Pill } from './ui-kit.tsx';
 import { clock } from './lib-format.ts';
 import { href } from './lib-hooks.ts';
 import { parseQuotedMessageSegments } from './lib-quote.ts';
+import { directoryBaseName, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { attachmentUrl } from './lib-chat-attachments.ts';
 import { Icon } from './ui-icons.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
@@ -82,8 +83,14 @@ const LEAVE_MS = 140;
 
 /** One-line plain reading of a message for the queue row; quotes keep their quote marks. */
 export function interjectionPreview(text: string): string {
-  return parseQuotedMessageSegments(text)
-    .map((segment) => (segment.type === 'quote' ? '“' + segment.text + '”' : segment.text))
+  // Referenced folders read as "📁 name" instead of the tagged block the Agent gets.
+  const refs = splitDirectoryRefs(text);
+  const body = refs.text
+    ? parseQuotedMessageSegments(refs.text)
+        .map((segment) => (segment.type === 'quote' ? '“' + segment.text + '”' : segment.text))
+        .join(' ')
+    : '';
+  return [body, ...refs.paths.map((value) => '📁 ' + directoryBaseName(value))]
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();

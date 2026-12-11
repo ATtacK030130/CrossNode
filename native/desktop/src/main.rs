@@ -20,6 +20,8 @@ mod browser_dock;
 mod updater;
 #[cfg(windows)]
 mod win_frame;
+#[cfg(windows)]
+mod folder_drop;
 mod closing_handoff;
 mod single_instance;
 #[cfg(any(windows, target_os = "macos"))]
@@ -724,6 +726,8 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 .remote(format!("{origin}/*"))
                 .permission("allow-ack-browser-dock-smoke"))?;
         }
+        // Dropped folders in the composer become path references; WebView2 knows their paths.
+        folder_drop::install(&window, origin.clone());
         let _ = allowed_origin.set(origin);
         browser_dock::watch_main(&window);
         if !smoke {
