@@ -10,6 +10,7 @@ import {
   readWindowsSystemProxy,
 } from './antigravity-proxy.ts';
 import { classifyGrokText } from './grok-diagnostics.ts';
+import { probeGrokAcp } from './grok-acp-probe.ts';
 import { terminateOwned } from './owned-process.ts';
 import { agentEnvironment } from './runtime-settings.ts';
 
@@ -372,7 +373,7 @@ export async function readGrokAccount(options: GrokAccountOptions): Promise<Grok
       cleanText(whoami.message, 400) ?? 'Sign in with `grok login`.',
     );
   }
-  // Check whether auth.json exists to distinguish missing binary vs unauthenticated
+  // Check whether binary is missing before attempting an ACP fallback.
   const enoent =
     whoamiRes.error &&
     'code' in whoamiRes.error &&
@@ -380,11 +381,54 @@ export async function readGrokAccount(options: GrokAccountOptions): Promise<Grok
   if (enoent) {
     return unavailableGrokAccount('EXECUTABLE_NOT_FOUND', `Grok CLI not found: ${executable}`);
   }
+
+  // Fallback for Grok `[stable]` releases (e.g. 1.0.106) that lack `whoami` and omit account fields
+  // from `about --json`: authenticate over ACP stdio and optionally query `_x.ai/account/usage` for plan.
+  const acpProbe = await probeGrokAcp({
+    executable,
+    executableArgs: prefixArgs,
+    env,
+    timeoutMs: Math.max(timeoutMs, 20_000),
+    signal: options.signal,
+    readUsage: true,
+  });
+  if (options.signal?.aborted) return unavailableGrokAccount('CANCELLED');
+  if (acpProbe.enoent) {
+    return unavailableGrokAccount('EXECUTABLE_NOT_FOUND', `Grok CLI not found: ${executable}`);
+  }
+  if (acpProbe.signedIn) {
+    const email =
+      cleanText(acpProbe.authMeta?.email, 320) ?? cleanText(about?.userEmail, 320);
+    const tier =
+      cleanText(acpProbe.authMeta?.subscription_tier, 120) ??
+      cleanText(acpProbe.usage?.plan, 120) ??
+      cleanText(acpProbe.usage?.planName, 120) ??
+      cleanText(acpProbe.usage?.tier, 120) ??
+      cleanText(about?.subscriptionTier, 120);
+    const authMode = cleanText(acpProbe.authMeta?.auth_mode, 120)?.toLowerCase();
+    const authMethod =
+      hasApiKey || authMode === 'apikey' || authMode === 'api_key' ? 'api_key' : 'oauth';
+    return availableGrokAccount({
+      email,
+      plan: tier ?? (hasApiKey ? 'API Key' : null),
+      auth_method: authMethod,
+    });
+  }
+  if (acpProbe.authError === 'AUTHENTICATION_REQUIRED') {
+    return unauthenticatedGrokAccount('AUTHENTICATION_REQUIRED', 'Sign in with `grok login`.');
+  }
+  if (acpProbe.authError === 'NETWORK_UNREACHABLE') {
+    return unavailableGrokAccount('NETWORK_UNREACHABLE', 'Cannot reach Grok authentication service.');
+  }
+
   try {
     const authPath = path.join(grokHomeDirectory(nativeConfig, env, executable), 'auth.json');
     const stat = await fs.stat(authPath);
     if (stat.isFile() && stat.size > 0) {
-      return unavailableGrokAccount('ACCOUNT_READ_FAILED', cleanText(combinedErr, 400));
+      return unavailableGrokAccount(
+        'ACCOUNT_READ_FAILED',
+        cleanText(`${combinedErr}\n${acpProbe.stderrText}`, 400),
+      );
     }
   } catch {
     // no auth.json -> unauthenticated

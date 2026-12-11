@@ -19,6 +19,7 @@ import {
 } from "./lib-model-catalog-cache.ts";
 import { Select } from './ui-select.tsx';
 import { AntigravityAccess, isAgentAccessReason } from './ui-agent-access.tsx';
+import { isEffortListSorted, sortEffortList } from './lib-effort-order.ts';
 type Catalog = Data<"agent_profiles.models">;
 type CatalogProfile = Params<"agent_profiles.models">["profile"];
 const optionKey = (provider: string | undefined, id: string) =>
@@ -38,17 +39,18 @@ export function effortName(
 const catalogCache = sharedModelCatalogCache as unknown as ModelCatalogCache<Catalog>;
 export { invalidateModelCatalogs, handleModelCatalogEvent };
 
-/** Strip synthetic `'default'` stops (e.g. older cached MiniMax catalogs) so only real levels appear. */
+/** Strip synthetic `'default'` stops and sort reasoning efforts ascending (handles stale cached catalogs too). */
 function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
   if (!catalog) return null;
-  const hasSyntheticDefault =
+  const needsUpdate =
     catalog.current_reasoning_effort?.toLowerCase() === 'default' ||
     catalog.models.some(
       (m) =>
         m.default_reasoning_effort?.toLowerCase() === 'default' ||
-        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default'),
+        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default') ||
+        !isEffortListSorted(m.reasoning_efforts),
     );
-  if (!hasSyntheticDefault) return catalog;
+  if (!needsUpdate) return catalog;
   const pickDefault = (
     efforts: ReadonlyArray<{ id: string; name: string }>,
     candidate: string | null | undefined,
@@ -64,9 +66,13 @@ function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
     );
   };
   const models = catalog.models.map((m) => {
-    const efforts = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const filtered = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const efforts = sortEffortList(filtered);
     const nextDefault = pickDefault(efforts, m.default_reasoning_effort);
-    if (efforts.length === m.reasoning_efforts.length && nextDefault === m.default_reasoning_effort) {
+    const sameOrder =
+      efforts.length === m.reasoning_efforts.length &&
+      efforts.every((e, i) => e.id === m.reasoning_efforts[i]?.id);
+    if (sameOrder && nextDefault === m.default_reasoning_effort) {
       return m;
     }
     return { ...m, reasoning_efforts: efforts, default_reasoning_effort: nextDefault };

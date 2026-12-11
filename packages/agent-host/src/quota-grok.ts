@@ -5,6 +5,7 @@ import {
   type GrokNativeConfig,
 } from './grok-account.ts';
 import { classifyGrokText } from './grok-diagnostics.ts';
+import { probeGrokAcp } from './grok-acp-probe.ts';
 import { terminateOwned } from './owned-process.ts';
 import {
   quotaReaderResultSchema,
@@ -254,6 +255,31 @@ export async function readGrokQuota(
     'code' in result.error &&
     (result.error as NodeJS.ErrnoException).code === 'ENOENT'
   ) {
+    return unavailableQuota('grok', 'reader_unavailable');
+  }
+
+  // Fallback for Grok `[stable]` releases (e.g. 1.0.106) where `grok usage --json` errors out:
+  // query `_x.ai/account/usage` over ACP stdio.
+  const acpProbe = await probeGrokAcp({
+    executable: options.executable,
+    executableArgs: options.executable_args,
+    env,
+    timeoutMs,
+    signal,
+    readUsage: true,
+  });
+  if (signal?.aborted) return unavailableQuota('grok', 'read_failed');
+  if (acpProbe.usage) {
+    const acpQuota = grokQuotaResultFromAcp(acpProbe.usage);
+    if (acpQuota) return acpQuota;
+  }
+  if (acpProbe.authError === 'AUTHENTICATION_REQUIRED') {
+    return unavailableQuota('grok', 'auth_required');
+  }
+  if (acpProbe.authError === 'GROK_RATE_LIMITED') {
+    return unavailableQuota('grok', 'rate_limited');
+  }
+  if (acpProbe.enoent) {
     return unavailableQuota('grok', 'reader_unavailable');
   }
   return unavailableQuota('grok', 'read_failed');
