@@ -25,6 +25,7 @@ import { buildAntigravityResidentCatalog } from './antigravity-model-catalog.ts'
 import { buildMinimaxResidentCatalog } from './minimax-model-catalog.ts';
 import { buildZcodeResidentCatalog } from './zcode-model-catalog.ts';
 import { buildGrokResidentCatalog } from './grok-model-catalog.ts';
+import { buildQoderResidentCatalog } from './qoder-model-catalog.ts';
 import { nativeTitleEvent } from './native-title.ts';
 import type { CodexConfigurationEvidence } from './codex-config-scope.ts';
 import type { ModelCatalog } from './model-catalog.ts';
@@ -106,7 +107,7 @@ const commandSchema = z
     id: commandIdSchema,
     input: z
       .object({
-        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity', 'minimax', 'zcode', 'grok']),
+        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity', 'minimax', 'zcode', 'grok', 'qoder']),
         executable: z.string().min(1),
         executable_args: z.array(z.string()).max(10).default([]),
         mcp_config: absolutePath,
@@ -275,7 +276,7 @@ async function currentMcpOwner(request:RuntimeMcpRequest,signal:AbortSignal) {
   // reload is meant to read edited MCP configuration; ordinary turn reuse still
   // checks all configuration/requirements separately before granting tools.
   if(identity.input.provider==='codex')return identity;
-  if(identity.input.provider==='zcode'||identity.input.provider==='grok'){
+  if(identity.input.provider==='zcode'||identity.input.provider==='grok'||identity.input.provider==='qoder'){
     const snapshot=await runtimeConfigurationSnapshot(identity.input);
     if(mcpIdentity!==identity||runtime!==identity.owner||!runtime.alive||runtime.sessionId!==request.expected_native_session_id||snapshot.stamp!==identity.stamp||signal.aborted||lifetime.signal.aborted)
       return null;
@@ -545,7 +546,8 @@ async function create(
     executableArgs: input.executable_args,
     // ACP project hooks are outside the Host approval channel. Keep agy in the
     // owned runtime workspace; the selected project is accessible only by MCP.
-    cwd: input.provider === 'antigravity' || (input.provider === 'grok' && (!input.native_controls || input.native_controls.permission_mode === 'crossnode_read_only' || input.native_controls.permission_mode === 'read_only')) ? bootstrap.runtime_directory :
+    // Qoder runs under the same fail-closed bridge allow-list.
+    cwd: input.provider === 'antigravity' || input.provider === 'qoder' || (input.provider === 'grok' && (!input.native_controls || input.native_controls.permission_mode === 'crossnode_read_only' || input.native_controls.permission_mode === 'read_only')) ? bootstrap.runtime_directory :
       input.native_controls ? (input.native_cwd ?? bootstrap.runtime_directory) : bootstrap.runtime_directory,
     imageOutputDir: bootstrap.runtime_directory,
     nativeControls: input.native_controls,
@@ -732,6 +734,22 @@ async function create(
     }
     const { createGrokRuntime } = await import('./grok-runtime.ts');
     return createGrokRuntime(grokOptions);
+  }
+  if (input.provider === 'qoder') {
+    if (preparing)
+      throw Object.assign(new Error('Qoder ACP prewarm is unavailable.'), {code:'AGENT_PLATFORM_UNSUPPORTED'});
+    // Local-only provider: there is no remote executable field and no native_config arm.
+    if (base.nativeConfig)
+      throw Object.assign(new Error('Qoder does not accept a native configuration reference.'), {code:'INVALID_CONFIG'});
+    const { createQoderRuntime } = await import('./qoder-runtime.ts');
+    return createQoderRuntime({
+      ...base,
+      nativeConfig: undefined,
+      mcpConfig: bridgeGate.mcpConfig,
+      env: environment,
+      subagentPolicy: input.runtime?.subagent_policy,
+      knownSubagents: input.known_subagents,
+    });
   }
   const createRuntime = preparing
     ? (await import('./claude-sdk-runtime.ts')).prepareClaudeSdkRuntime
@@ -1247,6 +1265,18 @@ async function execute(command: Command): Promise<void> {
         seedInitializedCatalog(command.id);
         return;
       }
+      if(command.input.provider==='qoder') {
+        // Qoder only advertises selectable models inside a live ACP session, so
+        // the resident session is the single catalog source.
+        catalogReader=async()=>{
+          if(runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          const current=await runtimeConfigurationSnapshot(catalogInput).catch(()=>null);
+          if(!current||current.stamp!==stamp||runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          return buildQoderResidentCatalog(owner.nativeSession);
+        };
+        seedInitializedCatalog(command.id);
+        return;
+      }
       catalogReader = () => readResidentClaudeCatalog({
         input: catalogInput, stamp, scopeStamp: scope,
         current: () => runtime === owner && owner.alive && !lifetime.signal.aborted,
@@ -1521,6 +1551,9 @@ async function execute(command: Command): Promise<void> {
       if (command.input.provider === 'grok') {
         bindCatalog(runtime, nextStamp, 'grok');
       }
+      if (command.input.provider === 'qoder') {
+        bindCatalog(runtime, nextStamp, 'qoder');
+      }
     }
     runtimeStamp = nextStamp;
     runtimeInferenceInvariant = nextInvariant;
@@ -1545,7 +1578,7 @@ async function execute(command: Command): Promise<void> {
     } else {
       quotaReader = undefined;
     }
-    if(['claude','codex','zcode','grok'].includes(command.input.provider))mcpIdentity={owner:runtime,sessionId:command.id,input:catalogInput,stamp:nextStamp,scope:runtimeLiveScope};
+    if(['claude','codex','zcode','grok','qoder'].includes(command.input.provider))mcpIdentity={owner:runtime,sessionId:command.id,input:catalogInput,stamp:nextStamp,scope:runtimeLiveScope};
     lifetime.signal.throwIfAborted();
     if (command.input.control || command.input.mode === 'plan') {
       const caps =
@@ -1562,7 +1595,7 @@ async function execute(command: Command): Promise<void> {
     // Claude confirms the actual stdin boundary after image/permission preflight.
     // Other adapters retain their conservative delivery accounting until they
     // expose the same boundary; no accepted user prompt is automatically replayed.
-    submitted = !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(command.input.provider);
+    submitted = !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok', 'qoder'].includes(command.input.provider);
     // Ensure a reused resident CLI has observed the refreshed MCP tool catalog
     // before admitting the next prompt (bounded by a short timeout fallback).
     if (reusedRuntime && !command.input.control && command.input.provider !== 'codex') {

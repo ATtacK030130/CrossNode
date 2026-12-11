@@ -8,7 +8,7 @@ import {modelCatalogEventRevision, subscribeModelCatalogEvents} from './lib-mode
 import {t as tr, useLocale} from './lib-i18n.ts';
 import {Button, Dialog, ErrorNote, Loading} from './ui-kit.tsx';
 import {Icon} from './ui-icons.tsx';
-import {codexPermissionOption, sameNativeControls, selectedNativePermission, type NativeControls, type NativeControlCapabilities, type NativePermissionOption} from './lib-native-controls.ts';
+import {codexPermissionOption, restrictNativeControlCapabilities, sameNativeControls, selectedNativePermission, type NativeControls, type NativeControlCapabilities, type NativePermissionOption} from './lib-native-controls.ts';
 import type {CodexPermissionReceipt, CodexPermissionState} from '../../contracts/src/codex-permission-state.ts';
 import './styles-native-permissions.css';
 
@@ -71,10 +71,12 @@ export function useNativeControls(profile: {id:string;revision:number;provider?:
     seenCatalogRevision.current = catalogRevision;
     if (profile?.provider === 'antigravity') reloadRef.current();
   }, [catalogRevision, profile?.provider]);
-  return resource;
+  // A stale or loose backend payload must never surface a Qoder mode beyond `default`,
+  // nor plan or compact. Reasoning levels are a model-catalog axis and stay data-driven.
+  return {...resource, data: restrictNativeControlCapabilities(resource.data)};
 }
 
-export function NativePermissionPicker({capabilities, value, workMode, onChange, disabled, compact, loading,
+export function NativePermissionPicker({capabilities: rawCapabilities, value, workMode, onChange, disabled, compact, loading,
   error, onRetry, pending, running, executionNode, conversationId, bridgePermission='ask', codexState}: {
   capabilities?: NativeControlCapabilities;
   value?: NativeControls;
@@ -93,6 +95,8 @@ export function NativePermissionPicker({capabilities, value, workMode, onChange,
   codexState?:CodexPermissionState;
 }) {
   const locale=useLocale();
+  // Same clamp as useNativeControls: this component can be handed a raw backend payload.
+  const capabilities=restrictNativeControlCapabilities(rawCapabilities);
   const [open,setOpen]=useState(false);
   const [expanded,setExpanded]=useState(false);
   const [manual,setManual]=useState(false);
@@ -115,7 +119,7 @@ export function NativePermissionPicker({capabilities, value, workMode, onChange,
   // Native Codex / DSH read-only remains available. Claude's historical compatibility
   // sentinel must not become a selectable mode when an older backend supplies it.
   const nativeOptions=capabilities?.permissions.filter(option=>option.implementation!=='crossnode' && option.controls.permission_mode!=='crossnode_read_only') ?? [];
-  const selected=selectedNativePermission(capabilities?{...capabilities,permissions:nativeOptions}:undefined,value,workMode);
+  const selected=selectedNativePermission(capabilities?{...capabilities,permissions:nativeOptions}:undefined,value,workMode,bridgePermission);
   const primaryOrder=['auto','default','acceptEdits','plan','bypassPermissions'];
   const primary=capabilities?.provider==='claude'
     ? primaryOrder.flatMap(mode=>nativeOptions.filter(option=>option.controls.permission_mode===mode))
@@ -207,7 +211,11 @@ export function NativePermissionPicker({capabilities, value, workMode, onChange,
   };
   const choose=(option:NativePermissionOption)=>{
     if(disabled || !option.available)return;
-    if(selected&&sameNativeControls(option.controls,selected.controls) && (workMode !== 'plan' || option.controls.permission_mode==='plan'||option.controls.codex_permissions)){if(compact)close(true);return;}
+    // Qoder options share one native mode, so their identity is the option id.
+    const unchanged=capabilities?.provider==='qoder'
+      ?selected?.id===option.id
+      :!!selected&&sameNativeControls(option.controls,selected.controls)&&(workMode!=='plan'||option.controls.permission_mode==='plan'||!!option.controls.codex_permissions);
+    if(unchanged){if(compact)close(true);return;}
     onChange(option);if(compact)close(true);
   };
   const row=(option:NativePermissionOption)=><button key={option.id} type="button" className="native-permission-row"

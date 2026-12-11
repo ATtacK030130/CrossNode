@@ -44,7 +44,7 @@ export const dashboardQuotaSchema = z.object({
     enabled: z.boolean().optional(),
     remaining: count.nullable().optional(),
     limit: count.nullable().optional(),
-    unit: z.enum(['percent', 'USD', 'CNY', 'tokens', 'requests']),
+    unit: z.enum(['percent', 'USD', 'CNY', 'tokens', 'requests', 'credits']),
     resets_at: timestamp.nullable().optional(),
     window_minutes: count.positive().nullable().optional(),
     /** Natural calendar period for sources that do not report a rolling duration. */
@@ -85,7 +85,7 @@ export const dashboardUsageSchema = z.object({
 /** Numerical telemetry, transported separately from prompts and tool results. */
 export const dashboardUpdateSchema = z.object({
   version: z.literal(1),
-  provider: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok']),
+  provider: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'qoder']),
   observed_at: timestamp,
   native_session_id: z.string().max(200).optional(),
   model: z.string().max(200).optional(),

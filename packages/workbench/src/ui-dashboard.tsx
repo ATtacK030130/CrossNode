@@ -160,6 +160,7 @@ const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
   minimax: 'MiniMax',
   zcode: 'ZCode',
   grok: 'Grok',
+  qoder: 'Qoder',
 };
 
 /** Initial-context wording names the conversation's own agent instead of assuming Claude. */

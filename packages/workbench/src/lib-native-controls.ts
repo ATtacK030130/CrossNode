@@ -1,6 +1,6 @@
 /** Presentation contracts are intentionally provider-neutral: adapters own the choices. */
 export type NativeControls = {
-  provider?: 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
+  provider?: 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'qoder';
   permission_mode?: string;
   approval_policy?: string;
   sandbox_mode?: string;
@@ -55,6 +55,82 @@ export type NativeControlCapabilities = {
   };
 };
 
+/**
+ * Qoder's ACP session modes are `default`, `acceptEdits`, `auto`, `dontAsk` and `yolo`.
+ * Only `default` still routes every tool call through Crossnode's fail-closed permission
+ * request; the other four answer it inside the CLI and would bypass the MCP bridge
+ * allow-list. Every option therefore keeps native `default`, and any capability payload
+ * that names another mode is clamped rather than trusted. The options differ only in the
+ * Crossnode grant they carry, which the runtime already honours.
+ */
+export const QODER_PERMISSION_MODE = 'default';
+
+export function qoderPermissionOptions(): NativePermissionOption[] {
+  const controls = { provider: 'qoder' as const, permission_mode: QODER_PERMISSION_MODE };
+  return [
+    {
+      id: 'read_only',
+      label: 'Read-only',
+      description: 'Read-only Crossnode project tools; Qoder native file and command tools stay disabled',
+      controls,
+      legacy_mode: 'read_only',
+      requires_confirmation: false,
+      available: true,
+      implementation: 'native',
+    },
+    {
+      id: 'default',
+      label: 'Default',
+      description: 'Ask before every action; Crossnode handles execution requests',
+      controls,
+      legacy_mode: 'ask',
+      requires_confirmation: false,
+      available: true,
+      implementation: 'native',
+    },
+    {
+      id: 'full_access',
+      label: 'Full access',
+      description: 'Node-wide Crossnode tool access without prompts; Qoder native file and command tools stay disabled',
+      controls,
+      legacy_mode: 'full_access',
+      requires_confirmation: false,
+      available: true,
+      implementation: 'native',
+    },
+  ];
+}
+
+/**
+ * Clamp a `qoder` capability payload to the one supported native mode, and drop the surfaces
+ * the CLI does not expose (plan mode, native compaction, Claude/Codex session modes). Other
+ * providers are returned untouched. Reasoning levels are not a capability axis: they come
+ * from the Agent's model catalog and are passed through exactly as the backend reports them.
+ */
+export function restrictNativeControlCapabilities(
+  capabilities: NativeControlCapabilities | undefined,
+): NativeControlCapabilities | undefined {
+  if (!capabilities || capabilities.provider !== 'qoder') return capabilities;
+  const permissions = qoderPermissionOptions();
+  const defaultOption = permissions.find((option) => option.id === 'default')!;
+  return {
+    ...capabilities,
+    default_controls: defaultOption.controls,
+    default_permission_id: permissions.some((option) => option.id === capabilities.default_permission_id)
+      ? capabilities.default_permission_id
+      : null,
+    permissions,
+    claude_modes: undefined,
+    codex_modes: undefined,
+    functions: {
+      // No plan mode and no compact slash command exist on the Qoder ACP surface.
+      plan: { supported: false, implementation: 'native' },
+      compact: { supported: false, implementation: 'native' },
+      goal: capabilities.functions.goal,
+    },
+  };
+}
+
 function claudeModeFields(controls: NativeControls | undefined): Pick<NativeControls, 'fast_mode' | 'ultracode' | 'output_style' | 'advisor_model'> {
   if (!controls || (controls.provider && controls.provider !== 'claude')) return {};
   return {
@@ -82,8 +158,22 @@ export function selectedNativePermission(
   capabilities: NativeControlCapabilities | undefined,
   controls: NativeControls | undefined,
   workMode?: string,
+  authorizationMode?: NativePermissionOption['legacy_mode'],
 ): NativePermissionOption | undefined {
   if (!capabilities || !controls || (controls.provider && controls.provider !== capabilities.provider)) return undefined;
+  if (capabilities.provider === 'qoder') {
+    // Every Qoder option shares the one supported native mode, so the Crossnode grant
+    // in effect — not the native controls — decides which option is selected.
+    if (controls.permission_mode !== QODER_PERMISSION_MODE) return undefined;
+    const known = qoderPermissionOptions();
+    return (
+      (authorizationMode ? known.find(option => option.legacy_mode === authorizationMode) : undefined) ??
+      (capabilities.default_permission_id
+        ? known.find(option => option.id === capabilities.default_permission_id)
+        : undefined) ??
+      known.find(option => option.id === 'default')
+    );
+  }
   const selected=capabilities.permissions.find(option => {
     if (workMode === 'plan' && (capabilities.provider === 'claude' || capabilities.provider === 'antigravity' || capabilities.provider === 'minimax' || capabilities.provider === 'zcode' || capabilities.provider === 'grok')) return option.controls.permission_mode === 'plan';
     return sameNativeControls(option.controls,controls);
@@ -114,6 +204,17 @@ export function nativePermissionPatch(option:NativePermissionOption, previous:{
   work_mode?:'default'|'plan';
   authorization?:{permission_mode?:NativePermissionOption['legacy_mode'];full_access_confirmed?:boolean};
 }={}) {
+  // Qoder has no plan mode and no mode beyond `default`; an unsupported selection degrades
+  // to `default` instead of sending a mode the CLI would apply without asking Crossnode.
+  // The Crossnode grant still follows the selected option.
+  if(option.controls.provider==='qoder'){
+    const mode=qoderPermissionOptions().find(candidate=>candidate.id===option.id)?.legacy_mode??'ask';
+    const native_controls:NativeControls={provider:'qoder',permission_mode:QODER_PERMISSION_MODE};
+    return {
+      native_controls,work_mode:'default' as const,
+      authorization:{permission_mode:mode,full_access_confirmed:mode==='full_access'},
+    };
+  }
   if(option.controls.provider==='codex'&&option.controls.codex_permissions)return {
     native_controls:{...option.controls,...codexModeFields(previous.native_controls)} as NativeControls,work_mode:previous.work_mode??'default' as const,
     authorization:{} as {permission_mode?:NativePermissionOption['legacy_mode'];full_access_confirmed?:boolean},

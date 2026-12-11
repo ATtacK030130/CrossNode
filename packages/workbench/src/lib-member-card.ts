@@ -4,6 +4,7 @@ import codexCardArt from './assets/codex/collectible-card.webp';
 import deepseekCardArt from './assets/deepseek/collectible-card.webp';
 import minimaxCardArt from './assets/minimax/collectible-card.webp';
 import grokCardArt from './assets/grok/collectible-card.svg';
+import qoderCardArt from './assets/qoder/collectible-card.webp';
 import { t } from './lib-i18n.ts';
 import type { Profile, Project } from './lib-types.ts';
 
@@ -11,13 +12,13 @@ import type { Profile, Project } from './lib-types.ts';
  * Member collectible cards: a one-time reveal shown right after a new member profile is
  * registered. Each member type brings its own card; members without one skip the reveal.
  */
-export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek' | 'minimax' | 'grok';
+export type MemberCardTheme = 'claude' | 'antigravity' | 'codex' | 'deepseek' | 'minimax' | 'grok' | 'qoder';
 
 export type MemberCardArt = {
   /** Which printed design the reveal uses (member-card-*.tsx and its styles). */
   theme: MemberCardTheme;
-  /** 5:7 illustration for the card face. */
-  src: string;
+  /** 5:7 illustration for the card face; omitted by a card printed without artwork. */
+  src?: string;
   /** Printed card copy stays in English, like a physical collectible. */
   title: string;
   /** The member's own house, printed in the card's top corner. */
@@ -103,6 +104,19 @@ const CARD_ART: Partial<Record<Profile['provider'], MemberCardArt>> = {
         ),
     },
   } as Partial<Record<string, MemberCardArt>>),
+  // Qoder prints its own illustration: the rubber duck floating on dark water.
+  qoder: {
+    theme: 'qoder',
+    src: qoderCardArt,
+    title: 'Qoder CLI',
+    house: 'Qoder',
+    maker: 'by Qoder',
+    blurb: () =>
+      t(
+        'Qoder CLI 是你在 Crossnode 里的新成员，它的专属形象是一只小黄鸭：耐心调试，先把想法说出来再动手敲键盘。',
+        'Qoder CLI is a new member of your Crossnode crew. Its own character is a rubber duck: a patient debugger that thinks out loud before it types.',
+      ),
+  },
 };
 
 export function memberCardArt(provider: Profile['provider']): MemberCardArt | null {
@@ -116,7 +130,7 @@ const decoded = new Map<string, Promise<void>>();
  * card opens fully drawn instead of popping in after the profile page has already shown.
  */
 export function preloadMemberCardArt(art?: MemberCardArt): Promise<void> {
-  const list = art ? [art] : Object.values(CARD_ART);
+  const list = (art ? [art] : Object.values(CARD_ART)).filter((item): item is MemberCardArt & { src: string } => !!item.src);
   return Promise.all(
     list.map((item) => {
       let ready = decoded.get(item.src);
