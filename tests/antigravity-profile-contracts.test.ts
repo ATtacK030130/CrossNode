@@ -79,7 +79,7 @@ test('Antigravity extension preview resolves skills and provider-scoped bindings
   }finally{db.close();}
 });
 test('Discovery recognizes agy CLI independently of the Antigravity IDE and gates unsupported nodes',async(t)=>{
-  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-discovery-'));
+  const dir=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'crossnode-agy-discovery-'));
   t.after(async()=>{assert.equal(await fs.realpath(dir),path.resolve(dir));assert.equal(path.dirname(dir),await fs.realpath(os.tmpdir()));assert.ok(path.basename(dir).startsWith('crossnode-agy-discovery-'));await fs.rm(dir,{recursive:true});});
   await fs.writeFile(path.join(dir,'agy.exe'),'MZsynthetic-never-executed');
   await fs.writeFile(path.join(dir,'Antigravity.exe'),'MZsynthetic-IDE-never-executed');
@@ -162,6 +162,21 @@ test('prepareAntigravityChildEnvironment links user-owned Library/Keychains on m
   await prepareAntigravityChildEnvironment(cwd,{PATH:'/usr/bin'},false,{platform:'darwin',hostEnv:{HOME:ownerHome}});
   assert.equal(await fs.readlink(linkedKeychains),keychainsDir);
 
+  // Concurrent stale symlink replacement atomically restores the link.
+  await fs.unlink(linkedKeychains);
+  await fs.symlink(path.join(root,'removed-owner','Keychains'),linkedKeychains);
+  await Promise.all([
+    prepareAntigravityChildEnvironment(cwd,{PATH:'/usr/bin'},false,{platform:'darwin',hostEnv:{HOME:ownerHome}}),
+    prepareAntigravityChildEnvironment(cwd,{PATH:'/usr/bin'},false,{platform:'darwin',hostEnv:{HOME:ownerHome}}),
+  ]);
+  assert.equal(await fs.readlink(linkedKeychains),keychainsDir);
+
+  // Pre-existing non-symlink files are preserved safely without failing.
+  await fs.unlink(linkedKeychains);
+  await fs.writeFile(linkedKeychains,'keep this file');
+  await prepareAntigravityChildEnvironment(cwd,{PATH:'/usr/bin'},false,{platform:'darwin',hostEnv:{HOME:ownerHome}});
+  assert.equal(await fs.readFile(linkedKeychains,'utf8'),'keep this file');
+
   // Symlinked Keychains source directories are rejected rather than chained.
   const badOwnerHome=path.join(root,'bad-owner-home');
   const badCwd=path.join(root,'bad-cwd');
@@ -175,4 +190,18 @@ test('prepareAntigravityChildEnvironment links user-owned Library/Keychains on m
     {platform:'darwin',hostEnv:{HOME:badOwnerHome}},
   );
   await assert.rejects(fs.lstat(path.join(badEnv.HOME,'Library','Keychains')));
+
+  // Symlinked parent Library directories are also rejected.
+  const linkedLibHome=path.join(root,'linked-lib-home');
+  const linkedLibCwd=path.join(root,'linked-lib-cwd');
+  await fs.mkdir(linkedLibHome,{recursive:true});
+  await fs.mkdir(linkedLibCwd,{recursive:true});
+  await fs.symlink(path.join(ownerHome,'Library'),path.join(linkedLibHome,'Library'),'dir');
+  const linkedLibEnv=await prepareAntigravityChildEnvironment(
+    linkedLibCwd,
+    {PATH:'/usr/bin'},
+    false,
+    {platform:'darwin',hostEnv:{HOME:linkedLibHome}},
+  );
+  await assert.rejects(fs.lstat(path.join(linkedLibEnv.HOME,'Library','Keychains')));
 });

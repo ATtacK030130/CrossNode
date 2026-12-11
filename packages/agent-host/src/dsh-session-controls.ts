@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dshSubagentControlsSource } from './dsh-subagent-controls.ts';
 import { dshNativeStateSource } from './dsh-native-state-source.ts';
+import { resolveDshDesktopLauncher } from './dsh-desktop.ts';
 import { SWARM_UNATTENDED_DENY_MESSAGE } from './swarm-controls.ts';
 
 export const dshNativePlanInstructions = 'Plan the work before implementation. While native plan mode is active, investigate with non-mutating operations and present the completed plan using exit_plan_mode for user review. Native plan mode and permission controls are independent; preserve the selected permissions.';
@@ -17,6 +18,7 @@ export interface DshControlModules {
   llm?: string;
   nativeToolExecutor?: string;
   nativeState?: {plan:string;permission:string;goal:string;goalDriver:string;goalCommand:string;goalTool:string};
+  nativeStateVerified?: true;
   queryCommands?: { registry: string; compact: string };
   userQuestions?: { service: string; tool: string };
   subagents?: Array<{id:string;name:string;config?:Record<string,unknown>}>;
@@ -92,6 +94,17 @@ export function resolveDshControlModules(executable: string, args: string[] = []
     } catch { /* An older/standalone CLI can still chat, without unsupported controls. */ }
   }
   return undefined;
+}
+
+export async function resolveDshRuntimeControlModules(
+  executable: string,
+  args: string[] = [],
+  options?: { signal?: AbortSignal },
+) {
+  const desktop = await resolveDshDesktopLauncher(executable);
+  if (!desktop) return resolveDshControlModules(executable, args);
+  const { readDshDesktop } = await import('./dsh-desktop-reader.ts');
+  return (await readDshDesktop(desktop, { kind: 'controls' }, options)) ?? undefined;
 }
 
 export const dshPlanInstructions = 'Planning mode is active for this turn. Investigate using read-only Crossnode tools, identify requirements, dependencies and risks, and return a concrete plan with validation steps. Do not modify files, run mutating commands, implement the plan, or treat conversational agreement as permission to execute. Remain in planning mode until the user changes the session mode in Crossnode. The Crossnode grant remains authoritative.';

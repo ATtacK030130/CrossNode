@@ -135,7 +135,11 @@ const dshAdapter: AgentDiscoveryAdapter = {
   directScriptEntries: ['bin.js', 'lib/bin.js', 'apps/cli/lib/bin.js'],
   requiresConfiguration: ['model', 'dsh.home', 'dsh.profile', 'dsh.provider'],
   supportsPlatform: () => true,
-  knownSeeds: () => [],
+  knownSeeds: ({ platform, home }) => platform === 'darwin'
+    ? ['/Applications', path.join(home, 'Applications')].map(directory => ({
+        directory: path.join(directory, 'DeepSeek Harness.app'), source: 'known_location' as const,
+      }))
+    : [],
   managedNativeRoot: () => null,
   versionFromPath: () => null,
   isExcludedBinary: () => false,

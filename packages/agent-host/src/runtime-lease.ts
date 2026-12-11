@@ -38,6 +38,12 @@ interface LeaseOptions {
 const lockName = '.crossnode-running';
 const markerName = '.crossnode-home';
 const leasePattern = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** Stable argv-observable profile prefix tying a controlled DSH worker to its DSH_HOME. */
+export function dshHomeProfilePrefix(home: string): string {
+  const normalized = home.startsWith('/') ? path.posix.resolve(home) : path.resolve(home);
+  return 'crossnode-' + createHash('sha256').update(normalized).digest('hex').slice(0, 16) + '-';
+}
 const legacyMarginMs = 60_000;
 const execute = promisify(execFile);
 let bootIdentity: Promise<RuntimeBootIdentity | null> | undefined;

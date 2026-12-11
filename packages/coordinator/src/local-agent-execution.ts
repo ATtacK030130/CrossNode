@@ -2,6 +2,7 @@ import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { fail } from '../../contracts/src/index.ts';
+import { dshHomeProfilePrefix } from '../../agent-host/src/runtime-lease.ts';
 import { windowsExecution, windowsExecutorPath } from '../../p0-host/src/windows-executor.ts';
 import { isProtectedRuntime, protectedLauncherPath } from '../../platform/src/protected-runtime.ts';
 
@@ -67,13 +68,15 @@ export type LocalProcessIdentity = {pid: number; created_at: string; executable:
  * output. An unreadable or malformed observation never proves process absence. */
 export function parseMacRuntimeProcessList(output: string, input: MacRuntimeInput, uid: number, selfPid: number) {
   let matches = 0;
+  const dshProfilePrefix = input.dsh_home ? dshHomeProfilePrefix(input.dsh_home) : undefined;
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const row = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
     if (!row) throw new Error('Invalid macOS process evidence.');
     if (Number(row[1]) === selfPid || Number(row[2]) !== uid || row[3].includes('<defunct>')) continue;
     if (row[3].includes(input.runtime_directory + '/')
-      || (input.dsh_home && row[3].includes(input.dsh_home))) matches++;
+      || (input.dsh_home && row[3].includes(input.dsh_home))
+      || (dshProfilePrefix && (row[3].includes('--profile ' + dshProfilePrefix) || row[3].includes('--profile=' + dshProfilePrefix)))) matches++;
   }
   return matches;
 }

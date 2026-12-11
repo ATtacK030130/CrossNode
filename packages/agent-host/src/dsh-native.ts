@@ -4,25 +4,26 @@ import { fail } from '../../contracts/src/index.ts';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { staticConstant } from './dsh-static-metadata.ts';
+import { resolveDshDesktopLauncher } from './dsh-desktop.ts';
+import { readBoundedRegularText } from './bounded-regular-text.ts';
 
 /** Data only: never boot a profile, import plugins or evaluate native configuration. */
 export async function readNativeYaml(file: string, optional = false): Promise<any> {
-  let handle: fs.FileHandle;
+  let text: string | null;
   try {
-    const stat = await fs.lstat(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024)
-      fail('NATIVE_CONFIG_INVALID', 'Native configuration must be a bounded regular file.');
-    handle = await fs.open(file, 'r');
+    text = await readBoundedRegularText(file, 1024 * 1024, { rejectSymlinks: true });
   } catch (error) {
-    if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    fail('NATIVE_CONFIG_UNAVAILABLE', 'The native configuration file is unavailable.');
+    const code = (error as NodeJS.ErrnoException).code;
+    if (optional && code === 'ENOENT') return null;
+    if (code !== 'ELOOP' && code !== 'EISDIR')
+      fail('NATIVE_CONFIG_UNAVAILABLE', 'The native configuration file is unavailable.');
+    text = null;
   }
+  if (text === null)
+    fail('NATIVE_CONFIG_INVALID', 'Native configuration must be a bounded regular file.');
   try {
-    const bytes = Buffer.alloc(1024 * 1024 + 1);
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > 1024 * 1024) throw new Error();
     const { parseDocument } = await import('yaml');
-    const document = parseDocument(bytes.subarray(0, bytesRead).toString('utf8'), {
+    const document = parseDocument(text, {
       prettyErrors: false,
       uniqueKeys: true,
     });
@@ -31,14 +32,13 @@ export async function readNativeYaml(file: string, optional = false): Promise<an
   } catch {
     // YAML diagnostics can contain credentials or source lines.
     fail('NATIVE_CONFIG_INVALID', 'The native configuration cannot be parsed safely.');
-  } finally {
-    await handle.close();
   }
 }
 
 export interface DshNativeResolutionOptions {
   /** Explicit package.json (or file/dir inside the DSH package) anchoring installation dependencies. */
   installAnchor?: string;
+  signal?: AbortSignal;
   /** Selected DSH executable (e.g. node.exe or direct dsh script/launcher). */
   executable?: string;
   /** Arguments passed to the executable (e.g. [path/to/@deepseek-ai/dsh/lib/bin.js]). */
@@ -50,13 +50,14 @@ export function dshNativeResolutionOptions(source?: {
   executable?: string | null;
   executable_args?: readonly string[];
   executableArgs?: readonly string[];
+  signal?: AbortSignal;
 }): DshNativeResolutionOptions | undefined {
   if (!source) return undefined;
   const installAnchor = source.installAnchor;
   const executable = source.executable ?? undefined;
   const executableArgs = source.executableArgs ?? source.executable_args;
   if (!installAnchor && !executable && !executableArgs?.length) return undefined;
-  return { installAnchor, executable, executableArgs };
+  return { installAnchor, executable, executableArgs, signal: source.signal };
 }
 
 const DSH_PACKAGE_NAMES = new Set([
@@ -72,39 +73,12 @@ function isContainedPath(root: string, target: string): boolean {
   return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
-/** Bounded handle-based regular-file read: rejects symlinks and post-open growth past `limit`. */
-async function readBoundedRegularText(file: string, limit: number): Promise<string | null> {
-  let handle: fs.FileHandle;
-  try {
-    const preStat = await fs.lstat(file);
-    if (!preStat.isFile() || preStat.isSymbolicLink() || preStat.size > limit) return null;
-    handle = await fs.open(file, 'r');
-  } catch {
-    return null;
-  }
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > limit) return null;
-    const bytes = Buffer.alloc(limit + 1);
-    let size = 0;
-    while (size < bytes.length) {
-      const part = await handle.read(bytes, size, bytes.length - size, null);
-      if (!part.bytesRead) break;
-      size += part.bytesRead;
-    }
-    if (size > limit) return null;
-    return bytes.subarray(0, size).toString('utf8');
-  } catch {
-    return null;
-  } finally {
-    await handle.close();
-  }
-}
-
 async function readRegularPackageManifest(
   pkgPath: string,
 ): Promise<{ name: string | null; bin: unknown } | undefined> {
-  const raw = await readBoundedRegularText(pkgPath, 262144);
+  const raw = await readBoundedRegularText(pkgPath, 262144, { rejectSymlinks: true }).catch(
+    () => null,
+  );
   if (raw === null) return undefined;
   try {
     const parsed = JSON.parse(raw);
@@ -161,7 +135,9 @@ async function verifiedDshPackageForEntry(entryPath: string): Promise<string | u
  * and verifies the target is declared in a DSH package's `bin` field.
  */
 async function resolveVerifiedDshWrapperAnchor(wrapperPath: string): Promise<string | undefined> {
-  const text = await readBoundedRegularText(wrapperPath, 65536);
+  const text = await readBoundedRegularText(wrapperPath, 65536, { rejectSymlinks: true }).catch(
+    () => null,
+  );
   if (!text) return undefined;
   const candidates = new Set<string>();
   const expression =
@@ -307,13 +283,30 @@ async function resolveDeepSeekProtocolEntry(anchors: readonly string[]): Promise
   return undefined;
 }
 
+export interface DshNativeProfile {
+  providers: Record<string, any>;
+  defaults: { provider?: string; model?: string; reasoningEffort?: string };
+  source_hash: string;
+}
+
 export async function readDshNativeProfile(
   home: string,
   profile = 'web',
   options?: DshNativeResolutionOptions,
-) {
+): Promise<DshNativeProfile> {
   if (!path.isAbsolute(home) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(profile))
     fail('INVALID_CONFIG', 'Use an absolute DSH home and a valid profile name.');
+  if (!options?.installAnchor && options?.executable) {
+    const desktop = await resolveDshDesktopLauncher(options.executable);
+    if (desktop) {
+      const { readDshDesktop } = await import('./dsh-desktop-reader.ts');
+      return readDshDesktop(
+        desktop,
+        { kind: 'profile', home, profile },
+        { signal: options.signal },
+      );
+    }
+  }
   const directory = path.join(home, 'profiles', profile);
   const digest = createHash('sha256');
   const read = async (filename: string, optional = false) => {
@@ -477,23 +470,8 @@ export async function readDshNativeProfile(
           ];
           const protocol = await resolveDeepSeekProtocolEntry(protocolAnchors);
           if (!protocol) throw new Error();
-          const handle = await fs.open(protocol, 'r');
-          let source: string;
-          try {
-            const stat = await handle.stat();
-            if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error();
-            const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
-            let size = 0;
-            while (size < bytes.length) {
-              const part = await handle.read(bytes, size, bytes.length - size, null);
-              if (!part.bytesRead) break;
-              size += part.bytesRead;
-            }
-            if (size > 2 * 1024 * 1024) throw new Error();
-            source = bytes.subarray(0, size).toString('utf8');
-          } finally {
-            await handle.close();
-          }
+          const source = await readBoundedRegularText(protocol, 2 * 1024 * 1024);
+          if (source === null) throw new Error();
           digest.update(protocol).update(source);
           if (config.models === undefined)
             installedModels = staticConstant(source, 'DEFAULT_MODELS');

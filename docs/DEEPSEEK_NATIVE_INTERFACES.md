@@ -187,3 +187,9 @@ Crossnode 已有 `adapter:'deepseek-native'` → `@deepseek-ai/dsh-llm-deepseek-
 ## 12. 实际会话的浏览器/命令阻塞（2026-11-13）
 
 用户后续真实会话出现多条STATE_UNKNOWN，已定位为旧公网导航unknown被Host扩大为全项目阻塞，SDK仍已发现并调用浏览器工具。现按可信创建范围保护原浏览器/URL，保留unknown证据，同时补执行前未执行标识、最小阻塞摘要、模型指引和UI分类。73项相关回归及最后Task Browser组合22项通过（集合交叉不累加），实际生产数据库只读验证全局阻塞从1条变0条，原未知记录和同资源保护仍保留。详见 [实际会话修复记录](DSH_BROWSER_WORKSPACE_RECOVERY_20261113.md)。源码、构建及当前Host加载状态分别记录，不以SDK隔离回归冒称实际应用已更新。
+
+## 13. macOS 桌面版内置 CLI（2026-12-10）
+
+- **官方文档和静态实现**。发现通过应用的标识和固定布局识别内置 `dsh`，扫描期间不执行启动器。读取器使用应用内的 Electron 解析 `app.asar` 中的档案依赖和 SDK 控制模块。受保护包向 Host 和持有 `index`、`runners` 密钥的 runner 提供同一读取器。参见[内置命令运行时](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#bundled-command-runtime)。
+- **隔离测试**。Node 替身覆盖档案解析、按清单定位 SDK、控制能力验证、带噪声的标准输出、诊断脱敏、取消和缓存失效。CNPK 测试覆盖 runner 与 Host 的读取权限。
+- **真实桌面运行时验证**。本机 `DeepSeek Harness.app 0.2.2-rc.5` 的内置 Electron 从实际 ASAR 解析出两个模型和原生状态控制能力，验证期间没有发出模型请求。
