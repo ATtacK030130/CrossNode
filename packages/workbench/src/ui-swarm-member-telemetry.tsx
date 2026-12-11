@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type JSX,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -34,6 +35,7 @@ import {
   useDashboardDerived,
 } from './ui-dashboard-sections.tsx';
 import { Icon } from './ui-icons.tsx';
+import { SmoothHeight } from './ui-smooth-height.tsx';
 import './styles-dashboard.css';
 import './styles-context-breakdown.css';
 import './styles-swarm-member-telemetry.css';
@@ -93,6 +95,8 @@ export interface PopoverPlacement {
 export const POPOVER_VIEWPORT_MARGIN = 8;
 export const POPOVER_ANCHOR_GAP = 8;
 export const WORKING_POLL_INTERVAL_MS = 2500;
+/** Longest the card stays invisible waiting for its first reading before fading in anyway. */
+export const SWARM_TELEMETRY_REVEAL_GRACE_MS = 420;
 
 /**
  * Computes fixed-viewport coordinates anchored near `anchor` while clamping safely
@@ -139,6 +143,87 @@ export function computeSwarmTelemetryPopoverPosition(input: {
   const desiredTop = anchor.bottom + gap;
   return { left, top: Math.max(margin, Math.min(maxTop, desiredTop)) };
 }
+
+export type SwarmTelemetrySide = 'above' | 'below';
+
+export interface SwarmTelemetryPlacement extends PopoverPlacement {
+  side: SwarmTelemetrySide;
+  /** Room between the anchored edge and the window edge; the card scrolls beyond it. */
+  maxHeight: number;
+}
+
+/** Height assumed when choosing a side, so a still-loading card does not pick a cramped side. */
+export const SWARM_TELEMETRY_RESERVE_HEIGHT = 440;
+/** Never squeeze the card below this; the anchored edge is pulled in from the window edge instead. */
+export const SWARM_TELEMETRY_MIN_HEIGHT = 180;
+
+/**
+ * Places the member card beside its anchor. The side is chosen from the card's natural height
+ * (or `reserveHeight`, whichever is larger) unless `side` is given (locked after reveal). The
+ * anchored edge depends only on the anchor and the window, never on the card's height, so
+ * content changes after the reveal cannot move the card — they only change how far it extends.
+ */
+export function placeSwarmTelemetryPopover(input: {
+  anchor: PopoverRect;
+  panel: { width: number; height: number };
+  viewport: { width: number; height: number };
+  side?: SwarmTelemetrySide;
+  margin?: number;
+  gap?: number;
+  reserveHeight?: number;
+  minHeight?: number;
+}): SwarmTelemetryPlacement {
+  const margin = input.margin ?? POPOVER_VIEWPORT_MARGIN;
+  const gap = input.gap ?? POPOVER_ANCHOR_GAP;
+  const minHeight = input.minHeight ?? SWARM_TELEMETRY_MIN_HEIGHT;
+  const { anchor, panel, viewport } = input;
+
+  const maxLeft = Math.max(margin, viewport.width - panel.width - margin);
+  const preferredLeft =
+    anchor.left + panel.width + margin <= viewport.width ? anchor.left : anchor.right - panel.width;
+  const left = Math.max(margin, Math.min(maxLeft, preferredLeft));
+
+  const spaceBelow = viewport.height - anchor.bottom - gap - margin;
+  const spaceAbove = anchor.top - gap - margin;
+  const need = Math.max(panel.height, input.reserveHeight ?? SWARM_TELEMETRY_RESERVE_HEIGHT);
+  const side: SwarmTelemetrySide =
+    input.side ??
+    (need <= spaceBelow
+      ? 'below'
+      : need <= spaceAbove
+        ? 'above'
+        : spaceAbove > spaceBelow
+          ? 'above'
+          : 'below');
+
+  // Keep at least `minHeight` of room, never letting the anchored edge leave the window.
+  const edgeLimit = Math.max(margin, viewport.height - margin - minHeight);
+  if (side === 'below') {
+    const top = Math.max(margin, Math.min(edgeLimit, anchor.bottom + gap));
+    return { left, top, side, maxHeight: Math.max(0, viewport.height - top - margin) };
+  }
+  const bottom = Math.max(margin, Math.min(edgeLimit, viewport.height - anchor.top + gap));
+  return { left, bottom, side, maxHeight: Math.max(0, viewport.height - bottom - margin) };
+}
+
+const QUOTA_LEVEL_RANK: Readonly<Record<string, number>> = { full: 3, high: 2, normal: 1 };
+
+/** The quota window closest to its limit: the one worth a headline in the summary strip. */
+export function tightestQuotaSegment<T extends { level?: string | null; pending?: boolean }>(
+  segments: readonly T[],
+): T | null {
+  let best: T | null = null;
+  let bestRank = -1;
+  for (const segment of segments) {
+    if (segment.pending) continue;
+    const rank = QUOTA_LEVEL_RANK[segment.level ?? ''] ?? 0;
+    if (rank > bestRank) {
+      best = segment;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
 // --- swarm-member-telemetry-helpers:end ---
 
 export interface SwarmMemberTelemetryPopoverProps {
@@ -165,6 +250,14 @@ type TelemetryQuotaReading = {
   quota?: DashboardSnapshot['quota'];
   error?: string;
 };
+
+/**
+ * Height reserved for the detail columns while the very first reading is still loading. The card
+ * hangs from its anchored edge, so the skeleton → loaded growth would otherwise move all of the
+ * card's content; reserving the last loaded height makes the arrival a fill-in, not a resize.
+ */
+export const SWARM_TELEMETRY_DEFAULT_BODY_RESERVE = 320;
+let settledBodyHeight: number | null = null;
 
 const MAX_RETAINED_MEMBER_READINGS = 64;
 const retainedMemberReadings = new Map<string, DashboardReading>();
@@ -239,7 +332,7 @@ export function SwarmMemberTelemetryPopover(
   const [visible, setVisible] = useState(() =>
     typeof document === 'undefined' ? true : !document.hidden,
   );
-  const [position, setPosition] = useState<PopoverPlacement | null>(null);
+  const [position, setPosition] = useState<SwarmTelemetryPlacement | null>(null);
   const [reading, setReading] = useState<TelemetryReading>(() => {
     const cached = requestKey ? retainedMemberReadings.get(requestKey) : undefined;
     return cached
@@ -428,51 +521,6 @@ export function SwarmMemberTelemetryPopover(
     };
   }, [anchorEl, id]);
 
-  // Position near anchorEl and clamp safely inside viewport.
-  useLayoutEffect(() => {
-    if (!anchorEl) {
-      setPosition(null);
-      return;
-    }
-
-    const place = () => {
-      if (!anchorEl.isConnected || !panelRef.current) return;
-      const box = anchorEl.getBoundingClientRect();
-      const panelBox = panelRef.current.getBoundingClientRect();
-      const next = computeSwarmTelemetryPopoverPosition({
-        anchor: {
-          left: box.left,
-          top: box.top,
-          right: box.right,
-          bottom: box.bottom,
-          width: box.width,
-          height: box.height,
-        },
-        panel: { width: panelBox.width, height: panelBox.height },
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-      });
-      setPosition((previous) =>
-        previous &&
-        previous.left === next.left &&
-        previous.top === next.top &&
-        previous.bottom === next.bottom
-          ? previous
-          : next,
-      );
-    };
-
-    place();
-    const observer = new ResizeObserver(place);
-    if (panelRef.current) observer.observe(panelRef.current);
-    window.addEventListener('resize', place);
-    document.addEventListener('scroll', place, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', place);
-      document.removeEventListener('scroll', place, true);
-    };
-  }, [anchorEl, member.name]);
-
   const retained = requestKey ? retainedMemberReadings.get(requestKey) : undefined;
   const current =
     reading.key === requestKey
@@ -480,7 +528,13 @@ export function SwarmMemberTelemetryPopover(
       : retained
         ? { key: requestKey, data: staleDashboardReading(retained), loading: true }
         : undefined;
-  const data = current?.data;
+  // While the open-time refresh of a remembered reading is in flight, show that reading as it
+  // was, not marked stale: the stale variant adds notes ("previous turn" etc.) that vanish a
+  // moment later, and since the card hangs from its anchored edge that height change visibly
+  // drops the whole card. The refresh then only swaps values in place. A failed refresh still
+  // falls back to the stale presentation.
+  const showRetainedAsIs = Boolean(current?.loading && !current?.error && retained);
+  const data = showRetainedAsIs ? retained : current?.data;
   const quotaStatus = quotaReading.key === requestKey ? quotaReading : undefined;
   const quota = data?.quota ?? quotaStatus?.quota;
   const stale = Boolean(current?.error) || !visible;
@@ -606,6 +660,99 @@ export function SwarmMemberTelemetryPopover(
   const refreshQuotaRef = useRef(refreshQuota);
   refreshQuotaRef.current = refreshQuota;
 
+  // Remember how tall the loaded detail columns are, to reserve that much for the next skeleton.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const awaitingFirstReading = !data && Boolean(current?.loading);
+  useLayoutEffect(() => {
+    const height = bodyRef.current?.offsetHeight ?? 0;
+    if (data && height > 0) settledBodyHeight = height;
+  });
+
+  // Reveal only once the first reading has landed (or after a short grace period), so the
+  // empty → loaded reflow and the re-placement it causes happen while the card is still
+  // invisible; the card then fades in already settled. Later size changes ease via SmoothHeight.
+  const firstReadingSettled = Boolean(data) || Boolean(current && !current.loading);
+  const [graceKey, setGraceKey] = useState<string | null>(null);
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const openKey = anchorEl ? requestKey : null;
+  useEffect(() => {
+    if (!openKey) return;
+    const timer = window.setTimeout(() => setGraceKey(openKey), SWARM_TELEMETRY_REVEAL_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [openKey, anchorEl]);
+  const readyToReveal = openKey !== null && (firstReadingSettled || graceKey === openKey);
+  useEffect(() => {
+    if (readyToReveal && revealedKey !== openKey) setRevealedKey(openKey);
+  }, [readyToReveal, revealedKey, openKey]);
+  const revealed = readyToReveal || (openKey !== null && revealedKey === openKey);
+
+  // Placement. While hidden the card is placed provisionally (nothing is painted). At the
+  // reveal commit — before paint, with the content already at its settled height — the side
+  // (above / below the anchor) is chosen once and locked. From then on the anchored edge stays
+  // put and only the far edge moves as content changes; overflow scrolls inside the card. So the
+  // card never flips or jumps while visible. Only a window resize re-chooses the side.
+  const lockedSideRef = useRef<SwarmTelemetrySide | null>(null);
+  useLayoutEffect(() => {
+    lockedSideRef.current = null;
+  }, [anchorEl, member.name]);
+  useLayoutEffect(() => {
+    if (!anchorEl) {
+      setPosition(null);
+      return;
+    }
+
+    const place = () => {
+      const panel = panelRef.current;
+      if (!anchorEl.isConnected || !panel) return;
+      const box = anchorEl.getBoundingClientRect();
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const next = placeSwarmTelemetryPopover({
+        anchor: {
+          left: box.left,
+          top: box.top,
+          right: box.right,
+          bottom: box.bottom,
+          width: box.width,
+          height: box.height,
+        },
+        // scrollHeight is the natural height even when the current max-height clips it;
+        // the CSS cap (86vh / 720px) bounds what the card could ever show at once.
+        panel: {
+          width: panel.getBoundingClientRect().width,
+          height: Math.min(panel.scrollHeight, viewport.height * 0.86, 720),
+        },
+        viewport,
+        side: lockedSideRef.current ?? undefined,
+      });
+      if (revealed) lockedSideRef.current = next.side;
+      setPosition((previous) =>
+        previous &&
+        previous.left === next.left &&
+        previous.top === next.top &&
+        previous.bottom === next.bottom &&
+        previous.side === next.side &&
+        previous.maxHeight === next.maxHeight
+          ? previous
+          : next,
+      );
+    };
+    const replaceOnResize = () => {
+      lockedSideRef.current = null;
+      place();
+    };
+
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(panelRef.current ?? anchorEl);
+    window.addEventListener('resize', replaceOnResize);
+    document.addEventListener('scroll', place, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', replaceOnResize);
+      document.removeEventListener('scroll', place, true);
+    };
+  }, [anchorEl, member.name, revealed]);
+
   if (!anchorEl || typeof document === 'undefined') return null;
 
   const tone = memberTone(member);
@@ -617,7 +764,8 @@ export function SwarmMemberTelemetryPopover(
   );
   const worktreeBadge = worktreeBadgeInfo(member);
   const runtimeLabel = member.runtime_state ? runtimeStateLabel(member.runtime_state) : null;
-  const hasFooterActions = Boolean(onOpenChat || onFilterBoard);
+  const tightestQuota = tightestQuotaSegment(derived.quotaSegments);
+  const cache = derived.cacheSummary;
 
   return createPortal(
     <div
@@ -626,13 +774,17 @@ export function SwarmMemberTelemetryPopover(
       role="dialog"
       aria-label={tr(`@${member.name} 成员遥测`, `@${member.name} member telemetry`)}
       className="dashboard-popover swarm-telemetry-popover"
+      data-revealed={position && revealed ? 'true' : undefined}
+      data-placement={position?.side ?? 'below'}
+      aria-busy={!revealed || undefined}
       style={{
         left: position?.left ?? 0,
         ...(position?.bottom !== undefined
           ? { bottom: position.bottom }
           : { top: position?.top ?? 0 }),
-        visibility: position ? 'visible' : 'hidden',
-      }}
+        ...(position ? { '--swarm-telemetry-avail': `${position.maxHeight}px` } : {}),
+        visibility: position && revealed ? 'visible' : 'hidden',
+      } as CSSProperties}
     >
       <header className="swarm-telemetry-header">
         <span className="swarm-telemetry-avatar" data-tone={tone}>
@@ -697,21 +849,113 @@ export function SwarmMemberTelemetryPopover(
           </div>
         </div>
 
-        <button
-          type="button"
-          className="dashboard-icon-button swarm-telemetry-close"
-          aria-label={tr('关闭成员遥测', 'Close member telemetry')}
-          title={tr('关闭', 'Close')}
-          onClick={onClose}
-        >
-          <Icon name="close" size={14} />
-        </button>
+        <div className="swarm-telemetry-actions">
+          {onOpenChat && (
+            <button
+              type="button"
+              className="swarm-telemetry-action"
+              title={tr('查看对话', 'Inspect chat')}
+              onClick={() => {
+                onOpenChat(member.name);
+                onClose();
+              }}
+            >
+              <Icon name="sideQuestion" size={13} />
+              <span>{tr('对话', 'Chat')}</span>
+            </button>
+          )}
+          {onFilterBoard && (
+            <button
+              type="button"
+              className="swarm-telemetry-action"
+              title={tr('筛选看板', 'Filter board')}
+              onClick={() => {
+                onFilterBoard(member.name);
+                onClose();
+              }}
+            >
+              <Icon name="records" size={13} />
+              <span>{tr('看板', 'Board')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="dashboard-icon-button swarm-telemetry-close"
+            aria-label={tr('关闭成员遥测', 'Close member telemetry')}
+            title={tr('关闭', 'Close')}
+            onClick={onClose}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       </header>
 
-      <div className="swarm-telemetry-body">
-        <div className="dashboard-usage-panel">
+      {/* Off while hidden so the first load lays out at its final height before the reveal. */}
+      <SmoothHeight className="swarm-telemetry-smooth" enabled={revealed}>
+      <div className="swarm-telemetry-kpis" aria-label={tr('概要', 'Summary')}>
+        <div className="swarm-telemetry-kpi" data-level={derived.contextLevel}>
+          <span className="swarm-telemetry-kpi-label">{tr('上下文', 'Context')}</span>
+          <span className="swarm-telemetry-kpi-value">
+            {derived.contextPercent !== null && (
+              <i
+                className="swarm-telemetry-ring"
+                style={{ '--p': Math.min(100, Math.max(0, derived.contextPercent)) } as CSSProperties}
+                aria-hidden="true"
+              />
+            )}
+            {derived.contextCompactText}
+          </span>
+          <span className="swarm-telemetry-kpi-sub">{derived.contextTokenText || ' '}</span>
+        </div>
+        <div className="swarm-telemetry-kpi" data-level={cache.showInBar ? cache.level : 'unknown'} data-kind="cache" title={cache.tooltip || undefined}>
+          <span className="swarm-telemetry-kpi-label">{tr('缓存命中', 'Cache hit')}</span>
+          <span className="swarm-telemetry-kpi-value">{cache.showInBar ? cache.compactText : '—'}</span>
+          <span className="swarm-telemetry-kpi-sub">
+            {cache.showInBar ? (cache.stale ? tr('上一轮', 'Previous turn') : tr('本轮', 'This turn')) : tr('暂无读数', 'No reading yet')}
+          </span>
+        </div>
+        <div className="swarm-telemetry-kpi" data-level={tightestQuota?.level ?? 'unknown'}>
+          <span className="swarm-telemetry-kpi-label">{tr('额度 · 最紧', 'Tightest quota')}</span>
+          <span className="swarm-telemetry-kpi-value">
+            {derived.quotaCompactFallback ?? tightestQuota?.text ?? '—'}
+          </span>
+          <span className="swarm-telemetry-kpi-sub" title={tightestQuota?.reset}>
+            {tightestQuota?.resetShort ? `↻ ${tightestQuota.resetShort}` : ' '}
+          </span>
+        </div>
+        <div className="swarm-telemetry-kpi">
+          <span className="swarm-telemetry-kpi-label">{tr('速率', 'Speed')}</span>
+          <span className="swarm-telemetry-kpi-value">
+            {derived.barSpeed !== null ? (
+              <>
+                {derived.formatSpeed(derived.barSpeed)}
+                <small>tok/s</small>
+              </>
+            ) : (
+              '—'
+            )}
+          </span>
+          <span className="swarm-telemetry-kpi-sub">{derived.barSpeed !== null ? derived.speedTitle : ' '}</span>
+        </div>
+      </div>
+
+      <div
+        ref={bodyRef}
+        className="swarm-telemetry-body"
+        style={
+          awaitingFirstReading
+            ? { minHeight: settledBodyHeight ?? SWARM_TELEMETRY_DEFAULT_BODY_RESERVE }
+            : undefined
+        }
+      >
+        <div className="swarm-telemetry-col dashboard-usage-panel">
           <div className="dashboard-panel-body">
             <DashboardContextSection derived={derived} />
+            <DashboardCacheSection derived={derived} />
+          </div>
+        </div>
+        <div className="swarm-telemetry-col dashboard-usage-panel">
+          <div className="dashboard-panel-body">
             {derived.showQuota && (
               <DashboardQuotaSection
                 derived={derived}
@@ -721,42 +965,11 @@ export function SwarmMemberTelemetryPopover(
                 }}
               />
             )}
-            <DashboardCacheSection derived={derived} />
             <DashboardSpeedSection derived={derived} />
           </div>
         </div>
       </div>
-
-      {hasFooterActions && (
-        <footer className="swarm-telemetry-footer">
-          {onOpenChat && (
-            <button
-              type="button"
-              className="swarm-telemetry-action"
-              onClick={() => {
-                onOpenChat(member.name);
-                onClose();
-              }}
-            >
-              <Icon name="sideQuestion" size={13} />
-              <span>{tr('查看对话', 'Inspect chat')}</span>
-            </button>
-          )}
-          {onFilterBoard && (
-            <button
-              type="button"
-              className="swarm-telemetry-action"
-              onClick={() => {
-                onFilterBoard(member.name);
-                onClose();
-              }}
-            >
-              <Icon name="records" size={13} />
-              <span>{tr('筛选看板', 'Board')}</span>
-            </button>
-          )}
-        </footer>
-      )}
+      </SmoothHeight>
     </div>,
     document.body,
   );

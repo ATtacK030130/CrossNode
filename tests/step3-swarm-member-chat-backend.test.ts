@@ -828,3 +828,221 @@ test('resolveMemberTelemetryTarget resolves active/latest session across grok & 
     null,
   );
 });
+
+test('memberSessions returns projected assistant_output, assistant_text, and assistant_output_seq for Antigravity ACP turns (completed and active)', async (t) => {
+  const h = createMemberChatHarness();
+  t.after(() => h.service.close());
+  h.db.exec('ALTER TABLE agent_sessions ADD COLUMN provider TEXT');
+
+  let coordTurn1: SwarmTurnDispatchContext | null = null;
+  let coordTurn2: SwarmTurnDispatchContext | null = null;
+  let turnNum = 0;
+
+  h.setDispatch(async (ctx) => {
+    if (ctx.member.name !== SWARM_COORDINATOR_NAME) return { outcome: 'succeeded', final_assistant_text: 'ok' };
+    turnNum += 1;
+    if (turnNum === 1) {
+      coordTurn1 = ctx;
+      h.db
+        .prepare('INSERT INTO agent_sessions(id, status, provider) VALUES(?, ?, ?)')
+        .run(ctx.session_id, 'succeeded', 'antigravity');
+      const insertEv = h.db.prepare(
+        'INSERT INTO session_events(session_id, kind, payload_json, created_at) VALUES(?, ?, ?, ?)',
+      );
+      const now = '2026-12-10T10:01:00.000Z';
+      insertEv.run(
+        ctx.session_id,
+        'session.started',
+        JSON.stringify({
+          native: {
+            method: 'crossnode/antigravity',
+            params: { event: 'session_started', sessionId: 'agy_nat_1' },
+          },
+        }),
+        now,
+      );
+      insertEv.run(
+        ctx.session_id,
+        'message.delta',
+        JSON.stringify({
+          text: 'Checking durable-runtime.ts first.',
+          native: {
+            method: 'session/update',
+            params: {
+              sessionId: 'agy_nat_1',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'Checking durable-runtime.ts first.' },
+              },
+            },
+          },
+        }),
+        now,
+      );
+      insertEv.run(
+        ctx.session_id,
+        'tool.requested',
+        JSON.stringify({
+          tool: 'Read files',
+          tool_call_id: 'tc_agy_1',
+          native: {
+            method: 'session/update',
+            params: {
+              sessionId: 'agy_nat_1',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'tc_agy_1',
+                title: 'Read files',
+              },
+            },
+          },
+        }),
+        now,
+      );
+      insertEv.run(
+        ctx.session_id,
+        'message.delta',
+        JSON.stringify({
+          text: 'All 181 tests passed ',
+          native: {
+            method: 'session/update',
+            params: {
+              sessionId: 'agy_nat_1',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'All 181 tests passed ' },
+              },
+            },
+          },
+        }),
+        now,
+      );
+      insertEv.run(
+        ctx.session_id,
+        'message.delta',
+        JSON.stringify({
+          text: 'with zero TypeScript errors.',
+          native: {
+            method: 'session/update',
+            params: {
+              sessionId: 'agy_nat_1',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'with zero TypeScript errors.' },
+              },
+            },
+          },
+        }),
+        now,
+      );
+      insertEv.run(
+        ctx.session_id,
+        'turn.finished',
+        JSON.stringify({
+          status: 'completed',
+          native_session_id: 'agy_nat_1',
+          native: {
+            method: 'crossnode/antigravity',
+            params: {
+              event: 'turn_finished',
+              sessionId: 'agy_nat_1',
+              status: 'completed',
+              stopReason: 'end_turn',
+            },
+          },
+        }),
+        now,
+      );
+      return { outcome: 'succeeded', final_assistant_text: 'All 181 tests passed with zero TypeScript errors.' };
+    }
+    coordTurn2 = ctx;
+    h.db
+      .prepare('INSERT INTO agent_sessions(id, status, provider) VALUES(?, ?, ?)')
+      .run(ctx.session_id, 'running', 'antigravity');
+    const insertEv = h.db.prepare(
+      'INSERT INTO session_events(session_id, kind, payload_json, created_at) VALUES(?, ?, ?, ?)',
+    );
+    const now = '2026-12-10T10:02:00.000Z';
+    insertEv.run(
+      ctx.session_id,
+      'session.started',
+      JSON.stringify({
+        native: {
+          method: 'crossnode/antigravity',
+          params: { event: 'session_started', sessionId: 'agy_nat_1' },
+        },
+      }),
+      now,
+    );
+    insertEv.run(
+      ctx.session_id,
+      'message.delta',
+      JSON.stringify({
+        text: 'Streaming live update...',
+        native: {
+          method: 'session/update',
+          params: {
+            sessionId: 'agy_nat_1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'Streaming live update...' },
+            },
+          },
+        },
+      }),
+      now,
+    );
+    return undefined;
+  });
+
+  const started = (await h.service.ownerInvoke('swarm.start', {
+    project_id: h.projectId,
+    host_conversation_id: 'conv_agy_sessions',
+    prompt: 'Verify agy member chat projection.',
+    permission_ceiling: 'read_only',
+    idempotency_key: 'start_agy_sessions',
+  })) as SwarmSnapshot;
+  await flushMicrotasks();
+  assert.ok(coordTurn1);
+
+  await h.service.memberMessage({
+    swarm_id: started.swarm.id,
+    member_name: SWARM_COORDINATOR_NAME,
+    text: 'Follow up with a live turn',
+    priority: 'urgent',
+    idempotency_key: 'msg_agy_turn2',
+  });
+  await flushMicrotasks();
+  assert.ok(coordTurn2);
+
+  const res = h.service.memberSessions({
+    swarm_id: started.swarm.id,
+    member_name: SWARM_COORDINATOR_NAME,
+    limit: 10,
+  });
+
+  assert.equal(res.sessions.length, 2);
+  const completedEntry = res.sessions[0]!;
+  // Assigned inside the dispatch callback, so TS narrows the `let` to `null` (then `never`).
+  assert.equal(completedEntry.session_id, (coordTurn1 as SwarmTurnDispatchContext | null)?.session_id);
+  assert.equal(completedEntry.status, 'succeeded');
+  assert.ok(completedEntry.assistant_output, 'Completed Antigravity turn must include assistant_output');
+  assert.equal(completedEntry.assistant_output.status, 'completed');
+  assert.deepEqual(
+    completedEntry.assistant_output.messages.map((m) => m.text),
+    ['Checking durable-runtime.ts first.', 'All 181 tests passed with zero TypeScript errors.'],
+  );
+  assert.equal(
+    completedEntry.assistant_text,
+    'Checking durable-runtime.ts first.\n\nAll 181 tests passed with zero TypeScript errors.',
+  );
+  assert.ok((completedEntry.assistant_output_seq ?? 0) > 0);
+
+  const liveEntry = res.sessions[1]!;
+  assert.equal(liveEntry.session_id, (coordTurn2 as SwarmTurnDispatchContext | null)?.session_id);
+  assert.equal(liveEntry.status, 'active');
+  assert.ok(liveEntry.assistant_output, 'Active Antigravity turn must include streaming assistant_output');
+  assert.equal(liveEntry.assistant_output.status, 'streaming');
+  assert.equal(liveEntry.assistant_text, 'Streaming live update...');
+  assert.ok((liveEntry.assistant_output_seq ?? 0) > (completedEntry.assistant_output_seq ?? 0));
+});

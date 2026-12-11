@@ -284,6 +284,7 @@ export class SwarmStore {
         provider TEXT NOT NULL,
         node_id TEXT NOT NULL,
         model TEXT,
+        model_provider TEXT,
         reasoning_effort TEXT,
         pending_model_switch_json TEXT,
         permission TEXT NOT NULL,
@@ -394,6 +395,7 @@ export class SwarmStore {
         provider TEXT NOT NULL,
         node_id TEXT NOT NULL,
         model TEXT,
+        model_provider TEXT,
         reasoning_effort TEXT,
         max_instances INTEGER NOT NULL DEFAULT 1,
         spawned_count INTEGER NOT NULL DEFAULT 0,
@@ -425,6 +427,7 @@ export class SwarmStore {
     this.migrateSwarmsConversationUniqueness();
     this.migrateSwarmMembersWakeCountedSeq();
     this.migrateSwarmMembersPendingModelSwitch();
+    this.migrateSwarmModelProvider();
     // Legacy spent and retired slots share the same representation. Keep both closed
     // until reauthorized rather than accidentally restoring superseded authority.
     applySqliteMigrations(this.db, 'swarm', [{
@@ -442,6 +445,23 @@ export class SwarmStore {
       .map((row) => asString(row.name));
     if (!columns.includes('pending_model_switch_json')) {
       this.db.exec(`ALTER TABLE swarm_members ADD COLUMN pending_model_switch_json TEXT;`);
+    }
+  }
+
+  private migrateSwarmModelProvider(): void {
+    const memberColumns = this.db
+      .prepare(`PRAGMA table_info(swarm_members)`)
+      .all()
+      .map((row) => asString(row.name));
+    if (!memberColumns.includes('model_provider')) {
+      this.db.exec(`ALTER TABLE swarm_members ADD COLUMN model_provider TEXT;`);
+    }
+    const slotColumns = this.db
+      .prepare(`PRAGMA table_info(swarm_authorized_slots)`)
+      .all()
+      .map((row) => asString(row.name));
+    if (!slotColumns.includes('model_provider')) {
+      this.db.exec(`ALTER TABLE swarm_authorized_slots ADD COLUMN model_provider TEXT;`);
     }
   }
 
@@ -717,13 +737,13 @@ export class SwarmStore {
         .prepare(
           `INSERT INTO swarm_members (
             swarm_id, name, member_id, role, depth, spawned_by, origin,
-            agent_profile_id, provider, node_id, model, reasoning_effort,
+            agent_profile_id, provider, node_id, model, model_provider, reasoning_effort,
             permission, workspace_mode, checkout_id, physical_checkout_key,
             ephemeral_dsh_home, member_epoch, conversation_id, native_session_id,
             active_session_id, active_grant_id, member_state, runtime_state,
             delivered_seq, acked_seq, pending_wake_seq, verified_tree_oid,
             last_error_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           swarmId,
@@ -737,6 +757,7 @@ export class SwarmStore {
           parsed.coordinator.provider,
           parsed.coordinator.node_id,
           parsed.coordinator.model ?? null,
+          parsed.coordinator.model_provider ?? null,
           parsed.coordinator.reasoning_effort ?? null,
           parsed.permission_ceiling,
           'inherit',
@@ -1181,6 +1202,7 @@ export class SwarmStore {
       let provider = caller.provider;
       let nodeId = caller.node_id;
       let model = parsed.model !== undefined ? parsed.model : caller.model;
+      let modelProvider = caller.model_provider ?? null;
       let reasoningEffort =
         parsed.reasoning_effort !== undefined ? parsed.reasoning_effort : caller.reasoning_effort;
       let origin: SwarmMemberRecord['origin'] = 'autonomous_spawn';
@@ -1222,6 +1244,7 @@ export class SwarmStore {
         provider = slot.provider;
         nodeId = slot.node_id;
         model = slot.model;
+        modelProvider = slot.model_provider ?? null;
         reasoningEffort = slot.reasoning_effort;
         origin = 'user_specified';
       }
@@ -1273,13 +1296,13 @@ export class SwarmStore {
           .prepare(
             `INSERT INTO swarm_members (
               swarm_id, name, member_id, role, depth, spawned_by, origin,
-              agent_profile_id, provider, node_id, model, reasoning_effort,
+              agent_profile_id, provider, node_id, model, model_provider, reasoning_effort,
               permission, workspace_mode, checkout_id, physical_checkout_key,
               ephemeral_dsh_home, member_epoch, conversation_id, native_session_id,
               active_session_id, active_grant_id, member_state, runtime_state,
               delivered_seq, acked_seq, pending_wake_seq, verified_tree_oid,
               last_error_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             swarmId,
@@ -1293,6 +1316,7 @@ export class SwarmStore {
             provider,
             nodeId,
             model,
+            modelProvider,
             reasoningEffort,
             parsed.permission,
             parsed.workspace,
@@ -1406,6 +1430,7 @@ export class SwarmStore {
       if (parsed.member_state !== undefined) assign('member_state', parsed.member_state);
       if (parsed.runtime_state !== undefined) assign('runtime_state', parsed.runtime_state);
       if (parsed.model !== undefined) assign('model', parsed.model);
+      if (parsed.model_provider !== undefined) assign('model_provider', parsed.model_provider);
       if (parsed.reasoning_effort !== undefined) {
         assign('reasoning_effort', parsed.reasoning_effort);
       }
@@ -2550,6 +2575,7 @@ export class SwarmStore {
               existing.provider === slot.provider &&
               existing.node_id === slot.node_id &&
               existing.model === (slot.model ?? null) &&
+              (existing.model_provider ?? null) === (slot.model_provider ?? null) &&
               existing.reasoning_effort === (slot.reasoning_effort ?? null),
           )
         : undefined;
@@ -2569,8 +2595,8 @@ export class SwarmStore {
         .prepare(
           `INSERT INTO swarm_authorized_slots (
             slot_id, swarm_id, epoch, agent_profile_id, provider, node_id,
-            model, reasoning_effort, max_instances, spawned_count, display_label, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+            model, model_provider, reasoning_effort, max_instances, spawned_count, display_label, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         )
         .run(
           slotId,
@@ -2580,6 +2606,7 @@ export class SwarmStore {
           slot.provider,
           slot.node_id,
           slot.model ?? null,
+          slot.model_provider ?? null,
           slot.reasoning_effort ?? null,
           slot.max_instances,
           slot.display_label,
@@ -2596,7 +2623,9 @@ export class SwarmStore {
         if (!updatedProfiles.has(existing.agent_profile_id)) continue;
         const retained = batch.some((slot) =>
           slot.agent_profile_id === existing.agent_profile_id &&
-          slot.model === existing.model && slot.reasoning_effort === existing.reasoning_effort,
+          slot.model === existing.model &&
+          (slot.model_provider ?? null) === (existing.model_provider ?? null) &&
+          slot.reasoning_effort === existing.reasoning_effort,
         );
         if (!retained) {
           this.db.prepare('UPDATE swarm_authorized_slots SET max_instances = 0 WHERE slot_id = ?')
@@ -3022,6 +3051,7 @@ export class SwarmStore {
       provider: swarmProviderSchema.parse(asString(row.provider)),
       node_id: asString(row.node_id),
       model: asNullableString(row.model),
+      model_provider: asNullableString(row.model_provider),
       reasoning_effort: asNullableString(row.reasoning_effort),
       pending_model_switch: (() => {
         const raw = asNullableString(row.pending_model_switch_json);
@@ -3170,6 +3200,7 @@ export class SwarmStore {
       provider: swarmProviderSchema.parse(asString(row.provider)),
       node_id: asString(row.node_id),
       model: asNullableString(row.model),
+      model_provider: asNullableString(row.model_provider),
       reasoning_effort: asNullableString(row.reasoning_effort),
       max_instances: asNumber(row.max_instances),
       spawned_count: asNumber(row.spawned_count),

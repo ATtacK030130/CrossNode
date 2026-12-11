@@ -5,6 +5,7 @@ export interface SwarmSlotInput {
   provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok';
   node_id: string;
   model: string | null;
+  model_provider?: string | null;
   reasoning_effort: string | null;
   max_instances: number;
   display_label: string;
@@ -51,6 +52,7 @@ type SlotProfile = {
   node_id: string;
   archived_at?: string | null;
   model?: string | null;
+  model_provider?: string | null;
   reasoning_effort?: string | null;
 };
 
@@ -63,6 +65,7 @@ export function swarmSlotCandidates<P extends SlotProfile>(profiles: readonly P[
 export interface SwarmMentionOverride {
   profileId: string;
   model?: string | null;
+  modelProvider?: string | null;
   effort?: string | null;
 }
 
@@ -86,7 +89,12 @@ export function extractSwarmSlots<P extends SlotProfile>(
   let rest = text;
 
   const addSlot = (slot: SwarmSlotInput) => {
-    const key = JSON.stringify([slot.agent_profile_id, slot.model, slot.reasoning_effort]);
+    const key = JSON.stringify([
+      slot.agent_profile_id,
+      slot.model,
+      slot.model_provider ?? null,
+      slot.reasoning_effort,
+    ]);
     if (slotKeys.has(key)) return;
     slotKeys.add(key);
     slots.push(slot);
@@ -97,6 +105,7 @@ export function extractSwarmSlots<P extends SlotProfile>(
     if (!profile) continue;
     const slot = swarmSlotFromProfile(profile, {
       model: mention.model,
+      modelProvider: mention.modelProvider,
       effort: mention.effort,
     });
     addSlot(slot);
@@ -161,6 +170,7 @@ export function mergeCallSeatsIntoSwarmInput(
     mergedMentions.push({
       profileId: seat.profile.id,
       ...(seat.model ? { model: seat.model } : {}),
+      ...(seat.modelProvider ? { modelProvider: seat.modelProvider } : {}),
       ...(seat.effort ? { effort: seat.effort } : {}),
     });
     const seatBody = seat.text.trim();
@@ -183,7 +193,7 @@ export function mergeCallSeatsIntoSwarmInput(
 /** One authorized slot for an agent profile mentioned as `@Name`, with optional per-mention overrides. */
 export function swarmSlotFromProfile(
   profile: SlotProfile,
-  override?: { model?: string | null; effort?: string | null },
+  override?: { model?: string | null; modelProvider?: string | null; effort?: string | null },
 ): SwarmSlotInput {
   const overrideModel =
     typeof override?.model === 'string' && override.model.trim()
@@ -194,6 +204,16 @@ export function swarmSlotFromProfile(
       ? profile.model.trim().slice(0, 200)
       : null;
   const model = overrideModel ?? profileModel;
+  const overrideModelProvider =
+    typeof override?.modelProvider === 'string' && override.modelProvider.trim()
+      ? override.modelProvider.trim().slice(0, 100)
+      : null;
+  const profileModelProvider =
+    typeof profile.model_provider === 'string' && profile.model_provider.trim()
+      ? profile.model_provider.trim().slice(0, 100)
+      : null;
+  const modelProvider =
+    profile.provider === 'dsh' ? (overrideModelProvider ?? profileModelProvider) : null;
   const overrideEffort =
     typeof override?.effort === 'string' && override.effort.trim()
       ? override.effort.trim().slice(0, 64)
@@ -210,6 +230,7 @@ export function swarmSlotFromProfile(
     provider: profile.provider as SwarmSlotInput['provider'],
     node_id: profile.node_id,
     model,
+    ...(modelProvider ? { model_provider: modelProvider } : {}),
     reasoning_effort: effort,
     max_instances: 1,
     display_label: [profile.name, model].filter(Boolean).join(' · ').slice(0, 200),
@@ -223,6 +244,7 @@ export interface TurnSwarmAuthorizedSlot {
   provider: string;
   node_id?: string;
   model?: string | null;
+  model_provider?: string | null;
   reasoning_effort?: string | null;
   max_instances?: number;
   display_label: string;
@@ -263,6 +285,9 @@ export function turnSwarmMeta(turn: unknown): TurnSwarmMeta | null {
         provider,
         ...(typeof slot.node_id === 'string' && slot.node_id ? { node_id: slot.node_id } : {}),
         model: typeof slot.model === 'string' && slot.model.trim() ? slot.model.trim() : null,
+        ...(typeof slot.model_provider === 'string' && slot.model_provider.trim()
+          ? { model_provider: slot.model_provider.trim() }
+          : {}),
         reasoning_effort:
           typeof slot.reasoning_effort === 'string' && slot.reasoning_effort.trim()
             ? slot.reasoning_effort.trim()

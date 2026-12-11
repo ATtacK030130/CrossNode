@@ -35,6 +35,7 @@ import {
   adaptiveEpochWakeLimit as storeAdaptiveEpochWakeLimit,
   computeSwarmBudgetSummary,
 } from './store.ts';
+import { formatSwarmMemberErrorSummary, sanitizeSwarmMemberError } from './member-error.ts';
 
 export function adaptiveEpochWakeLimit(activeWorkers: number): number {
   return storeAdaptiveEpochWakeLimit(activeWorkers);
@@ -864,10 +865,15 @@ export class SwarmBoardRouter {
     const rosterOpenTag =
       killedCount > 0 ? `    <roster killed_count="${killedCount}">` : `    <roster>`;
     const rosterLines = activeMembers
-      .map(
-        (m) =>
-          `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}" />`,
-      )
+      .map((m) => {
+        // Only failed/unknown members carry an error summary so healthy roster lines stay byte-identical.
+        const errorSummary =
+          m.member_state === 'failed' || m.member_state === 'unknown'
+            ? formatSwarmMemberErrorSummary(sanitizeSwarmMemberError(m.last_error))
+            : null;
+        const errorAttr = errorSummary ? ` error="${escapeXmlAttr(errorSummary)}"` : '';
+        return `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}"${errorAttr} />`;
+      })
       .join('\n');
 
     const warningLines =

@@ -1109,6 +1109,7 @@ export function formatAuthorizedSlotsXml(
       `provider="${escapeXmlAttr(slot.provider)}"`,
       `node_id="${escapeXmlAttr(slot.node_id)}"`,
       `model="${escapeXmlAttr(formatModelLabel(slot.model))}"`,
+      ...(slot.model_provider ? [`model_provider="${escapeXmlAttr(slot.model_provider)}"`] : []),
       `reasoning_effort="${escapeXmlAttr(formatModelLabel(slot.reasoning_effort))}"`,
       `spawned_count="${slot.spawned_count}"`,
       `display_label="${escapeXmlAttr(slot.display_label)}"`,

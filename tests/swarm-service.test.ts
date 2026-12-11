@@ -366,3 +366,207 @@ test('SwarmService end-to-end: independent grant identity, zero spoofing, piggyb
   assert.equal(switched.context_continuity, 'handoff_reincarnated');
   assert.equal(switched.member_epoch, 2);
 });
+
+test('swarm_status exposes a sanitized last_error per member and null for healthy members', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+  const { swarm: { id: swarmId } } = await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_main',
+    prompt: 'Diagnose failed workers',
+    permission_ceiling: 'read_only',
+    idempotency_key: 'start_last_error',
+  }) as { swarm: { id: string } };
+  await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+  const grant = h.getGrant(h.dispatched[0]!.grant_id);
+  await h.service.invoke(grant, 'swarm_spawn', {
+    idempotency_key: 'spawn_err',
+    name: 'probe',
+    brief: 'Probe a slice',
+    permission: 'read_only',
+    workspace: 'inherit',
+    n: 2,
+  });
+  h.store.updateMemberState(swarmId, 'probe-1', {
+    member_state: 'failed',
+    last_error: {
+      code: 'NATIVE_PROVIDER_UNAVAILABLE',
+      message: 'spawn failed\u0000 with Authorization: Bearer abcdefghijklmnop1234',
+      unreconciled_op_ids: ['op_secret'],
+    },
+  });
+  h.store.updateMemberState(swarmId, 'probe-2', { member_state: 'waiting' });
+
+  const status = await h.service.invoke(grant, 'swarm_status', {});
+  const members = status.members as Array<{ name: string; last_error: unknown }>;
+  const failed = members.find((m) => m.name === 'probe-1');
+  assert.deepEqual(failed?.last_error, {
+    code: 'NATIVE_PROVIDER_UNAVAILABLE',
+    message: 'spawn failed with Authorization: [redacted]',
+  });
+  assert.equal(members.find((m) => m.name === 'probe-2')?.last_error, null);
+  assert.equal(members.find((m) => m.name === SWARM_COORDINATOR_NAME)?.last_error, null);
+});
+
+test('Swarm propagates DSH model_provider from authorized slot into spawned worker and sessions.create runtime_options', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const store = new SwarmStore(db);
+  const grants: Grant[] = [];
+  const createdSessions: Array<Record<string, unknown>> = [];
+  let grantSeq = 0;
+
+  const mockHost = {
+    config: {
+      workspace: { id: 'proj_1' },
+      state_dir: 'D:/tmp/crossnode-swarm-dsh-route-test',
+      grants,
+    },
+    store: {
+      revoke: () => {},
+      localGet: () => {
+        throw new Error('NOT_FOUND');
+      },
+      reconciliation: () => null,
+      db: new DatabaseSync(':memory:'),
+    },
+    commands: { running: new Map() },
+  } as unknown as Host;
+
+  const profiles = new Map([
+    [
+      'prof_claude',
+      {
+        id: 'prof_claude',
+        provider: 'claude' as const,
+        node_id: 'local',
+        model: 'claude-opus-4-6',
+        reasoning_effort: 'high',
+        revision: 1,
+      },
+    ],
+    [
+      'prof_dsh',
+      {
+        id: 'prof_dsh',
+        provider: 'dsh' as const,
+        node_id: 'local',
+        model: 'deepseek-reasoner',
+        model_provider: 'deepseek-official',
+        reasoning_effort: 'high',
+        revision: 1,
+      },
+    ],
+  ]);
+
+  const service = new SwarmService(db, store, {
+    host: () => mockHost,
+    profiles: {
+      get: (profileId: string) => {
+        const p = profiles.get(profileId);
+        if (!p) throw new Error('Profile not found: ' + profileId);
+        return p as ReturnType<SwarmService['ports']['profiles']['get']>;
+      },
+    },
+    sessions: {
+      create: (input: Record<string, unknown>) => {
+        createdSessions.push(input);
+        return { id: String(input.id), status: 'succeeded' } as never;
+      },
+      cancel: () => ({ id: 'cancelled', status: 'cancelled' }) as never,
+      get: () => ({ id: 's', status: 'succeeded', assistant_text: 'ok' }) as never,
+    },
+    resolveHostConversation: () => ({
+      agent_profile_id: 'prof_claude',
+      checkout_id: 'primary',
+      model: 'claude-opus-4-6',
+      reasoning_effort: 'high',
+    }),
+    issueGrant: async (input) => {
+      const id = `grant_dsh_route_${++grantSeq}`;
+      const grant: Grant = {
+        id,
+        token_hash: 'sha256:' + '0'.repeat(64),
+        session_id: input.session_id,
+        workspace_id: input.project_id,
+        permission_mode: input.permission_mode,
+        modes: input.modes,
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        command_profiles: [],
+        browser_ids: [],
+        visual_origins: [],
+        artifact_ids: [],
+        approval_tools: [],
+        workspace_jailed: input.workspace_jailed,
+        swarm: input.swarm,
+      };
+      grants.push(grant);
+      return { id };
+    },
+  });
+
+  t.after(async () => {
+    await service.close();
+    db.close();
+  });
+
+  const started = (await service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_main',
+    prompt: 'Delegate to DSH on command-code route',
+    permission_ceiling: 'read_only',
+    authorized_slots: [
+      {
+        agent_profile_id: 'prof_dsh',
+        provider: 'dsh',
+        node_id: 'local',
+        model: 'deepseek/deepseek-v4.1-flash',
+        model_provider: 'command-code',
+        reasoning_effort: null,
+        max_instances: 1,
+        display_label: 'DeepSeek · deepseek/deepseek-v4.1-flash',
+      },
+    ],
+    idempotency_key: 'start_dsh_route_override',
+  })) as {
+    swarm: { id: string };
+    authorized_slots: Array<{ slot_id: string; model_provider?: string | null }>;
+  };
+
+  assert.equal(started.authorized_slots.length, 1);
+  assert.equal(started.authorized_slots[0]?.model_provider, 'command-code');
+  const slotId = started.authorized_slots[0]!.slot_id;
+
+  await service.dispatchMemberTurn(started.swarm.id, SWARM_COORDINATOR_NAME);
+  const coordPrompt = String(createdSessions[0]?.prompt ?? '');
+  assert.match(coordPrompt, /model_provider="command-code"/);
+
+  const coordGrant = grants.find((g) => g.swarm?.member_name === SWARM_COORDINATOR_NAME)!;
+  const status = await service.invoke(coordGrant, 'swarm_status', {});
+  const statusSlots = status.authorized_slots as Array<{ slot_id: string; model_provider?: string }>;
+  assert.equal(statusSlots[0]?.model_provider, 'command-code');
+
+  await service.invoke(coordGrant, 'swarm_spawn', {
+    idempotency_key: 'spawn_dsh_route_worker',
+    name: 'dsh-route-w1',
+    brief: 'Run quick review via command-code route',
+    permission: 'read_only',
+    workspace: 'inherit',
+    authorized_slot_id: slotId,
+  });
+
+  const worker = store.getMember(started.swarm.id, 'dsh-route-w1');
+  assert.equal(worker.model, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(worker.model_provider, 'command-code');
+
+  await service.dispatchMemberTurn(started.swarm.id, 'dsh-route-w1');
+  const workerSession = createdSessions[1] as {
+    runtime_options?: { model?: string; model_provider?: string; reasoning_effort?: string };
+  };
+  assert.deepEqual(workerSession.runtime_options, {
+    model: 'deepseek/deepseek-v4.1-flash',
+    model_provider: 'command-code',
+  });
+});

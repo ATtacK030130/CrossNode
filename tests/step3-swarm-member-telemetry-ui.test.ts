@@ -26,6 +26,21 @@ interface TelemetryHelpers {
     margin?: number;
     gap?: number;
   }) => PopoverPlacement;
+  tightestQuotaSegment: <T extends { level?: string | null; pending?: boolean }>(
+    segments: readonly T[],
+  ) => T | null;
+  SWARM_TELEMETRY_RESERVE_HEIGHT: number;
+  SWARM_TELEMETRY_MIN_HEIGHT: number;
+  placeSwarmTelemetryPopover: (input: {
+    anchor: PopoverRect;
+    panel: { width: number; height: number };
+    viewport: { width: number; height: number };
+    side?: 'above' | 'below';
+    margin?: number;
+    gap?: number;
+    reserveHeight?: number;
+    minHeight?: number;
+  }) => PopoverPlacement & { side: 'above' | 'below'; maxHeight: number };
 }
 
 const tsxPath = path.resolve('packages/workbench/src/ui-swarm-member-telemetry.tsx');
@@ -58,6 +73,10 @@ return {
   POPOVER_ANCHOR_GAP,
   WORKING_POLL_INTERVAL_MS,
   computeSwarmTelemetryPopoverPosition,
+  tightestQuotaSegment,
+  SWARM_TELEMETRY_RESERVE_HEIGHT,
+  SWARM_TELEMETRY_MIN_HEIGHT,
+  placeSwarmTelemetryPopover,
 };`;
   const runner = new Function(body);
   return runner() as TelemetryHelpers;
@@ -168,6 +187,135 @@ test('computeSwarmTelemetryPopoverPosition clamps cleanly across SplitWorkspace 
   assert.equal(offLeft.left, 8);
 });
 
+test('a wide window-level panel opened from the right-hand Swarm pane extends left past the pane edge', () => {
+  // Roster avatar near the right edge of a 1680px window; the Swarm pane starts around x=1210.
+  const placed = helpers.computeSwarmTelemetryPopoverPosition({
+    anchor: { left: 1314, top: 560, right: 1396, bottom: 650, width: 82, height: 90 },
+    panel: { width: 640, height: 460 },
+    viewport: { width: 1680, height: 1017 },
+  });
+  assert.equal(placed.left, 1396 - 640);
+  assert.ok(placed.left < 1210, 'crosses the Swarm pane left edge');
+  assert.ok(placed.left + 640 <= 1680 - 8);
+});
+
+// The roster avatar in the user's 1688×1017 window sits low in the right-hand Swarm pane.
+const ROSTER_ANCHOR = { left: 1314, top: 560, right: 1396, bottom: 650, width: 82, height: 90 };
+const WINDOW = { width: 1688, height: 1017 };
+
+test('a still-loading card reserves room, so it opens on the side that fits the loaded card', () => {
+  // While loading the card is only ~300px tall and would fit below (351px of room) — but the
+  // loaded card is ~520px, so choosing "below" would force a flip or a cramped scroll later.
+  const placed = helpers.placeSwarmTelemetryPopover({
+    anchor: ROSTER_ANCHOR,
+    panel: { width: 640, height: 300 },
+    viewport: WINDOW,
+  });
+  assert.equal(placed.side, 'above');
+  assert.equal(placed.bottom, 1017 - 560 + 8);
+  assert.equal(placed.top, undefined);
+  assert.equal(placed.maxHeight, 560 - 8 - 8);
+  assert.equal(placed.left, 1396 - 640);
+});
+
+test('once the side is locked, content height never moves the card', () => {
+  const at = (height: number) =>
+    helpers.placeSwarmTelemetryPopover({
+      anchor: ROSTER_ANCHOR,
+      panel: { width: 640, height },
+      viewport: WINDOW,
+      side: 'above',
+    });
+  const first = at(180);
+  for (const height of [260, 420, 520, 700, 900]) {
+    assert.deepEqual(at(height), first, `height ${height}`);
+  }
+  // Same for a card that opened below a high anchor (the spotlight "Status" button).
+  const status = { left: 1300, top: 400, right: 1360, bottom: 428, width: 60, height: 28 };
+  const below = (height: number) =>
+    helpers.placeSwarmTelemetryPopover({ anchor: status, panel: { width: 640, height }, viewport: WINDOW, side: 'below' });
+  assert.equal(below(200).top, 436);
+  assert.deepEqual(below(200), below(560));
+});
+
+test('an unlocked card prefers below, then above, then the roomier side, never leaving the window', () => {
+  const high = { left: 1300, top: 120, right: 1360, bottom: 150, width: 60, height: 30 };
+  assert.equal(helpers.placeSwarmTelemetryPopover({ anchor: high, panel: { width: 640, height: 500 }, viewport: WINDOW }).side, 'below');
+
+  // Short window: neither side fits 440px, so the roomier side wins and the card scrolls inside.
+  const short = { width: 1200, height: 600 };
+  const mid = { left: 900, top: 330, right: 980, bottom: 380, width: 80, height: 50 };
+  const cramped = helpers.placeSwarmTelemetryPopover({ anchor: mid, panel: { width: 640, height: 500 }, viewport: short });
+  assert.equal(cramped.side, 'above');
+  assert.equal(cramped.maxHeight, 330 - 8 - 8);
+
+  // A locked side whose anchor scrolled to the window edge keeps a usable minimum height.
+  const atBottom = { left: 900, top: 580, right: 980, bottom: 598, width: 80, height: 18 };
+  const pinned = helpers.placeSwarmTelemetryPopover({ anchor: atBottom, panel: { width: 640, height: 500 }, viewport: short, side: 'below' });
+  assert.equal(pinned.top, 600 - 8 - helpers.SWARM_TELEMETRY_MIN_HEIGHT);
+  assert.equal(pinned.maxHeight, helpers.SWARM_TELEMETRY_MIN_HEIGHT);
+});
+
+test('tightestQuotaSegment headlines the window closest to its limit', () => {
+  const pick = helpers.tightestQuotaSegment;
+  assert.equal(pick([]), null);
+  assert.equal(
+    pick([
+      { id: '5h', level: 'normal' },
+      { id: 'week', level: 'full' },
+      { id: 'other', level: 'high' },
+    ])?.id,
+    'week',
+  );
+  assert.equal(pick([{ id: 'a', level: 'normal' }, { id: 'b', level: 'normal' }])?.id, 'a');
+  assert.equal(pick([{ id: 'p', level: 'full', pending: true }, { id: 'n', level: 'normal' }])?.id, 'n');
+});
+
+test('summary strip + two detail columns, collapsing to one column in narrow windows', () => {
+  assert.match(tsxSource, /className="swarm-telemetry-kpis"/);
+  assert.equal((tsxSource.match(/className="swarm-telemetry-kpi"/g) ?? []).length, 4);
+  assert.equal((tsxSource.match(/className="swarm-telemetry-col dashboard-usage-panel"/g) ?? []).length, 2);
+  assert.doesNotMatch(tsxSource, /swarm-telemetry-footer/);
+  assert.match(cssSource, /grid-template-columns:\s*minmax\(0, 1fr\) minmax\(0, 1fr\)/);
+  assert.match(cssSource, /@container swarm-telemetry \(max-width: 520px\)/);
+});
+
+test('the card stays hidden until its first reading settles, then fades in and eases later size changes', () => {
+  assert.match(tsxSource, /SWARM_TELEMETRY_REVEAL_GRACE_MS = \d+/);
+  assert.match(tsxSource, /visibility: position && revealed \? 'visible' : 'hidden'/);
+  assert.match(tsxSource, /data-revealed=\{position && revealed \? 'true' : undefined\}/);
+  // Height easing is off while hidden, so the first load settles before the reveal.
+  assert.match(tsxSource, /<SmoothHeight className="swarm-telemetry-smooth" enabled=\{revealed\}>/);
+  // The side is locked at reveal and only a window resize may re-choose it.
+  assert.match(tsxSource, /if \(revealed\) lockedSideRef\.current = next\.side;/);
+  assert.match(tsxSource, /const replaceOnResize = \(\) => \{\s*lockedSideRef\.current = null;/);
+  assert.match(cssSource, /\[data-revealed='true'\] \{\s*animation: swarm-telemetry-enter/);
+  assert.match(cssSource, /@keyframes swarm-telemetry-enter/);
+  // Reduced motion turns the entrance off.
+  assert.match(cssSource, /prefers-reduced-motion: reduce\)[\s\S]*\[data-revealed='true'\][\s\S]*animation: none/);
+});
+
+test('content does not rise or drop after the reveal: no stale-only rows while refreshing, skeleton reserves the loaded height', () => {
+  // A remembered reading is shown as-is during the open-time refresh, so the stale-only notes
+  // (which would vanish a moment later and drop the bottom-anchored card) never appear.
+  assert.match(tsxSource, /const showRetainedAsIs = Boolean\(current\?\.loading && !current\?\.error && retained\);/);
+  assert.match(tsxSource, /const data = showRetainedAsIs \? retained : current\?\.data;/);
+  // The first-load skeleton reserves the last loaded body height, so the arrival is a fill-in.
+  assert.match(tsxSource, /SWARM_TELEMETRY_DEFAULT_BODY_RESERVE = \d+/);
+  assert.match(tsxSource, /const awaitingFirstReading = !data && Boolean\(current\?\.loading\);/);
+  assert.match(tsxSource, /minHeight: settledBodyHeight \?\? SWARM_TELEMETRY_DEFAULT_BODY_RESERVE/);
+  assert.match(tsxSource, /if \(data && height > 0\) settledBodyHeight = height;/);
+});
+
+test('an opened context detail group is capped in popovers and scrolls inside, the sidebar keeps the full list', () => {
+  const ctxCss = fs.readFileSync(path.resolve('packages/workbench/src/styles-context-breakdown.css'), 'utf8');
+  assert.match(
+    ctxCss,
+    /\.ctx-breakdown\[data-variant='popover'\] \.ctx-detail-items \{\s*max-height: calc\(6\.5 \* 16px[^;]*;\s*overflow-y: auto;/,
+  );
+  assert.doesNotMatch(ctxCss, /\[data-variant='sidebar'\] \.ctx-detail-items \{[^}]*max-height/);
+});
+
 test('static source invariants: reuses dashboard sections, swarm telemetry RPC contract, 52000ms timeout, no auto_compact, no scale(0.85)', () => {
   // Reuses dashboard sections from ./ui-dashboard-sections.tsx
   assert.match(tsxSource, /from\s+['"]\.\/ui-dashboard-sections\.tsx['"]/);
@@ -198,9 +346,9 @@ test('static source invariants: reuses dashboard sections, swarm telemetry RPC c
   assert.match(tsxSource, /event\.key === 'Escape'/);
   assert.match(tsxSource, /pointerdown/);
 
-  // Required CSS sizing constraints
-  assert.match(cssSource, /width:\s*min\(356px,\s*calc\(100vw - 16px\)\)/);
-  assert.match(cssSource, /max-height:\s*min\(76vh,\s*620px\)/);
+  // Required CSS sizing constraints: sized by the window, not the Swarm side pane
+  assert.match(cssSource, /width:\s*min\(640px,\s*calc\(100vw - 16px\)\)/);
+  assert.match(cssSource, /max-height:\s*min\(86vh,\s*720px,\s*var\(--swarm-telemetry-avail, 100vh\)\)/);
   assert.match(cssSource, /overflow-y:\s*auto/);
   assert.match(cssSource, /overflow-x:\s*hidden/);
 

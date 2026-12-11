@@ -141,6 +141,7 @@ export interface ConversationTurnSwarmSlot {
   provider: string;
   node_id?: string;
   model?: string | null;
+  model_provider?: string | null;
   reasoning_effort?: string | null;
   max_instances?: number;
   display_label: string;
@@ -2810,6 +2811,9 @@ export class Conversations {
           }
           if (typeof slot.model === 'string' || slot.model === null) {
             parsedSlot.model = slot.model;
+          }
+          if (typeof slot.model_provider === 'string' || slot.model_provider === null) {
+            parsedSlot.model_provider = slot.model_provider;
           }
           if (typeof slot.reasoning_effort === 'string' || slot.reasoning_effort === null) {
             parsedSlot.reasoning_effort = slot.reasoning_effort;

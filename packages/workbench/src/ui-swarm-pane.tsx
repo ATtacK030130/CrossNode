@@ -1012,7 +1012,16 @@ function OverviewTab({
             const focusedPendingLabel = formatPendingSwitchLabel(focusedMember.pending_model_switch, focusedMember.model);
             const canSwitchFocused = isSwarmOpen(swarm) && focusedMember.member_state !== 'killed';
             return (
-            <div className="swarm-spotlight">
+            <div
+              className="swarm-spotlight"
+              onContextMenu={(e) => {
+                // Right-clicking the portrait opens this member's status popover.
+                const figure = (e.target as Element).closest('.swarm-figure');
+                if (!(figure instanceof HTMLElement)) return;
+                e.preventDefault();
+                onOpenTelemetry(focusedMember.name, figure);
+              }}
+            >
               <div className="swarm-spotlight-top">
                 <MemberFigure member={focusedMember} swarmStatus={swarm.status} size={74} calmStandby={focusedCalmStandby} />
                 <div className="swarm-spotlight-meta">
@@ -1103,6 +1112,13 @@ function OverviewTab({
                   aria-pressed={selected}
                   title={memberErrorText(member) ?? data.member_summaries[member.name]?.brief_excerpt ?? `@${member.name}`}
                   onClick={() => setSelectedMemberName(member.name)}
+                  onContextMenu={(e) => {
+                    // Right-click (or the context-menu key) opens the member's status popover
+                    // instead of the browser's native <video> menu on the animated avatar.
+                    // It only peeks: the focused member, spotlight and board stay as they are.
+                    e.preventDefault();
+                    onOpenTelemetry(member.name, e.currentTarget);
+                  }}
                 >
                   <span className="swarm-roster-avatar">
                     <Avatar
@@ -1802,7 +1818,17 @@ function MembersTab({
         const modelEffort = formatMemberModelEffort(member.model, member.reasoning_effort);
         const pendingLabel = formatPendingSwitchLabel(member.pending_model_switch, member.model);
         return (
-          <div key={member.name} className="swarm-member" data-killed={member.member_state === 'killed' ? 'true' : undefined}>
+          <div
+            key={member.name}
+            className="swarm-member"
+            data-killed={member.member_state === 'killed' ? 'true' : undefined}
+            onContextMenu={(e) => {
+              const figure = (e.target as Element).closest('.swarm-figure');
+              if (!(figure instanceof HTMLElement)) return;
+              e.preventDefault();
+              onOpenTelemetry(member.name, figure);
+            }}
+          >
             <MemberFigure member={member} swarmStatus={data.swarm.status} size={74} calmStandby={calmStandby} />
             <div className="swarm-member-copy">
               <span className="swarm-progress-name">

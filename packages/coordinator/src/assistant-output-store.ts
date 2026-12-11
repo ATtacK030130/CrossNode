@@ -212,4 +212,11 @@ export class AssistantOutputStore {
     }
     return assistantOutputView(projection);
   }
+
+  cursor(sessionId: string): number {
+    const mem = this.memCache.get(sessionId);
+    if (mem) return mem.cursor;
+    const row = (this.cachedView ??= this.db.prepare('SELECT * FROM assistant_output_views WHERE session_id=?')).get(sessionId);
+    return typeof row?.event_cursor === 'number' ? row.event_cursor : 0;
+  }
 }

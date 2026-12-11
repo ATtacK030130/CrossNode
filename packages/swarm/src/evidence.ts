@@ -7,6 +7,7 @@ import type {
   SwarmMemberState,
   SwarmProvider,
 } from './contracts.ts';
+import { sanitizeSwarmMemberError, type SwarmMemberErrorSummary } from './member-error.ts';
 
 export const SWARM_EVIDENCE_MAX_AUTO_OPERATIONS = 20;
 export const SWARM_EVIDENCE_SCHEMA_MAX_OPERATIONS = 100;
@@ -210,6 +211,8 @@ export interface InspectSwarmMemberEvidenceResult {
   provider: SwarmProvider;
   node_id: string;
   member_state: SwarmMemberState;
+  /** Sanitized, length-bounded summary of the member's persisted last_error. */
+  last_error: SwarmMemberErrorSummary | null;
   operations: SwarmInspectedOperation[];
   selected_operation: SwarmInspectedOperation | null;
   output: SwarmInspectedCommandOutput | null;
@@ -764,6 +767,7 @@ export async function inspectSwarmMemberEvidence(
     provider: target.provider,
     node_id: target.node_id,
     member_state: target.member_state,
+    last_error: sanitizeSwarmMemberError(target.last_error),
     operations: inspectedOps,
     selected_operation: selectedOperation,
     output,

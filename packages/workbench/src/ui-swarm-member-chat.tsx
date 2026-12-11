@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type JSX } from 'react';
+import type { SessionEvent } from '../../client/src/index.ts';
 import { mutate, newId, read, type Data, type Params } from './lib-api.ts';
 import { readAttachmentTransfer } from './lib-attachment-drop.ts';
 import { attachmentLimitsForProvider } from './lib-chat-attachments.ts';
@@ -7,6 +8,7 @@ import { ago, field } from './lib-format.ts';
 import { useCoalesced, useResource } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
+import { extractLiveTextDelta } from './lib-live-stream.ts';
 import { buildSteps, type StepEvent } from './lib-steps.ts';
 import { toast } from './lib-store.ts';
 import { isCoordinatorCalmStandby } from './lib-swarm-core.ts';
@@ -144,21 +146,52 @@ function extractTextFromBlocks(blocks: unknown): string {
 function extractReplyFromEvents(events: readonly StepEvent[] | null): string {
   if (!events?.length) return '';
   let latest = '';
+  const deltaSegments: string[] = [];
+  let currentDelta = '';
+  const flushDelta = () => {
+    const trimmed = currentDelta.trim();
+    if (trimmed) deltaSegments.push(trimmed);
+    currentDelta = '';
+  };
   for (const event of events) {
     const payload = asRec(event.payload);
     if (!payload) continue;
     if (event.kind === 'session.output_recovered' && typeof payload.text === 'string' && payload.text.trim()) {
+      flushDelta();
       latest = payload.text.trim();
       continue;
     }
     const native = asRec(payload.native) ?? payload;
+    if (native.method === 'session/update') {
+      if (asRec(native.crossnode)?.replay === true) continue;
+      const update = asRec(asRec(native.params)?.update);
+      if (
+        event.kind === 'message.delta' &&
+        update?.sessionUpdate === 'agent_message_chunk' &&
+        asRec(update.content)?.type === 'text' &&
+        typeof payload.text === 'string'
+      ) {
+        currentDelta += payload.text;
+        continue;
+      }
+      if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+        flushDelta();
+      }
+      continue;
+    }
+    if (event.kind === 'message.delta' && typeof payload.text === 'string') {
+      currentDelta += payload.text;
+      continue;
+    }
     if (native.type === 'assistant') {
+      flushDelta();
       const msg = asRec(native.message);
       const fromBlocks = extractTextFromBlocks(msg?.content ?? native.content);
       if (fromBlocks) latest = fromBlocks;
       continue;
     }
     if (native.method === 'item/completed') {
+      flushDelta();
       const item = asRec(asRec(native.params)?.item);
       if (item?.type === 'agentMessage') {
         const txt = typeof item.text === 'string' ? item.text.trim() : extractTextFromBlocks(item.content);
@@ -167,16 +200,46 @@ function extractReplyFromEvents(events: readonly StepEvent[] | null): string {
       continue;
     }
     const data = asRec(native.data) ?? asRec(native.params) ?? native;
-    if (typeof data.final_text === 'string' && data.final_text.trim()) latest = data.final_text.trim();
-    else if (typeof data.assistant_text === 'string' && data.assistant_text.trim()) latest = data.assistant_text.trim();
-    else if ((native.type === 'result' || native.eventType === 'assistant/message') && typeof data.result === 'string' && data.result.trim()) {
+    if (typeof data.final_text === 'string' && data.final_text.trim()) {
+      flushDelta();
+      latest = data.final_text.trim();
+    } else if (typeof data.assistant_text === 'string' && data.assistant_text.trim()) {
+      flushDelta();
+      latest = data.assistant_text.trim();
+    } else if ((native.type === 'result' || native.eventType === 'assistant/message') && typeof data.result === 'string' && data.result.trim()) {
+      flushDelta();
       latest = data.result.trim();
     } else if (native.eventType === 'assistant/message' || native.type === 'assistant_message') {
+      flushDelta();
       const txt = typeof data.text === 'string' ? data.text.trim() : extractTextFromBlocks(data.content);
       if (txt) latest = txt;
     }
   }
-  return latest;
+  flushDelta();
+  return latest || deltaSegments.join('\n\n');
+}
+
+export function extractMemberSessionReply(input: {
+  assistantOutput?: MemberSessionEntry['assistant_output'];
+  assistantText?: string | null;
+  events?: readonly StepEvent[] | null;
+  sessionResult?: unknown;
+}): string {
+  const messages = input.assistantOutput?.messages;
+  if (Array.isArray(messages) && messages.length > 0) {
+    const parts = messages
+      .map((msg) => (typeof msg.text === 'string' ? msg.text.trim() : ''))
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join('\n\n');
+  }
+  if (typeof input.assistantText === 'string' && input.assistantText.trim()) {
+    return input.assistantText.trim();
+  }
+  const fromEvents = extractReplyFromEvents(input.events ?? null);
+  if (fromEvents) return fromEvents;
+  const res = asRec(input.sessionResult);
+  const fallback = field<string>(res, 'final_text') ?? field<string>(res, 'output_text') ?? field<string>(res, 'assistant_text') ?? field<string>(res, 'result');
+  return typeof fallback === 'string' ? fallback.trim() : '';
 }
 
 function sessionStatusMeta(status: string, live: boolean): { label: string; tone: string } {
@@ -196,11 +259,85 @@ function deliveryToastText(result: MemberMessageResult, memberName: string): str
   return tr(`已发送给 @${memberName}`, `Sent to @${memberName}`);
 }
 
+interface LiveDeltaChunk {
+  seq: number;
+  text: string;
+  sep: boolean;
+}
+
 function SessionTurnBody({
-  projectId, provider, sessionId, live,
-}: { projectId: string; provider: string; sessionId: string; live: boolean }) {
+  projectId, provider, entry, live, onRefreshSessions,
+}: {
+  projectId: string;
+  provider: string;
+  entry: MemberSessionEntry;
+  live: boolean;
+  onRefreshSessions?: () => void;
+}) {
   const locale = useLocale();
-  const { events, truncated, error, root, retry } = useStepEvents(sessionId, live, provider);
+  const sessionId = entry.session_id;
+  const baseSeq = entry.assistant_output_seq ?? 0;
+  const baseSeqRef = useRef(baseSeq);
+  baseSeqRef.current = baseSeq;
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const lastLiveSeqRef = useRef(0);
+  const pendingSepRef = useRef(false);
+  const hasStreamedTextRef = useRef(false);
+  const [liveDeltas, setLiveDeltas] = useState<LiveDeltaChunk[]>([]);
+
+  useEffect(() => {
+    lastLiveSeqRef.current = 0;
+    pendingSepRef.current = false;
+    hasStreamedTextRef.current = false;
+    setLiveDeltas([]);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!live) {
+      pendingSepRef.current = false;
+      setLiveDeltas((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    if (baseSeq > 0) {
+      setLiveDeltas((prev) => {
+        const next = prev.filter((chunk) => chunk.seq > baseSeq);
+        return next.length === prev.length ? prev : next;
+      });
+    }
+  }, [live, baseSeq]);
+
+  const handleLiveEvent = useCallback((event: StepEvent & { sequence: number }) => {
+    if (!liveRef.current) return;
+    if (event.kind === 'session.activity') return;
+    if (event.sequence <= baseSeqRef.current || event.sequence <= lastLiveSeqRef.current) return;
+    lastLiveSeqRef.current = event.sequence;
+    if (
+      event.kind === 'turn.finished' ||
+      /^session\.(succeeded|failed|cancelled|unknown|cleaned_up)$/.test(event.kind)
+    ) {
+      onRefreshSessions?.();
+      return;
+    }
+    const classified = extractLiveTextDelta(
+      'swarm-mc:' + sessionId,
+      event as unknown as SessionEvent,
+    );
+    if (classified.kind === 'delta') {
+      const sep = pendingSepRef.current;
+      pendingSepRef.current = false;
+      hasStreamedTextRef.current = true;
+      setLiveDeltas((prev) => [
+        ...prev.filter((chunk) => chunk.seq > baseSeqRef.current),
+        { seq: event.sequence, text: classified.text, sep },
+      ]);
+    } else if (classified.kind === 'structural') {
+      if (hasStreamedTextRef.current) pendingSepRef.current = true;
+      onRefreshSessions?.();
+    }
+  }, [sessionId, onRefreshSessions]);
+
+  const { events, truncated, error, root, retry } = useStepEvents(sessionId, live, provider, handleLiveEvent);
   const [stepsOpen, setStepsOpen] = useState(live);
   const session = useResource('swarm-mc-session:' + sessionId, (signal) =>
     read('sessions.get', { session_id: sessionId }, signal),
@@ -210,13 +347,33 @@ function SessionTurnBody({
     return events ? buildSteps(provider, events, !live) : [];
   }, [events, live, provider, locale]);
 
+  const baseReplyText = useMemo(
+    () =>
+      extractMemberSessionReply({
+        assistantOutput: entry.assistant_output,
+        assistantText: entry.assistant_text,
+        events,
+        sessionResult: session.data?.result,
+      }),
+    [entry.assistant_output, entry.assistant_text, events, session.data],
+  );
+
   const replyText = useMemo(() => {
-    const fromEvents = extractReplyFromEvents(events);
-    if (fromEvents) return fromEvents;
-    const res = asRec(session.data?.result);
-    const fallback = field<string>(res, 'final_text') ?? field<string>(res, 'output_text') ?? field<string>(res, 'assistant_text') ?? field<string>(res, 'result');
-    return typeof fallback === 'string' ? fallback.trim() : '';
-  }, [events, session.data]);
+    if (!live || liveDeltas.length === 0) return baseReplyText;
+    const pending = liveDeltas.filter((chunk) => chunk.seq > baseSeq);
+    if (pending.length === 0) return baseReplyText;
+    const lastBaseMsg = entry.assistant_output?.messages.at(-1);
+    const baseEndedMessage = Boolean(lastBaseMsg && lastBaseMsg.status !== 'streaming');
+    let combined = baseReplyText;
+    for (let i = 0; i < pending.length; i++) {
+      const chunk = pending[i];
+      if (combined && (chunk.sep || (i === 0 && baseEndedMessage)) && !combined.endsWith('\n\n')) {
+        combined += '\n\n';
+      }
+      combined += chunk.text;
+    }
+    return combined;
+  }, [baseReplyText, live, liveDeltas, baseSeq, entry.assistant_output]);
 
   const sessionError = useMemo(() => {
     const err = field<{ code?: string; message?: string }>(asRec(session.data?.result), 'error');
@@ -255,7 +412,7 @@ function SessionTurnBody({
 }
 
 function SessionTurnView({
-  projectId, provider, entry, turnIndex, isLive, defaultExpanded,
+  projectId, provider, entry, turnIndex, isLive, defaultExpanded, onRefreshSessions,
 }: {
   projectId: string;
   provider: string;
@@ -263,6 +420,7 @@ function SessionTurnView({
   turnIndex: number;
   isLive: boolean;
   defaultExpanded: boolean;
+  onRefreshSessions?: () => void;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   useEffect(() => { if (isLive) setExpanded(true); }, [isLive]);
@@ -277,7 +435,15 @@ function SessionTurnView({
         {entry.board_seq_at_settle !== null ? <span className="swarm-mc-turn-seq">#{entry.board_seq_at_settle}</span> : null}
         <span className="swarm-mc-turn-time">{ago(entry.created_at)}</span>
       </button>
-      {expanded ? <SessionTurnBody projectId={projectId} provider={provider} sessionId={entry.session_id} live={isLive} /> : null}
+      {expanded ? (
+        <SessionTurnBody
+          projectId={projectId}
+          provider={provider}
+          entry={entry}
+          live={isLive}
+          onRefreshSessions={onRefreshSessions}
+        />
+      ) : null}
     </section>
   );
 }
@@ -488,6 +654,7 @@ export function SwarmMemberChatDrawer({
                     turnIndex={sessions.length - index}
                     isLive={isLive}
                     defaultExpanded={isLive || index === 0}
+                    onRefreshSessions={refreshSessions}
                   />
                 );
               })}

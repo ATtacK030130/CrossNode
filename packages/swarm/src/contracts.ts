@@ -208,6 +208,13 @@ export const swarmOverviewSchema = z
   .strict();
 export type SwarmOverview = z.infer<typeof swarmOverviewSchema>;
 
+const swarmModelProviderSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
+
 export const authorizedSlotInputSchema = z
   .object({
     slot_id: id.optional(),
@@ -215,6 +222,7 @@ export const authorizedSlotInputSchema = z
     provider: swarmProviderSchema,
     node_id: id,
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     // Legacy input; a positive value authorizes the slot without limiting spawns.
     max_instances: z.number().int().min(1).default(1),
@@ -267,6 +275,7 @@ export const swarmCoordinatorBootstrapSchema = z
     provider: swarmProviderSchema,
     node_id: id,
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     checkout_id: id,
     physical_checkout_key: z.string().trim().min(1).max(512).nullable().optional(),
@@ -390,6 +399,7 @@ export type SwarmKillInput = z.input<typeof swarmKillInputSchema>;
 export const swarmPendingModelSwitchSchema = z
   .object({
     model: z.string().trim().min(1).max(200).nullable(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable(),
     reason: z.string().trim().min(1).max(2000),
     requested_by: z.string().trim().min(1).max(64).nullable(),
@@ -403,6 +413,7 @@ export const swarmMemberStatePatchSchema = z
     member_state: swarmMemberStateSchema.optional(),
     runtime_state: swarmRuntimeStateSchema.optional(),
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     pending_model_switch: swarmPendingModelSwitchSchema.nullable().optional(),
     checkout_id: id.optional(),
@@ -505,6 +516,7 @@ export interface SwarmMemberRecord {
   provider: SwarmProvider;
   node_id: string;
   model: string | null;
+  model_provider?: string | null;
   reasoning_effort: string | null;
   pending_model_switch: SwarmPendingModelSwitch | null;
   permission: SwarmPermission;
@@ -601,6 +613,7 @@ export interface SwarmAuthorizedSlotRecord {
   provider: SwarmProvider;
   node_id: string;
   model: string | null;
+  model_provider?: string | null;
   reasoning_effort: string | null;
   /** Legacy field: positive means authorized; zero means retired. Not a quota. */
   max_instances: number;

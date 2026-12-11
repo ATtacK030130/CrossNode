@@ -9,6 +9,7 @@ import {
   type SwarmGrantMetadata,
 } from '../../contracts/src/index.ts';
 import { nativePermissionAuthoritySchema } from '../../contracts/src/permissions.ts';
+import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { defaultNativeControls } from '../../agent-host/src/native-controls.ts';
 import type {
@@ -59,6 +60,7 @@ import {
   isQuotaOrRateLimitError,
   planSwarmLanding,
   resolveContextTransfer,
+  sanitizeSwarmMemberError,
   swarmOwnerProcedures,
   swarmSpawnInputSchema,
   type CheckoutTreeSnapshot,
@@ -167,6 +169,9 @@ export interface SwarmMemberSessionEntry {
   board_seq_at_settle: number | null;
   created_at: string;
   updated_at: string;
+  assistant_text?: string;
+  assistant_output?: AssistantOutput | null;
+  assistant_output_seq?: number;
 }
 
 export interface SwarmMemberSessionsResult {
@@ -231,13 +236,18 @@ export interface SwarmServicePorts {
     agent_profile_id: string;
     checkout_id: string;
     model?: string | null;
+    model_provider?: string | null;
     reasoning_effort?: string | null;
   };
   hasUnlandedChanges?: (projectId: string, checkoutId: string) => Promise<boolean> | boolean;
   listModels?: (profileId: string) => Promise<unknown> | unknown;
   syncCoordinatorRuntimeOptionsToHost?: (
     conversationId: string,
-    options: { model: string | null; reasoning_effort: string | null },
+    options: {
+      model: string | null;
+      model_provider?: string | null;
+      reasoning_effort: string | null;
+    },
   ) => void;
   event?: (kind: string, payload: Record<string, unknown>) => void;
   /** Optional hook for deterministic isolated tests; defaults to real Sessions dispatch. */
@@ -490,6 +500,7 @@ function toConversationTurnSwarmSlot(slot: {
   provider: string;
   node_id?: string;
   model?: string | null;
+  model_provider?: string | null;
   reasoning_effort?: string | null;
   max_instances?: number;
   display_label: string;
@@ -500,6 +511,7 @@ function toConversationTurnSwarmSlot(slot: {
     provider: slot.provider,
     ...(slot.node_id ? { node_id: slot.node_id } : {}),
     ...(slot.model !== undefined ? { model: slot.model } : {}),
+    ...(slot.model_provider !== undefined ? { model_provider: slot.model_provider } : {}),
     ...(slot.reasoning_effort !== undefined ? { reasoning_effort: slot.reasoning_effort } : {}),
     ...(slot.max_instances !== undefined ? { max_instances: slot.max_instances } : {}),
     display_label: slot.display_label,
@@ -511,7 +523,7 @@ function mergePendingMainTurnSlots(
   incoming: readonly ConversationTurnSwarmSlot[],
 ): ConversationTurnSwarmSlot[] {
   const keyOf = (s: ConversationTurnSwarmSlot): string =>
-    `${s.agent_profile_id}|${s.provider}|${s.model ?? ''}|${s.reasoning_effort ?? ''}|${s.display_label}`;
+    `${s.agent_profile_id}|${s.provider}|${s.model ?? ''}|${s.model_provider ?? ''}|${s.reasoning_effort ?? ''}|${s.display_label}`;
   const seen = new Set<string>();
   const merged: ConversationTurnSwarmSlot[] = [];
   for (const slot of existing) {
@@ -965,6 +977,7 @@ export class SwarmService {
     target: SwarmMemberRecord,
     input: {
       model: string | null;
+      model_provider?: string | null;
       reasoning_effort: string | null;
       reason: string;
       callerName: string | null;
@@ -981,6 +994,7 @@ export class SwarmService {
     reason?: string;
   }> {
     const nextModel = input.model;
+    const nextModelProvider = input.model_provider;
     const nextReasoningEffort = input.reasoning_effort;
     if (target.provider === 'dsh') {
       const nextEpoch = target.member_epoch + 1;
@@ -1027,6 +1041,7 @@ export class SwarmService {
         target.name,
         {
           model: nextModel,
+          ...(nextModelProvider !== undefined ? { model_provider: nextModelProvider } : {}),
           reasoning_effort: nextReasoningEffort,
           pending_model_switch: null,
           member_epoch: nextEpoch,
@@ -1040,6 +1055,7 @@ export class SwarmService {
       if (target.role === 'coordinator' && !input.skipHostSync) {
         this.ports.syncCoordinatorRuntimeOptionsToHost?.(swarm.host_conversation_id, {
           model: nextModel,
+          ...(nextModelProvider !== undefined ? { model_provider: nextModelProvider } : {}),
           reasoning_effort: nextReasoningEffort,
         });
       }
@@ -1069,6 +1085,7 @@ export class SwarmService {
       target.name,
       {
         model: nextModel,
+        ...(nextModelProvider !== undefined ? { model_provider: nextModelProvider } : {}),
         reasoning_effort: nextReasoningEffort,
         pending_model_switch: null,
         runtime_state: 'cold',
@@ -1078,6 +1095,7 @@ export class SwarmService {
     if (target.role === 'coordinator' && !input.skipHostSync) {
       this.ports.syncCoordinatorRuntimeOptionsToHost?.(swarm.host_conversation_id, {
         model: nextModel,
+        ...(nextModelProvider !== undefined ? { model_provider: nextModelProvider } : {}),
         reasoning_effort: nextReasoningEffort,
       });
     }
@@ -1121,6 +1139,7 @@ export class SwarmService {
     }
     await this.applyImmediateModelSwitch(swarm, member, {
       model: pending.model,
+      ...(pending.model_provider !== undefined ? { model_provider: pending.model_provider } : {}),
       reasoning_effort: pending.reasoning_effort,
       reason: pending.reason,
       callerName: pending.requested_by === 'owner' ? null : pending.requested_by,
@@ -1129,7 +1148,11 @@ export class SwarmService {
 
   async syncHostConversationRuntimeOptions(
     hostConversationId: string,
-    runtimeOptions: { model?: string | null; reasoning_effort?: string | null },
+    runtimeOptions: {
+      model?: string | null;
+      model_provider?: string | null;
+      reasoning_effort?: string | null;
+    },
   ): Promise<void> {
     if (this.closed) return;
     let swarm: SwarmRecord | null = null;
@@ -1161,18 +1184,34 @@ export class SwarmService {
     }
     const profile = this.ports.profiles.get(coordinator.agent_profile_id);
     const nextModel = runtimeOptions.model ?? profile.model ?? null;
+    const nextModelProvider =
+      coordinator.provider === 'dsh'
+        ? (runtimeOptions.model_provider ?? profile.model_provider ?? null)
+        : null;
     const nextReasoningEffort = runtimeOptions.reasoning_effort ?? null;
     const currentEffective = coordinator.pending_model_switch
       ? {
           model: coordinator.pending_model_switch.model ?? profile.model ?? null,
+          model_provider:
+            coordinator.provider === 'dsh'
+              ? (coordinator.pending_model_switch.model_provider ??
+                coordinator.model_provider ??
+                profile.model_provider ??
+                null)
+              : null,
           reasoning_effort: coordinator.pending_model_switch.reasoning_effort ?? null,
         }
       : {
           model: coordinator.model ?? profile.model ?? null,
+          model_provider:
+            coordinator.provider === 'dsh'
+              ? (coordinator.model_provider ?? profile.model_provider ?? null)
+              : null,
           reasoning_effort: coordinator.reasoning_effort ?? null,
         };
     if (
       currentEffective.model === nextModel &&
+      currentEffective.model_provider === nextModelProvider &&
       currentEffective.reasoning_effort === nextReasoningEffort
     ) {
       return;
@@ -1180,6 +1219,7 @@ export class SwarmService {
     await this.executeMemberSwitchModel(swarm, null, {
       target_name: SWARM_COORDINATOR_NAME,
       model: nextModel,
+      ...(coordinator.provider === 'dsh' ? { model_provider: nextModelProvider } : {}),
       reasoning_effort: nextReasoningEffort,
       reason: 'Synced from host conversation toolbar.',
       skipHostSync: true,
@@ -1192,6 +1232,7 @@ export class SwarmService {
     params: {
       target_name: string;
       model?: string | null;
+      model_provider?: string | null;
       reasoning_effort?: string | null;
       cancel_active_turn?: boolean;
       reason: string;
@@ -1236,6 +1277,16 @@ export class SwarmService {
     const nextModel = params.model !== undefined ? params.model : effectiveCurrentModel;
     const nextReasoningEffort =
       params.reasoning_effort !== undefined ? params.reasoning_effort : effectiveCurrentEffort;
+    // DSH route this switch targets: explicit, else the queued one, else the member's current.
+    const nextModelProvider =
+      target.provider === 'dsh'
+        ? params.model_provider !== undefined
+          ? params.model_provider
+          : (target.pending_model_switch?.model_provider ??
+            target.model_provider ??
+            profile.model_provider ??
+            null)
+        : null;
 
     if (
       this.ports.listModels &&
@@ -1257,6 +1308,7 @@ export class SwarmService {
                 models: Array<{
                   id?: unknown;
                   resolved_model?: unknown;
+                  provider?: unknown;
                   is_default?: unknown;
                   reasoning_efforts?: Array<{ id?: unknown }>;
                 }>;
@@ -1284,8 +1336,14 @@ export class SwarmService {
             (typeof (rawCatalog as { current_model?: unknown }).current_model === 'string'
               ? (rawCatalog as { current_model: string }).current_model
               : null);
+          const sameModel = (m: (typeof catalogModels)[number]) =>
+            m.id === lookupModel || m.resolved_model === lookupModel;
+          // Two DSH routes can serve the same model id with different effort sets: check the
+          // target route's entry before falling back to the first same-named one.
           const matchedForEffort = lookupModel
-            ? catalogModels.find((m) => m.id === lookupModel || m.resolved_model === lookupModel)
+            ? ((nextModelProvider
+                ? catalogModels.find((m) => sameModel(m) && m.provider === nextModelProvider)
+                : undefined) ?? catalogModels.find(sameModel))
             : catalogModels.find((m) => m.is_default === true);
           if (
             matchedForEffort &&
@@ -1320,8 +1378,14 @@ export class SwarmService {
         });
         currentTarget = this.store.getMember(swarm.id, currentTarget.name);
       } else {
+        // A later effort-only (or model-only) request must not drop an already queued route.
+        const queuedModelProvider =
+          params.model_provider !== undefined
+            ? params.model_provider
+            : currentTarget.pending_model_switch?.model_provider;
         const pendingSwitch: SwarmPendingModelSwitch = {
           model: nextModel,
+          ...(queuedModelProvider !== undefined ? { model_provider: queuedModelProvider } : {}),
           reasoning_effort: nextReasoningEffort,
           reason: params.reason,
           requested_by: callerName ?? 'owner',
@@ -1357,6 +1421,7 @@ export class SwarmService {
 
     return await this.applyImmediateModelSwitch(swarm, currentTarget, {
       model: nextModel,
+      ...(params.model_provider !== undefined ? { model_provider: params.model_provider } : {}),
       reasoning_effort: nextReasoningEffort,
       reason: params.reason,
       callerName,
@@ -1919,6 +1984,7 @@ export class SwarmService {
     agent_profile_id: string;
     checkout_id: string;
     model?: string | null;
+    model_provider?: string | null;
     reasoning_effort?: string | null;
   } {
     if (this.ports.resolveHostConversation) {
@@ -1941,14 +2007,17 @@ export class SwarmService {
       fail('NOT_FOUND', `Host conversation "${conversationId}" was not found.`);
     }
     let model: string | null = null;
+    let modelProvider: string | null = null;
     let reasoningEffort: string | null = null;
     if (typeof row.runtime_options_json === 'string' && row.runtime_options_json) {
       try {
         const parsed = JSON.parse(row.runtime_options_json) as {
           model?: unknown;
+          model_provider?: unknown;
           reasoning_effort?: unknown;
         };
         if (typeof parsed.model === 'string') model = parsed.model;
+        if (typeof parsed.model_provider === 'string') modelProvider = parsed.model_provider;
         if (typeof parsed.reasoning_effort === 'string') reasoningEffort = parsed.reasoning_effort;
       } catch {
         /* Ignore malformed historical options JSON. */
@@ -1959,6 +2028,7 @@ export class SwarmService {
       checkout_id:
         typeof row.checkout_id === 'string' && row.checkout_id ? row.checkout_id : 'primary',
       model,
+      model_provider: modelProvider,
       reasoning_effort: reasoningEffort,
     };
   }
@@ -2241,6 +2311,7 @@ export class SwarmService {
             delivered_seq: m.delivered_seq,
             pending_wake_seq: m.pending_wake_seq,
             verified_tree_oid: m.verified_tree_oid,
+            last_error: sanitizeSwarmMemberError(m.last_error),
           })),
           paused_loop_edges: snap.active_loop_edges.filter((edge) => edge.paused),
           authorized_slots:
@@ -2252,6 +2323,7 @@ export class SwarmService {
                     provider: slot.provider,
                     node_id: slot.node_id,
                     model: slot.model,
+                    ...(slot.model_provider ? { model_provider: slot.model_provider } : {}),
                     reasoning_effort: slot.reasoning_effort,
                     spawned_count: slot.spawned_count,
                     display_label: slot.display_label,
@@ -3025,6 +3097,10 @@ export class SwarmService {
               provider,
               node_id: profile.node_id,
               model: hostConv.model ?? profile.model ?? null,
+              model_provider:
+                provider === 'dsh'
+                  ? (hostConv.model_provider ?? profile.model_provider ?? null)
+                  : null,
               reasoning_effort: hostConv.reasoning_effort ?? profile.reasoning_effort ?? null,
               checkout_id: hostConv.checkout_id,
               ephemeral_dsh_home: ephemeralDshHome,
@@ -3878,19 +3954,32 @@ export class SwarmService {
         )
         .all(swarm.id, member.name, input.limit) as Array<Record<string, unknown>>;
 
-      const sessions: SwarmMemberSessionEntry[] = sessionRows.map((row) => ({
-        session_id: String(row.session_id),
-        swarm_id: String(row.swarm_id),
-        member_id: String(row.member_id),
-        member_name: String(row.member_name),
-        conversation_id: String(row.conversation_id),
-        grant_id: String(row.grant_id),
-        status: String(row.status),
-        board_seq_at_settle:
-          typeof row.board_seq_at_settle === 'number' ? row.board_seq_at_settle : null,
-        created_at: String(row.created_at),
-        updated_at: String(row.updated_at),
-      }));
+      const sessions: SwarmMemberSessionEntry[] = sessionRows.map((row) => {
+        const sessionId = String(row.session_id);
+        const status = String(row.status);
+        const projected = this.readSessionAssistantOutput(sessionId, status);
+        const assistantText = projected ? this.formatMemberSessionText(projected.output) : '';
+        return {
+          session_id: sessionId,
+          swarm_id: String(row.swarm_id),
+          member_id: String(row.member_id),
+          member_name: String(row.member_name),
+          conversation_id: String(row.conversation_id),
+          grant_id: String(row.grant_id),
+          status,
+          board_seq_at_settle:
+            typeof row.board_seq_at_settle === 'number' ? row.board_seq_at_settle : null,
+          created_at: String(row.created_at),
+          updated_at: String(row.updated_at),
+          ...(projected
+            ? {
+                assistant_output: projected.output,
+                assistant_output_seq: projected.seq,
+                assistant_text: assistantText,
+              }
+            : {}),
+        };
+      });
 
       const briefRows = this.db
         .prepare(
@@ -4605,6 +4694,9 @@ export class SwarmService {
           ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
           runtime_options: {
             ...(updatedMember.model ? { model: updatedMember.model } : {}),
+            ...(updatedMember.provider === 'dsh' && updatedMember.model_provider
+              ? { model_provider: updatedMember.model_provider }
+              : {}),
             ...(updatedMember.reasoning_effort
               ? { reasoning_effort: updatedMember.reasoning_effort }
               : {}),
@@ -4879,28 +4971,44 @@ export class SwarmService {
     });
   }
 
-  private extractSessionAssistantText(sessionId: string, status: string): string {
-    if (!this.assistantOutputs) return '';
+  private readSessionAssistantOutput(
+    sessionId: string,
+    status: string,
+  ): { output: AssistantOutput; seq: number } | null {
+    if (!this.assistantOutputs) return null;
     try {
-      let output = this.assistantOutputs.read(sessionId, status, '', false);
+      const normalizedStatus = status === 'active' ? 'running' : status;
+      let output = this.assistantOutputs.read(sessionId, normalizedStatus, '', false);
       let guard = 0;
       while (output.rebuilding && guard < 16) {
-        output = this.assistantOutputs.read(sessionId, status, '', false);
+        output = this.assistantOutputs.read(sessionId, normalizedStatus, '', false);
         guard += 1;
       }
-      if (output.final_message_id) {
-        const finalMsg = output.messages.find((m) => m.id === output.final_message_id);
-        if (finalMsg?.text) return finalMsg.text;
-      }
-      const answers = output.messages.filter((m) => m.channel === 'answer' && m.text.trim());
-      if (answers.length > 0) return answers.map((m) => m.text).join('\n\n');
-      return output.messages
-        .map((m) => m.text)
-        .filter((t) => t.trim().length > 0)
-        .join('\n\n');
+      return { output, seq: this.assistantOutputs.cursor(sessionId) };
     } catch {
-      return '';
+      return null;
     }
+  }
+
+  private formatMemberSessionText(output: AssistantOutput | null): string {
+    if (!output) return '';
+    return output.messages
+      .map((m) => m.text.trim())
+      .filter((t) => t.length > 0)
+      .join('\n\n');
+  }
+
+  private extractSessionAssistantText(sessionId: string, status: string): string {
+    const projected = this.readSessionAssistantOutput(sessionId, status);
+    if (!projected) return '';
+    const { output } = projected;
+    if (output.final_message_id) {
+      const finalMsg = output.messages.find((m) => m.id === output.final_message_id);
+      if (finalMsg?.text) return finalMsg.text;
+    }
+    const answers = output.messages.filter((m) => m.channel === 'answer' && m.text.trim());
+    if (answers.length > 0) return answers.map((m) => m.text).join('\n\n');
+    return this.formatMemberSessionText(output);
   }
 
   private observedNativeExternalTool(sessionId: string): boolean {

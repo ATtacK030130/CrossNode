@@ -41,6 +41,24 @@ import {
 } from '../../contracts/src/request-outcome.ts';
 import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 
+type SwarmSyncedRuntimeOptions = {
+  model?: string | null;
+  model_provider?: string | null;
+  reasoning_effort?: string | null;
+};
+
+/** Toolbar changes the Swarm coordinator must follow, including a DSH route-only switch. */
+export function swarmRuntimeOptionsChanged(
+  previous: SwarmSyncedRuntimeOptions,
+  updated: SwarmSyncedRuntimeOptions,
+): boolean {
+  return (
+    (updated.model ?? null) !== (previous.model ?? null) ||
+    (updated.model_provider ?? null) !== (previous.model_provider ?? null) ||
+    (updated.reasoning_effort ?? null) !== (previous.reasoning_effort ?? null)
+  );
+}
+
 export async function dispatchManagementProcedure(
   backend: Backend,
   method: keyof typeof procedures,
@@ -826,8 +844,7 @@ export async function dispatchManagementProcedure(
     const refreshFreshPreparation = async (updated: Conversation) => {
       if (
         p.runtime_options !== undefined &&
-        (updated.runtime_options.model !== previous.runtime_options.model ||
-          updated.runtime_options.reasoning_effort !== previous.runtime_options.reasoning_effort)
+        swarmRuntimeOptionsChanged(previous.runtime_options, updated.runtime_options)
       ) {
         await backend.swarmService
           .syncHostConversationRuntimeOptions(p.conversation_id, updated.runtime_options)

@@ -225,3 +225,11 @@ export type {
 
 export * from './landing.ts';
 export * from './watchdog.ts';
+export {
+  SWARM_MEMBER_ERROR_ATTR_MAX_CHARS,
+  SWARM_MEMBER_ERROR_CODE_MAX_CHARS,
+  SWARM_MEMBER_ERROR_MESSAGE_MAX_CHARS,
+  formatSwarmMemberErrorSummary,
+  sanitizeSwarmMemberError,
+} from './member-error.ts';
+export type { SwarmMemberErrorSummary } from './member-error.ts';

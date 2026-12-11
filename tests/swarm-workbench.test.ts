@@ -42,7 +42,12 @@ const profile = (
   id: string,
   name: string,
   provider: string,
-  extra: { model?: string; reasoning_effort?: string; archived_at?: string | null } = {},
+  extra: {
+    model?: string;
+    model_provider?: string;
+    reasoning_effort?: string;
+    archived_at?: string | null;
+  } = {},
 ) => ({ id, name, provider, node_id: 'local', archived_at: null, ...extra });
 
 const profiles = [
@@ -913,4 +918,79 @@ test('summarizeSwarmWorkstreams produces single-source-of-truth counts across fa
       pending: 0,
     },
   );
+});
+
+test('extractSwarmSlots and mergeCallSeatsIntoSwarmInput preserve DSH model_provider overrides without leaking to non-DSH slots', () => {
+  const profiles = [
+    profile('p_dsh', 'DeepSeek', 'dsh', {
+      model: 'deepseek-reasoner',
+      model_provider: 'deepseek-official',
+      reasoning_effort: 'high',
+    }),
+    profile('p_claude', 'Claude', 'claude', {
+      model: 'sonnet',
+      reasoning_effort: 'medium',
+    }),
+  ];
+
+  // 1. Mention pill overriding DSH route + model carries model_provider; plain text keeps profile default route.
+  const overridden = extractSwarmSlots('@DeepSeek 快速排查', profiles, [
+    {
+      profileId: 'p_dsh',
+      model: 'deepseek/deepseek-v4.1-flash',
+      modelProvider: 'command-code',
+      effort: null,
+    },
+  ]);
+  assert.deepEqual(overridden.slots, [
+    {
+      agent_profile_id: 'p_dsh',
+      provider: 'dsh',
+      node_id: 'local',
+      model: 'deepseek/deepseek-v4.1-flash',
+      model_provider: 'command-code',
+      reasoning_effort: null,
+      max_instances: 1,
+      display_label: 'DeepSeek · deepseek/deepseek-v4.1-flash',
+    },
+  ]);
+
+  // 2. Distinct (model, model_provider) pairs on the same DSH profile are NOT deduplicated away.
+  const dualRoute = extractSwarmSlots('@DeepSeek 对比 @DeepSeek', profiles, [
+    {
+      profileId: 'p_dsh',
+      model: 'deepseek-chat',
+      modelProvider: 'deepseek-official',
+    },
+    {
+      profileId: 'p_dsh',
+      model: 'deepseek-chat',
+      modelProvider: 'command-code',
+    },
+  ]);
+  assert.deepEqual(
+    dualRoute.slots.map((s) => s.model_provider),
+    ['deepseek-official', 'command-code'],
+  );
+
+  // 3. Call seats merged into /swarm carry DSH modelProvider and ignore non-DSH modelProvider.
+  const merged = mergeCallSeatsIntoSwarmInput('协同分析', [], [], [
+    {
+      profile: { id: 'p_dsh', provider: 'dsh', name: 'DeepSeek' },
+      model: 'deepseek/deepseek-v4.1-flash',
+      modelProvider: 'command-code',
+      effort: 'low',
+      text: '走 command-code 路由',
+    },
+    {
+      profile: { id: 'p_claude', provider: 'claude', name: 'Claude' },
+      model: 'opus',
+      modelProvider: 'claude',
+      effort: 'high',
+      text: '审查结论',
+    },
+  ]);
+  const extracted = extractSwarmSlots(merged.text, profiles, merged.mentions);
+  assert.equal(extracted.slots[0]?.model_provider, 'command-code');
+  assert.equal('model_provider' in (extracted.slots[1] ?? {}), false);
 });

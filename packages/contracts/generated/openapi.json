@@ -8938,6 +8938,19 @@
                         }
                       ]
                     },
+                    "model_provider": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "reasoning_effort": {
                       "anyOf": [
                         {
@@ -9091,6 +9104,19 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 200
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "model_provider": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
                         },
                         {
                           "type": "null"

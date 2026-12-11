@@ -15,6 +15,12 @@ interface LoadedDrawerModule {
   memberChatProviderLabel: (provider: string) => string;
   memberChatComposerGate: (swarmStatus: string, memberState: string) => MemberChatComposerGate;
   buildMemberMessagePayload: (input: BuildMemberMessagePayloadInput) => Record<string, unknown>;
+  extractMemberSessionReply: (input: {
+    assistantOutput?: { messages: Array<{ text: string; channel?: string; status?: string }> } | null;
+    assistantText?: string | null;
+    events?: ReadonlyArray<{ kind: string; payload?: unknown }> | null;
+    sessionResult?: unknown;
+  }) => string;
   renderDrawer: (props: SwarmMemberChatDrawerProps) => string;
 }
 
@@ -36,11 +42,13 @@ function loadDrawerModule(): Promise<LoadedDrawerModule> {
               memberChatProviderLabel,
               memberChatComposerGate,
               buildMemberMessagePayload,
+              extractMemberSessionReply,
             } from ${JSON.stringify(src + '/ui-swarm-member-chat.tsx')};
             module.exports = {
               memberChatProviderLabel,
               memberChatComposerGate,
               buildMemberMessagePayload,
+              extractMemberSessionReply,
               renderDrawer: (props) => renderToStaticMarkup(<SwarmMemberChatDrawer {...props} />),
             };
           `,
@@ -318,4 +326,111 @@ test('static invariants: reuses ui-steps, invokes member_sessions & member_messa
   assert.doesNotMatch(css, /scale\(\s*0\.85\s*\)/);
   assert.match(css, /position:\s*absolute;/);
   assert.match(css, /inset:\s*0;/);
+});
+
+test('extractMemberSessionReply prefers projected assistant_output and handles ACP message.delta fallback', async () => {
+  const { extractMemberSessionReply } = await loadDrawerModule();
+
+  // Antigravity / ACP projected assistant_output across tool call boundaries
+  assert.equal(
+    extractMemberSessionReply({
+      assistantOutput: {
+        messages: [
+          { text: 'Checking files first.', channel: 'progress', status: 'complete' },
+          { text: 'All tests passed.', channel: 'answer', status: 'complete' },
+        ],
+      },
+      events: [
+        { kind: 'tool.requested', payload: { tool: 'Read files' } },
+      ],
+    }),
+    'Checking files first.\n\nAll tests passed.',
+  );
+
+  // assistantText fallback when assistantOutput is absent
+  assert.equal(
+    extractMemberSessionReply({
+      assistantText: '  Summary from server projection  ',
+      events: [],
+    }),
+    'Summary from server projection',
+  );
+
+  // ACP agent_message_chunk fallback when events include message.delta
+  assert.equal(
+    extractMemberSessionReply({
+      events: [
+        {
+          kind: 'message.delta',
+          payload: {
+            text: 'Part 1 ',
+            native: {
+              method: 'session/update',
+              params: {
+                sessionId: 'agy_1',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'Part 1 ' },
+                },
+              },
+            },
+          },
+        },
+        {
+          kind: 'message.delta',
+          payload: {
+            text: 'before tool.',
+            native: {
+              method: 'session/update',
+              params: {
+                sessionId: 'agy_1',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'before tool.' },
+                },
+              },
+            },
+          },
+        },
+        {
+          kind: 'tool.requested',
+          payload: {
+            native: {
+              method: 'session/update',
+              params: {
+                sessionId: 'agy_1',
+                update: { sessionUpdate: 'tool_call', toolCallId: 'tc_1' },
+              },
+            },
+          },
+        },
+        {
+          kind: 'message.delta',
+          payload: {
+            text: 'After tool.',
+            native: {
+              method: 'session/update',
+              params: {
+                sessionId: 'agy_1',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'After tool.' },
+                },
+              },
+            },
+          },
+        },
+      ],
+    }),
+    'Part 1 before tool.\n\nAfter tool.',
+  );
+
+  // Session result fallback when neither projection nor events contain text
+  assert.equal(
+    extractMemberSessionReply({
+      events: [],
+      sessionResult: { final_text: 'Fallback result text' },
+    }),
+    'Fallback result text',
+  );
 });

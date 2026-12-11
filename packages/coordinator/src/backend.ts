@@ -1279,6 +1279,13 @@ export class Backend {
           } else {
             delete next.model;
           }
+          if (options.model_provider !== undefined) {
+            if (options.model_provider !== null) {
+              next.model_provider = options.model_provider;
+            } else {
+              delete next.model_provider;
+            }
+          }
           if (options.reasoning_effort !== null) {
             next.reasoning_effort = options.reasoning_effort;
           } else {
