@@ -913,7 +913,7 @@ if(input.directories.length>0||input.blobs.length>0){
   const parentWireLower=wire(path.win32.resolve(parent)).toLowerCase();
   const parentPrefixLower=parentWireLower.endsWith('/')?parentWireLower:parentWireLower+'/';
   const selfPid=typeof process.pid==='number'?process.pid:-1;
-  const psCode="$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';Get-CimInstance Win32_Process | ForEach-Object { if ($_.ProcessId -ne "+selfPid+" -and $_.CommandLine) { [Console]::Out.WriteLine($_.CommandLine) } }; exit 0";
+  const psCode="[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';Get-CimInstance Win32_Process | ForEach-Object { if ($_.ProcessId -ne "+selfPid+" -and $_.CommandLine) { [Console]::Out.WriteLine($_.CommandLine) } }; exit 0";
   const r=cp.spawnSync(psPath(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(psCode,'utf16le').toString('base64')],{windowsHide:true,timeout:15000,encoding:'utf8',maxBuffer:8*1024*1024});
   if(!r.error&&r.status===0&&typeof r.stdout==='string'){
    for(const line of r.stdout.split(/\r?\n/)){
