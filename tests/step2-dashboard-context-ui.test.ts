@@ -7,8 +7,10 @@ import {
   buildContextBreakdownModel,
   CONTEXT_BREAKDOWN_CATEGORY_ORDER,
   CONTEXT_PROVIDER_NAMES,
+  contextCategoryDescription,
   contextCategoryLabel,
   formatCompactTokens,
+  formatContextShare,
   initializingContextNote,
   mergeDashboardReading,
   messagePartLabel,
@@ -243,6 +245,46 @@ test('context breakdown ordering, bilingual labels, deferred exclusion, and mess
   }
 });
 
+test('context breakdown groups used, reserve and deferred rows; deferred never claims a share', () => {
+  const cat = (id: DashboardContextBreakdown['categories'][number]['id'], tokens: number, kind: 'used' | 'free' | 'buffer' | 'deferred' = 'used') =>
+    ({ id, tokens, kind, quality: 'reported' as const });
+  const model = buildContextBreakdownModel({
+    usedTokens: 338_200,
+    windowTokens: 500_000,
+    breakdown: {
+      basis: 'native',
+      categories: [
+        cat('messages', 311_400), cat('system_tools', 8_200), cat('mcp_instructions', 380),
+        cat('autocompact_buffer', 33_000, 'buffer'), cat('free', 128_700, 'free'),
+        cat('deferred_mcp_tools', 29_100, 'deferred'),
+      ],
+    },
+  });
+  assert.deepEqual(model.usedCategories.map((c) => c.id), ['system_tools', 'mcp_instructions', 'messages']);
+  assert.deepEqual(model.reserveCategories.map((c) => c.id), ['autocompact_buffer', 'free']);
+  assert.deepEqual(model.deferredCategories.map((c) => c.id), ['deferred_mcp_tools']);
+  assert.equal(model.untilAutoCompact, 128_700, 'room before auto-compact is the free space beyond the buffer');
+  assert.ok(!model.segments.some((s) => s.category.kind === 'deferred'), 'deferred tools are not drawn in the bar');
+
+  const noBuffer = buildContextBreakdownModel({
+    usedTokens: 10, windowTokens: 100,
+    breakdown: { basis: 'estimated', categories: [cat('messages', 10), cat('free', 90, 'free')] },
+  });
+  assert.equal(noBuffer.untilAutoCompact, null, 'without a reported buffer there is no auto-compact estimate');
+
+  try {
+    setLocale('en');
+    assert.equal(formatContextShare(311_400, 500_000), '62.3%');
+    assert.equal(formatContextShare(4_400, 500_000), '0.9%');
+    assert.equal(formatContextShare(157, 500_000), '<0.1%');
+    assert.equal(formatContextShare(0, 500_000), '0.0%');
+    assert.equal(formatContextShare(10, null), null);
+    assert.match(contextCategoryDescription('deferred_mcp_tools'), /on demand/);
+  } finally {
+    setLocale('zh-CN');
+  }
+});
+
 test('summarizeDashboardCache formats normal, null, stale, and model-switched cache readings in zh and en', () => {
   try {
     setLocale('zh-CN');
@@ -308,16 +350,22 @@ test('summarizeDashboardCache formats normal, null, stale, and model-switched ca
     assert.equal(sessionOnly.displayPercent, 78);
     assert.equal(sessionOnly.compactLabel, 'Cache 78%');
 
-    // Stale reading hides status-bar pill and provides popover stale notice
+    // A previous turn's reading stays in the status-bar ring (dimmed) with a stale notice
     const staleEn = summarizeDashboardCache(makeCache({ stale: true }));
     assert.equal(staleEn.hasValue, true);
     assert.equal(staleEn.stale, true);
-    assert.equal(staleEn.showInBar, false);
+    assert.equal(staleEn.showInBar, true);
+    assert.equal(staleEn.modelChanged, false);
+    const surfaceStale = summarizeDashboardCache(makeCache(), { surfaceStale: true });
+    assert.equal(surfaceStale.stale, true);
+    assert.equal(surfaceStale.showInBar, true);
     assert.ok(staleEn.staleNote && staleEn.staleNote.includes('previous turn'));
 
     setLocale('zh-CN');
+    // A model switch never shows the earlier model's cache in the ring
     const switchedZh = summarizeDashboardCache(makeCache({ stale: false }), { modelChanged: true });
     assert.equal(switchedZh.stale, true);
+    assert.equal(switchedZh.modelChanged, true);
     assert.equal(switchedZh.showInBar, false);
     assert.ok(switchedZh.staleNote && switchedZh.staleNote.includes('切换模型'));
 
@@ -466,7 +514,15 @@ test('workbench dashboard source invariants preserve Antigravity 52s timeout, po
   assert.doesNotMatch(dashboardCss, /scale\(0\.85\)/);
   assert.doesNotMatch(breakdownCss, /scale\(0\.85\)/);
 
-  // Responsive hiding for cache pill under narrow useToolbarFit levels
-  assert.match(dashboardCss, /\.dashboard-usage-cache/);
-  assert.match(dashboardCss, /\[data-fit='2'\].*\.dashboard-usage-cache/);
+  // The status-bar ring shows context usage; the prompt-cache hit rate is in the expanded panel
+  assert.match(dashboardTsx, /function ContextRing\(/);
+  assert.doesNotMatch(dashboardTsx, /CacheRing/);
+  assert.match(dashboardTsx, /<DashboardCacheSection derived=\{derived\} showEmpty \/>/);
+  assert.doesNotMatch(dashboardTsx, /DashboardContextSection/);
+  assert.doesNotMatch(dashboardCss, /\.dashboard-usage-cache/);
+  assert.match(dashboardCss, /\.dashboard-context-ring\[data-level='full'\]/);
+  // Empty readings leave a quiet track, never a dash glyph
+  assert.doesNotMatch(dashboardTsx, /d="M9 12h6"/);
+  // Every provider (not only Antigravity) collapses to icons until its first reading
+  assert.match(sectionsTsx, /const compactEmpty = !hasContextBarReading && !hasSpeedBarReading && !hasUrgentQuotaAlert;/);
 });

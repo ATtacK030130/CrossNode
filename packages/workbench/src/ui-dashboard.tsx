@@ -3,9 +3,13 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from 'react-dom';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { read, toApiError } from './lib-api.ts';
-import { createStore, useEventCallback, useStoreSelector } from './lib-store.ts';
+import { useEventCallback } from './lib-store.ts';
+import {
+  publishActiveDashboardKey,
+  rememberDashboardReading,
+  retainedDashboardReading,
+} from './lib-dashboard-share.ts';
 import { useFeature } from './lib-caps.ts';
-import { quotaLevel } from './lib-quota-presentation.ts';
 import { MascotBadge } from './ui-dashboard-speed.tsx';
 import {
   dashboardQuotaScopeChanged,
@@ -18,7 +22,6 @@ import {
 } from './lib-dashboard-reading.ts';
 import {
   DashboardCacheSection,
-  DashboardContextSection,
   DashboardQuotaSection,
   DashboardSpeedSection,
   initializingContextNote,
@@ -60,59 +63,7 @@ type QuotaReading = {
   error?: string;
 };
 
-// Switching conversations or team members must not replace another scope's last sample.
-// Keep a small in-memory history; nothing is persisted or shared across scopes.
-const retainedReadings = new Map<string, DashboardReading>();
-const dashboardSnapshots = createStore<Record<string, DashboardReading>>({});
-const MAX_SHARED_SNAPSHOTS = 64;
-
-function rememberReading(key: string, data: DashboardReading) {
-  retainedReadings.delete(key);
-  retainedReadings.set(key, data);
-  if (retainedReadings.size > 128) retainedReadings.delete(retainedReadings.keys().next().value!);
-  const current = dashboardSnapshots.get();
-  const kept = Object.keys(current).filter((existing) => existing !== key);
-  const start = Math.max(0, kept.length - (MAX_SHARED_SNAPSHOTS - 1));
-  const next: Record<string, DashboardReading> = {};
-  for (let i = start; i < kept.length; i += 1) {
-    const existingKey = kept[i]!;
-    next[existingKey] = current[existingKey]!;
-  }
-  next[key] = data;
-  dashboardSnapshots.set(next);
-}
-
-/** Canonical request key shared between SessionDashboard and right-sidebar Overview. */
-export function dashboardRequestKeyFor(input: {
-  projectId: string;
-  conversationId?: string | null;
-  teamConversationId?: string | null;
-  sessionId?: string | null;
-  agentProfileId?: string | null;
-}): string | null {
-  if (!input.projectId) return null;
-  const params: DashboardRequest | null = input.conversationId
-    ? { project_id: input.projectId, conversation_id: input.conversationId }
-    : input.teamConversationId
-      ? {
-          project_id: input.projectId,
-          team_conversation_id: input.teamConversationId,
-          ...(input.agentProfileId ? { agent_profile_id: input.agentProfileId } : {}),
-        }
-      : input.sessionId
-        ? { project_id: input.projectId, session_id: input.sessionId }
-        : null;
-  return params ? JSON.stringify(params) : null;
-}
-
-/** Subscribes to live readings published by SessionDashboard without opening a duplicate poller. */
-export function useSharedDashboardSnapshot(requestKey: string | null): DashboardReading | undefined {
-  const live = useStoreSelector(dashboardSnapshots, (snapshots) =>
-    requestKey ? snapshots[requestKey] : undefined,
-  );
-  if (live) return live;
-  return requestKey ? retainedReadings.get(requestKey) : undefined;
-}
+export { dashboardRequestKeyFor, useSharedDashboardSnapshot } from './lib-dashboard-share.ts';
 
 export type ContextMeterSummary = {
   percent: number | null;
@@ -280,6 +231,10 @@ function DashboardSurface({
   activeScope.current = { key: requestKey, active: visible && onScreen };
 
   useEffect(() => {
+    publishActiveDashboardKey({ projectId, conversationId, teamConversationId }, requestKey);
+  }, [projectId, conversationId, teamConversationId, requestKey]);
+
+  useEffect(() => {
     const visibility = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', visibility);
     const observer = new IntersectionObserver((entries) =>
@@ -323,7 +278,7 @@ function DashboardSurface({
       return;
     }
     if (latestSnapshot.current?.key !== requestKey) {
-      const previous = retainedReadings.get(requestKey);
+      const previous = retainedDashboardReading(requestKey);
       const retained = previous ? staleDashboardReading(previous) : undefined;
       latestSnapshot.current = retained ? { key: requestKey, data: retained } : null;
       if (retained) setReading({ key: requestKey, data: retained, loading: false });
@@ -403,7 +358,7 @@ function DashboardSurface({
           receivedData = { ...receivedData, quota: receivedQuota };
           lastSnapshot = receivedData;
           latestSnapshot.current = { key: requestKey, data: receivedData };
-          rememberReading(requestKey, receivedData);
+          rememberDashboardReading(requestKey, receivedData);
           setReading({ key: requestKey, data: receivedData, loading: false });
           setQuotaReading((previous) =>
             previous.key === requestKey &&
@@ -448,7 +403,7 @@ function DashboardSurface({
     };
   }, [requestKey, visible, onScreen, active]);
 
-  const retained = retainedReadings.get(requestKey);
+  const retained = retainedDashboardReading(requestKey);
   const current =
     reading.key === requestKey
       ? reading
@@ -476,10 +431,6 @@ function DashboardSurface({
   const {
     effectiveProvider,
     isAntigravity,
-    contextPercent,
-    contextStale,
-    contextCompactText,
-    hasContextBarReading,
     previousSpeed,
     speedCompact,
     recentSpeedDetail,
@@ -494,10 +445,20 @@ function DashboardSurface({
     quotaBusy,
     quotaCompactFallback,
     quotaAlertLevel,
-    cacheSummary,
     compactEmpty,
     usageLabel,
+    contextPercent,
+    contextLevel,
+    contextStale,
+    contextCompactText,
+    contextTokenText,
+    contextNote,
+    hasContextBarReading,
   } = derived;
+  // The ring is context usage; the prompt-cache hit rate lives in the expanded panel.
+  const contextTitle = hasContextBarReading
+    ? [tr('上下文占用', 'Context usage'), contextTokenText, contextNote].filter(Boolean).join('\n')
+    : tr('上下文占用：完成一轮后显示', 'Context usage: shows after the first completed turn');
 
   const [springExpanding, setSpringExpanding] = useState(false);
   const expandTracker = useRef({
@@ -608,7 +569,7 @@ function DashboardSurface({
       );
       if (previousData)
         latestSnapshot.current = { key, data: { ...previousData, quota: receivedQuota } };
-      if (latestSnapshot.current?.key === key) rememberReading(key, latestSnapshot.current.data);
+      if (latestSnapshot.current?.key === key) rememberDashboardReading(key, latestSnapshot.current.data);
       setQuotaReading({ key, busy: false, quota: receivedQuota });
     } catch (error) {
       if (!isCurrent()) return;
@@ -662,7 +623,7 @@ function DashboardSurface({
           latestQuota.current?.key === key ? latestQuota.current.quota : merged.quota;
         merged = { ...merged, quota: receivedQuota };
         latestSnapshot.current = { key, data: merged };
-        rememberReading(key, merged);
+        rememberDashboardReading(key, merged);
         setReading({ key, data: merged, loading: false });
         if (merged.quota.refreshing) reschedulePollRef.current?.();
       })
@@ -785,8 +746,8 @@ function DashboardSurface({
           trigger={
             compactEmpty ? (
               <>
-                <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
-                  <ContextRing percent={null} stale={contextStale} minimal />
+                <span className="dashboard-compact-context" title={contextTitle}>
+                  <ContextRing percent={null} level="unknown" />
                 </span>
                 <span className="dashboard-usage-speed" data-empty="true">
                   <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
@@ -794,18 +755,14 @@ function DashboardSurface({
               </>
             ) : (
               <>
-                <span className="dashboard-compact-context" title={tr('上下文', 'Context')}>
-                  <ContextRing
-                    percent={contextPercent}
-                    stale={contextStale}
-                    minimal={isAntigravity}
-                  />
-                  {(!isAntigravity || hasContextBarReading) && (
-                    <span
-                      className="dashboard-usage-percent"
-                      data-empty={contextPercent === null ? 'true' : undefined}
-                      data-stale={contextStale ? 'true' : undefined}
-                    >
+                <span
+                  className="dashboard-compact-context"
+                  title={contextTitle}
+                  data-stale={hasContextBarReading && contextStale ? 'true' : undefined}
+                >
+                  <ContextRing percent={contextPercent} level={contextLevel} />
+                  {hasContextBarReading && (
+                    <span className="dashboard-usage-percent dashboard-context-percent" data-level={contextLevel}>
                       {contextCompactText}
                     </span>
                   )}
@@ -850,18 +807,6 @@ function DashboardSurface({
                     aria-hidden="true"
                   />
                 )}
-                {cacheSummary.showInBar && (
-                  <>
-                    <span className="dashboard-usage-sep" data-after="cache" aria-hidden="true" />
-                    <span
-                      className="dashboard-usage-cache"
-                      data-level={cacheSummary.level}
-                      title={cacheSummary.tooltip}
-                    >
-                      {cacheSummary.compactLabel}
-                    </span>
-                  </>
-                )}
                 <span className="dashboard-usage-sep" data-after="quota" aria-hidden="true" />
                 <span
                   className="dashboard-usage-speed"
@@ -884,7 +829,7 @@ function DashboardSurface({
           {() => (
             <div className="dashboard-usage-panel">
               <div className="dashboard-panel-body">
-                <DashboardContextSection derived={derived} />
+                <DashboardCacheSection derived={derived} showEmpty />
                 {showQuota && (
                   <DashboardQuotaSection
                     derived={derived}
@@ -894,7 +839,6 @@ function DashboardSurface({
                     }}
                   />
                 )}
-                <DashboardCacheSection derived={derived} />
                 <DashboardSpeedSection derived={derived} />
               </div>
             </div>
@@ -905,27 +849,29 @@ function DashboardSurface({
   );
 }
 
+/**
+ * Context window usage: the filled arc is the share of the window in use, so a fuller ring
+ * means less room left; it turns saffron when high and brick when nearly full. Without a
+ * reading only the quiet track remains, never a dash.
+ */
 function ContextRing({
   percent,
-  stale,
-  minimal = false,
+  level,
 }: {
   percent: number | null;
-  stale?: boolean;
-  minimal?: boolean;
+  level: string;
 }) {
   return (
     <svg
-      className="dashboard-ring"
+      className="dashboard-ring dashboard-context-ring"
       width="19"
       height="19"
       viewBox="0 0 24 24"
       aria-hidden="true"
-      data-level={percent === null ? 'unknown' : quotaLevel(percent)}
-      data-stale={stale ? 'true' : undefined}
+      data-level={percent === null ? 'unknown' : level}
     >
       <circle className="dashboard-ring-track" cx="12" cy="12" r="8.5" />
-      {percent !== null ? (
+      {percent !== null && percent > 0 ? (
         <circle
           className="dashboard-ring-value"
           cx="12"
@@ -935,9 +881,7 @@ function ContextRing({
           strokeDasharray={`${Math.max(0, Math.min(100, percent))} 100`}
           transform="rotate(-90 12 12)"
         />
-      ) : minimal ? null : (
-        <path d="M9 12h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      )}
+      ) : null}
     </svg>
   );
 }

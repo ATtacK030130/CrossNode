@@ -227,9 +227,7 @@ export function useDashboardDerived(
       ? recentCalls.reduce((sum, sample) => sum + sample.output_tokens, 0) / recentSeconds
       : null;
   const barSpeed = recentWeightedSpeed ?? latestSpeed;
-  const speedEstimate =
-    isCodex && (speed?.quality === 'estimated' || speedSamples.length > 0) ? '≈' : '';
-  const formatSpeed = (value: number) => speedEstimate + formatDashboardNumber(value);
+  const formatSpeed = (value: number) => formatDashboardNumber(value);
   const speedCompact = barSpeed !== null ? `${formatSpeed(barSpeed)} tok/s` : '—';
   const speedTitle =
     speedSamples.length && !(isCodex && previousSpeed)
@@ -246,16 +244,16 @@ export function useDashboardDerived(
   const speedDetail =
     isCodex && latestSpeed !== null && finite(latestTokens) && finite(latestSeconds)
       ? tr(
-          '可测文本输出 {0} tok ÷ 计速时长 {1} s',
-          '{0} measured text tokens over {1} s',
+          '可测输出 {0} tok ÷ 生成时长 {1} s',
+          '{0} measured output tokens over {1} s',
           { 0: formatDashboardNumber(latestTokens, 0), 1: formatDashboardNumber(latestSeconds, 3) },
         )
       : undefined;
   const recentSpeedDetail =
     isCodex && recentWeightedSpeed !== null
       ? tr(
-          '最近 {0} 次可测调用的非推理文本输出总量 ÷ 对应计速总时长',
-          'Non-reasoning text output divided by measured time over the last {0} calls',
+          '最近 {0} 次可测调用的非推理输出（文字与工具参数）总量 ÷ 对应生成总时长',
+          'Non-reasoning output (text and tool arguments) divided by generation time over the last {0} calls',
           { 0: recentCalls.length },
         )
       : speedDetail;
@@ -295,15 +293,16 @@ export function useDashboardDerived(
     surfaceStale: stale,
   });
 
+  const contextSpoken =
+    contextCompactText && contextCompactText !== '—' ? contextCompactText : tr('暂无读数', 'no reading yet');
   const usageLabel = [
     tr('会话用量', 'Conversation usage'),
-    `${tr('上下文', 'Context')} ${contextCompactText}`,
+    `${tr('上下文', 'Context')} ${contextSpoken}`,
     ...(quotaCompactFallback
       ? [quotaCompactFallback]
       : quotaSegments.map((segment) =>
           [segment.spoken, segment.reset].filter(Boolean).join(' · '),
         )),
-    ...(cacheSummary.showInBar ? [cacheSummary.compactLabel] : []),
     `${tr('输出速度', 'Output speed')} ${speedCompact}`,
   ]
     .filter((part): part is string => !!part)
@@ -330,8 +329,9 @@ export function useDashboardDerived(
     : quotaSegments.some((segment) => segment.level === 'high')
       ? 'high'
       : undefined;
-  const compactEmpty =
-    isAntigravity && !hasContextBarReading && !hasSpeedBarReading && !hasUrgentQuotaAlert;
+  // Every provider collapses to quiet icons until the conversation produces its first real
+  // reading (context or speed), unless an urgent quota/auth warning needs attention.
+  const compactEmpty = !hasContextBarReading && !hasSpeedBarReading && !hasUrgentQuotaAlert;
 
   const speedRelative = clawdRelativeSpeed(speedSamples);
   const clawd = {
@@ -402,10 +402,11 @@ export type DashboardDerived = ReturnType<typeof useDashboardDerived>;
 
 export interface DashboardContextSectionProps {
   derived: DashboardDerived;
+  variant?: 'popover' | 'sidebar';
 }
 
 /** Context section: segmented breakdown when available, or classic compact progress row otherwise. */
-export function DashboardContextSection({ derived }: DashboardContextSectionProps) {
+export function DashboardContextSection({ derived, variant = 'popover' }: DashboardContextSectionProps) {
   const {
     context,
     contextPercent,
@@ -422,7 +423,7 @@ export function DashboardContextSection({ derived }: DashboardContextSectionProp
       {hasBreakdown ? (
         <>
           <ContextBreakdownPanel
-            variant="popover"
+            variant={variant}
             breakdown={context?.breakdown ?? null}
             usedTokens={context?.used_tokens ?? null}
             windowTokens={context?.window_tokens ?? null}
@@ -581,13 +582,35 @@ export function DashboardQuotaSection({
 
 export interface DashboardCacheSectionProps {
   derived: DashboardDerived;
+  /** Explain an empty reading instead of omitting the section (status-bar popover). */
+  showEmpty?: boolean;
 }
 
 /** Prompt-cache hit rate for the latest turn and current continuous native context. */
-export function DashboardCacheSection({ derived }: DashboardCacheSectionProps) {
+export function DashboardCacheSection({ derived, showEmpty = false }: DashboardCacheSectionProps) {
   const { cacheSummary } = derived;
   const reading = cacheSummary.reading;
-  if (!cacheSummary.hasValue || !reading) return null;
+  if (!cacheSummary.hasValue || !reading) {
+    if (!showEmpty) return null;
+    return (
+      <section
+        className="dashboard-section dashboard-cache-section"
+        aria-label={tr('提示词缓存命中率', 'Prompt cache hit rate')}
+      >
+        <div className="dashboard-section-head">
+          <h4>{tr('缓存命中率', 'Prompt cache')}</h4>
+        </div>
+        <p className="dashboard-note" role="status">
+          {cacheSummary.modelChanged
+            ? tr(
+                '已切换模型，新模型首轮需要重新建立缓存，完成后显示',
+                'Model switched; the new model rebuilds its cache on the first turn',
+              )
+            : tr('完成一轮对话后显示缓存命中率', 'Shows after the first completed turn')}
+        </p>
+      </section>
+    );
+  }
 
   const rows: Array<{
     id: string;

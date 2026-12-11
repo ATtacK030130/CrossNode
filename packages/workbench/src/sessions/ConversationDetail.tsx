@@ -2360,6 +2360,20 @@ export function ConversationDetail({
       : false;
   const registerOverviewHost = browserTools?.registerOverviewHost;
   const openOverviewWorktreeDialog = useCallback(() => setWorktreeDialogOpen(true), []);
+  // The sidebar's compact button runs the same /compact command the composer offers.
+  const overviewCompactRunRef = useRef<(() => unknown) | null>(null);
+  const [overviewCompactState, setOverviewCompactState] = useState<OverviewCompactState>({
+    available: false,
+    disabled: true,
+  });
+  const runOverviewCompact = useCallback(() => overviewCompactRunRef.current?.(), []);
+  const overviewCompact = useMemo(
+    () =>
+      overviewCompactState.available
+        ? { disabled: overviewCompactState.disabled, run: runOverviewCompact }
+        : null,
+    [overviewCompactState, runOverviewCompact],
+  );
   const overviewPermMode = currentConversation
     ? permissionModeOf(currentConversation.settings.authorization)
     : 'default';
@@ -2389,6 +2403,8 @@ export function ConversationDetail({
   const overviewProfileId = currentConversation?.agent_profile_id ?? null;
   const overviewExtIds = currentConversation?.settings.extension_ids;
   const overviewDisabledExtIds = currentConversation?.settings.disabled_extension_ids;
+  // A new conversation keeps the sidebar closed until the first message goes out.
+  const overviewStarted = Boolean(currentConversation?.last_session_id || turns.length > 0 || pendingSend);
   useEffect(() => {
     if (!registerOverviewHost) return;
     registerOverviewHost({
@@ -2407,6 +2423,8 @@ export function ConversationDetail({
       readOnlyReason: overviewReadOnlyReason,
       refreshKey: overviewRefreshKey,
       onOpenWorktreeDialog: boundCheckoutId ? openOverviewWorktreeDialog : undefined,
+      compact: overviewCompact,
+      started: overviewStarted,
     });
     return () => registerOverviewHost(null);
   }, [
@@ -2426,6 +2444,8 @@ export function ConversationDetail({
     overviewReadOnlyReason,
     overviewRefreshKey,
     openOverviewWorktreeDialog,
+    overviewCompact,
+    overviewStarted,
   ]);
   const turnNavItems = useMemo<TurnNavItem[]>(() => {
     void chatLocale;
@@ -4471,7 +4491,12 @@ export function ConversationDetail({
             nativeCapabilities={nativeControls.data}
             active={active}
             blocked={!!editBlockReason}
-            onContext={() => setContextRequest((value) => value + 1)}
+            onContext={() =>
+              // Context lives in the Overview sidebar; without one, show the usage popover.
+              browserTools?.hasOverview
+                ? browserTools.openOverview('context')
+                : setContextRequest((value) => value + 1)
+            }
             onDiff={
               browserTools
                 ? () =>
@@ -4852,6 +4877,12 @@ export function ConversationDetail({
                 </div>
               ) : null;
               return (
+                <>
+                <OverviewCompactBridge
+                  command={controls.slashCommands.find((command) => command.name === 'compact')}
+                  runRef={overviewCompactRunRef}
+                  onState={setOverviewCompactState}
+                />
                 <ChatComposer
                   key={
                     messageScope +
@@ -5314,6 +5345,7 @@ export function ConversationDetail({
                   </>
                 }
               />
+                </>
             );
             }}
           </ConversationControls>

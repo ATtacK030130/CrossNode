@@ -235,7 +235,13 @@ export function formatCompactTokens(
 
 export interface DashboardCacheSummary {
   hasValue: boolean;
+  /**
+   * The status-bar ring shows a number. A previous turn's reading stays visible
+   * (dimmed via `stale`) so the bar never blinks between turns; only a model
+   * switch or a missing reading leaves the ring empty.
+   */
   showInBar: boolean;
+  modelChanged: boolean;
   lastTurnPercent: number | null;
   sessionPercent: number | null;
   displayPercent: number | null;
@@ -261,8 +267,10 @@ export function summarizeDashboardCache(
     : null;
   const displayPercent = lastTurnPercent ?? sessionPercent;
   const hasValue = displayPercent !== null;
-  const stale = Boolean(cache?.stale || opts?.surfaceStale || opts?.modelChanged);
-  const showInBar = Boolean(hasValue && !stale);
+  const modelChanged = Boolean(opts?.modelChanged);
+  const stale = Boolean(cache?.stale || opts?.surfaceStale || modelChanged);
+  // The earlier model's cache says nothing about the next one, so it is never shown.
+  const showInBar = Boolean(hasValue && !modelChanged);
   const compactText = hasValue ? `${formatDashboardNumber(displayPercent, 0, locale)}%` : '—';
   const compactLabel = hasValue ? tr(`缓存 ${compactText}`, `Cache ${compactText}`) : '';
   const level: DashboardCacheSummary['level'] =
@@ -305,6 +313,7 @@ export function summarizeDashboardCache(
   return {
     hasValue,
     showInBar,
+    modelChanged,
     lastTurnPercent,
     sessionPercent,
     displayPercent,
@@ -474,6 +483,50 @@ export function contextCategoryLabel(id: DashboardContextCategoryId): string {
   }
 }
 
+/** One-line explanation shown when hovering a category label. */
+export function contextCategoryDescription(id: DashboardContextCategoryId): string {
+  switch (id) {
+    case 'system_prompt':
+      return tr('每轮都会带上的基础指令', 'Base instructions sent with every turn');
+    case 'system_tools':
+      return tr('内置工具（读写文件、执行命令等）的定义', 'Definitions of built-in tools such as file edits and commands');
+    case 'mcp_tools':
+      return tr('已加载的 MCP 工具定义', 'Definitions of loaded MCP tools');
+    case 'mcp_instructions':
+      return tr('MCP 服务附带的使用说明', 'Usage notes provided by MCP servers');
+    case 'skills':
+      return tr('已加载技能的说明', 'Descriptions of loaded skills');
+    case 'memory':
+      return tr('记忆文件的内容', 'Contents of memory files');
+    case 'messages':
+      return tr('对话里的消息、回复和工具往返', 'Messages, replies and tool round-trips');
+    case 'autocompact_buffer':
+      return tr('为自动压缩预留的空间，用到这里会触发压缩', 'Reserved for auto-compact; reaching it triggers compaction');
+    case 'free':
+      return tr('还能继续使用的空间', 'Space still available');
+    case 'deferred_mcp_tools':
+    case 'deferred_system_tools':
+      return tr('按需加载，用到时才进入上下文，目前不占用', 'Loaded on demand; not in the context until used');
+    default:
+      return tr('未归类的部分', 'Uncategorized');
+  }
+}
+
+/**
+ * Share of the window with one decimal, like "62.3%". Tiny but non-zero shares read "<0.1%"
+ * rather than a misleading "0.0%". Deferred items are not in the context, so they have none.
+ */
+export function formatContextShare(
+  tokens: number,
+  denominator: number | null,
+  locale: Locale = getLocale(),
+): string | null {
+  if (!denominator || denominator <= 0 || !validDashboardNumber(tokens)) return null;
+  const share = Math.max(0, Math.min(100, (tokens / denominator) * 100));
+  if (tokens > 0 && share < 0.05) return '<0.1%';
+  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(share)}%`;
+}
+
 export function messagePartLabel(id: ContextMessagePartId): string {
   switch (id) {
     case 'user':
@@ -511,6 +564,14 @@ export interface ContextBreakdownModel {
   messageParts: Array<{ id: ContextMessagePartId; tokens: number; label: string }>;
   messageMixSegments: ContextMessageMixSegment[];
   hasDetails: boolean;
+  /** Categories occupying the window, in display order. */
+  usedCategories: DashboardContextCategory[];
+  /** Auto-compact buffer and free space. */
+  reserveCategories: DashboardContextCategory[];
+  /** Loaded on demand; listed but never counted against the window. */
+  deferredCategories: DashboardContextCategory[];
+  /** Tokens left before auto-compact triggers, when the provider reports its buffer. */
+  untilAutoCompact: number | null;
 }
 
 /** Pure view-model builder for context breakdown bars, category rows, and message mix strips. */
@@ -597,6 +658,18 @@ export function buildContextBreakdownModel(input: {
         messageParts.length > 0),
   );
 
+  const usedCategories = categories.filter((category) => category.kind === 'used');
+  const reserveCategories = categories.filter(
+    (category) => category.kind === 'buffer' || category.kind === 'free',
+  );
+  const deferredCategories = categories.filter((category) => category.kind === 'deferred');
+  const buffer = categories.find((category) => category.kind === 'buffer');
+  const free = categories.find((category) => category.kind === 'free');
+  const untilAutoCompact =
+    buffer && validDashboardNumber(buffer.tokens) && buffer.tokens > 0 && free && validDashboardNumber(free.tokens)
+      ? Math.max(0, Math.round(free.tokens))
+      : null;
+
   return {
     categories,
     used,
@@ -607,5 +680,9 @@ export function buildContextBreakdownModel(input: {
     messageParts,
     messageMixSegments,
     hasDetails,
+    usedCategories,
+    reserveCategories,
+    deferredCategories,
+    untilAutoCompact,
   };
 }

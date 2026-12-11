@@ -1,11 +1,16 @@
-import { Fragment, useMemo, useState } from 'react';
-import type { DashboardContextBreakdown } from '../../contracts/src/dashboard.ts';
+import { useMemo, useState, type ReactNode } from 'react';
+import type {
+  DashboardContextBreakdown,
+  DashboardContextCategory,
+} from '../../contracts/src/dashboard.ts';
 import { t, useLocale } from './lib-i18n.ts';
 import {
   buildContextBreakdownModel,
   CONTEXT_BREAKDOWN_CATEGORY_ORDER,
+  contextCategoryDescription,
   contextCategoryLabel,
   formatCompactTokens,
+  formatContextShare,
   messagePartLabel,
   orderContextBreakdownCategories,
   type ContextBreakdownModel,
@@ -36,12 +41,22 @@ export interface ContextBreakdownPanelProps {
   usedTokens?: number | null;
   windowTokens?: number | null;
   stale?: boolean;
-  defaultExpanded?: boolean;
+  /** Rendered under the table, e.g. tokens until auto-compact and a compact action. */
+  footer?: (model: ContextBreakdownModel) => ReactNode;
 }
 
+type DetailGroup = {
+  id: string;
+  label: string;
+  count: string;
+  items: Array<{ key: string; name: string; tokens: number }>;
+  note?: string;
+};
+
 /**
- * Segmented context breakdown bar and category table shared across all 7 providers.
- * Every category keeps its native/estimated provenance honestly without fabricating totals.
+ * Context window breakdown shared by all 7 providers: what occupies the window, what is held
+ * in reserve, what is loaded only on demand, and per-item details. Estimated categories stay
+ * labelled as such; deferred items never claim a share of the window.
  */
 export function ContextBreakdownPanel({
   variant = 'popover',
@@ -49,11 +64,11 @@ export function ContextBreakdownPanel({
   usedTokens = null,
   windowTokens = null,
   stale = false,
-  defaultExpanded = true,
+  footer,
 }: ContextBreakdownPanelProps) {
   const locale = useLocale();
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const [openDetail, setOpenDetail] = useState<string | null>(null);
 
   const model = useMemo(
     () => buildContextBreakdownModel({ breakdown, usedTokens, windowTokens }),
@@ -68,20 +83,166 @@ export function ContextBreakdownPanel({
     allEstimated,
     messageParts,
     messageMixSegments,
-    hasDetails,
+    usedCategories,
+    reserveCategories,
+    deferredCategories,
   } = model;
 
+  // Largest first, like the bar reads left to right; reserve segments stay at the end.
+  const byTokens = (a: { tokens: number }, b: { tokens: number }) => b.tokens - a.tokens;
+  const sortedUsed = [...usedCategories].sort(byTokens);
+  const sortedSegments = [
+    ...segments
+      .filter((segment) => segment.category.kind === 'used')
+      .sort((a, b) => byTokens(a.category, b.category)),
+    ...segments.filter((segment) => segment.category.kind !== 'used'),
+  ];
+
   const details = breakdown?.details;
-  const messageMix = messageParts
-    .map((part) => `${part.label} ${formatCompactTokens(part.tokens, locale)}`)
-    .join(' · ');
-  const messageRowTitle = messageMix
-    ? t(`消息构成：${messageMix}`, `Message mix: ${messageMix}`)
-    : undefined;
-  const messageMixLabel = messageMix
-    ? t(`消息构成：${messageMix}`, `Message mix: ${messageMix}`)
-    : t('消息构成未上报。', 'Message mix not reported.');
+  const estimated = Boolean(breakdown && (allEstimated || breakdown.basis !== 'native'));
   const showMessageMix = messageMixSegments.length > 0 && messageParts.length > 0;
+  const messageTotal = messageParts.reduce((sum, part) => sum + part.tokens, 0);
+
+  const detailGroups: DetailGroup[] = [];
+  const activeTools = (details?.mcp_tools ?? []).filter((tool) => !tool.deferred);
+  const deferredTools = (details?.mcp_tools ?? []).filter((tool) => tool.deferred);
+  if (activeTools.length)
+    detailGroups.push({
+      id: 'mcp_tools',
+      label: t('MCP 工具', 'MCP tools'),
+      count: String(activeTools.length),
+      items: [...activeTools].sort(byTokens).map((tool) => ({
+        key: `${tool.server}:${tool.name}`,
+        name: `${tool.server} · ${tool.name}`,
+        tokens: tool.tokens,
+      })),
+    });
+  if (deferredTools.length)
+    detailGroups.push({
+      id: 'deferred_mcp_tools',
+      label: t('延迟 MCP 工具', 'Deferred MCP tools'),
+      count: String(deferredTools.length),
+      items: [...deferredTools].sort(byTokens).map((tool) => ({
+        key: `${tool.server}:${tool.name}`,
+        name: `${tool.server} · ${tool.name}`,
+        tokens: tool.tokens,
+      })),
+    });
+  if (details?.memory_files?.length)
+    detailGroups.push({
+      id: 'memory_files',
+      label: t('记忆文件', 'Memory files'),
+      count: String(details.memory_files.length),
+      items: [...details.memory_files].sort(byTokens).map((file) => ({
+        key: file.path,
+        name: file.path,
+        tokens: file.tokens,
+      })),
+    });
+  if (details?.skills)
+    detailGroups.push({
+      id: 'skills',
+      label: t('技能', 'Skills'),
+      count: `${details.skills.included} / ${details.skills.total}`,
+      items: [],
+      note: t(
+        `已加载 ${details.skills.included} / ${details.skills.total} 个 · ${formatCompactTokens(details.skills.tokens, locale)}`,
+        `${details.skills.included} of ${details.skills.total} loaded · ${formatCompactTokens(details.skills.tokens, locale)}`,
+      ),
+    });
+
+  // Deferred items are not in the window, so their share column stays empty (no dash).
+  const share = (category: DashboardContextCategory) =>
+    category.kind === 'deferred'
+      ? ''
+      : (formatContextShare(category.tokens, denominator, locale) ?? '');
+
+  const row = (category: DashboardContextCategory) => {
+    const expandable = category.id === 'messages' && showMessageMix;
+    const cells = (
+      <>
+        <i
+          className="ctx-swatch"
+          data-id={category.id}
+          data-kind={category.kind}
+          aria-hidden="true"
+        />
+        <span className="ctx-row-label">
+          <span className="ctx-row-name" title={contextCategoryDescription(category.id)}>
+            {contextCategoryLabel(category.id)}
+          </span>
+          {!allEstimated && category.quality === 'estimated' ? (
+            <span
+              className="ctx-row-quality"
+              title={t('该项为估算值。', 'This value is estimated.')}
+            >
+              {t('估算', 'Est.')}
+            </span>
+          ) : null}
+          {expandable ? <Icon name="chev" size={11} className="ctx-row-chev" /> : null}
+        </span>
+        <span className="ctx-row-tokens">{formatCompactTokens(category.tokens, locale)}</span>
+        <span className="ctx-row-share">{share(category)}</span>
+      </>
+    );
+    if (!expandable)
+      return (
+        <li key={category.id} className="ctx-row" data-id={category.id} data-kind={category.kind}>
+          {cells}
+        </li>
+      );
+    return (
+      <li key={category.id} className="ctx-row-group">
+        <button
+          type="button"
+          className="ctx-row ctx-row-toggle"
+          data-id={category.id}
+          data-kind={category.kind}
+          aria-expanded={messagesOpen}
+          onClick={() => setMessagesOpen((open) => !open)}
+        >
+          {cells}
+        </button>
+        <SmoothHeight>
+          {messagesOpen ? (
+            <div className="ctx-mix-panel">
+              <span className="ctx-mix" role="img" aria-label={t('消息构成', 'Message mix')}>
+                {messageMixSegments.map((part) => (
+                  <span
+                    key={part.id}
+                    className="ctx-mix-seg"
+                    data-id={part.id}
+                    data-zero={part.tokens > 0 ? undefined : '1'}
+                    style={{ width: `${part.width.toFixed(2)}%` }}
+                  />
+                ))}
+              </span>
+              <ul className="ctx-list ctx-sublist">
+                {messageParts.map((part) => (
+                  <li key={part.id} className="ctx-row" data-part={part.id}>
+                    <i
+                      className="ctx-swatch ctx-swatch-part"
+                      data-part={part.id}
+                      aria-hidden="true"
+                    />
+                    <span className="ctx-row-label">
+                      <span className="ctx-row-name">{part.label}</span>
+                    </span>
+                    <span className="ctx-row-tokens">
+                      {formatCompactTokens(part.tokens, locale)}
+                    </span>
+                    <span className="ctx-row-share" title={t('占消息的比例', 'Share of messages')}>
+                      {formatContextShare(part.tokens, messageTotal, locale) ?? ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </SmoothHeight>
+      </li>
+    );
+  };
 
   return (
     <div
@@ -90,45 +251,31 @@ export function ContextBreakdownPanel({
       data-stale={stale ? 'true' : undefined}
       aria-label={t('上下文占用构成', 'Context usage breakdown')}
     >
-      <header className="ctx-head">
-        <span className="ctx-pct" data-over={percent !== null && percent >= 90 ? '1' : undefined}>
-          {percent === null ? '—' : `${percent}%`}
-        </span>
+      <header
+        className="ctx-head"
+        title={
+          estimated
+            ? t(
+                '分类由 Crossnode 估算，总量以 Provider 上报为准。',
+                'Categories are estimated by Crossnode; the total follows the provider report.',
+              )
+            : breakdown
+              ? t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
+              : undefined
+        }
+      >
+        {percent !== null ? (
+          <span className="ctx-pct" data-over={percent >= 90 ? '1' : undefined}>
+            {`${percent}%`}
+            <span className="ctx-pct-label">{t('已用', 'used')}</span>
+          </span>
+        ) : null}
+        {estimated ? <span className="ctx-basis">{t('估算', 'Estimated')}</span> : null}
         <span className="ctx-used">
           {used === null
             ? t('用量未上报', 'Usage not reported')
             : `${formatCompactTokens(used, locale)}${denominator === null ? '' : ` / ${formatCompactTokens(denominator, locale)}`}`}
         </span>
-        {breakdown?.basis ? (
-          <span
-            className="ctx-basis"
-            data-basis={allEstimated ? 'estimated' : breakdown.basis}
-            title={
-              allEstimated || breakdown.basis !== 'native'
-                ? t(
-                    '分类由 Crossnode 估算，总量以 Provider 上报为准。',
-                    'Categories are estimated by Crossnode; the total follows the provider report.',
-                  )
-                : t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
-            }
-          >
-            {allEstimated || breakdown.basis !== 'native'
-              ? t('估算', 'Estimated')
-              : t('原生', 'Native')}
-          </span>
-        ) : null}
-        {categories.length > 0 ? (
-          <button
-            type="button"
-            className="ctx-collapse-btn"
-            aria-expanded={expanded}
-            aria-label={expanded ? t('收起上下文分类', 'Collapse context breakdown') : t('展开上下文分类', 'Expand context breakdown')}
-            title={expanded ? t('收起分类', 'Collapse') : t('展开分类', 'Expand')}
-            onClick={() => setExpanded((open) => !open)}
-          >
-            <Icon name="chev" size={12} className="ctx-details-chev" />
-          </button>
-        ) : null}
       </header>
 
       {breakdown && categories.length > 0 ? (
@@ -138,7 +285,7 @@ export function ContextBreakdownPanel({
             role="img"
             aria-label={t(`上下文占用 ${percent ?? 0}%`, `Context usage ${percent ?? 0}%`)}
           >
-            {segments.map(({ category, width }) => (
+            {sortedSegments.map(({ category, width }) => (
               <span
                 key={category.id}
                 className="ctx-seg"
@@ -150,148 +297,73 @@ export function ContextBreakdownPanel({
             ))}
           </div>
 
-          <SmoothHeight>
-            {expanded ? (
-              <div className="ctx-body">
-                <ol className="ctx-list">
-                  {categories.map((category) => (
-                    <Fragment key={category.id}>
-                      <li
-                        className="ctx-row"
-                        data-id={category.id}
-                        data-kind={category.kind}
-                        title={category.id === 'messages' ? messageRowTitle : undefined}
-                      >
-                        <i className="ctx-swatch" data-id={category.id} aria-hidden="true" />
-                        <span className="ctx-row-label">{contextCategoryLabel(category.id)}</span>
-                        {!allEstimated && category.quality === 'estimated' ? (
-                          <span
-                            className="ctx-row-quality"
-                            title={t('该项为估算值。', 'This value is estimated.')}
-                          >
-                            {t('估算', 'Est.')}
-                          </span>
-                        ) : null}
-                        <span className="ctx-row-tokens">
-                          {formatCompactTokens(category.tokens, locale)}
-                        </span>
-                        <span className="ctx-row-share">
-                          {denominator
-                            ? `${Math.max(0, Math.min(100, Math.round((category.tokens / denominator) * 100)))}%`
-                            : '—'}
-                        </span>
-                      </li>
-                      {showMessageMix && category.id === 'messages' ? (
-                        <li className="ctx-mix-row" role="presentation">
-                          <span
-                            className="ctx-mix"
-                            role="img"
-                            aria-label={messageMixLabel}
-                            title={messageRowTitle}
-                          >
-                            {messageMixSegments.map((part) => (
-                              <span
-                                key={part.id}
-                                className="ctx-mix-seg"
-                                data-id={part.id}
-                                data-zero={part.tokens > 0 ? undefined : '1'}
-                                style={{ width: `${part.width.toFixed(2)}%` }}
-                                title={`${part.label} · ${formatCompactTokens(part.tokens, locale)}`}
-                              />
-                            ))}
-                          </span>
-                        </li>
-                      ) : null}
-                    </Fragment>
-                  ))}
-                </ol>
+          {sortedUsed.length ? (
+            <ol className="ctx-list" data-group="used">
+              {sortedUsed.map(row)}
+            </ol>
+          ) : null}
+          {reserveCategories.length ? (
+            <ol className="ctx-list" data-group="reserve">
+              {reserveCategories.map(row)}
+            </ol>
+          ) : null}
+          {deferredCategories.length ? (
+            <ol className="ctx-list" data-group="deferred">
+              {deferredCategories.map(row)}
+            </ol>
+          ) : null}
 
-                {hasDetails && details ? (
-                  <div className="ctx-details">
+          {detailGroups.length ? (
+            <ul className="ctx-details" aria-label={t('明细', 'Details')}>
+              {detailGroups.map((group) => {
+                const open = openDetail === group.id;
+                return (
+                  <li key={group.id} className="ctx-detail-group">
                     <button
                       type="button"
-                      className="ctx-details-toggle"
-                      aria-expanded={detailsOpen}
-                      onClick={() => setDetailsOpen((open) => !open)}
+                      className="ctx-detail-toggle"
+                      aria-expanded={open}
+                      onClick={() => setOpenDetail(open ? null : group.id)}
                     >
-                      <Icon name="chev" size={12} className="ctx-details-chev" />
-                      {detailsOpen ? t('收起明细', 'Hide details') : t('查看明细', 'Show details')}
+                      <Icon name="chev" size={10} className="ctx-details-chev" />
+                      <span className="ctx-detail-label">{group.label}</span>
+                      <span className="ctx-detail-count">{group.count}</span>
                     </button>
                     <SmoothHeight>
-                      {detailsOpen ? (
-                        <div className="ctx-details-body">
-                          {details.mcp_tools?.length ? (
-                            <div className="ctx-detail-group">
-                              <h5>{t('MCP 工具', 'MCP tools')}</h5>
-                              <ul>
-                                {details.mcp_tools.map((tool) => (
-                                  <li key={`${tool.server}:${tool.name}`}>
-                                    <span className="ctx-detail-name">
-                                      {`${tool.server} · ${tool.name}`}
-                                    </span>
-                                    <span className="ctx-detail-tokens">
-                                      {formatCompactTokens(tool.tokens, locale)}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ) : null}
-                          {details.memory_files?.length ? (
-                            <div className="ctx-detail-group">
-                              <h5>{t('记忆文件', 'Memory files')}</h5>
-                              <ul>
-                                {details.memory_files.map((file) => (
-                                  <li key={file.path}>
-                                    <span className="ctx-detail-name">{file.path}</span>
-                                    <span className="ctx-detail-tokens">
-                                      {formatCompactTokens(file.tokens, locale)}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ) : null}
-                          {details.skills ? (
-                            <div className="ctx-detail-group">
-                              <h5>{t('技能', 'Skills')}</h5>
-                              <p className="ctx-detail-line">
-                                {t(
-                                  `已加载 ${details.skills.included} / ${details.skills.total} 个 · ${formatCompactTokens(details.skills.tokens, locale)}`,
-                                  `${details.skills.included} of ${details.skills.total} loaded · ${formatCompactTokens(details.skills.tokens, locale)}`,
-                                )}
-                              </p>
-                            </div>
-                          ) : null}
-                          {messageParts.length ? (
-                            <div className="ctx-detail-group">
-                              <h5>{t('消息构成', 'Message mix')}</h5>
-                              <ul>
-                                {messageParts.map((part) => (
-                                  <li key={part.id}>
-                                    <span className="ctx-detail-name">{part.label}</span>
-                                    <span className="ctx-detail-tokens">
-                                      {formatCompactTokens(part.tokens, locale)}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ) : null}
-                        </div>
+                      {open ? (
+                        group.items.length ? (
+                          <ul className="ctx-detail-items">
+                            {group.items.map((item) => (
+                              <li key={item.key}>
+                                <span className="ctx-detail-name" title={item.name}>
+                                  {item.name}
+                                </span>
+                                <span className="ctx-detail-tokens">
+                                  {formatCompactTokens(item.tokens, locale)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : group.note ? (
+                          <p className="ctx-detail-line">{group.note}</p>
+                        ) : null
                       ) : null}
                     </SmoothHeight>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </SmoothHeight>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
         </>
       ) : (
         <p className="ctx-empty">
-          {t('该会话暂未上报上下文分类。', 'This session has not reported a context breakdown yet.')}
+          {t(
+            '该会话暂未上报上下文分类。',
+            'This session has not reported a context breakdown yet.',
+          )}
         </p>
       )}
+      {footer?.(model)}
     </div>
   );
 }
