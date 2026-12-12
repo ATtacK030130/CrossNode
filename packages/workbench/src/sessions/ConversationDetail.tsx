@@ -183,6 +183,10 @@ const AntigravityCat = lazyOptional(async () => ({ default: (await import('../ui
 const MinimaxWaveMascot = lazyOptional(async () => ({ default: (await import('../ui-minimax-wave.tsx')).MinimaxWaveMascot }));
 const GrokMascot = lazyOptional(async () => ({ default: (await import('../ui-grok-mascot.tsx')).GrokMascot }));
 // Multi-agent call UI loads on demand so 1-on-1 chats open faster.
+const ConfigProfileEditor = lazyView(
+  async () => ({ default: (await import('../form-profile.tsx')).ProfileEditor }),
+  { compact: true },
+);
 const CallAgentPicker = lazyView(
   async () => ({ default: (await import('../ui-agent-call.tsx')).CallAgentPicker }),
   { compact: true },
@@ -745,6 +749,7 @@ export function ConversationDetail({
     interjections.reload(true);
   }, [managementTick]);
   const fallbackProfiles = useAgentProfiles(false);
+  const [configEditor, setConfigEditor] = useState<Profile | null>(null);
   const availableProfiles = useMemo(
     () => profiles ?? fallbackProfiles.data ?? [],
     [profiles, fallbackProfiles.data],
@@ -2607,6 +2612,10 @@ export function ConversationDetail({
     );
   const agentName = c.agent_profile?.name ?? c.agent_profile_id;
   const unavailable = !c.agent_profile || !!c.agent_profile.archived_at;
+  const reloadProfile = latestTurn?.error?.code === 'NATIVE_CONFIG_CHANGED' &&
+    latestTurn.conversation_id === c.id && latestTurn.status === 'failed' && !unavailable && !c.archived && !c.deleted
+    ? availableProfiles.find(p => p.id === c.agent_profile_id && p.provider === 'codex' && !p.archived_at)
+    : undefined;
   /** Same Agent and settings, optionally in a fresh isolated worktree. */
   const createSiblingConversation = c.agent_profile
     ? async (workLocation?: 'new_worktree') => {
@@ -3755,6 +3764,18 @@ export function ConversationDetail({
     <div className="call-audience-layout" ref={layoutRef} data-split-pane={isSplit ? '1' : undefined} data-split-focused={isFocused ? '1' : '0'}>
     <NativeSubagentLayout projectId={project.id} conversationId={conversationId} refreshKey={managementTick} readOnly={c.archived || c.deleted}>
     <section ref={chatPane} className="panel chat-pane" aria-label={tr('聊天详情', 'Chat details')}>
+      {configEditor && configEditor.id === reloadProfile?.id ? (
+        <ConfigProfileEditor
+          profile={configEditor}
+          knownProfiles={availableProfiles}
+          onClose={() => setConfigEditor(null)}
+          onDone={() => {
+            setConfigEditor(null);
+            fallbackProfiles.reload();
+            conversation.reload();
+          }}
+        />
+      ) : null}
       {activeCallRuns.map((run) => (
         <CallTurnLiveWatcher
           key={run.sidecar_turn_id}
@@ -4228,6 +4249,11 @@ export function ConversationDetail({
                           tone={turn.status === 'unknown' ? 'unknown' : 'bad'}
                           title={configurationRejectionTitle(turn.error)}
                           detail={turn.error.code}
+                          action={reloadProfile && latestTurn?.id === turn.id ? (
+                            <Button small icon="refresh" onClick={() => setConfigEditor(reloadProfile)}>
+                              {tr('重新加载配置', 'Reload configuration')}
+                            </Button>
+                          ) : undefined}
                         />
                       ) : null}
                       {turn.output_truncated && !turn.assistant_output?.truncated ? (

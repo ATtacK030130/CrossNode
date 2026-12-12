@@ -22,7 +22,7 @@ import { inferenceIndependentBinding } from '../../agent-host/src/inference-opti
 import { fail, CrossnodeError } from '../../contracts/src/index.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import { Nodes, nodeRuntimeHash, sameRemoteExecutionUser, shellQuote, remoteCommand } from './nodes.ts';
-import type { ResumeCompatibility } from './runtime-compatibility.ts';
+import { alignSavedCodexPin, type ResumeCompatibility } from './runtime-compatibility.ts';
 import { managedAgentInstallation } from '../../agent-host/src/agent-executable-update.ts';
 import {
   providerCapabilities,
@@ -213,6 +213,7 @@ export function sameRuntimeAfterCodexUpdate(
     const before = verifiedRuntimeBinding(previous);
     const after = verifiedRuntimeBinding(current);
     if (!before || !after) return false;
+    alignSavedCodexPin(previous, current, before.runtime, after.runtime);
     const normalized = { ...before, executable: recovered };
     return allowInferenceChange
       ? canonical(inferenceIndependentBinding(normalized)) ===

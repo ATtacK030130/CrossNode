@@ -17,6 +17,7 @@ import type { RuntimeSettings } from './runtime-settings.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 import { zcodeDataDirectory } from './zcode-account.ts';
 import { grokHomeDirectory } from './grok-account.ts';
+import { codexConfigBinding } from './codex-config-binding.ts';
 
 export const nativeContentHash = (bytes: string | Buffer) =>
   'sha256:' + createHash('sha256').update(bytes).digest('hex');
@@ -504,27 +505,22 @@ export async function inspectNativeConfiguration(
     : null;
   // Codex >=0.134 uses a named <profile>.config.toml layered over config.toml.
   // No fallback to older [profiles] syntax: silently pinning the wrong input is unsafe.
-  const composite = {
-    format: 'codex-native-config-v1',
-    base: config ? nativeContentHash(config) : null,
-    profile: native.profile ?? null,
-    overlay: selected ? nativeContentHash(selected) : null,
-  };
-  const contentHash = nativeContentHash(JSON.stringify(composite));
-  requirePin(contentHash, native.config_sha256, requirePinned);
+  const binding = codexConfigBinding(config, native.profile, selected, native.config_sha256);
+  let matches = binding.matches;
+  if (!matches && native.config_sha256 && binding.matchesPriorBase) {
+    const backup = await configurationBytes(path.join(home, 'config.toml.bak'), true).catch(() => null);
+    if (backup) matches = binding.matchesPriorBase(backup);
+  }
+  const { contentHash } = binding;
+  if (!matches) requirePin(contentHash, native.config_sha256, requirePinned);
   return {
     ...base,
     reference: home,
     profile: native.profile ?? null,
     status: 'valid',
     content_hash: contentHash,
-    binding_status: native.config_sha256
-      ? native.config_sha256 === contentHash
-        ? 'pinned'
-        : 'changed'
-      : 'unpinned',
-    reason:
-      native.config_sha256 && native.config_sha256 !== contentHash ? 'NATIVE_CONFIG_CHANGED' : null,
+    binding_status: !native.config_sha256 ? 'unpinned' : matches ? 'pinned' : 'changed',
+    reason: native.config_sha256 && !matches ? 'NATIVE_CONFIG_CHANGED' : null,
   };
 }
 

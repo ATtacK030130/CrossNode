@@ -214,6 +214,7 @@ function compatibilityChanges(fields: string[]) {
       ...new Set(
         fields.map((field) => {
           if (field === 'compatibility') return '会话版本或校验信息';
+          if (field === 'runtime.native_config.config_sha256') return 'Codex 配置版本';
           if (/connection|environment|native_config/.test(field)) return '模型通道或账号配置';
           if (/node/.test(field)) return '运行节点';
           if (/executable/.test(field)) return 'Agent 程序位置';

@@ -35,6 +35,10 @@ test('configuration recovery keeps retry enabled and new-context opt-in; actual 
   const page = await browser.newPage(); page.setDefaultTimeout(5000);
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  await page.goto(url + '?code=NATIVE_CONFIG_CHANGED');
+  await page.getByText(/重新加载并保存成员档案/).waitFor();
+  assert.equal(await page.getByText('回复已中断，未收到正文。', { exact: true }).count(), 0);
+  assert.equal(await page.getByTestId('sends').innerText(), '[]');
   await page.goto(url + '?code=COORDINATOR_RESTARTED');
   assert.equal(await page.getByRole('checkbox', { name: '下一条消息使用新上下文' }).count(), 0);
   assert.equal(await page.getByRole('textbox', { name: '消息' }).isEnabled(), true);

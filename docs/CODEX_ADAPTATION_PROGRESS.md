@@ -1,5 +1,9 @@
 # Crossnode / Codex 官方适配复盘进度
 
+2026-12-12 旧会话续接。已核对本机 0.177.1 的 `ThreadResumeParams` 和 `ConfigReadParams`。同档案已保存的新摘要可续接旧线程，覆盖受管理 CLI 同时升级。隔离测试及历史快照比对已通过，线上模型和运行中桌面端未验收。见[续接规则与验证](CODEX_NATIVE_INTERFACES.md)。
+
+2026-12-12 原生配置摘要。已实现 [Codex 档案校验与旧摘要兼容](CODEX_NATIVE_INTERFACES.md)，没有新增 App Server 方法。已核对 0.177.1 生成的 schema。隔离测试覆盖项目记录、普通偏好、旧摘要、命名配置、提供商、MCP、权限、失败提示与重试。真实 0.177.1 在独立 CODEX_HOME 修改推理强度、追加项目后完成 initialize 和 config/read，读取到新值。未提交线上模型请求，未在用户运行中的桌面会话验收。
+
 2026-12-12 首发计时。App Server 已有 `turn/started` 通知经当前主线程归属核对后，作为开工证据。与原生提交回执分别计时，未新增原生方法。见[首发优化及验收边界](AGENT_STARTUP_ROUNDS_1_2.md)。
 
 2026-11-13 执行审批移除：Codex命令、文件和权限请求沿原App Server回调取得Host当前grant的即时决定；权限子集/turn作用域及用户提问/MCP elicitation保留，不强制把全部策略改成never。见 [执行审批移除](EXECUTION_APPROVAL_REMOVAL_20261113.md) 与 [原生通道说明](NATIVE_AUTOMATIC_EXECUTION_20261113.md)。

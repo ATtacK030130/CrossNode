@@ -15,6 +15,7 @@ import {
   previewAgentProfile,
   sameRuntimeAfterCodexUpdate,
 } from '../packages/coordinator/src/agent-runtime.ts';
+import { inspectNativeConfiguration, nativeAgentEnvironment, nativeContentHash } from '../packages/agent-host/src/native-config.ts';
 import { AgentProfiles } from '../packages/coordinator/src/agent-profiles.ts';
 import { Nodes } from '../packages/coordinator/src/nodes.ts';
 import { Sessions } from '../packages/coordinator/src/sessions.ts';
@@ -208,6 +209,79 @@ test('resume accepts only the recovered path change and preserves persisted hist
     ),
     false,
   );
+});
+
+test('restart and save after native config rejection resume the existing Codex session once', async (t) => {
+  const f = await installation(t);
+  const fixture = await createFixture(path.join(f.directory, 'fixture'));
+  const host = await Host.open(fixture.config);
+  const db = new DatabaseSync(path.join(f.directory, 'catalogue.sqlite'));
+  const nodes = new Nodes(db);
+  const profiles = new AgentProfiles(db);
+  let sessions = new Sessions(db, nodes, profiles);
+  f.beforeCleanup.push(async () => {
+    await sessions.close();
+    nodes.close();
+    await host.close();
+    db.close();
+  });
+  const home = path.join(f.directory, 'native-home');
+  await fs.mkdir(home);
+  const file = path.join(home, 'config.toml');
+  const original = 'model = "first"\n';
+  await fs.writeFile(file, original);
+  const native = {
+    kind: 'codex' as const, home,
+    config_sha256: nativeContentHash(JSON.stringify({
+      format: 'codex-native-config-v1', base: nativeContentHash(original), profile: null, overlay: null,
+    })),
+  };
+  const input = { id: f.profile.id, name: f.profile.name, provider: 'codex', node_id: 'local',
+    executable: f.current, native_config: native };
+  const previous = previewAgentProfile(profiles.create(input), nodes);
+  const history = JSON.stringify(previous);
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,native_session_id,created_at,updated_at,runtime_directory,agent_profile_json)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run('old', host.config.workspace.id, 'local', 'old-grant',
+    'codex', 'old', 'old-hash', '{}', 'succeeded', 'original-thread', now, now, path.join(f.directory, 'old-runtime'), history);
+  await sessions.close();
+  sessions = new Sessions(db, nodes, profiles);
+  await fs.writeFile(file, original + '[mcp_servers.example]\ncommand="fixture"\n');
+  await assert.rejects(nativeAgentEnvironment('codex', previous.runtime), { code: 'NATIVE_CONFIG_CHANGED' });
+  const refreshed = await inspectNativeConfiguration('codex', native);
+  const updated = profiles.update(input.id, 1, {
+    ...input, native_config: { ...native, config_sha256: refreshed.content_hash },
+  });
+  const launches: string[] = [];
+  t.mock.method(sessions as any, 'launch', async (args: any) => {
+    launches.push(sessions.get(args.resume_from).native_session_id as string);
+  });
+  host.config.grants[0].session_id = 'after-save';
+  const resumed = sessions.create({
+    id: 'after-save', project_id: host.config.workspace.id, grant_id: host.config.grants[0].id,
+    agent_profile_id: input.id, expected_profile_revision: updated.revision,
+    resume_from: 'old', prompt: 'new input', idempotency_key: 'after-save',
+  }, host);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(launches, ['original-thread']);
+  assert.equal((await nativeAgentEnvironment('codex', resumed.agent_profile!.runtime)).CODEX_HOME, home);
+  assert.equal(db.prepare('SELECT agent_profile_json FROM agent_sessions WHERE id=?').get('old')?.agent_profile_json, history);
+  await fs.appendFile(file, 'args=["unreviewed"]\n');
+  await assert.rejects(nativeAgentEnvironment('codex', resumed.agent_profile!.runtime), { code: 'NATIVE_CONFIG_CHANGED' });
+});
+
+test('a saved Codex config refresh can coincide with a managed CLI update', async (t) => {
+  const f = await snapshots(t);
+  const pinned = (revision: number, executable: string, home = path.join(f.directory, 'native-home')) =>
+    previewAgentProfile({
+      ...f.profile, revision, executable,
+      native_config: { kind: 'codex', home, config_sha256: 'sha256:' + String(revision).repeat(64) },
+    }, {} as Nodes, { resolveExecutable: false });
+  const previous = pinned(1, f.old);
+  const original = JSON.stringify(previous);
+  assert.equal(sameRuntimeAfterCodexUpdate(previous, pinned(2, f.current), false, f.options), true);
+  assert.equal(sameRuntimeAfterCodexUpdate(previous, pinned(2, f.current, f.directory), true, f.options), false);
+  assert.equal(JSON.stringify(previous), original);
 });
 
 test('same-installation recovery cannot bypass account references, tool settings, wrappers or node binding', async (t) => {

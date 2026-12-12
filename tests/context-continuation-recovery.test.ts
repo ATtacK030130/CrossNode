@@ -81,6 +81,10 @@ test('only confirmed empty configuration rejections suppress the misleading inte
   const turn = { status: 'failed', error: { code: 'AGENT_PROFILE_CHANGED' }, session: null,
     assistant_text: '', assistant_output: output };
   assert.equal(isEmptyPrelaunchConfigurationRejection(turn), true);
+  const nativeError = { code: 'NATIVE_CONFIG_CHANGED', message: 'The referenced native configuration changed.' };
+  assert.equal(isEmptyPrelaunchConfigurationRejection({ ...turn, error: nativeError }), true);
+  assert.equal(isEmptyPrelaunchConfigurationRejection({ ...turn, error: nativeError, assistant_text: '已收到' }), false);
+  assert.match(configurationRejectionTitle(nativeError), /重新加载并保存成员档案/);
   assert.equal(isEmptyPrelaunchConfigurationRejection({ ...turn, session: { result: { model_started: false } } }), true);
   for (const patch of [
     { session: { result: { model_started: true } } },

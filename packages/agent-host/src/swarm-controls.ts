@@ -82,7 +82,7 @@ const NATIVE_SWARM_ORCHESTRATION_KEYS = new Set([
 ]);
 
 const NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN =
-  /(?:^|[\s_./:-])(?:swarm|worktree|cron|schedule|workflow)(?:$|[\s_./:-])/i;
+  /(?:^|[_./:-])(?:swarm|worktree|cron|schedule|workflow)(?:$|[_./:-])/i;
 
 const NATIVE_INTERACTIVE_PROMPT_KEYS = new Set([
   'questionnaire',
@@ -123,11 +123,13 @@ export function isNativeSwarmOrchestrationTool(toolName: string | null | undefin
   if (!toolName || typeof toolName !== 'string') return false;
   const trimmed = toolName.trim();
   if (!trimmed || isMcpQualifiedTool(trimmed)) return false;
-  const key = normalizeNativeToolKey(trimmed);
-  if (!key) return false;
+  // ACP can fall back to a title such as "Read /docs/workflow.md". Match
+  // the tool identifier or a known display name, never arbitrary arguments.
+  const identifier = trimmed.split(/\s+/, 1)[0]!;
   return (
-    NATIVE_SWARM_ORCHESTRATION_KEYS.has(key) ||
-    NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN.test(trimmed)
+    NATIVE_SWARM_ORCHESTRATION_KEYS.has(normalizeNativeToolKey(trimmed)) ||
+    NATIVE_SWARM_ORCHESTRATION_KEYS.has(normalizeNativeToolKey(identifier)) ||
+    NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN.test(identifier)
   );
 }
 

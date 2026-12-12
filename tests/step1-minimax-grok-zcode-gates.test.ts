@@ -123,6 +123,13 @@ for (const provider of GATE_PROVIDERS) {
       }
     }
 
+    for (const toolName of ['Read /docs/workflow.md', 'Read schedule.txt', 'Read /tmp/worktree/file.ts']) {
+      const result = provider.evaluate({
+        toolName, isBridge: false, activePermission: 'full_access', swarm: WORKER_SWARM,
+      });
+      assert.notEqual(result.action, 'deny', provider.name + ': ' + toolName);
+    }
+
     // 3. Swarm mode denies native orchestration / worktree / schedule tools even under full_access
     for (const tool of [
       'swarm',
@@ -131,6 +138,10 @@ for (const provider of GATE_PROVIDERS) {
       'schedule',
       'CronCreate',
       'run_workflow',
+      'workflow.run',
+      'cron.create daily',
+      'native/workflow/run',
+      'EnterWorktree example',
       'SendMessage',
       'TeamCreate',
       'define_subagent',

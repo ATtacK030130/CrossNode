@@ -21,6 +21,7 @@ The following direct-dependency inventory was checked against the installed pack
 | `lottie-web` | MIT |
 | `playwright-core` | Apache-2.0 |
 | `react`, `react-dom` | MIT |
+| `smol-toml` | BSD-3-Clause |
 | `ssh2` | MIT, as stated in its `LICENSE` file |
 | `temml` | MIT |
 | `ws` | MIT |

@@ -195,6 +195,77 @@ test('Codex pins base and named overlay without touching credentials or writing 
   ]);
 });
 
+test('Codex accepts native bookkeeping and inference defaults but keeps launch inputs bound', async (t) => {
+  const f = await fixture(t);
+  const config = path.join(f.home, 'config.toml');
+  const native = { kind: 'codex' as const, home: f.home };
+  const before = 'model_provider = "work"\nmodel = "first"\n[model_providers.work]\nbase_url = "https://example.invalid"\n';
+  await fs.writeFile(config, before);
+  const pin = (await inspectNativeConfiguration('codex', native)).content_hash!;
+  const pinned = { ...native, config_sha256: pin };
+  const runtime = runtimeSettings({ ...f.base, native_config: pinned });
+  const after = [
+    '# rewritten by Codex', 'model="second"', 'model_reasoning_effort="high"',
+    'service_tier="fast"', 'model_provider="work"', '[projects."D:/my.project"]',
+    'trust_level="trusted"', '[tui]', 'status_line=["model-name"]', 'theme="monokai"',
+    '[notice]', 'hide_rate_limit_model_nudge=true',
+    '[model_providers.work]', 'base_url="https://example.invalid"',
+  ].join('\r\n');
+  await fs.writeFile(config, after);
+  assert.equal((await nativeAgentEnvironment('codex', runtime)).CODEX_HOME, f.home);
+  const report = await inspectNativeConfiguration('codex', pinned, process.env, true);
+  assert.equal(report.binding_status, 'pinned');
+  assert.equal(report.content_hash, pin);
+  assert.equal(report.reason, null);
+  for (const changed of [
+    after.replace('example.invalid', 'other.invalid'),
+    after.replace('[tui]', '[tui]\nresume_cwd="session"'),
+    after + '\nrequires_openai_auth=true',
+    'notify=["new-command"]\n' + after,
+    'approval_policy="never"\n' + after,
+    after + '\n[mcp_servers.tool]\ncommand="new-command"',
+    after.replace('trust_level="trusted"', 'trust_level="trusted"\nextra="unknown"'),
+    'new_unknown_key=true\n' + after,
+    'broken="unterminated',
+  ]) {
+    await fs.writeFile(config, changed);
+    await assert.rejects(nativeAgentEnvironment('codex', runtime), { code: 'NATIVE_CONFIG_CHANGED' });
+    assert.equal((await inspectNativeConfiguration('codex', pinned)).binding_status, 'changed');
+  }
+});
+
+test('Codex v1 pins accept only proven predecessors and issue a stable new digest on reload', async (t) => {
+  const f = await fixture(t);
+  const config = path.join(f.home, 'config.toml');
+  const original = 'model_provider = "work"\n';
+  const previous = {
+    kind: 'codex' as const, home: f.home,
+    config_sha256: nativeContentHash(JSON.stringify({
+      format: 'codex-native-config-v1', base: nativeContentHash(original), profile: null, overlay: null,
+    })),
+  };
+  const verify = () => inspectNativeConfiguration('codex', previous, process.env, true);
+  await fs.writeFile(config, original);
+  const upgraded = (await verify()).content_hash!;
+  assert.notEqual(upgraded, previous.config_sha256);
+  const appended = original + '\n[projects."D:/work"]\ntrust_level = "trusted"\n';
+  await fs.writeFile(config, appended);
+  assert.equal((await verify()).content_hash, upgraded);
+  const multiple = appended + '\r\n[projects."D:/another"]\r\ntrust_level="untrusted"\r\n';
+  await fs.writeFile(config, multiple);
+  assert.equal((await verify()).content_hash, upgraded);
+  await fs.writeFile(config, multiple + '\n[mcp_servers.new]\ncommand="changed"');
+  await assert.rejects(verify(), { code: 'NATIVE_CONFIG_CHANGED' });
+  await fs.writeFile(config, 'model_reasoning_effort="high"\n' + original);
+  await assert.rejects(verify(), { code: 'NATIVE_CONFIG_CHANGED' });
+  await fs.writeFile(config + '.bak', original);
+  assert.equal((await verify()).content_hash, upgraded);
+  await fs.writeFile(config, appended + '\n[mcp_servers.example]\ncommand="other"');
+  await assert.rejects(verify(), { code: 'NATIVE_CONFIG_CHANGED' });
+  await fs.writeFile(config + '.bak', await fs.readFile(config));
+  await assert.rejects(verify(), { code: 'NATIVE_CONFIG_CHANGED' });
+});
+
 test('native directories must exist and Claude directory references do not import settings or arbitrary environment', async (t) => {
   const f = await fixture(t);
   const nonexistent = path.join(f.directory, 'missing-home');
@@ -352,6 +423,7 @@ test(
       stderr: () => {},
       probeOnly: true,
     };
+    await fs.writeFile(path.join(f.home, 'config.toml'), '[projects."example"]\ntrust_level="trusted"');
     assert.equal((await runCodex(options)).status, 'probe_only');
     const rows = (await fs.readFile(f.log, 'utf8'))
       .trim()

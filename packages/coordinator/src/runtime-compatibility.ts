@@ -281,6 +281,27 @@ const result = (
   changed_fields: string[] = [],
 ): RuntimeCompatibilityResult => ({ compatible, reason, changed_fields });
 
+/** The current saved pin is checked against disk before launch. A previous pin
+ * identifies a config revision, not a different native thread store. Only
+ * normalize freshly verified comparison copies, never persisted snapshots. */
+export function alignSavedCodexPin(
+  previous: AgentRuntimeSnapshot,
+  current: AgentRuntimeSnapshot,
+  before: AgentRuntimeSnapshot['runtime'],
+  after: AgentRuntimeSnapshot['runtime'],
+) {
+  const oldConfig = before.native_config;
+  const newConfig = after.native_config;
+  if (
+    previous.provider === 'codex' && current.provider === 'codex' &&
+    previous.profile_id === current.profile_id &&
+    current.profile_revision > previous.profile_revision &&
+    oldConfig?.kind === 'codex' && newConfig?.kind === 'codex' &&
+    oldConfig.config_sha256 && newConfig.config_sha256
+  )
+    before.native_config = { ...oldConfig, config_sha256: newConfig.config_sha256 };
+}
+
 /** Pure compatibility decision; collect/revalidate native evidence before allowing a DSH migration. */
 export function compareRuntimeCompatibility(
   previous: RuntimeCompatibilitySnapshot | null | undefined,
@@ -296,6 +317,7 @@ export function compareRuntimeCompatibility(
     const currentContract = verifiedContract(current);
     const before = binding(previous),
       after = binding(current);
+    alignSavedCodexPin(previous, current, before.runtime, after.runtime);
     // A vendor-managed version and its stable launcher name the same install.
     // The Agent node validates the live launch target before spawning; this
     // comparison does not relax account, argument, node or runtime bindings.

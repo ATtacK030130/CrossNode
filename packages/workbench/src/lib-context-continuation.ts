@@ -58,13 +58,17 @@ export function isEmptyPrelaunchConfigurationRejection(turn: {
   assistant_text: string;
   assistant_output?: AssistantOutput;
 }) {
-  if (turn.status !== 'failed' || turn.error?.code !== 'AGENT_PROFILE_CHANGED') return false;
+  if (turn.status !== 'failed' ||
+      (turn.error?.code !== 'AGENT_PROFILE_CHANGED' && turn.error?.code !== 'NATIVE_CONFIG_CHANGED')) return false;
   if (turn.session && (turn.session.result as { model_started?: boolean } | null)?.model_started !== false) return false;
   return !turn.assistant_text.trim() && !turn.assistant_output?.rebuilding &&
     !turn.assistant_output?.images?.length && !turn.assistant_output?.messages.some(message => message.text.trim());
 }
 
 export function configurationRejectionTitle(error: { code: string; message: string }) {
+  if (error.code === 'NATIVE_CONFIG_CHANGED')
+    return tr("原生配置已变化。请核对连接和工具设置，重新加载并保存成员档案后再发送。",
+      "Native configuration changed. Review the connection and tools, reload and save the Agent profile, then send again.");
   if (error.code === 'AGENT_PROFILE_CHANGED' && error.message.startsWith('Resume requires the same effective Agent runtime configuration.'))
     return tr("Agent 配置已更新，本轮未能续接原上下文。", "Agent settings changed. This turn could not resume the previous context.");
   const failure = errorPresentation(error);
