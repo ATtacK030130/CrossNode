@@ -1,6 +1,6 @@
 # macOS adaptation
 
-Crossnode's macOS port targets Apple Silicon (`arm64`) and Intel (`x64`) as separate native builds, on **macOS 13.5 or newer**. The minimum follows the bundled Node 24 runtime, rather than Tauri's lower default. The current Mac packaging command produces an **experimental ad-hoc signed `.app.zip`**. It does not create a notarized Developer ID release, an App Store application, or a macOS automatic-update feed. Windows releases and their signing identity remain separate.
+Crossnode's macOS port targets Apple Silicon (`arm64`) and Intel (`x64`) as separate native builds, on **macOS 13.5 or newer**. The minimum follows the bundled Node 24 runtime, rather than Tauri's lower default. The current Mac packaging command produces an **experimental `.dmg` containing an ad-hoc signed app**. It does not create a notarized Developer ID release, an App Store application, or a macOS automatic-update feed. Windows releases and their signing identity remain separate.
 
 ## Build on a Mac
 
@@ -31,14 +31,14 @@ npm run build:macos -- --out ./dist/macos-test-1
 
 Choose an unused output directory. The command stages a new runtime under `.crossnode/installer-builds/<uuid>`, builds the Tauri app on the current Mac architecture, and writes these files to the output directory:
 
-- `Crossnode_<version>_arm64.app.zip` or `Crossnode_<version>_x64.app.zip`.
-- `build-report.json`, including archive size/hash, target architecture, and explicit `experimental: true`, `code_signing: "ad-hoc"`, `notarized: false`, `updates_enabled: false` fields.
+- `Crossnode_<version>_arm64.dmg` or `Crossnode_<version>_x64.dmg`.
+- `build-report.json`, including disk image size/hash, target architecture, and explicit `experimental: true`, `code_signing: "ad-hoc"`, `notarized: false`, `updates_enabled: false` fields.
 
-Unzip the archive using Archive Utility, or `ditto -x -k <archive> <new-directory>`. Keep the entire `Crossnode.app` bundle intact and move it to `/Applications` (or test moving it to a directory containing spaces before acceptance).
+Open the DMG, drag `Crossnode.app` onto **Applications**, and eject the disk image. The build verifies the disk image and checks the app signature again from the mounted copy.
 
 ### First launch & Gatekeeper notice
 
-Because preview builds are **ad-hoc signed** and not Apple-notarized, browsers attach `com.apple.quarantine` to the downloaded archive. On first launch, macOS (especially macOS 15 Sequoia and newer) may display **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"**. This is expected Gatekeeper behavior rather than a corrupt package. Approve **only** `Crossnode.app` without disabling Gatekeeper globally:
+Because preview builds are **ad-hoc signed** and not Apple-notarized, browsers attach `com.apple.quarantine` to the downloaded disk image. On first launch, macOS (especially macOS 15 Sequoia and newer) may display **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"**. This is expected Gatekeeper behavior rather than a corrupt package. Approve **only** `Crossnode.app` without disabling Gatekeeper globally:
 
 - **Terminal (recommended, also clears the "damaged" prompt):**
   ```sh
