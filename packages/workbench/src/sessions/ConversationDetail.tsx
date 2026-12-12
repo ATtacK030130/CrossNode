@@ -1,3 +1,5 @@
+import { codexTransportNotice } from '../lib-codex-transport.ts';
+import { markSendClick, observeSendTiming, sendTiming } from '../lib-send-timing.ts';
 import { useSelectedConversationPreparation } from '../lib-conversation-preparation.ts';
 import { t as tr, useLocale as useChatLocale } from '../lib-i18n.ts';
 import { CHAT_SCROLL_BOTTOM_EPSILON, resolveChatScroll, resolveChatWheel } from '../lib-chat-scroll.ts';
@@ -33,6 +35,7 @@ import {
   appendLiveStreamDelta,
   clearLiveStreamOverlay,
   extractLiveTextDelta,
+  isStartupProgress,
   notifySharedSessionStreamReset,
   pauseLiveStreamOverlay,
   publishSharedSessionEvent,
@@ -302,6 +305,7 @@ export function ConversationDetail({
   onNew,
   paneMode = 'single',
   isFocused = true,
+  hiddenByMaximize = false,
   showProjectBadge = false,
   paneActions,
   sharedCallHost = null,
@@ -323,6 +327,7 @@ export function ConversationDetail({
   onNew?: () => void;
   paneMode?: 'single' | 'split';
   isFocused?: boolean;
+  hiddenByMaximize?: boolean;
   showProjectBadge?: boolean;
   paneActions?: ReactNode;
   sharedCallHost?: HTMLElement | null;
@@ -623,7 +628,7 @@ export function ConversationDetail({
       nativeControls.reload();
     }
   }, [currentConversation?.last_session_id, currentConversation?.status]);
-  useSelectedConversationPreparation(conversationId, currentConversation);
+  const onComposerActivity = useSelectedConversationPreparation(conversationId, currentConversation, isFocused && !hiddenByMaximize);
   // Background continuations are announced on the management stream, after the
   // preceding turn's SSE has ended. Refresh this detail, not only its sidebar row.
   useOnChange(() => conversation.reload(), [managementTick, projectTick, systemTick]);
@@ -645,7 +650,10 @@ export function ConversationDetail({
   const messagesLast = useRef<{ scope: string; rows: ConversationTurn[] } | null>(
     seedMessages ? { scope: messageScope, rows: seedMessages } : null,
   );
-  const messagesFull = useRef(true);
+  const messagesFull = useRef(bootstrapMessages===undefined);
+  // Only the owner-confirmed, contiguous new turn can extend the existing
+  // page. Never seed a fork, older scope, Swarm delivery or uncertain receipt.
+  const submittedTail = useRef<{scope:string; id:string} | null>(null);
   const messagesResource = useLiveResource(
     'conversation-messages:' + messageScope,
     async (signal) => {
@@ -687,7 +695,14 @@ export function ConversationDetail({
   const messages = { ...messagesResource, reload: reloadMessages };
   // A refreshed summary can discover an entire turn that started and finished
   // while no session subscription existed. Its body needs a separate read.
-  useOnChange(() => messages.reload(), [
+  const reloadCurrentMessages = (immediate=false) => {
+    const tail=submittedTail.current;
+    if(tail?.scope===messageScope && tail.id===currentConversation?.active_session_id &&
+        tail.id===currentConversation.last_session_id && messagesLast.current?.rows.at(-1)?.id===tail.id)
+      reloadMessagesTail(immediate);
+    else messages.reload(immediate);
+  };
+  useOnChange(() => reloadCurrentMessages(), [
     currentConversation?.last_session_id,
     currentConversation?.turn_count,
     currentConversation?.updated_at,
@@ -1546,6 +1561,12 @@ export function ConversationDetail({
     observer.observe(log);
     return () => observer.disconnect();
   }, [logReady, messageScope]);
+  const refreshAfterDispatch = useCoalesced(() => {
+    submittedTail.current=null;
+    calls.reload();
+    interjections.reload();
+    onChanged();
+  },400);
   const refresh = useEventCallback(() => {
     calls.reload(true);
     conversation.reload(true);
@@ -1795,7 +1816,7 @@ export function ConversationDetail({
         ...(livePreparation.sessionId === streamSessionId ? livePreparation.events : []),
       ]
         .filter(
-          (event) => event.kind === 'session.preparation' || event.kind === 'session.activity',
+          (event) => event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event),
         )
         .map((event) => [event.sequence, event]),
     ).values(),
@@ -1894,8 +1915,11 @@ export function ConversationDetail({
       ),
     (event) => {
       publishSharedSessionEvent(event.session_id, event);
-      if (event.kind === 'session.preparation' || event.kind === 'session.activity')
+      if (event.session_id === sentHere.current)
+        observeSendTiming(event, event.sequence <= Math.max(openMetaRef.current?.lastSequence ?? 0, replayUntilSeqRef.current));
+      if (event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event))
         queueLivePreparation(event);
+      if (isStartupProgress(event)) return;
       const terminal =
         event.kind === 'turn.finished' ||
         /^session\.(succeeded|failed|cancelled|unknown|cleaned_up)$/.test(event.kind);
@@ -1917,6 +1941,11 @@ export function ConversationDetail({
       const classified = extractLiveTextDelta(event.session_id, event);
       if (event.sequence > replayUntilSeqRef.current) {
         if (classified.kind === 'delta') {
+          if (event.session_id === sentHere.current && !hiddenByMaximize &&
+              (event.payload as {native?:{method?:string}})?.native?.method !== 'item/plan/delta') {
+            const timing = sendTiming(event.session_id);
+            if (timing && timing.textReceived === undefined) timing.textReceived = Math.round(performance.now() - timing.started);
+          }
           const applied = appendLiveStreamDelta(
             event.session_id,
             classified.text,
@@ -1952,7 +1981,7 @@ export function ConversationDetail({
         replayUntilSeqRef.current = Math.max(replayUntilSeqRef.current, meta.lastSequence);
         pauseLiveStreamOverlay(streamSessionId);
       }
-      messages.reload(true);
+      reloadCurrentMessages(true);
       conversation.reload(true);
     },
     () => {
@@ -2245,7 +2274,15 @@ export function ConversationDetail({
   const usageLimitState = useConversationUsageLimitState(currentConversation);
   const usageLimitDocked =
     !!usageLimitState && !active && !currentConversation?.archived && !currentConversation?.deleted;
+  const sentHere = useRef<string | null>(null);
   const latestTurn = messages.data?.at(-1);
+  useEffect(() => {
+    if (!latestTurn || latestTurn.id !== sentHere.current || !latestTurn.assistant_text) return;
+    sentHere.current = null;
+    const timing = sendTiming(latestTurn.id);
+    if (timing && !document.hidden && !hiddenByMaximize)
+      timing.rendered = Math.round(performance.now() - timing.started);
+  }, [latestTurn, hiddenByMaximize]);
   const currentTurn =
     !active || latestTurn?.session?.id === streamSessionId || latestTurn?.id === streamSessionId
       ? latestTurn
@@ -3077,9 +3114,12 @@ export function ConversationDetail({
     sentAttachments?: ChatAttachment[],
     /** Set when collaborator calls sent just before already name this turn. */
     named?: { turnId: string; calls: CallSegmentSource[] },
+    submittedAt?: number,
   ): Promise<boolean> => {
     const target = conversationOverride ?? c;
     const id = named?.turnId ?? newId('session');
+    if (submittedAt !== undefined) markSendClick(id,submittedAt);
+    sentHere.current = id;
     const baselineTurnIds = [...latestTurnIdsRef.current];
     const pendingKey = showPendingMessage(target.id, { turnId: id, calls: named?.calls }, text, attachmentIds.length, sentAttachments);
     // The Host resolves the turn's extensions itself: changes apply from this turn on, and one
@@ -3170,7 +3210,22 @@ export function ConversationDetail({
     setNewContext(false);
     setContextUnavailableCode(undefined);
     stayAtBottom.current = true;
-    refresh();
+    const previous=messagesLast.current;
+    if (!swarmDelivery && !conversationOverride && !named && !newContext &&
+        previous?.scope===messageScope && messageScopeRef.current===messageScope &&
+        sent.turn?.id===id && sent.conversation.id===conversationId &&
+        sent.conversation.active_session_id===id && sent.conversation.last_session_id===id &&
+        sent.conversation.branch_id===target.branch_id && sent.conversation.turn_count===target.turn_count+1 &&
+        (previous.rows.at(-1)?.id??null)===target.last_session_id && !messagesFull.current) {
+      if (previous.rows.length>=PAGE && olderScope===messageScope && (older.length || more.busy)) {
+        const overflow=previous.rows.slice(0,previous.rows.length-PAGE+1);
+        setOlder(old=>[...old,...overflow.filter(turn=>!old.some(x=>x.id===turn.id))]);
+      }
+      messagesLast.current={scope:messageScope,rows:[...previous.rows,sent.turn].slice(-PAGE)};
+      submittedTail.current={scope:messageScope,id};
+      reloadMessagesTail(true);
+      refreshAfterDispatch();
+    } else refresh();
     return true;
   };
   const continueInMainChat = async () => {
@@ -4890,6 +4945,7 @@ export function ConversationDetail({
                     (composerSeedNonce ? ':seed:' + composerSeedNonce : '')
                   }
                   provider={c.agent_profile?.provider}
+                  onEditorActivity={onComposerActivity}
                   isFocused={isFocused}
                   unfocusedHidden={isSplit && !isFocused}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
@@ -5106,7 +5162,7 @@ export function ConversationDetail({
                 onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}
                 stopping={action.busy === 'cancel'}
                 onStop={stopCurrentTurn}
-                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode) => {
+                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode, submittedAt) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
                   // Each capsule carries its own text to its agent; empty capsules stay for later.
@@ -5266,7 +5322,7 @@ export function ConversationDetail({
                     stayAtBottom.current = true;
                     return true;
                   }
-                  return await sendNewMainTurn(text, attachmentIds, undefined, sentAttachments, named);
+                  return await sendNewMainTurn(text, attachmentIds, undefined, sentAttachments, named, submittedAt);
                 }}
                 toolbarStart={
                   <>

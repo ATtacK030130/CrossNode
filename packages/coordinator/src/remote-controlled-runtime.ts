@@ -13,7 +13,7 @@ import {acquireRemoteToolForward} from './remote-tool-forwards.ts';
 import {RemoteRuntimeFileError} from './remote-runtime-files.ts';
 import type {RemoteDurableRuntimeOptions,RemoteDurableRuntimeRecord} from './remote-durable-runtime.ts';
 import {retirementBackoffMs, RuntimeStopVerificationError, waitForRemoteRuntimeStop} from './remote-runtime-stop-verification.ts';
-import {durableObserverProgress} from './durable-observer-progress.ts';
+import {durableObserverProgress, observerRetry} from './durable-observer-progress.ts';
 import type {IdleRetirementExpected} from '../../agent-host/src/runtime-idle-retirement.ts';
 
 type Shared={
@@ -285,6 +285,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       }
     }
   }catch(error){await binding.catch(()=>{});await forward?.close().catch(()=>{});releaseConsumer();throw error;}
+  const retry = observerRetry(signal);
   let initial=true;
   const observe=async()=>{
     assertNode();const hello=await client.connect(signal,options.onTiming);assertNode();assertExecutionUid(hello.uid);
@@ -329,13 +330,12 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       const revokeEndpoint=!forward&&options.revokeEndpoint===true&&client.currentHello?.capabilities.includes('revoke_endpoint');
       await request('attach',{record,cursor,subscription,...(forward?{endpoint:'http://127.0.0.1:'+forward.remotePort}:revokeEndpoint?{revoke_endpoint:true}:{})});
       if(bridgeLost)throw new CrossnodeError('DISCONNECTED','Tool tunnel changed before attachment.');
-      options.onConnection?.(true);if(signal.aborted)abort();
+      retry.attached();options.onConnection?.(true);if(signal.aborted)abort();
       bound=true;for(const action of beforeBound){if(settled||signal.aborted)break;action();}beforeBound.length=0;
       await done;
     }finally{clearInterval(watchdog);dispose();off();signal.removeEventListener('abort',abort);detachObserver=undefined;}
   };
   const run=async()=>{
-    let attempt=0;
     while(!closed&&!signal.aborted){
       try{
         await observe();if(closed||signal.aborted)return;
@@ -348,7 +348,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       // connection or the cloud worker was lost. Rebind it without a false
       // cloud-disconnected state; the tool bridge reports its own wait.
       options.onConnection?.(bridgeLost&&client.connected);await forward?.close().catch(()=>{});forward=undefined;
-      await delay([0,250,1000,2000,5000][Math.min(attempt++,4)],undefined,{signal}).catch(()=>{});
+      await retry.wait();
     }
   };
   const startupAbort=()=>{if(!readySeen&&!closed)options.onTerminal?.(new CrossnodeError('CANCELLED','Durable runtime startup was cancelled.'));};
@@ -409,7 +409,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
     }catch(error){closing=undefined;if(error instanceof CrossnodeError&&(error.code==='NODE_CONFIG_CHANGED'||error instanceof RuntimeStopVerificationError))throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable stop could not be verified; ownership is retained.');}
     finally{clearTimeout(timer);closed=true;signal.removeEventListener('abort',startupAbort);lifetime.abort();await forward?.close().catch(()=>{});if(loopDone)releaseConsumer();}
   })();
-  return{endpointFile:record.runtime_directory+'/runtime-endpoint-'+record.lease_sha256.slice(0,32)+'.json',record,verifiesStop:true as const,
+  return{wakeObserver:retry.wake,endpointFile:record.runtime_directory+'/runtime-endpoint-'+record.lease_sha256.slice(0,32)+'.json',record,verifiesStop:true as const,
     mcpCommand:config.remote_node,mcpScript:record.mcpScript,endpoint:'',cursor:()=>({...cursor}),
     async write(name:string,bytes:string|Buffer,_atomic=false,beforePublish?:()=>void){
       if(path.posix.basename(name)!==name)throw new Error('Invalid durable file name.');
@@ -417,13 +417,27 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       assertNode();await client.request('write',{record,name},signal,Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes),options.onTiming);
     },
     async remove(name:string){await request('remove',{record,name});},
-    async prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void){
-      let stageId:string|undefined,publishing=false;
-      try{assertNode();const staged=await client.stage(record,[...files,command],signal,options.onTiming);stageId=staged.stage_id;
+    async prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void,allowSingle=false){
+      let stageId:string|undefined,publishing=false, single=false;
+      try{
+        assertNode();
+        const batch = [...files,command];
+        if (allowSingle && await client.publishSmallTurn(record,batch,uid=>{
+          assertNode();assertExecutionUid(uid);
+          onPrepared();signal.throwIfAborted();
+          assertNode();beforePublish();signal.throwIfAborted();
+          single=true;publishing=true;
+        },signal,options.onTiming)) return;
+        assertNode();
+        const staged=await client.stage(record,batch,signal,options.onTiming);stageId=staged.stage_id;
         signal.throwIfAborted();onPrepared();signal.throwIfAborted();
         await client.commitStage(stageId,()=>{assertNode();beforePublish();signal.throwIfAborted();publishing=true;},signal,options.onTiming);
       }catch(error){if(stageId&&!publishing)void client.request('discard',{stage_id:stageId}).catch(()=>{});
-        const notSent=error instanceof RemoteControlRequestError&&error.delivery==='not_sent';
+        // Explicit pre-commit refusal is conclusive. A duplicate ID may refer
+        // to an earlier acceptance, and a lost response is never a refusal.
+        const notSent = error instanceof RemoteControlRequestError && (error.delivery==='not_sent' ||
+          (single && error.delivery==='rejected' && error.code!=='IDEMPOTENCY_CONFLICT' &&
+            (error.phase==='publish_turn'||error.phase==='validation')));
         throw new RemoteRuntimeFileError(publishing&&!notSent?'publish':'prepare',error);
       }
     },close,closeIfIdle};

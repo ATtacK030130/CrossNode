@@ -98,6 +98,74 @@ test('service environment identity is stable across SSH noise but changes for re
  assert.match(controlEnvironmentHash(a),/^[a-f0-9]{64}$/);assert.doesNotMatch(controlEnvironmentHash(a),/private-fixture/);
 });
 
+test('single-frame turn validates the manifest, owner, stop and claims before replacing the inbox', async t=>{
+ const f=await fixture(t), a=await peer(f.service.paths.socket,t), b=await peer(f.service.paths.socket,t);
+ assert.ok((await a.request('hello')).capabilities.includes('publish_turn'));
+ const command=(id:string)=>({id,input:{dsh_lease_id:f.lease,prompt:'中文🙂'}});
+ const send=(id:string,delta=0,lease=f.lease,extra=0)=>{
+   const parts=['synthetic','{}','{}',JSON.stringify({...command(id),input:{...command(id).input,dsh_lease_id:lease}})+' '.repeat(extra)];
+   const names=[id+'.token',id+'.bridge.json',id+'.mcp.json',path.basename(f.bootstrap.command_file)];
+   const files=parts.map((p,i)=>({name:names[i],size:Buffer.byteLength(p)+(i===3?delta:0)}));
+   return a.request('publish_turn',{record:f.record,files},Buffer.from(parts.join('')));
+ };
+ await assert.rejects(send('bad',1),{code:'INVALID_REQUEST'});
+ await assert.rejects(send('big',0,f.lease,262144),{code:'INVALID_REQUEST'});
+ await assert.rejects(send('wrong',0,'0'.repeat(48)),{code:'INVALID_REQUEST'});
+ await assert.rejects(fs.stat(f.bootstrap.command_file),{code:'ENOENT'});
+ const staged=await stage(b,f,'other');
+ await assert.rejects(send('first'),{code:'BUSY'});
+ await b.request('discard',{stage_id:staged.stage_id});
+ assert.deepEqual(await send('first'),{committed:true});
+ assert.deepEqual(JSON.parse(await fs.readFile(f.bootstrap.command_file,'utf8')),command('first'));
+ await assert.rejects(send('second'),{code:'BUSY'});
+ assert.equal(f.journal.claim('first',command('first')),true);
+ await assert.rejects(send('first'),{code:'IDEMPOTENCY_CONFLICT'});
+ await send('second');
+ f.journal.claim('second',command('second'));
+ await b.request('request_stop',{record:f.record});
+ await assert.rejects(send('third'),{code:'CANCELLED'});
+ assert.deepEqual(JSON.parse(await fs.readFile(f.bootstrap.command_file,'utf8')),command('second'));
+ assert.equal((await fs.readdir(f.directory)).some(name=>name.endsWith('.tmp')),false);
+});
+
+for (const stop of [false,true]) test('admitted publication during flush honors explicit stop but survives reply loss, stop='+stop,{timeout:12000},async t=>{
+ const f=await fixture(t),a=await peer(f.service.paths.socket,t),b=await peer(f.service.paths.socket,t);
+ let entered!:()=>void, release!:()=>void;
+ const began=new Promise<void>(resolve=>{entered=resolve;});
+ const hold=new Promise<void>(resolve=>{release=resolve;});
+ const finish=RemoteControlRuntime.prototype.finishStageAsync;
+ t.mock.method(RemoteControlRuntime.prototype,'finishStageAsync',async function(this:RemoteControlRuntime,stage:Parameters<typeof finish>[0]){
+   entered();await hold;return await finish.call(this,stage);
+ });
+ const id='slow';
+ const parts=['synthetic','{}','{}',JSON.stringify({id,input:{dsh_lease_id:f.lease,prompt:'one'}})];
+ const names=[id+'.token',id+'.bridge.json',id+'.mcp.json',path.basename(f.bootstrap.command_file)];
+ const files=parts.map((part,i)=>({name:names[i],size:Buffer.byteLength(part)}));
+ const sent=a.begin('publish_turn',{record:f.record,files},Buffer.from(parts.join('')));
+ await began;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try {
+   if (stop) {
+     const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('stop queued behind flush')),2500);});
+     await Promise.race([a.request('request_stop',{record:f.record}),deadline]);
+   } else {
+     await a.close();
+     await assert.rejects(sent.done);
+   }
+   assert.equal((await b.request('diagnostics')).locks,1);
+ } finally { clearTimeout(timer);release(); }
+ if(stop) {
+   await assert.rejects(sent.done,{code:'CANCELLED'});
+   await assert.rejects(fs.stat(f.bootstrap.command_file),{code:'ENOENT'});
+ } else {
+   for(let i=0;i<100 && (await b.request('diagnostics')).locks;i++)await delay(10);
+   assert.equal(JSON.parse(await fs.readFile(f.bootstrap.command_file,'utf8')).id,id);
+   await assert.rejects(stage(b,f,'later'),{code:'BUSY'});
+ }
+ assert.equal((await b.request('diagnostics')).locks,0);
+ assert.equal((await fs.readdir(f.directory)).some(name=>name.endsWith('.tmp')),false);
+});
+
 test('resident controller shares one identity, stages raw payloads and preserves unclaimed inbox and replay protection',async t=>{
  const f=await fixture(t),a=await peer(f.service.paths.socket,t),b=await peer(f.service.paths.socket,t);
  const x=await a.request('hello'),y=await b.request('hello');assert.equal(x.epoch,y.epoch);assert.equal(x.pid,y.pid);assert.equal(x.root,f.root);

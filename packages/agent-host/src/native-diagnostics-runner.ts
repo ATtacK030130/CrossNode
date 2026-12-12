@@ -1,3 +1,5 @@
+import os from 'node:os';
+import { compareNodeCodex } from './codex-network-probe.ts';
 import { agentProfileSchema } from './profile.ts';
 import { diagnoseLocalAgent, checkNativeExecutable } from './native-diagnostics.ts';
 import { readClaudeAccount } from './claude-account.ts';
@@ -22,7 +24,14 @@ try {
   }
   if (Buffer.byteLength(input) > 65536) throw new Error('Diagnostic input exceeds limit.');
   const profile = agentProfileSchema.parse(JSON.parse(input));
-  if (process.argv.includes('--account')) {
+  if (process.argv[4]==='--codex-network') {
+    const user=os.userInfo().username, expected=process.argv[5];
+    if (!expected || (process.platform==='win32'
+      ? expected.split('\\').at(-1)?.toLowerCase()!==user.toLowerCase() : expected!==user))
+      throw Error('Execution identity changed.');
+    const result=await compareNodeCodex(profile,process.argv[6]==='manual');
+    process.stdout.write(JSON.stringify({...result,user,platform:process.platform})+'\n');
+  } else if (process.argv.includes('--account')) {
     const account = profile.provider === 'codex'
       ? await readCodexAccount(profile)
       : profile.provider === 'antigravity'

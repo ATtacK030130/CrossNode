@@ -1027,6 +1027,7 @@ export function ChatComposer({
   inlineMention,
   onActiveSlashChange,
   mainSegmentRef,
+  onEditorActivity,
   provider,
   inlineQuoteKey,
   quoteInsertRequest,
@@ -1037,6 +1038,7 @@ export function ChatComposer({
   isFocused = true,
   unfocusedHidden = false,
 }: {
+  onEditorActivity?: () => void;
   /** Agent provider of this conversation; selects the command accent palette. */
   provider?: string;
   /** Whether this pane currently has focus in split-workspace mode. */
@@ -1062,6 +1064,7 @@ export function ChatComposer({
     sentAttachments?: ChatAttachment[],
     /** How a follow-up sent while a reply runs is delivered; omitted for a normal turn. */
     deliveryMode?: DeliveryMode,
+    submittedAt?: number,
   ) => Promise<boolean>;
   attachmentProjectId?: string;
   /**
@@ -1927,6 +1930,7 @@ export function ChatComposer({
     return true;
   };
   const submit = async (deliveryMode?: DeliveryMode) => {
+    const submittedAt = performance.now();
     const canSubmitText = useRichQuotes
       ? composerSegmentsHasContent(segmentsRef.current)
       : !!text.trim() || quotes.length > 0;
@@ -1974,7 +1978,7 @@ export function ChatComposer({
     attachments.removeMany(submittedAttachments, { persist: false });
     let sent = false;
     try {
-      sent = await onSend(outboundText, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords, deliveryMode);
+      sent = await onSend(outboundText, submittedAttachmentIds, submittedMentions, submittedAttachmentRecords, deliveryMode, submittedAt);
       if (sent) {
         if (!useRichQuotes && submittedQuotes.length) onClearQuotes?.();
       }
@@ -2135,6 +2139,8 @@ export function ChatComposer({
         {attachmentProjectId && <SmoothHeight><PendingAttachments value={attachments} disabled={busy || submitting} /></SmoothHeight>}
         <div
           ref={inputRowRef}
+          onFocusCapture={onEditorActivity}
+          onInputCapture={onEditorActivity}
           className="chat-input-row"
           data-has-chip={slashChipActive || hasLegacyQuote ? '1' : '0'}
           data-has-slash-chip={slashChipActive && slashChipCommand ? '1' : '0'}

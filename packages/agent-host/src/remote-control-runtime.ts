@@ -199,12 +199,14 @@ export class RemoteControlRuntime {
   async finishStageAsync(stage:RuntimeStage){
     if(this.finishStage!==defaultFinishStage)return this.finishStage(stage);
     if(stage.finished||stage.files.some(f=>f.written!==f.size))fail('INVALID_REQUEST');
-    await Promise.all(stage.files.map(async f=>{
+    const results = await Promise.allSettled(stage.files.map(async f=>{
       const fd=f.fd;
       if(fd<0)return;
       try{await fsyncAsync(fd);}
       finally{f.fd=-1;await closeAsync(fd).catch(()=>{});}
     }));
+    // Do not discard a file while a sibling flush is still using its descriptor.
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
     return this.finalizeStagedCommand(stage);
   }
   commit(stage:RuntimeStage){

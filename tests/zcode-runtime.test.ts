@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {
   createZcodeRuntime,
+  prepareZcodeRuntime,
   type ZcodeRuntimeOptions,
 } from '../packages/agent-host/src/zcode-runtime.ts';
 import { normalizeZcodeEvent } from '../packages/agent-host/src/zcode-events.ts';
@@ -109,6 +110,11 @@ rl.on('line', (line) => {
       return;
     }
 
+    if (f.method === 'session/resume') {
+      sessionId = scenario==='wrong-resume' ? 'foreign' : f.params.sessionId;
+      send({ id:f.id,result:snapshotPayload() });
+      return;
+    }
     if (f.method === 'session/create') {
       if (scenario === 'auth-error') {
         send({
@@ -124,6 +130,7 @@ rl.on('line', (line) => {
     }
 
     if (f.method === 'session/subscribe') {
+      if (scenario==='foreign-notice') send({method:'state/updated',params:{patch:{session:{sessionId:'foreign'}}}});
       send({ id: f.id, result: { subscribed: true } });
       return;
     }
@@ -191,10 +198,10 @@ rl.on('line', (line) => {
         return;
       }
 
-      send({ id: f.id, result: { accepted: true, inputId: f.params?.inputId ?? null } });
+      send({ id: f.id, result: { accepted: true, inputId: scenario==='unmatched-ack'?'different':f.params?.inputId ?? null } });
       activeTurn = true;
 
-      if (scenario === 'stream-and-tools') {
+      if (scenario === 'stream-and-tools' || scenario === 'unmatched-ack') {
         sessionEvent('model.streaming', { kind: 'reasoning_delta', delta: 'analyzing request' });
         sessionEvent('model.streaming', { kind: 'text_delta', delta: 'Checking workspace.' });
         sessionEvent('tool.updated', {
@@ -435,6 +442,7 @@ async function setupFixture(
 
   return {
     dir,
+    options,
     create: async () => (runtime = await createZcodeRuntime(options)),
     wire: async (): Promise<Record<string, any>[]> =>
       (await fs.readFile(log, 'utf8'))
@@ -444,6 +452,47 @@ async function setupFixture(
         .map((row) => JSON.parse(row)),
   };
 }
+
+for (const resume of [undefined,'original-session']) test('ZCode parks after capabilities and activates once: '+(resume?'resume':'new'),async t=>{
+  const f=await setupFixture(t);
+  const parked=await prepareZcodeRuntime({...f.options,mcpConfig:undefined});
+  t.after(()=>parked.close());
+  const methods=async()=> (await f.wire()).map(row=>row.rx?.method).filter(Boolean);
+  assert.ok(parked.alive);
+  assert.deepEqual(await methods(),['runtime/capabilities']);
+  const runtime=await parked.activateSession({...f.options,resume});
+  assert.equal(runtime.sessionId,resume??'zc-sess-1');
+  await assert.rejects(parked.activateSession(f.options),{code:'RUNTIME_CLOSED'});
+  assert.deepEqual(await methods(),['runtime/capabilities',resume?'session/resume':'session/create','session/subscribe']);
+});
+test('foreign subscription notifications cannot replace the restored ZCode identity',async t=>{
+  const f=await setupFixture(t,'foreign-notice',{resume:'original'});
+  const runtime=await f.create();
+  assert.equal(runtime.sessionId,'original');
+});
+test('ZCode does not promote a foreign input receipt to acceptance',{timeout:10000},async t=>{
+  const f=await setupFixture(t,'unmatched-ack');
+  const events:any[]=[];
+  const runtime=await f.create();
+  await runtime.prompt({prompt:'hello',signal:new AbortController().signal,emit:ev=>events.push(ev)});
+  assert.ok(events.some(e=>e.params?.event==='turn_started'));
+  assert.ok(!events.some(e=>e.params?.event==='turn_accepted'));
+});
+
+test('ZCode rejects mismatched resume without following or closing a foreign session',async t=>{
+  const f=await setupFixture(t,'wrong-resume',{resume:'owned'});
+  await assert.rejects(f.create(),{code:'NATIVE_SESSION_MISMATCH'});
+  assert.deepEqual((await f.wire()).map(row=>row.rx?.method).filter(Boolean),['runtime/capabilities','session/resume']);
+});
+test('ZCode cancellation and a changed launch directory discard unused starters before a session',async t=>{
+  for (const cancel of [true,false]){
+    const f=await setupFixture(t),parked=await prepareZcodeRuntime(f.options);
+    t.after(()=>parked.close());
+    await assert.rejects(parked.activateSession({...f.options,...(cancel?{signal:AbortSignal.abort()}:{cwd:os.tmpdir()})}));
+    assert.equal(parked.alive,false);
+    assert.deepEqual((await f.wire()).map(row=>row.rx?.method).filter(Boolean),['runtime/capabilities']);
+  }
+});
 
 test('ZCode app-server handshake omits jsonrpc, passes user-scoped mcpServers and read_only toolDenylist, and streams deltas + tools into projectAssistantOutput', async (t) => {
   const dashboards: DashboardUpdate[] = [];
@@ -465,6 +514,9 @@ test('ZCode app-server handshake omits jsonrpc, passes user-scoped mcpServers an
   });
   assert.equal(result.status, 'completed');
   assert.equal(result.reusable, true);
+  assert.equal(emitted.filter(e=>e.params?.event==='turn_accepted').length,1);
+  assert.equal(emitted.find(e=>e.params?.event==='turn_accepted')?.params.nativeInputId,
+    emitted.find(e=>e.params?.event==='turn_started')?.params.nativeInputId);
 
   const wire = await f.wire();
   assert.ok(

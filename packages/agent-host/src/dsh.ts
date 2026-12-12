@@ -545,6 +545,7 @@ export interface DshRuntimeOptions {
 }
 
 export interface DshPromptOptions {
+  onSubmissionStarted?: () => void;
   nativePlan?: boolean;
   controlIntent?: DshControlIntent;
   controlRequested?: DshControlIntent;
@@ -945,8 +946,8 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         if (
           !message.error &&
           (waiter.method === 'session/prompt'||waiter.method === 'session/query' && message.result?.kind === 'prompt') &&
-          typeof message.result?.messageId === 'string' &&
-          active &&
+          typeof message.result?.messageId === 'string' && !!message.result.messageId &&
+          active && active.messageId === message.result.messageId && !seenMessageIds.has(message.result.messageId) &&
           !active.progress.some((entry) => entry.terminal)
         )
           emit({
@@ -1371,6 +1372,8 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
                 mimeType: image.mime_type,
               })),
             ];
+          turn.signal.throwIfAborted();
+          turn.onSubmissionStarted?.();
           const receipt = initialized?.crossnodeControls?.query === true
             ? await query(contentBlocks) : await rpc('session/prompt',{sessionId,contentBlocks});
           if(receipt?.kind==='command') {

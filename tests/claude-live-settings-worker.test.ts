@@ -57,6 +57,11 @@ if(m.type==='user'){log({type:'effective',model,effort,session});send({type:'sys
   assert.deepEqual(calls.filter(c=>c.type==='effective').map(c=>[c.model,c.effort,c.session]),[
     ['opus','high','same-native-context'],['sonnet','low','same-native-context'],['sonnet','high','same-native-context']]);
   assert.equal(calls.filter(c=>c.request?.subtype==='set_permission_mode').length,3,'each changed inference selection gets its own permission ACK');
+  const startup = frames.filter(f=>f.event?.startup_timing).map(f=>f.event.startup_timing);
+  assert.deepEqual(startup.map(t=>t.cli),['cold','resident','resident']);
+  assert.ok(startup.every(t=>t.ms.permission>=0 && t.ms.native_ack>=0 && t.ms.worker_to_input>=0));
+  assert.equal(startup[1].catalog,'no_client');
+  assert.equal(JSON.stringify(startup).includes('synthetic'),false);
   assert.equal(frames.filter(f=>f.event?.params?.decision==='reconfigure').length,2);
   await turn('reject-hot','high'); // deterministic refusal: close original before one new user input
   await turn(undefined,undefined); // configured startup defaults, not null session defaults

@@ -35,7 +35,8 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(process.argv.includes('--profile'))send({method:'crossnode.safety',params:{version:1,executor_guard:true,ready:true,tools:['mcp__crossnode__workspace_info']}});
   send({id:m.id,result:{serverInfo:{name:'deepseek-harness-sdk-runtime',version:'fixture'}}});
  }
- if(m.method==='config/read')send({id:m.id,result:{config:{}}});
+ if(m.method==='config/read')send({id:m.id,result:{config:{},layers:[],origins:{}}});
+ if(m.method==='configRequirements/read')send({id:m.id,result:{requirements:null}});
  if(m.method==='thread/start'||m.method==='thread/resume'){
   threadId=m.params.threadId??threadId;
   send({id:m.id,result:{thread:{id:threadId}}});
@@ -346,6 +347,8 @@ test(
       ['preparing_bridge', 'reusing_runtime', 'submitting_message', 'waiting_model'],
     );
     assert.ok(progress.every((frame) => frame.id === 'first' || frame.id === 'second'));
+    assert.deepEqual(progress.filter(f=>f.event.startup_timing).map(f=>[f.id,f.event.startup_timing.cli]),
+      [['first','cold'],['second','resident']]);
     assert.ok(!JSON.stringify(progress).includes('private-'));
     assert.ok(!JSON.stringify(progress).includes('synthetic-token'));
   },

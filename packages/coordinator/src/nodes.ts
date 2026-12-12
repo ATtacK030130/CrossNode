@@ -384,6 +384,7 @@ export type NodeTransportEvent = {
     | 'transport_error'
     | 'unexpected_disconnect'
     | 'reconnect_scheduled'
+    | 'runtime_connected'
     | 'reconnect_succeeded'
     | 'reconnect_stopped';
   phase?: string;

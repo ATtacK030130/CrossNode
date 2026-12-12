@@ -465,6 +465,31 @@ export class Host {
       });
     }
   }
+  /** Shared by workspace_info and a turn's immutable tool discovery hint.
+   * Informational only. Every call still passes the current grant checks. */
+  toolScopeForGrant(grant: Grant): ToolScope {
+    const profile = this.scopedToolProfile?.(grant) ?? {};
+    return {
+      version: 1 as const,
+      permission_mode: grant.permission_mode ?? null,
+      modes: [...grant.modes],
+      command_execution_available: permissionCanUseNodeCommand(grant),
+      has_command_profiles: grant.command_profiles.length > 0,
+      team_role: profile.team_role ?? ('none' as const),
+      is_call_sidecar: profile.is_call_sidecar ?? false,
+      has_calls: profile.has_calls ?? false,
+      has_mcp_extensions: profile.has_mcp_extensions ?? false,
+      has_visual_origins: grant.visual_origins.length > 0,
+      has_artifacts: (grant.artifact_ids?.length ?? 0) > 0,
+      swarm_role: profile.swarm_role ?? grant.swarm?.role ?? ('none' as const),
+      swarm_depth:
+        profile.swarm_depth !== undefined
+          ? profile.swarm_depth
+          : (grant.swarm?.depth ?? null),
+      memory_enabled: profile.memory_enabled ?? true,
+    };
+  }
+
   assertSessionAuthority(grantId: string, sessionId: string): void {
     if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
     const grant = this.config.grants.find((g) => g.id === grantId);
@@ -1720,28 +1745,7 @@ export class Host {
           browser_resources: this.scopedBrowserInfo?.(grant) ?? [],
           ...(this.scopedToolProfile || grant.swarm
             ? {
-                tool_scope: (() => {
-                  const profile = this.scopedToolProfile?.(grant) ?? {};
-                  return {
-                    version: 1 as const,
-                    permission_mode: grant.permission_mode ?? null,
-                    modes: [...grant.modes],
-                    command_execution_available: permissionCanUseNodeCommand(grant),
-                    has_command_profiles: grant.command_profiles.length > 0,
-                    team_role: profile.team_role ?? ('none' as const),
-                    is_call_sidecar: profile.is_call_sidecar ?? false,
-                    has_calls: profile.has_calls ?? false,
-                    has_mcp_extensions: profile.has_mcp_extensions ?? false,
-                    has_visual_origins: grant.visual_origins.length > 0,
-                    has_artifacts: (grant.artifact_ids?.length ?? 0) > 0,
-                    swarm_role: profile.swarm_role ?? grant.swarm?.role ?? ('none' as const),
-                    swarm_depth:
-                      profile.swarm_depth !== undefined
-                        ? profile.swarm_depth
-                        : (grant.swarm?.depth ?? null),
-                    memory_enabled: profile.memory_enabled ?? true,
-                  };
-                })(),
+                tool_scope: this.toolScopeForGrant(grant),
               }
             : {}),
           ...(() => {

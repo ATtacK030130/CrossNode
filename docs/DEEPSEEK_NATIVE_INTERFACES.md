@@ -1,5 +1,7 @@
 # DeepSeek 官方原生接口与 Crossnode 接入档案
 
+2026-12-12 首发优化。远端受管 Linux 节点可复用按摘要校验的两个只读检查程序。每次提交仍用当前配置及历史续接证据重新验证。Harness 返回当前 messageId 后记录接收，只有对应的持久事件才作为开工证据。未改 Harness 方法或授权范围。见[测试与边界](AGENT_STARTUP_ROUNDS_1_2.md)。
+
 2026-11-13 执行审批移除：原生approval/request通过现有Host授权回执自动回应；user-question/ask仍为真实问题通道，取消、sandbox和会话身份继续沿原协议。见 [执行审批移除](EXECUTION_APPROVAL_REMOVAL_20261113.md)。
 
 核对日期：2026-11-12（Asia/Shanghai）。本文分别记录官方公开接口、本机安装内容、Crossnode 适配现状；文档/源码核对不等于运行验收。本文没有调用模型，也没有读取或写出凭据。

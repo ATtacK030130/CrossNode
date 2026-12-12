@@ -7,6 +7,7 @@ import { releaseRuntimeLease } from './runtime-lease.ts';
 import { samePlatformPath, scanWindowsRuntimeProcesses, windowsPrivateAclCheckMany } from './windows-control-platform.ts';
 
 export interface RemoteRuntimeRecoveryInput {
+  expected_lease_sha256?: string;
   provider: string;
   runtime_directory: string;
   dsh_home?: string;
@@ -257,6 +258,10 @@ export async function probeRemoteRuntimeStopped(input: RemoteRuntimeRecoveryInpu
     }
     const bootstrap = await readRecord(bootstrapFile);
     const durable=bootstrap?.durable===true;
+    if (input.expected_lease_sha256 !== undefined &&
+        (!durable || typeof bootstrap.control_lease !== 'string' ||
+          createHash('sha256').update(bootstrap.control_lease).digest('hex') !== input.expected_lease_sha256))
+      throw new Error('The selected runtime changed.');
     if (bootstrap?.protocol_version !== 3 || (durable?bootstrap.parent_stdin!==false:bootstrap.parent_stdin!==true) ||
         !samePath(bootstrap.runtime_directory,input.runtime_directory) || !/^[a-f0-9]{48}$/.test(bootstrap.control_lease))
       throw new Error('Invalid runtime bootstrap.');

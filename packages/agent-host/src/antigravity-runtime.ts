@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { resumeAcpSession } from './acp-session-resume.ts';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import type { AgentImageInput } from './image-input.ts';
@@ -1998,8 +1999,6 @@ async function startAntigravityProcess(
         : record(agentCapabilities.session_capabilities)
           ? agentCapabilities.session_capabilities
           : {};
-      if (options.resume && agentCapabilities.loadSession !== true)
-        throw error('NATIVE_RESUME_UNAVAILABLE', 'Antigravity did not advertise exact-session loading.');
       if (options.fork && !record(sessionCapabilities.fork))
         throw error('NATIVE_FORK_UNAVAILABLE', 'Installed Antigravity CLI does not advertise ACP session/fork (requires agy >= 1.5.23).');
       sessionId = options.resume;
@@ -2008,18 +2007,12 @@ async function startAntigravityProcess(
       else if (options.fork) options.progress?.('forking_session');
       let created: unknown;
       try {
-        created = await request(
-          options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
-          {
-            ...(options.fork
-              ? { sessionId: options.fork.source_native_session_id }
-              : options.resume
-                ? { sessionId: options.resume }
-                : {}),
-            cwd: options.cwd,
-            mcpServers: activeMcpServers,
-          },
-        );
+        const params = { cwd: options.cwd, mcpServers: activeMcpServers };
+        created = options.fork
+          ? await request('session/fork', { ...params, sessionId: options.fork.source_native_session_id })
+          : options.resume
+            ? await resumeAcpSession(agentCapabilities, { ...params, sessionId: options.resume }, request, options.signal)
+            : await request('session/new', params);
       } catch (cause) {
         if (options.fork && record(cause) && cause.code === 'ACP_RPC_ERROR') {
           if (cause.rpcCode === -32601)

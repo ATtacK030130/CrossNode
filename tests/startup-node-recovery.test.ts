@@ -315,7 +315,8 @@ test(
 
     nodes = f.reopen();
     f.reply(catalog);
-    const models = await readAgentModels({ profile }, nodes);
+    // loadAgent seeds the persistent model cache. Exercise an actual remote refresh.
+    const models = await readAgentModels({ profile, refresh: true }, nodes);
     assert.equal(models.models[0]?.id, 'synthetic-model');
     assert.equal(models.model_called, false);
     assert.equal(f.count('agent-node'), initialCount + 2);

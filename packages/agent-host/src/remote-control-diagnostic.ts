@@ -57,7 +57,7 @@ export const controlRuntimeMessages={
   RUNTIME_CONTROL_FAILED:'云端控制服务拒绝了该请求。',
 } as const;
 export type ControlRuntimeCode=keyof typeof controlRuntimeMessages;
-export const controlRuntimePhases=['validation','verify_bundle','inspect','owner','start','attach','unsubscribe','stage','stage_chunk','stage_finish','commit','discard','request_stop','request_idle_stop','write','remove','diagnostics','stream','daemon_runtime'] as const;
+export const controlRuntimePhases=['validation','verify_bundle','inspect','owner','start','attach','unsubscribe','stage','stage_chunk','stage_finish','publish_turn','commit','discard','request_stop','request_idle_stop','write','remove','diagnostics','stream','daemon_runtime'] as const;
 export type ControlRuntimePhase=typeof controlRuntimePhases[number];
 const runtimePhaseSet=new Set<string>(controlRuntimePhases);
 export function isControlRuntimePhase(value:unknown):value is ControlRuntimePhase{

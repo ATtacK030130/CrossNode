@@ -58,6 +58,7 @@ Crossnode 接入 `grok` 采用**常驻 ACP v1 进程**路径（与 `minimax-runt
 | Host → Grok | `session/set_mode` | **已实测通过** | `{ sessionId, modeId: "plan" \| "default" \| "ask" }` → `{}`。 |
 | Host → Grok | `session/prompt` | **已实测通过** | `{ sessionId, prompt: [{ type: "text", text }] }`（支持 `image` 块，由 `promptCapabilities.image: true` 确认）→ 返回 `{ stopReason: "end_turn", _meta: { sessionId, requestId, promptId, modelId, totalTokens, inputTokens, outputTokens, cachedReadTokens, reasoningTokens, usage: { ..., modelUsage } } }`。 |
 | Host → Grok | `/compact` via `session/prompt` | **已实测通过** | 发送文本 `"/compact"`，依次触发 `_x.ai/session_notification` (`auto_compact_started` → `session_summary_generated` → `auto_compact_completed` → `turn_completed`) 与 `session/update` (`session_info_update`)。 |
+| Host → Grok | `session/resume` | 本机握手已通告，模拟恢复已通过 | 2026-12-12 普通历史优先免回放。隔离空环境 `session/new` 返回 -32000，尚无真实 Grok 恢复结果。见[首发优化](AGENT_STARTUP_ROUNDS_1_2.md)。 |
 | Host → Grok | `session/load` | **已实测通过** | 关闭后重新 `{ sessionId, cwd, mcpServers }` 加载成功，`_meta["x.ai/resumeQuality"].replay_disposition === "full"`，后续轮次准确保留上下文。**注意**：加载期间会推送 `user_message_chunk` / `agent_thought_chunk` / `agent_message_chunk` 重放通知，Runtime 必须在 `session/load` 期间置 `replaying = true` 屏蔽重复投递。 |
 | Host → Grok | `_x.ai/session/fork` | **已实测通过（有参数坑）** | 标准 `session/fork` 返回 `-32601`；原生扩展为 **`_x.ai/session/fork`**，必填参数 `{ sourceSessionId, sourceCwd, newCwd, mcpServers }`，返回 `{ newSessionId, chatMessagesCopied, updatesCopied, planStateCopied, newCwd, parentSessionId }`（注意字段名为 `newSessionId` 而非 `sessionId`，分叉后需 `session/load` 激活）。 |
 | Host → Grok | `session/close` | **已实测通过** | `{ sessionId }` → `{ _meta: { "x.ai/closeOutcome": "closed" } }`。 |
@@ -80,8 +81,8 @@ Crossnode 接入 `grok` 采用**常驻 ACP v1 进程**路径（与 `minimax-runt
 | `provider` ID / 展示名 | `grok` / `Grok` |
 | 运行时模式 | `persistent-runner.ts` 常驻 ACP v1（`grok-runtime.ts`，无独立 one-shot runner） |
 | 权限模式映射 | `read_only`: `yoloMode: false, autoMode: false` + 拒绝所有非 bridge 原生工具；`default`: `yoloMode: false, autoMode: false` + 非 bridge 工具走 Crossnode 审批/自动回应；`plan`: `session/set_mode('plan')`；`auto`: `autoMode: true`；`full_access`: `yoloMode: true`（或 `--always-approve`） |
-| Crossnode MCP 透传 | `RuntimeBridgeGate` scoped `.mcp.json` → 解析为 ACP `mcpServers` 传入 `session/new` & `session/load`；`session/request_permission` 识别 `rawInput.variant === 'MCPTool'` 且 `tool_name` / `title` 匹配 Crossnode bridge 前缀自动 `allow-once` |
+| Crossnode MCP 透传 | `RuntimeBridgeGate` scoped `.mcp.json` → 解析为 ACP `mcpServers` 传入 `session/new`、`session/resume` 或 `session/load`；`session/request_permission` 识别 `rawInput.variant === 'MCPTool'` 且 `tool_name` / `title` 匹配 Crossnode bridge 前缀自动 `allow-once` |
 | 账号与额度读取 | 账号：`grok-account.ts`（`grok whoami --format json` + `grok about --json` + `auth.json` / `XAI_API_KEY`）；额度：`quota-grok.ts`（优先常驻 ACP `_x.ai/account/usage` 或 `grok usage --json`，返回标准 `weekly` 窗口 `used_percent` + `resets_at` + `plan_type`） |
 | 模型目录与热切换 | `grok-model-catalog.ts`（ACP `initialize` / `_x.ai/models/list` + 静态 fallback）；运行中通过 `session/set_config_option`（纯字符串 `value`）原地切换，支持 `grok_live_settings: true` |
-| 会话恢复 / 分叉 / 压缩 | 恢复：`session/load`（带 `replaying` 保护）；分叉：`_x.ai/session/fork` + `session/load`；压缩：`session/prompt('/compact')` |
+| 会话恢复 / 分叉 / 压缩 | 恢复优先 `session/resume`，旧端使用 `session/load`，保留 `replaying` 保护；分叉：`_x.ai/session/fork` + `session/load`；压缩：`session/prompt('/compact')` |
 | 二进制发现 | `agent-discovery-adapters.ts` 注册 `grokAdapter`：`binaries: ['grok']`，扫描 `GROK_HOME/bin`、`D:\GrokCLI\bin`、`~/.grok/bin`、`PATH` |

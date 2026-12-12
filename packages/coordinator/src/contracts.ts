@@ -182,6 +182,12 @@ export const procedures = {
   'agent_profiles.test.cancel': z.object({ id }).strict(),
   'agent_profiles.list': z.object({ include_archived: z.boolean().default(false) }).strict(),
   'agent_profiles.get': z.object({ id }).strict(),
+  'agent_profiles.codex_network.get': z.object({ id }).strict(),
+  'agent_profiles.codex_network.check': z.object({ id, expected_revision: z.number().int().positive() }).strict(),
+  'agent_profiles.codex_network.set': z.object({
+    id, expected_revision: z.number().int().positive(), network_revision: z.number().int().nonnegative(),
+    mode: z.enum(['auto','default','system']),
+  }).strict(),
   'agent_profiles.controls': z.object({ agent_profile_id: id }).strict(),
   'agent_profiles.permission_default.set': z
     .object({

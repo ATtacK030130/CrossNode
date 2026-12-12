@@ -12,7 +12,7 @@ import {remoteDurableConfigPublication} from './remote-durable-config.ts';
 import {publishRemoteDurableTurn,remoteDurableTurnScript} from './remote-durable-turn.ts';
 import {remoteDurableObserverScript} from './remote-durable-observer.ts';
 import {openControlledRuntime} from './remote-controlled-runtime.ts';
-import {durableObserverProgress} from './durable-observer-progress.ts';
+import {durableObserverProgress, observerRetry} from './durable-observer-progress.ts';
 import type {RemoteControlDiagnosticListener,RemoteControlTimingListener} from './remote-control-client.ts';
 import { readRuntimeOwnerContext } from '../../agent-host/src/runtime-context-receipt.ts';
 import type { RuntimeContextReceipt } from '../../agent-host/src/runtime-context-receipt.ts';
@@ -43,9 +43,10 @@ type Transport={
   endpointFile:string;record:RemoteDurableRuntimeRecord;verifiesStop:true;
   mcpCommand:string;mcpScript:string;endpoint:string;
   cursor():DurableCursor;
+  wakeObserver?(): boolean;
   write(name:string,bytes:string|Buffer,atomic?:boolean,beforePublish?:()=>void):Promise<void>;
   remove(name:string):Promise<void>;
-  prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void):Promise<void>;
+  prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void,allowSingle?:boolean):Promise<void>;
   close():Promise<{context?:RuntimeContextReceipt}|void>;
   closeIfIdle?(expected:import('../../agent-host/src/runtime-idle-retirement.ts').IdleRetirementExpected):Promise<boolean>;
 };
@@ -233,6 +234,7 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
       const old=forward;forward=next;await old?.close().catch(()=>{});
     }catch(error){await next.close().catch(()=>{});throw error;}
   };
+  const retry = observerRetry(signal);
   const connectObserver=async()=>{
     assertNode();await nodes.ensureConnected(record.node_id,signal);assertNode();
     const prepared=initialBinding;initialBinding=undefined;await(prepared??bind());
@@ -269,7 +271,7 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
           if(raw.durable_observer_bound===1){
             if(bound||raw.lease_sha256!==record.lease_sha256)throw new CrossnodeError('RUNTIME_OWNER_UNVERIFIED','The observer tool binding was not confirmed.');
             if(bridgeUnavailable||signal.aborted)throw new CrossnodeError('DISCONNECTED','The tool tunnel closed during observer attachment.');
-            bound=true;options.onConnection?.(true);
+            bound=true;retry.attached();options.onConnection?.(true);
             if(bridgeUnavailable||signal.aborted){done(new CrossnodeError('DISCONNECTED','The tool tunnel ended during observer attachment.'));return;}
             continue;
           }
@@ -289,7 +291,7 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
         ?bridgeUnavailable||code===undefined||code===null?new CrossnodeError('DISCONNECTED','The observer tool binding was not acknowledged.')
           :durableCommandFailure(stderr,'观察通道准备')
         :stderr.split(/\r?\n/).includes('Error: Durable observer reader failed')?durableCommandFailure(stderr,'观察通道启动'):undefined));
-      if(bound)options.onConnection?.(true);
+      if(bound){retry.attached();options.onConnection?.(true);}
       if(signal.aborted)abort();
     });
     if(observer===channel)observer=undefined;
@@ -329,7 +331,6 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
     }
   }
   const run=async()=>{
-    let attempt=0;
     while(!closed&&!signal.aborted){
       try{
         await connectObserver();
@@ -348,7 +349,7 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
       options.onConnection?.(false);
       sftp?.end();sftp=undefined;
       await forward?.close().catch(()=>{});forward=undefined;
-      await delay([0,250,1000,2000,5000][Math.min(attempt++,4)],undefined,{signal}).catch(()=>{});
+      await retry.wait();
     }
   };
   const startupAbort=()=>{if(!readySeen&&!closed)options.onTerminal?.(new CrossnodeError('CANCELLED','Durable runtime startup was cancelled.'));};
@@ -389,7 +390,7 @@ export async function openRemoteDurableRuntime(options:RemoteDurableRuntimeOptio
     }catch(error){closing=undefined;if(error instanceof CrossnodeError&&(error.code==='NODE_CONFIG_CHANGED'||error instanceof RuntimeStopVerificationError))throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable runtime stop could not be verified. Its ownership is retained.');}
     finally{clearTimeout(timer);closed=true;signal.removeEventListener('abort',startupAbort);lifetime.abort();observer?.close();sftp?.end();await forward?.close().catch(()=>{});await loop?.catch(()=>{});}
   })();
-  return {endpointFile,record,verifiesStop:true,mcpCommand:config.remote_node,mcpScript:record.mcpScript,endpoint:'',cursor:()=>({...cursor}),write,remove,
+  return {wakeObserver:retry.wake,endpointFile,record,verifiesStop:true,mcpCommand:config.remote_node,mcpScript:record.mcpScript,endpoint:'',cursor:()=>({...cursor}),write,remove,
     prepareTurn:(files,commandFile,onPrepared,beforePublish)=>publishRemoteDurableTurn({
       open:async()=>{assertNode();await nodes.ensureConnected(record.node_id,signal);assertNode();return nodes.exec(record.node_id,remoteCommand(config,['-e',remoteDurableTurnScript,encode(record)]),{project_id:record.project_id,signal});},
       signal,files,command:commandFile,onPrepared,beforePublish,

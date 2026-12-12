@@ -48,7 +48,7 @@ rl.on('line', async (line) => {
       result: {
         protocolVersion: 1,
         agentCapabilities: {
-          loadSession: true,
+          loadSession: true, sessionCapabilities: {resume:{}},
           promptCapabilities: { image: true, audio: false, embeddedContext: true },
         },
         _meta: {
@@ -129,6 +129,11 @@ rl.on('line', async (line) => {
     return;
   }
 
+  if (method === 'session/resume') {
+    activeSessionId=params.sessionId;
+    send({jsonrpc:'2.0',id,result:{sessionId:activeSessionId,fastResume:true,configOptions:buildConfigOptions()}});
+    return;
+  }
   if (method === 'session/load') {
     // Emit a replayed chunk during session/load that must be tagged/suppressed
     send({
@@ -409,17 +414,23 @@ test('Grok runtime executes ACP handshake, plain-string config switching, env is
       // Turn 1: in crossnode_read_only, Crossnode bridge MCPTool is allowed for RuntimeBridgeGate
       // while native shell is denied unconditionally without invoking nativeApproval.
       const turn1Events: Array<Record<string, unknown>> = [];
+      const order: string[] = [];
       const res1 = await runtime.prompt({
         prompt: 'TEST_MCP_APPROVAL',
+        onSubmissionStarted: () => { order.push('submitted'); },
         nativeControls: { provider: 'grok', permission_mode: 'crossnode_read_only' },
         nativeApproval: async (req) => {
           approvedTools.push(req.tool_name);
           return { behavior: 'allow' };
         },
         signal: new AbortController().signal,
-        emit: (ev) => turn1Events.push(ev),
+        emit: (ev) => {
+          if (ev.method === 'crossnode/grok' && (ev.params as any)?.event === 'turn_started') order.push('turn_started');
+          turn1Events.push(ev);
+        },
       });
 
+      assert.deepEqual(order,['submitted','turn_started']);
       assert.equal(res1.status, 'completed');
       assert.equal(res1.reusable, true);
       assert.deepEqual(approvedTools, []);
@@ -455,6 +466,17 @@ test('Grok runtime executes ACP handshake, plain-string config switching, env is
     } finally {
       await runtime.close();
     }
+  });
+});
+
+test('Grok ordinary history prefers resume while forks still load the child', async ()=>{
+  await withFakeGrokScript(async(scriptPath,tempDir)=>{
+    const agent=await createGrokRuntime({executable:process.execPath,executableArgs:[scriptPath],cwd:tempDir,
+      nativeConfig:{kind:'grok',grok_home:path.join(tempDir,'grok-home')},resume:'grok-history'});
+    try {
+      assert.equal(agent.sessionId,'grok-history');
+      assert.equal((agent.nativeSession as any).fastResume,true);
+    } finally {await agent.close()}
   });
 });
 

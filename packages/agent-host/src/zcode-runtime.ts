@@ -525,6 +525,11 @@ function mapZcodeQuestionsToUserQuestions(rawQuestions: unknown[]): UserQuestion
  * `Runtime` interface over NDJSON stdin/stdout (without `"jsonrpc"` fields).
  */
 export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<ZcodeRuntime> {
+  const starter = await prepareZcodeRuntime(options);
+  return starter.activateSession(options);
+}
+
+function validateLaunch(options: ZcodeRuntimeOptions) {
   options.signal?.throwIfAborted();
   if (options.fork !== undefined && options.resume !== undefined) {
     throw makeError('INVALID_CONFIG', 'ZCode cannot resume and fork in the same runtime launch.');
@@ -546,22 +551,26 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
       'ZCode runtime policy cannot be overridden by executable arguments.',
     );
   }
+}
 
-  const mcpServers = await parseMcpServers(options);
-  const bridgePrefixes = buildBridgePrefixes(mcpServers);
+/** A parked app-server may only complete its process-level handshake. */
+export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
+  validateLaunch(options);
+  let bridgePrefixes: string[] = [];
+  let activated = false;
+  let claimed = false;
   const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
   if (options.nativeConfig?.data_dir?.trim()) {
     baseEnv.ZCODE_DATA_BASE_DIR = zcodeDataBaseDir(baseEnv, options.nativeConfig.data_dir);
   }
 
-  const [launch, builtinConfig, initialCreds, providerConfig] = await Promise.all([
+  const [launch, builtinConfig] = await Promise.all([
     resolveZcodeLaunchExecutable(options.executable, options.executableArgs, baseEnv),
     readZcodeBuiltinConfig(options.executable, baseEnv, options.nativeConfig?.data_dir),
-    readZcodeCredentials(baseEnv, options.nativeConfig?.data_dir),
-    readZcodeProviderConfig(baseEnv, options.nativeConfig?.data_dir),
   ]);
 
-  let cachedCreds: ZcodeCredentialsSnapshot = initialCreds;
+  let cachedCreds: ZcodeCredentialsSnapshot;
+  let providerConfig: Awaited<ReturnType<typeof readZcodeProviderConfig>>;
   const childEnv: NodeJS.ProcessEnv = { ...baseEnv };
   if (builtinConfig) {
     childEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtinConfig.filePath;
@@ -602,7 +611,7 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
   let preparingPrompt = false;
   let configuring = false;
   let closing: Promise<void> | undefined;
-  let sessionId: string | undefined = options.resume;
+  let sessionId: string | undefined;
   let currentMode: 'plan' | 'build' | 'edit' | 'yolo' = mapZcodeSessionMode(
     options.initialMode,
     options.nativeControls?.permission_mode,
@@ -622,6 +631,7 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     kind: 'prompt' | 'compact';
     cancelling: boolean;
     nativeInputId: string;
+    sendRequestId?: number;
     blockedTools: string[];
     toolNames: Map<string, string>;
     startedAt: number;
@@ -679,14 +689,12 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     };
   };
 
-  const emitDashboard = options.dashboard ?? options.onDashboard;
-  const dashboard = emitDashboard
-    ? new ZcodeDashboardCollector(emitDashboard, currentModelId)
-    : undefined;
+  let dashboard: ZcodeDashboardCollector | undefined;
 
   const updateNativeSessionFromSnapshot = (snapshot: unknown) => {
     if (!record(snapshot)) return;
     if (record(snapshot.session)) {
+      if (sessionId && snapshot.session.sessionId && snapshot.session.sessionId!==sessionId) return;
       nativeSession.session = snapshot.session;
       if (typeof snapshot.session.sessionId === 'string' && snapshot.session.sessionId) {
         sessionId = snapshot.session.sessionId;
@@ -894,6 +902,11 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
 
     if (method === 'session/readReplyLanguage') {
       sendResponse(requestId, { language: null });
+      return;
+    }
+
+    if (!activated) {
+      sendErrorResponse(requestId,-32601,'Session operations are unavailable before activation.');
       return;
     }
 
@@ -1434,6 +1447,7 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
 
     // 2. Notification (has `method`, no `id`)
     if (typeof value.method === 'string') {
+      if (!activated || !sessionId) return;
       const params = record(value.params) ? value.params : {};
       if (value.method === 'session/event') {
         const eventObj = record(params.event) ? params.event : params;
@@ -1463,6 +1477,16 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
         }),
       );
     } else {
+      // Correlate both the RPC and the echoed input, before processing the
+      // next notification in the same stdout chunk. The write itself is only
+      // a submission attempt and an empty reply carries no acceptance proof.
+      const turn=active;
+      if (turn && turn.kind==='prompt' && !turn.settled && !turn.cancelling &&
+          turn.sendRequestId===value.id && record(value.result) && value.result.accepted===true &&
+          value.result.inputId===turn.nativeInputId &&
+          (value.result.sessionId===undefined || value.result.sessionId===sessionId)) {
+        lifecycle('turn_accepted',{nativeInputId:turn.nativeInputId});
+      }
       entry.resolve(value.result);
     }
   };
@@ -1604,86 +1628,129 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     }
   };
 
-  // Startup sequence:
-  // 1. `runtime/capabilities`
-  // 2. Push `provider/updateAccountConfig` overlay if entitled Coding Plan credentials exist
-  // 3. `session/create` (or `session/resume` / `session/fork`) + `session/subscribe`
+  const cancelStart = () => { void close().catch(()=>{}); };
+  const ready = () => !closed && !closing && !poisoned && child.exitCode === null && child.signalCode === null;
+  options.signal?.addEventListener('abort',cancelStart,{once:true});
   try {
+    options.signal?.throwIfAborted();
     options.progress?.('initializing_agent');
-    await request('runtime/capabilities', {});
-
-    const accountOverlay = buildZcodeAccountConfigOverlay(cachedCreds, builtinConfig);
-    if (accountOverlay) {
-      await request(
-        'provider/updateAccountConfig',
-        accountOverlay as unknown as ObjectValue,
-      ).catch(() => {
-        /* Standalone or personal BYOK configurations may not require account overlay. */
-      });
-    }
-
-    const initialPermission = options.nativeControls?.permission_mode ?? 'default';
-    const initialSessionMode = mapZcodeSessionMode(options.initialMode, initialPermission);
-    const initialModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
-    const initialThoughtLevel = normalizeZcodeReasoningLevel(options.reasoningEffort);
-    const initialToolDenylist = computeToolDenylist(initialPermission, options.disableTools, {
-      subagentPolicy: currentSubagentPolicy,
-      swarm: options.swarm,
-    });
-    const workspace = { workspacePath: options.cwd, workspaceKey: options.cwd };
-
-    let snapshot: unknown;
-    if (options.fork) {
-      options.progress?.('forking_session');
-      const forked = await request('session/fork', {
-        sessionId: options.fork.source_native_session_id,
-        target: { kind: 'latestCheckpoint' },
-      });
-      if (record(forked) && typeof forked.forkedSessionId === 'string') {
-        sessionId = forked.forkedSessionId;
-      }
-      snapshot = record(forked) && record(forked.snapshot) ? forked.snapshot : forked;
-    } else if (options.resume) {
-      options.progress?.('restoring_session');
-      snapshot = await request('session/resume', {
-        sessionId: options.resume,
-        workspace,
-        ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
-        ...(mcpServers.length > 0 ? { mcpServers } : {}),
-        ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
-      });
-    } else {
-      snapshot = await request('session/create', {
-        workspace,
-        mode: initialSessionMode,
-        ...(initialModelSelection ? { model: initialModelSelection } : {}),
-        ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
-        ...(mcpServers.length > 0 ? { mcpServers } : {}),
-        ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
-      });
-    }
-
-    updateNativeSessionFromSnapshot(snapshot);
-    if (!sessionId) {
-      throw makeError('ZCODE_PROTOCOL_ERROR', 'ZCode did not return a session ID.');
-    }
-
-    await request('session/subscribe', {
-      sessionId,
-      deliveryKind: 'desktop-continuous',
-      includeSnapshot: false,
-    });
-
-    currentMode = initialSessionMode;
-    dashboard?.setSession(sessionId);
-    initializing = false;
+    const capabilities = await request('runtime/capabilities', {});
+    options.signal?.throwIfAborted();
+    if (!record(capabilities) || !ready()) throw makeError('ZCODE_PROTOCOL_ERROR','Invalid ZCode capability handshake.');
   } catch (cause) {
-    initializing = false;
-    await close().catch(() => {});
+    await close().catch(()=>{});
+    options.signal?.throwIfAborted();
     throw mapDiagnosticError(cause);
+  } finally {
+    options.signal?.removeEventListener('abort',cancelStart);
   }
 
-  return {
+  const activateSession = async (next: ZcodeRuntimeOptions): Promise<ZcodeRuntime> => {
+    if (claimed || !ready()) throw makeError('RUNTIME_CLOSED','ZCode starter is no longer available.');
+    claimed = true;
+    next.signal?.addEventListener('abort',cancelStart,{once:true});
+    try {
+      validateLaunch(next);
+      if (next.executable!==options.executable || next.cwd!==options.cwd ||
+          JSON.stringify(next.executableArgs ?? [])!==JSON.stringify(options.executableArgs ?? []) ||
+          next.nativeConfig?.data_dir!==options.nativeConfig?.data_dir)
+        throw makeError('INVALID_CONFIG','ZCode launch identity changed before activation.');
+      options = next;
+      const [mcpServers,creds,config] = await Promise.all([
+        parseMcpServers(options),
+        readZcodeCredentials(baseEnv,options.nativeConfig?.data_dir),
+        readZcodeProviderConfig(baseEnv,options.nativeConfig?.data_dir),
+      ]);
+      options.signal?.throwIfAborted();
+      if (!ready()) throw makeError('RUNTIME_CLOSED','ZCode stopped before activation.');
+      cachedCreds=creds;
+      providerConfig=config;
+      bridgePrefixes=buildBridgePrefixes(mcpServers);
+      currentSubagentPolicy=options.subagentPolicy;
+      const emitDashboard=options.dashboard ?? options.onDashboard;
+      if (emitDashboard) dashboard=new ZcodeDashboardCollector(emitDashboard,currentModelId);
+      activated=true;
+      const accountOverlay = buildZcodeAccountConfigOverlay(cachedCreds, builtinConfig);
+      if (accountOverlay) {
+        await request(
+          'provider/updateAccountConfig',
+          accountOverlay as unknown as ObjectValue,
+        ).catch(() => {
+          /* Standalone or personal BYOK configurations may not require account overlay. */
+        });
+      }
+
+      const initialPermission = options.nativeControls?.permission_mode ?? 'default';
+      const initialSessionMode = mapZcodeSessionMode(options.initialMode, initialPermission);
+      const initialModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
+      const initialThoughtLevel = normalizeZcodeReasoningLevel(options.reasoningEffort);
+      const initialToolDenylist = computeToolDenylist(initialPermission, options.disableTools, {
+        subagentPolicy: currentSubagentPolicy,
+        swarm: options.swarm,
+      });
+      const workspace = { workspacePath: options.cwd, workspaceKey: options.cwd };
+
+      let snapshot: unknown;
+      if (options.fork) {
+        options.progress?.('forking_session');
+        const forked = await request('session/fork', {
+          sessionId: options.fork.source_native_session_id,
+          target: { kind: 'latestCheckpoint' },
+        });
+        if (record(forked) && typeof forked.forkedSessionId === 'string') {
+          sessionId = forked.forkedSessionId;
+        }
+        snapshot = record(forked) && record(forked.snapshot) ? forked.snapshot : forked;
+      } else if (options.resume) {
+        options.progress?.('restoring_session');
+        snapshot = await request('session/resume', {
+          sessionId: options.resume,
+          workspace,
+          ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
+          ...(mcpServers.length > 0 ? { mcpServers } : {}),
+          ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
+        });
+      } else {
+        snapshot = await request('session/create', {
+          workspace,
+          mode: initialSessionMode,
+          ...(initialModelSelection ? { model: initialModelSelection } : {}),
+          ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
+          ...(mcpServers.length > 0 ? { mcpServers } : {}),
+          ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
+        });
+      }
+
+      options.signal?.throwIfAborted();
+      const restoredId = record(snapshot) && record(snapshot.session) ? snapshot.session.sessionId : undefined;
+      if (options.resume && restoredId !== options.resume)
+        throw makeError('NATIVE_SESSION_MISMATCH','ZCode did not confirm the requested session.');
+      updateNativeSessionFromSnapshot(snapshot);
+      if (!sessionId) {
+        throw makeError('ZCODE_PROTOCOL_ERROR', 'ZCode did not return a session ID.');
+      }
+
+      await request('session/subscribe', {
+        sessionId,
+        deliveryKind: 'desktop-continuous',
+        includeSnapshot: false,
+      });
+
+      currentMode = initialSessionMode;
+      dashboard?.setSession(sessionId);
+      initializing = false;
+      options.signal?.throwIfAborted();
+      return runtime;
+    } catch (cause) {
+      initializing=false;
+      await close().catch(()=>{});
+      next.signal?.throwIfAborted();
+      throw mapDiagnosticError(cause);
+    } finally {
+      next.signal?.removeEventListener('abort',cancelStart);
+    }
+  };
+  const runtime: ZcodeRuntime = {
     get alive() {
       return !closed && !poisoned && child.exitCode === null && child.signalCode === null;
     },
@@ -1885,7 +1952,8 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
               ...(toolDenylist ? { toolDenylist } : {}),
             },
             defaultRequestTimeoutMs,
-            () => {
+            (requestId) => {
+              turn.sendRequestId=requestId;
               input.onSubmissionStarted?.();
               lifecycle('turn_started', { nativeInputId: inputId });
               emit({
@@ -2071,4 +2139,5 @@ export async function createZcodeRuntime(options: ZcodeRuntimeOptions): Promise<
     },
     close,
   };
+  return { get alive() { return !claimed && ready(); }, sessionId:undefined, activateSession, close };
 }

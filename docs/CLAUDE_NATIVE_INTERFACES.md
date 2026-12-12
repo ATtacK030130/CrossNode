@@ -1,5 +1,12 @@
 # Claude Code 原生接口档案
 
+2026-12-12 首发计时。现有 `command_lifecycle` 的 `started` 事件匹配当前用户输入后，记录原生开工。先收到回执时单独保留接收时间。[第四轮](AGENT_STARTUP_ROUND_4.md)进一步在原目录预备 Worker、配置和未激活的工具桥。没有新增 SDK 方法或提前提交历史查询，跨 Host 活进程写权交接尚未实现。见[首发优化](AGENT_STARTUP_ROUNDS_1_2.md)。
+
+后台子代理回合结算（2026-12-12）：
+- 官方 [状态消息](https://code.claude.com/docs/en/agent-sdk/typescript#sdksessionstatechangedmessage) 与 [环境变量](https://code.claude.com/docs/en/env-vars) 快照：直启与 SDK 预热共用的启动环境默认启用 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`，保留显式设置。不改 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING`。`idle` 与 `result` 无固定先后，子任务未回报时不能只凭 idle 收尾。
+- 锁定 SDK 0.3.312 声明：`task_notification` 的 `task_id/run_id` 关联 `SDKMessageOrigin.runId`；`queued_turn_count` 不计系统通知。按当前回合跟踪后台报告，区分原查询内 `user.origin` 回放与独立查询的 `result.origin`。已有状态帧时结合候选结果与 idle；无状态帧时兼容通知回执及旧版查询边界。
+- Windows Claude Code 2.1.337 隔离实测（本地模拟模型，非线上推理）：两份回信可经两次独立查询、一次零轮空结果后统一查询，或两条 `user` 回放合入当前查询。直启、SDK 预热和关闭状态帧的直启各三组均只交付一次最终回答，随后同会话复用。协议回归见 `tests/claude-runtime-idle.test.ts` 与 `tests/native-subagent-providers.test.ts`。
+
 自动标题与空会话预热修复补充（2026-11-22）：
 - 类型与 SDK 声明：锁定 SDK **0.3.312** `sdk.d.ts`（`Options.title`）注明未显式指定标题的新会话会按首条用户消息自动生成标题；同版本 `sdk.mjs` 在启动子进程时默认设置 `CLAUDE_CODE_ENTRYPOINT="sdk-ts"`。
 - 版本实测证据：核对本机 Claude Code **2.1.328** 实现与实际运行库 `catalogue.sqlite`（远端 Linux 节点与本机 Windows 节点）——所有命中 SDK 预热的会话均在首轮写入 `ai-title` 并同步为原生标题，而所有未命中预热、经 `claude-runtime.ts` 直接拉起 `claude -p` 的会话均返回 `no_title`。原因在于 `-p` 模式未设 `CLAUDE_CODE_ENTRYPOINT` 时默认落为 `sdk-cli`，CLI 内部门控（属版本实现证据，非公开跨版本契约）会在启动时将自动标题锁死为已尝试；同时 `backend-dispatch.ts` 的 `conversations.update` 此前会在首轮发消息前改模型、思考强度或权限时无条件销毁预热且不重建。

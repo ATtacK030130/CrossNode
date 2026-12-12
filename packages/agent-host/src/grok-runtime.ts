@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { resumeAcpSession } from './acp-session-resume.ts';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
@@ -1320,13 +1321,13 @@ async function startGrokProcess(
               method: 'session/prompt',
               params: { sessionId, prompt: blocks },
             });
+            promptOpts.onSubmissionStarted?.();
+            emitLifecycle('turn_started', { nativeInputId });
           } catch (cause) {
             pending.delete(promptReqId);
             reject(cause);
           }
         });
-        emitLifecycle('turn_started', { nativeInputId });
-        promptOpts.onSubmissionStarted?.();
 
         const result = await promptPromise;
         if (turn.cancelTimer) {
@@ -1577,18 +1578,12 @@ async function startGrokProcess(
         sessionId = options.resume;
         replaying = true;
         try {
-          const loaded = await request(
-            'session/load',
-            {
-              sessionId,
-              cwd: options.cwd,
-              mcpServers,
-              _meta: sessionMeta,
-            },
-            requestTimeoutMs,
-            activateSignal,
-          );
-          if (record(loaded)) session = loaded;
+          const caps = record(initialized.agentCapabilities) ? initialized.agentCapabilities : {};
+          const loaded = await resumeAcpSession(caps, { sessionId, cwd: options.cwd, mcpServers, _meta: sessionMeta },
+            (method, params) => request(method, params, requestTimeoutMs, activateSignal), activateSignal);
+          if (!record(loaded) || (loaded.sessionId !== undefined && loaded.sessionId !== sessionId))
+            throw makeError('NATIVE_SESSION_MISMATCH', 'Grok returned an unexpected resumed session identity.');
+          session = loaded;
         } finally {
           replaying = false;
         }
@@ -1642,7 +1637,7 @@ async function startGrokProcess(
       }
       if (options.reasoningEffort) {
         const effortOption = findEffortOption();
-        if (effortOption && optionAdvertises(effortOption, options.reasoningEffort)) {
+        if (effortOption && effortOption.currentValue !== options.reasoningEffort && optionAdvertises(effortOption, options.reasoningEffort)) {
           await applyConfigOption(effortOption, options.reasoningEffort, activateSignal);
         }
       }

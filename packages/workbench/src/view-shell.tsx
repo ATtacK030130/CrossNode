@@ -79,6 +79,7 @@ const MemoriesView = lazyView(async () => ({ default: (await import('./view-memo
 const ConnectionsView = lazyView(async () => ({ default: (await import('./view-connection-status.tsx')).ConnectionsView }));
 const UsageView = lazyView(async () => ({ default: (await import('./view-usage.tsx')).UsageView }));
 import { handleModelCatalogEvent, invalidateModelCatalogs } from './lib-model-catalog-cache.ts';
+import { preparationNodeConnected } from './lib-conversation-preparation.ts';
 import { handleClaudeAccountEvent, claudeAccountSnapshots } from './lib-claude-account-cache.ts';
 import { useScratchChat } from './ui-scratch-chat.ts';
 
@@ -342,6 +343,11 @@ export function App() {
     'system',
     (after, signal, onOpen, options) => client.managementEvents(after, signal, onOpen, options),
     (event) => {
+      if (event.kind === 'nodes.runtime_connected') {
+        const nodeId = (event.payload as {node_id?: unknown})?.node_id;
+        if (typeof nodeId === 'string') preparationNodeConnected(nodeId, event.sequence);
+        return;
+      }
       handleModelCatalogEvent(event);
       handleClaudeAccountEvent(event);
       // Usage-limit auto-continue updates are applied in place (composer card + sidebar);

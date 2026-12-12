@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {samePlatformPath} from './windows-control-platform.ts';
 import { contextPolicy } from '../../contracts/src/context-policy.ts';
+import type { StartupTiming } from './startup-timing.ts';
 import { NativeLineBuffer } from './native-line-buffer.ts';
 import path from 'node:path';
 import os from 'node:os';
@@ -152,7 +154,14 @@ function matchesCodexServiceTier(requested: string, reported: unknown): boolean 
 }
 
 export interface CodexRuntimeOptions {
+  /** Launch preference only. Omit to keep the CLI's own configuration. */
+  respectSystemProxy?: boolean;
+  startupTiming?: StartupTiming;
+  /** The persistent worker needs one configuration baseline before its first input. */
+  onResumeConfiguration?: (reading: Promise<CodexConfigurationEvidence | undefined>) => void;
   onIdleTitle?: (title: string, nativeSessionId: string) => boolean;
+  onThreadStandby?: (kind:'fresh'|'resume'|'cold')=>void;
+  onUnsafeStandby?: () => void;
   /** Safe invalidation signal, including while no conversation turn is active. */
   accountChanged?: () => void;
   mcpOAuthChanged?:(id:string,result:NativeMcpOAuthResult)=>void;
@@ -189,6 +198,7 @@ export interface CodexRuntimeOptions {
 }
 
 export interface CodexRuntimePrompt {
+  startupTiming?: StartupTiming;
   requestThreadTitle?: boolean;
   nativeControls?: NativeControls;
   nativeApproval?: NativeApprovalHandler;
@@ -233,7 +243,7 @@ export interface CodexRuntime {
   readonly modelCatalog: ModelCatalog | undefined;
   readModelCatalog(signal?: AbortSignal): Promise<ModelCatalog | undefined>;
   readMetadata(selection?: {title?: boolean}, signal?: AbortSignal): Promise<CodexNativeMetadata | undefined>;
-  readConfigurationState(signal?: AbortSignal): Promise<CodexConfigurationEvidence | undefined>;
+  readConfigurationState(signal?: AbortSignal, timing?: StartupTiming): Promise<CodexConfigurationEvidence | undefined>;
   readMcpStatus(signal?:AbortSignal):Promise<NativeMcpStatusResult>;
   reloadMcpServers(signal?:AbortSignal):Promise<NativeMcpReloadResult>;
   startMcpOAuth(id:string,serverName:string,signal?:AbortSignal):Promise<NativeMcpOAuthResult>;
@@ -254,6 +264,7 @@ export interface CodexRuntime {
 export type PreparedCodexRuntime = {
   readonly alive: boolean;
   readonly sessionId: undefined;
+  beginThread?(target:{kind:'fresh'}|{kind:'resume';thread_id:string}):void;
   activateSession(options: CodexRuntimeOptions): Promise<CodexRuntime>;
   close(): Promise<void>;
 };
@@ -351,6 +362,7 @@ async function bootCodexRuntime(
     'stdio://',
   ];
   let initialPermissions = codexPermissionPlan(options.nativeControls, options.initialMode);
+  if (options.respectSystemProxy) args.push('-c', 'features.respect_system_proxy=true');
   const overrides = codexConfigOverrides(options);
   for (const [name, value] of Object.entries(overrides))
     args.push('-c', name + '=' + JSON.stringify(value));
@@ -406,6 +418,7 @@ async function bootCodexRuntime(
   let permissionPlan=initialPermissions;
   let permissionChange:{plan:CodexPermissionPlan;observed:boolean;notify:()=>void}|undefined;
   let permissionProbe=false;
+  let parked=false, unsolicited=false;
   let effectiveReasoningEffort = options.reasoningEffort;
   let effectiveServiceTier: string | null | undefined;
   let configuredServiceTier = 'default';
@@ -568,7 +581,7 @@ async function bootCodexRuntime(
     const result=await observe(catalogReading,signal);
     return result ? structuredClone(result) : undefined;
   };
-  const readConfigurationState = async(signal?:AbortSignal):Promise<CodexConfigurationEvidence|undefined> => {
+  const readConfigurationState = async(signal?:AbortSignal, timing?:StartupTiming):Promise<CodexConfigurationEvidence|undefined> => {
     signal?.throwIfAborted();
     if(closed||closing)return;
     if(!configurationReading) {
@@ -577,11 +590,15 @@ async function bootCodexRuntime(
         : undefined;
       if (cached !== undefined) startupConfigRead = undefined;
       const task=(async()=>{
-        const config = cached ?? await readConfiguration();
+        const reading = cached === undefined ? readConfiguration() : undefined;
+        if (reading) timing?.observe('config_read', reading);
+        const config = reading ? await reading : cached!;
         // A legacy response lacking layers cannot prove a reusable scope. Do
         // not wait for another unsupported method once that is already known.
         if(!codexConfigurationEvidence(config,{requirements:null}) || closed || closing)return;
-        const requirements=await rpc('configRequirements/read',{},8000);
+        const readingRequirements = rpc('configRequirements/read',{},8000);
+        timing?.observe('requirements', readingRequirements);
+        const requirements = await readingRequirements;
         return closed||closing?undefined:codexConfigurationEvidence(config,requirements);
       })().catch(()=>undefined);
       configurationReading=task;
@@ -1101,6 +1118,8 @@ async function bootCodexRuntime(
       if (!turn.goal&&typeof id === 'string' && (!turn.id || turn.id === id)) {
         turn.id = id;
         turn.markReady();
+        // Only this matched parent turn may supply the start clock in the UI.
+        message = { ...message, crossnode: { ...message.crossnode, native_started: true } };
       }
       if(turn.goal&&typeof id==='string'){
         if(!turn.goal.started(id))return;
@@ -1240,6 +1259,16 @@ async function bootCodexRuntime(
       }
       try {
         const message=JSON.parse(frame.text);
+        // Fence unexpected activity at the pipe boundary, before asynchronous
+        // notification delivery or even the response that establishes threadId.
+        if (parked && (message.method==='turn/started' ||
+            (message.method==='thread/goal/updated' && message.params?.goal?.status==='active') ||
+            (message.method && message.id!==undefined && message.method!=='currentTime/read'))) {
+          unsolicited=true;
+          initialOptions.onUnsafeStandby?.();
+          failRuntime(new Error('Unsolicited Codex activity during native standby.'));
+          return;
+        }
         // Native lifecycle notifications are ordered even when several share
         // one pipe chunk. RPC responses and interactive requests must remain
         // independently serviceable while a notification is awaiting them.
@@ -1266,7 +1295,9 @@ async function bootCodexRuntime(
   };
   const readStartupConfiguration = async (): Promise<Record<string, any>> => {
     try {
-      return await readConfiguration();
+      const reading = readConfiguration();
+      options.startupTiming?.observe('config_read', reading);
+      return await reading;
     } catch (error) {
       const rpcCode =
         error && typeof error === 'object' ? (error as { rpcCode?: unknown }).rpcCode : undefined;
@@ -1295,10 +1326,12 @@ async function bootCodexRuntime(
   try {
     if (prepareSignal?.aborted) throw new Error('Cancelled before initialization.');
     options.progress?.('initializing_agent');
-    await rpc('initialize', {
+    const initializingServer = rpc('initialize', {
       clientInfo: { name: 'crossnode_workstation', title: 'Crossnode', version: '0.1.0' },
       capabilities: { experimentalApi: true },
     });
+    options.startupTiming?.observe('initialize', initializingServer);
+    await initializingServer;
     send({ method: 'initialized', params: {} });
     bootRead = await readStartupConfiguration();
     startupConfigRead = { cwd: bootCwd, value: bootRead };
@@ -1419,6 +1452,7 @@ async function bootCodexRuntime(
         let notify!:()=>void;const observed=new Promise<void>(resolve=>{notify=resolve;});
         const pendingPermissions={plan:permissions,observed:false,notify};permissionChange=pendingPermissions;
         const timer=setTimeout(notify,8000);
+        const permissionStart = performance.now();
         try{await rpc('thread/settings/update', {threadId,...codexPermissionTurnParams(permissions)},8000).catch((error: unknown) => {
           throw Object.assign(
             new Error(
@@ -1432,7 +1466,11 @@ async function bootCodexRuntime(
         });
         if(!pendingPermissions.observed)await observe(observed,turnOptions.signal);
         if(!pendingPermissions.observed)throw Object.assign(new Error('Codex has not confirmed the updated native permissions.'),{code:'NATIVE_PERMISSION_REJECTED'});
-        }finally{clearTimeout(timer);permissionChange=undefined;}
+        } finally {
+          clearTimeout(timer); permissionChange=undefined;
+          turnOptions.startupTiming?.record('permission', permissionStart);
+          if (!pendingPermissions.observed) turnOptions.startupTiming?.failed.add('permission');
+        }
         turnOptions.signal.throwIfAborted();
       }
       permissionPlan=permissions;
@@ -1824,7 +1862,7 @@ async function bootCodexRuntime(
       executeTurn({ ...controlOptions, prompt: '' }, controlOptions.action),
   };
   let activated = false;
-  const activateSession = async (turnOptions: CodexRuntimeOptions): Promise<CodexRuntime> => {
+  const openSession = async (turnOptions: CodexRuntimeOptions, speculative=false): Promise<CodexRuntime> => {
     if (activated) {
       throw new Error('Prepared Codex runtime has already been activated.');
     }
@@ -1923,15 +1961,20 @@ async function bootCodexRuntime(
         config,
         developerInstructions,
       };
-      if(options.resume&&(await capabilities(options.signal)).native_goal_metadata){
+      if(options.resume&&!speculative&&(await capabilities(options.signal)).native_goal_metadata){
         const persisted=await rpc('thread/goal/get',{threadId:options.resume},8000);
         if(persisted.goal?.status==='active'){
           const paused=await rpc('thread/goal/set',{threadId:options.resume,status:'paused',origin:'automatic'},8000);
           if(paused.goal?.threadId!==options.resume||paused.goal?.status!=='paused')throw Error('Codex did not disarm the persisted goal before restoring its thread.');
         }
       }
+      if(speculative && options.resume){
+        const latest=await rpc('thread/goal/get',{threadId:options.resume},5000);
+        if(latest?.goal!==null)throw Error('A goal appeared before standby resume.');
+      }
       if (options.resume || options.fork) options.progress?.('restoring_session');
-      const thread = await rpc(
+      const dynamicTools = refreshThreadTools ? codexDynamicTools() : undefined;
+      const openingThread = rpc(
         options.fork ? 'thread/fork' : options.resume ? 'thread/resume' : 'thread/start',
         options.fork
           ? {
@@ -1942,22 +1985,29 @@ async function bootCodexRuntime(
                 : { beforeTurnId: options.fork.before_turn_id }),
               excludeTurns: true,
               deferGoalContinuation: true,
-              ...(refreshThreadTools ? { dynamicTools: codexDynamicTools() } : {}),
+              ...(dynamicTools ? { dynamicTools } : {}),
             }
           : options.resume
             ? {
                 ...params,
                 threadId: options.resume,
                 excludeTurns: true,
-                ...(refreshThreadTools ? { dynamicTools: codexDynamicTools() } : {}),
+                ...(dynamicTools ? { dynamicTools } : {}),
               }
-            : { ...params, dynamicTools: codexDynamicTools(), ephemeral: options.probeOnly ?? false },
-      ).catch((error) => {
+            : { ...params, dynamicTools, ephemeral: options.probeOnly ?? false },
+      );
+      options.startupTiming?.observe(options.resume ? 'thread_resume' : options.fork ? 'thread_fork' : 'thread_start', openingThread);
+      const thread = await openingThread.catch((error) => {
         if (options.fork) forkUnavailable();
         throw error;
       });
-      if (typeof thread.thread?.id !== 'string')
+      if (typeof thread.thread?.id !== 'string' || !thread.thread.id)
         throw new Error('Codex returned no native thread identity.');
+      if (options.resume && thread.thread.id!==options.resume)
+        throw Object.assign(new Error('Codex returned a different native thread.'),{code:'NATIVE_SESSION_MISMATCH'});
+      if (speculative && (thread.thread.goal || thread.thread.status?.type!=='idle' ||
+          (thread.cwd && !samePlatformPath(thread.cwd,options.cwd))))
+        throw Error('Codex did not confirm an idle standby thread.');
       if (options.fork && thread.thread.id === options.fork.source_native_session_id)
         forkUnavailable();
       threadId = thread.thread.id;
@@ -1972,7 +2022,11 @@ async function bootCodexRuntime(
           env: environment,
           signal: options.signal,
         })) {
-          const listed = await rpc('thread/list', { ancestorThreadId: threadId, limit: 100 }, 5000).catch((error) => {
+          const listing = rpc('thread/list', { ancestorThreadId: threadId, limit: 100 }, 5000);
+          options.startupTiming?.observe('child_threads', listing);
+          // Both reads follow the confirmed thread ID. Join both before admitting the prompt.
+          options.onResumeConfiguration?.(readConfigurationState(options.signal, options.startupTiming).catch(() => undefined));
+          const listed = await listing.catch((error) => {
             if (options.signal?.aborted || closed || closing) throw error;
             return null;
           });
@@ -2037,7 +2091,7 @@ async function bootCodexRuntime(
           sandbox: thread.sandbox ?? null,
           approval_policy: thread.approvalPolicy ?? null,
           native_permissions_confirmed: matchesCodexPermissions(initialPermissions,confirmedPermissions),
-          dynamic_tool_count: refreshThreadTools ? codexDynamicTools().length : null,
+          dynamic_tool_count: dynamicTools?.length ?? null,
           tool_catalog_source: refreshThreadTools ? 'current_adapter' : 'native_thread',
           tool_catalog_refreshed: refreshThreadTools,
           tool_catalog_version: refreshThreadTools ? toolCatalogVersion : null,
@@ -2060,7 +2114,108 @@ async function bootCodexRuntime(
       activationSignal?.removeEventListener('abort', abortActivation);
     }
   };
+  // A prepared thread has no active Turn, bridge, grant or user input. Native
+  // callbacks become visible to the caller only at the one-shot handoff.
+  let standby: Promise<CodexConfigurationEvidence | undefined> | undefined;
+  let standbyClaimed = false;
+  const threadKey = (o: CodexRuntimeOptions) => JSON.stringify([
+    o.executable,o.executableArgs??[],o.cwd,o.nativeConfig,o.nativeControls,o.initialMode??'default',
+    o.model,o.reasoningEffort,o.subagentPolicy,o.webSearch,o.respectSystemProxy,o.resume,
+  ]);
+  const beginThread = (target: {kind:'fresh'} | {kind:'resume';thread_id:string}) => {
+    if (standby || activated || singleTurn || options.fork || options.swarm || options.probeOnly ||
+        options.bridge || options.initialMode==='plan' || options.resume ||
+        (target.kind==='resume' && options.nativeControls?.codex_permissions)) return;
+    const resume=target.kind==='resume'?target.thread_id:undefined;
+    const signal=options.signal;
+    const probe=async()=>{
+      // Existing hooks may execute code on open or close. Old servers and
+      // ambiguous discovery responses keep the original CLI-only warmup.
+      const [hooks,baseline]=await Promise.all([
+        rpc('hooks/list',{cwds:[bootCwd]},4000), readConfigurationState(signal)
+      ]);
+      const entry=hooks?.data?.[0];
+      if (standbyClaimed || !baseline || hooks?.data?.length!==1 || typeof entry?.cwd!=='string' || !samePlatformPath(entry.cwd,bootCwd) ||
+          !Array.isArray(entry.hooks) || !Array.isArray(entry.errors) || entry.errors.length ||
+          entry.warnings?.length || entry.hooks.some((item:any)=>item?.enabled!==false &&
+            !['preModelRequest','postModelRequest','preToolUse','permissionRequest','postToolUse','preCompact',
+              'postCompact','userPromptSubmit','subagentStart','subagentStop','stop','interrupt'].includes(item?.eventName)))return;
+      if (resume) {
+        if (!(await capabilities(signal)).native_goal_metadata || standbyClaimed) return;
+        const read=await rpc('thread/read',{threadId:resume,includeTurns:false},5000);
+        if (standbyClaimed || read.thread?.id!==resume || read.thread?.status?.type!=='notLoaded' ||
+            (typeof read.thread.cwd!=='string'||!samePlatformPath(read.thread.cwd,bootCwd)) || read.thread.goal) return;
+        // A persisted active goal can continue on resume without turn/start.
+        // Never pause or mutate a goal as a side effect of selecting a chat.
+        const state=await rpc('thread/goal/get',{threadId:resume},5000);
+        if (state?.goal!==null) return;
+      }
+      signal?.throwIfAborted();
+      if (closed || closing || standbyClaimed) return;
+      parked=true;
+      await openSession({...initialOptions,resume},true);
+      await notifications;
+      if (goalActive || unsolicited || closed || closing) throw Error('Unexpected Codex standby activity.');
+      return baseline;
+    };
+    standby=probe().catch(async()=>{
+      if (parked) await close().catch(()=>{});
+      return undefined;
+    });
+  };
+  const activateSession = async(next:CodexRuntimeOptions):Promise<CodexRuntime>=>{
+    if(standbyClaimed)throw Error('Prepared Codex runtime has already been activated.');
+    standbyClaimed=true;
+    // A foreground turn need not wait for a read-only eligibility probe.
+    // beginThread observes standbyClaimed before issuing any opening RPC.
+    if(!standby || !parked)return openSession(next);
+    const cancel=()=>{void close();};
+    next.signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      next.signal?.throwIfAborted();
+      let deadline:ReturnType<typeof setTimeout>|undefined;
+      const budget=new Promise<undefined>(resolve=>{deadline=setTimeout(()=>resolve(undefined),1500);});
+      const baseline=await observe(Promise.race([standby,budget]),next.signal).finally(()=>clearTimeout(deadline));
+      if(!parked && !activated && !closed && !closing)return await openSession(next);
+      const same=baseline && !next.fork && !next.swarm && !next.probeOnly && !goalActive &&
+        !closed && !closing && threadKey(next)===threadKey(options) && !!threadId &&
+        (!next.resume || threadId===next.resume);
+      if(same) {
+        // Never validate the handoff with the cached startup config/read.
+        startupConfigRead=undefined;
+        const actual=await readConfigurationState(next.signal,next.startupTiming);
+        await notifications;
+        next.signal?.throwIfAborted();
+        if(actual && actual.stamp===baseline.stamp && !goalActive && !closed && !closing && !unsolicited){
+          options=next;
+          if (options.knownSubagents?.length) subagents.seedKnownChildren(options.knownSubagents);
+          if (options.dashboard) {
+            dashboard?.dispose();
+            dashboard=new CodexDashboardCollector({emit:options.dashboard,rpc:(m,p)=>rpc(m,p,8000)});
+            dashboard.start(threadId!,effectiveModel);
+          }
+          next.onResumeConfiguration?.(Promise.resolve(actual));
+          parked=false;
+          next.onThreadStandby?.(next.resume?'resume':'fresh');
+          return runtimeHandle;
+        }
+      }
+      await close();
+      next.signal?.throwIfAborted();
+      if(unsolicited)throw Error('Codex started unsolicited activity before the handoff.');
+      // The standby never received turn/start. A changed selection/configuration
+      // needs its own process under the actual input's full authority checks.
+      next.onThreadStandby?.('cold');
+      return await createRuntime(next,false);
+    }catch(error){
+      await close().catch(()=>{});
+      throw error;
+    }finally{
+      next.signal?.removeEventListener('abort',cancel);
+    }
+  };
   return {
+    beginThread,
     get alive() {
       return !closed && !closing;
     },

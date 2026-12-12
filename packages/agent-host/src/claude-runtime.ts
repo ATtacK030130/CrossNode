@@ -82,6 +82,7 @@ export interface ClaudeRuntimeOptions {
 }
 
 export interface ClaudeRuntimePrompt {
+  startupTiming?: import('./startup-timing.ts').StartupTiming;
   prompt: string;
   mode?: 'default' | 'plan';
   subagentPolicy?: SubagentPolicy;
@@ -167,6 +168,46 @@ export type ClaudeRuntimeTransportFactory = (launch: {
   executable: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv;
 }) => Promise<ClaudeRuntimeTransport>;
 
+function isTaskDelivery(frame: Record<string, any>) {
+  return frame.origin?.kind === 'task-notification' && frame.origin.subkind === undefined;
+}
+
+/** Per user turn. ProviderSubagents owns task liveness and rejects duplicate/stale
+ * notifications; this tracks only the gap between completion and parent delivery. */
+class ClaudeBackgroundReports {
+  private readonly queued = new Map<string, string | undefined>();
+  private query: 'followup' | 'replayed' | 'requesting' | undefined;
+
+  get pending() { return this.queued.size > 0; }
+  get awaitingResult() { return this.query !== undefined; }
+  add(taskId: string, runId?: string) {
+    this.queued.set(JSON.stringify([taskId, runId]), runId);
+    if (this.query === 'requesting') this.query = undefined;
+  }
+  beginQuery() { this.query = 'followup'; }
+  requestedWithInput() { this.query ??= 'requesting'; }
+
+  private consume(runId?: string) {
+    for (const [key, run] of this.queued) {
+      if (runId && run !== runId) continue;
+      this.queued.delete(key);
+      return true;
+    }
+    return false;
+  }
+  replay(runId?: string) {
+    if (this.consume(runId)) this.query = 'replayed';
+  }
+  result(frame: Record<string, any>, delivery: boolean, inputId: string) {
+    if (delivery) this.consume(frame.origin.runId);
+    // Legacy streams may omit origin. A fresh init covers one notification;
+    // an input-correlated request/result pair covers a batch only without replays.
+    else if (this.query === 'followup' && !frame.origin && !frame.user_message_uuids?.length && !frame.user_message_uuid) this.consume();
+    else if (this.query === 'requesting' && frame.user_message_uuids?.includes(inputId)) this.queued.clear();
+    this.query = undefined;
+  }
+}
+
 /** A streaming-input Claude process. Its Crossnode MCP endpoint must fence each active turn. */
 export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transportFactory?: ClaudeRuntimeTransportFactory): Promise<ClaudeRuntime> {
   options.signal?.throwIfAborted();
@@ -218,6 +259,8 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     : environment;
   options.signal?.throwIfAborted();
   const launchEnvironment = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
+    // Both stream-json and SDK prewarm can expose the native background-loop boundary.
+    CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: effectiveEnvironment.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ?? '1',
     // Print mode hides the checklist tools by default (verified on CLI 2.1.311). TodoWrite sends
     // the whole list on every update, which the workbench shows as the agent's plan; the Task*
     // tools that replace it when tasks are enabled only send increments.
@@ -293,8 +336,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     nativeImageReadIds: Set<string>;
     failedResult: boolean;
     pendingResult?: Record<string, any>;
-    backgroundFollowup?: 'queued' | 'awaiting-result';
-    nativeRootQueryOpen?: boolean;
+    reports: ClaudeBackgroundReports;
     nativeState?: 'idle' | 'running' | 'requires_action';
     dialogExit?: {
       requestId: string;
@@ -638,13 +680,13 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     const event = sanitizeToolEvent(value);
     turn.options.emit(event);
   };
-  const acknowledgeInput = (turn: Turn) => {
+  const acknowledgeInput = (turn: Turn, started = false) => {
     if (turn.acknowledged || active !== turn || turn.terminal || !sessionId) return;
     turn.acknowledged = true;
     preAckTaskNotificationSeen = false;
     if (turn.kind === 'prompt') emit({method:'crossnode/promptAnchor',params:{provider:'claude',
       native_session_id:sessionId,message_id:turn.id,prompt_sha256:promptSha256(turn.options.prompt)}},turn);
-    emit({method:'crossnode/runtimeProgress',params:{phase:'waiting_model',provider:'claude'}},turn);
+    emit({method:'crossnode/runtimeProgress',params:{phase:'waiting_model',provider:'claude',...(started?{native_started:true}:{})}},turn);
   };
   const isPreAckTranscriptOnlyTaskNotificationResult = (value: Record<string, any>, turn: Turn): boolean => {
     if (!resume && !nativeFork && !preAckTaskNotificationSeen) return false;
@@ -1096,13 +1138,21 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     // receipts confirm this input earlier; an uncorrelated init/queued event
     // or replayed historical UUID never establishes the submission boundary.
     const rootEvent = !value.parent_tool_use_id && !value.agent_id && value.session_id === sessionId;
-    if (rootEvent &&
-        ((value.type === 'command_lifecycle' && value.state === 'started' && value.command_uuid === turn.id) ||
-        (value.type === 'system' && value.subtype === 'init' &&
-          Array.isArray(value.user_message_uuids) && value.user_message_uuids.includes(turn.id)))) acknowledgeInput(turn);
-    if (rootEvent && turn.acknowledged && value.type === 'system' && value.subtype === 'init') {
-      turn.nativeRootQueryOpen = true;
-      if (turn.backgroundFollowup === 'queued') turn.backgroundFollowup = 'awaiting-result';
+    if (rootEvent && value.type === 'command_lifecycle' && value.state === 'started' && value.command_uuid === turn.id) {
+      if (turn.acknowledged) emit({method:'crossnode/nativeTurnStarted',params:{provider:'claude'}},turn);
+      else acknowledgeInput(turn,true);
+    } else if (rootEvent && value.type === 'system' && value.subtype === 'init' &&
+        Array.isArray(value.user_message_uuids) && value.user_message_uuids.includes(turn.id)) acknowledgeInput(turn);
+    if (rootEvent && turn.acknowledged && turn.reports.pending && !turn.interrupt) {
+      if (value.type === 'user' && isTaskDelivery(value)) {
+        // Inline delivery is part of the open query. Its result hasn't arrived yet.
+        turn.reports.replay(value.origin.runId);
+      } else if (value.type === 'system' && value.subtype === 'init') {
+        turn.reports.beginQuery();
+      } else if (turn.nativeState === undefined && value.type === 'system' && value.subtype === 'status' &&
+                 value.status === 'requesting' && value.user_message_uuids?.includes(turn.id)) {
+        turn.reports.requestedWithInput();
+      }
     }
     if (rootEvent && value.type === 'system' && value.subtype === 'session_state_changed' &&
         ['idle','running','requires_action'].includes(value.state)) {
@@ -1142,14 +1192,14 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     if (turn.interrupt) await finishInterrupt(turn);
     if (turn.acknowledged) {
       if (expectsBackgroundWakeup && !turn.interrupt) {
-        // Claude can enqueue the report while an earlier parent query is still
-        // open. That query's result may arrive after the notification.
-        turn.backgroundFollowup = turn.pendingResult && !turn.nativeRootQueryOpen ? 'awaiting-result' : 'queued';
+        turn.reports.add(value.task_id, value.run_id ?? notifiedTask.runId);
+        // Neither an earlier idle nor an earlier result covers this delivery.
+        if (turn.nativeState === 'idle') turn.nativeState = undefined;
         turn.pendingResult = undefined;
       }
-      if (!subagents.running && turn.pendingResult && (turn.nativeState === undefined || turn.nativeState === 'idle')) {
-        const result = turn.pendingResult; turn.pendingResult = undefined;
-        await finishResult(turn, result);
+      if (turn.pendingResult && !turn.interrupt && value.type !== 'result' && canFinishResult(turn)) {
+        await finishResult(turn, turn.pendingResult);
+        return;
       }
       if (childEvent) return;
     }
@@ -1251,16 +1301,16 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
         await finishDialogExit(turn);
         return;
       }
-      const backgroundResult = turn.backgroundFollowup !== undefined &&
-        value.origin?.kind === 'task-notification' && value.origin.subkind === undefined;
-      const awaitingBackgroundQuery = turn.backgroundFollowup === 'queued' &&
-        (turn.nativeRootQueryOpen || !backgroundResult);
-      turn.nativeRootQueryOpen = false;
-      if (!awaitingBackgroundQuery) turn.backgroundFollowup = undefined;
+      const backgroundResult = (turn.reports.pending || turn.reports.awaitingResult) && isTaskDelivery(value);
+      const transcriptOnly = backgroundResult && value.num_turns === 0 && value.subtype === 'success' &&
+        !value.is_error && !value.result && !value.duration_api_ms;
+      turn.reports.result(value, backgroundResult, turn.id);
+      const ids = Array.isArray(value.user_message_uuids)
+        ? value.user_message_uuids
+        : typeof value.user_message_uuid === 'string' ? [value.user_message_uuid] : [];
+      // A first interjection can arrive while this input's result is held for a child.
+      if (ids.includes(turn.id)) turn.completedInputs.add(turn.id);
       if (turn.interjections.size) {
-        const ids = Array.isArray(value.user_message_uuids)
-          ? value.user_message_uuids
-          : typeof value.user_message_uuid === 'string' ? [value.user_message_uuid] : [];
         // A native background response can have no user UUID. It still
         // cannot acknowledge any user input that is waiting for its receipt.
         if ((!ids.length && !backgroundResult) || ids.length > 64 ||
@@ -1284,9 +1334,10 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
           return;
         }
       }
-      if (awaitingBackgroundQuery) return;
-      if (subagents.running || (turn.nativeState !== undefined && turn.nativeState !== 'idle')) { turn.pendingResult = value; return; }
-      await finishResult(turn, value);
+      // Claude can flush a zero-turn receipt for one run and query the model
+      // for the whole batch on the next. Never replace an answer with that receipt.
+      if (!transcriptOnly || !turn.pendingResult) turn.pendingResult = value;
+      if (canFinishResult(turn)) await finishResult(turn, turn.pendingResult);
       return;
     }
     if (value.type === 'system' && value.subtype === 'api_retry' && !value.parent_tool_use_id && !value.agent_id) {
@@ -1378,6 +1429,13 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     stop.finish({status:'stopped',reusable:true,sessionId:sessionId??null,cancelledMessageIds});
     turn.resolve({status:'cancelled',sessionId:sessionId??null,reusable:true,
       interrupt_receipt:{cancelled_message_ids:cancelledMessageIds,native_input_id:turn.id}});
+  }
+  function canFinishResult(turn: Turn) {
+    if (turn.reports.awaitingResult || subagents.running ||
+        (turn.interjections.size && turn.completedInputs.size !== turn.interjections.size + 1)) return false;
+    // An actual idle covers merged reports, in either idle/result order. Older
+    // CLIs without state frames rely on delivery receipts instead.
+    return turn.nativeState === 'idle' || (turn.nativeState === undefined && !turn.reports.pending);
   }
   async function finishResult(turn: Turn, value: Record<string, any>) {
       if (active !== turn || turn.terminal) return;
@@ -1520,6 +1578,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       nativeImageReadIds: new Set(),
       pendingToolUseIds: new Set(),
       failedResult: false,
+      reports: new ClaudeBackgroundReports(),
       options: { ...turnOptions, prompt },
       outputImages: new OutputImageCollector({ cwd: options.cwd, sidecarDir: options.imageOutputDir ?? options.cwd, signal: turnOptions.signal,
         emit: (event) => emit(event, turn, true) }),
@@ -1540,7 +1599,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       const mode = turnOptions.mode === 'plan' ? 'plan' : claudePermissionMode(native);
       if (kind === 'prompt' && (mode !== permissionMode || !modeConfirmed)) {
         emit({method:'crossnode/runtimeProgress',params:{phase:'configuring_permissions',provider:'claude'}},turn);
-        await new Promise<void>((resolve, reject) => {
+        const permissionAck = new Promise<void>((resolve, reject) => {
           const id = 'crossnode-mode-' + randomUUID();
           // This is a local protocol acknowledgement, not a model execution limit.
           const timer = setTimeout(
@@ -1555,6 +1614,8 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
             request: { subtype: 'set_permission_mode', mode },
           });
         });
+        turnOptions.startupTiming?.observe('permission', permissionAck);
+        await permissionAck;
         turnOptions.signal.throwIfAborted();
       }
       if (kind === 'prompt') {

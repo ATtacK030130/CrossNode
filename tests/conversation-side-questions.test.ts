@@ -103,7 +103,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     });
     return;
   }
-  if (f.method === 'session/load') {
+  if (f.method === 'session/load' || f.method === 'session/resume') {
     activeSessionId = f.params?.sessionId || ('agy-loaded-' + process.pid);
     send({
       id: f.id,

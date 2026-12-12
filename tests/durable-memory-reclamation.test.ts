@@ -43,6 +43,30 @@ test('memory-aware nodeResidentCapacity and durableIdleTimeoutMs scale down on s
   assert.equal(pool.durableIdleTimeoutMs('vps-8g', 'chat-main-1'), 20 * 60 * 1000);
 });
 
+test('only an idle foreground resident with negotiated touch support gets a throttled hint',()=>{
+  const pool = new ConversationRuntimes({live:new Map([['vps',{}]])} as unknown as Nodes,8) as any;
+  const writes:any[]=[];
+  const entry:any={key:'chat',node:'vps',provider:'codex',lease:'a'.repeat(48),durable:true,alive:true,
+    idleAt:Date.now()-120_000,lastSessionId:'prev',completedNativeId:'native',idleRetirementSupported:true,
+    transport:{closeIfIdle:async()=>false,write:async (_file:string,data:string)=>{writes.push(JSON.parse(data));}}};
+  pool.entries.set(entry.key,entry);
+  const select=()=>pool.noteResidentSelection(entry.key);
+  select();
+  entry.idleTouchSupported=true;
+  for(const prop of ['active','preparing','transportLost','idleRetirement','mcpMaintenance']){
+    entry[prop]=true;select();delete entry[prop];
+  }
+  pool.isSidecarConversation=()=>true;select();
+  assert.equal(writes.length,0);
+  pool.isSidecarConversation=()=>false;
+  select();select();
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].action,'idle_touch');
+  assert.equal(writes[0].expected_native_session_id,'native');
+  assert.equal(writes[0].session_id,'prev');
+  assert.ok(writes[0].expires_at>Date.now() && writes[0].expires_at<=Date.now()+15_000);
+});
+
 test('trimResidentCapacity prioritizes retiring sidecar entries and enforces per-node limits', async () => {
   const nodes = { validateRuntimeReadiness: undefined } as unknown as Nodes;
   const pool = new ConversationRuntimes(nodes, 8) as any;
@@ -161,7 +185,7 @@ test('Backend.reconcileSettledDurableRuntimes sweeps stale candidates single-fli
   backend.shutdownAbort = new AbortController();
   backend.settledRetirements = new Map();
   backend.nodes = { poolStatus: () => ({ manually_stopped: false }) };
-  backend.conversations = { sidecarOf: (id: string) => (id.startsWith('chat-call-') ? 'host' : null) };
+  backend.isSidecarConversationId = (id: string) => id.startsWith('chat-call-');
   const retired: string[] = [];
   const candidates = [
     { record: { session_id: 's1', conversation_id: 'chat-call-1', node_id: 'vps-2g' } },

@@ -496,7 +496,8 @@ export class Conversations {
     });
     this.usageLimitContinue = new ConversationUsageLimitContinue(db, {
       get: (id) => this.get(id),
-      path: (id) => this.pathRows(id),
+      path: (id) => this.selectPathRows(id,
+        'SELECT t.id,t.sequence,t.status,t.error_json,t.created_at,t.updated_at FROM conversation_turns t'),
       profile: (profileId) => {
         try {
           return this.profiles.get(profileId);
@@ -603,6 +604,9 @@ export class Conversations {
           s.id AS session_id,s.status AS session_status,s.updated_at AS session_updated_at
         FROM conversation_turns t LEFT JOIN agent_sessions s ON s.id=t.id`
       : 'SELECT t.* FROM conversation_turns t';
+    return this.selectPathRows(id, select);
+  }
+  private selectPathRows(id: string, select: string): Row[] {
     const current = this.branchStore.currentId(id);
     if (!current)
       return this.db
@@ -2369,7 +2373,7 @@ export class Conversations {
   /** Read-only business eligibility, not an execution or cancellation authority.
    * The runtime owner must recheck this while fencing new input, then confirm
    * native idleness and the exact owned process exit before releasing its slot. */
-  canHibernateRuntime(input: { conversationId: string; sessionId?: string }): RuntimeHibernateDecision {
+  canHibernateRuntime(input: { conversationId: string; sessionId?: string; unclaimedResumePrewarm?: true }): RuntimeHibernateDecision {
     const denied = (reason: string): RuntimeHibernateDecision => ({ allowed: false, reason });
     try {
       if (this.stopping) return denied('host_stopping');
@@ -2390,7 +2394,8 @@ export class Conversations {
       const owned = input.sessionId ? turns.find(turn => turn.id === input.sessionId) : undefined;
       if (input.sessionId && (!owned?.session_id || !owned.native_session_id || !owned.runtime_directory))
         return denied('runtime_context_unconfirmed');
-      if (!input.sessionId && (turns.length || this.pathRows(id, true).length || this.forks.get(id)))
+      if (!input.sessionId && (this.forks.get(id) ||
+          (!input.unclaimedResumePrewarm && (turns.length || this.pathRows(id, true).length))))
         return denied('runtime_session_required');
       if (this.db.prepare("SELECT 1 FROM conversation_background_continuations WHERE conversation_id=? AND state IN ('waiting','preparing') LIMIT 1").get(id))
         return denied('background_pending');
@@ -2407,11 +2412,20 @@ export class Conversations {
       // Unknown native children are not confirmed stopped. Restrict stale
       // records to this native context; unrelated historical branches do not
       // keep a newly reset context resident forever.
-      if (owned) {
+      // A spare has never accepted input. Check the selected history's native children
+      // without treating the previous process as the owner of this unused worker.
+      let context = owned;
+      if (input.unclaimedResumePrewarm && !owned) {
+        const established = new Map(turns.filter(turn => turn.native_session_id && turn.runtime_directory)
+          .map(turn => [turn.id, turn]));
+        const source = this.pathRows(id, true).findLast(turn => established.has(turn.id));
+        if (source) context = established.get(source.id);
+      }
+      if (context) {
         const children = this.db.prepare(`SELECT n.record_json FROM native_subagents n
           JOIN agent_sessions s ON s.id=n.session_id JOIN conversation_turns t ON t.id=s.id
           WHERE t.conversation_id=? AND s.native_session_id=? AND s.runtime_directory=?`).all(
-            id, owned.native_session_id, owned.runtime_directory);
+            id, context.native_session_id, context.runtime_directory);
         if (children.some(child => !['completed', 'failed', 'cancelled'].includes(
           String(parse<{ status?: unknown }>(child.record_json, {}).status))))
           return denied('subagent_unsettled');
@@ -2421,7 +2435,9 @@ export class Conversations {
       if (grants.length) {
         const encoded = JSON.stringify(grants);
         if (host.store.db.prepare(`SELECT 1 FROM operations o WHERE o.grant_id IN (SELECT value FROM json_each(?))
-          AND o.status IN ('accepted','running') LIMIT 1`).get(encoded))
+          AND (o.status IN ('accepted','running','awaiting_approval')
+            OR (o.status IN ('unknown','partial') AND NOT EXISTS
+              (SELECT 1 FROM reconciliations r WHERE r.operation_id=o.id))) LIMIT 1`).get(encoded))
           return denied('operation_unsettled');
         if (host.store.db.prepare(`SELECT 1 FROM operations o JOIN approvals a ON a.operation_id=o.id
           LEFT JOIN approval_intents i ON i.operation_id=o.id WHERE o.grant_id IN (SELECT value FROM json_each(?))
@@ -3679,6 +3695,7 @@ export class Conversations {
     input: unknown,
     queueInputId?: string,
     origin: 'user' | 'system' = 'user',
+    assertCurrent?: () => void,
   ): Promise<{ conversation: Conversation; turn: ConversationTurn }> {
     let recorded = false;
     try {
@@ -3697,6 +3714,8 @@ export class Conversations {
         undefined,
         undefined,
         queueInputId,
+        undefined,
+        assertCurrent,
       );
     } catch (error) {
       if (!recorded) markRequestRejected(error);
@@ -3761,6 +3780,7 @@ export class Conversations {
     control?: 'compact',
     queueInputId?: string,
     compactInstructions?: string,
+    assertCurrent?: () => void,
   ): Promise<{ conversation: Conversation; turn: ConversationTurn }> {
     const args: Send = conversationProcedures['conversations.send'].parse(input),
       requestHash = plan?.requestHash ?? hash(canonical(control ? { args, control, ...(compactInstructions ? { compactInstructions } : {}) } : args));
@@ -3826,6 +3846,10 @@ export class Conversations {
     if (control === 'compact' && (!parent?.native_session_id || !resumable.has(parent.status)))
       parent = this.latestNativeContext(conversation.id);
     let resume: string | undefined;
+    // Resume and attachment scope need only branch metadata, not prior replies or tool output.
+    const sendPath = args.new_context ? [] : this.selectPathRows(conversation.id,
+      `SELECT t.id,t.conversation_id,t.status,t.context_reset,t.parent_session_id,t.context_json,t.attachments_json
+       FROM conversation_turns t`);
     let inheritedCompactions: string[] = [];
     let forkSession = plan?.forkSession;
     let forkBoundary = plan?.forkBoundary;
@@ -3834,7 +3858,7 @@ export class Conversations {
       const materialized = this.forks.materialized(conversation.id);
       const forkPath =
         !plan && (conversation.native_fork_pending || materialized)
-          ? this.pathRows(conversation.id)
+          ? sendPath
           : null;
       const pendingSource = forkPath ? this.pendingForkSource(conversation.id, forkPath) : null;
       const last = pendingSource ? forkPath?.at(-1) : undefined;
@@ -3872,7 +3896,7 @@ export class Conversations {
         'The last message result is unknown. Explicitly start a new context to continue.',
       );
     if (!plan && !args.new_context) {
-      const latest = this.pathRows(conversation.id).at(-1);
+      const latest = sendPath.at(-1);
       if (
         latest &&
         ['failed', 'cancelled'].includes(String(latest.status)) &&
@@ -4015,9 +4039,7 @@ export class Conversations {
     const contextArtifactIds = new Set(settings.authorization.artifact_ids);
     if (!args.new_context) {
       const allowed = plan ? new Set(plan.prefix) : null;
-      const history = this.pathRows(conversation.id).filter(
-        (row) => !allowed || allowed.has(String(row.id)),
-      );
+      const history = allowed ? sendPath.filter((row) => allowed.has(String(row.id))) : sendPath;
       const reset = history.findLastIndex((row) => !!row.context_reset);
       for (const turn of history.slice(Math.max(0, reset)))
         for (const item of parse<ConversationTurn['attachments']>(turn.attachments_json, []))
@@ -4032,6 +4054,8 @@ export class Conversations {
     const now = new Date().toISOString(),
       pending = { cancelled: false, project_id: conversation.project_id };
     let launchPrompt: string | null = null;
+    // Native history recovery and plan checks can yield before pending is set.
+    assertCurrent?.();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       // Freeze the original local path identity before runtime registration;
@@ -4563,9 +4587,9 @@ export class Conversations {
       native_controls:fields.includes('native_controls') && canonical(settings.native_controls)!==canonical(state.native_controls)};
   }
   private nativeControlStateBefore(sessionId: string): DshNativeControlState | undefined {
-    const source = this.db.prepare('SELECT * FROM conversation_turns WHERE id=?').get(sessionId);
+    const source = this.db.prepare('SELECT conversation_id,sequence,context_reset,dsh_control_state_json FROM conversation_turns WHERE id=?').get(sessionId);
     if (!source) return undefined;
-    const rows = this.pathRows(String(source.conversation_id));
+    const rows = this.pathRows(String(source.conversation_id), true);
     const index = rows.findIndex(row => row.id === sessionId);
     const result = this.nativeControlState(index < 0 ? [source] : rows.slice(0, index + 1));
     if (!result || result.native_session_id !== this.session(sessionId)?.native_session_id) return undefined;
@@ -4671,10 +4695,14 @@ export class Conversations {
     const value = payload as Record<string, any>;
     if (kind === 'native.event') this.observeNativeControlState(row, sessionId, value);
     const now = new Date().toISOString();
-    if (kind.startsWith('session.'))
-      this.db
-        .prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
-        .run(this.session(sessionId)?.status ?? String(row.status), now, sessionId);
+    if (kind.startsWith('session.')) {
+      // A lifecycle update needs only the persisted status. Keep the full
+      // reader for legacy compact results whose stored status was unknown.
+      const current=this.db.prepare('SELECT status FROM agent_sessions WHERE id=?').get(sessionId);
+      const status=current?.status==='unknown' ? this.session(sessionId)?.status : current?.status;
+      this.db.prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
+        .run(status ?? String(row.status), now, sessionId);
+    }
     if (kind === 'session.failed') {
       const failure =
         value.error && typeof value.error === 'object'

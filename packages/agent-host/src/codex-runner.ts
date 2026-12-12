@@ -16,6 +16,7 @@ import { nativeElicitationBroker } from './native-elicitation.ts';
 const input = z
   .object({
     provider: z.literal('codex'),
+    codex_system_proxy: z.literal(true).optional(),
     executable: z.string(),
     executable_args: z.array(z.string()).default([]),
     mcp_config: z.string(),
@@ -71,6 +72,7 @@ try {
   phase = 'preparing_agent';
   const result = await runCodex({
     executable: input.executable,
+    respectSystemProxy: input.codex_system_proxy,
     executableArgs: input.executable_args,
     cwd: input.native_cwd ?? path.dirname(input.mcp_config),
     imageOutputDir: path.dirname(input.mcp_config),

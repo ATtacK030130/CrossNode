@@ -1,4 +1,5 @@
 import { t as tr } from './lib-i18n.ts';
+import { codexTransportNotice } from './lib-codex-transport.ts';
 import { liveLabels } from './lib-chat-i18n.ts';
 import type { Tone } from './lib-labels.ts';
 import { bytes } from './lib-format.ts';
@@ -276,6 +277,8 @@ const ZH_DYNAMIC_PREFIX_TO_EN: ReadonlyArray<readonly [string, string]> = [
   ['查看图片', 'View images'],
   ['提取视频帧', 'Extract video frames'],
   ['等待新活动', 'Waiting for activity'],
+  ['Codex 正在重连', 'Codex reconnecting'],
+  ['已切换到 HTTPS，等待回复', 'Switched to HTTPS, waiting for reply'],
   ['等待主管处理', 'Waiting for supervisor'],
   ['主管正在处理', 'Supervisor working'],
 ];
@@ -342,6 +345,17 @@ export function conversationActivity(turn: Turn, queueLabel = tr("等待资源",
   if(latest&&recordedActivity(latest.payload)&&validTimestamp(latest.created_at)
     &&(!validTimestamp(activity.updated_at)||Date.parse(latest.created_at)>=Date.parse(activity.updated_at as string)))activity=record(latest.payload);
   const observed = recordedActivity(activity) ?? recordedActivity({phase: ['preparing', 'accepted'].includes(turn.status) ? 'starting' : 'waiting_model'})!;
+  if (observed.phase === 'waiting_model' && turn.session?.id) {
+    const notice = events.filter(e => e.session_id === turn.session?.id && e.sequence > (latest?.sequence ?? 0) &&
+      e.kind === 'native.event' && validTimestamp(e.created_at) &&
+      (!validTimestamp(activity.updated_at) || Date.parse(e.created_at) >= Date.parse(activity.updated_at as string)) &&
+      codexTransportNotice(e)).sort((a,b)=>b.sequence-a.sequence)[0];
+    if (notice) {
+      const switched = codexTransportNotice(notice)?.kind === 'https';
+      const label = switched ? tr('已切换到 HTTPS，等待回复','Switched to HTTPS, waiting for reply') : tr('Codex 正在重连','Codex reconnecting');
+      return { ...observed, label, short: switched ? tr('已切换 HTTPS','Using HTTPS') : tr('正在重连','Reconnecting'), pending: label };
+    }
+  }
   const profile = typeof activity.command_profile === 'string'
     ? activity.command_profile.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 100) : '';
   return preparationActivity({...observed,detail:observed.detail??(profile?`${observed.label} · ${profile}`:undefined)},turn.session?.id,events);

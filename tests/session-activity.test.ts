@@ -225,7 +225,7 @@ test('Host activity notifications observe committed state, respect grant scope a
       () =>
         store.transaction(() => {
           store.db
-            .prepare('INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?)')
+            .prepare('INSERT INTO operations(id,grant_id,tool,key,request_hash,status,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
             .run('rolled-back', 'a', 'changes_apply', 'once', 'h', 'running', null, 'now', 'now');
           store.event('a', 'rolled-back', 'operation.running', {});
           throw new Error('rollback');

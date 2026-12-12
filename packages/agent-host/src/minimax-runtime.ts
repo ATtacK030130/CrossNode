@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { resumeAcpSession } from './acp-session-resume.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
@@ -2170,12 +2171,6 @@ async function startMinimaxProcess(
       const sessionCapabilities = record(agentCapabilities.sessionCapabilities)
         ? agentCapabilities.sessionCapabilities
         : {};
-      if (options.resume && agentCapabilities.loadSession !== true) {
-        throw makeError(
-          'NATIVE_RESUME_UNAVAILABLE',
-          'MiniMax did not advertise exact-session loading.',
-        );
-      }
       if (options.fork && !record(sessionCapabilities.fork)) {
         throw makeError('NATIVE_FORK_UNAVAILABLE', 'MiniMax did not advertise ACP session/fork.');
       }
@@ -2186,18 +2181,11 @@ async function startMinimaxProcess(
         if (replaying) options.progress?.('restoring_session');
         else if (options.fork) options.progress?.('forking_session');
         try {
-          return await request(
-            options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
-            {
-              ...(options.fork
-                ? { sessionId: options.fork.source_native_session_id }
-                : options.resume
-                  ? { sessionId: options.resume }
-                  : {}),
-              cwd: options.cwd,
-              mcpServers,
-            },
-          );
+          const params = { cwd: options.cwd, mcpServers };
+          if (options.fork) return await request('session/fork', { ...params, sessionId: options.fork.source_native_session_id });
+          if (options.resume)
+            return await resumeAcpSession(agentCapabilities, { ...params, sessionId: options.resume }, request, activateSignal);
+          return await request('session/new', params);
         } finally {
           replaying = false;
         }

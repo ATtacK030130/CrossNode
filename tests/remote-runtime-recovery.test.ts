@@ -96,6 +96,22 @@ async function fixture(t:{after:(fn:()=>Promise<void>)=>void},provider='dsh'){
   return{input:{provider,runtime_directory:runtime,...(provider==='dsh'?{dsh_home:home}:{})},home,command,
     options:{platform:'linux',uid:(await fs.stat(runtime)).uid,scan:async()=>false}};
 }
+test('selection absence proof must match the exact persisted lease even in an empty directory',async t=>{
+  const f=await fixture(t,'claude');
+  const directory=f.input.runtime_directory;
+  const file=path.join(directory,'runtime-bootstrap.json');
+  const bootstrap=JSON.parse(await fs.readFile(file,'utf8'));
+  await fs.writeFile(file,JSON.stringify({...bootstrap,durable:true,parent_stdin:false}));
+  await fs.chmod(file,0o600);
+  const digest=createHash('sha256').update(lease).digest('hex');
+  await fs.writeFile(path.join(directory,'runtime-durable-owner.json'),
+    JSON.stringify({version:1,state:'closed',pid:123,lease_sha256:digest}),{mode:0o600});
+  for (const wanted of ['a'.repeat(64),digest]) {
+    const proof=await probeRemoteRuntimeStopped({...f.input,expected_lease_sha256:wanted},f.options);
+    assert.equal(proof.stopped,wanted===digest);
+  }
+});
+
 test('remote recovery preserves native history and releases an exact DSH lease only after absent-process evidence',async t=>{
   const f=await fixture(t);const history=path.join(f.home,'history.jsonl');await fs.writeFile(history,'original-history');
   assert.equal((await probeRemoteRuntimeStopped(f.input,{...f.options,scan:async()=>true})).reason,'RUNTIME_STILL_RUNNING');

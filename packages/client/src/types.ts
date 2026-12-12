@@ -93,6 +93,7 @@ import type { ProjectGitSummary } from '../../coordinator/src/checkout-status-ca
 import type { locateProjectFile, locateProjectFiles, ProjectDirectoryListing, ProjectFilePreview } from '../../coordinator/src/file-preview-read.ts';
 import type { externalCapabilities, openProjectFileExternally } from '../../coordinator/src/file-open-external.ts';
 import type { ConnectionServiceResults } from '../../connection-service/src/protocol.ts';
+import type { CodexNetwork } from '../../coordinator/src/codex-network.ts';
 import type { AgentProfiles } from '../../coordinator/src/agent-profiles.ts';
 import type {
   previewAgentProfile,
@@ -385,6 +386,9 @@ type KnownResults = {
   'agent_profiles.test.get': ReturnType<AgentConnectionTests['get']>;
   'agent_profiles.test.cancel': ReturnType<AgentConnectionTests['cancel']>;
   'agent_profiles.get': ReturnType<AgentProfiles['get']>;
+  'agent_profiles.codex_network.get': ReturnType<CodexNetwork['get']>;
+  'agent_profiles.codex_network.set': ReturnType<CodexNetwork['set']>;
+  'agent_profiles.codex_network.check': Awaited<ReturnType<CodexNetwork['check']>>;
   'agent_profiles.controls': ReturnType<typeof agentControlCapabilities>;
   'agent_profiles.permission_default.set': { agent_profile_id: string; permission_id: string | null };
   'agent_profiles.update': ReturnType<AgentProfiles['update']>;
@@ -583,7 +587,7 @@ type KnownResults = {
   'nodes.share.preview': Awaited<ReturnType<typeof previewNodeShare>>;
   'nodes.share.import': Awaited<ReturnType<typeof importNodeShare>>;
   'sessions.create': Session;
-  'sessions.get': Session;
+  'sessions.get': Session & { first_response_at?: string };
   'sessions.options.set': Session;
   'teams.member_options.get': {
     revision: number;

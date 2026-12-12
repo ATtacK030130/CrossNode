@@ -141,7 +141,7 @@ rl.on('line', (line) => {
           loadSession: true,
           mcpCapabilities: { http: true, sse: true },
           promptCapabilities: { image: true, audio: false, embeddedContext: false },
-          sessionCapabilities: { list: {}, fork: {}, resume: {}, close: {} },
+          sessionCapabilities: { list: {}, fork: {}, ...(scenario === 'fast-resume' ? { resume: {} } : {}), close: {} },
         },
         agentInfo: { name: 'minimax-code', title: 'MiniMax Code', version: '0.8.5' },
         _meta: {
@@ -174,6 +174,11 @@ rl.on('line', (line) => {
     return;
   }
 
+  if (f.method === 'session/resume') {
+    sessionId = f.params.sessionId;
+    send({ id: f.id, result: { ...sessionPayload, sessionId } });
+    return;
+  }
   if (f.method === 'session/load') {
     sessionId = f.params.sessionId;
     if (scenario === 'large-image-replay') {
@@ -578,6 +583,15 @@ test('MiniMax session title reading reads runtime-state.sqlite, validates metada
   assert.equal(formatDisplayModel('minimax/M4', 'minimax'), 'MiniMax-M4');
   assert.equal(formatDisplayModel('anthropic/claude-sonnet-4-6', 'minimax'), 'anthropic/claude-sonnet-4-6');
   assert.equal(formatDisplayModel('gpt-5.4', 'codex'), 'gpt-5.4');
+});
+
+test('MiniMax uses advertised session/resume and submits once on the same session',async t=>{
+  const f=await setupFixture(t,'fast-resume',{resume:'mm-history'});
+  const agent=await f.create();
+  assert.equal(agent.sessionId,'mm-history');
+  assert.equal((await agent.prompt({prompt:'test',signal:new AbortController().signal,emit:()=>{}})).status,'completed');
+  const methods=(await f.wire()).map(m=>m.rx?.method).filter(v=>['session/new','session/resume','session/load','session/prompt'].includes(v));
+  assert.deepEqual(methods,['session/resume','session/prompt']);
 });
 
 test('MiniMax session/load handles >4 MiB inline image replay, compacts replay events, and enforces per-line frame limits', async (t) => {
