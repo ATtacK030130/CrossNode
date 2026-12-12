@@ -10,14 +10,14 @@
 
 多 Agent 桌面工作台 · 本地与 SSH 远端执行节点 · 多 Agent Swarm 协同 · 收藏级成员档案卡 · 内嵌实时任务浏览器 · 原生终端与可审计 Diff 回滚
 
-[Windows 安装包](https://github.com/ATtacK030130/CrossNode/releases/latest) · [快速开始](#快速开始) · [macOS 预览版](./MACOS.md) · [动态视觉总览](#动态视觉总览) · [配置首个项目](#配置你的第一个项目) · [开发与验证](#开发与验证) · [MIT 协议](../LICENSE)
+[Windows 安装包](https://github.com/ATtacK030130/CrossNode/releases/latest) · [快速开始](#快速开始) · [macOS 预览版](./MACOS.md) · [v0.3.0 实机演示](#动态视觉总览) · [配置首个项目](#配置你的第一个项目) · [开发与验证](#开发与验证) · [MIT 协议](../LICENSE)
 
 <p>
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="支持平台：Windows x64 与 macOS 预览版" />
-  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax-7c5cc4?style=flat-square&labelColor=171717" alt="支持五大 Agent" />
+  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax%20%C2%B7%20Grok%20%C2%B7%20ZCode-7c5cc4?style=flat-square&labelColor=171717" alt="支持七种 Agent" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="技术栈" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="协议：MCP、SSH2、CDP" />
-  <img src="https://img.shields.io/badge/version-v0.2.2-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.2.2" />
+  <img src="https://img.shields.io/badge/version-v0.3.0-c98a1c?style=flat-square&labelColor=171717" alt="版本 v0.3.0" />
   <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT 开源协议" /></a>
 </p>
 
@@ -37,7 +37,7 @@
 
 ## 核心亮点
 
-- **五大编程 Agent 同台调度** — 原生接入 **Claude Code**、**Codex**、**DeepSeek Harness**、**Antigravity** 与 **MiniMax Code**，统一交互体验，配备 3D 收藏级人物档案卡与 37 个语义角色动画状态，完整支持 **简体中文 / 繁體中文 / English** 三语界面。
+- **七种编程 Agent** — 使用 Claude Code、Codex、DeepSeek Harness、Antigravity、MiniMax Code、Grok 和 ZCode，在最多四个窗格内并排跟进任务。支持简体中文、繁體中文和 English。
 - **本地 + SSH 远端执行节点统一 MCP 桥接** — 将“Agent 思考位置”与“代码执行位置”彻底解耦，内置 `SHA256` 主机指纹固定校验、HTTP CONNECT 代理隧道支持与凭据库严格隔离。
 - **多 Agent Swarm 与独立 Git Worktree 协同** — 跨厂商并发派发 Worker 到独立 Worktree，在共享 `@mention` 讨论板、成员列表与实时拓扑图中协同推进，完成证据校验后干净合入 `main`。
 - **内嵌实时交互任务浏览器** — 基于 CDP 实时推流（支持 `1x`–`3x` HiDPI）、紧凑 ARIA 语义树快照（`e1`/`e2` 精准引用）、原子化 `browser_batch` 编排、无误触 **元素拾取器（Element Picker）** 以及基于进程归属校验的本地预览识别。
@@ -48,9 +48,27 @@
 
 ## 动态视觉总览
 
+### v0.3.0 实机演示 · 排队、插话与上下文
+
+给阅读应用加离线模式时，你想起还要补一个断网测试。按 **Enter** 把新要求排到下一轮，输入框为空时按 **↑** 修改最近一条待发消息。想让 Agent 优先看到补充信息，按 **Alt+Enter**。当前轮次无法接收时，消息会排到队首。
+
+![Crossnode 实机录屏，展开缓存命中率、查看右侧上下文分类，再编辑队列里的一条测试要求](assets/v030-queue-zh.webp)
+
+<sub>在 Windows 上运行 v0.3.0 工作台录制。对话、模型回复和用量读数使用演示数据，快捷键与队列操作由工作台实际执行。</sub>
+
+| 在哪里 | 可以做什么 |
+| --- | --- |
+| 右侧「概览」 | 输入 `/context` 查看消息、工具和记忆各占多少空间。支持 `/compact` 的会话可在这里压缩上下文。 |
+| 底栏用量面板 | 圆环显示上下文占用，展开查看缓存命中率、输出速度与可用额度。 |
+| Swarm 成员 | 打开成员对话发送文字、图片和文件。右键头像查看状态，失败时可以单独重试。 |
+| 主输入框 | 在本机项目中点「＋」引用文件夹路径。Windows 桌面版也可以直接拖入文件夹。 |
+| 设置 → 偏好设置 | 分别选择并预览回复正文、界面和代码字体。 |
+
+打开历史会话时，工作台会提前准备符合条件的原生会话。「启动耗时」按阶段展示提交、接收和开工信息。Codex 档案可按节点检测连接，DeepSeek Harness 可选原生配置目录或 provider JSON 文件。
+
 ### 1. 收藏级 3D 人物档案卡（真组件实录）
 
-每位接入的成员都拥有专属交互式 3D 收藏档案卡，内置 240Hz 弹簧倾斜物理、全息镭射箔、Canvas 闪粉粒子、实时系列切换与精致卡背——**Claude（银杏 Ginkgo 版）**、**Codex（`Sol / Astra / Terra / Luna` 星体系列 + 动态星盘）**、**DeepSeek Harness（`Off / Low / High / Max` 思考深度系列 + 动态声呐）**、**Antigravity（`H / C / Ne / Ar` 四元素系列 + 118 号元素周期表与玻尔原子轨道）** 与 **MiniMax Code（`M / Speech / Hailuo / Music` 四频道系列 + 声纹签名）**。
+六套交互式档案卡分别以 Claude 的银杏、Codex 的星盘、DeepSeek 的声呐、Antigravity 的元素周期表、MiniMax 的声纹和 Grok 的轨道为主题。移动指针查看卡面的光泽，点击翻面查看收藏信息。
 
 <p align="center">
   <picture>
@@ -60,9 +78,9 @@
   </picture>
 </p>
 
-### 2. 五大 Agent 实时状态动画与原生适配
+### 2. 七种 Agent 的会话与状态
 
-每个 Agent 都通过专属原生适配器运行，同时共享同一套克制、高效的工作台界面。四位原创角色会根据实时执行状态（`Thinking`、`Editing`、`Testing`、`Reviewing`、`Milestone` 等）呈现丝滑动态反馈，同时支持导入自定义角色动画包。
+不同 Agent 使用各自的原生会话适配器。思考、编辑、测试和审查时，角色会切换对应动画，也可以导入自定义角色包。
 
 <p align="center">
   <picture>
@@ -79,12 +97,16 @@
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
 | **Antigravity** | `antigravity` · ACP Bridge | 模型目录与额度同步、原生引导控制与子代理兼容 |
 | **MiniMax Code** | `minimax` · ACP (`mcode`) | 原生插话与 `/compact`、声纹签名账号卡、`~/.minimax` Skill/MCP 导入 |
+| **Grok** | `grok` · ACP | 读取模型与账号、调节推理强度、查看额度和压缩会话 |
+| **ZCode** | `zcode` · App Server | 支持 BigModel 与 Z.AI Coding Plan、自带 API Key、切换模型与思考强度 |
 
 <sub>各 Agent CLI、账号与模型订阅需由用户自行配置。Crossnode 不内置或分发任何模型凭据；角色插画、状态动画与档案卡素材为本项目基于 MIT 协议发布的原创作品，不代表对应厂商官方背书。</sub>
 
 ### 3. 多 Agent Swarm 协同工作区（真组件实录）
 
 面对跨模块复杂任务，可将不同厂商的 Worker 并行派发至独立 Git Worktree（`workspace="worktree"`）。在真实的 Swarm 面板中随时切换 **Overview（目标与进度）**、**Board（共享 `@mention` 讨论板）**、**Members（成员与 Worktree 状态）** 与 **Graph（实时调度拓扑）**，交叉验证后再稳妥合入主分支。
+
+从成员列表直接查看某一位 Agent 的执行步骤和回复。需要补充截图时，把附件发给负责这个任务的成员。协调者可以看到失败摘要，其他成员不必从头再来。
 
 <p align="center">
   <picture>
@@ -191,7 +213,7 @@ npm run workbench
 
 **02 · 可选 SSH HTTP 代理路由** — 如需通过代理连接指定 SSH 主机，可在 `.crossnode/ssh-http-proxies.json` 中配置 `"host:port"` 映射（如 `{"203.0.113.20:22":"http://127.0.0.1:8080"}`）。未列出的目标默认直连；已映射目标保留原始主机指纹且绝不静默回退直连。
 
-**03 · 完成 Agent 登录** — 按需完成本机或远端对应 CLI（`claude`、`codex`、`dsh`、`antigravity`）自身的登录认证，随后在工作台选择模型。
+**03 · 完成 Agent 登录** — 按需完成本机或远端对应 CLI（`claude`、`codex`、`dsh`、`agy`、`mcode`、`grok`、`zcode`）自身的登录认证，随后在工作台选择模型。
 
 **04 · 开始协作** — 新建会话、选择合适权限档位，在同一窗口内把对话、文件 Diff、原生终端与任务浏览器连成闭环。
 
