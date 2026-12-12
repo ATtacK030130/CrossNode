@@ -16,9 +16,11 @@ import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { nodeChildEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
 import { nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
+import { TurnImageCache } from './turn-image-cache.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
 import { RuntimeBridgeGate } from './runtime-bridge-gate.ts';
+import { StartupTiming } from './startup-timing.ts';
 import { runtimeConfigurationSnapshot } from './runtime-config-stamp.ts';
 import { claudeCatalogScopeStamp, readResidentClaudeCatalog, codexCatalogScopeStamp, readResidentCodexCatalog } from './resident-model-catalog.ts';
 import { buildAntigravityResidentCatalog } from './antigravity-model-catalog.ts';
@@ -26,7 +28,7 @@ import { buildMinimaxResidentCatalog } from './minimax-model-catalog.ts';
 import { buildZcodeResidentCatalog } from './zcode-model-catalog.ts';
 import { buildGrokResidentCatalog } from './grok-model-catalog.ts';
 import { nativeTitleEvent } from './native-title.ts';
-import type { CodexConfigurationEvidence } from './codex-config-scope.ts';
+import { codexConfigurationScopeSnapshot, type CodexConfigurationEvidence } from './codex-config-scope.ts';
 import type { ModelCatalog } from './model-catalog.ts';
 import type { AgentAccount } from './agent-account-contracts.ts';
 import type { QuotaReaderResult } from './quota-reader-contract.ts';
@@ -81,6 +83,8 @@ const bootstrap = z
     model_catalog_seed: z.literal(true).optional(),
     initial_context: z.literal(true).optional(),
     safe_prewarm_expiry: z.literal(true).optional(),
+    codex_system_proxy: z.literal(true).optional(),
+    codex_proxy_scope: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
     idle_timeout_ms: z.number().int().min(1000).max(24 * 60 * 60 * 1000).optional(),
     control_lease: z
       .string()
@@ -99,6 +103,15 @@ if (bootstrap.prewarm && (bootstrap.protocol_version !== 3 || !bootstrap.control
   throw new Error('Runtime prewarm requires a v3 control lease.');
 const journal=bootstrap.durable?new DurableRuntimeJournal(bootstrap.runtime_directory,bootstrap.control_lease!):undefined;
 inheritRuntimeBootIdentity(bootstrap.local_boot_identity, !bootstrap.parent_stdin);
+const turnImages = bootstrap.durable ? new TurnImageCache(bootstrap.control_lease!) : undefined;
+
+async function respectSystemProxy(executable:string) {
+  if (!bootstrap.codex_system_proxy || !bootstrap.codex_proxy_scope) return bootstrap.codex_system_proxy;
+  // Recheck the remote registry and executable in the execution account.
+  // A changed auto route must never inherit an earlier positive decision.
+  const {codexSystemScope}=await import('./codex-network-probe.ts');
+  return await codexSystemScope(executable).catch(()=>undefined)===bootstrap.codex_proxy_scope;
+}
 
 const commandIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/);
 const commandSchema = z
@@ -125,6 +138,8 @@ const commandSchema = z
         control: z.literal('compact').optional(),
         compact_instructions: z.string().trim().min(1).max(4000).optional(),
         images: nativeImageInputsSchema.default([]),
+        image_refs: z.literal(true).optional(),
+        catalog_hint: z.object({scope:z.unknown(),key:z.string().regex(/^sha256:[a-f0-9]{64}$/)}).strict().optional(),
         model: z.string().min(1).max(200).optional(),
         resume: z.string().min(1).max(200).optional(),
         fork: nativeForkSchema.optional(),
@@ -146,7 +161,7 @@ type TurnResult = { status: string; sessionId: string | null; reusable?: boolean
 interface Runtime {
   readAccount?(signal?:AbortSignal):Promise<AgentAccount>;
   readUsage?(signal?: AbortSignal): Promise<QuotaReaderResult | null>;
-  readConfigurationState?(signal?:AbortSignal):Promise<CodexConfigurationEvidence|undefined>;
+  readConfigurationState?(signal?:AbortSignal, timing?:StartupTiming):Promise<CodexConfigurationEvidence|undefined>;
   readModelCatalog?(signal?:AbortSignal):Promise<ModelCatalog|undefined>;
   prepareInitialContext?():Promise<(ClaudeContextReading & {native_session_id:string})|undefined>;
   readMetadata?(options?:{title?:boolean},signal?:AbortSignal):Promise<NativeMetadata|undefined>;
@@ -169,6 +184,7 @@ interface Runtime {
   stopSubagent?(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
   controlGoal?(action:'pause'|'clear',signal?:AbortSignal,interrupt?:boolean):Promise<void>;
   prompt(options: {
+    startupTiming?: StartupTiming;
     prompt: string;
     mode?: 'default' | 'plan';
     subagentPolicy?: 'off' | 'balanced' | 'aggressive';
@@ -215,13 +231,20 @@ type PreparedPrewarmValue =
       liveScope: string;
       close(): Promise<void>;
     }
+  | { kind:'claude_history'; gate:RuntimeBridgeGate; close():Promise<void> }
   | {
       kind: 'session_starter';
-      provider: 'codex' | 'antigravity' | 'grok' | 'minimax';
+      provider: 'codex' | 'antigravity' | 'grok' | 'minimax' | 'zcode';
       starter: PreparedSessionStarter<Runtime>;
+      invariant: string;
       close(): Promise<void>;
     };
 let prewarm: RuntimePrewarmSlot<PreparedPrewarmValue> | undefined;
+let unsafeStandby=false;
+function assertStandbyQuiet(){
+  if(unsafeStandby)throw Object.assign(new Error('Unexpected activity on a parked Codex thread; input was not submitted.'),
+    {code:'NATIVE_SESSION_MISMATCH'});
+}
 let prewarmWorkerTimer: ReturnType<typeof setTimeout> | undefined;
 let idleExitTimer: ReturnType<typeof setTimeout> | undefined;
 let initialCandidate: {runtime:Runtime;gate:RuntimeBridgeGate}|undefined;
@@ -381,6 +404,9 @@ const controls =
         directory: bootstrap.runtime_directory,
         lease: bootstrap.control_lease!,
         emit: write,
+        idleTouch: (session, native) => {
+          if (bootstrap.durable && canRetireIdle({session_id:session,native_session_id:native})) scheduleIdleExit();
+        },
         modelCatalog: () => catalogReader?.() ?? Promise.resolve(null),
         accountInfo:signal=>accountReader?.(signal) ?? Promise.resolve(null),
         quotaRead: (signal) => quotaReader?.(signal) ?? Promise.resolve(null),
@@ -429,7 +455,7 @@ const close = () => {
   interruptInbox?.close();
   finishClosing = (async () => {
     await controls?.close();
-    await prewarm?.close();
+    await prewarm?.close({ drainPreparation: bootstrap.durable });
     await gate?.deactivate();
     await runtime?.close();
     await controls?.flushMcpOAuth();
@@ -485,7 +511,7 @@ const canRetireIdle = (expected: IdleRetirementExpected): boolean => {
         (candidate.runtime.sessionId ?? null) === expected.native_session_id;
     }
     return !runtime && !dashboardSessionId && initialContextSettled &&
-      !!bootstrap.prewarm && bootstrap.prewarm.input.provider !== 'claude' &&
+      !!bootstrap.prewarm && (bootstrap.prewarm.input.provider !== 'claude' || !!bootstrap.prewarm.input.history_native_id) &&
       expected.native_session_id === null;
   }
   return expected.session_id === dashboardSessionId && !!expected.native_session_id &&
@@ -514,7 +540,10 @@ async function create(
   emit: (event: Record<string, any>) => void,
   preparing?: {gate: RuntimeBridgeGate; current(): boolean},
   options?: {
+    startupTiming?: StartupTiming;
+    onResumeConfiguration?: (reading: Promise<CodexConfigurationEvidence | undefined>) => void;
     adoptedStarter?: PreparedSessionStarter<Runtime>;
+    onThreadStandby?: (kind:'fresh'|'resume'|'cold')=>void;
     preparedAntigravityPolicy?: Awaited<ReturnType<typeof prepareAntigravityCrossnodePolicy>>;
   },
 ): Promise<Runtime> {
@@ -582,7 +611,11 @@ async function create(
   }
   if (input.provider === 'codex') {
     const codexOptions = {
+      respectSystemProxy: await respectSystemProxy(input.executable),
       ...base,
+      startupTiming: options?.startupTiming,
+      onResumeConfiguration: options?.onResumeConfiguration,
+      onThreadStandby: options?.onThreadStandby,
       env: environment,
       webSearch: input.runtime?.web_search,
       subagentPolicy: input.runtime?.swarm?.role === 'worker' ? ('off' as const) : input.runtime?.subagent_policy,
@@ -681,7 +714,7 @@ async function create(
     const { createZcodeRuntime } = await import('./zcode-runtime.ts');
     if (base.nativeConfig && base.nativeConfig.kind !== 'zcode')
       throw Object.assign(new Error('ZCode requires its own native configuration reference.'), { code: 'INVALID_CONFIG' });
-    return createZcodeRuntime({
+    const zcodeOptions: import('./zcode-runtime.ts').ZcodeRuntimeOptions = {
       ...base,
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
@@ -700,7 +733,9 @@ async function create(
           native_title_source: 'provider',
         });
       },
-    });
+    };
+    if (options?.adoptedStarter) return options.adoptedStarter.activateSession(zcodeOptions);
+    return createZcodeRuntime(zcodeOptions);
   }
   if (input.provider === 'grok') {
     if (preparing)
@@ -795,13 +830,28 @@ function startPrewarm() {
         initialCandidate=undefined; initialContextSettled=false;
       }
     },
-    prepare: async signal => {
+    prepare: async (signal, identify) => {
       if (request.input.provider === 'claude') {
         if (!request.input.mcp_config || !request.mcp) {
           throw new Error('Claude prewarm requires MCP metadata.');
         }
         const expected = path.join(bootstrap.runtime_directory, 'runtime-prewarm-mcp.json');
         if (!samePlatformPath(request.input.mcp_config, expected)) throw new Error('Invalid prewarm MCP template location.');
+        if (request.input.history_native_id) {
+          // Opening a real --resume or SDK startup may run session hooks. Park only
+          // the owned worker, loaded adapter, configuration and inactive bridge.
+          if (!bootstrap.durable || bootstrap.initial_context || request.input.native_cwd!==bootstrap.runtime_directory)
+            throw Error('History preparation requires the original durable directory.');
+          const [before] = await Promise.all([
+            runtimePrewarmIdentity(request.input,request.mcp), import('./claude-runtime.ts')
+          ]);
+          identify(before.startupIdentity);
+          signal.throwIfAborted();
+          const bridge=await RuntimeBridgeGate.openTemplate(bootstrap.runtime_directory,request.mcp);
+          initialContextSettled=true;
+          const value:PreparedPrewarmValue={kind:'claude_history',gate:bridge,close:()=>bridge.close()};
+          return {identity:before.identity,value,close:value.close};
+        }
         const bytes = JSON.stringify({mcpServers:{crossnode:request.mcp}});
         try { await fs.writeFile(expected, bytes, {mode:0o600, flag:'wx'}); }
         catch (error) {
@@ -812,6 +862,7 @@ function startPrewarm() {
               await fs.readFile(expected, 'utf8') !== bytes) throw new Error('Prewarm template changed.');
         }
         const before = await runtimePrewarmIdentity(request.input);
+        identify(before.startupIdentity);
         signal.throwIfAborted();
         const preparedGate = await RuntimeBridgeGate.open(bootstrap.runtime_directory, request.input.mcp_config);
         let preparedRuntime: Runtime | undefined;
@@ -821,6 +872,7 @@ function startPrewarm() {
           });
           signal.throwIfAborted();
           const identity = await runtimePrewarmIdentity(request.input);
+          signal.throwIfAborted();
           if (identity.snapshot.startupInvariantStamp !== before.snapshot.startupInvariantStamp || identity.scope !== before.scope || !identity.scope)
             throw new Error('Configuration changed while preparing Claude.');
           const closePrepared = async () => {
@@ -873,6 +925,7 @@ function startPrewarm() {
           preparedPolicy = await prepareAntigravityCrossnodePolicy({ nativeConfig, env: environment });
         }
         before = await runtimePrewarmIdentity(request.input);
+        identify(before.startupIdentity);
         signal.throwIfAborted();
         starter = await prepareAntigravityRuntime({
           executable: request.input.executable,
@@ -886,6 +939,7 @@ function startPrewarm() {
         });
       } else {
         before = await runtimePrewarmIdentity(request.input);
+        identify(before.startupIdentity);
         signal.throwIfAborted();
         const environment = request.input.runtime
           ? await nativeAgentEnvironment(provider, request.input.runtime, process.env)
@@ -894,6 +948,8 @@ function startPrewarm() {
         if (provider === 'codex') {
           const { prepareCodexRuntime } = await import('./codex.ts');
           starter = await prepareCodexRuntime({
+            respectSystemProxy: await respectSystemProxy(request.input.executable),
+            onUnsafeStandby: () => { unsafeStandby=true; },
             executable: request.input.executable,
             executableArgs: request.input.executable_args,
             cwd,
@@ -907,6 +963,15 @@ function startPrewarm() {
             swarm: request.input.runtime?.swarm,
             signal,
             stderr,
+          });
+        } else if (provider === 'zcode') {
+          const nativeConfig = request.input.runtime?.native_config;
+          if (nativeConfig && nativeConfig.kind !== 'zcode')
+            throw Object.assign(new Error('ZCode requires its own native configuration reference.'),{code:'INVALID_CONFIG'});
+          const {prepareZcodeRuntime}=await import('./zcode-runtime.ts');
+          starter = await prepareZcodeRuntime({
+            executable: request.input.executable, executableArgs: request.input.executable_args,
+            cwd, env:environment, nativeConfig, nativeControls:request.input.native_controls, signal, stderr,
           });
         } else if (provider === 'minimax') {
           const nativeConfig = request.input.runtime?.native_config;
@@ -945,13 +1010,19 @@ function startPrewarm() {
       try {
         signal.throwIfAborted();
         const after = await runtimePrewarmIdentity(request.input);
+        signal.throwIfAborted();
         if (after.identity !== before.identity) {
           throw new Error('Configuration changed during prewarm.');
         }
         initialContextSettled = true;
+        // Process readiness remains independent of native thread readiness.
+        // The first compatible caller joins the same pending request.
+        if(provider==='codex' && request.input.codex_thread)
+          starter.beginThread?.(request.input.codex_thread);
         const closePrepared = () => starter.close();
         const value: PreparedPrewarmValue = {
           kind: 'session_starter',
+          invariant: request.input.codex_thread ? after.snapshot.stamp : after.snapshot.inferenceInvariantStamp,
           provider,
           starter,
           close: closePrepared,
@@ -967,6 +1038,14 @@ function startPrewarm() {
 
 async function execute(command: Command): Promise<void> {
   let nativeGoalResult:CodexNativeGoalResult|undefined;
+  const started = performance.now();
+  const timing = new StartupTiming();
+  let cli: 'resident' | 'prewarmed' | 'cold' | undefined;
+  let threadStandby:'fresh'|'resume'|'cold'|undefined;
+  let catalog: string | undefined;
+  let inputAt: number | undefined;
+  let reported = false;
+  if (mcpMaintenanceTask) timing.observe('maintenance', mcpMaintenanceTask);
   await mcpMaintenanceTask;
   mcpIdentity=undefined;
   interrupting = undefined;
@@ -990,6 +1069,19 @@ async function execute(command: Command): Promise<void> {
     emitNative(event);
   };
   const emit = (event: Record<string, any>) => {
+    // Piggyback on an existing receipt: no extra frame, journal flush or UI refresh.
+    if (!reported && !command.input.control) {
+      const progress = event.method === 'crossnode/runtimeProgress' && event.params?.phase === 'waiting_model' && !event.params.api_retry;
+      const confirmed = inputAt !== undefined && progress && (command.input.provider === 'codex' || command.input.provider === 'claude' || command.input.provider === 'dsh');
+      const startedTurn = event.method === 'crossnode/' + command.input.provider && event.params?.event === 'turn_started';
+      if (confirmed || startedTurn || (progress && command.input.provider === 'dsh') || event.type === 'crossnode.error') {
+        if (confirmed) timing.record('native_ack', inputAt!);
+        reported = true;
+        event = { ...event, startup_timing: { ms: timing.ms, failed: [...timing.failed], cli, catalog,
+          ...(threadStandby && threadStandby!=='cold' ? {thread_standby:threadStandby} : {}),
+          ...(cli && command.input.resume ? { resume: true } : {}) } };
+      }
+    }
     phase = runtimeFailurePhase(phase, event);
     compactReceipt?.observe(event);
     // Persist the confirmed control barrier before putting its result on a
@@ -1097,22 +1189,30 @@ async function execute(command: Command): Promise<void> {
   let submitted = false;
   let adoptedPrewarm = false;
   let adoptedStarter: PreparedSessionStarter<Runtime> | undefined;
+  let adoptedInvariant: string | undefined;
+  let historyBridge = false;
   let interruptProof: z.infer<typeof runtimeInterruptDoneSchema> | undefined;
   let codexInterruptProof: z.infer<typeof codexInterruptDoneSchema> | undefined;
   try {
     lifetime.signal.throwIfAborted();
-    if (prewarm) {
+    if (prewarm && !runtime) {
+      const handoff = performance.now();
       if (command.input.provider === 'claude') {
-        const candidate = !runtime && !command.input.resume && !command.input.fork && !command.input.control && !command.input.native_goal
+        const history=bootstrap.prewarm?.input.history_native_id;
+        const candidate = !runtime && command.input.resume===history && !command.input.fork && !command.input.control && !command.input.native_goal
           ? runtimePrewarmInputSchema.safeParse({provider: command.input.provider,
             executable: command.input.executable, executable_args: command.input.executable_args,
-            mcp_config: command.input.mcp_config, native_controls: command.input.native_controls,
+            history_native_id:history, mcp_config: command.input.mcp_config, native_controls: command.input.native_controls,
             native_cwd: command.input.native_cwd, model: command.input.model, runtime: command.input.runtime}) : undefined;
-        const identity = candidate?.success ? await runtimePrewarmIdentity(candidate.data).catch(() => null) : null;
-        const prepared = identity ? prewarm.take(identity.identity) : undefined;
-        if (!identity) prewarm.discard();
+        const prepared = candidate?.success
+          ? await prewarm.handoff(() => runtimePrewarmIdentity(candidate.data), abort.signal) : undefined;
+        if (!candidate?.success) prewarm.discard();
         if (prepared) {
-          if (prepared.kind === 'claude' && prepared.runtime.alive && !prepared.gate.poisoned) {
+          if (history && prepared.kind==='claude_history' && !prepared.gate.poisoned) {
+            gate=prepared.gate;
+            historyBridge=true;
+            emit({method:'crossnode/runtimeDecision',params:{decision:'reuse',provider:'claude',reason:'prewarmed_history_bridge'}});
+          } else if (!history && prepared.kind === 'claude' && prepared.runtime.alive && !prepared.gate.poisoned) {
             runtime = prepared.runtime;
             gate = prepared.gate;
             runtimeStamp = prepared.stamp;
@@ -1126,9 +1226,13 @@ async function execute(command: Command): Promise<void> {
         }
       } else if (
         !runtime && !command.input.fork && !command.input.control &&
-        (command.input.provider === 'codex' || command.input.provider === 'antigravity' || command.input.provider === 'grok' || command.input.provider === 'minimax')
+        (command.input.provider === 'codex' || command.input.provider === 'antigravity' || command.input.provider === 'grok' || command.input.provider === 'minimax' || command.input.provider === 'zcode')
       ) {
+        const target=bootstrap.prewarm?.input.codex_thread;
         const parsed = runtimePrewarmInputSchema.safeParse({
+          ...(target && command.input.provider==='codex' && !command.input.native_goal && !command.input.native_goal_action &&
+              command.input.mode!=='plan' ? {codex_thread:command.input.resume
+                ? {kind:'resume',thread_id:command.input.resume} : {kind:'fresh'}} : {}),
           provider: command.input.provider,
           executable: command.input.executable,
           executable_args: command.input.executable_args ?? [],
@@ -1137,13 +1241,13 @@ async function execute(command: Command): Promise<void> {
           ...(command.input.model ? { model: command.input.model } : {}),
           ...(command.input.runtime ? { runtime: command.input.runtime } : {}),
         });
-        const identity = parsed.success ? await runtimePrewarmIdentity(parsed.data).catch(() => null) : null;
-        if (!identity) {
+        if (!parsed.success) {
           prewarm.discard();
         } else {
-          const prepared = prewarm.take(identity.identity);
+          const prepared = await prewarm.handoff(() => runtimePrewarmIdentity(parsed.data), abort.signal);
           if (prepared?.kind === 'session_starter' && prepared.provider === command.input.provider && prepared.starter.alive) {
             adoptedStarter = prepared.starter;
+            adoptedInvariant = prepared.invariant;
             emit({
               method: 'crossnode/runtimeDecision',
               params: {
@@ -1159,17 +1263,50 @@ async function execute(command: Command): Promise<void> {
       } else {
         prewarm.discard();
       }
+      if (!adoptedStarter && bootstrap.prewarm?.input.codex_thread)
+        await prewarm.close({drainPreparation:true});
+      assertStandbyQuiet();
+      timing.record('handoff', handoff);
     }
     emit({
       method: 'crossnode/runtimeProgress',
       params: { phase: 'preparing_bridge', provider: command.input.provider },
     });
+    abort.signal.throwIfAborted();
+    const bridgeStarted = performance.now();
     gate ??= await RuntimeBridgeGate.open(bootstrap.runtime_directory, command.input.mcp_config);
+    // Only read configuration in parallel. Always finish activation before failure cleanup;
+    // Antigravity must first install its policy below.
+    const resident = runtime?.alive && !command.input.fork ? runtime : undefined;
+    const readSnapshot = () => {
+      const pending = runtimeConfigurationSnapshot(command.input);
+      timing.observe('snapshot', pending);
+      return pending;
+    };
+    const historySnapshot = historyBridge ? readSnapshot() : undefined;
+    void historySnapshot?.catch(()=>{});
+    const checking = resident && command.input.provider !== 'antigravity'
+      ? readSnapshot().then(snapshot => {
+          const canReuse = runtimeStamp === snapshot.stamp || (resident.configureTurn &&
+            runtimeInferenceInvariant === snapshot.inferenceInvariantStamp && resident.sessionId &&
+            command.input.resume === resident.sessionId);
+          // A new read cannot prove equivalence if the last startup had no usable baseline.
+          const evidence = command.input.provider === 'codex' && canReuse && runtimeCodexConfiguration &&
+            runtimeLiveScope && resident.alive && !abort.signal.aborted
+            ? resident.readConfigurationState?.(abort.signal, timing).catch(() => undefined) : undefined;
+          return { snapshot, evidence };
+        }) : undefined;
+    // A failed bridge must not leave an unobserved configuration rejection.
+    void checking?.catch(() => {});
     const bridge = await gate.activate(command.input.mcp_config, abort.signal, {
       mode: command.input.mode,
+      // Codex dispatches dynamic tools directly through this epoch's BridgeClient.
+      notifyCatalog: command.input.provider !== 'codex',
+      catalogHint: command.input.catalog_hint,
       disableTools: !!command.input.control,
       onImageTransfer: activity => emit({method:'crossnode/imageTransferProgress',params:activity}),
     });
+    timing.record('bridge', bridgeStarted);
     phase = 'checking_configuration';
     let preparedAntigravityPolicy: Awaited<ReturnType<typeof prepareAntigravityCrossnodePolicy>> | undefined;
     if (command.input.provider === 'antigravity') {
@@ -1189,7 +1326,17 @@ async function execute(command: Command): Promise<void> {
         preparedAntigravityPolicy = await prepareAntigravityCrossnodePolicy({nativeConfig:native,env:environment});
       }
     }
-    const beforeInitialization = await runtimeConfigurationSnapshot(command.input);
+    const checked = await checking;
+    const beforeInitialization = checked?.snapshot ?? await (historySnapshot ?? readSnapshot());
+    const boundCodex = command.input.provider==='codex' && !!bootstrap.prewarm?.input.codex_thread;
+    if (adoptedStarter && (command.input.provider==='zcode'||boundCodex) &&
+        (!adoptedStarter.alive || adoptedInvariant!==(boundCodex?beforeInitialization.stamp:beforeInitialization.inferenceInvariantStamp))) {
+      // The gate may have yielded after a successful handoff. No user input has been sent.
+      await adoptedStarter.close();
+      adoptedStarter=undefined;
+      abort.signal.throwIfAborted();
+      emit({method:'crossnode/runtimeDecision',params:{decision:'replace',provider:command.input.provider,reason:'configuration_changed'}});
+    }
     let nextStamp = beforeInitialization.stamp;
     let nextInvariant = beforeInitialization.inferenceInvariantStamp;
     const catalogInput = {
@@ -1300,8 +1447,8 @@ async function execute(command: Command): Promise<void> {
         }
       };
     };
-    if(command.input.provider==='codex' && runtime?.alive) {
-      const evidence=await runtime.readConfigurationState?.(abort.signal).catch(()=>undefined);
+    if(command.input.provider==='codex' && runtime?.alive && !command.input.fork) {
+      const evidence=await checked?.evidence;
       const scope=evidence ? await codexCatalogScopeStamp(catalogInput,{includeProjectSettings:true,evidence}).catch(()=>null) : null;
       abort.signal.throwIfAborted();
       const unchanged=!!scope && scope===runtimeLiveScope && !!evidence && evidence.stamp===runtimeCodexConfiguration?.stamp;
@@ -1310,14 +1457,17 @@ async function execute(command: Command): Promise<void> {
         catalogReader=undefined;
         const configured=await runtime.configureTurn({model:command.input.model,reasoningEffort:command.input.runtime?.reasoning_effort,subagentPolicy:command.input.runtime?.swarm?.role==='worker'?'off':(command.input.runtime?.subagent_policy??'balanced')},abort.signal).catch(()=>false);
         abort.signal.throwIfAborted();
-        const after=await runtimeConfigurationSnapshot(command.input);
-        const afterEvidence=await runtime.readConfigurationState?.(abort.signal).catch(()=>undefined);
-        const afterScope=afterEvidence ? await codexCatalogScopeStamp(catalogInput,{includeProjectSettings:true,evidence:afterEvidence}).catch(()=>null) : null;
-        if(configured && runtime.alive && after.stamp===nextStamp && afterEvidence?.stamp===evidence.stamp && afterScope===scope) {
-          runtimeStamp=nextStamp;
-          const catalogScope=await codexCatalogScopeStamp(catalogInput,{evidence}).catch(()=>null);
-          if(catalogScope)bindCatalog(runtime,nextStamp,catalogScope);
-          emit({method:'crossnode/runtimeDecision',params:{decision:'reconfigure',provider:'codex',reason:'inference_settings_changed'}});
+        if (configured && runtime.alive) {
+          const [after, afterEvidence] = await Promise.all([
+            readSnapshot(), runtime.readConfigurationState?.(abort.signal, timing).catch(()=>undefined),
+          ]);
+          const afterScope = afterEvidence ? await codexConfigurationScopeSnapshot(catalogInput, afterEvidence).catch(()=>null) : null;
+          abort.signal.throwIfAborted();
+          if (runtime.alive && after.stamp === nextStamp && afterEvidence?.stamp === evidence.stamp && afterScope?.stamp === scope) {
+            runtimeStamp = nextStamp;
+            if (!afterScope.hasProjectSettings) bindCatalog(runtime, nextStamp, afterScope.stamp);
+            emit({method:'crossnode/runtimeDecision',params:{decision:'reconfigure',provider:'codex',reason:'inference_settings_changed'}});
+          }
         }
       }
       if(!unchanged)runtimeStamp=undefined;
@@ -1325,7 +1475,7 @@ async function execute(command: Command): Promise<void> {
     if (command.input.provider === 'claude' && runtime?.alive && runtime.configureTurn &&
         !command.input.fork && runtimeStamp !== nextStamp && runtimeInferenceInvariant === nextInvariant &&
         runtime.sessionId && command.input.resume === runtime.sessionId) {
-      const scope = await claudeCatalogScopeStamp(catalogInput, { includeProjectSettings: true }).catch(() => null);
+      const scope = beforeInitialization.claudeScope?.stamp;
       if (scope && scope === runtimeLiveScope) {
         // No user frame has been submitted. A refused or uncertain control is
         // safe to fall back only after closing this exact owned CLI below.
@@ -1336,13 +1486,11 @@ async function execute(command: Command): Promise<void> {
           subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced') }, abort.signal).catch(() => false);
         abort.signal.throwIfAborted();
         const after = await runtimeConfigurationSnapshot(command.input);
-        const afterScope = await claudeCatalogScopeStamp(catalogInput, { includeProjectSettings: true }).catch(() => null);
-        if (after.stamp !== nextStamp || afterScope !== scope)
+        if (after.stamp !== nextStamp || after.claudeScope?.stamp !== scope)
           throw Object.assign(new Error('Claude configuration changed during inference preparation.'), { code: 'NATIVE_CONFIGURATION_CHANGED' });
         if (configured && runtime.alive) {
           runtimeStamp = nextStamp;
-          const catalogScope = await claudeCatalogScopeStamp(catalogInput).catch(() => null);
-          if (catalogScope) bindCatalog(runtime, nextStamp, catalogScope);
+          if (!after.claudeScope.hasProjectSettings) bindCatalog(runtime, nextStamp, scope);
           emit({ method: 'crossnode/runtimeDecision', params: {
             decision: 'reconfigure', provider: 'claude', reason: 'inference_settings_changed',
           } });
@@ -1469,6 +1617,7 @@ async function execute(command: Command): Promise<void> {
       runtime = undefined;
     }
     const reusedRuntime = Boolean(runtime);
+    if (runtime) cli = adoptedPrewarm ? 'prewarmed' : 'resident';
     if (runtime)
       emit({
         method: 'crossnode/runtimeProgress',
@@ -1477,21 +1626,27 @@ async function execute(command: Command): Promise<void> {
     if (!runtime) {
       dashboardSessionId = command.id;
       phase = 'preparing_agent';
-      const initialCatalogScope = command.input.provider === 'claude'
-        ? await claudeCatalogScopeStamp(catalogInput).catch(() => null) : null;
-      const initialLiveScope = command.input.provider === 'claude'
-        ? await claudeCatalogScopeStamp(catalogInput, { includeProjectSettings: true }).catch(() => null) : null;
+      const initialScope = beforeInitialization.claudeScope;
+      assertStandbyQuiet();
       const starterToAdopt = adoptedStarter;
+      let resumeConfiguration: Promise<CodexConfigurationEvidence | undefined> | undefined;
       runtime = await create(command.input, abort.signal, emit, undefined, {
+        startupTiming: timing,
+        onResumeConfiguration: reading => { resumeConfiguration = reading; },
+        onThreadStandby: kind => { threadStandby=kind; },
         ...(starterToAdopt ? { adoptedStarter: starterToAdopt } : {}),
         ...(preparedAntigravityPolicy ? { preparedAntigravityPolicy } : {}),
       });
+      cli = starterToAdopt && threadStandby!=='cold' ? 'prewarmed' : 'cold';
       adoptedStarter = undefined;
       if(command.input.provider==='codex') {
-        runtimeCodexConfiguration=await runtime.readConfigurationState?.(abort.signal).catch(()=>undefined);
-        runtimeLiveScope=runtimeCodexConfiguration ? await codexCatalogScopeStamp(catalogInput,{includeProjectSettings:true,evidence:runtimeCodexConfiguration}).catch(()=>null) : null;
-        const scope=runtimeCodexConfiguration ? await codexCatalogScopeStamp(catalogInput,{evidence:runtimeCodexConfiguration}).catch(()=>null) : null;
-        if(scope)bindCatalog(runtime,nextStamp,scope);
+        runtimeCodexConfiguration = await (resumeConfiguration ??
+          runtime.readConfigurationState?.(abort.signal, timing).catch(() => undefined));
+        abort.signal.throwIfAborted();
+        const scope = runtimeCodexConfiguration
+          ? await codexConfigurationScopeSnapshot(catalogInput, runtimeCodexConfiguration).catch(() => null) : null;
+        runtimeLiveScope = scope?.stamp ?? null;
+        if (scope && !scope.hasProjectSettings) bindCatalog(runtime, nextStamp, scope.stamp);
       }
       if (command.input.provider === 'claude') {
         // A startup credential refresh belongs to the CLI that just loaded it.
@@ -1502,12 +1657,10 @@ async function execute(command: Command): Promise<void> {
           nextStamp = initialized.stamp;
           nextInvariant = initialized.inferenceInvariantStamp;
         }
-        const scope = await claudeCatalogScopeStamp(catalogInput).catch(() => null);
-        const liveScope = await claudeCatalogScopeStamp(catalogInput, { includeProjectSettings: true }).catch(() => null);
-        runtimeLiveScope = liveScope && liveScope === initialLiveScope ? liveScope : null;
-        if (scope && scope === initialCatalogScope) {
-          bindCatalog(runtime, nextStamp, scope);
-        }
+        const scope = initialized.claudeScope;
+        runtimeLiveScope = scope && scope.stamp === initialScope?.stamp ? scope.stamp : null;
+        if (runtimeLiveScope && !scope?.hasProjectSettings && !initialScope?.hasProjectSettings)
+          bindCatalog(runtime, nextStamp, runtimeLiveScope);
       }
       if (command.input.provider === 'antigravity') {
         bindCatalog(runtime, nextStamp, 'antigravity');
@@ -1536,10 +1689,8 @@ async function execute(command: Command): Promise<void> {
         try{if(!await valid())return null;const account=await owner.readAccount!(signal);return await valid()?account:null;}catch{return null;}
       };
     }
-    if (adoptedPrewarm) {
-      const scope = await claudeCatalogScopeStamp(catalogInput).catch(() => null);
-      if (scope) bindCatalog(runtime, nextStamp, scope);
-    }
+    if (adoptedPrewarm && reusedRuntime && beforeInitialization.claudeScope && !beforeInitialization.claudeScope.hasProjectSettings)
+      bindCatalog(runtime, nextStamp, beforeInitialization.claudeScope.stamp);
     if (command.input.provider === 'claude' && runtime?.readUsage) {
       bindClaudeQuotaReader(runtime, nextStamp, runtimeLiveScope);
     } else {
@@ -1566,7 +1717,9 @@ async function execute(command: Command): Promise<void> {
     // Ensure a reused resident CLI has observed the refreshed MCP tool catalog
     // before admitting the next prompt (bounded by a short timeout fallback).
     if (reusedRuntime && !command.input.control && command.input.provider !== 'codex') {
-      await gate.waitForCatalogRefresh({ signal: abort.signal });
+      const refresh = gate.waitForCatalogRefresh({ signal: abort.signal });
+      timing.observe('catalog', refresh);
+      catalog = await refresh;
     }
     // Each provider resets its per-turn collector synchronously at prompt entry.
     // Keep the previous ID during preparation awaits so late usage cannot leak.
@@ -1592,7 +1745,14 @@ async function execute(command: Command): Promise<void> {
             : command.input.provider === 'codex' ? nativeElicitationBroker(bridge,command.input.execution_node ?? 'local',abort.signal,undefined,'codex') : undefined,
           nativeUserDialog: command.input.provider === 'claude' ? nativeUserDialogBroker(bridge,command.input.execution_node ?? 'local',abort.signal) : undefined,
           images: command.input.images,
-          onSubmissionStarted: () => { submitted = true; },
+          startupTiming: timing,
+          onSubmissionStarted: () => {
+            submitted = true;
+            if (inputAt === undefined) {
+              inputAt = performance.now();
+              timing.record('worker_to_input', started);
+            }
+          },
           signal: abort.signal,
           emit,
           stderr,
@@ -1617,7 +1777,9 @@ async function execute(command: Command): Promise<void> {
       emit({method:'crossnode/runtimeDecision', params:{decision:'replace',provider:'claude',reason:'prewarm_preclaim_refused'}});
       const initialCatalogScope = await claudeCatalogScopeStamp(catalogInput).catch(() => null);
       const initialLiveScope = await claudeCatalogScopeStamp(catalogInput, {includeProjectSettings:true}).catch(() => null);
+      cli = undefined;
       runtime = await create(command.input, abort.signal, emit);
+      cli = 'cold';
       const initialized = await runtimeConfigurationSnapshot(command.input);
       if (initialized.startupInvariantStamp === beforeInitialization.startupInvariantStamp) {
         nextStamp = initialized.stamp;
@@ -1702,8 +1864,16 @@ async function execute(command: Command): Promise<void> {
     lifetime.signal.removeEventListener('abort', cancel);
     activeAbort = undefined;
     activeId = undefined;
+    const imageCache = turnImages?.finish(
+      command.input.image_refs && reusable && status === 'completed' ? runtime?.sessionId : undefined,
+      command.input.images,
+    );
+    // The resident provider may keep callbacks closing over command.input.
+    // Do not keep this turn's images alive outside the bounded worker cache.
+    command.input.images=[];
     write({
       type: 'crossnode.runtime.done',
+      ...(imageCache ? {image_cache:imageCache} : {}),
       id: command.id,
       status,
       reusable,
@@ -1721,7 +1891,7 @@ const commandChanges = new RuntimeDirectorySignal(bootstrap.runtime_directory, [
 write({
   type: 'crossnode.runtime.ready',
   ...(bootstrap.protocol_version === 3
-    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, quota_read: true }
+    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, idle_touch:!!bootstrap.durable, catalog_hint:true, image_refs:!!turnImages, quota_read: true }
     : {}),
 });
 controls?.start();
@@ -1767,7 +1937,7 @@ try {
         commandId = commandIdSchema.safeParse(
           parsed && typeof parsed === 'object' ? (parsed as { id?: unknown }).id : undefined,
         ).data;
-        command = commandSchema.parse(parsed);
+        command = commandSchema.parse(turnImages ? turnImages.expand(parsed) : parsed);
         wireCommand=parsed;
       }
     } catch (error) {
@@ -1804,6 +1974,7 @@ try {
       // Schema defaults/order affect execution options, not the controller's
       // checksum of the original published request.
       if(journal&&!journal.claim(command.id,wireCommand)){commandAdmitted=false;continue;}
+      wireCommand=undefined;
       clearTimeout(prewarmWorkerTimer);
       clearTimeout(idleExitTimer);
       idleExitTimer = undefined;

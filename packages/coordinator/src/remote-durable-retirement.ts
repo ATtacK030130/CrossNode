@@ -1,18 +1,10 @@
-import {setTimeout as delay} from 'node:timers/promises';
+import {RuntimeStopVerificationError, waitForRemoteRuntimeStop, type VerifyRemoteRuntimeStop} from './remote-runtime-stop-verification.ts';
+export {RETIREMENT_POLL_BACKOFF_MS, retirementBackoffMs} from './remote-runtime-stop-verification.ts';
 import type {ClientChannel} from 'ssh2';
 import {CrossnodeError} from '../../contracts/src/error.ts';
 import type {DurableCursor} from '../../agent-host/src/durable-runtime.ts';
 import {Nodes,durableNodeRuntimeMatches,remoteCommand,windowsFramedNodeStdinCommand} from './nodes.ts';
 import type {RemoteDurableRuntimeRecord} from './remote-durable-runtime.ts';
-
-/** Staged backoff schedule (ms) replacing fixed busy-polling during remote runtime
- * stop/retirement verification. Fast exits still confirm in <=100ms while longer
- * cleanups avoid hammering SSH/CNS with 100+ redundant owner probes. */
-export const RETIREMENT_POLL_BACKOFF_MS = [100, 250, 500, 1000, 2000] as const;
-export function retirementBackoffMs(attempt: number): number {
-  const index = Math.min(Math.max(0, Math.trunc(attempt)), RETIREMENT_POLL_BACKOFF_MS.length - 1);
-  return RETIREMENT_POLL_BACKOFF_MS[index]!;
-}
 
 /** Executed as the recorded execution user. The guard and publication have no
  * async gap; a saved terminal cursor cannot authorize stopping a newer input.
@@ -131,7 +123,7 @@ export interface RetireRemoteDurableRuntimeOptions {
   nativeSessionId?:string;
   cursor:DurableCursor;
   signal?:AbortSignal;
-  verifyStopped:()=>Promise<{stopped:boolean}>;
+  verifyStopped:VerifyRemoteRuntimeStop;
   /** Called only after the remote guard confirms a live idle owner and publishes close. */
   onStopPublished?:()=>void;
 }
@@ -181,14 +173,10 @@ export async function retireRemoteDurableRuntime(options:RetireRemoteDurableRunt
         ?'旧云端会话仍有未确认的活动，尚不能关闭或替换；原上下文已保留。':'旧云端会话的运行归属校验未通过。');
     }
     if(result.state==='stop_published')options.onStopPublished?.();
-    let pollAttempt=0;
-    while(!signal.aborted){
-      assertNode();if((await options.verifyStopped()).stopped)return{stopped:true};
-      await delay(retirementBackoffMs(pollAttempt++),undefined,{signal});
-    }
-    throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','旧云端运行的关闭结果尚未确认。');
+    await waitForRemoteRuntimeStop(probeSignal=>{assertNode();return options.verifyStopped(probeSignal);},signal);
+    return {stopped:true};
   }catch(error){
-    if(signal.aborted)throw new CrossnodeError(options.signal?.aborted?'CANCELLED':'RUNTIME_TERMINATION_UNCONFIRMED',
+    if(signal.aborted&&(!(error instanceof RuntimeStopVerificationError)||options.signal?.aborted))throw new CrossnodeError(options.signal?.aborted?'CANCELLED':'RUNTIME_TERMINATION_UNCONFIRMED',
       options.signal?.aborted?'旧运行清理已取消，原归属记录保留。':'旧云端运行的关闭结果尚未确认，原归属记录保留。');
     throw error;
   }finally{clearTimeout(timer);abort.abort();channel?.close();}

@@ -16,7 +16,13 @@ import {
   prepareAntigravityChildEnvironment,
   prepareAntigravityCrossnodePolicy,
 } from './antigravity-runtime.ts';
-import { emptyModelCatalog, type CatalogModel, type CatalogProfile, type ModelCatalog } from './model-catalog.ts';
+import {
+  emptyModelCatalog,
+  sortReasoningEfforts,
+  type CatalogModel,
+  type CatalogProfile,
+  type ModelCatalog,
+} from './model-catalog.ts';
 import { terminateOwned } from './owned-process.ts';
 import { agentEnvironment } from './runtime-settings.ts';
 import { modelIdentifier } from '../../contracts/src/model-identifier.ts';
@@ -50,9 +56,11 @@ function selectOption(configOptions: unknown, category: string) {
  */
 export function antigravityThoughtLevels(configOptions: unknown) {
   const thought = selectOption(configOptions, 'thought_level');
-  const efforts = (thought?.options as unknown[] | undefined ?? []).slice(0, 20).flatMap(row =>
-    record(row) && typeof row.value === 'string' && effortId.test(row.value)
-      ? [{ id: row.value, name: label(row.name, row.value) }] : []);
+  const efforts = sortReasoningEfforts(
+    (thought?.options as unknown[] | undefined ?? []).slice(0, 20).flatMap(row =>
+      record(row) && typeof row.value === 'string' && effortId.test(row.value)
+        ? [{ id: row.value, name: label(row.name, row.value) }] : []),
+  );
   const current = typeof thought?.currentValue === 'string' && efforts.some(e => e.id === thought.currentValue)
     ? thought.currentValue : null;
   return { efforts, current };

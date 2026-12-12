@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { SessionEvent } from '../../client/src/index.ts';
+import { codexTransportNotice } from './lib-codex-transport.ts';
 import type { StreamStatus } from './lib-hooks.ts';
 
 /* ---------- A. Shared Session Event Bus ---------- */
@@ -249,12 +250,31 @@ function getClaudeContext(sessionId: string): ClaudeStreamContext {
   return ctx;
 }
 
+const startupPhases = new Set([
+  'starting','queued','connecting_node','preparing_runtime','preparing_bridge','forking_session',
+  'starting_cli','initializing_agent','restoring_session','submitting_message','validating_message',
+  'configuring_permissions','reusing_runtime','waiting_model',
+]);
+
+export function isStartupProgress(event: SessionEvent) {
+  if (event.kind === 'session.preparation') return true;
+  if (event.kind !== 'session.activity') return false;
+  const activity = asRecord(event.payload);
+  return activity?.source === 'lifecycle' && startupPhases.has(String(activity.phase));
+}
+
 export function extractLiveTextDelta(
   sessionId: string,
   event: SessionEvent,
 ): LiveTextDeltaClassification {
   const payload = asRecord(event.payload);
   const native = payload ? asRecord(payload.native) : null;
+
+  // The status strip handles startup progress. It cannot change the reply body,
+  // and a late progress frame must not pause a live reply or reload its snapshot.
+  if (isStartupProgress(event) || event.kind === 'runtime.reused' || codexTransportNotice(event) ||
+      (event.kind === 'native.event' && (native?.method === 'crossnode/runtimeProgress' ||
+        native?.method === 'crossnode/runtimeDecision'))) return { kind: 'ignore' };
 
   // Antigravity: session/update chunks, tool updates, and thoughts.
   if (native?.method === 'session/update') {

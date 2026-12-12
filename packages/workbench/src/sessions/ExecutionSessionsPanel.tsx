@@ -349,7 +349,7 @@ export function SessionDetail({
         </Pill>
       </div>
       <div className="panel-body stack loose">
-        <BridgeStartupDetails sessionId={s.id} events={events} />
+        <BridgeStartupDetails sessionId={s.id} events={events} createdAt={s.created_at} firstResponseAt={s.first_response_at} />
         {s.scheduling?.state === 'queued' && (
           <QueueBlockerNotice
             scheduling={s.scheduling}

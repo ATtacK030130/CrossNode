@@ -1,5 +1,6 @@
 /* Swarm side panel: Crossnode's own status language (breathing rings, dot + word), airy hierarchy. */
 .swarm-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -95,7 +96,7 @@
   background: var(--persimmon);
 }
 
-.swarm-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 28px; }
+.swarm-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding: 14px 16px 28px; }
 
 .swarm-section { display: grid; gap: 8px; margin-bottom: 18px; }
 .swarm-section:last-child { margin-bottom: 0; }
@@ -218,6 +219,9 @@ button.swarm-card { cursor: pointer; }
   flex: none;
   animation: swarm-breathe 1.8s ease-in-out infinite;
 }
+.swarm-progress-toggle-dot[data-tone='attention'] { background: var(--saffron); animation: none; }
+.swarm-progress-toggle-dot[data-tone='bad'] { background: var(--brick); animation: none; }
+.swarm-progress-toggle-dot[data-tone='idle'] { background: var(--ink-3); animation: none; }
 .swarm-progress-toggle-chev {
   color: var(--ink-3);
   transition: transform 150ms var(--ease, ease);
@@ -291,6 +295,7 @@ button.swarm-card { cursor: pointer; }
 .swarm-ws-dot[data-status='review'] { background: var(--plum); }
 .swarm-ws-dot[data-status='blocked'] { background: var(--saffron); }
 .swarm-ws-dot[data-status='failed'] { background: var(--brick); }
+.swarm-ws-dot[data-status='stopped'] { background: var(--ink-3); animation: none; }
 
 .swarm-ws-title,
 .swarm-ws-summary {
@@ -322,6 +327,7 @@ button.swarm-card { cursor: pointer; }
 .swarm-ws-row[data-status='failed'] .swarm-ws-status,
 .swarm-landing-row[data-status='conflict'] .swarm-ws-status,
 .swarm-landing-row[data-status='failed'] .swarm-ws-status { background: color-mix(in srgb, var(--brick) 14%, transparent); color: var(--brick); }
+.swarm-ws-row[data-status='stopped'] .swarm-ws-status { background: var(--paper-3); color: var(--ink-3); }
 
 .swarm-ws-owner {
   border: 0;

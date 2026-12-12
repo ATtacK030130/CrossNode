@@ -14,7 +14,6 @@ export {
   SWARM_LIMIT_MAX_SUMMARY_CHARS,
   SWARM_LIMIT_MAX_TASK_CHARS,
   SWARM_LIMIT_MAX_WORKSTREAMS,
-  SWARM_MAX_AUTHORIZED_SLOT_INSTANCES,
   SWARM_MAX_BODY_CHARS,
   SWARM_NON_WAKING_KINDS,
   SWARM_OSCILLATION_WINDOW_K,
@@ -22,6 +21,7 @@ export {
   SWARM_PERMISSION_RANK,
   SWARM_RATE_LIMIT_MAX_WAKES,
   SWARM_RATE_LIMIT_WINDOW_MS,
+  SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TEXT_ONLY_HARD_PAUSE_HOP,
   SWARM_TEXT_ONLY_SOFT_WARN_HOP,
   authorizedSlotInputSchema,
@@ -225,3 +225,11 @@ export type {
 
 export * from './landing.ts';
 export * from './watchdog.ts';
+export {
+  SWARM_MEMBER_ERROR_ATTR_MAX_CHARS,
+  SWARM_MEMBER_ERROR_CODE_MAX_CHARS,
+  SWARM_MEMBER_ERROR_MESSAGE_MAX_CHARS,
+  formatSwarmMemberErrorSummary,
+  sanitizeSwarmMemberError,
+} from './member-error.ts';
+export type { SwarmMemberErrorSummary } from './member-error.ts';

@@ -19,6 +19,7 @@ import {
 } from "./lib-model-catalog-cache.ts";
 import { Select } from './ui-select.tsx';
 import { AntigravityAccess, isAgentAccessReason } from './ui-agent-access.tsx';
+import { isEffortListSorted, sortEffortList } from './lib-effort-order.ts';
 type Catalog = Data<"agent_profiles.models">;
 type CatalogProfile = Params<"agent_profiles.models">["profile"];
 const optionKey = (provider: string | undefined, id: string) =>
@@ -38,17 +39,18 @@ export function effortName(
 const catalogCache = sharedModelCatalogCache as unknown as ModelCatalogCache<Catalog>;
 export { invalidateModelCatalogs, handleModelCatalogEvent };
 
-/** Strip synthetic `'default'` stops (e.g. older cached MiniMax catalogs) so only real levels appear. */
+/** Strip synthetic `'default'` stops and sort reasoning efforts ascending (handles stale cached catalogs too). */
 function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
   if (!catalog) return null;
-  const hasSyntheticDefault =
+  const needsUpdate =
     catalog.current_reasoning_effort?.toLowerCase() === 'default' ||
     catalog.models.some(
       (m) =>
         m.default_reasoning_effort?.toLowerCase() === 'default' ||
-        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default'),
+        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default') ||
+        !isEffortListSorted(m.reasoning_efforts),
     );
-  if (!hasSyntheticDefault) return catalog;
+  if (!needsUpdate) return catalog;
   const pickDefault = (
     efforts: ReadonlyArray<{ id: string; name: string }>,
     candidate: string | null | undefined,
@@ -64,9 +66,13 @@ function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
     );
   };
   const models = catalog.models.map((m) => {
-    const efforts = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const filtered = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const efforts = sortEffortList(filtered);
     const nextDefault = pickDefault(efforts, m.default_reasoning_effort);
-    if (efforts.length === m.reasoning_efforts.length && nextDefault === m.default_reasoning_effort) {
+    const sameOrder =
+      efforts.length === m.reasoning_efforts.length &&
+      efforts.every((e, i) => e.id === m.reasoning_efforts[i]?.id);
+    if (sameOrder && nextDefault === m.default_reasoning_effort) {
       return m;
     }
     return { ...m, reasoning_efforts: efforts, default_reasoning_effort: nextDefault };
@@ -114,7 +120,8 @@ export function useModelCatalog(
     initialCatalog,
     enabled = true,
     cache = true,
-  }: { initialCatalog?: Catalog; enabled?: boolean; cache?: boolean } = {},
+    profileReady = true,
+  }: { initialCatalog?: Catalog; enabled?: boolean; cache?: boolean; profileReady?: boolean } = {},
 ) {
   useChatLocale();
   const lookup = modelCatalogLookupProfile(profile);
@@ -152,7 +159,7 @@ export function useModelCatalog(
   const [refresh, setRefresh] = useState({ key, count: 0 });
   const handledRefresh = useRef<typeof refresh | null>(null);
   const requested = useRef<string | null>(null);
-  const missingLocalExecutable = !lookup.executable && lookup.node_id === "local";
+  const skipLookup = !profileReady || (!lookup.executable && lookup.node_id === "local");
   const stateCatalogRef = useRef(state.catalog);
   stateCatalogRef.current = state.catalog;
   const collectionEpoch = useRef(0);
@@ -182,7 +189,7 @@ export function useModelCatalog(
       loading: !saved?.value && !seed,
       localReady: false,
     }));
-    if (missingLocalExecutable) {
+    if (skipLookup) {
       setState(previous => ({ ...previous, loading: false, localReady: true }));
       return;
     }
@@ -203,17 +210,16 @@ export function useModelCatalog(
             : tr("暂时无法读取模型，请重试或手动指定。", "Cannot load models. Retry or enter a model manually.") }));
       });
     return () => { active = false; };
-  }, [key, seed, cache, version, missingLocalExecutable]);
+  }, [key, seed, cache, version, skipLookup]);
 
   const localReady = state.key === key && state.version === version && state.localReady;
   useEffect(() => {
     const forced = refresh.key === key && refresh.count > 0 && handledRefresh.current !== refresh;
-    if (!localReady || (!enabled && !forced)) return;
+    if (skipLookup || !localReady || (!enabled && !forced)) return;
     if (!forced && requested.current === key) return;
     requested.current = key;
     const saved = cache ? catalogCache.peek(key)?.value : stateCatalogRef.current;
     if (!forced && saved && saved.source !== 'unavailable' && saved.reason === null) return;
-    if (missingLocalExecutable) return;
     if (forced) handledRefresh.current = refresh;
     const epoch = ++collectionEpoch.current;
     setState(previous => ({ ...previous, loading: true }));
@@ -237,7 +243,7 @@ export function useModelCatalog(
       });
     // Closing a menu does not cancel its already admitted collection. Identity
     // changes, unmount and a newer explicit collection invalidate the epoch.
-  }, [key, refresh, enabled, cache, version, localReady, missingLocalExecutable]);
+  }, [key, refresh, enabled, cache, version, localReady, skipLookup]);
   const current =
     state.key === key && state.version === version
       ? state
@@ -273,6 +279,7 @@ export function ModelOptions({
   effort,
   onChange,
   disabled = false,
+  profileReady = true,
   initialCatalog,
   onReload,
   onCatalogChange,
@@ -284,6 +291,8 @@ export function ModelOptions({
   effort: string;
   onChange: (model: string, effort: string, provider?: string) => void;
   disabled?: boolean;
+  /** Incomplete drafts must not reach either the cache lookup RPC or the native reader. */
+  profileReady?: boolean;
   initialCatalog?: Catalog;
   onReload?: () => void;
   onCatalogChange?: (catalog: Catalog | null) => void;
@@ -294,6 +303,7 @@ export function ModelOptions({
     profile,
     {
       initialCatalog,
+      profileReady,
     },
   );
   const onCatalogChangeRef = useRef(onCatalogChange);
@@ -483,7 +493,7 @@ export function ModelOptions({
         <Button
           small
           variant="quiet"
-          disabled={disabled || loading}
+          disabled={disabled || !profileReady || loading}
           onClick={() => { reload(); onReload?.(); }}
         >
           {tr("重新读取", "Reload")}</Button>

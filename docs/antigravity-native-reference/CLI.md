@@ -1,5 +1,7 @@
 # Antigravity CLI 接口档案
 
+2026-12-12 补录。agy 1.5.27 通告 `sessionCapabilities.resume`，隔离空会话的 `session/resume({sessionId,cwd,mcpServers})` 返回原会话 ID。常规续接优先该方法，禁止因超时或身份不符改为再次加载。详见[验证边界](../AGENT_STARTUP_ROUNDS_1_2.md)。
+
 2026-11-11 补充：独立 Windows CLI 1.5.4 的 ACP 已进行真实模型隔离验收，认证/恢复/原生 edit 审批/停止/图片识别通过；MCP 审批回调和客户端工具图片载荷未通过。见 [验收报告](../ANTIGRAVITY_ACP_ACCEPTANCE_20261111.md)。本机原安装 1.3.2 与下面的帮助采集证据不因此改写。
 
 快照：2026-11-10。CLI 命令名 `agy`。本机 Windows `agy.exe` 1.3.2 收集版本/帮助输出，并记录子命令把 `--help` 当位置参数的探测异常；官网为滚动文档，包含 1.3.5 / 1.4.4 等更新边界，两者不能混成一个版本保证。未登录、未调用模型、未运行服务器验收。

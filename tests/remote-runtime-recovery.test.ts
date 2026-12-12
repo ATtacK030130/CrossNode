@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {verifiedRuntimeCgroup,type RuntimeCgroupIo} from '../packages/agent-host/src/runtime-cgroup.ts';
+import {sanitizeControlFailure} from '../packages/agent-host/src/remote-control-diagnostic.ts';
 import {PassThrough} from 'node:stream';
 import {probeRemoteRuntimeStopped,scanLinuxRuntimeProcesses} from '../packages/agent-host/src/runtime-recovery-probe.ts';
 import {verifyRemoteRuntimeStopped} from '../packages/coordinator/src/conversation-runtimes.ts';
@@ -30,16 +33,21 @@ test('lightweight runtime errors retain the protocol error identity and public r
 const lease='e'.repeat(48);
 const errno=(code:string)=>Object.assign(new Error(code),{code});
 const input={provider:'claude',runtime_directory:'/home/dev/crossnode/run-1'};
-function procIo(rows:Record<string,{uid:number;cmd?:string;cwd?:string;cwdUid?:number;cwdError?:string;error?:string;gone?:boolean}>){
+function procIo(rows:Record<string,{uid:number;cmd?:string;cwd?:string;cwdUid?:number;cwdGid?:number;cwdError?:string;error?:string;gone?:boolean;cgroup?:string;status?:string}>, selfCgroup?:string){
   return {
     readdir:async()=>Object.keys(rows),
     stat:async(p:string)=>{
       const row=rows[path.basename(p)];if(!row||row.gone)throw errno('ENOENT');return{uid:row.uid};
     },
     lstat:async(p:string)=>{
-      const row=rows[path.basename(path.dirname(p))];if(!row||row.gone)throw errno('ENOENT');return{uid:row.cwdUid??row.uid};
+      const row=rows[path.basename(path.dirname(p))];if(!row||row.gone)throw errno('ENOENT');return{uid:row.cwdUid??row.uid,gid:row.cwdGid};
     },
-    readFile:async(p:string)=>{const row=rows[path.basename(path.dirname(p))];if(row.error)throw errno(row.error);return row.cmd??'';},
+    readFile:async(p:string)=>{
+      const id=path.basename(path.dirname(p)), name=path.basename(p);
+      if(id==='self')return selfCgroup??'';
+      const row=rows[id];if(row.error)throw errno(row.error);
+      return (name==='cgroup'?row.cgroup:name==='status'?row.status:row.cmd)??'';
+    },
     readlink:async(p:string)=>{const row=rows[path.basename(path.dirname(p))];if(row.error)throw errno(row.error);if(row.cwdError)throw errno(row.cwdError);return row.cwd??'/home/dev';},
   } as unknown as Pick<typeof fs,'readdir'|'stat'|'readFile'|'readlink'|'lstat'>;
 }
@@ -88,6 +96,22 @@ async function fixture(t:{after:(fn:()=>Promise<void>)=>void},provider='dsh'){
   return{input:{provider,runtime_directory:runtime,...(provider==='dsh'?{dsh_home:home}:{})},home,command,
     options:{platform:'linux',uid:(await fs.stat(runtime)).uid,scan:async()=>false}};
 }
+test('selection absence proof must match the exact persisted lease even in an empty directory',async t=>{
+  const f=await fixture(t,'claude');
+  const directory=f.input.runtime_directory;
+  const file=path.join(directory,'runtime-bootstrap.json');
+  const bootstrap=JSON.parse(await fs.readFile(file,'utf8'));
+  await fs.writeFile(file,JSON.stringify({...bootstrap,durable:true,parent_stdin:false}));
+  await fs.chmod(file,0o600);
+  const digest=createHash('sha256').update(lease).digest('hex');
+  await fs.writeFile(path.join(directory,'runtime-durable-owner.json'),
+    JSON.stringify({version:1,state:'closed',pid:123,lease_sha256:digest}),{mode:0o600});
+  for (const wanted of ['a'.repeat(64),digest]) {
+    const proof=await probeRemoteRuntimeStopped({...f.input,expected_lease_sha256:wanted},f.options);
+    assert.equal(proof.stopped,wanted===digest);
+  }
+});
+
 test('remote recovery preserves native history and releases an exact DSH lease only after absent-process evidence',async t=>{
   const f=await fixture(t);const history=path.join(f.home,'history.jsonl');await fs.writeFile(history,'original-history');
   assert.equal((await probeRemoteRuntimeStopped(f.input,{...f.options,scan:async()=>true})).reason,'RUNTIME_STILL_RUNNING');
@@ -321,4 +345,131 @@ test('SSH private key path expands tilde/quotes and maps missing or unreadable k
   );
   assert.equal(reasonInfo('SSH_PRIVATE_KEY_NOT_FOUND').kind, 'ssh');
   assert.equal(reasonInfo('SSH_PRIVATE_KEY_UNREADABLE').kind, 'ssh');
+});
+
+const privateArg = '/private/session-with-secrets';
+const uid = 1000, gid = 1000;
+const sessionGroup = '0::/user.slice/user-1000.slice/session-5.scope\n';
+const differentCredentials = 'Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t500\t500\t500\n';
+
+test('Cage audio daemons in another system service do not block recovery after cwd EACCES',async()=>{
+  for(const cmd of ['/usr/bin/python3\0audio.py','/usr/bin/pulseaudio\0','/usr/bin/node\0/opt/monitor/server.js']){
+    const io=procIo({'42':{uid,cmd,cwdError:'EACCES',cgroup:'0::/system.slice/audio-output.service',status:differentCredentials}},sessionGroup);
+    assert.equal(await scanLinuxRuntimeProcesses(input,{uid,gid,selfPid:99,io}),false);
+  }
+  const flat=procIo({'42':{uid,cmd:'/usr/bin/pulseaudio',cwdError:'EPERM',cgroup:'0::/',status:differentCredentials}},'0::/');
+  assert.equal(await scanLinuxRuntimeProcesses(input,{uid,gid,selfPid:99,io:flat}),false);
+});
+
+test('unreadable same-cgroup provider cwd remains fail-closed after a group change', async t=>{
+  const f=await fixture(t,'claude');
+  for(const cmd of [
+    '/opt/bin/claude\0'+privateArg,
+    '/usr/bin/node\0'+privateArg,
+    '/usr/bin/env\0FOO=1\0claude\0'+privateArg,
+    '/usr/bin/sg\0audio\0claude\0'+privateArg,
+  ]){
+    const io=procIo({'42':{uid,cmd,cwdError:'EACCES',cgroup:sessionGroup,status:differentCredentials}},sessionGroup);
+    const result=await probeRemoteRuntimeStopped(f.input,{...f.options,scan:value=>scanLinuxRuntimeProcesses(value,{uid,gid,selfPid:99,io})});
+    assert.deepEqual(result,{stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED',diagnostic:{
+      stage:'proc_cwd',errno:'EACCES',uid_match:true,gid_match:false,cgroup_checked:true,cgroup_isolated:false,
+    }});
+    assert.ok(!JSON.stringify(result).includes(privateArg));
+  }
+  const io=procIo({'42':{uid,cmd:'/usr/bin/python3',cwdError:'EACCES',cgroup:'0::/system.slice/audio-output.service/subgroup'}},
+    '0::/system.slice/audio-output.service');
+  await assert.rejects(scanLinuxRuntimeProcesses(input,{uid,gid,selfPid:99,io}),{code:'EACCES'});
+});
+
+test('SSH and control RPC accept only whitelisted stop diagnostic values', async()=>{
+  const diagnostic={stage:'proc_cwd',errno:'EACCES',uid_match:true,gid_match:privateArg,argv:privateArg,cwd:privateArg,cgroup_isolated:false};
+  const f=fakeNodes({stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED',execution_user:'dev',diagnostic});
+  const expected={stage:'proc_cwd',errno:'EACCES',uid_match:true,cgroup_isolated:false};
+  assert.deepEqual((await verifyRemoteRuntimeStopped(f.nodes,{...input,node_id:'remote'})).diagnostic,expected);
+  assert.deepEqual(sanitizeControlFailure({code:'REMOTE_RUNTIME_UNCONFIRMED',diagnostic},'start').diagnostic,expected);
+  const malformed=fakeNodes({stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED',execution_user:'dev',diagnostic:{stage:privateArg}});
+  assert.equal((await verifyRemoteRuntimeStopped(malformed.nodes,{...input,node_id:'remote'})).diagnostic,undefined);
+});
+
+test('outer cancellation reaches SSH and closes an in-flight stop probe',async()=>{
+  const abort = new AbortController();
+  const f=fakeNodes({});
+  let closed=false;
+  f.nodes.exec=(async(_id:string,_command:string,options:{signal:AbortSignal})=>{
+    const channel=Object.assign(new EventEmitter(),{stderr:new PassThrough(),close(){closed=true;},end(){
+      abort.abort();
+      assert.equal(options.signal.aborted,true);
+    }});
+    return channel;
+  }) as unknown as typeof f.nodes.exec;
+  const result=await verifyRemoteRuntimeStopped(f.nodes,{...input,node_id:'remote'},abort.signal);
+  assert.equal(closed,true);
+  assert.deepEqual(result,{stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED'});
+});
+
+const bootId='12345678-1234-1234-1234-123456789abc';
+const leaseDigest=createHash('sha256').update(lease).digest('hex');
+const scopePath=(uid:number)=>'/user.slice/user-'+uid+'.slice/user@'+uid+'.service/app.slice/crossnode-runtime-'+leaseDigest+'.scope';
+function mockCgroup(uid:number,options:{events?:string;member?:string;scope?:string;fileError?:string;removed?:boolean;bootError?:boolean;legacy?:boolean}={}){
+  const scope=options.scope??scopePath(uid);
+  return {
+    statfsSync:()=>({type:options.legacy?0x01021994:0x63677270}),
+    statSync:()=>({dev:1n,ino:2n}),
+    lstatSync:()=>{if(options.removed)throw errno('ENOENT');return{};},
+    readlinkSync:()=> 'cgroup:[1234]',
+    readFileSync:(file:string)=>{
+      if(file==='/proc/sys/kernel/random/boot_id'){if(options.bootError)throw errno('ENOENT');return bootId+'\n';}
+      if(file==='/proc/self/cgroup')return '0::'+(options.member??scope)+'\n';
+      if(file==='/sys/fs/cgroup'+scope+'/cgroup.events'){
+        if(options.removed||options.fileError)throw errno(options.fileError??'ENOENT');
+        return options.events??'populated 1\nfrozen 0\n';
+      }
+      throw errno('EINVAL');
+    }
+  } as unknown as RuntimeCgroupIo;
+}
+
+test('worker publishes cgroup binding only after observing its exact populated scope',()=>{
+  const wanted={path:scopePath(uid),mount_identity:'1:2',namespace:'cgroup:[1234]'};
+  assert.deepEqual(verifiedRuntimeCgroup(leaseDigest,uid,mockCgroup(uid)),wanted);
+  const namespaced='/app.slice/crossnode-runtime-'+leaseDigest+'.scope';
+  assert.deepEqual(verifiedRuntimeCgroup(leaseDigest,uid,mockCgroup(uid,{scope:namespaced})),{...wanted,path:namespaced});
+  for(const options of [{member:'/user.slice'},{member:scopePath(uid)+'/nested'},{member:'/other.slice/crossnode-runtime-'+leaseDigest+'.scope'},{events:'populated 0\n'},
+    {events:'populated 1\npopulated 0\n'},{legacy:true},{fileError:'EACCES'}]){
+    assert.equal(verifiedRuntimeCgroup(leaseDigest,uid,mockCgroup(uid,options)),undefined);
+  }
+});
+
+test('cgroup proof covers only the current lease, boot and dedicated scope; other records select V1',async t=>{
+  const f=await fixture(t,'claude');
+  const directory=f.input.runtime_directory;
+  const uid=f.options.uid;
+  const bootstrapFile=path.join(directory,'runtime-bootstrap.json'),ownerFile=path.join(directory,'runtime-durable-owner.json');
+  const bootstrap=JSON.parse(await fs.readFile(bootstrapFile,'utf8'));
+  await fs.writeFile(bootstrapFile,JSON.stringify({...bootstrap,durable:true,parent_stdin:false}));
+  await fs.chmod(bootstrapFile,0o600);
+  const binding=verifiedRuntimeCgroup(leaseDigest,uid,mockCgroup(uid))!;
+  const owner={version:1,state:'closed',pid:123,boot_id:bootId,lease_sha256:leaseDigest,cgroup:binding};
+  for(const [description,saved,io,expected,scanned] of [
+    ['empty',owner,mockCgroup(uid,{events:'populated 0\n'}),'OWNED_RUNTIME_STOPPED',false],
+    ['live detached descendant',owner,mockCgroup(uid),'RUNTIME_STILL_RUNNING',false],
+    ['closed and reaped',owner,mockCgroup(uid,{removed:true}),'OWNED_RUNTIME_STOPPED',false],
+    ['running and missing',{...owner,state:'running'},mockCgroup(uid,{removed:true}),'RUNTIME_STILL_RUNNING',true],
+    ['shared group',{...owner,cgroup:{...binding,path:'/user.slice'}},mockCgroup(uid,{events:'populated 0\n'}),'RUNTIME_STILL_RUNNING',true],
+    ['path traversal',{...owner,cgroup:{...binding,path:binding.path+'/..'}},mockCgroup(uid,{events:'populated 0\n'}),'RUNTIME_STILL_RUNNING',true],
+    ['different boot',{...owner,boot_id:'98765432-1234-1234-1234-123456789abc'},mockCgroup(uid,{events:'populated 0\n'}),'RUNTIME_STILL_RUNNING',true],
+    ['old record',{...owner,cgroup:undefined},mockCgroup(uid,{events:'populated 0\n'}),'RUNTIME_STILL_RUNNING',true],
+    ['inaccessible scope',owner,mockCgroup(uid,{fileError:'EACCES'}),'RUNTIME_STILL_RUNNING',true],
+    ['missing events but scope exists',owner,mockCgroup(uid,{fileError:'ENOENT'}),'RUNTIME_STILL_RUNNING',true],
+    ['boot unavailable',owner,mockCgroup(uid,{bootError:true,removed:true}),'RUNTIME_STILL_RUNNING',true],
+    ['different namespace',{...owner,cgroup:{...binding,namespace:'cgroup:[321]'}},mockCgroup(uid,{removed:true}),'RUNTIME_STILL_RUNNING',true],
+    ['no unified filesystem',owner,mockCgroup(uid,{legacy:true,removed:true}),'RUNTIME_STILL_RUNNING',true],
+    ['different lease',{...owner,lease_sha256:'a'.repeat(64)},mockCgroup(uid,{events:'populated 0\n'}),'REMOTE_RUNTIME_UNCONFIRMED',false],
+  ] as const){
+    await fs.writeFile(ownerFile,JSON.stringify(saved),{mode:0o600});
+    let didScan=false;
+    const result=await probeRemoteRuntimeStopped(f.input,{...f.options,cgroupIo:io,scan:async()=>{didScan=true;return true;}});
+    assert.equal(result.reason,expected,description);
+    assert.equal(didScan,scanned,description);
+  }
 });

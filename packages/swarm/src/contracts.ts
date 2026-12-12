@@ -28,7 +28,7 @@ export const SWARM_DELTA_MAX_CHARS = 16_000;
 export const SWARM_DELTA_MAX_POSTS = 20;
 export const SWARM_DELTA_KEEP_RECENT_POSTS = 5;
 export const SWARM_DEFAULT_MAX_ACTIVE_WORKERS = 6;
-export const SWARM_MAX_AUTHORIZED_SLOT_INSTANCES = 8;
+export const SWARM_SOFT_ROSTER_WORKER_LIMIT = 16;
 export const SWARM_DEFAULT_PAIR_HARD_CAP = 28;
 export const SWARM_TEXT_ONLY_SOFT_WARN_HOP = 7;
 export const SWARM_TEXT_ONLY_HARD_PAUSE_HOP = 9;
@@ -208,6 +208,13 @@ export const swarmOverviewSchema = z
   .strict();
 export type SwarmOverview = z.infer<typeof swarmOverviewSchema>;
 
+const swarmModelProviderSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
+
 export const authorizedSlotInputSchema = z
   .object({
     slot_id: id.optional(),
@@ -215,8 +222,10 @@ export const authorizedSlotInputSchema = z
     provider: swarmProviderSchema,
     node_id: id,
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
-    max_instances: z.number().int().min(1).max(SWARM_MAX_AUTHORIZED_SLOT_INSTANCES).default(1),
+    // Legacy input; a positive value authorizes the slot without limiting spawns.
+    max_instances: z.number().int().min(1).default(1),
     display_label: z.string().trim().min(1).max(200),
   })
   .strict();
@@ -266,6 +275,7 @@ export const swarmCoordinatorBootstrapSchema = z
     provider: swarmProviderSchema,
     node_id: id,
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     checkout_id: id,
     physical_checkout_key: z.string().trim().min(1).max(512).nullable().optional(),
@@ -389,6 +399,7 @@ export type SwarmKillInput = z.input<typeof swarmKillInputSchema>;
 export const swarmPendingModelSwitchSchema = z
   .object({
     model: z.string().trim().min(1).max(200).nullable(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable(),
     reason: z.string().trim().min(1).max(2000),
     requested_by: z.string().trim().min(1).max(64).nullable(),
@@ -402,6 +413,7 @@ export const swarmMemberStatePatchSchema = z
     member_state: swarmMemberStateSchema.optional(),
     runtime_state: swarmRuntimeStateSchema.optional(),
     model: z.string().trim().min(1).max(200).nullable().optional(),
+    model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     pending_model_switch: swarmPendingModelSwitchSchema.nullable().optional(),
     checkout_id: id.optional(),
@@ -504,6 +516,7 @@ export interface SwarmMemberRecord {
   provider: SwarmProvider;
   node_id: string;
   model: string | null;
+  model_provider?: string | null;
   reasoning_effort: string | null;
   pending_model_switch: SwarmPendingModelSwitch | null;
   permission: SwarmPermission;
@@ -600,8 +613,11 @@ export interface SwarmAuthorizedSlotRecord {
   provider: SwarmProvider;
   node_id: string;
   model: string | null;
+  model_provider?: string | null;
   reasoning_effort: string | null;
+  /** Legacy field: positive means authorized; zero means retired. Not a quota. */
   max_instances: number;
+  /** Total workers spawned from this slot, for audit only. */
   spawned_count: number;
   display_label: string;
   created_at: string;
@@ -756,6 +772,13 @@ export const swarmOwnerProcedures = {
       idempotency_key: id,
     })
     .strict(),
+  'swarm.member_retry': z
+    .object({
+      swarm_id: id,
+      target_name: swarmMemberNameSchema,
+      idempotency_key: id,
+    })
+    .strict(),
   'swarm.member_kill': z
     .object({
       swarm_id: id,
@@ -815,6 +838,28 @@ export const swarmOwnerProcedures = {
       limit: z.number().int().min(1).max(65536).default(16384),
     })
     .strict(),
+  'swarm.member_sessions': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      limit: z.number().int().min(1).max(100).default(30),
+    })
+    .strict(),
+  'swarm.member_message': z
+    .object({
+      swarm_id: id,
+      member_name: swarmMemberNameSchema,
+      text: z.string().trim().max(SWARM_MAX_BODY_CHARS).default(''),
+      attachments: swarmAttachmentsSchema,
+      priority: swarmMessagePrioritySchema.default('urgent'),
+      interrupt_if_unsteerable: z.boolean().default(false),
+      idempotency_key: id,
+    })
+    .strict()
+    .refine((value) => value.text.length > 0 || value.attachments.length > 0, {
+      message: 'Write a message or attach at least one file.',
+      path: ['text'],
+    }),
 } as const;
 
 export type SwarmOwnerProcedureName = keyof typeof swarmOwnerProcedures;

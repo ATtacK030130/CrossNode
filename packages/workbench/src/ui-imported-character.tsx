@@ -228,6 +228,7 @@ function CharacterEntry({ pack, media, slot, size, label, playing = true, allowR
           onUnavailable={!showVideo && !problem ? () => setFailure(agentT("静态图暂不可用", "Poster temporarily unavailable")) : undefined} />
         {showVideo && <video key={source} ref={attachVideo} src={activated ? source : undefined} poster={posters[0]}
           style={mediaStyle} className="imported-character-media" muted playsInline preload="metadata" aria-hidden="true"
+          disablePictureInPicture onContextMenu={event => event.preventDefault()}
           loop={!!clip?.loop && clip.start_ms === 0 && clip.end_ms === null} data-loop={clip?.loop} data-ready={ready}
           onLoadedMetadata={event => {
             const element = event.currentTarget;

@@ -63,6 +63,41 @@ test('MCP stdio advertises exact authorized schemas, forwards original key, and 
  await fs.writeFile(token,'b'.repeat(40));await gate.activate(mcp,new AbortController().signal);
  await local.call(alias.name,{arguments:{city:'Tokyo'},idempotency_key:'intent_2'});
  assert.equal(calls.at(-1).token,'Bearer '+'b'.repeat(40));
+ // A repeat can omit discovery, never a fresh epoch or a fresh alias check.
+ const hint={key:'sha256:'+'a'.repeat(64),scope:{version:1,permission_mode:'full_access',modes:['read','edit','execute'],
+   command_execution_available:true,has_command_profiles:false,team_role:'none',is_call_sidecar:false,
+   has_calls:false,has_mcp_extensions:true,has_visual_origins:false,has_artifacts:false,memory_enabled:true}};
+ const bind=async (catalogHint=hint) => {
+   await gate.deactivate();
+   await gate.activate(mcp,new AbortController().signal,{catalogHint});
+ };
+ await bind();
+ await local.list();
+ const stamp=()=>fs.readFile(gate.catalogSignalFile,'utf8');
+ const initial=await stamp(), count=calls.length;
+ await fs.writeFile(token,'c'.repeat(40));
+ await bind();
+ assert.equal(await gate.waitForCatalogRefresh({timeoutMs:100}),'unchanged');
+ assert.equal(await stamp(),initial,'no spurious list_changed signal');
+ assert.equal(calls.length,count,'neither discovery RPC ran');
+ await local.call(alias.name,{arguments:{city:'Paris'},idempotency_key:'intent_3'});
+ assert.equal(calls.at(-1).token,'Bearer '+'c'.repeat(40));
+ await gate.deactivate();await local.list();
+ await gate.activate(mcp,new AbortController().signal,{catalogHint:hint});
+ assert.notEqual(await stamp(),initial,'a parked read invalidates the shortcut');
+ await local.list();
+ const afterParking=await stamp();
+ await bind({...hint,scope:{...hint.scope,memory_enabled:false}});
+ await local.list();
+ assert.notEqual(await stamp(),afterParking,'a new built-in scope refreshes the list');
+ const beforeChange=await stamp();
+ await bind({...hint,key:'sha256:'+'d'.repeat(64),scope:{...hint.scope,memory_enabled:false}});
+ await local.list();
+ assert.notEqual(await stamp(),beforeChange,'a changed frozen schema refreshes the list');
+ const beforeEmpty=calls.length;
+ await bind({...hint,scope:{...hint.scope,has_mcp_extensions:false}});
+ assert.deepEqual(await local.list(),[]);
+ assert.equal(calls.length,beforeEmpty,'an explicit empty scope needs no discovery');
  await gate.deactivate();authorized=false;await gate.activate(mcp,new AbortController().signal);
  await assert.rejects(local.call(alias.name,{arguments:{city:'Tokyo'},idempotency_key:'removed'}),{code:'SCOPE_DENIED'});
  await gate.deactivate();authorized=true;const previousHash=extension.definition_hash;extension.definition_hash='changed';await gate.activate(mcp,new AbortController().signal);
@@ -77,10 +112,12 @@ test('MCP stdio advertises exact authorized schemas, forwards original key, and 
 test('RuntimeBridgeGate.waitForCatalogRefresh synchronizes dynamic MCP tool updates on reused runtimes and degrades on timeout', { timeout: 20000 }, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-catalog-sync-'));
   let hasMcp = false;
+  const discovery: string[] = [];
   const host = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
+    discovery.push(body.tool);
     if (body.tool === 'workspace_info') {
       res.end(
         JSON.stringify({
@@ -198,9 +235,13 @@ test('RuntimeBridgeGate.waitForCatalogRefresh synchronizes dynamic MCP tool upda
 
   // Turn 3: unchanged catalog returns immediately even if the client ignores list_changed.
   handleChanged = () => {};
+  discovery.length = 0;
   await gate.activate(mcp, new AbortController().signal);
+  for (let i = 0; i < 100 && discovery.length < 2; i++) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(discovery.sort(), ['extensions_list','workspace_info'], 'discovery overlaps CLI checks');
   const turn3Start = Date.now();
   assert.equal(await gate.waitForCatalogRefresh({ timeoutMs: 3000, settleMs: 0 }), 'unchanged');
+  assert.equal(discovery.length, 2, 'the submission barrier reuses the same discovery');
   assert.ok(Date.now() - turn3Start < 1000, 'unchanged catalog did not wait for timeout');
   await gate.deactivate();
 

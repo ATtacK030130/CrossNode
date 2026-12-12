@@ -38,6 +38,12 @@ interface LeaseOptions {
 const lockName = '.crossnode-running';
 const markerName = '.crossnode-home';
 const leasePattern = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** Stable argv-observable profile prefix tying a controlled DSH worker to its DSH_HOME. */
+export function dshHomeProfilePrefix(home: string): string {
+  const normalized = home.startsWith('/') ? path.posix.resolve(home) : path.resolve(home);
+  return 'crossnode-' + createHash('sha256').update(normalized).digest('hex').slice(0, 16) + '-';
+}
 const legacyMarginMs = 60_000;
 const execute = promisify(execFile);
 let bootIdentity: Promise<RuntimeBootIdentity | null> | undefined;
@@ -73,7 +79,7 @@ function observeWindowsBoot(): Promise<RuntimeBootIdentity | null> {
         // Fixed OS binary and fixed data-only command: no PATH lookup or user input.
         const { stdout } = await execute('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', [
           '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-          "$ErrorActionPreference='Stop'; $boot=(Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture); $machine=(Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid; $drives=@(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop | Select-Object DeviceID,DriveType); @{boot=$boot;machine=$machine;drives=$drives}|ConvertTo-Json -Depth 3 -Compress",
+          "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; $ErrorActionPreference='Stop'; $boot=(Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture); $machine=(Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid; $drives=@(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop | Select-Object DeviceID,DriveType); @{boot=$boot;machine=$machine;drives=$drives}|ConvertTo-Json -Depth 3 -Compress",
         ], { windowsHide: true, timeout: 5000, maxBuffer: 4096, encoding: 'utf8' });
         observation = JSON.parse(stdout.trim());
       }

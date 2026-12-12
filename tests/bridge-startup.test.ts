@@ -72,6 +72,130 @@ test('incomplete remote preparation never uses a start marker as a completion du
  for(const id of ['remote_preparation','worker_start','worker_handshake','file_channel'])
   assert.equal(summary.stages.find(stage=>stage.id===id)!.milliseconds,null,id);
 });
+test('a worker hit is not a CLI hit; an early waiting hint, agent activity and text are distinct',()=>{
+ const receipt=event(3,5,'native.event',{native:{method:'crossnode/runtimeProgress',params:{phase:'waiting_model'},
+   startup_timing:{cli:'cold',resume:true,ms:{native_ack:33,worker_to_input:125,bridge:35,snapshot:31}}}});
+ const summary=bridgeStartup([event(1,0,'runtime.reused',{reused:true}),event(2,1,'session.activity',{phase:'waiting_model'}),
+   receipt,receipt,event(4,6,'tool.requested',{}),event(5,10,'session.activity',{phase:'thinking'})],'s',{
+   browser:{started:1,storage:12,rendered:13456}, createdAt:event(0,0,'',{}).created_at,firstResponseAt:event(400,13,'',{}).created_at});
+ assert.equal(summary.runtime_reused,true);
+ assert.equal(summary.highlight,undefined);
+ assert.deepEqual(summary.primary,{id:'session_ack',milliseconds:5000});
+ assert.equal(summary.cli,'cold');assert.ok(summary.resumed);
+ assert.equal(summary.stages.find(s=>s.id==='first_output')?.milliseconds,1000);
+ assert.deepEqual(Object.fromEntries(summary.details.map(s=>[s.id,s.milliseconds])),
+   {storage:12,rendered:13456,host_text:13000,bridge:35,snapshot:31,worker_to_input:125,native_ack:33,ack_text:8000});
+});
+
+test('slow diagnostics preserve a catalog timeout and never infer an ACK from an error or activity',()=>{
+ const summary=bridgeStartup([event(1,1,'session.activity',{phase:'waiting_model'}),
+   event(2,2,'native.event',{native:{type:'crossnode.error',startup_timing:{cli:'resident',catalog:'timeout',
+    ms:{catalog:2503,config_read:-3,worker_to_input:'6',secret:10000},failed:['permission','secret']}}}),
+   event(3,3,'session.activity',{phase:'responding'})],'s');
+ assert.equal(summary.highlight,'catalog');assert.equal(summary.catalog,'timeout');
+ assert.deepEqual(summary.failed,['permission']);
+ assert.deepEqual(summary.details,[{id:'catalog',milliseconds:2503}]);
+ assert.equal(summary.stages.find(s=>s.id==='first_output')?.milliseconds,null);
+});
+
+test('startup isolates the observed reconnect interval from first text and ignores unrelated errors',()=>{
+ const notice=(seq:number,seconds:number,method:string,extra:object)=>event(seq,seconds,'native.event',{
+    native:{method,params:{threadId:'main',...extra}}});
+ const retry={turnId:'turn',willRetry:true,error:{codexErrorInfo:{responseStreamDisconnected:{}}}};
+ const fallback={message:'Falling back from WebSockets to HTTPS transport. local details'};
+ const events=[
+   notice(1,1,'turn/started',{turn:{id:'turn'}}),
+   event(2,1,'session.activity',{phase:'waiting_model'}),
+   notice(3,2,'error',{...retry,threadId:'other'}),
+   notice(4,2,'error',{...retry,turnId:'previous'}),
+   notice(5,2,'error',{...retry,willRetry:false}),
+   notice(6,3,'error',retry),notice(7,4,'error',retry),
+   notice(8,7,'warning',{...fallback,threadId:'child'}),
+   notice(9,9,'warning',fallback),event(10,11,'message.delta',{text:'first'}),
+   notice(11,15,'error',retry),
+ ];
+ const r=bridgeStartup([...events,events[5]],'s');
+ assert.equal(r.highlight,'reconnect');assert.equal(r.retries,2);assert.equal(r.httpsFallback,true);
+ assert.equal(r.details.find(s=>s.id==='reconnect')?.milliseconds,6000);
+ assert.equal(r.details.find(s=>s.id==='https_text')?.milliseconds,2000);
+ assert.equal(r.stages.find(s=>s.id==='first_output')?.milliseconds,10000);
+ assert.ok(!JSON.stringify(r).includes('local details'));
+ const partial=bridgeStartup(events.slice(0,7),'s');
+ assert.equal(partial.httpsFallback,false);assert.equal(partial.retries,2);
+ assert.equal(partial.details.some(s=>s.id==='reconnect'),false);
+});
+
+test('scheduler queue, prior maintenance and prewarm waits keep their own clocks',()=>{
+ const r=bridgeStartup([event(1,0,'session.activity',{phase:'connecting_node'}),
+   event(2,1,'session.queued',{}),event(3,11,'session.activity',{phase:'connecting_node'}),
+   event(4,12,'session.preparing',{}),event(5,13,'session.activity',{phase:'preparing_runtime'}),
+   event(6,14,'session.preparation',{stage:'prewarm_wait',elapsed_ms:814}),
+   event(7,15,'session.preparation',{stage:'mcp_maintenance_done',elapsed_ms:605})],'s');
+ assert.equal(r.stages.find(s=>s.id==='connection')?.milliseconds,3000);
+ assert.deepEqual(Object.fromEntries(r.details.map(s=>[s.id,s.milliseconds])),{queued:10000,prewarm_wait:814,mcp_maintenance:605});
+ assert.equal(r.highlight,'queued');
+});
+
+test('tool execution and a projected wait do not conceal a slow catalog or imply a native ACK',()=>{
+ const r=bridgeStartup([event(1,2,'native.event',{native:{method:'crossnode/runtimeProgress',
+   params:{phase:'waiting_model',provider:'dsh'},startup_timing:{cli:'cold',catalog:'timeout',ms:{catalog:2500}}}}),
+   event(2,2,'tool.requested',{}),event(3,20,'message.delta',{text:'after tool'})],'s');
+ assert.equal(r.highlight,'catalog');assert.equal(r.details.some(s=>s.id==='ack_text'),false);
+});
+
+test('startup distinguishes host, browser, acceptance and native start without timing model output',()=>{
+ const begin=event(1,1,'session.activity',{phase:'queued',submission:{queue_ms:2,preflight_ms:20,admission_wait_ms:10,persist_ms:68,total_ms:100}});
+ const ack=event(2,2,'native.event',{native:{method:'crossnode/runtimeProgress',params:{provider:'codex',phase:'waiting_model'},startup_timing:{ms:{native_ack:5}}}});
+ const wrong=event(3,3,'native.event',{native:{method:'turn/started',params:{threadId:'other',turn:{id:'unmatched'}}}});
+ const matched=event(4,4,'native.event',{native:{method:'turn/started',params:{threadId:'t',turn:{id:'a'}},crossnode:{native_started:true}}});
+ const s=bridgeStartup([begin,ack,wrong,matched,event(5,29,'message.delta',{text:'abc'})],'s',
+    {browser:{started:0,ackSeen:1200,startedSeen:3200,buffered:true}});
+ assert.deepEqual(s.primary,{id:'click_started',milliseconds:3200});
+ assert.equal(s.buffered,true);
+ assert.equal(s.observed.find(x=>x.id==='host_started')?.milliseconds,3100);
+ assert.equal(s.observed.find(x=>x.id==='host_ack')?.milliseconds,1100);
+ assert.equal(s.highlight,undefined);
+ assert.equal(bridgeStartup([begin,ack,wrong],'s').primary?.id,'host_ack');
+ const acp=event(2,3,'native.event',{native:{method:'crossnode/antigravity',params:{event:'turn_started'},startup_timing:{ms:{worker_to_input:125}}}});
+ assert.deepEqual(bridgeStartup([begin,acp],'s').primary,{id:'host_attempt',milliseconds:2100});
+});
+
+test('CNS publication, queue time, image reuse and worker receipt never imply native start',()=>{
+ const sent=event(1,0,'session.preparation',{stage:'turn_files_ready',elapsed_ms:230,transfer:{
+   publish_turn_ms:180,queue_ms:10,server_ms:20,image_bytes_saved:50000,image_refs:2}});
+ const receipt=event(2,1,'native.event',{native:{type:'crossnode.command_accepted',worker_receipt_ms:245,
+   model_submission_confirmed:false}});
+ const r=bridgeStartup([sent,receipt],'s');
+ assert.equal(r.primary,undefined);
+ assert.equal(r.imageRefs,2);assert.equal(r.imageBytesSaved,50000);
+ assert.equal(r.stages.find(x=>x.id==='turn_files')?.milliseconds,230);
+ assert.deepEqual(r.details.filter(x=>['single_publish','cns_queue','cns_server','worker_receipt'].includes(x.id))
+   .map(x=>x.milliseconds),[180,10,20,245]);
+});
+
+test('ZCode receipt has a separate acceptance timestamp without inventing model start',()=>{
+ const initial=event(1,0,'session.activity',{submission:{total_ms:23}});
+ const attempt=event(2,1,'native.event',{native:{method:'crossnode/zcode',params:{event:'turn_started'},startup_timing:{ms:{}}}});
+ const ack=event(3,2,'native.event',{native:{method:'crossnode/zcode',params:{event:'turn_accepted',sessionId:'native',nativeInputId:'input'}}});
+ const info=bridgeStartup([initial,attempt,ack,event(4,27,'message.delta',{text:'later'})],'s');
+ assert.deepEqual(info.primary,{id:'host_ack',milliseconds:2023});
+ assert.equal(info.observed.some(x=>x.id==='host_started'),false);
+});
+
+test('Host preparation and native thread handoff keep independent clocks and require an actual receipt',()=>{
+  const progress=event(1,0,'session.preparation',{stage:'runtime_identity_ready',elapsed_ms:17,
+    host_timing:{projection_ms:3,execution_ms:0,attachments_ms:10,authority_ms:2,context_ms:4,runtime_wait_ms:21,loop_active_ms:1042}});
+  const ack=event(2,1,'native.event',{native:{method:'crossnode/runtimeProgress',params:{provider:'codex',phase:'waiting_model'},
+    startup_timing:{cli:'prewarmed',thread_standby:'resume',resume:true,ms:{native_ack:47}}}});
+  const data=bridgeStartup([progress,ack],'s');
+  assert.equal(data.threadStandby,'resume');
+  assert.equal(data.details.find(row=>row.id==='runtime_wait')?.milliseconds,21);
+  assert.equal(data.details.find(row=>row.id==='authority')?.milliseconds,2);
+  assert.equal(data.stages.find(row=>row.id==='runtime_identity')?.milliseconds,17);
+  assert.equal(data.highlight,undefined);
+  assert.equal(bridgeStartup([progress],'s').threadStandby,null);
+});
+
 test('missing, foreign or reversed evidence never invents zero-duration success',()=>{
  assert.ok(bridgeStartup([event(1,1,'session.activity',{phase:'connecting_node'},'other')],'s').stages.every(s=>s.milliseconds===null));
  const result=bridgeStartup([event(1,10,'session.activity',{phase:'starting_cli'}),event(2,5,'session.activity',{phase:'submitting_message'}),

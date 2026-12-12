@@ -11,6 +11,7 @@ import { classifyGrokRpcError, classifyGrokText } from './grok-diagnostics.ts';
 import {
   emptyModelCatalog,
   modelCatalogSchema,
+  sortReasoningEfforts,
   type CatalogModel,
   type CatalogProfile,
   type ModelCatalog,
@@ -100,15 +101,17 @@ function parseEffortOptions(configOptions: unknown): {
       continue;
     }
     const rawOptions = Array.isArray(option.options) ? option.options : [];
+    const seenEfforts = new Set<string>();
     const efforts: Array<{ id: string; name: string }> = [];
     for (const item of rawOptions) {
       if (!record(item)) continue;
       const val = cleanText(item.value, 39);
-      if (!val || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(val)) continue;
+      if (!val || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(val) || seenEfforts.has(val)) continue;
+      seenEfforts.add(val);
       efforts.push({ id: val, name: cleanText(item.name, 200) ?? val });
     }
     const current = cleanText(option.currentValue, 39) ?? null;
-    return { efforts, current };
+    return { efforts: sortReasoningEfforts(efforts), current };
   }
   return { efforts: [], current: null };
 }
@@ -360,6 +363,8 @@ export async function readGrokModelCatalog(
 
         let listed: unknown;
         let listFailure: string | null = null;
+        let sessionConfigOptions: unknown;
+        let sessionModels: unknown;
         if (signedIn) {
           try {
             listed = await request('_x.ai/models/list', {});
@@ -367,10 +372,32 @@ export async function readGrokModelCatalog(
             listed = undefined;
             listFailure = classifyGrokRpcError(listCause) ?? classifyGrokText(stderrText) ?? 'MODEL_LIST_FAILED';
           }
+          // Probe a throwaway session so dynamic configOptions (including reasoning_effort) are populated
+          // on initial catalog discovery rather than waiting for the first resident session.
+          try {
+            const created = await request('session/new', {
+              cwd: tempRoot,
+              mcpServers: [],
+            });
+            if (record(created)) {
+              if (Array.isArray(created.configOptions)) {
+                sessionConfigOptions = created.configOptions;
+              }
+              sessionModels = created.models ?? created.modelState;
+              if (typeof created.sessionId === 'string') {
+                await request('session/close', { sessionId: created.sessionId }).catch(() => {});
+              }
+            }
+          } catch {
+            // Best-effort: models/list or initialize modelState still yields a usable catalog if session/new fails.
+          }
         }
 
         const initMeta = record(init._meta) ? init._meta : undefined;
-        const catalog = grokModels(undefined, listed ?? initMeta?.modelState);
+        const catalog = grokModels(
+          sessionConfigOptions,
+          listed ?? sessionModels ?? initMeta?.modelState,
+        );
         if (catalog.reason || !catalog.models.length) {
           const failure = authFailure ?? listFailure;
           if (

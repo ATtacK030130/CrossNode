@@ -22,6 +22,7 @@ import {
   type SwarmTurnDispatchContext,
   type SwarmTurnSettlement,
 } from '../packages/coordinator/src/swarm-service.ts';
+import { swarmRuntimeOptionsChanged } from '../packages/coordinator/src/backend-dispatch.ts';
 
 interface MockCatalog {
   provider: string;
@@ -29,6 +30,7 @@ interface MockCatalog {
     id: string;
     name: string;
     resolved_model?: string;
+    provider?: string;
     is_default: boolean;
     default_reasoning_effort: string | null;
     reasoning_efforts: Array<{ id: string; name: string }>;
@@ -1061,6 +1063,117 @@ test('syncHostConversationRuntimeOptions syncs toolbar changes without loop, def
     reasoning_effort: 'high',
   });
   assert.equal(h.store.getMember(swarmId, SWARM_COORDINATOR_NAME).model, null);
+});
+
+test('conversations.update forwards a DSH route-only toolbar change to the Swarm coordinator', () => {
+  const base = { model: 'deepseek-reasoner', model_provider: 'route-a', reasoning_effort: 'high' };
+  assert.equal(swarmRuntimeOptionsChanged(base, { ...base, model_provider: 'route-b' }), true);
+  assert.equal(swarmRuntimeOptionsChanged(base, { ...base, model: 'deepseek-chat' }), true);
+  assert.equal(swarmRuntimeOptionsChanged(base, { ...base, reasoning_effort: 'max' }), true);
+  assert.equal(swarmRuntimeOptionsChanged(base, { ...base }), false);
+  assert.equal(
+    swarmRuntimeOptionsChanged({ model: 'm' }, { model: 'm', model_provider: null, reasoning_effort: null }),
+    false,
+    'absent and null are the same profile default',
+  );
+});
+
+test('DSH route: effort is validated against the target route, and a queued route survives a later effort-only switch', async (t) => {
+  const catalogs = new Map<string, MockCatalog | Error>([
+    [
+      'prof_dsh',
+      {
+        provider: 'dsh',
+        current_model: 'deepseek-reasoner',
+        current_reasoning_effort: 'high',
+        models: [
+          {
+            id: 'deepseek-reasoner',
+            name: 'DeepSeek Reasoner (route A)',
+            provider: 'route-a',
+            is_default: true,
+            default_reasoning_effort: 'high',
+            reasoning_efforts: [{ id: 'high', name: 'High' }],
+          },
+          {
+            id: 'deepseek-reasoner',
+            name: 'DeepSeek Reasoner (route B)',
+            provider: 'route-b',
+            is_default: false,
+            default_reasoning_effort: 'high',
+            reasoning_efforts: [
+              { id: 'medium', name: 'Medium' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
+        ],
+      },
+    ],
+  ]);
+  const h = createSwitchHarness({ coordinatorProfileId: 'prof_dsh', catalogs });
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1',
+    host_conversation_id: 'conv_dsh_route',
+    title: 'DSH Route Switch',
+    goal: 'Route-aware switches',
+    prompt: 'Route-aware switches',
+    permission_ceiling: 'workspace_full',
+    idempotency_key: 'start_dsh_route_1',
+  })) as SwarmSnapshot;
+  const swarmId = snap.swarm.id;
+  await h.waitForDispatch(1);
+  const coordCtx = h.dispatched[0]!;
+  assert.equal(h.store.getMember(swarmId, SWARM_COORDINATOR_NAME).provider, 'dsh');
+
+  // Route A does not offer "max" ...
+  await assert.rejects(
+    h.service.syncHostConversationRuntimeOptions('conv_dsh_route', {
+      model: 'deepseek-reasoner',
+      model_provider: 'route-a',
+      reasoning_effort: 'max',
+    }),
+    /not supported/,
+  );
+  // ... route B does, even though route A's same-named entry is listed first.
+  await h.service.syncHostConversationRuntimeOptions('conv_dsh_route', {
+    model: 'deepseek-reasoner',
+    model_provider: 'route-b',
+    reasoning_effort: 'max',
+  });
+  let coord = h.store.getMember(swarmId, SWARM_COORDINATOR_NAME);
+  assert.equal(coord.pending_model_switch?.model_provider, 'route-b');
+  assert.equal(coord.pending_model_switch?.reasoning_effort, 'max');
+
+  // An effort-only switch while still working keeps the queued route B (and validates on B).
+  await h.service.ownerInvoke('swarm.member_switch_model', {
+    swarm_id: swarmId,
+    target_name: SWARM_COORDINATOR_NAME,
+    reasoning_effort: 'medium',
+    reason: 'Lower effort',
+    idempotency_key: 'dsh_route_effort_1',
+  });
+  coord = h.store.getMember(swarmId, SWARM_COORDINATOR_NAME);
+  assert.equal(coord.pending_model_switch?.model_provider, 'route-b');
+  assert.equal(coord.pending_model_switch?.reasoning_effort, 'medium');
+
+  await h.service.settleTurn(
+    swarmId,
+    SWARM_COORDINATOR_NAME,
+    coordCtx.session_id,
+    coordCtx.grant_id,
+    null,
+    { outcome: 'succeeded', final_assistant_text: 'Done' },
+  );
+  coord = h.store.getMember(swarmId, SWARM_COORDINATOR_NAME);
+  assert.equal(coord.pending_model_switch, null);
+  assert.equal(coord.model_provider, 'route-b');
+  assert.equal(coord.reasoning_effort, 'medium');
 });
 
 async function createBackendFixture(t: TestContext) {

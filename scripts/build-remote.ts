@@ -13,6 +13,7 @@ const entries = [
   ['packages/agent-host/src/session-runner.ts', 'crossnode-session.mjs'],
   ['packages/agent-host/src/codex-runner.ts', 'crossnode-codex-session.mjs'],
   ['packages/agent-host/src/dsh-runner.ts', 'crossnode-dsh-session.mjs'],
+  ['packages/agent-host/src/dsh-desktop-runner.ts', 'crossnode-dsh-desktop.mjs'],
   ['packages/agent-host/src/persistent-runner.ts', 'crossnode-persistent-session.mjs'],
   ['packages/agent-host/src/remote-control-runner.ts', 'crossnode-control-service.mjs'],
   ['packages/agent-host/src/compact-job-runner.ts', 'crossnode-compact-job.mjs'],

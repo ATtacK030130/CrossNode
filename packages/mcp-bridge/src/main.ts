@@ -51,13 +51,13 @@ const descriptions: Record<string, string> = {
   team_cancel_job:
     'Supervisor only: request cancellation of a job in this team. Pass revision, supervisor_term, and idempotency_key.',
   swarm_status:
-    'Read the current Swarm metadata, Overview card, member roster states, wake budget, and active loop-guard edges.',
+    'Read the current Swarm metadata, Overview card, member roster states (with a sanitized last_error {code, message} per member), wake budget, and active loop-guard edges.',
   swarm_post:
     'Post a message to the Swarm board. Use mentions[] to wake recipients (only Coordinator may use mentions:["all"] or priority:"urgent"; ack/status_update do not wake). Preserve idempotency_key.',
   swarm_read_board:
     'Read Swarm message board history by sequence range or filter (sender, mentions_me) and advance delivered_seq.',
   swarm_inspect_evidence:
-    "Paginated read-only inspection of another Swarm member's recorded operations, diffs, and command output in this Swarm.",
+    "Paginated read-only inspection of another Swarm member's recorded operations, diffs, command output, and sanitized last_error in this Swarm.",
   swarm_models:
     'List available models and reasoning effort options for your own profile, or pass target_name to inspect any managed Swarm member (including cross-vendor workers).',
   swarm_spawn:

@@ -99,7 +99,10 @@ test('files.preview reads project files by relative, absolute or file URL path',
 
   for (const input of ['docs/a.md', './docs/a.md', 'docs\\a.md', path.join(root, 'docs', 'a.md'), pathToFileURL(path.join(root, 'docs', 'a.md')).href]) {
     const preview = await previewProjectFile(files, input);
-    assert.deepEqual(preview, { kind: 'text', path: 'docs/a.md', bytes: 8, content: '# Title\n' }, input);
+    assert.equal(preview.kind, 'text', input);
+    assert.match(preview.sha256 ?? '', /^sha256:[a-f0-9]{64}$/, input);
+    const { sha256: _sha256, ...rest } = preview;
+    assert.deepEqual(rest, { kind: 'text', path: 'docs/a.md', bytes: 8, content: '# Title\n' }, input);
   }
   const image = await previewProjectFile(files, 'pic.png');
   assert.equal(image.kind, 'image');
@@ -110,8 +113,12 @@ test('files.preview reads project files by relative, absolute or file URL path',
 
   const realOutside = await fs.realpath(path.join(directory, 'outside.md'));
   for (const outsideInput of [path.join(directory, 'outside.md'), '../outside.md', pathToFileURL(path.join(directory, 'outside.md')).href]) {
+    const outsidePreview = await previewProjectFile(files, outsideInput);
+    assert.equal(outsidePreview.kind, 'text', outsideInput);
+    assert.match(outsidePreview.sha256 ?? '', /^sha256:[a-f0-9]{64}$/, outsideInput);
+    const { sha256: _sha256, ...rest } = outsidePreview;
     assert.deepEqual(
-      await previewProjectFile(files, outsideInput),
+      rest,
       { kind: 'text', path: realOutside, bytes: 6, content: 'secret', external: true },
       outsideInput,
     );
@@ -845,8 +852,14 @@ test('Owner preview and external open allow any local file (including outside pr
   const realOutsideEnv = await fs.realpath(outsideEnv);
   const realOutsideConfig = await fs.realpath(outsideConfig);
 
+  const stripSha = <T extends { kind: string; sha256?: string }>(preview: T) => {
+    assert.match(preview.sha256 ?? '', /^sha256:[a-f0-9]{64}$/);
+    const { sha256: _sha256, ...rest } = preview;
+    return rest;
+  };
+
   // Project dotfiles are previewable by the local Owner even though P0 Agent tools exclude them.
-  assert.deepEqual(await previewProjectFile(files, '.env'), {
+  assert.deepEqual(stripSha(await previewProjectFile(files, '.env')), {
     kind: 'text',
     path: '.env',
     bytes: Buffer.byteLength('APP_MODE=dev\n'),
@@ -854,7 +867,7 @@ test('Owner preview and external open allow any local file (including outside pr
   });
 
   const textPreview = await previewProjectFile(files, outsideNote);
-  assert.deepEqual(textPreview, {
+  assert.deepEqual(stripSha(textPreview), {
     kind: 'text',
     path: realNote,
     bytes: Buffer.byteLength('# External Note\n'),
@@ -879,7 +892,7 @@ test('Owner preview and external open allow any local file (including outside pr
   });
 
   // External HTML stays text (never mounted onto the project HTTP preview server).
-  assert.deepEqual(await previewProjectFile(files, outsideHtml), {
+  assert.deepEqual(stripSha(await previewProjectFile(files, outsideHtml)), {
     kind: 'text',
     path: realHtml,
     bytes: Buffer.byteLength('<h1>External HTML</h1>'),
@@ -888,14 +901,14 @@ test('Owner preview and external open allow any local file (including outside pr
   });
 
   // External dotfiles / config files are also readable by the local Owner UI.
-  assert.deepEqual(await previewProjectFile(files, outsideEnv), {
+  assert.deepEqual(stripSha(await previewProjectFile(files, outsideEnv)), {
     kind: 'text',
     path: realOutsideEnv,
     bytes: Buffer.byteLength('SECRET=1\n'),
     content: 'SECRET=1\n',
     external: true,
   });
-  assert.deepEqual(await previewProjectFile(files, outsideConfig), {
+  assert.deepEqual(stripSha(await previewProjectFile(files, outsideConfig)), {
     kind: 'text',
     path: realOutsideConfig,
     bytes: Buffer.byteLength('Host demo\n'),

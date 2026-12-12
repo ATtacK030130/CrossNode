@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
+  DashboardContextCategory,
+  DashboardContextCategoryId,
   DashboardQuota,
   DashboardUpdate,
   DashboardUsageEntry,
@@ -74,13 +77,172 @@ export function claudeSupportsContextSummary(version: unknown): boolean {
   return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 257)));
 }
 
+const CLAUDE_CATEGORY_ID_MAP: Record<string, DashboardContextCategoryId> = {
+  system_prompt: 'system_prompt',
+  system_tools: 'system_tools',
+  mcp_tools: 'mcp_tools',
+  mcp_instructions: 'mcp_instructions',
+  skills: 'skills',
+  memory_files: 'memory',
+  messages: 'messages',
+  autocompact_buffer: 'autocompact_buffer',
+  compact_buffer: 'autocompact_buffer',
+  free_space: 'free',
+  mcp_tools_deferred: 'deferred_mcp_tools',
+  system_tools_deferred: 'deferred_system_tools',
+  custom_agents: 'other',
+};
+
+function mapClaudeCategoryId(raw: Record<string, any>): DashboardContextCategoryId {
+  if (typeof raw.id === 'string' && Object.hasOwn(CLAUDE_CATEGORY_ID_MAP, raw.id)) {
+    return CLAUDE_CATEGORY_ID_MAP[raw.id]!;
+  }
+  const kind = raw.kind;
+  const name = typeof raw.name === 'string' ? raw.name.toLowerCase() : '';
+  if (kind === 'free' || name.includes('free')) return 'free';
+  if (kind === 'buffer' || name.includes('compact')) return 'autocompact_buffer';
+  if (kind === 'deferred' || raw.isDeferred === true) {
+    return name.includes('mcp') ? 'deferred_mcp_tools' : 'deferred_system_tools';
+  }
+  if (name.includes('system prompt')) return 'system_prompt';
+  if (name.includes('system tool')) return 'system_tools';
+  if (name.includes('mcp') && name.includes('instruction')) return 'mcp_instructions';
+  if (name.includes('mcp')) return 'mcp_tools';
+  if (name.includes('skill')) return 'skills';
+  if (name.includes('memory')) return 'memory';
+  if (name.includes('message')) return 'messages';
+  return 'other';
+}
+
+export function mapClaudeBreakdown(value: unknown): DashboardContextBreakdown | undefined {
+  if (!object(value) || !Array.isArray(value.categories) || value.categories.length === 0) {
+    return undefined;
+  }
+  const categories: DashboardContextCategory[] = [];
+  for (const raw of value.categories) {
+    if (!object(raw) || !count(raw.tokens)) continue;
+    const kind: DashboardContextCategory['kind'] =
+      raw.kind === 'free' || raw.kind === 'buffer' || raw.kind === 'deferred'
+        ? raw.kind
+        : raw.isDeferred === true
+          ? 'deferred'
+          : 'used';
+    const id = mapClaudeCategoryId(raw);
+    const label =
+      typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 120) : undefined;
+    categories.push({
+      id,
+      ...(label ? { label } : {}),
+      tokens: Math.round(raw.tokens),
+      kind,
+      // Claude Code reports these categories itself; only Crossnode-derived rows are estimates.
+      quality: 'reported',
+    });
+    if (categories.length >= 32) break;
+  }
+  if (!categories.length) return undefined;
+
+  const details: NonNullable<DashboardContextBreakdown['details']> = {};
+  if (Array.isArray(value.mcpTools) && value.mcpTools.length > 0) {
+    const mcpTools = value.mcpTools
+      .filter((t: unknown) => object(t) && typeof t.name === 'string' && count(t.tokens))
+      .slice(0, 128)
+      .map((t: Record<string, any>) => ({
+        server: typeof t.serverName === 'string' ? t.serverName.slice(0, 120) : 'mcp',
+        name: String(t.name).slice(0, 160),
+        tokens: Math.round(t.tokens as number),
+        ...(t.isLoaded === false ? { deferred: true } : {}),
+      }));
+    if (mcpTools.length) details.mcp_tools = mcpTools;
+  }
+  if (Array.isArray(value.memoryFiles) && value.memoryFiles.length > 0) {
+    const memoryFiles = value.memoryFiles
+      .filter((f: unknown) => object(f) && typeof f.path === 'string' && count(f.tokens))
+      .slice(0, 64)
+      .map((f: Record<string, any>) => ({
+        path: String(f.path).slice(0, 400),
+        tokens: Math.round(f.tokens as number),
+      }));
+    if (memoryFiles.length) details.memory_files = memoryFiles;
+  }
+  if (object(value.skills) && count(value.skills.tokens)) {
+    details.skills = {
+      total: count(value.skills.totalSkills) ? Math.round(value.skills.totalSkills) : 0,
+      included: count(value.skills.includedSkills) ? Math.round(value.skills.includedSkills) : 0,
+      tokens: Math.round(value.skills.tokens),
+    };
+  }
+  if (object(value.messageBreakdown)) {
+    const mb = value.messageBreakdown;
+    if (
+      count(mb.toolCallTokens) &&
+      count(mb.toolResultTokens) &&
+      count(mb.attachmentTokens) &&
+      count(mb.assistantMessageTokens) &&
+      count(mb.userMessageTokens)
+    ) {
+      details.message_breakdown = {
+        tool_call_tokens: Math.round(mb.toolCallTokens),
+        tool_result_tokens: Math.round(mb.toolResultTokens),
+        attachment_tokens: Math.round(mb.attachmentTokens),
+        assistant_tokens: Math.round(mb.assistantMessageTokens),
+        user_tokens: Math.round(mb.userMessageTokens),
+      };
+    }
+  }
+  const hasDetails = Object.keys(details).length > 0;
+
+  return {
+    basis: 'native',
+    categories,
+    ...(hasDetails ? { details } : {}),
+  };
+}
+
+export function syncBreakdownTotals(
+  breakdown: DashboardContextBreakdown,
+  usedTokens: number,
+  windowTokens: number | null,
+): DashboardContextBreakdown {
+  let fixedUsed = 0;
+  for (const cat of breakdown.categories) {
+    if (cat.kind === 'used' && cat.id !== 'messages') fixedUsed += cat.tokens;
+  }
+  const nextMessages = Math.max(0, Math.round(usedTokens - fixedUsed));
+  const bufferTokens = breakdown.categories
+    .filter((c) => c.kind === 'buffer')
+    .reduce((sum, c) => sum + c.tokens, 0);
+  const nextFree =
+    windowTokens !== null ? Math.max(0, Math.round(windowTokens - usedTokens - bufferTokens)) : null;
+  let sawMessages = false;
+  const categories = breakdown.categories.map((cat) => {
+    if (cat.id === 'messages' && cat.kind === 'used') {
+      sawMessages = true;
+      // A recomputed remainder is Crossnode's estimate, not the provider's own number.
+      return nextMessages === cat.tokens
+        ? cat
+        : { ...cat, tokens: nextMessages, quality: 'estimated' as const };
+    }
+    if (cat.id === 'free' && cat.kind === 'free' && nextFree !== null) {
+      return { ...cat, tokens: nextFree };
+    }
+    return cat;
+  });
+  if (!sawMessages && nextMessages > 0) {
+    categories.push({ id: 'messages', tokens: nextMessages, kind: 'used', quality: 'estimated' });
+  }
+  return { ...breakdown, categories };
+}
+
 export function claudeContextSummary(value: unknown): DashboardContext | undefined {
   if (!object(value) || !count(value.totalTokens) || !positive(value.maxTokens)) return;
+  const breakdown = mapClaudeBreakdown(value);
   return {
     used_tokens: value.totalTokens,
     window_tokens: value.maxTokens,
     used_percent: Math.min(100, (value.totalTokens / value.maxTokens) * 100),
     quality: 'estimated',
+    ...(breakdown ? { breakdown } : {}),
   };
 }
 
@@ -114,10 +276,14 @@ export class ClaudeDashboardCollector {
   private modelConfirmed = false;
   private supportsSummary = false;
   private summaryDisabled = false;
+  /** A slow reply backs off instead of disabling the breakdown for the rest of the runtime. */
+  private summaryTimeouts = 0;
+  private summaryBackoffUntil = 0;
   private closed = false;
   private pending?: { id: string; epoch: number; timer: ReturnType<typeof setTimeout>; done: Promise<void>; resolve: () => void };
   private windowPending?: { id: string; modelEpoch: number; timer: ReturnType<typeof setTimeout> };
   private lastContextReading?: ClaudeContextReading;
+  private lastBreakdown?: DashboardContextBreakdown;
   private compactBoundary = false;
   private compactCompleted = false;
   private quotaWindows = new Map<string, DashboardQuota['windows'][number]>();
@@ -255,6 +421,10 @@ export class ClaudeDashboardCollector {
     this.publishContext();
   }
   private publishContext(force = false) {
+    const syncedBreakdown =
+      this.lastBreakdown && this.input !== null
+        ? syncBreakdownTotals(this.lastBreakdown, this.input, this.window)
+        : undefined;
     this.publish(
       {
         context: {
@@ -266,6 +436,7 @@ export class ClaudeDashboardCollector {
               : null,
           quality: this.input === null ? 'unavailable' : this.inputQuality,
           ...(this.input === null ? { reason: this.compactCompleted ? 'compacted' as const : 'not_reported' as const } : {}),
+          ...(syncedBreakdown ? { breakdown: syncedBreakdown } : {}),
         },
       },
       force,
@@ -294,6 +465,7 @@ export class ClaudeDashboardCollector {
       this.modelEpoch++;
       this.window = null;
       this.input = null;
+      this.lastBreakdown = undefined;
       this.invalidateRead();
       this.invalidateWindowProbe();
       this.publish({
@@ -560,6 +732,7 @@ export class ClaudeDashboardCollector {
     if (value.type === 'system' && value.subtype === 'compact_boundary') {
       this.invalidateRead();
       this.compactBoundary = true;
+      this.lastBreakdown = undefined;
       const postTokens = value.compact_metadata?.post_tokens;
       this.input = Number.isSafeInteger(postTokens) && postTokens >= 0 ? postTokens : null;
       this.inputQuality = 'reported';
@@ -744,7 +917,8 @@ export class ClaudeDashboardCollector {
       this.closed ||
       !this.sessionId ||
       !this.supportsSummary ||
-      this.summaryDisabled
+      this.summaryDisabled ||
+      Date.now() < this.summaryBackoffUntil
     )
       return this.closed ? undefined : this.lastContextReading;
     const id = 'crossnode-dashboard-' + randomUUID();
@@ -753,7 +927,8 @@ export class ClaudeDashboardCollector {
     const timer = setTimeout(() => {
       if (this.pending?.id === id) {
         this.pending = undefined;
-        this.summaryDisabled = true;
+        // A busy runtime can answer slowly: back off (2s, 4s, ... up to 60s), never disable.
+        this.backOffSummary();
         resolve();
       }
     }, 1500);
@@ -768,11 +943,16 @@ export class ClaudeDashboardCollector {
     } catch {
       clearTimeout(timer);
       this.pending = undefined;
-      this.summaryDisabled = true;
+      this.backOffSummary();
       resolve();
     }
     await done;
     return this.closed ? undefined : this.lastContextReading;
+  }
+  private backOffSummary() {
+    this.summaryTimeouts += 1;
+    this.summaryBackoffUntil =
+      Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(5, this.summaryTimeouts - 1));
   }
   receiveControl(value: Record<string, any>): boolean {
     if (
@@ -795,6 +975,7 @@ export class ClaudeDashboardCollector {
         if (value.response.subtype === 'error') this.summaryDisabled = true;
         return true;
       }
+      if (context.breakdown) this.lastBreakdown = context.breakdown;
       if (this.window === null) {
         this.window = context.window_tokens;
         if (this.input !== null) {
@@ -804,6 +985,8 @@ export class ClaudeDashboardCollector {
           this.inputQuality = 'estimated';
           this.publish({ context }, true);
         }
+      } else if (context.breakdown && this.input !== null) {
+        this.publishContext(true);
       }
       return true;
     }
@@ -819,9 +1002,12 @@ export class ClaudeDashboardCollector {
         : undefined;
     if (!context) this.summaryDisabled = true;
     else {
+      this.summaryTimeouts = 0;
+      this.summaryBackoffUntil = 0;
       this.input = context.used_tokens;
       this.inputQuality = context.quality === 'estimated' ? 'estimated' : 'reported';
       this.window = context.window_tokens;
+      if (context.breakdown) this.lastBreakdown = context.breakdown;
       this.publish({ context }, true);
     }
     return true;

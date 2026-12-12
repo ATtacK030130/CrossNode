@@ -1,0 +1,552 @@
+/* Crossnode · context breakdown
+   Flat Graphite surfaces, 1px hairlines, no glow and no large shadows. Rows read as a table:
+   swatch, name, tokens and share in fixed columns. Groups (used, reserve, deferred, details)
+   are separated by space rather than rules. Only bar widths move, and not under reduced motion. */
+
+.ctx-breakdown {
+  /* Two hues the shared theme lacks; tuned for contrast on paper in each theme. */
+  --ctx-blue: #3f78c9;
+  --ctx-teal: #1f8f82;
+  --ctx-cols: 10px minmax(0, 1fr) 50px 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+:root[data-theme='dark'] .ctx-breakdown {
+  --ctx-blue: #72a3ea;
+  --ctx-teal: #4cc0b0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .ctx-breakdown {
+    --ctx-blue: #72a3ea;
+    --ctx-teal: #4cc0b0;
+  }
+}
+
+.ctx-breakdown[data-variant='popover'] {
+  gap: 7px;
+  font-size: 12px;
+}
+
+.ctx-breakdown[data-stale='true'] .ctx-bar {
+  opacity: 0.65;
+}
+
+/* ---------- Head: "68% used" on the left, "338.2K / 500K" on the right ---------- */
+
+.ctx-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ctx-pct {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.ctx-pct[data-over='1'] {
+  color: var(--brick);
+}
+
+.ctx-pct-label {
+  margin-left: 4px;
+  font-weight: 500;
+}
+
+.ctx-used {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-basis {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* ---------- Segmented bar ---------- */
+
+.ctx-bar {
+  display: flex;
+  align-items: stretch;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+
+.ctx-seg {
+  flex: 0 0 auto;
+  min-width: 2px;
+  height: 100%;
+  background: var(--graphite);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-seg + .ctx-seg {
+  box-shadow: -1px 0 0 var(--paper);
+}
+
+/* ---------- Category colours: one hue per main family, quiet greys for the rest ---------- */
+
+.ctx-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--graphite);
+  flex: none;
+}
+
+.ctx-seg[data-id='messages'],
+.ctx-swatch[data-id='messages'] {
+  background: var(--ctx-blue);
+}
+
+.ctx-seg[data-id='system_tools'],
+.ctx-swatch[data-id='system_tools'] {
+  background: var(--persimmon);
+}
+
+.ctx-seg[data-id='system_prompt'],
+.ctx-swatch[data-id='system_prompt'] {
+  background: var(--ctx-teal);
+}
+
+.ctx-seg[data-id='mcp_tools'],
+.ctx-swatch[data-id='mcp_tools'] {
+  background: var(--saffron);
+}
+
+.ctx-seg[data-id='memory'],
+.ctx-swatch[data-id='memory'] {
+  background: var(--plum);
+}
+
+.ctx-seg[data-id='skills'],
+.ctx-swatch[data-id='skills'] {
+  background: var(--moss);
+}
+
+.ctx-seg[data-id='mcp_instructions'],
+.ctx-swatch[data-id='mcp_instructions'],
+.ctx-seg[data-id='other'],
+.ctx-swatch[data-id='other'] {
+  background: var(--graphite);
+}
+
+.ctx-seg[data-kind='buffer'],
+.ctx-swatch[data-kind='buffer'] {
+  background: color-mix(in srgb, var(--graphite) 45%, var(--paper));
+}
+
+.ctx-seg[data-kind='free'] {
+  background: transparent;
+}
+
+.ctx-swatch[data-kind='free'] {
+  background: var(--paper-3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.ctx-swatch[data-kind='deferred'] {
+  background: color-mix(in srgb, var(--graphite) 30%, var(--paper));
+}
+
+/* ---------- Rows ---------- */
+
+.ctx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+/* Groups are set apart by space, like separate blocks of a table. */
+.ctx-list[data-group] + .ctx-list[data-group],
+.ctx-list[data-group] + .ctx-details {
+  margin-top: 8px;
+}
+
+.ctx-row {
+  display: grid;
+  grid-template-columns: var(--ctx-cols);
+  align-items: center;
+  column-gap: 8px;
+  min-width: 0;
+  min-height: 22px;
+}
+
+.ctx-row-toggle {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-row-toggle:hover {
+  background: var(--hover);
+}
+
+.ctx-row-toggle:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 1px;
+}
+
+.ctx-row-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ctx-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+/* A dotted underline says "hover me for what this is". */
+.ctx-row-name[title] {
+  text-decoration: underline dotted color-mix(in srgb, var(--ink-3) 40%, transparent);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
+.ctx-row-toggle .ctx-row-name[title] {
+  cursor: inherit;
+}
+
+.ctx-row-chev {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-row-toggle[aria-expanded='true'] .ctx-row-chev {
+  transform: rotate(90deg);
+}
+
+.ctx-row-quality {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.ctx-row-tokens,
+.ctx-row-share {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.ctx-row-share {
+  color: var(--ink-3);
+}
+
+/* Reserve and deferred rows recede: they describe room, not content. */
+.ctx-list[data-group='reserve'] .ctx-row-name,
+.ctx-list[data-group='deferred'] .ctx-row-name {
+  color: var(--ink-2);
+}
+
+.ctx-list[data-group='deferred'] .ctx-row-tokens {
+  color: var(--ink-3);
+}
+
+/* ---------- Message mix: opened from the messages row ---------- */
+
+.ctx-mix-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 6px 18px;
+}
+
+.ctx-mix {
+  display: flex;
+  align-items: stretch;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+
+.ctx-mix-seg {
+  flex: 0 0 auto;
+  min-width: 2px;
+  height: 100%;
+  background: var(--graphite);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-mix-seg[data-zero='1'] {
+  min-width: 0;
+}
+
+.ctx-mix-seg + .ctx-mix-seg {
+  box-shadow: -1px 0 0 var(--paper);
+}
+
+.ctx-sublist {
+  --ctx-cols: 8px minmax(0, 1fr) 50px 46px;
+}
+
+.ctx-sublist .ctx-row {
+  min-height: 20px;
+  font-size: 12px;
+}
+
+.ctx-sublist .ctx-row-name {
+  color: var(--ink-2);
+}
+
+.ctx-swatch-part {
+  width: 8px;
+  height: 8px;
+}
+
+.ctx-mix-seg[data-id='user'],
+.ctx-swatch-part[data-part='user'] {
+  background: var(--ctx-blue);
+}
+
+.ctx-mix-seg[data-id='assistant'],
+.ctx-swatch-part[data-part='assistant'] {
+  background: var(--ctx-teal);
+}
+
+.ctx-mix-seg[data-id='tool_call'],
+.ctx-swatch-part[data-part='tool_call'] {
+  background: var(--plum);
+}
+
+.ctx-mix-seg[data-id='tool_result'],
+.ctx-swatch-part[data-part='tool_result'] {
+  background: var(--saffron);
+}
+
+.ctx-mix-seg[data-id='attachment'],
+.ctx-swatch-part[data-part='attachment'] {
+  background: var(--moss);
+}
+
+/* ---------- Details: one disclosure per kind, count on the right ---------- */
+
+.ctx-details {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ctx-detail-group {
+  min-width: 0;
+}
+
+.ctx-detail-toggle {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-detail-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ctx-detail-toggle:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 1px;
+}
+
+.ctx-details-chev {
+  color: var(--ink-3);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-detail-toggle[aria-expanded='true'] .ctx-details-chev {
+  transform: rotate(90deg);
+}
+
+.ctx-detail-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-detail-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.ctx-detail-items {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0 6px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-detail-items li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 16px;
+}
+
+/* In floating popovers an opened detail group (e.g. 30 MCP tools) must not stretch the card:
+   show about six rows — the seventh peeks in half-cut to hint at more — and scroll the rest
+   inside the list. The sidebar variant has the room and keeps the full list. */
+.ctx-breakdown[data-variant='popover'] .ctx-detail-items {
+  max-height: calc(6.5 * 16px + 6 * 2px + 2px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.ctx-detail-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.ctx-detail-tokens {
+  margin-left: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.ctx-detail-line {
+  margin: 0;
+  padding: 2px 0 6px 18px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.ctx-empty {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+/* ---------- Sidebar footer: room until auto-compact and a compact action ---------- */
+
+.ctx-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ctx-footer-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-footer-text[data-level='high'] {
+  color: var(--saffron-ink);
+}
+
+.ctx-footer-text[data-level='full'] {
+  color: var(--brick);
+}
+
+.ctx-compact-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background 140ms var(--ease),
+    border-color 140ms var(--ease);
+}
+
+.ctx-compact-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ctx-compact-btn:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+.ctx-compact-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-seg,
+  .ctx-mix-seg,
+  .ctx-row-chev,
+  .ctx-details-chev,
+  .ctx-compact-btn {
+    transition: none;
+  }
+}

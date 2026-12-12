@@ -63,6 +63,20 @@ test('empty and settled eligibility is read-only and creates no native/session/p
   assert.equal(f.snapshot(), before);
 });
 
+test('a verified unclaimed history spare bypasses only the missing session check', t=>{
+  const f=fixture(t); f.addTurn();
+  const candidate = {conversationId:'chat',unclaimedResumePrewarm:true as const};
+  assert.equal(f.conversations.canHibernateRuntime({conversationId:'chat'}).reason,'runtime_session_required');
+  assert.equal(f.conversations.canHibernateRuntime(candidate).allowed,true);
+  f.live.set('turn',{});
+  assert.equal(f.conversations.canHibernateRuntime(candidate).allowed,false);
+  f.live.clear();
+  f.child('running');
+  assert.equal(f.conversations.canHibernateRuntime(candidate).allowed,false);
+  f.addTurn('preflight','failed','','');
+  assert.equal(f.conversations.canHibernateRuntime(candidate).reason,'subagent_unsettled');
+});
+
 test('a prepared empty context is not treated as persisted resumable history', t => {
   const f = fixture(t);
   assert.equal(f.decision('unpersisted-native-id').reason, 'runtime_context_unconfirmed');

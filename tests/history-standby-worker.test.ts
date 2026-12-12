@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {durableJournalFilename,durableLeaseDigest} from '../packages/agent-host/src/durable-runtime.ts';
+import {runtimeShutdownFilename} from '../packages/agent-host/src/runtime-shutdown.ts';
+
+for(const provider of ['claude','zcode'] as const) test(provider+' parked worker waits for ownership, then resumes the exact previous ID once',
+  {timeout:25000},async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'cn-standby-'));
+  const dir=path.join(root,'runtime'),config=path.join(root,'data'),cli=path.join(root,'fixture.mjs');
+  const log=path.join(root,'log'),lease='4'.repeat(48),boot=path.join(dir,'runtime-bootstrap.json');
+  await fs.mkdir(dir,{mode:0o700});await fs.mkdir(config,{mode:0o700});
+  const command=path.join(dir,'runtime-command-'+lease+'.json'),journal=path.join(dir,durableJournalFilename(durableLeaseDigest(lease)));
+  const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:dir,
+    native_controls:{provider,permission_mode:'default'},
+    runtime:{environment_keys:[],web_search:'disabled',native_config:provider==='claude'?{kind:'claude',config_dir:config}:{kind:'zcode',data_dir:config}}};
+  const mcp={command:process.execPath,args:['unused.mjs']};
+  const template=path.join(dir,'runtime-prewarm-mcp.json');
+  await fs.writeFile(template,'prior-bundle');
+  await fs.writeFile(boot,JSON.stringify({protocol_version:3,durable:true,parent_stdin:false,safe_prewarm_expiry:true,
+    runtime_directory:dir,command_file:command,control_lease:lease,
+    prewarm:{expires_at:Date.now()+20000,...(provider==='claude'?{mcp}:{}),input:{...input,
+      ...(provider==='claude'?{history_native_id:'original',mcp_config:template}:{})}}}),{mode:0o600});
+  await fs.writeFile(cli,`
+    import {appendFileSync} from 'node:fs';import {createInterface} from 'node:readline';
+    const log=value=>appendFileSync(${JSON.stringify(log)},value+'\\n');
+    const send=m=>console.log(JSON.stringify(m));
+    const sessionId='original';
+    log('boot');
+    if (process.cwd()!==${JSON.stringify(dir)})process.exit(9);
+    if (${JSON.stringify(provider)}==='claude' && process.argv[process.argv.indexOf('--resume')+1]!==sessionId)process.exit(10);
+    createInterface({input:process.stdin}).on('line',raw=>{
+      const m=JSON.parse(raw);log(m.method??m.type);
+      if(m.type==='control_request')send({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{}}});
+      if(m.type==='user'){
+        send({type:'system',subtype:'init',session_id:sessionId});
+        send({...m,session_id:sessionId});
+        send({type:'result',subtype:'success',session_id:sessionId,uuid:m.uuid+'-result'});
+      }
+      if(m.method==='runtime/capabilities')send({id:m.id,result:{protocolVersion:4}});
+      else if(m.method==='session/resume')send({id:m.id,result:{session:{sessionId:m.params.sessionId}}});
+      else if(m.method==='session/send'){
+        send({id:m.id,result:{accepted:true,inputId:m.params.inputId}});
+        send({method:'session/event',params:{sessionId,event:{sessionId,type:'turn.completed',payload:{resultType:'success'}}}});
+      }else if(m.method)send({id:m.id,result:{}});
+    });
+  `);
+  const child=spawn(process.execPath,[path.resolve('dist/remote/crossnode-persistent-session.mjs'),boot],
+    {cwd:dir,windowsHide:true,stdio:['ignore','ignore','pipe']});
+  let err='';child.stderr.on('data',buf=>{err+=buf;});
+  const closed=new Promise<void>(resolve=>child.once('close',()=>resolve()));
+  t.after(async()=>{
+    if(child.exitCode===null)await fs.writeFile(path.join(dir,runtimeShutdownFilename(lease)),JSON.stringify({version:1,lease,action:'close'}),{mode:0o600});
+    const timer=setTimeout(()=>child.kill(),2500);
+    await closed;clearTimeout(timer);
+    assert.equal(path.dirname(await fs.realpath(root)),await fs.realpath(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('cn-standby-'));await fs.rm(root,{recursive:true});
+  });
+  const calls=async()=> (await fs.readFile(log,'utf8').catch(()=>'')).split(/\r?\n/).filter(Boolean);
+  const until=async(predicate:(f:any)=>boolean)=>{
+    for(let i=0;i<450;i++){
+      const frames=await fs.readFile(journal,'utf8').then(s=>s.trim().split('\n').map(l=>JSON.parse(l).frame),()=>[]).catch(()=>[]);
+      if(frames.some(predicate))return frames;
+      if(child.exitCode!==null||frames.some(f=>f.state==='failed'||f.type==='crossnode.runtime.error'))
+        throw Error(JSON.stringify(frames.slice(-2))+err.slice(-250));
+      await delay(20);
+    }
+    throw Error('Worker timed out '+JSON.stringify(await calls())+err.slice(-300));
+  };
+  const initial=await until(f=>f.type==='crossnode.runtime.prewarm'&&f.state==='ready');
+  assert.equal(initial.some(f=>f.type==='crossnode.runtime.initial_context'||f.type==='crossnode.runtime.accepted'),false);
+  assert.deepEqual(await calls(),provider==='claude'?[]:['boot','runtime/capabilities']);
+  assert.equal(await fs.readFile(template,'utf8'),'prior-bundle');
+  const token=path.join(dir,'turn.token'),bridge=path.join(dir,'turn.bridge.json'),mcpFile=path.join(dir,'turn.mcp.json');
+  await fs.writeFile(token,'fixture-'.repeat(8));await fs.writeFile(bridge,JSON.stringify({endpoint:'http://127.0.0.1:1',token_file:token}));
+  await fs.writeFile(mcpFile,JSON.stringify({mcpServers:{crossnode:{...mcp,env:{CROSSNODE_BRIDGE_CONFIG:bridge}}}}));
+  await fs.writeFile(command+'.new',JSON.stringify({id:'turn',input:{...input,dsh_lease_id:lease,resume:'original',mcp_config:mcpFile,prompt:'test'}}),{mode:0o600});
+  await fs.rename(command+'.new',command);
+  const frames=await until(f=>f.type==='crossnode.runtime.done');
+  assert.equal(frames.at(-1).status,'completed',JSON.stringify(frames.slice(-3)));
+  assert.ok(frames.some(f=>f.type==='crossnode.runtime.prewarm'&&f.state==='claimed'));
+  assert.ok(frames.some(f=>f.event?.params?.reason===(provider==='claude'?'prewarmed_history_bridge':'prewarmed_resume_session')));
+  const methods=await calls();
+  assert.equal(methods.filter(x=>x==='boot').length,1);
+  assert.equal(methods.filter(x=>x===(provider==='claude'?'user':'session/send')).length,1);
+  if(provider==='zcode')assert.equal(methods.filter(x=>x==='session/resume').length,1);
+});

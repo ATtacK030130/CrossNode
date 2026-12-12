@@ -7,9 +7,10 @@ import {conversationProcedures} from '../packages/coordinator/src/conversation-c
 function fixture(t:TestContext) {
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,status TEXT,grant_id TEXT,provider TEXT,
-    updated_at TEXT,native_session_id TEXT,runtime_directory TEXT,request_json TEXT,result_json TEXT);
+    updated_at TEXT,native_session_id TEXT,runtime_directory TEXT,request_json TEXT,result_json TEXT,project_id TEXT DEFAULT 'project',node_id TEXT DEFAULT 'local');
     CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT,kind TEXT,payload_json TEXT,created_at TEXT);
-    CREATE TABLE operations(id TEXT PRIMARY KEY,grant_id TEXT,status TEXT);
+    CREATE TABLE operations(id TEXT PRIMARY KEY,grant_id TEXT,status TEXT,tool TEXT,updated_at TEXT,created_at TEXT,result_json TEXT);
+    CREATE TABLE file_changes(operation_id TEXT,status TEXT);
     CREATE TABLE reconciliations(operation_id TEXT PRIMARY KEY);`);
   const launches:any[]=[],grants:any[]=[],closed:string[]=[];
   const profile={id:'profile',name:'Fixture',revision:1,provider:'claude',archived_at:null};
@@ -19,12 +20,12 @@ function fixture(t:TestContext) {
   },conversationRuntimes:{closeConversation:async(id:string)=>{closed.push(id);}},
     recoveryEligibility:(_id:string)=>({available:false,reason:'interruption_unclassified'}),
     forkEligibility:(_id:string)=>({allowed:true,reason:null,message:null})};
-  const host={closed:false,maintenance:false,config:{grants,command_profiles:[]},store:{db}};
+  const host={closed:false,maintenance:false,config:{grants,command_profiles:[],node_id:'local',workspace:{root:process.cwd()}},checkouts:{list:()=>[{checkout_id:'primary',code_root:process.cwd()}]},store:{db}};
   const ports={assertProject:()=>{},host:()=>host,validate:async()=>{},
     issueGrant:async(input:any)=>{grants.push({...input,id:'grant-'+input.session_id});return {id:'grant-'+input.session_id};},
     abandonGrant:async()=>{},launch:(input:any)=>{
       launches.push(input);const now=new Date().toISOString();
-      db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?,?,?,?,?,?)').run(input.id,input.idempotency_key,'failed',input.grant_id,'claude',now,
+      db.prepare('INSERT INTO agent_sessions(id,key,status,grant_id,provider,updated_at,native_session_id,runtime_directory,request_json,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)').run(input.id,input.idempotency_key,'failed',input.grant_id,'claude',now,
         null,'/fixture-runtime',JSON.stringify(input),JSON.stringify({model_started:false}));
       return sessions.get(input.id);
     }};
@@ -34,7 +35,7 @@ function fixture(t:TestContext) {
     const now=new Date().toISOString();
     db.prepare(`INSERT INTO conversation_turns(id,conversation_id,key,request_hash,text,assistant_text,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?)`).run(id,chatId,id,'fixture',id,'reply-'+id,'failed',now,now);
-    db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,id,'failed',null,'claude',now,started?'native-shared':null,
+    db.prepare('INSERT INTO agent_sessions(id,key,status,grant_id,provider,updated_at,native_session_id,runtime_directory,request_json,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,id,'failed',null,'claude',now,started?'native-shared':null,
       '/fixture-runtime',JSON.stringify({}),JSON.stringify({model_started:started}));
     chat.branchStore.append(chatId,id);
   };
@@ -143,7 +144,7 @@ for(const status of ['awaiting_approval','unknown','partial','accepted','running
 test('historical '+status+' tool records do not lock editing a stopped, unsubmitted message',async t=>{
   const f=fixture(t);f.history('a');f.history('b',false);
   f.db.prepare("UPDATE agent_sessions SET grant_id='historical-grant' WHERE id='a'").run();
-  f.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('historical-operation','historical-grant',status);
+  f.db.prepare('INSERT INTO operations(id,grant_id,status) VALUES(?,?,?)').run('historical-operation','historical-grant',status);
   const before=f.db.prepare('SELECT * FROM operations WHERE id=?').get('historical-operation');
   assert.deepEqual(f.chat.editPreview({conversation_id:'chat',turn_id:'b'}),{
     allowed:true,reason:null,message:null,strategy:'retry',branch_id:f.chat.get('chat').branch_id,
@@ -161,7 +162,7 @@ test('historical operation updates during idle-runtime disposal do not restore t
   const f=fixture(t);f.history('a');f.history('b',false);
   f.sessions.conversationRuntimes.closeConversation=async()=>{
     f.db.prepare("UPDATE agent_sessions SET grant_id='old-grant' WHERE id='a'").run();
-    f.db.prepare("INSERT INTO operations VALUES('old-question','old-grant','awaiting_approval')").run();
+    f.db.prepare("INSERT INTO operations(id,grant_id,status) VALUES('old-question','old-grant','awaiting_approval')").run();
   };
   await f.chat.resend(f.resend('retry-after-disposal'));
   assert.equal(f.launches.length,1);assert.equal(f.launches[0].resume_from,'a');

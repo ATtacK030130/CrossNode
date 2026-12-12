@@ -16,6 +16,7 @@ import { readAgentModels, closeAgentModelCatalogs, observeAgentModelCatalogs,
   seedAgentModelCatalog, modelCatalogKey, catalogLookupProfile, openAgentLogin } from './agent-models.ts';
 import { loadAgent } from './agent-loading.ts';
 import { selectLocalFile } from './file-picker.ts';
+import { listLocalFonts } from './local-fonts.ts';
 import { AgentAccounts, readAgentAccount, agentAccountScope } from './agent-account.ts';
 import type { Conversation } from './conversations.ts';
 import {
@@ -38,12 +39,147 @@ import {
   requestErrorOutcome,
   recordRequestOutcome,
 } from '../../contracts/src/request-outcome.ts';
+import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
+
+type SwarmSyncedRuntimeOptions = {
+  model?: string | null;
+  model_provider?: string | null;
+  reasoning_effort?: string | null;
+};
+
+/** Toolbar changes the Swarm coordinator must follow, including a DSH route-only switch. */
+export function swarmRuntimeOptionsChanged(
+  previous: SwarmSyncedRuntimeOptions,
+  updated: SwarmSyncedRuntimeOptions,
+): boolean {
+  return (
+    (updated.model ?? null) !== (previous.model ?? null) ||
+    (updated.model_provider ?? null) !== (previous.model_provider ?? null) ||
+    (updated.reasoning_effort ?? null) !== (previous.reasoning_effort ?? null)
+  );
+}
+
+async function publishConversationSend(backend: Backend, p: any, assertCurrent?: () => void) {
+  // Option A: Route normal main-chat follow-ups into an open (active / needs_attention)
+  // Swarm bound to this host conversation so the user stays in one continuous chat.
+  const openSwarm = backend.swarmService.findOpenSwarmForConversation(p.conversation_id);
+  const hasAttachments = Array.isArray(p.attachments) && p.attachments.length > 0;
+  const hasText = typeof p.text === 'string' && p.text.trim().length > 0;
+  const canRouteToOpenSwarm =
+    openSwarm !== null &&
+    (hasText || hasAttachments) &&
+    !p.new_context &&
+    !p.work_location &&
+    !p.native_goal &&
+    !p.native_goal_id &&
+    !p.native_goal_action &&
+    !(p as Record<string, unknown>).control &&
+    !(p as Record<string, unknown>).fork_from &&
+    !(p as Record<string, unknown>).agent_profile_id;
+  if (canRouteToOpenSwarm) {
+    const convRow = backend.db
+      .prepare('SELECT id, deleted_at, archived_at FROM conversations WHERE id=?')
+      .get(p.conversation_id) as
+      | { id?: unknown; deleted_at?: unknown; archived_at?: unknown }
+      | undefined;
+    if (!convRow) fail('NOT_FOUND', 'Conversation not found.');
+    if (convRow.deleted_at) fail('CONVERSATION_DELETED', '此会话已删除。');
+    if (convRow.archived_at) fail('CONVERSATION_ARCHIVED', '此会话已归档，请取消归档后继续。');
+    const swarmIdempotencyKey = 'main_send_' + p.idempotency_key;
+    const revision = backend.conversations.get(p.conversation_id).revision;
+    if (revision !== undefined && revision !== p.expected_revision &&
+        !backend.swarmStore.lookupIntent(openSwarm.id,'__owner__',swarmIdempotencyKey))
+      fail('VERSION_CONFLICT','Conversation settings changed. Reload before sending.');
+    const swarmResult = await backend.swarmService.ownerInvoke('swarm.send', {
+      swarm_id: openSwarm.id,
+      text: typeof p.text === 'string' ? p.text : '',
+      attachments: hasAttachments ? p.attachments : [],
+      from_main_chat: true,
+      preferred_session_id: p.id,
+      await_dispatch: true,
+      idempotency_key: swarmIdempotencyKey,
+    });
+    const hasTurnRow = (candidateTurnId: string) =>
+      Boolean(
+        backend.db
+          .prepare('SELECT 1 FROM conversation_turns WHERE id=? AND conversation_id=?')
+          .get(candidateTurnId, p.conversation_id),
+      );
+    const hasPreferredTurn = hasTurnRow(p.id);
+    const swarmDelivery = resolveSwarmMainChatDelivery({
+      swarmId: openSwarm.id,
+      idempotencyKey: swarmIdempotencyKey,
+      preferredTurnId: p.id,
+      hasPreferredTurn,
+      swarmResult,
+      hasTurnRow,
+    });
+    const turnId =
+      swarmDelivery.turn_id ?? backend.conversations.activePathLastTurnId(p.conversation_id);
+    if (!turnId) {
+      fail('BUSY', 'Swarm coordinator could not accept the follow-up message right now.');
+    }
+    return {
+      conversation: backend.conversations.get(p.conversation_id),
+      turn: backend.conversations.getTurn(turnId),
+      swarm_delivery: swarmDelivery,
+    };
+  }
+  let lazyWorktree: { host: Awaited<ReturnType<Backend['open']>>; id: string; projectId: string } | undefined;
+  if (p.work_location?.kind === 'new_worktree') {
+    const alreadyRecorded = !!backend.db
+      .prepare('SELECT 1 FROM conversation_turns WHERE id=? OR (conversation_id=? AND key=?)')
+      .get(p.id, p.conversation_id, p.idempotency_key);
+    if (!alreadyRecorded) {
+      const chat = backend.conversations.assertReadyForFirstWorktreeSend(
+        p.conversation_id,
+        p.expected_revision,
+      );
+      const host = await backend.open(chat.project_id);
+      assertCurrent?.();
+      const worktreeId = 'wt-' + hash(p.conversation_id).slice(7, 19);
+      const created = await backend.workspaces.create(host, {
+        id: worktreeId,
+        ref: p.work_location.base_ref ?? 'HEAD',
+        ...(p.work_location.branch_name
+          ? { branch: p.work_location.branch_name }
+          : { create_branch: true }),
+        ...(p.work_location.checkout_mode
+          ? { checkout_mode: p.work_location.checkout_mode }
+          : {}),
+      });
+      backend.conversations.bindCheckout(p.conversation_id, {
+        id: created.id,
+        generation: created.generation,
+      });
+      backend.checkoutStatusCache.markStale(chat.project_id);
+      lazyWorktree = { host, id: created.id, projectId: chat.project_id };
+    }
+  }
+  try {
+    assertCurrent?.();
+    return await backend.conversations.send(p, undefined, 'user', assertCurrent);
+  } catch (error) {
+    if (lazyWorktree) {
+      const recorded = !!backend.db
+        .prepare('SELECT 1 FROM conversation_turns WHERE id=? OR (conversation_id=? AND key=?)')
+        .get(p.id, p.conversation_id, p.idempotency_key);
+      if (!recorded) {
+        backend.conversations.bindCheckout(p.conversation_id, { id: 'primary', generation: 1 });
+        await backend.workspaces.rollbackCreated(lazyWorktree.host, lazyWorktree.id).catch(() => {});
+        backend.checkoutStatusCache.markStale(lazyWorktree.projectId);
+      }
+    }
+    throw error;
+  }
+}
 
 export async function dispatchManagementProcedure(
   backend: Backend,
   method: keyof typeof procedures,
   p: any,
   requestId?: string,
+  admit: (work: (assertCurrent?: () => void) => Promise<unknown>) => Promise<unknown> = work => work(),
 ): Promise<unknown> {
   if ((method as string) === 'system.update.status') return backend.updates.status();
   if (method.startsWith('terminals.')) {
@@ -207,6 +343,8 @@ export async function dispatchManagementProcedure(
   if (method === 'tasks.link_session') return backend.tasks.link(p.task_id, p.session_id, p.role);
   if (method === 'tasks.review')
     return backend.tasks.review(p.task_id, p.expected_revision, p.accepted, p.note);
+  if (method === 'swarm.member_sessions') return backend.swarmService.memberSessions(p);
+  if (method === 'swarm.member_message') return backend.swarmService.memberMessage(p);
   if (method.startsWith('swarm.')) return backend.swarmService.ownerInvoke(method, p);
   if (method === 'appearances.get') return backend.appearances.get(p.agent_profile_id);
   if (method === 'appearances.list') return backend.appearances.list();
@@ -218,6 +356,11 @@ export async function dispatchManagementProcedure(
   if (method === 'system.preferences.set') {
     const current = backend.preferences.get();
     if (p.last_route) backend.requireOpen(p.last_route.project_id);
+    const hasTypographyUpdate =
+      p.reply_font_style !== undefined ||
+      p.local_font_family !== undefined ||
+      p.ui_font_family !== undefined ||
+      p.mono_font_family !== undefined;
     const updated = backend.preferences.set(
       p.locale ?? current.locale,
       p.last_route,
@@ -225,6 +368,14 @@ export async function dispatchManagementProcedure(
       p.notify_approvals,
       p.memory_enabled,
       p.usage_limit_auto_continue,
+      hasTypographyUpdate
+        ? {
+            reply_font_style: p.reply_font_style,
+            local_font_family: p.local_font_family,
+            ui_font_family: p.ui_font_family,
+            mono_font_family: p.mono_font_family,
+          }
+        : undefined,
     );
     if (
       p.usage_limit_auto_continue !== undefined &&
@@ -234,6 +385,7 @@ export async function dispatchManagementProcedure(
     }
     return updated;
   }
+  if (method === 'system.fonts.list') return listLocalFonts(p);
   if (method === 'skills.install') {
     if (p.scope?.type === 'project') backend.config(p.scope.target_id);
     if (p.scope?.type === 'agent') backend.agentProfiles.get(p.scope.target_id);
@@ -342,6 +494,7 @@ export async function dispatchManagementProcedure(
         : undefined,
     );
     backend.accountRefresh?.notify();
+    backend.codexNetwork.changed(created);
     return created;
   }
   if (method === 'agent_profiles.list') return backend.agentProfiles.list(p.include_archived);
@@ -407,6 +560,9 @@ export async function dispatchManagementProcedure(
   if (method === 'agent_profiles.test.get') return backend.agentTests.get(p.id);
   if (method === 'agent_profiles.test.cancel') return backend.agentTests.cancel(p.id);
   if (method === 'agent_profiles.get') return backend.agentProfiles.get(p.id);
+  if (method === 'agent_profiles.codex_network.get') return backend.codexNetwork.get(p.id);
+  if (method === 'agent_profiles.codex_network.set') return backend.codexNetwork.set(p.id,p.expected_revision,p.network_revision,p.mode);
+  if (method === 'agent_profiles.codex_network.check') return backend.codexNetwork.check(p.id,p.expected_revision);
   if (method === 'agent_profiles.controls') {
     const profile = backend.agentProfiles.get(p.agent_profile_id);
     const [dshSupport, agySupport] = await Promise.all([
@@ -446,6 +602,7 @@ export async function dispatchManagementProcedure(
       ['claude','codex','antigravity','minimax','zcode','grok'].includes(pr.provider);
     const previousAccount=supportsAccount(previous)?agentAccountScope(previous,backend.nodes):null;
     const updated = backend.agentProfiles.update(p.id, p.expected_revision, p.profile);
+    backend.codexNetwork.changed(updated);
     backend.catalogRefresh?.notify();
     backend.accountRefresh?.notify();
     if(supportsAccount(updated)){
@@ -454,10 +611,16 @@ export async function dispatchManagementProcedure(
     }
     return updated;
   }
-  if (method === 'agent_profiles.archive')
-    return backend.agentProfiles.archive(p.id, p.expected_revision);
+  if (method === 'agent_profiles.archive') {
+    const archived = backend.agentProfiles.archive(p.id, p.expected_revision);
+    backend.codexNetwork.forget(p.id);
+    return archived;
+  }
   if (method === 'agent_profiles.delete') {
     const deleted = backend.agentProfiles.delete(p.id, p.expected_revision);
+    backend.codexNetwork.forget(p.id);
+    backend.db.prepare('DELETE FROM agent_profile_codex_network WHERE profile_id=?').run(p.id);
+    backend.db.prepare('DELETE FROM agent_profile_remote_codex_network WHERE profile_id=?').run(p.id);
     backend.catalogRefresh?.notify();
     return deleted;
   }
@@ -687,6 +850,17 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     return backend.conversations.interjections.resume(p);
   }
+  if (method === 'conversations.interjection.pause') {
+    return backend.conversations.interjections.pauseItem(p);
+  }
+  if (method === 'conversations.interjection.edit') {
+    return backend.conversations.interjections.edit(p);
+  }
+  if (method === 'conversations.interjection.send_now') {
+    backend.assertConversationInput(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id);
+    return backend.conversations.interjections.sendNow(p);
+  }
   if (method === 'conversations.goal.get') return backend.conversationGoals.visible(p.conversation_id);
   if (method === 'conversations.goal.set') {
     const chat = backend.conversations.get(p.conversation_id);
@@ -797,8 +971,7 @@ export async function dispatchManagementProcedure(
     const refreshFreshPreparation = async (updated: Conversation) => {
       if (
         p.runtime_options !== undefined &&
-        (updated.runtime_options.model !== previous.runtime_options.model ||
-          updated.runtime_options.reasoning_effort !== previous.runtime_options.reasoning_effort)
+        swarmRuntimeOptionsChanged(previous.runtime_options, updated.runtime_options)
       ) {
         await backend.swarmService
           .syncHostConversationRuntimeOptions(p.conversation_id, updated.runtime_options)
@@ -806,7 +979,8 @@ export async function dispatchManagementProcedure(
       }
       if (
         canonical(updated.runtime_options) === canonical(previous.runtime_options) &&
-        canonical(updated.settings.native_controls) === canonical(previous.settings.native_controls)
+        canonical(updated.settings.native_controls) === canonical(previous.settings.native_controls) &&
+        (updated.agent_profile?.provider!=='codex' || updated.settings.work_mode===previous.settings.work_mode)
       )
         return updated;
       // The conversation update is already durable; speculative prewarm teardown must not turn a
@@ -928,104 +1102,14 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     if (backend.conversationPermissionChanges.has(p.conversation_id))
       fail('BUSY', 'Wait for the permission change to finish before sending.');
-    if (backend.conversationForksInFlight.has(p.conversation_id))
+    if (backend.conversationForksInFlight?.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     await backend.refreshOwnerConversationConfiguration(p);
-    // Option A: Route normal main-chat follow-ups into an open (active / needs_attention)
-    // Swarm bound to this host conversation so the user stays in one continuous chat.
-    const openSwarm = backend.swarmService.findOpenSwarmForConversation(p.conversation_id);
-    const hasAttachments = Array.isArray(p.attachments) && p.attachments.length > 0;
-    const hasText = typeof p.text === 'string' && p.text.trim().length > 0;
-    const canRouteToOpenSwarm =
-      openSwarm !== null &&
-      (hasText || hasAttachments) &&
-      !p.new_context &&
-      !p.work_location &&
-      !p.native_goal &&
-      !p.native_goal_id &&
-      !p.native_goal_action &&
-      !(p as Record<string, unknown>).control &&
-      !(p as Record<string, unknown>).fork_from &&
-      !(p as Record<string, unknown>).agent_profile_id;
-    if (canRouteToOpenSwarm) {
-      const convRow = backend.db
-        .prepare('SELECT id, deleted_at, archived_at FROM conversations WHERE id=?')
-        .get(p.conversation_id) as
-        | { id?: unknown; deleted_at?: unknown; archived_at?: unknown }
-        | undefined;
-      if (!convRow) fail('NOT_FOUND', 'Conversation not found.');
-      if (convRow.deleted_at) fail('CONVERSATION_DELETED', '此会话已删除。');
-      if (convRow.archived_at) fail('CONVERSATION_ARCHIVED', '此会话已归档，请取消归档后继续。');
-      await backend.swarmService.ownerInvoke('swarm.send', {
-        swarm_id: openSwarm.id,
-        text: typeof p.text === 'string' ? p.text : '',
-        attachments: hasAttachments ? p.attachments : [],
-        from_main_chat: true,
-        preferred_session_id: p.id,
-        await_dispatch: true,
-        idempotency_key: 'main_send_' + p.idempotency_key,
-      });
-      const hasPreferredTurn = Boolean(
-        backend.db
-          .prepare('SELECT 1 FROM conversation_turns WHERE id=? AND conversation_id=?')
-          .get(p.id, p.conversation_id),
-      );
-      const turnId = hasPreferredTurn
-        ? p.id
-        : backend.conversations.activePathLastTurnId(p.conversation_id);
-      if (!turnId) {
-        fail('BUSY', 'Swarm coordinator could not accept the follow-up message right now.');
-      }
-      return {
-        conversation: backend.conversations.get(p.conversation_id),
-        turn: backend.conversations.getTurn(turnId),
-      };
-    }
-    let lazyWorktree: { host: Awaited<ReturnType<Backend['open']>>; id: string; projectId: string } | undefined;
-    if (p.work_location?.kind === 'new_worktree') {
-      const alreadyRecorded = !!backend.db
-        .prepare('SELECT 1 FROM conversation_turns WHERE id=? OR (conversation_id=? AND key=?)')
-        .get(p.id, p.conversation_id, p.idempotency_key);
-      if (!alreadyRecorded) {
-        const chat = backend.conversations.assertReadyForFirstWorktreeSend(
-          p.conversation_id,
-          p.expected_revision,
-        );
-        const host = await backend.open(chat.project_id);
-        const worktreeId = 'wt-' + hash(p.conversation_id).slice(7, 19);
-        const created = await backend.workspaces.create(host, {
-          id: worktreeId,
-          ref: p.work_location.base_ref ?? 'HEAD',
-          ...(p.work_location.branch_name
-            ? { branch: p.work_location.branch_name }
-            : { create_branch: true }),
-          ...(p.work_location.checkout_mode
-            ? { checkout_mode: p.work_location.checkout_mode }
-            : {}),
-        });
-        backend.conversations.bindCheckout(p.conversation_id, {
-          id: created.id,
-          generation: created.generation,
-        });
-        backend.checkoutStatusCache.markStale(chat.project_id);
-        lazyWorktree = { host, id: created.id, projectId: chat.project_id };
-      }
-    }
-    try {
-      return await backend.conversations.send(p);
-    } catch (error) {
-      if (lazyWorktree) {
-        const recorded = !!backend.db
-          .prepare('SELECT 1 FROM conversation_turns WHERE id=? OR (conversation_id=? AND key=?)')
-          .get(p.id, p.conversation_id, p.idempotency_key);
-        if (!recorded) {
-          backend.conversations.bindCheckout(p.conversation_id, { id: 'primary', generation: 1 });
-          await backend.workspaces.rollbackCreated(lazyWorktree.host, lazyWorktree.id).catch(() => {});
-          backend.checkoutStatusCache.markStale(lazyWorktree.projectId);
-        }
-      }
-      throw error;
-    }
+    return admit(async (assertCurrent) => {
+      if (backend.conversationPermissionChanges.has(p.conversation_id) || backend.conversationForksInFlight?.has(p.conversation_id))
+        fail('BUSY','Conversation settings are changing. Wait for the update to complete.');
+      return publishConversationSend(backend, p, assertCurrent);
+    });
   }
   if (method === 'conversations.edit_preview') return backend.conversations.editPreview(p);
   if (method === 'conversations.fork') {
@@ -1065,11 +1149,21 @@ export async function dispatchManagementProcedure(
   }
   if (method === 'conversations.cancel') {
     backend.conversationGoals.pauseForUser(p.conversation_id);
-    return backend.conversations.cancel(p.conversation_id, { nativeInterrupt: true });
+    const cancelled = backend.conversations.cancel(p.conversation_id, { nativeInterrupt: true });
+    backend.cancelUnpublishedSends(p.conversation_id);
+    return cancelled;
   }
   if (method === 'sessions.list')
     return backend.sessions.list(p.project_id, { limit: p.limit, before: p.before });
-  if (method === 'sessions.get') return backend.sessions.get(p.session_id);
+  if (method === 'sessions.get') {
+    const session = backend.sessions.get(p.session_id);
+    // The projection already knows when real text arrived, even beyond the first event page.
+    const timing = session.conversation_id && backend.db.prepare(
+      'SELECT first_response_at FROM conversation_turn_timing WHERE session_id=?',
+    ).get(p.session_id);
+    return timing && typeof timing.first_response_at === 'string'
+      ? { ...session, first_response_at: timing.first_response_at } : session;
+  }
   if (method === 'sessions.options.set')
     return backend.sessions.setOptions(p.session_id, p.expected_revision, p.options);
   if (method === 'sessions.cancel') return backend.sessions.cancel(p.session_id, 'session_cancelled', { nativeInterrupt: true });

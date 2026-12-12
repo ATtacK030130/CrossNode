@@ -44,7 +44,7 @@ function setupSwarm(authorizedSlots: Parameters<SwarmStore['createSwarm']>[0]['a
   return { db, store, created };
 }
 
-test('addAuthorizedSlots dedupes identical unexhausted slot and refreshes epoch & capacity', (t) => {
+test('addAuthorizedSlots refreshes the same slot after repeated spawns, preserving its audit count', (t) => {
   const { db, store, created } = setupSwarm([
     {
       agent_profile_id: 'prof_us8_codex',
@@ -79,15 +79,15 @@ test('addAuthorizedSlots dedupes identical unexhausted slot and refreshes epoch 
   ]);
 
   assert.equal(reused.length, 1);
-  assert.equal(reused[0].slot_id, initialSlot.slot_id, 'should reuse existing unexhausted slot_id');
+  assert.equal(reused[0].slot_id, initialSlot.slot_id, 'should reuse existing slot_id');
   assert.equal(reused[0].epoch, epoch2, 'should update slot epoch to follow-up epoch');
   assert.equal(reused[0].display_label, 'US8 Codex · gpt-5.4 · high (refreshed)');
-  assert.equal(reused[0].max_instances, 2, 'should keep higher max_instances when existing capacity exceeds incoming');
+  assert.equal(reused[0].max_instances, 2, 'reauthorizing does not change the legacy marker');
 
   const allSlotsAfterReuse = store.listAuthorizedSlots(swarmId);
   assert.equal(allSlotsAfterReuse.length, 1, 'should not insert a duplicate row');
 
-  // Spawn 1 worker from the reused slot (spawned_count = 1, max_instances = 2 -> remaining = 1)
+  // Spawn more workers in one batch than the legacy input value allowed.
   store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
     name: 'codex-1',
     brief: 'Run audit',
@@ -95,11 +95,13 @@ test('addAuthorizedSlots dedupes identical unexhausted slot and refreshes epoch 
     workspace: 'inherit',
     authorized_slot_id: initialSlot.slot_id,
     idempotency_key: 'spawn_codex_1',
+    n: 3,
   });
-
-  // Follow-up epoch 3 asks for max_instances = 2 -> should ensure at least spawned_count + 2 = 3
+  const reusedXml = formatAuthorizedSlotsXml(store.listAuthorizedSlots(swarmId), epoch2);
+  assert.match(reusedXml, /spawned_count="3"[^>]*newly_authorized="true"/);
+  assert.doesNotMatch(reusedXml, /remaining_instances|max_instances/);
   const epoch3 = store.openNewEpoch(swarmId).epoch;
-  const expanded = store.addAuthorizedSlots(swarmId, epoch3, [
+  const refreshed = store.addAuthorizedSlots(swarmId, epoch3, [
     {
       agent_profile_id: 'prof_us8_codex',
       provider: 'codex',
@@ -107,19 +109,19 @@ test('addAuthorizedSlots dedupes identical unexhausted slot and refreshes epoch 
       model: 'gpt-5.4',
       reasoning_effort: 'high',
       max_instances: 2,
-      display_label: 'US8 Codex · gpt-5.4 · high (expanded)',
+      display_label: 'US8 Codex · gpt-5.4 · high (refreshed again)',
     },
   ]);
 
-  assert.equal(expanded.length, 1);
-  assert.equal(expanded[0].slot_id, initialSlot.slot_id);
-  assert.equal(expanded[0].epoch, epoch3);
-  assert.equal(expanded[0].spawned_count, 1);
-  assert.equal(expanded[0].max_instances, 3, 'should expand max_instances to spawned_count + incoming');
+  assert.equal(refreshed.length, 1);
+  assert.equal(refreshed[0].slot_id, initialSlot.slot_id);
+  assert.equal(refreshed[0].epoch, epoch3);
+  assert.equal(refreshed[0].spawned_count, 3);
+  assert.equal(refreshed[0].max_instances, 2);
   assert.equal(store.listAuthorizedSlots(swarmId).length, 1);
 });
 
-test('addAuthorizedSlots retires stale unexhausted slots when model or reasoning_effort changes', (t) => {
+test('addAuthorizedSlots retires stale slots when model or reasoning_effort changes', (t) => {
   const { db, store, created } = setupSwarm([
     {
       agent_profile_id: 'prof_us8_codex',
@@ -179,7 +181,19 @@ test('addAuthorizedSlots retires stale unexhausted slots when model or reasoning
 
   const retiredOld = store.getAuthorizedSlot(swarmId, oldCodexSlot.slot_id);
   assert.equal(retiredOld.spawned_count, 1);
-  assert.equal(retiredOld.max_instances, 1, 'should retire unused capacity to spawned_count');
+  assert.equal(retiredOld.max_instances, 0);
+  assert.throws(
+    () => store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+      name: 'codex-stale',
+      brief: 'Must not run with a retired authorization',
+      permission: 'workspace_full',
+      workspace: 'inherit',
+      authorized_slot_id: oldCodexSlot.slot_id,
+      idempotency_key: 'spawn_codex_stale',
+    }),
+    (err: { code?: string; message?: string }) =>
+      err.code === 'SCOPE_DENIED' && /retired/.test(err.message ?? ''),
+  );
 
   // Follow-up epoch 3 changes model to gpt-5.4-mini when spawned_count === 0
   const epoch3 = store.openNewEpoch(swarmId).epoch;
@@ -465,7 +479,7 @@ test('SwarmService injects newly_authorized slots XML on urgent mid-turn steer a
   const followUpPrompt = dispatched[dispatched.length - 1]!.prompt;
   const activeSlotsAfterUpdate = store
     .listAuthorizedSlots(swarmId)
-    .filter((s) => s.max_instances > s.spawned_count);
+    .filter((s) => s.max_instances > 0);
   assert.equal(activeSlotsAfterUpdate.length, 1);
   assert.equal(activeSlotsAfterUpdate[0]!.reasoning_effort, 'xhigh');
   assert.ok(
@@ -855,4 +869,58 @@ test('SwarmService preserves per-turn authorized_slots with model and reasoning_
   const turn3 = conversations.getTurn(dispatched[2]!.session_id);
   assert.equal(turn3.swarm?.phase, 'dispatch');
   assert.equal(turn3.swarm?.authorized_slots, undefined);
+});
+
+const codexSlot = {
+  agent_profile_id: 'prof_codex',
+  provider: 'codex',
+  node_id: 'local',
+  model: 'gpt-5.4',
+  reasoning_effort: 'high',
+  display_label: 'Codex',
+} as const;
+
+test('addAuthorizedSlots keeps models named in the entire batch regardless of input order', (t) => {
+  const stale = { ...codexSlot, model: 'gpt-5.3-codex' };
+  const fresh = { ...codexSlot, model: 'gpt-5.4-pro' };
+  for (const input of [[codexSlot, fresh], [fresh, codexSlot]]) {
+    const { db, store, created } = setupSwarm([codexSlot, stale]);
+    t.after(() => db.close());
+    const swarmId = created.swarm.id;
+    const epoch2 = store.openNewEpoch(swarmId).epoch;
+    const followUp = store.addAuthorizedSlots(swarmId, epoch2, input);
+    assert.equal(followUp.length, 2);
+    const active = store.listAuthorizedSlots(swarmId).filter((s) => s.max_instances > 0);
+    assert.deepEqual(active.map((s) => s.model).sort(), ['gpt-5.4', 'gpt-5.4-pro']);
+    assert.equal(active.find((s) => s.model === codexSlot.model)?.slot_id, created.authorized_slots[0].slot_id);
+  }
+});
+
+test('upgrading a legacy store does not reopen spent or superseded authorization', (t) => {
+  const { db, created } = setupSwarm([codexSlot, { ...codexSlot, model: 'gpt-5.4-pro' }]);
+  t.after(() => db.close());
+  // The old store could not distinguish a spent slot from one retired after use.
+  db.exec("DELETE FROM schema_migrations WHERE namespace = 'swarm'");
+  const [inactive, active] = created.authorized_slots;
+  db.prepare('UPDATE swarm_authorized_slots SET spawned_count = 1 WHERE slot_id = ?').run(inactive.slot_id);
+  const upgraded = new SwarmStore(db);
+  const swarmId = created.swarm.id;
+  assert.equal(upgraded.getAuthorizedSlot(swarmId, inactive.slot_id).max_instances, 0);
+  assert.equal(upgraded.getAuthorizedSlot(swarmId, inactive.slot_id).spawned_count, 1);
+  assert.equal(upgraded.getAuthorizedSlot(swarmId, active.slot_id).max_instances, 1);
+
+  const [reauthorized] = upgraded.addAuthorizedSlots(swarmId, upgraded.openNewEpoch(swarmId).epoch, [codexSlot]);
+  assert.notEqual(reauthorized.slot_id, inactive.slot_id);
+  upgraded.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+    idempotency_key: 'spawn_reauthorized',
+    name: 'reauthorized',
+    brief: 'Run two reviews',
+    permission: 'read_only',
+    workspace: 'inherit',
+    authorized_slot_id: reauthorized.slot_id,
+    n: 2,
+  });
+  const reopened = new SwarmStore(db).getAuthorizedSlot(swarmId, reauthorized.slot_id);
+  assert.equal(reopened.max_instances, 1, 'reopening the DB does not rerun the data migration');
+  assert.equal(reopened.spawned_count, 2);
 });

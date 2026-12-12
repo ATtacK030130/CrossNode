@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ClientChannel } from 'ssh2';
 import { CrossnodeError } from '../../contracts/src/error.ts';
-import { ControlFrameDecoder, writeControlFrame } from '../../agent-host/src/remote-control-protocol.ts';
+import { readRuntimeStopDiagnostic, type RuntimeStopDiagnostic } from '../../contracts/src/runtime-stop-diagnostic.ts';
+import { ControlFrameDecoder, writeControlFrame, singleTurnPayloadLimit, encodeControlFrameHeader } from '../../agent-host/src/remote-control-protocol.ts';
 import {
   ControlStartupDiagnosticReader,
   controlFailureMessage,
@@ -29,6 +30,7 @@ export type RemoteControlDiagnosticPhase =
   | 'prepare_bundle'
   | 'verify_bundle'
   | 'publish_manifest'
+  | 'verify_stopped'
   | 'rpc'
   | 'rotation'
   | ControlRuntimePhase;
@@ -36,12 +38,13 @@ export type RemoteControlDiagnosticPhase =
 export class RemoteControlRequestError extends CrossnodeError {
   readonly delivery: 'not_sent' | 'unknown' | 'rejected';
   phase?: RemoteControlDiagnosticPhase;
+  diagnostic?: RuntimeStopDiagnostic;
   startup?:Readonly<{phase:'proxy_bootstrap'|'daemon_bootstrap';exit_code?:number;signal?:string}>;
   constructor(code: string, message: string, delivery: 'not_sent' | 'unknown' | 'rejected', phase?: RemoteControlDiagnosticPhase) {
     super(code, message); this.delivery = delivery; this.phase = phase;
   }
 }
-const timingMethods = ['proxy_connect','connect','hello','inspect','start','start_checked','attach','verify_bundle','stage','commit','discard','request_stop','request_idle_stop','owner','write','remove','unsubscribe','diagnostics'] as const;
+const timingMethods = ['proxy_connect','connect','hello','inspect','start','start_checked','attach','verify_bundle','stage','publish_turn','commit','discard','request_stop','request_idle_stop','owner','write','remove','unsubscribe','diagnostics'] as const;
 export type RemoteControlTiming = {
   method: typeof timingMethods[number] | 'other';
   elapsed_ms: number;
@@ -65,6 +68,7 @@ export type RemoteControlDiagnostic = {
   elapsed_ms: number;
   server_ms?: number;
   queue_ms?: number;
+  diagnostic?: RuntimeStopDiagnostic;
   startup?: Readonly<{ phase: 'proxy_bootstrap' | 'daemon_bootstrap'; exit_code?: number; signal?: string }>;
 };
 export type RemoteControlDiagnosticListener = (diagnostic: Readonly<RemoteControlDiagnostic>) => void;
@@ -130,7 +134,12 @@ const remoteFailure = (value: unknown) => {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
   const code = typeof row?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(row.code) ? row.code : 'REMOTE_CONTROL_REJECTED';
   const phase = isControlRuntimePhase(row?.phase) ? row.phase : undefined;
-  return new RemoteControlRequestError(code, controlFailureMessage(code), 'rejected', phase);
+  const diagnostic = code==='REMOTE_RUNTIME_UNCONFIRMED'||code==='RUNTIME_STILL_RUNNING'
+    ? readRuntimeStopDiagnostic(row?.diagnostic) : undefined;
+  const detail = diagnostic ? ' [' + diagnostic.stage + (diagnostic.errno ? ' ' + diagnostic.errno : '') + ']' : '';
+  const error = new RemoteControlRequestError(code, controlFailureMessage(code) + detail, 'rejected', phase);
+  if (diagnostic) error.diagnostic = diagnostic;
+  return error;
 };
 
 /** One reusable SSH proxy, shared by independently owned conversations. Only
@@ -545,6 +554,7 @@ export class RemoteControlClient {
             elapsed_ms: elapsed,
             ...(remote ?? {}),
             ...(error instanceof RemoteControlRequestError && error.startup ? { startup: error.startup } : {}),
+            ...(error instanceof RemoteControlRequestError && error.diagnostic ? { diagnostic: error.diagnostic } : {}),
           });
         }
         error ? reject(error) : resolve(result as T);
@@ -586,6 +596,8 @@ export class RemoteControlClient {
   private async call<T>(channel: ClientChannel, method: string, params: unknown, signal?: AbortSignal, timeoutMs = this.requestTimeoutMs, payload?: Buffer, onTiming?: RemoteControlTimingListener): Promise<T> {
     const id = randomUUID(), operation = this.begin<T>(channel, id, signal, timeoutMs, method, onTiming);
     if (!operation.active()) return operation.done;
+    if (method === 'publish_turn') operation.task.validateResult = value =>
+      (value as {committed?:unknown} | null)?.committed === true ? undefined : protocolError();
     try {
       // Conservatively mark immediately before handing bytes to SSH. A failed
       // write callback cannot prove that none of the frame reached the peer.
@@ -629,6 +641,32 @@ export class RemoteControlClient {
     const channel=this.channel,hello=this.hello;
     if(this.closed||!channel||!hello?.capabilities.includes('verify_bundle')||this.shouldRotate(hello))return;
     return this.call(channel,'verify_bundle',params,signal,Math.min(this.requestTimeoutMs,5000),undefined,onTiming);
+  }
+
+  /** False is only possible BEFORE the publication callback. Once a frame may
+   * have reached the proxy there is no retry or fallback to a second command. */
+  async publishSmallTurn(record: unknown, files: readonly RemoteControlFile[],
+    authorize: (uid:number) => void, signal: AbortSignal, onTiming?: RemoteControlTimingListener): Promise<boolean> {
+    if (files.length !== 4) return false;
+    const manifest = files.map(file=>({name:file.name,size:Buffer.byteLength(file.bytes)}));
+    const total = manifest.reduce((sum, file) => sum + file.size, 0);
+    if (total > singleTurnPayloadLimit) return false;
+    const { channel, hello } = await this.ensureFreshChannel(signal);
+    if (!hello.capabilities.includes('publish_turn')) return false;
+    const params = {record,files:manifest};
+    encodeControlFrameHeader({type:'request',id:'x'.repeat(36),method:'publish_turn',params},total);
+    const payload = Buffer.concat(files.map(file=>typeof file.bytes==='string'?Buffer.from(file.bytes):file.bytes),total);
+    const check = () => {
+      if (signal.aborted) throw cancelled();
+      if (this.closed || channel.destroyed || !this.ownsChannel(channel) || this.helloFor(channel)!==hello)
+        throw disconnected(false);
+    };
+    check();
+    authorize(hello.uid);
+    check();
+    // call writes synchronously on this exact channel before its first await.
+    await this.call(channel,'publish_turn',params,signal,this.requestTimeoutMs,payload,onTiming);
+    return true;
   }
 
   /** A staged turn belongs to one proxy connection. Never reconnect a commit:

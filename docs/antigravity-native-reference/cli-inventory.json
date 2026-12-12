@@ -814,6 +814,16 @@
       "observed_behavior": "Can arrive after the session/load response. Invoke an advertised command with session/prompt in the same session."
     },
     {
+      "id": "acp-method:session/resume",
+      "kind": "acp-method",
+      "name": "session/resume",
+      "source": "https://agentclientprotocol.com/protocol/v1/session-setup",
+      "capability": "sessionCapabilities.resume",
+      "observed_date": "2026-12-12",
+      "observed_version": "1.5.27",
+      "observed_behavior": "Isolated session/new followed by same-process and cross-process session/resume returned the same sessionId, models, modes and configOptions. No prompt or real history was submitted."
+    },
+    {
       "id": "acp-method:session/fork",
       "kind": "acp-method",
       "name": "session/fork",

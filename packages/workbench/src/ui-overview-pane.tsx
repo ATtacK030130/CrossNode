@@ -18,6 +18,7 @@ import {
 } from './ui-git-commit-dialog.tsx';
 import { Icon } from './ui-icons.tsx';
 import { NativeSubagentEmbeddedSection, type OverviewSubagentsState } from './ui-native-subagents.tsx';
+import { OverviewContextSection, type OverviewFocusRequest } from './ui-overview-context.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { DiffStats } from './ui-steps.tsx';
 import type { ChangesPaneRequest } from './ui-task-browser.tsx';
@@ -41,6 +42,13 @@ export type OverviewHostConfig = {
   readOnlyReason?: string | null;
   refreshKey?: string | number;
   onOpenWorktreeDialog?: () => void;
+  /** Native context compaction (the same action as /compact), when the provider supports it. */
+  compact?: { disabled: boolean; run: () => unknown } | null;
+  /**
+   * False for a brand-new conversation before its first message is sent; the Overview then
+   * waits to auto-open until the user actually sends something. Undefined means started.
+   */
+  started?: boolean;
 };
 
 export type OverviewPaneProps = {
@@ -51,6 +59,8 @@ export type OverviewPaneProps = {
   changesRequest?: ChangesPaneRequest | null;
   panelActions?: ReactNode;
   hideHeader?: boolean;
+  /** Scrolls a section into view, e.g. the context section for /context. */
+  focusRequest?: OverviewFocusRequest | null;
   onOpenChanges?: (req: ChangesPaneRequest) => void;
   onOpenFiles?: () => void;
   onOpenFile?: (ref: FileRef) => void;
@@ -371,6 +381,7 @@ export function OverviewPane({
   changesRequest,
   panelActions,
   hideHeader = false,
+  focusRequest,
   onOpenChanges,
   onOpenFiles,
   onOpenFile,
@@ -1209,7 +1220,10 @@ export function OverviewPane({
           </section>
         ) : null}
 
-        {/* Section 3: Connectors */}
+        {/* Section 3: Context window (moved here from the status bar) */}
+        <OverviewContextSection host={host} projectId={effectiveProjectId} focusRequest={focusRequest} />
+
+        {/* Section 4: Connectors */}
         <section className="overview-section" aria-label={tr('连接器', 'Connectors')}>
           <div className="overview-section-head">
             <button

@@ -8,7 +8,12 @@ import { usageProcedures } from './usage-contracts.ts';
 import { trashProcedures } from './trash-contracts.ts';
 import { historyOwnerProcedures } from './history-search.ts';
 import { memoryOwnerProcedures } from './memory-store.ts';
-import { workbenchLastRouteSchema } from './preferences.ts';
+import {
+  LOCAL_FONT_FAMILY_MAX_CHARS,
+  LOCAL_FONT_FAMILY_UNSAFE_RE,
+  isValidLocalFontFamily,
+  workbenchLastRouteSchema,
+} from './preferences.ts';
 import { permissionModeSchema, approvalTools } from '../../contracts/src/permissions.ts';
 import { teamPermissionProcedures } from './team-permissions.ts';
 import {
@@ -70,6 +75,17 @@ import { sshPoolPolicySchema } from './ssh-pool.ts';
 import { executionPolicySchema } from './execution-scheduler.ts';
 export const API_VERSION = '1';
 const project = z.object({ project_id: id }).strict();
+const optionalFontFamilySchema = z
+  .string()
+  .max(LOCAL_FONT_FAMILY_MAX_CHARS)
+  .refine(
+    (value) =>
+      (value.trim().length === 0 && !LOCAL_FONT_FAMILY_UNSAFE_RE.test(value)) ||
+      isValidLocalFontFamily(value),
+    { message: 'Local font family contains unsupported characters.' },
+  )
+  .nullable()
+  .optional();
 export const procedures = {
   ...dashboardProcedures,
   ...usageProcedures,
@@ -166,6 +182,12 @@ export const procedures = {
   'agent_profiles.test.cancel': z.object({ id }).strict(),
   'agent_profiles.list': z.object({ include_archived: z.boolean().default(false) }).strict(),
   'agent_profiles.get': z.object({ id }).strict(),
+  'agent_profiles.codex_network.get': z.object({ id }).strict(),
+  'agent_profiles.codex_network.check': z.object({ id, expected_revision: z.number().int().positive() }).strict(),
+  'agent_profiles.codex_network.set': z.object({
+    id, expected_revision: z.number().int().positive(), network_revision: z.number().int().nonnegative(),
+    mode: z.enum(['auto','default','system']),
+  }).strict(),
   'agent_profiles.controls': z.object({ agent_profile_id: id }).strict(),
   'agent_profiles.permission_default.set': z
     .object({
@@ -206,6 +228,10 @@ export const procedures = {
       memory_enabled: z.boolean().optional(),
       usage_limit_auto_continue: z.boolean().optional(),
       last_route: workbenchLastRouteSchema.nullable().optional(),
+      reply_font_style: z.enum(['serif', 'sans']).optional(),
+      local_font_family: optionalFontFamilySchema,
+      ui_font_family: optionalFontFamilySchema,
+      mono_font_family: optionalFontFamilySchema,
     })
     .strict()
     .refine(
@@ -215,9 +241,14 @@ export const procedures = {
         value.notify_approvals !== undefined ||
         value.memory_enabled !== undefined ||
         value.usage_limit_auto_continue !== undefined ||
-        value.last_route !== undefined,
+        value.last_route !== undefined ||
+        value.reply_font_style !== undefined ||
+        value.local_font_family !== undefined ||
+        value.ui_font_family !== undefined ||
+        value.mono_font_family !== undefined,
       { message: 'Provide a preference to update.' },
     ),
+  'system.fonts.list': z.object({ refresh: z.boolean().optional() }).strict(),
   'events.state': z
     .object({
       source: z.enum(['project', 'team', 'session', 'system']),
@@ -632,6 +663,13 @@ export const procedures = {
   'files.preview': project.extend({
     workspace_id: id.optional(),
     path: z.string().trim().min(1).max(4096),
+  }),
+  'files.write': project.extend({
+    workspace_id: id.optional(),
+    path: z.string().trim().min(1).max(4096),
+    content: z.string().max(2 * 1024 * 1024),
+    expected_sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
+    idempotency_key: id,
   }),
   'files.list': project.extend({
     workspace_id: id.optional(),

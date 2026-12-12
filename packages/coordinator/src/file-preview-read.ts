@@ -4,22 +4,36 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fail } from '../../contracts/src/index.ts';
 import { decodeTextBytes, inside, relativePath, type Files } from '../../p0-host/src/files.ts';
+import { hash } from '../../p0-host/src/hash.ts';
 
 const images: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+};
+const mediaMimeTypes: Record<string, { kind: 'video' | 'audio'; mime: string }> = {
+  '.mp4': { kind: 'video', mime: 'video/mp4' },
+  '.webm': { kind: 'video', mime: 'video/webm' },
+  '.mov': { kind: 'video', mime: 'video/quicktime' },
+  '.m4v': { kind: 'video', mime: 'video/mp4' },
+  '.mp3': { kind: 'audio', mime: 'audio/mpeg' },
+  '.wav': { kind: 'audio', mime: 'audio/wav' },
+  '.ogg': { kind: 'audio', mime: 'audio/ogg' },
+  '.m4a': { kind: 'audio', mime: 'audio/mp4' },
+  '.flac': { kind: 'audio', mime: 'audio/flac' },
 };
 /** Rendered by the conversation browser panel through the project file preview server. */
-const webKinds = new Set(['.html', '.htm', '.pdf', '.mp4', '.webm', '.mp3', '.wav']);
+const webKinds = new Set([
+  '.html', '.htm', '.pdf', '.mp4', '.webm', '.mov', '.m4v', '.mp3', '.wav', '.ogg', '.m4a', '.flac',
+]);
 
 /** Aligned with Claude Code Desktop's SESSION_FILE_MAX_BYTES / SESSION_IMAGE_MAX_BYTES (10 MiB). */
 export const PREVIEW_TEXT_MAX_BYTES = 10 * 1024 * 1024;
 export const PREVIEW_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 export type ProjectFilePreview =
-  | { kind: 'text'; path: string; bytes: number; content: string; external?: true }
-  | { kind: 'image'; path: string; bytes: number; data_url: string; external?: true }
-  | { kind: 'web'; path: string; bytes: number; file_url: string; external?: true }
+  | { kind: 'text'; path: string; bytes: number; content: string; sha256: string; external?: true }
+  | { kind: 'image'; path: string; bytes: number; data_url: string; sha256: string; media_kind: 'image'; mime_type: string; external?: true }
+  | { kind: 'web'; path: string; bytes: number; file_url: string; media_kind?: 'video' | 'audio'; mime_type?: string; external?: true }
   | { kind: 'unsupported'; path: string; bytes: number; reason: 'binary' | 'too_large'; max_bytes?: number; external?: true };
 
 export type ProjectDirectoryEntry = {
@@ -413,7 +427,13 @@ export async function previewProjectFile(files: Files, input: string): Promise<P
   if (!resolved.external && webKinds.has(extension)) {
     const canServeInBrowser = await files.resolve(resolved.displayPath).then(() => true, () => false);
     if (canServeInBrowser) {
-      return { kind: 'web', ...base, file_url: pathToFileURL(resolved.filename).href };
+      const media = mediaMimeTypes[extension];
+      return {
+        kind: 'web',
+        ...base,
+        file_url: pathToFileURL(resolved.filename).href,
+        ...(media ? { media_kind: media.kind, mime_type: media.mime } : {}),
+      };
     }
   }
   const maxBytes = images[extension] ? PREVIEW_IMAGE_MAX_BYTES : PREVIEW_TEXT_MAX_BYTES;
@@ -421,12 +441,20 @@ export async function previewProjectFile(files: Files, input: string): Promise<P
     return { kind: 'unsupported', ...base, reason: 'too_large', max_bytes: maxBytes };
   }
   const bytes = await fs.readFile(resolved.filename);
+  const sha256 = hash(bytes);
   if (images[extension]) {
-    return { kind: 'image', ...base, data_url: `data:${images[extension]};base64,${bytes.toString('base64')}` };
+    return {
+      kind: 'image',
+      ...base,
+      sha256,
+      media_kind: 'image',
+      mime_type: images[extension],
+      data_url: `data:${images[extension]};base64,${bytes.toString('base64')}`,
+    };
   }
   try {
     const decoded = decodeTextBytes(bytes);
-    return { kind: 'text', ...base, bytes: bytes.length, content: decoded.content };
+    return { kind: 'text', ...base, bytes: bytes.length, sha256, content: decoded.content };
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === 'PATH_UNSUPPORTED') return { kind: 'unsupported', ...base, reason: 'binary' };

@@ -1,14 +1,15 @@
 import { t as tr, useLocale } from './lib-i18n.ts';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { sortEffortList } from './lib-effort-order.ts';
 import './styles-effort-slider.css';
 
 /** One position on the effort slider. `id: null` is "Default" (follow the model / Agent). */
 export type EffortStop = { id: string | null; label: string; description?: string };
 
-const RANK = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const RANK = ['disabled', 'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 /** High and above wear the aurora foil and get rising motes. */
-const isFoil = (id: string | null) => !!id && RANK.indexOf(id) >= RANK.indexOf('high');
+const isFoil = (id: string | null) => !!id && RANK.indexOf(id.toLowerCase()) >= RANK.indexOf('high');
 
 const AURORA: Array<[number, [number, number, number]]> = [
   [0, [20, 184, 166]],
@@ -570,7 +571,7 @@ export type EffortFastToggle = {
  * pause so sweeping across levels with the keyboard sends one change.
  */
 export function EffortControl({
-  stops,
+  stops: rawStops,
   value,
   defaultEffort,
   modelDefault,
@@ -606,6 +607,7 @@ export function EffortControl({
   onChange: (effort: string | null) => void;
 }) {
   useLocale();
+  const stops = useMemo(() => sortEffortList(rawStops), [rawStops]);
   const titleId = useId();
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<CSSProperties>(OFFSCREEN);

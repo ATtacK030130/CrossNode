@@ -13,6 +13,7 @@ import {
   SWARM_PEER_WAKE_DEBOUNCE_MS,
   SWARM_RATE_LIMIT_MAX_WAKES,
   SWARM_RATE_LIMIT_WINDOW_MS,
+  SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TEXT_ONLY_HARD_PAUSE_HOP,
   SWARM_TEXT_ONLY_SOFT_WARN_HOP,
   swarmBoardPostInputSchema,
@@ -34,6 +35,7 @@ import {
   adaptiveEpochWakeLimit as storeAdaptiveEpochWakeLimit,
   computeSwarmBudgetSummary,
 } from './store.ts';
+import { formatSwarmMemberErrorSummary, sanitizeSwarmMemberError } from './member-error.ts';
 
 export function adaptiveEpochWakeLimit(activeWorkers: number): number {
   return storeAdaptiveEpochWakeLimit(activeWorkers);
@@ -855,19 +857,23 @@ export class SwarmBoardRouter {
 
     const activeMembers = members.filter((m) => m.member_state !== 'killed');
     const killedCount = members.length - activeMembers.length;
-    const activeWorkerCount = activeMembers.filter((m) => m.role === 'worker').length;
-    const remainingWorkerSlots = Math.max(0, swarm.max_active_workers - activeWorkerCount);
-    const capacityLine = `    <capacity active_workers="${activeWorkerCount}" max_active_workers="${swarm.max_active_workers}" remaining_worker_slots="${remainingWorkerSlots}" />`;
+    const enrolledWorkers = this.store.countEnrolledWorkers(swarmId);
+    const capacityLine = `    <capacity enrolled_workers="${enrolledWorkers}" max_concurrent_workers="${swarm.max_active_workers}" soft_roster_limit="${SWARM_SOFT_ROSTER_WORKER_LIMIT}" />`;
     const workspaceLine = options.workspace
       ? `    <workspace checkout_id="${escapeXmlAttr(options.workspace.checkout_id)}" is_git="${options.workspace.is_git ? 'true' : 'false'}" dirty="${options.workspace.dirty ? 'true' : 'false'}" worktree_available="${options.workspace.worktree_available ? 'true' : 'false'}" />`
       : '';
     const rosterOpenTag =
       killedCount > 0 ? `    <roster killed_count="${killedCount}">` : `    <roster>`;
     const rosterLines = activeMembers
-      .map(
-        (m) =>
-          `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}" />`,
-      )
+      .map((m) => {
+        // Only failed/unknown members carry an error summary so healthy roster lines stay byte-identical.
+        const errorSummary =
+          m.member_state === 'failed' || m.member_state === 'unknown'
+            ? formatSwarmMemberErrorSummary(sanitizeSwarmMemberError(m.last_error))
+            : null;
+        const errorAttr = errorSummary ? ` error="${escapeXmlAttr(errorSummary)}"` : '';
+        return `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}"${errorAttr} />`;
+      })
       .join('\n');
 
     const warningLines =

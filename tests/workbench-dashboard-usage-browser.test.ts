@@ -29,14 +29,17 @@ async function fixture(
   t: TestContext,
   initial = snapshot(),
   waitForReady?: (page: Page) => Promise<void>,
+  withOverview = false,
 ) {
   const source = path.resolve('packages/workbench/src').replaceAll('\\', '/');
   const bundle = await build({ stdin: { resolveDir: source, loader: 'tsx', contents: `
     import React,{useState}from'react';import{createRoot}from'react-dom/client';
     import{SessionDashboard}from ${JSON.stringify(source + '/ui-dashboard.tsx')};
+    import{OverviewContextSection}from ${JSON.stringify(source + '/ui-overview-context.tsx')};
     import{setLocale}from ${JSON.stringify(source + '/lib-i18n.ts')};
     import ${JSON.stringify(source + '/styles.css')};import ${JSON.stringify(source + '/styles-theme.css')};
     import ${JSON.stringify(source + '/styles-chat.css')};
+    localStorage.setItem('crossnode.overview.context.expanded.v1','1');
     window.snapshot=${JSON.stringify(initial)};window.calls=[];window.pending=[];window.byProfile={};window.setLocale=setLocale;
     window.IntersectionObserver=class{constructor(callback){this.callback=callback;}observe(){this.callback([{isIntersecting:true}]);}disconnect(){}unobserve(){}};
     window.fetch=async(url,init)=>{
@@ -54,6 +57,7 @@ async function fixture(
     window.fail=()=>window.pending.find(item=>!item.done).fail();
     function App(){const[props,setProps]=useState({projectId:'project',conversationId:'chat',active:false});window.configure=setProps;
       return <main><h1>Crossnode · 用量面板验收</h1><p>合成数据；不连接真实模型或账号</p>
+        {${withOverview} && <aside id="fixture-overview" style={{width:316}}><OverviewContextSection host={{project:{id:props.projectId},conversationId:props.conversationId,provider:'claude',active:props.active}} projectId={props.projectId}/></aside>}
         <div id="fixture-composer"><div className="fixture-input">输入消息…</div><div className="chat-composer-bar"><span>Full access</span><div className="chat-composer-end"><SessionDashboard {...props}/></div></div></div></main>;}
     createRoot(document.getElementById('root')).render(<App/>);
   ` }, bundle: true, write: false, outdir: 'memory', format: 'esm', platform: 'browser', jsx: 'automatic' });
@@ -185,41 +189,47 @@ test('disabled or unconfirmed extra usage stays hidden across hover refresh with
 test('context compaction replaces the pre-compaction percentage and accepts the lower post-compaction reading', { timeout: 30000 }, async t => {
   const initial = snapshot();
   initial.context = { ...initial.context, used_tokens: 613900, used_percent: 61.39 };
-  const { page, update } = await fixture(t, initial);
-  await open(page);
-  const contextPanel = section(page, '当前上下文');
+  const { page, update } = await fixture(t, initial, undefined, true);
+  // Context details live in the Overview sidebar; the bar ring shows the percentage only and
+  // the usage popover does not repeat the breakdown.
+  const contextPanel = page.locator('#fixture-overview .overview-section-context');
+  const barContext = page.locator('.dashboard-usage .dashboard-context-percent');
   assert.match(await contextPanel.innerText(), /61\.4%[\s\S]*613\.9K/);
+  assert.equal(await barContext.innerText(), '61.4%');
+  await open(page);
+  assert.equal(await section(page, '当前上下文').count(), 0);
   const absent = { ...initial, session_id: 'compact-turn',
     context: { ...initial.context, used_tokens: null, used_percent: null, window_tokens: null,
       quality: 'unavailable' as const, reason: 'compacting' as const, stale: false, observed_at: iso(1000) } };
   await update(absent);
-  assert.equal(await page.locator('.dashboard-usage-percent').innerText(), '压缩中');
   assert.match(await contextPanel.innerText(), /正在压缩上下文/);
+  assert.equal(await barContext.innerText(), '压缩中', 'the bar drops the pre-compaction percentage too');
   assert.doesNotMatch(await contextPanel.innerText(), /613\.9K|61\.4%/);
-  assert.equal(await contextPanel.locator('.dashboard-track').count(), 0);
+  assert.equal(await contextPanel.locator('.overview-context-track').count(), 0);
   assert.equal(await contextPanel.locator('time').count(), 0);
   await update({ ...absent, context: { ...absent.context, reason: 'compacted' } });
-  assert.equal(await page.locator('.dashboard-usage-percent').innerText(), '已压缩');
   assert.match(await contextPanel.innerText(), /已压缩，等待更新用量/);
-  assert.match(await contextPanel.innerText(), /— \/ 1M/, 'the known capacity remains available');
+  assert.doesNotMatch(await contextPanel.innerText(), /—/, 'no placeholder dash while waiting');
   assert.match(await section(page, '账号额度').innerText(), /5 小时[\s\S]*80%/);
   assert.match(await section(page, '上次输出速度').innerText(), /81\.8 tok\/s/);
   for (const used of [24700, 0]) {
     const fresh = { ...initial, session_id: 'compact-turn', context: { ...initial.context,
       used_tokens: used, used_percent: used / 10000, observed_at: iso(5000) } };
     await update(fresh);
-    assert.equal(await page.locator('.dashboard-usage-percent').innerText(), used ? '2.5%' : '0%');
+    assert.equal(await contextPanel.locator('.overview-context-pct').innerText(), used ? '2.5%' : '0%');
+    assert.equal(await barContext.innerText(), used ? '2.5%' : '0%');
     assert.doesNotMatch(await contextPanel.innerText(), /等待更新用量|上次读数|613\.9K/);
   }
 });
 
 test('dashboard browser keeps metric provenance independent and auto-refreshes quota on hover/open without size jump', { timeout: 60000 }, async t => {
-  const { page, update, shot, calls } = await fixture(t);
+  const { page, update, shot, calls } = await fixture(t, undefined, undefined, true);
+  const contextPanel = page.locator('#fixture-overview .overview-section-context');
   await open(page);
   assert.equal(await page.locator('.dashboard-usage-panel time').count(), 0, 'no provenance/age footers');
   assert.equal(await page.locator('.dashboard-usage-panel h3').count(), 0, 'no panel title');
-  assert.equal(await section(page, '当前上下文').getByRole('button').count(), 0);
-  assert.match(await section(page, '当前上下文').innerText(), /184K \/ 1M/);
+  assert.equal(await contextPanel.getByRole('button').count(), 0);
+  assert.match(await contextPanel.innerText(), /184K \/ 1M/);
   assert.doesNotMatch(await section(page, '账号额度').innerText(), /Claude 账号 · 测试节点/);
   assert.equal(await section(page, '上次输出速度').getByRole('button').count(), 0);
   assert.equal(await section(page, '账号额度').getByRole('button').count(), 0, 'manual refresh button is removed');
@@ -240,7 +250,7 @@ test('dashboard browser keeps metric provenance independent and auto-refreshes q
   assert.ok(settledBox);
   assert.equal(Math.round(settledBox.width), Math.round(busyBox.width), 'popover width stays fixed across refresh');
   assert.equal(Math.round(settledBox.height), Math.round(busyBox.height), 'popover height does not jump when refresh completes');
-  assert.match(await section(page, '当前上下文').innerText(), /22\.2%/);
+  assert.match(await contextPanel.innerText(), /22\.2%/);
   assert.match(await section(page, '上次输出速度').innerText(), /92 tok\/s/);
   assert.match(await section(page, '账号额度').innerText(), /50%/);
   assert.equal((await calls()).filter(c => c.method === 'dashboard.quota.refresh').length, 1);
@@ -249,7 +259,7 @@ test('dashboard browser keeps metric provenance independent and auto-refreshes q
   // not become a new 0% sample or reset the previous speed/observation timestamps.
   await update({ ...newer, session_id: 'failed-turn', context: { ...old.context, quality: 'unavailable', used_tokens: 0, used_percent: 0, reason: 'not_reported', observed_at: iso(3000) },
     speed: { ...old.speed, quality: 'unavailable', tokens_per_second: null, phase: 'idle', observed_at: iso(3000) } });
-  assert.match(await section(page, '当前上下文').innerText(), /22\.2%[\s\S]*等待新用量/);
+  assert.match(await contextPanel.innerText(), /22\.2%[\s\S]*等待新用量/);
   assert.match(await section(page, '上次输出速度').innerText(), /92 tok\/s/);
   // Closing and re-opening via hover after the 5s cooldown automatically triggers another refresh
   await page.keyboard.press('Escape');
@@ -261,7 +271,7 @@ test('dashboard browser keeps metric provenance independent and auto-refreshes q
   await page.evaluate(() => (window as any).fail());
   await page.waitForFunction(() => document.querySelector('.dashboard-quota-status[data-busy="true"]') === null);
   assert.doesNotMatch(await section(page, '账号额度').innerText(), /额度读取失败/);
-  assert.doesNotMatch(await section(page, '当前上下文').innerText(), /额度读取失败/);
+  assert.doesNotMatch(await contextPanel.innerText(), /额度读取失败/);
   assert.doesNotMatch(await section(page, '上次输出速度').innerText(), /额度读取失败/);
   await shot('02-retained-local-failure');
 });
@@ -622,25 +632,49 @@ test('Antigravity compact bar collapses to clean icons before first reading and 
   await page.keyboard.press('Escape');
   await page.waitForSelector('.dashboard-usage-panel', { state: 'detached' });
 
-  // Once the first context reading arrives (even before speed is measured), expand cleanly with spring motion and no trailing speed dash.
-  const firstContext: DashboardSnapshot = {
+  // The first context reading (even before speed is measured) expands the bar with spring
+  // motion: the ring is context usage, and no trailing speed dash appears.
+  const contextOnly: DashboardSnapshot = {
     ...emptyAg,
     session_id: 'turn-1',
     revision: 2,
     context: { quality: 'reported', used_tokens: 24000, window_tokens: 1000000, used_percent: 2.4, observed_at: iso(1000), stale: false },
   };
-  await update(firstContext);
+  await update(contextOnly);
   assert.equal(await trigger.getAttribute('data-compact-empty'), null);
   assert.equal(await trigger.getAttribute('data-expanding'), 'spring');
-  assert.equal(await trigger.locator('.dashboard-usage-percent').innerText(), '2.4%');
+  assert.equal(await trigger.locator('.dashboard-context-ring').count(), 1);
+  assert.equal(await trigger.locator('.dashboard-context-percent').innerText(), '2.4%');
   assert.deepEqual((await trigger.locator('.dashboard-usage-quota').allInnerTexts()).map((s) => s.trim()), ['5h 2%', '周 78%']);
   assert.equal((await trigger.locator('.dashboard-usage-speed').innerText()).trim(), '', 'missing speed does not render a placeholder dash');
   await shot('13-antigravity-expanded-context-only');
+  // Closing the popover re-arms the two fast idle polls the following updates rely on.
+  // Escape restored focus to the trigger, so open it with a click rather than focus.
+  await trigger.click();
+  await page.waitForSelector('.dashboard-usage-panel');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.dashboard-usage-panel', { state: 'detached' });
+
+  // A prompt-cache reading stays in the expanded panel; the bar keeps showing context.
+  const firstContext: DashboardSnapshot = {
+    ...contextOnly,
+    revision: 3,
+    cache: {
+      last_turn: { hit_rate_percent: 62, cache_read_tokens: 6200, cache_write_tokens: 1800, input_tokens: 2000, calls: 1 },
+      session: { hit_rate_percent: 62, cache_read_tokens: 6200, cache_write_tokens: 1800, input_tokens: 2000, calls: 1 },
+      observed_at: iso(1000),
+      stale: false,
+    },
+  };
+  await update(firstContext);
+  assert.equal(await trigger.getAttribute('data-compact-empty'), null);
+  assert.equal(await trigger.locator('.dashboard-context-percent').innerText(), '2.4%');
+  assert.doesNotMatch(await trigger.innerText(), /62%/);
 
   // When speed arrives, show the full reading.
   const withSpeed: DashboardSnapshot = {
     ...firstContext,
-    revision: 3,
+    revision: 4,
     speed: { quality: 'reported', tokens_per_second: 128.4, output_tokens: 642, duration_ms: 5000, phase: 'complete', basis: 'generation', observed_at: iso(2000), stale: false },
   };
   await update(withSpeed);
@@ -674,14 +708,14 @@ test('Codex speed distinguishes estimated calls, measured turn output, and missi
       phase: 'complete', basis: 'generation', observed_at: iso(0), stale: false },
   };
   const { page, update } = await fixture(t, initial, p => p.waitForFunction(
-    () => document.querySelector('.dashboard-usage-speed')?.textContent === '≈50 tok/s',
+    () => document.querySelector('.dashboard-usage-speed')?.textContent === '50 tok/s',
   ).then(() => {}));
   await open(page);
   const speed = section(page, '上次输出速度');
   const headline = speed.locator('.dashboard-speed-main strong');
   const labels = speed.locator('.dashboard-speed-stats dt');
   const stats = speed.locator('.dashboard-speed-stats dd');
-  assert.equal(await headline.innerText(), '≈50');
+  assert.equal(await headline.innerText(), '50');
   assert.match(await headline.getAttribute('title') ?? '', /273 tok.*5\.46 s/);
   assert.deepEqual(await stats.allTextContents(), ['—', '273 tok', '—'], 'a legacy rate is not a peak or a turn average');
 
@@ -691,24 +725,24 @@ test('Codex speed distinguishes estimated calls, measured turn output, and missi
       samples: [{ at: 1, output_tokens: 1000, tokens_per_second: 100 }, { at: 2, output_tokens: 180, tokens_per_second: 60 }] },
   };
   await update(measured);
-  assert.equal(await headline.innerText(), '≈60');
+  assert.equal(await headline.innerText(), '60');
   assert.match(await headline.getAttribute('title') ?? '', /180 tok.*3 s/);
   assert.deepEqual(await labels.allTextContents(), ['本轮平均', '计速输出', '近期峰值']);
-  assert.deepEqual(await stats.allTextContents(), ['≈90.8 tok/s', '1.2K tok', '≈100 tok/s']);
+  assert.deepEqual(await stats.allTextContents(), ['90.8 tok/s', '1.2K tok', '100 tok/s']);
   assert.equal(await stats.nth(1).getAttribute('title'), '1,180 tok');
-  assert.equal(await page.locator('.dashboard-usage-speed').textContent(), '≈90.8 tok/s');
+  assert.equal(await page.locator('.dashboard-usage-speed').textContent(), '90.8 tok/s');
   await page.evaluate(() => (window as any).configure({ projectId: 'project', conversationId: 'chat', provider: 'codex', active: true }));
   await update({ ...measured, revision: 3, session_id: 'next-turn', speed: { ...measured.speed, stale: true } });
   assert.match(await speed.locator('.dashboard-speed-title').textContent() ?? '', /上次输出速度/);
   assert.deepEqual(await labels.allTextContents(), ['上次平均', '上次计速输出', '近期峰值']);
-  assert.deepEqual(await stats.allTextContents(), ['≈90.8 tok/s', '1.2K tok', '≈100 tok/s']);
+  assert.deepEqual(await stats.allTextContents(), ['90.8 tok/s', '1.2K tok', '100 tok/s']);
 
   await update({ ...measured, revision: 4, session_id: 'next-turn', speed: {
     ...measured.speed, phase: 'streaming', output_tokens: 240, duration_ms: 3000, tokens_per_second: 80,
     samples: [...measured.speed.samples!, { at: 3, output_tokens: 240, tokens_per_second: 80 }],
   } });
   assert.deepEqual(await labels.allTextContents(), ['本轮平均', '计速输出', '近期峰值']);
-  assert.deepEqual(await stats.allTextContents(), ['≈80 tok/s', '240 tok', '≈100 tok/s']);
+  assert.deepEqual(await stats.allTextContents(), ['80 tok/s', '240 tok', '100 tok/s']);
 });
 
 test('Antigravity speed stats show recent rolling average while Claude retains turn average', { timeout: 30000 }, async (t) => {

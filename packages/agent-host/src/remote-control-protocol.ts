@@ -1,6 +1,8 @@
 import {durableMaxFrameBytes} from './durable-runtime.ts';
 
 export const controlProtocolVersion = 1;
+// A complete small turn fits in a single existing stage chunk.
+export const singleTurnPayloadLimit = 256 * 1024;
 export const controlMetadataLimit = 64 * 1024;
 export const controlPayloadLimit = durableMaxFrameBytes + 1024;
 export interface ControlFrame {meta: Record<string, any>; payload: Buffer}

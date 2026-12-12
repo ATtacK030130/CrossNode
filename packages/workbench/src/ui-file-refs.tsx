@@ -70,7 +70,11 @@ export function useMenu() {
   const show = (event: MouseEvent<HTMLElement>) => {
     event.preventDefault();
     source.current = event.currentTarget;
-    setAnchor({ x: event.clientX, y: event.clientY });
+    // A keyboard-activated click has no pointer position; open beside the control instead.
+    if (event.clientX === 0 && event.clientY === 0) {
+      const box = event.currentTarget.getBoundingClientRect();
+      setAnchor({ x: box.left, y: box.top });
+    } else setAnchor({ x: event.clientX, y: event.clientY });
   };
   const render = (label: string, groups: ContextMenuItem[][]) => anchor
     ? <ContextMenu anchor={anchor} label={label} groups={groups} returnFocus={source.current}

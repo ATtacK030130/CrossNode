@@ -8,9 +8,10 @@ import { dshControlsPluginSource, dshManualCompactionSource, resolveDshControlMo
 import { createDshRuntime, normalizeDshEvent } from '../packages/agent-host/src/dsh.ts';
 
 async function rootFixture(t:any) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-dsh-controls-'));
+  const tmp = await fs.realpath(os.tmpdir());
+  const root = await fs.mkdtemp(path.join(tmp,'crossnode-dsh-controls-'));
   t.after(async()=>{
-    assert.equal(path.dirname(root),path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root),tmp);
     assert.ok(path.basename(root).startsWith('crossnode-dsh-controls-'));
     await fs.rm(root,{recursive:true,force:true});
   });
@@ -36,9 +37,10 @@ async function pluginFixture(t:any) {
   const cleanups: Array<()=>Promise<void>>=[];
   const agent={session:{id:'known'},runMaintenance:()=>{},status:'running',steered:[] as any[],steer(message:any){this.steered.push(message);}};
   let section:any;
+  const services=new Map<string,unknown>();
   const ctx:any={requests:[],listeners:{},agents:{get:(id:string)=>id==='known'?agent:undefined},
     systemPrompt:{section:(value:any)=>section=value},
-    compaction:{compactNow:async()=>null},get:()=>undefined,emit:()=>{},on:(name:string,listener:any)=>ctx.listeners[name]=listener,
+    compaction:{compactNow:async()=>null},provide:(name:string,value:unknown)=>services.set(name,value),get:(name:string)=>services.get(name),emit:()=>{},on:(name:string,listener:any)=>ctx.listeners[name]=listener,
     root:{fiber:{dispose:async()=>{}}},effect:(fn:any)=>cleanups.push(fn())};
   const module = await import(pathToFileURL(plugin).href);
   module.apply(ctx,{exit:()=>{}});
@@ -94,6 +96,7 @@ test('DSH controls shutdown uses Context.root symbol without accessing uninjecte
     agents:{get:()=>undefined},
     systemPrompt:{section:()=>{}},
     compaction:{compactNow:async()=>null},
+    provide:()=>{},
     get:()=>undefined,emit:()=>{},on:()=>{},effect:()=>()=>{},
   };
   const mod=await import(pathToFileURL(plugin).href);

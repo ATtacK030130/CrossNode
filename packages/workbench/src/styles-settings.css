@@ -550,7 +550,8 @@ html[lang='en'] .settings-tabs {
   transition: transform 150ms var(--ease);
 }
 
-.settings-advanced[open] > summary .settings-adv-chev svg {
+.settings-advanced[open] > summary .settings-adv-chev svg,
+.settings-font-advanced[open] > summary .settings-adv-chev svg {
   transform: rotate(-90deg);
 }
 
@@ -732,6 +733,206 @@ html[lang='en'] .settings-tabs {
   line-height: 1.6;
 }
 
+/* ---------- Typography Settings ---------- */
+.settings-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.settings-row-control-wide {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-font-seg {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.settings-font-seg button {
+  white-space: nowrap;
+}
+
+.settings-font-form {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-font-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-font-input {
+  flex: 1 1 240px;
+  min-width: 0;
+  height: 32px;
+}
+
+.settings-font-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+
+.settings-font-hint,
+.settings-font-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-font-hint {
+  color: var(--ink-3);
+}
+
+.settings-font-error {
+  color: var(--brick);
+}
+
+.settings-font-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-font-preview-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.settings-font-preview-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.settings-font-preview-box {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper-2);
+}
+
+.settings-font-preview-ui {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.settings-font-preview-tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.settings-font-preview-reply {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--reply-font, var(--serif));
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.settings-font-preview-code {
+  min-width: 0;
+}
+
+.settings-font-preview-code .md-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ---------- Advanced Typography Disclosure ---------- */
+.settings-font-advanced {
+  border-top: 1px solid var(--line);
+}
+
+.settings-font-advanced > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 24px;
+  list-style: none;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease);
+}
+
+.settings-font-advanced > summary:hover {
+  background: color-mix(in srgb, var(--ink) 1.6%, transparent);
+}
+
+.settings-font-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-font-advanced-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.settings-font-advanced-title b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.settings-font-advanced-body {
+  border-top: 1px solid var(--line);
+  padding: 18px 24px 20px;
+  display: grid;
+  gap: 18px;
+}
+
+.settings-font-subrow {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-font-subrow + .settings-font-subrow {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 960px) {
+  .settings-font-inline-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .settings-row-control-wide {
+    width: 100%;
+  }
+}
+
 @media (max-width: 700px) {
   .settings-masthead {
     padding-top: 20px;
@@ -804,8 +1005,13 @@ html[lang='en'] .settings-tabs {
     padding: 14px 16px;
   }
 
-  .settings-advanced-body {
+  .settings-advanced-body,
+  .settings-font-advanced-body {
     padding: 16px;
+  }
+
+  .settings-font-advanced > summary {
+    padding: 14px 16px;
   }
 
   .settings-feature-list {

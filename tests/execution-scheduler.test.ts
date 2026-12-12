@@ -140,6 +140,30 @@ test('Default unlimited policy admits 6 independent tasks across 3 healthy nodes
   while (activeLeases.length) activeLeases.shift()!();
 });
 
+test('a seventh Swarm worker queues at the concurrency cap and runs when a slot opens', async (t) => {
+  const { scheduler } = setup(t);
+  const workerTicket = (i: number) => ({
+    ...ticket(`worker-${i}`),
+    swarm_id: 'swarm_a',
+    is_swarm_worker: true,
+    swarm_max_active_workers: 6,
+  });
+  const releases = await Promise.all(
+    Array.from({ length: 6 }, (_, i) => scheduler.acquire(workerTicket(i + 1), signal())),
+  );
+  const next = scheduler.acquire(workerTicket(7), signal());
+  await tick();
+  assert.equal(scheduler.activeCount, 6);
+  assert.equal(scheduler.status().queued[0]?.reason, 'SWARM_WORKER_CAP');
+
+  releases.pop()!();
+  const releaseNext = await next;
+  assert.equal(scheduler.activeCount, 6);
+  assert.equal(scheduler.status().queued.length, 0);
+  releaseNext();
+  for (const release of releases) release();
+});
+
 test('User limit 10 reaches peak 10 on a healthy node with 12 tasks, and stays at 3 when only 3 tasks are submitted', async (t) => {
   const clock = createClock();
   const { scheduler } = setup(t, { max_active_tasks: 10, clock });

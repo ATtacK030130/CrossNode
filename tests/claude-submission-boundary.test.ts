@@ -32,6 +32,9 @@ createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);
  if(m.type==='control_request'){
   log({kind:'control',subtype:m.request.subtype,mode:m.request.mode});
+  if(m.request.subtype==='initialize' && (scenario==='resume-unfinished-task-notification' || scenario==='resume-task-notification-nonempty')){
+   send({type:'system',subtype:'task_notification',task_id:'bg-agent-1',status:'failed',reason:'unfinished_at_resume',task_type:'local_agent',summary:'Background agent did not finish before the previous session ended',uuid:'notif-1',session_id:native});
+  }
   if(m.request.subtype==='initialize' && scenario==='startup-config-rejected' && process.env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS==='1'){
    send({type:'result',subtype:'error_during_execution',is_error:true,startup_failure_reason:'config_file_invalid',errors:[${JSON.stringify(privateText)}]});return;
   }
@@ -48,6 +51,28 @@ createInterface({input:process.stdin}).on('line',line=>{
  }
  if(scenario==='resume-no-receipt'){
   send({type:'result',subtype:'error_during_execution',is_error:true,session_id:native,uuid:'failure',errors:[${JSON.stringify(privateText)}]});return;
+ }
+ if(scenario==='resume-no-receipt-late-ack'){
+  send({type:'result',subtype:'error_during_execution',is_error:true,session_id:native,uuid:'failure',errors:[${JSON.stringify(privateText)}]});
+  send({type:'command_lifecycle',command_uuid:m.uuid,state:'started',session_id:native});
+  return;
+ }
+ if(scenario==='resume-task-notification-nonempty'){
+  send({type:'command_lifecycle',command_uuid:m.uuid,state:'queued',session_id:native});
+  send({type:'system',subtype:'init',session_id:native});
+  send({type:'result',subtype:'success',is_error:false,num_turns:1,duration_api_ms:50,session_id:native,uuid:'task-notif-nonempty',origin:{kind:'task-notification'},result:'unexpected reply',queued_turn_count:0});
+  return;
+ }
+ if(scenario==='resume-unfinished-task-notification'){
+  send({type:'command_lifecycle',command_uuid:m.uuid,state:'queued',session_id:native});
+  send({type:'system',subtype:'init',session_id:native});
+  send({type:'result',subtype:'success',is_error:false,num_turns:0,duration_api_ms:0,session_id:native,uuid:'task-notif-result',origin:{kind:'task-notification'},result:'',queued_turn_count:0});
+  send({type:'command_lifecycle',command_uuid:m.uuid,state:'started',session_id:native});
+  send({type:'system',subtype:'init',session_id:native,user_message_uuids:[m.uuid]});
+  send({...m,session_id:native});
+  send({type:'assistant',session_id:native,message:{role:'assistant',content:[{type:'text',text:'fixture reply'}]}});
+  send({type:'result',subtype:'success',is_error:false,num_turns:1,session_id:native,uuid:'result-'+m.uuid,result:'fixture done'});
+  return;
  }
  send({type:'system',subtype:'init',session_id:native});
  send({...m,session_id:native});
@@ -120,4 +145,27 @@ test('Claude resumes native context and submits one validated image with matchin
   assert.ok(f.events.some(event=>event.method==='crossnode/promptAnchor'&&event.params.native_session_id===nativeId));
   assert.equal(JSON.stringify(f.frames).includes(privateText),false);
   assert.equal(JSON.stringify(f.frames).includes(image.image_base64),false);
+});
+
+test('Claude resume ignores pre-ack zero-turn transcript-only task-notification result and completes queued prompt',{timeout:15000},async t=>{
+  const f=await fixture(t,'resume-unfinished-task-notification');
+  assert.equal(f.done.status,'completed');
+  assert.equal(f.done.model_started,true);
+  assert.equal(f.done.reusable,true);
+  assert.equal(f.diagnostic,undefined);
+  const anchors=f.events.filter(event=>event.method==='crossnode/promptAnchor');
+  assert.equal(anchors.length,1);
+  assert.equal(anchors[0].params.native_session_id,nativeId);
+  assert.equal(f.events.filter(event=>event.type==='result').length,1);
+  assert.equal(f.events.find(event=>event.type==='result')?.result,'fixture done');
+});
+
+for(const scenario of ['resume-task-notification-nonempty','resume-no-receipt-late-ack'] as const)
+test(`Claude ${scenario} still fails closed without emitting spurious post-failure promptAnchor`,{timeout:15000},async t=>{
+  const f=await fixture(t,scenario);
+  assert.equal(f.done.status,'unknown');
+  assert.equal(f.done.model_started,true);
+  assert.equal(f.done.reusable,false);
+  assert.equal(f.diagnostic.underlying_code,'NATIVE_INPUT_UNACKNOWLEDGED');
+  assert.equal(f.events.some(event=>event.method==='crossnode/promptAnchor'),false);
 });

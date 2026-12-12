@@ -135,16 +135,37 @@
   opacity: 1;
 }
 
+/* Running turn: persimmon + slow opacity breathing only. No scale / halo — a resampled
+   4.5px dot with a fractional ring renders as a blurry blob and breaks the rail rhythm. */
 .turn-nav-dot-btn[data-running='1'] .turn-nav-dot,
 .turn-nav-bar-btn[data-running='1'] .turn-nav-bar {
   background: var(--persimmon);
   opacity: 1;
+  animation: turn-nav-running-breathe 1.6s ease-in-out infinite;
 }
 
+/* Being the current position doesn't enlarge the running dot; it stays rail-sized and crisp. */
+.turn-nav-dot-btn[data-running='1'][data-active='1']:not([data-peek='1']):not(:hover) .turn-nav-dot {
+  transform: none;
+}
+
+/* Hover / peek: stop breathing so the feedback is solid. */
 .turn-nav-dot-btn[data-running='1'][data-peek='1'] .turn-nav-dot,
-.turn-nav-dot-btn[data-running='1'][data-active='1'] .turn-nav-dot {
-  transform: scale(1.36);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--persimmon) 24%, transparent);
+.turn-nav-dot-btn[data-running='1']:hover .turn-nav-dot,
+.turn-nav-bar-btn[data-running='1'][data-peek='1'] .turn-nav-bar,
+.turn-nav-bar-btn[data-running='1']:hover .turn-nav-bar {
+  animation: none;
+  opacity: 1;
+}
+
+@keyframes turn-nav-running-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
 }
 
 /* Subtle top chevron indicator when earlier paginated turns exist. */
@@ -461,7 +482,9 @@
   .turn-nav-card[data-glide='1'] {
     transition: none;
   }
-  .turn-nav-card {
+  .turn-nav-card,
+  .turn-nav-dot-btn[data-running='1'] .turn-nav-dot,
+  .turn-nav-bar-btn[data-running='1'] .turn-nav-bar {
     animation: none;
   }
   .chat-turn.turn-nav-highlight .msg-user-bubble,

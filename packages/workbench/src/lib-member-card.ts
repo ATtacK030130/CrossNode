@@ -3,7 +3,7 @@ import antigravityCardArt from './assets/antigravity/collectible-card.webp';
 import codexCardArt from './assets/codex/collectible-card.webp';
 import deepseekCardArt from './assets/deepseek/collectible-card.webp';
 import minimaxCardArt from './assets/minimax/collectible-card.webp';
-import grokCardArt from './assets/grok/collectible-card.svg';
+import grokCardArt from './assets/grok/collectible-card.webp';
 import { t } from './lib-i18n.ts';
 import type { Profile, Project } from './lib-types.ts';
 

@@ -132,6 +132,13 @@ test('a replacement home lease is never removed by an older runtime receipt',asy
   assert.equal(await fs.readFile(path.join(f.home,'.crossnode-running'),'utf8'),replacement);
 });
 
+async function cimCreatedAt(pid: number) {
+  const {stdout}=await promisify(execFile)('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ['-NoProfile','-NonInteractive','-Command',`(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)`],
+    {windowsHide:true,timeout:5000,encoding:'utf8'});
+  return stdout.trim();
+}
+
 test('real Windows supervisor evidence blocks a live worker and permits recovery after its Job closes',
   {skip:process.platform!=='win32',timeout:15000},async t=>{
     const f=await fixture(t);
@@ -139,12 +146,10 @@ test('real Windows supervisor evidence blocks a live worker and permits recovery
       path.join(f.runtime,'runtime-bootstrap.json')],f.runtime,process.env,()=>{});
     const closed=new Promise<void>(resolve=>running.child.once('close',()=>resolve()));
     t.after(async()=>{if(running.child.exitCode===null){running.child.stdin.end('C');await closed;}});
-    const {stdout}=await promisify(execFile)('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-      ['-NoProfile','-NonInteractive','-Command',`(Get-CimInstance Win32_Process -Filter 'ProcessId=${running.child.pid}').CreationDate.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)`],
-      {windowsHide:true,timeout:5000,encoding:'utf8'});
+    const created_at=await cimCreatedAt(running.child.pid!);
     const filename=path.join(f.runtime,'runtime-owner.json');
     const owner=JSON.parse(await fs.readFile(filename,'utf8'));
-    owner.supervisor={pid:running.child.pid,created_at:stdout.trim(),executable:windowsExecutorPath};
+    owner.supervisor={pid:running.child.pid,created_at,executable:windowsExecutorPath};
     await fs.writeFile(filename,JSON.stringify(owner));
     assert.equal((await verifyLocalRuntimeStopped(f.input,{bootIdentity:async()=>boot})).reason,'RUNTIME_STILL_RUNNING');
     running.child.stdin.end('C');await closed;
@@ -167,6 +172,8 @@ for(const provider of ['claude','codex']) test(`legacy local ${provider} starts 
     const owner=JSON.parse(await fs.readFile(path.join(f.runtime,'runtime-owner.json'),'utf8'));
     assert.equal(owner.provider,provider);
     assert.equal(owner.lease,entry.lease);
+    // Isolate the supervisor check: the worker scan must not mask a timestamp mismatch.
+    assert.equal(owner.supervisor.created_at, await cimCreatedAt(owner.supervisor.pid));
     await pool.drop(entry,true);
     assert.equal(await fs.access(path.join(f.runtime,'runtime-owner.json')).then(()=>true,()=>false),false);
   });

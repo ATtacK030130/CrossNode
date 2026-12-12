@@ -132,6 +132,76 @@ async function selectPack(page: Awaited<ReturnType<typeof fixture>>['page']) {
   await page.getByRole('combobox', { name: '角色与动画', exact: true }).selectOption('my-animation@3');
 }
 
+test('DSH advanced registration binds a desktop directory even when discovery found no native profile', { timeout: 30000 }, async t => {
+  const f = await fixture(); t.after(f.close);
+  const { page, calls, errors } = f;
+  const native = {
+    kind: 'dsh', home: 'C:/fixture/.dsh', profile: 'desktop', provider: 'deepseek-official',
+    provider_sha256: 'sha256:' + 'a'.repeat(64), catalog_sha256: 'sha256:' + 'b'.repeat(64),
+  };
+  const dsh = { home: 'C:/fixture/isolated', profile: 'crossnode', provider: native.provider, patches: [] };
+  await page.route('**/api/v1/rpc', async route => {
+    const request = route.request().postDataJSON();
+    if (request.method !== 'agent_profiles.load' || !request.params.profile.native_config)
+      return route.fallback();
+    calls.push(request);
+    const profile = { ...request.params.profile, native_config: native, dsh, environment_keys: ['DEEPSEEK_API_KEY'] };
+    await route.fulfill({ json: { api_version: '1', request_id: request.request_id, ok: true, data: { profile } } });
+  });
+
+  await page.getByRole('button', { name: 'Agent 类型' }).click();
+  const search = page.getByRole('combobox', { name: '搜索 Agent' });
+  await search.fill('dsh');
+  await search.press('Enter');
+  await page.getByRole('textbox', { name: '名称', exact: true }).fill('Desktop DSH');
+  await page.getByLabel('Agent 位置', { exact: true }).fill('C:/fixture/dsh.exe');
+  await page.getByLabel('Agent 加载结果').waitFor();
+  await page.getByRole('button', { name: '高级设置' }).click();
+  await page.getByRole('checkbox', { name: /引用一份原生配置/ }).check();
+  const source = page.getByRole('combobox', { name: 'DSH 配置来源' });
+  const home = page.getByRole('textbox', { name: /^DSH 原生目录/ });
+  const name = page.getByRole('textbox', { name: /^DSH 原生配置名/ });
+  const save = page.getByRole('button', { name: '登记', exact: true });
+  await source.selectOption('file');
+  await page.getByRole('textbox', { name: /provider 文件/ }).fill('C:/fixture/provider.json');
+  await page.getByRole('textbox', { name: /provider 摘要/ }).fill('sha256:' + 'c'.repeat(64));
+  await source.selectOption('home');
+  assert.equal(await home.inputValue(), '');
+  assert.equal(await page.getByRole('textbox', { name: /provider 摘要/ }).inputValue(), '');
+  await name.fill('../web');
+  await home.fill(native.home);
+  assert.ok(await save.isDisabled());
+  await name.fill('desktop');
+  await home.clear();
+  assert.ok(await home.isVisible());
+  assert.ok(await save.isDisabled());
+  const catalogRequest = page.waitForRequest(request => {
+    if (!request.url().endsWith('/api/v1/rpc')) return false;
+    const body = request.postDataJSON();
+    return body.method === 'agent_profiles.models' && !!body.params.profile.native_config?.catalog_sha256;
+  });
+  await home.fill(native.home);
+  await page.getByText('自动引用 DEEPSEEK_API_KEY').waitFor();
+  await catalogRequest;
+  const lookup = calls.find(c => c.method === 'agent_profiles.load' && c.params.profile.native_config);
+  assert.deepEqual(lookup?.params.profile.native_config, {
+    kind: 'dsh', home: native.home, profile: 'desktop', provider: native.provider,
+  });
+  for (const call of calls) {
+    if (call.method === 'agent_profiles.models' && call.params.profile.native_config)
+      assert.deepEqual(call.params.profile.native_config, native);
+  }
+  await save.click();
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  const saved = calls.find(c => c.method === 'agent_profiles.create')?.params;
+  assert.equal(saved.name, 'Desktop DSH');
+  assert.equal(saved.executable, 'C:/fixture/dsh.exe');
+  assert.deepEqual(saved.native_config, native);
+  assert.deepEqual(saved.environment_keys, ['DEEPSEEK_API_KEY']);
+  assert.deepEqual(saved.dsh, dsh);
+  assert.deepEqual(errors, []);
+});
+
 test('new Agent keeps an explicit imported animation through loading, provider changes and advanced editing without draft writes', { timeout: 30000 }, async t => {
   const f = await fixture(); t.after(f.close);
   const { page, calls, errors } = f;

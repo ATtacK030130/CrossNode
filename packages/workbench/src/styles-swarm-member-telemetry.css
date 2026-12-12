@@ -1,0 +1,442 @@
+/* Swarm member telemetry: a window-level floating card (portalled, fixed). It is sized by the
+   window, not the Swarm side pane, so it may extend past the pane's left edge.
+   Layout: identity header → four-tile summary strip → two detail columns. */
+.dashboard-popover.swarm-telemetry-popover {
+  box-sizing: border-box;
+  width: min(640px, calc(100vw - 16px));
+  min-width: 0;
+  max-width: min(640px, calc(100vw - 16px));
+  /* --swarm-telemetry-avail: room on the locked side of the anchor (set by placement). */
+  max-height: min(86vh, 720px, var(--swarm-telemetry-avail, 100vh));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  container: swarm-telemetry / inline-size;
+}
+
+.swarm-telemetry-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 12px 12px 16px;
+}
+
+.swarm-telemetry-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: -2px;
+}
+
+/* Crisp 1:1 avatar framing with no fractional downscaling. */
+.swarm-telemetry-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--hover);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.swarm-telemetry-avatar[data-tone='live'] {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--moss) 55%, var(--line));
+}
+
+.swarm-telemetry-avatar[data-tone='attention'] {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--saffron) 55%, var(--line));
+}
+
+.swarm-telemetry-avatar[data-tone='bad'] {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--brick) 55%, var(--line));
+}
+
+.swarm-telemetry-identity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.swarm-telemetry-identity > .swarm-telemetry-title-row {
+  max-width: 100%;
+}
+
+.swarm-telemetry-identity > .swarm-telemetry-meta {
+  flex-basis: 100%;
+}
+
+.swarm-telemetry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.swarm-telemetry-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font: 600 13.5px/1.3 var(--sans);
+}
+
+.swarm-telemetry-role {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--hover);
+  color: var(--ink-2);
+  font: 500 11px/1.35 var(--sans);
+}
+
+.swarm-telemetry-role[data-role='coordinator'] {
+  border-color: color-mix(in srgb, var(--persimmon) 30%, var(--line));
+  background: color-mix(in srgb, var(--persimmon) 10%, transparent);
+  color: var(--persimmon);
+}
+
+.swarm-telemetry-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.swarm-telemetry-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font: 500 11.5px/1.4 var(--sans);
+}
+
+.swarm-telemetry-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+}
+
+.swarm-telemetry-state-pill[data-tone='live'] {
+  background: color-mix(in srgb, var(--moss) 14%, transparent);
+  color: var(--moss-ink, var(--moss));
+}
+
+.swarm-telemetry-state-pill[data-tone='live'] .swarm-telemetry-state-dot {
+  background: var(--moss);
+  animation: swarm-telemetry-breathe 1.6s ease-in-out infinite;
+}
+
+.swarm-telemetry-state-pill[data-tone='ready'] {
+  background: color-mix(in srgb, var(--moss) 12%, transparent);
+  color: var(--moss-ink, var(--moss));
+}
+
+.swarm-telemetry-state-pill[data-tone='ready'] .swarm-telemetry-state-dot {
+  background: var(--moss);
+}
+
+.swarm-telemetry-state-pill[data-tone='attention'] {
+  background: color-mix(in srgb, var(--saffron) 15%, transparent);
+  color: var(--saffron-ink, var(--saffron));
+}
+
+.swarm-telemetry-state-pill[data-tone='attention'] .swarm-telemetry-state-dot {
+  background: var(--saffron);
+}
+
+.swarm-telemetry-state-pill[data-tone='bad'] {
+  background: color-mix(in srgb, var(--brick) 14%, transparent);
+  color: var(--brick);
+}
+
+.swarm-telemetry-state-pill[data-tone='bad'] .swarm-telemetry-state-dot {
+  background: var(--brick);
+}
+
+.swarm-telemetry-state-pill[data-tone='off'] {
+  color: var(--ink-3);
+}
+
+.swarm-telemetry-runtime {
+  color: var(--ink-3);
+  font: 400 11.5px/1.35 var(--sans);
+}
+
+.swarm-telemetry-runtime[data-reconnecting='true'] {
+  color: var(--saffron-ink, var(--saffron));
+  font-weight: 500;
+}
+
+.swarm-telemetry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.swarm-telemetry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font: 500 11px/1.4 var(--sans);
+}
+
+.swarm-telemetry-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-weight: 400;
+}
+
+.swarm-telemetry-worktree {
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-weight: 400;
+}
+
+.swarm-telemetry-worktree svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.swarm-telemetry-close {
+  flex: none;
+}
+
+.swarm-telemetry-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1.3 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.swarm-telemetry-action:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* ---- entrance: the card appears already settled, rising/dropping a few px into place ---- */
+.swarm-telemetry-popover[data-revealed='true'] {
+  animation: swarm-telemetry-enter 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.swarm-telemetry-popover[data-placement='above'] {
+  --swarm-telemetry-enter-y: 6px;
+}
+
+.swarm-telemetry-popover[data-placement='below'] {
+  --swarm-telemetry-enter-y: -6px;
+}
+
+@keyframes swarm-telemetry-enter {
+  from {
+    opacity: 0;
+    translate: 0 var(--swarm-telemetry-enter-y, 6px);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.swarm-telemetry-smooth,
+.swarm-telemetry-smooth > .smooth-height-content {
+  min-width: 0;
+}
+
+/* ---- summary strip ---- */
+.swarm-telemetry-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--hover) 60%, transparent);
+}
+
+.swarm-telemetry-kpi {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 11px 14px 10px;
+}
+
+.swarm-telemetry-kpi + .swarm-telemetry-kpi::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--line);
+}
+
+.swarm-telemetry-kpi-label,
+.swarm-telemetry-kpi-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font: 400 11px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-telemetry-kpi-value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--ink);
+  font: 600 18px/1.3 var(--sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.swarm-telemetry-kpi-value small {
+  margin-left: 2px;
+  color: var(--ink-3);
+  font: 400 11px/1 var(--sans);
+  letter-spacing: 0;
+}
+
+.swarm-telemetry-kpi[data-level='high'] .swarm-telemetry-kpi-value {
+  color: var(--saffron-ink, var(--saffron));
+}
+
+.swarm-telemetry-kpi[data-level='full'] .swarm-telemetry-kpi-value {
+  color: var(--brick);
+}
+
+.swarm-telemetry-kpi[data-kind='cache'][data-level='good'] .swarm-telemetry-kpi-value {
+  color: var(--moss-ink, var(--moss));
+}
+
+.swarm-telemetry-kpi[data-kind='cache'][data-level='low'] .swarm-telemetry-kpi-value {
+  color: var(--brick);
+}
+
+.swarm-telemetry-ring {
+  --p: 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: conic-gradient(var(--ink-2) calc(var(--p) * 1%), var(--line) 0);
+  -webkit-mask: radial-gradient(circle, transparent 4.5px, #000 5px);
+  mask: radial-gradient(circle, transparent 4.5px, #000 5px);
+}
+
+.swarm-telemetry-kpi[data-level='high'] .swarm-telemetry-ring {
+  background: conic-gradient(var(--saffron) calc(var(--p) * 1%), var(--line) 0);
+}
+
+.swarm-telemetry-kpi[data-level='full'] .swarm-telemetry-ring {
+  background: conic-gradient(var(--brick) calc(var(--p) * 1%), var(--line) 0);
+}
+
+/* ---- detail columns ---- */
+.swarm-telemetry-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
+}
+
+.swarm-telemetry-col {
+  min-width: 0;
+  padding: 10px 16px 14px;
+}
+
+.swarm-telemetry-col + .swarm-telemetry-col {
+  border-left: 1px solid var(--line);
+}
+
+.swarm-telemetry-col:empty {
+  display: none;
+}
+
+/* Narrow windows: the strip becomes 2 × 2 and the details stack in one column. */
+@container swarm-telemetry (max-width: 520px) {
+  .swarm-telemetry-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .swarm-telemetry-kpi:nth-child(3)::before {
+    display: none;
+  }
+  .swarm-telemetry-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .swarm-telemetry-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .swarm-telemetry-col + .swarm-telemetry-col {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .swarm-telemetry-action span {
+    display: none;
+  }
+}
+
+.swarm-telemetry-action:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 2px;
+}
+
+@keyframes swarm-telemetry-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-telemetry-state-pill[data-tone='live'] .swarm-telemetry-state-dot,
+  .swarm-telemetry-popover[data-revealed='true'] {
+    animation: none !important;
+  }
+}

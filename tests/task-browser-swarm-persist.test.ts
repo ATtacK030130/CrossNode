@@ -347,6 +347,32 @@ test('Scenario 4: non-Swarm conversation keeps existing desktop Overview auto-op
     false,
   );
 
+  // A brand-new conversation waits for its first message before the Overview pops out.
+  assert.equal(
+    shouldAutoOpenOverview({
+      viewer: false,
+      initiallyOpen: false,
+      canShowOverview: true,
+      open: initial.open,
+      autoOpenSuppressed: saved.autoOpenSuppressed,
+      overviewDefaultOpen: true,
+      started: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoOpenOverview({
+      viewer: false,
+      initiallyOpen: false,
+      canShowOverview: true,
+      open: initial.open,
+      autoOpenSuppressed: saved.autoOpenSuppressed,
+      overviewDefaultOpen: true,
+      started: true,
+    }),
+    true,
+  );
+
   assert.equal(
     shouldAutoRestoreSwarmPanel({
       viewer: false,

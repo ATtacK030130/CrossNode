@@ -195,6 +195,23 @@ test('a lost data tunnel rebinds tools while an intact control connection stays 
   assert.equal(f.calls('start').length,0);assert.equal(f.calls('request_stop').length,0);
 });
 
+test('foreground interest wakes one backing-off observer, without starting or resending a turn',async t=>{
+  const f=fixture(t),record=f.record();
+  const transport=await openRemoteDurableRuntime(f.options(record,{hostPort:4200}));
+  await until(()=>f.calls('attach').length===1);
+  assert.equal(transport.wakeObserver?.(),false);
+  f.forwards[0].disconnect();
+  await until(()=>f.calls('attach').length===2);
+  f.forwards[1].disconnect();
+  await until(()=>transport.wakeObserver?.()===true);
+  assert.equal(transport.wakeObserver?.(),false);
+  await until(()=>f.calls('attach').length===3);
+  assert.equal(f.calls('attach')[2].meta.params.record.lease_sha256,record.lease_sha256);
+  assert.deepEqual(f.calls('attach')[2].meta.params.cursor,{seq:0,offset:0});
+  for(const method of ['start','start_checked','stage','commit','request_stop'])
+    assert.equal(f.calls(method).length,0);
+});
+
 test('new conversations verify components over a matching connected controller and reject out-of-scope locations',async t=>{
   let directory=root;
   const f=fixture(t,r=>{if(r.meta.method!=='verify_bundle')return false;r.channel.reply(r.meta.id,{directory});return true;},[...capabilities,'verify_bundle']);
@@ -401,12 +418,82 @@ test('closing one runtime only stops its own lease and preserves the shared clie
   await until(()=>bFrames.length===1);assert.equal(two.cursor().seq,1);
 });
 
+const turnParts=[{name:'turn.token',bytes:Buffer.from('fixture')},{name:'turn.bridge.json',bytes:'{}'},{name:'turn.mcp.json',bytes:'{}'}];
+test('small turns issue one negotiated request after the grant check, large and special turns still stage',async t=>{
+ const timings:string[]=[];
+ const f=fixture(t,r=>{
+   if(r.meta.method!=='publish_turn')return false;
+   r.channel.reply(r.meta.id,{committed:true});return true;
+ },[...capabilities,'publish_turn']);
+ const tr=await openRemoteDurableRuntime(f.options(f.record(),{onTiming:r=>timings.push(r.method)}));
+ const command={name:'runtime-command.json',bytes:'中文🙂'};
+ const order:string[]=[];
+ const prepared=()=>order.push('prepared');
+ const publish=()=>{assert.equal(f.calls('publish_turn').length,0);order.push('publish');};
+ await assert.rejects(tr.prepareTurn(turnParts,command,()=>{throw Error('cancelled');},publish,true),{phase:'prepare'});
+ await assert.rejects(tr.prepareTurn(turnParts,command,()=>{},()=>{throw Error('revoked');},true),{phase:'prepare'});
+ await tr.prepareTurn(turnParts,command,prepared,publish,true);
+ assert.deepEqual(order,['prepared','publish']);
+ assert.equal(f.calls('stage').length,0);
+ assert.equal(f.calls('publish_turn').length,1);
+ const req=f.calls('publish_turn')[0];
+ assert.equal(req.payload.toString(),'fixture{}{}中文🙂');
+ assert.equal(req.meta.params.files[3].size,Buffer.byteLength(command.bytes));
+ assert.ok(timings.includes('publish_turn'));
+ await tr.prepareTurn(turnParts,{...command,bytes:'x'.repeat(262144)},()=>{},()=>{},true);
+ await tr.prepareTurn(turnParts,command,()=>{},()=>{},false);
+ assert.equal(f.calls('stage').length,2);
+ assert.equal(f.calls('commit').length,2);
+ assert.equal(f.calls('publish_turn').length,1);
+});
+
+test('negotiated publication removes one serial response wait under simulated latency',async t=>{
+ const f=fixture(t,r=>{
+   const {id,method,type}=r.meta;
+   const result = type==='finish' ? {stage_id:'pending-'+id}
+     : method==='commit' || method==='publish_turn' ? {committed:true} : undefined;
+   if(!result)return false;
+   setTimeout(()=>r.channel.reply(id,result),100);
+   return true;
+ },[...capabilities,'publish_turn']);
+ const tr=await openRemoteDurableRuntime(f.options());
+ await until(()=>f.calls('attach').length===1);
+ const durations:number[]=[];
+ for(const opt of [false,true,false,true]){
+   const start=performance.now();
+   await tr.prepareTurn(turnParts,{name:'runtime-command.json',bytes:'small'},()=>{},()=>{},opt);
+   durations.push(Math.round(performance.now()-start));
+ }
+ assert.equal(f.calls('stage').length,2);
+ assert.equal(f.calls('commit').length,2);
+ assert.equal(f.calls('publish_turn').length,2);
+ t.diagnostic('simulated 100 ms per response, staged / single / staged / single (ms): '+durations.join(' / '));
+});
+
+for (const reply of ['rejected','lost','duplicate','invalid']) test('single publication '+reply+' never replays or falls back',async t=>{
+ const f=fixture(t,r=>{
+   if (r.meta.method!=='publish_turn') return false;
+   if (reply==='lost') r.channel.close();
+   else if (reply==='invalid') r.channel.reply(r.meta.id,{});
+   else r.channel.push(encodeControlFrame({type:'response',id:r.meta.id,ok:false,
+     error:{phase:'publish_turn',code:reply==='duplicate'?'IDEMPOTENCY_CONFLICT':'BUSY'}}));
+   return true;
+ },[...capabilities,'publish_turn']);
+ const tr=await openRemoteDurableRuntime(f.options());
+ let attempts=0;
+ await assert.rejects(tr.prepareTurn(turnParts,{name:'runtime-command.json',bytes:'{}'},()=>{},()=>{attempts++;},true),
+   {phase:reply==='rejected'?'prepare':'publish'});
+ assert.equal(attempts,1);
+ assert.equal(f.calls('publish_turn').length,1);
+ for (const method of ['stage','commit','start']) assert.equal(f.calls(method).length,0);
+});
+
 test('lost commit acknowledgement remains publish-unknown and observation reconnect does not restage or relaunch',async t=>{
   const f=fixture(t,r=>{if(r.meta.method!=='commit')return false;r.channel.close();return true;}),owned=f.record(),frames:unknown[]=[];
   const transport=await openRemoteDurableRuntime(f.options(owned,{onFrame:frame=>frames.push(frame)}));
   await until(()=>f.calls('attach').length===1);let prepared=0,published=0;
   await assert.rejects(transport.prepareTurn([{name:'turn.token',bytes:'secret-token'},{name:'turn.bridge.json',bytes:'{}'},{name:'turn.mcp.json',bytes:'{}'}],
-    {name:'runtime-command.json',bytes:'original-command'},()=>{prepared++;},()=>{published++;}),error=>error instanceof RemoteRuntimeFileError&&error.phase==='publish');
+    {name:'runtime-command.json',bytes:'original-command'},()=>{prepared++;},()=>{published++;},true),error=>error instanceof RemoteRuntimeFileError&&error.phase==='publish');
   await until(()=>f.calls('attach').length===2);
   assert.equal(prepared,1);assert.equal(published,1);assert.equal(f.calls('stage').length,1);assert.equal(f.calls('commit').length,1);assert.equal(f.calls('start').length,0);
   const sub=f.calls('attach').at(-1)!;sub.channel.send(sub.meta.params.subscription,[journal(owned,{type:'crossnode.runtime.event',id:'turn',event:{type:'result',session_id:'native-original'}})]);
@@ -506,4 +593,25 @@ for(const legacyRoot of ['/home/dev//crossnode','/home/dev/./crossnode'])test('a
   await until(()=>!!reader);reader!.push(Buffer.from(journal(owned,{type:'saved-legacy-output'})));
   await until(()=>frames.length===1);assert.deepEqual(frames,[{type:'saved-legacy-output'}]);assert.equal(transport.cursor().seq,1);
   assert.equal(commands.length,1,'legacy attach must not probe, upgrade, or launch a daemon');
+});
+test('active idle retirement retries a deterministic stop denial once and emits a bounded diagnostic',async t=>{
+  const f=fixture(t,r=>{
+    if(r.meta.method!=='request_idle_stop')return false;
+    r.channel.reply(r.meta.id,{status:'stopped'});return true;
+  },[...capabilities,'idle_retirement','request_idle_stop']);
+  const diagnostic={stage:'proc_cwd',errno:'EACCES',gid_match:false} as const;
+  const signals:AbortSignal[]=[];
+  const diagnostics:Array<{phase:string;code:string;diagnostic?:unknown}>=[];
+  const transport=await openRemoteDurableRuntime(f.options(f.record(),{
+    verifyStopped:async signal=>{signals.push(signal);return {stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED',diagnostic};},
+    onDiagnostic:value=>diagnostics.push(value),
+  }));
+  await until(()=>f.calls('attach').length===1);
+  assert.equal(await transport.closeIfIdle!({session_id:'turn',native_session_id:'native'}),false);
+  assert.equal(signals.length,2);
+  assert.equal(signals[0],signals[1]);
+  const reported=diagnostics.find(row=>row.phase==='verify_stopped');
+  assert.equal(reported?.code,'REMOTE_RUNTIME_UNCONFIRMED');
+  assert.deepEqual(reported?.diagnostic,diagnostic);
+  assert.equal(f.calls('request_stop').length,0);
 });

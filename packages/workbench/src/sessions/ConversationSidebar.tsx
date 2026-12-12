@@ -73,13 +73,14 @@ type ConversationSwarmActivity = {
   needs_attention?: boolean;
 };
 
+/** Background work that keeps a conversation "working" after its own reply ends: Swarm members and collaborator Calls. */
 function conversationSwarmFlags(item: unknown): { swarmWorking: boolean; swarmAttention: boolean } {
-  const swarmActivity =
-    item && typeof item === 'object' && 'swarm_activity' in item
-      ? ((item as { swarm_activity?: ConversationSwarmActivity | null }).swarm_activity ?? null)
-      : null;
+  const record = item && typeof item === 'object'
+    ? (item as { swarm_activity?: ConversationSwarmActivity | null; call_activity?: { working_calls?: number } | null })
+    : null;
+  const swarmActivity = record?.swarm_activity ?? null;
   return {
-    swarmWorking: (swarmActivity?.working_members ?? 0) > 0,
+    swarmWorking: (swarmActivity?.working_members ?? 0) > 0 || (record?.call_activity?.working_calls ?? 0) > 0,
     swarmAttention: Boolean(swarmActivity?.needs_attention),
   };
 }

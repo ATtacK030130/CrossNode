@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { ProviderSubagents } from '../packages/agent-host/src/provider-subagents.ts';
+import { StartupTiming } from '../packages/agent-host/src/startup-timing.ts';
 import { createCodexRuntime } from '../packages/agent-host/src/codex.ts';
 import { createClaudeRuntime } from '../packages/agent-host/src/claude-runtime.ts';
 import { RuntimeControlInbox, controlFilename } from '../packages/agent-host/src/runtime-control.ts';
@@ -248,8 +249,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 if (process.argv.includes('generate-json-schema')) {
   const dir = process.argv[process.argv.indexOf('--out') + 1];
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'ClientRequest.json'), '{}');
+  fs.mkdirSync(path.join(dir,'v2'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ClientRequest.json'), JSON.stringify({method:'thread/list'}));
+  fs.writeFileSync(path.join(dir,'v2','ThreadListParams.json'), JSON.stringify({properties:{ancestorThreadId:{type:'string'}}}));
   process.exit(0);
 }
 import { createInterface } from 'node:readline';
@@ -278,8 +280,10 @@ createInterface({ input: process.stdin }).on('line', line => {
 });
 `;
   const f = await fixture(t, resumeCodexSource);
+  const startupTiming = new StartupTiming();
   const events: any[] = [];
   const runtime = f.own(await createCodexRuntime({
+    startupTiming,
     executable: process.execPath,
     executableArgs: [f.script],
     cwd: f.directory,
@@ -287,9 +291,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     nativeControls: nativeCodex,
     knownSubagents: [{ native_id: 'child-persisted', parent_native_id: 'root-resumed', title: 'From coordinator', status: 'completed', attempt_seq: 1 }],
   }));
+  assert.ok(Number.isFinite(startupTiming.ms.thread_resume));
+  assert.ok(Number.isFinite(startupTiming.ms.child_threads));
   let finished = false;
   const done = runtime.prompt({ prompt: 'resume check', signal: AbortSignal.timeout(8000), emit: e => events.push(e) }).then(r => { finished = true; return r; });
-  while (!events.some(e => e.method === 'crossnode/subagent' && e.params.native_id === 'child-old' && e.params.status === 'running')) {
+  while (!t.signal.aborted && !events.some(e => e.method === 'crossnode/subagent' && e.params.native_id === 'child-old' && e.params.status === 'running')) {
     await new Promise(r => setTimeout(r, 10));
   }
   assert.equal(finished, false, 'Parent turn must wait for the resumed child thread turn');
@@ -392,3 +398,162 @@ test('Claude local_workflow tasks are tracked with kind/workflow_name, report pr
   assert.equal(finalUpdate?.params.kind, 'workflow');
   assert.equal(finalUpdate?.params.workflow_name, 'audit-suite');
 });
+
+const claudeMultiBackgroundSource = String.raw`
+import {createInterface} from 'node:readline';
+const send=x=>console.log(JSON.stringify(x));
+let turnCount=0, onInterjection;
+createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line);
+ if(m.type==='control_request'){
+  send({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{capabilities:['interrupt_receipt_v1','interrupt_cancel_queued_v1']}}});
+  return;
+ }
+ if(m.type==='user'){
+  if(m.priority==='now'&&onInterjection){onInterjection(m.uuid);return;}
+  turnCount++;
+  send({type:'system',subtype:'init',session_id:'root',user_message_uuids:[m.uuid]});
+  send({...m,session_id:'root'});
+  if(turnCount>1){
+   send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'turn2-msg',content:[{type:'text',text:'Second turn ok'}]}});
+   send({type:'result',subtype:'success',session_id:'root',uuid:'turn2-result',user_message_uuids:[m.uuid],queued_turn_count:0,result:'Second turn ok'});
+   return;
+  }
+  const mode=m.message.content[0].text;
+  if(mode==='mid-query-notification'){
+   // Observed live: the child finishes while the parent query keeps working, so Claude
+   // drains the report into the next request of the same query and never opens a follow-up.
+   send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'root-msg',content:[{type:'tool_use',id:'tool-1',name:'Agent',input:{description:'Sub 1',prompt:'Check 1',run_in_background:true}}]}});
+   send({type:'system',subtype:'task_started',session_id:'root',task_id:'task-1',task_type:'local_agent',run_id:'r1',tool_use_id:'tool-1',description:'Sub 1',is_backgrounded:true});
+   send({type:'user',session_id:'root',tool_use_result:{isAsync:true,status:'async_launched',agentId:'task-1'},message:{role:'user',content:[{type:'tool_result',tool_use_id:'tool-1',content:'Async launched 1'}]}});
+   send({type:'system',subtype:'status',status:'requesting',session_id:'root',user_message_uuids:[m.uuid]});
+   setTimeout(()=>{
+    send({type:'system',subtype:'task_updated',session_id:'root',task_id:'task-1',run_id:'r1',patch:{status:'completed'}});
+    send({type:'system',subtype:'task_notification',session_id:'root',task_id:'task-1',run_id:'r1',status:'completed',summary:'Sub 1 done'});
+    send({type:'system',subtype:'background_tasks_changed',session_id:'root',tasks:[]});
+    send({type:'system',subtype:'status',status:'requesting',session_id:'root',user_message_uuids:[m.uuid]});
+    send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'final-msg',content:[{type:'text',text:'Final report including sub 1'}]}});
+    send({type:'result',subtype:'success',session_id:'root',uuid:'res-inline',user_message_uuids:[m.uuid],queued_turn_count:0,result:'Final report including sub 1'});
+   },20);
+   return;
+  }
+  if(['level-first','launch-first','early-notification','passive-notification','interjection'].includes(mode)){
+   send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'root-msg',content:[{type:'tool_use',id:'tool-1',name:'Agent',input:{description:'Sub 1',prompt:'Check 1'}}]}});
+   const start={type:'system',subtype:'task_started',session_id:'root',task_id:'task-1',task_type:'local_agent',run_id:'r1',tool_use_id:'tool-1',description:'Sub 1'};
+   if(mode==='launch-first'){
+    send({type:'user',session_id:'root',tool_use_result:{isAsync:true,status:'async_launched',agentId:'task-1'},message:{role:'user',content:[{type:'tool_result',tool_use_id:'tool-1',content:'Async launched 1'}]}});
+   }else{
+    send({type:'system',subtype:'background_tasks_changed',session_id:'root',tasks:[{task_id:'task-1',task_type:'local_agent',run_id:'r1'}]});
+    send(start);
+   }
+   const initialResult={type:'result',subtype:'success',session_id:'root',uuid:'res-1',user_message_uuids:[m.uuid],queued_turn_count:0,result:'Launched 1'};
+   const finishChild=()=>{
+    send({type:'system',subtype:'task_updated',session_id:'root',task_id:'task-1',run_id:'r1',patch:{status:'completed'}});
+    const passive=mode==='passive-notification';
+    send({type:'system',subtype:'task_notification',session_id:'root',task_id:'task-1',run_id:'r1',status:'completed',summary:'Sub 1 done',skip_transcript:passive});
+    send({type:'system',subtype:'background_tasks_changed',session_id:'root',tasks:[]});
+    if(passive)return;
+    if(mode==='early-notification')send(initialResult);
+    setTimeout(()=>{
+     send({type:'system',subtype:'init',session_id:'root'});
+     send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'final-msg',content:[{type:'text',text:'Final summary after sub 1'}]}});
+     send({type:'result',subtype:'success',session_id:'root',uuid:'res-2',origin:{kind:'task-notification'},queued_turn_count:0,result:'Final summary after sub 1'});
+    },40);
+   };
+   if(mode==='interjection'){
+    onInterjection=uuid=>{
+     send({...initialResult,user_message_uuids:[m.uuid,uuid]});
+     setTimeout(finishChild,20);
+    };
+   }else{
+    if(mode!=='early-notification')send(initialResult);
+    if(mode==='launch-first')send(start);
+    setTimeout(finishChild,20);
+   }
+   return;
+  }
+  // Exact reproduction of sequential background subagents without session_state_changed.
+  send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'root-msg',content:[
+   {type:'tool_use',id:'tool-a',name:'Agent',input:{description:'Investigate 12',prompt:'Check 12'}},
+   {type:'tool_use',id:'tool-b',name:'Agent',input:{description:'Investigate 16',prompt:'Check 16'}},
+  ]}});
+  send({type:'system',subtype:'task_started',session_id:'root',task_id:'task-a',task_type:'local_agent',run_id:'r-a',tool_use_id:'tool-a',description:'Investigate 12',is_backgrounded:true});
+  send({type:'system',subtype:'task_started',session_id:'root',task_id:'task-b',task_type:'local_agent',run_id:'r-b',tool_use_id:'tool-b',description:'Investigate 16',is_backgrounded:true});
+  send({type:'user',session_id:'root',tool_use_result:{isAsync:true,status:'async_launched',agentId:'task-a'},message:{role:'user',content:[{type:'tool_result',tool_use_id:'tool-a',content:'Async launched A'}]}});
+  send({type:'user',session_id:'root',tool_use_result:{isAsync:true,status:'async_launched',agentId:'task-b'},message:{role:'user',content:[{type:'tool_result',tool_use_id:'tool-b',content:'Async launched B'}]}});
+  send({type:'result',subtype:'success',session_id:'root',uuid:'res-launch',user_message_uuids:[m.uuid],queued_turn_count:0,result:'Started two investigations'});
+  setTimeout(()=>{
+   send({type:'system',subtype:'task_notification',session_id:'root',task_id:'task-a',run_id:'r-a',status:'completed',summary:'12 done'});
+   send({type:'system',subtype:'init',session_id:'root'});
+   send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'mid-msg',content:[{type:'text',text:'Waiting on 16'}]}});
+   send({type:'result',subtype:'success',session_id:'root',uuid:'res-mid',queued_turn_count:0,result:'Waiting on 16'});
+   setTimeout(()=>{
+    send({type:'system',subtype:'task_updated',session_id:'root',task_id:'task-b',run_id:'r-b',patch:{status:'completed'}});
+    if(mode==='early-idle')send({type:'system',subtype:'session_state_changed',session_id:'root',state:'idle'});
+    send({type:'system',subtype:'task_notification',session_id:'root',task_id:'task-b',run_id:'r-b',status:'completed',summary:'16 done'});
+    setTimeout(()=>{
+     send({type:'system',subtype:'init',session_id:'root'});
+     send({type:'assistant',session_id:'root',parent_tool_use_id:null,message:{id:'combined-msg',content:[{type:'text',text:'Combined plan for 12 and 16'}]}});
+     send({type:'result',subtype:'success',session_id:'root',uuid:'res-final',queued_turn_count:0,result:'Combined plan for 12 and 16'});
+    },50);
+   },25);
+  },20);
+ }
+});
+`;
+
+test('Claude waits for parent follow-up result after final background subagent completes without session_state_changed', { timeout: 12000 }, async t => {
+  const f = await fixture(t, claudeMultiBackgroundSource), events: any[] = [];
+  const runtime = f.own(await createClaudeRuntime({
+    executable: process.execPath,
+    executableArgs: [f.script],
+    cwd: f.directory,
+    mcpConfig: path.join(f.directory, 'mcp.json'),
+    nativeControls: nativeClaude,
+  }));
+  const first = await runtime.prompt({ prompt: 'analyze-all', signal: AbortSignal.timeout(8000), emit: e => events.push(e) });
+  assert.equal(first.status, 'completed');
+  const results = events.filter(e => e.type === 'result');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].uuid, 'res-final');
+  assert.equal(results[0].result, 'Combined plan for 12 and 16');
+  assert.ok(events.some(e => e.type === 'assistant' && e.message?.id === 'combined-msg'));
+
+  // Reusing the same persistent runtime for the next turn must not collide with an orphaned wakeup result.
+  const secondEvents: any[] = [];
+  const second = await runtime.prompt({ prompt: 'follow up', signal: AbortSignal.timeout(8000), emit: e => secondEvents.push(e) });
+  assert.equal(second.status, 'completed');
+  assert.equal(secondEvents.find(e => e.type === 'result')?.uuid, 'turn2-result');
+});
+
+for (const [mode, expected, description] of [
+  ['level-first', 'res-2', 'background snapshot before task_started'],
+  ['launch-first', 'res-2', 'async launch receipt before task_started'],
+  ['early-notification', 'res-2', 'completion notification before the first parent result'],
+  ['early-idle', 'res-final', 'idle between terminal task update and completion notification'],
+  ['passive-notification', 'res-1', 'completion notification that skips the transcript'],
+  ['interjection', 'res-2', 'an admitted interjection and a follow-up without user UUIDs'],
+  ['mid-query-notification', 'res-inline', 'a completion report drained into the still-open parent query'],
+]) {
+  test(`Claude settles the correct result with ${description}`, { timeout: 12000 }, async t => {
+    const f = await fixture(t, claudeMultiBackgroundSource), events: any[] = [];
+    const runtime = f.own(await createClaudeRuntime({
+      executable: process.execPath,
+      executableArgs: [f.script],
+      cwd: f.directory,
+      mcpConfig: path.join(f.directory, 'mcp.json'),
+      nativeControls: nativeClaude,
+    }));
+    const signal = AbortSignal.timeout(8000);
+    let interjection: ReturnType<typeof runtime.interject> | undefined;
+    const run = await runtime.prompt({ prompt: mode, signal, emit: event => {
+      events.push(event);
+      if (mode === 'interjection' && !interjection && event.method === 'crossnode/subagent')
+        interjection = runtime.interject({id:'note',text:'Include the child finding',signal});
+    } });
+    assert.equal(run.status, 'completed');
+    if (mode === 'interjection') assert.equal((await interjection)?.status, 'accepted');
+    assert.deepEqual(events.filter(e => e.type === 'result').map(e => e.uuid), [expected]);
+    assert.ok(events.some(e => e.method === 'crossnode/subagent' && e.params?.status === 'completed'));
+  });
+}

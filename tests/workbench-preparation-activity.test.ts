@@ -8,6 +8,21 @@ const start='2026-10-30T10:00:00.000Z';
 const turn=(phase='preparing_runtime')=>({status:'running',session:{id:'session-a',runtime:{activity:{phase,updated_at:start}}}});
 const event=(stage:string,sequence=1,elapsed_ms=0,created_at=start,session_id='session-a'):StartupEvent=>({sequence,session_id,kind:'session.preparation',payload:{stage,elapsed_ms},created_at});
 
+test('model wait shows native reconnect and fallback until the next activity',()=>{
+  setLocale('zh-CN');
+  const retry={...event('ignored',1),kind:'native.event',payload:{native:{method:'error',params:{
+    threadId:'thread',turnId:'turn',willRetry:true,error:{codexErrorInfo:{responseStreamDisconnected:{}}}}}}};
+  const fallback={...retry,sequence:2,payload:{native:{method:'warning',params:{threadId:'thread',
+    message:'Falling back from WebSockets to HTTPS transport. private'}}}};
+  const waiting=turn('waiting_model');
+  assert.equal(conversationActivity(waiting,undefined,[retry]).label,'Codex 正在重连');
+  assert.equal(conversationActivity(waiting,undefined,[fallback,retry]).label,'已切换到 HTTPS，等待回复');
+  assert.equal(conversationActivity(waiting,undefined,[{...retry,session_id:'other'}]).label,'等待模型');
+  assert.equal(conversationActivity(waiting,undefined,[retry,fallback,
+    {...event('ignored',3),kind:'session.activity',payload:{phase:'responding'}}]).phase,'responding');
+  assert.equal(conversationActivity(turn('waiting_input'),undefined,[retry,fallback]).phase,'waiting_input');
+});
+
 test('a legacy memory event cannot display the removed admission wait or override a running model',()=>{
   setLocale('zh-CN');
   const waiting=conversationActivity(turn(),undefined,[event('waiting_server_memory')]);

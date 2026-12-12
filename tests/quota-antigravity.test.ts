@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
@@ -103,7 +105,9 @@ test('readAntigravityQuota rejects blocked CLI flags and reports missing executa
 test(
   'readQuotaProfile and dashboard.profile_quota parse Antigravity JSON /usage output across platforms',
   async (t: TestContext) => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-quota-test-'));
+    const directory = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), 'crossnode-agy-quota-test-'),
+    );
     const fixture = await createFixture(path.join(directory, 'fixture'));
     const host = await Host.open(fixture.config);
     await host.listen();
@@ -240,5 +244,53 @@ console.log(${JSON.stringify(JSON.stringify(usageEnvelope))});
     assert.equal(snapshot.quota.windows[1]?.used_percent, 12.7);
     assert.equal(snapshot.quota.windows[2]?.used_percent, 0);
     assert.equal(snapshot.quota.windows[2]?.resets_at, undefined);
+  },
+);
+
+test(
+  'macOS quota precheck tries both Keychain service names without requesting secret values',
+  {
+    skip: process.platform !== 'darwin' && 'requires the macOS quota branch',
+  },
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-keychain-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const agy = path.join(directory, 'agy');
+    const security = path.join(directory, 'security');
+    const log = path.join(directory, 'queries');
+    await fs.writeFile(agy, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.5.27; fi\n', {
+      mode: 0o755,
+    });
+    const source = `
+    import { readAntigravityQuota } from ${JSON.stringify(new URL('../packages/agent-host/src/quota-antigravity.ts', import.meta.url).href)};
+    const result = await readAntigravityQuota({ executable: process.argv[1], runtime: { web_search: 'disabled', environment_keys: [] } });
+    console.log(JSON.stringify(result.update.quota));
+  `;
+    const read = async (legacyExit: number) => {
+      await fs.writeFile(log, '');
+      await fs.writeFile(
+        security,
+        `#!/bin/sh
+printf '%s\n' "$*" >> "$KEYCHAIN_LOG"
+if [ "$3" = "gemini" ]; then exit ${legacyExit}; fi
+exit 44
+`,
+        { mode: 0o755 },
+      );
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ['--input-type=module', '-e', source, agy],
+        {
+          env: { HOME: directory, PATH: directory, KEYCHAIN_LOG: log, TMPDIR: directory },
+        },
+      );
+      assert.deepEqual((await fs.readFile(log, 'utf8')).trim().split('\n'), [
+        'find-generic-password -s com.google.antigravity.cli',
+        'find-generic-password -s gemini -a antigravity',
+      ]);
+      return JSON.parse(stdout);
+    };
+    assert.equal((await read(44)).reason, 'auth_required');
+    assert.equal((await read(0)).reason, 'not_reported');
   },
 );

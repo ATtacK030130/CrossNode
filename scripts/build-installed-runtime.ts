@@ -15,6 +15,7 @@ import {
   type EntryDomain,
   type PackInputEntry,
 } from '../packages/platform/src/protected-pack.ts';
+import { DSH_DESKTOP_BUNDLE } from '../packages/agent-host/src/dsh-desktop.ts';
 import { compileProtectedEntryBytecode } from './protected-bytecode.ts';
 import { generateProtectedBootLoaderSource } from './cn-boot-template.ts';
 
@@ -401,7 +402,7 @@ async function buildProtectedLauncherBinary(
 async function collectDirectoryEntries(
   dir: string,
   packPrefix: string,
-  domain: EntryDomain,
+  domain: EntryDomain | ((relative: string) => EntryDomain),
   accept: (relative: string) => boolean,
   relative = '',
   out: PackInputEntry[] = [],
@@ -418,13 +419,22 @@ async function collectDirectoryEntries(
       const digest = sha256(bytes);
       out.push({
         path: `${packPrefix}/${rel}`,
-        domain,
+        domain: typeof domain === 'function' ? domain(rel) : domain,
         bytes,
         etag: `"${bytes.length.toString(16)}-${digest.slice(0, 12)}"`,
       });
     }
   }
   return out;
+}
+
+export function collectProtectedRemoteEntries(directory: string) {
+  return collectDirectoryEntries(
+    directory,
+    'remote',
+    (relative) => (relative === DSH_DESKTOP_BUNDLE ? 'runners' : 'host'),
+    (relative) => !relative.endsWith('.map'),
+  );
 }
 
 export async function writeRuntimeManifest(runtime: string, release: Awaited<ReturnType<typeof releaseConfig>>,
@@ -642,7 +652,7 @@ export async function buildInstalledRuntime(
         packEntries.push(...compiled);
       }
 
-      // Collect obfuscated workbench frontend + media assets (domain: assets) and remote bundles (domain: host).
+      // Collect obfuscated workbench assets and remote bundles.
       await collectDirectoryEntries(
         path.join(stagedDist, 'workbench'),
         'workbench',
@@ -651,14 +661,7 @@ export async function buildInstalledRuntime(
         '',
         packEntries,
       );
-      await collectDirectoryEntries(
-        path.join(stagedDist, 'remote'),
-        'remote',
-        'host',
-        (rel) => !rel.endsWith('.map'),
-        '',
-        packEntries,
-      );
+      packEntries.push(...(await collectProtectedRemoteEntries(path.join(stagedDist, 'remote'))));
 
       // Build encrypted CNPK v1 binary archive (runtime/app.cnpack).
       console.log(`Encrypting ${packEntries.length} protected entries into app.cnpack...`);

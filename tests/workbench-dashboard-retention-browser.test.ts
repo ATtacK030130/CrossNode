@@ -10,6 +10,8 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   const bundle = await build({ stdin: { resolveDir: source, loader: 'tsx', contents: `
     import React,{useState}from'react';import{createRoot}from'react-dom/client';
     import{SessionDashboard}from ${JSON.stringify(source + '/ui-dashboard.tsx')};
+    import{OverviewContextSection}from ${JSON.stringify(source + '/ui-overview-context.tsx')};
+    localStorage.setItem('crossnode.overview.context.expanded.v1','1');
     window.pending=[];window.calls=[];
     let hidden=false;Object.defineProperty(document,'hidden',{get:()=>hidden,configurable:true});
     window.setHidden=value=>{hidden=value;document.dispatchEvent(new Event('visibilitychange'));};
@@ -31,7 +33,9 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
     window.reply=(method,data)=>{const request=window.pending.find(item=>!item.done&&item.method===method);if(!request)throw Error('No pending '+method);request.ok(data);};
     window.fail=method=>{const request=window.pending.find(item=>!item.done&&item.method===method);if(!request)throw Error('No pending '+method);request.fail();};
     function App(){const[shown,setShown]=useState(true),[chat,setChat]=useState('chat'),[active,setActive]=useState(false);window.show=setShown;window.scope=setChat;window.setActive=setActive;
-      return shown?<SessionDashboard projectId="project" conversationId={chat} active={active}/>:null;}
+      // Context lives in the Overview sidebar, which outlives the status bar's remounts.
+      return <><aside id="overview"><OverviewContextSection host={{project:{id:'project'},conversationId:chat,provider:'dsh',active}} projectId="project"/></aside>
+        {shown?<SessionDashboard projectId="project" conversationId={chat} active={active}/>:null}</>;}
     createRoot(document.getElementById('root')).render(<App/>);
   ` }, bundle: true, write: false, outdir: 'memory', format: 'esm', platform: 'browser', jsx: 'automatic' });
   const js = bundle.outputFiles.find(file => file.path.endsWith('.js'))!.contents;
@@ -61,6 +65,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   const reply = (data: unknown, method = 'dashboard.get') => page.evaluate(({ data, method }) => (window as any).reply(method, data), { data, method });
   const compactQuota = async () => (await page.locator('.dashboard-usage-quota').allInnerTexts()).join(' · ');
   const quotaPanel = page.locator('section[aria-label="账号额度"]');
+  const contextPanel = page.locator('#overview .overview-section-context');
   // Compact windows are ordered by period, not by lowest remaining percentage.
   // Check both named allowances rather than assuming the first is the weekly one.
   const waitForBaseQuota = async () => {
@@ -79,7 +84,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
 
   const retains = async () => {
     assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '81.8 tok/s');
-    assert.match(await page.locator('.dashboard-usage-percent').innerText(), /1\.8/);
+    assert.match(await contextPanel.locator('.overview-context-pct').innerText(), /1\.8/);
     assert.match(await compactQuota(), /40%/);
     assert.match(await compactQuota(), /20%/);
   };
@@ -93,7 +98,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   await page.evaluate(() => (window as any).setHidden(false));
   await pending(); await retains();
   await page.evaluate(() => (window as any).fail('dashboard.get'));
-  await page.waitForFunction(() => document.querySelector('.dashboard-usage-percent')?.getAttribute('data-stale') === 'true');
+  await page.waitForFunction(() => (window as any).pending.every((item: any) => item.done));
   await retains();
 
   await page.evaluate(() => (window as any).setOnScreen(false));
@@ -104,13 +109,13 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
     context: { ...snapshot.context, quality: 'unavailable', used_tokens: null, window_tokens: null, used_percent: null, reason: 'compacting' },
     speed: { ...snapshot.speed, quality: 'unavailable', tokens_per_second: null, phase: 'idle' },
     quota: { ...snapshot.quota, status: 'unavailable', windows: [{ id: 'day', unit: 'percent', used_percent: null }], reason: 'read_failed' } });
-  await page.waitForFunction(() => document.querySelector('.dashboard-usage-percent')?.textContent === '压缩中');
+  await contextPanel.getByText('正在压缩上下文').waitFor();
   assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '81.8 tok/s');
   assert.match(await compactQuota(), /40%/);
   assert.match(await compactQuota(), /20%/);
   await page.locator('.dashboard-usage').click();
-  assert.match(await page.locator('section[aria-label="当前上下文"]').innerText(), /正在压缩上下文/);
-  assert.doesNotMatch(await page.locator('section[aria-label="当前上下文"]').innerText(), /18\.4K|1\.8%/);
+  assert.equal(await page.locator('section[aria-label="当前上下文"]').count(), 0, 'context is not repeated in the usage popover');
+  assert.doesNotMatch(await contextPanel.innerText(), /18\.4K|1\.8%/);
   const rateLimited = { ...snapshot, quota: { ...snapshot.quota, status: 'error', reason: 'rate_limited',
     retry_after: new Date(Date.now() + 120000).toISOString(), stale: true } };
   await pending(); await reply(rateLimited);
@@ -163,7 +168,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   await pending();
   assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '90 tok/s');
   assert.match(await compactQuota(), /50%/);
-  assert.equal(await page.locator('.dashboard-usage-percent').getAttribute('data-stale'), 'true');
+  assert.equal(await page.locator('.dashboard-usage-speed').getAttribute('data-stale'), 'true');
 
   await page.evaluate(() => (window as any).scope('another-chat'));
   await page.waitForFunction(() => (window as any).pending.some((item: any) => !item.done && item.params.conversation_id === 'another-chat'));
@@ -243,7 +248,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
     await page.waitForFunction(() => !document.querySelector('.dashboard-usage-quota'));
     assert.equal(await quotaPanel.count(), 0, reason + ' hides only the unsupported quota section');
     assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '81.8 tok/s');
-    assert.match(await page.locator('.dashboard-usage-percent').innerText(), /1\.8/);
+    assert.match(await contextPanel.locator('.overview-context-pct').innerText(), /1\.8/);
     assert.equal(await page.locator('.dashboard-usage-panel').count(), 1);
   }
   assert.deepEqual(errors, []);

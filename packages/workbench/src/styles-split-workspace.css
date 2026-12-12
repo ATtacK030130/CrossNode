@@ -142,7 +142,8 @@
   border-radius: var(--split-radius);
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--line);
-  overflow: hidden;
+  /* Visible so the resize handle can sit in the gap; .task-browser-panel clips its own content. */
+  overflow: visible;
   opacity: 1;
   transform: translate3d(0, 0, 0);
   visibility: visible;
@@ -191,9 +192,37 @@
   background: var(--paper);
 }
 
+/* Dock resize handle: same gutter grip as the pane resizers, centred in the gap left of the
+   drawer instead of a full-height accent line on the drawer's own edge. */
 .split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer {
-  left: 0;
-  width: 8px;
+  left: calc(var(--split-gap) / -2);
+  width: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer:focus-visible {
+  outline: none;
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer::after {
+  top: 50%;
+  bottom: auto;
+  left: 50%;
+  width: 4px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border-radius: 99px;
+  background: var(--ink-3);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer:hover::after,
+.split-workspace-shell[data-split='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer:focus-visible::after,
+.split-workspace-shell[data-split='1'][data-dock-resizing='1'] .split-dock-host > .task-browser-dock[data-hosted='split'][data-mode='embedded'] .task-browser-resizer::after {
+  background: var(--ink-3);
+  opacity: 0.55;
 }
 
 @media (prefers-reduced-motion: reduce) {

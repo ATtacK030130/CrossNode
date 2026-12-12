@@ -42,6 +42,7 @@ import {
   type SelectionQuoteCapture,
 } from './lib-quote.ts';
 import { Icon } from './ui-icons.tsx';
+import { directoryBaseName, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { pixelMascotUrl } from './ui-pixel-mascot.tsx';
 import { providerLabel } from './lib-labels.ts';
 import { parseSentSlashCommand, type SentSlashCommandInfo } from './lib-composer-slash.ts';
@@ -1785,10 +1786,44 @@ export function UserMentionChip({ mention, tip }: { mention: SentMentionInfo; ti
 }
 
 /**
+ * A sent user message: its text (see `UserQuotedMessageBody`) followed by the folders it
+ * referenced by path, shown as chips rather than the tagged block the Agent reads.
+ */
+export function UserQuotedMessage(props: {
+  text: string;
+  provider?: string;
+  slashCommands?: readonly SentSlashCommandInfo[];
+  mentions?: readonly SentMentionInfo[];
+}) {
+  const { text, paths } = splitDirectoryRefs(props.text);
+  if (!paths.length) return <UserQuotedMessageBody {...props} />;
+  return (
+    <>
+      {text ? <UserQuotedMessageBody {...props} text={text} /> : null}
+      <UserDirectoryRefs paths={paths} />
+    </>
+  );
+}
+
+export function UserDirectoryRefs({ paths }: { paths: readonly string[] }) {
+  useLocale();
+  return (
+    <span className="msg-user-dirs" role="list" aria-label={tr('引用的文件夹', 'Referenced folders')}>
+      {paths.map((value) => (
+        <span key={value} role="listitem" className="msg-user-dir" title={value}>
+          <Icon name="folder" size={13} />
+          <b>{directoryBaseName(value)}</b>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
  * Renders leading slash commands, `@Agent` Swarm mention capsules, and quoted blocks inside a sent
  * user message bubble in their exact narrative order.
  */
-export function UserQuotedMessage({
+function UserQuotedMessageBody({
   text,
   provider,
   slashCommands,

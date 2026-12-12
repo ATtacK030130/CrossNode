@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { resumeAcpSession } from './acp-session-resume.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import type { UserQuestion } from '../../contracts/src/user-input.ts';
+import { readBoundedRegularText } from './bounded-regular-text.ts';
 import { MinimaxDashboardCollector } from './dashboard-minimax.ts';
 import type { AgentImageInput } from './image-input.ts';
 import {
@@ -15,6 +18,16 @@ import {
 } from './image-input.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 import { classifyMinimaxRpcError, classifyMinimaxText } from './minimax-diagnostics.ts';
+import {
+  expandMinimaxCmdPath,
+  LAUNCHER_TEXT_LIMIT,
+  MINIMAX_CLI_ENTRY,
+  minimaxCmdInvocation,
+  minimaxCurrentScriptForPosixRelease,
+  minimaxLauncherNodeForScript,
+  minimaxScriptForPosixShim,
+  RELEASE_VERSION_PATTERN,
+} from './minimax-launcher.ts';
 import type { NativeApprovalHandler } from './native-controls.ts';
 import type { NativeForkSpec } from './native-fork.ts';
 import type { MinimaxNativeMetadata } from './native-metadata.ts';
@@ -27,8 +40,16 @@ import {
   type NativeInterjectionResult,
 } from './native-interjection.ts';
 import { nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
+import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import { terminateOwned } from './owned-process.ts';
-import type { SwarmRuntimeControls } from './swarm-controls.ts';
+import { SUBAGENT_POLICY_OFF_DENY_REASON } from './subagent-policy.ts';
+import {
+  SWARM_UNATTENDED_DENY_MESSAGE,
+  isNativeInteractivePromptTool,
+  isNativeSubagentTool,
+  isNativeSwarmOrchestrationTool,
+  type SwarmRuntimeControls,
+} from './swarm-controls.ts';
 
 type ObjectValue = Record<string, unknown>;
 const record = (value: unknown): value is ObjectValue =>
@@ -47,7 +68,6 @@ const safeLabel = (value: unknown): string | null =>
 
 const BLOCKED_EXECUTABLE_ARG_PATTERN =
   /^--(?:dangerously-skip-permissions|permission-mode|yolo|allow-dangerously-skip-permissions)(?:=|$)/i;
-const RELEASE_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
 // mcode replays image attachments up to 10 MiB as inline base64 during session/load (~13.3 MiB per image).
 const DEFAULT_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const STDERR_DIAGNOSTIC_LIMIT = 16 * 1024;
@@ -232,7 +252,19 @@ export async function readMinimaxSessionTitle(
   }
 }
 
-async function findExecutableOnPath(
+/** PATH lookup must skip same-named files the shell could not execute (POSIX `X_OK`). */
+async function isExecutableFile(filePath: string): Promise<boolean> {
+  if (!(await isExistingFile(filePath))) return false;
+  if (process.platform === 'win32') return true;
+  try {
+    await fs.access(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findExecutableOnPath(
   name: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
@@ -257,7 +289,7 @@ async function findExecutableOnPath(
         ext && name.toLowerCase().endsWith(ext.toLowerCase())
           ? path.join(dir, name)
           : path.join(dir, name + ext);
-      if (await isExistingFile(candidate)) {
+      if (await isExecutableFile(candidate)) {
         return candidate;
       }
     }
@@ -265,27 +297,11 @@ async function findExecutableOnPath(
   return null;
 }
 
-function expandCmdDp0(raw: string, cmdDir: string): string {
-  const dirWithSep = cmdDir.endsWith(path.sep) ? cmdDir : cmdDir + path.sep;
-  const expanded = raw
-    .replace(/%~dp0/gi, dirWithSep)
-    .replace(/%dp0%/gi, cmdDir)
-    .replace(/%CD%/gi, cmdDir)
-    .replace(/\\/g, path.sep);
-  return path.resolve(expanded);
-}
-
 async function parseMinimaxLauncherCmd(
   launcherPath: string,
 ): Promise<{ nodePath: string | null; cliPath: string } | null> {
-  let content: string;
-  try {
-    const stat = await fs.stat(launcherPath);
-    if (!stat.isFile() || stat.size > 65536) return null;
-    content = await fs.readFile(launcherPath, 'utf8');
-  } catch {
-    return null;
-  }
+  const content = await readBoundedRegularText(launcherPath, LAUNCHER_TEXT_LIMIT).catch(() => null);
+  if (!content) return null;
   const launcherDir = path.dirname(launcherPath);
   const lines = content.split(/\r?\n/);
   for (const rawLine of lines) {
@@ -294,26 +310,22 @@ async function parseMinimaxLauncherCmd(
       continue;
     }
     // Match `"C:\Program Files\nodejs\node.exe" "%~dp0node_modules\@minimax-ai\code\cli.js" %*`
-    const quotedMatch = /^"([^"]+)"\s+"([^"]+\.(?:js|mjs|cjs))"/i.exec(line);
-    if (quotedMatch) {
-      const candidateNode = expandCmdDp0(quotedMatch[1]!, launcherDir);
-      const candidateCli = expandCmdDp0(quotedMatch[2]!, launcherDir);
-      if (await isExistingFile(candidateCli)) {
-        const nodePath = (await isExistingFile(candidateNode)) ? candidateNode : null;
-        return { nodePath, cliPath: candidateCli };
-      }
+    const invocation = minimaxCmdInvocation(line, launcherDir);
+    if (invocation && (await isExistingFile(invocation.cliPath))) {
+      const nodePath = (await isExistingFile(invocation.nodePath)) ? invocation.nodePath : null;
+      return { nodePath, cliPath: invocation.cliPath };
     }
     // Match generic npm/pnpm `.cmd` shim referencing a `.js`/`.mjs`/`.cjs` entry via `%~dp0` / `%dp0%`
     const shimMatch = /"([^"]*(?:%~dp0|%dp0%)[^"]+\.(?:js|mjs|cjs))"/i.exec(line);
     if (shimMatch) {
-      const candidateCli = expandCmdDp0(shimMatch[1]!, launcherDir);
+      const candidateCli = expandMinimaxCmdPath(shimMatch[1]!, launcherDir);
       if (await isExistingFile(candidateCli)) {
         return { nodePath: null, cliPath: candidateCli };
       }
     }
   }
   // Fallback: standard release layout next to launcher
-  const fallbackCli = path.join(launcherDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+  const fallbackCli = path.join(launcherDir, MINIMAX_CLI_ENTRY);
   if (await isExistingFile(fallbackCli)) {
     return { nodePath: null, cliPath: fallbackCli };
   }
@@ -321,6 +333,19 @@ async function parseMinimaxLauncherCmd(
 }
 
 async function resolveMinimaxBundledNodeForScript(scriptPath: string): Promise<string | null> {
+  if (process.platform !== 'win32') {
+    const posixNode = await minimaxLauncherNodeForScript(scriptPath, process.platform);
+    if (
+      posixNode &&
+      (await isExistingFile(posixNode)) &&
+      (await fs.access(posixNode, constants.X_OK).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      return posixNode;
+    }
+  }
   const normalized = scriptPath.replace(/\\/g, '/');
   if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) {
     return null;
@@ -352,7 +377,7 @@ export async function resolveMinimaxLaunchExecutable(
   }
 
   const candidatePath =
-    process.platform === 'win32' || /\.(?:cmd|bat)$/i.test(trimmed)
+    process.platform === 'win32' || /\.(?:cmd|bat)$/i.test(trimmed) || trimmed === 'mcode'
       ? await findExecutableOnPath(trimmed)
       : null;
   const resolvedPath = candidatePath ?? trimmed;
@@ -362,8 +387,8 @@ export async function resolveMinimaxLaunchExecutable(
     const currentFile = path.join(cmdDir, 'current');
     if (await isExistingFile(currentFile)) {
       try {
-        const releaseVersion = (await fs.readFile(currentFile, 'utf8')).trim();
-        if (RELEASE_VERSION_PATTERN.test(releaseVersion)) {
+        const releaseVersion = (await readBoundedRegularText(currentFile, 256))?.trim();
+        if (releaseVersion && RELEASE_VERSION_PATTERN.test(releaseVersion)) {
           const releaseDir = path.join(cmdDir, 'releases', releaseVersion);
           const launcherCmd = path.join(releaseDir, '.mcode-launcher.cmd');
           const parsed = await parseMinimaxLauncherCmd(launcherCmd);
@@ -373,7 +398,7 @@ export async function resolveMinimaxLaunchExecutable(
               executableArgs: [parsed.cliPath, ...baseArgs],
             };
           }
-          const directCli = path.join(releaseDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+          const directCli = path.join(releaseDir, MINIMAX_CLI_ENTRY);
           if (await isExistingFile(directCli)) {
             return {
               executable: process.execPath,
@@ -394,7 +419,7 @@ export async function resolveMinimaxLaunchExecutable(
       };
     }
 
-    const siblingCli = path.join(cmdDir, 'node_modules', '@minimax-ai', 'code', 'cli.js');
+    const siblingCli = path.join(cmdDir, MINIMAX_CLI_ENTRY);
     if (await isExistingFile(siblingCli)) {
       return {
         executable: process.execPath,
@@ -403,27 +428,66 @@ export async function resolveMinimaxLaunchExecutable(
     }
   }
 
-  if (process.platform === 'win32' && /\.(?:js|mjs|cjs)$/i.test(resolvedPath)) {
-    const bundledNode = await resolveMinimaxBundledNodeForScript(resolvedPath);
-    return {
-      executable: bundledNode ?? process.execPath,
-      executableArgs: [resolvedPath, ...baseArgs],
-    };
+  if (process.platform !== 'win32') {
+    const realShim = await fs.realpath(resolvedPath).catch(() => resolvedPath);
+    if (path.basename(realShim) === 'mcode') {
+      const currentCli = await minimaxScriptForPosixShim(realShim, (candidate, limit) =>
+        readBoundedRegularText(candidate, limit).catch(() => null),
+      );
+      if (currentCli && (await isExistingFile(currentCli))) {
+        const bundledNode = await resolveMinimaxBundledNodeForScript(currentCli);
+        return {
+          executable: bundledNode ?? process.execPath,
+          executableArgs: [currentCli, ...baseArgs],
+        };
+      }
+    }
+  }
+
+  const resolveActivePosixScript = async (scriptPath: string) => {
+    if (process.platform === 'win32') return scriptPath;
+    const currentCli = await minimaxCurrentScriptForPosixRelease(scriptPath);
+    return currentCli && (await isExistingFile(currentCli)) ? currentCli : scriptPath;
+  };
+
+  const directScript = /\.(?:js|mjs|cjs)$/i.test(resolvedPath);
+  if (directScript) {
+    const activeScript = await resolveActivePosixScript(resolvedPath);
+    const bundledNode = await resolveMinimaxBundledNodeForScript(activeScript);
+    if (bundledNode) {
+      return {
+        executable: bundledNode,
+        executableArgs: [activeScript, ...baseArgs],
+      };
+    }
+    if (process.platform === 'win32' || activeScript !== resolvedPath) {
+      return {
+        executable: process.execPath,
+        executableArgs: [activeScript, ...baseArgs],
+      };
+    }
   }
 
   // When a saved/discovered profile pairs Crossnode's Node runtime with a managed
-  // MiniMax release `cli.js`, prefer the release's own bundled Node binary from
-  // `.mcode-launcher.cmd` so native addons (e.g. `better_sqlite3.node`) match ABI.
+  // MiniMax release `cli.js`, follow POSIX `current` updates and prefer the release's
+  // pinned Node binary so native addons (e.g. `better_sqlite3.node`) match ABI.
   if (
     baseArgs.length > 0 &&
     /\.(?:js|mjs|cjs)$/i.test(baseArgs[0]!) &&
     (resolvedPath === process.execPath || /^(?:node|nodejs)(?:\.exe)?$/i.test(path.basename(resolvedPath)))
   ) {
-    const bundledNode = await resolveMinimaxBundledNodeForScript(baseArgs[0]!);
+    const activeScript = await resolveActivePosixScript(baseArgs[0]!);
+    const bundledNode = await resolveMinimaxBundledNodeForScript(activeScript);
     if (bundledNode) {
       return {
         executable: bundledNode,
-        executableArgs: baseArgs,
+        executableArgs: [activeScript, ...baseArgs.slice(1)],
+      };
+    }
+    if (activeScript !== baseArgs[0]) {
+      return {
+        executable: (await isExistingFile(resolvedPath)) ? resolvedPath : process.execPath,
+        executableArgs: [activeScript, ...baseArgs.slice(1)],
       };
     }
   }
@@ -515,6 +579,104 @@ function isBridgeToolName(value: unknown, bridgePrefixes: string[]): value is st
   });
 }
 
+export interface MinimaxPermissionGateInput {
+  toolName: string | null | undefined;
+  isBridge: boolean;
+  activePermission: string;
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
+  swarm?: SwarmRuntimeControls;
+}
+
+export type MinimaxPermissionGateDecision =
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | {
+      action: 'deny';
+      reason:
+        | 'READ_ONLY'
+        | 'SWARM_NATIVE_ORCHESTRATION_DENIED'
+        | 'SUBAGENT_POLICY_OFF'
+        | 'SWARM_UNATTENDED';
+      message: string;
+    }
+  | { action: 'delegate' };
+
+/**
+ * Pure permission gate for MiniMax ACP `session/request_permission` requests.
+ * Priority order:
+ *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
+ *   2. `read_only` / `crossnode_read_only` -> deny (`READ_ONLY`) with MCP redirect
+ *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
+ *   4. `subagentPolicy === 'off'` or Swarm worker + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
+ *   5. `full_access` -> allow (`FULL_ACCESS`) — checked BEFORE `swarm.unattended`
+ *   6. `swarm.unattended` without `full_access` -> fail-closed deny (`SWARM_UNATTENDED`) with MCP redirect
+ *   7. Otherwise -> delegate to Crossnode's `nativeApproval` handler
+ */
+export function evaluateMinimaxPermissionGate(
+  input: MinimaxPermissionGateInput,
+): MinimaxPermissionGateDecision {
+  if (input.isBridge) {
+    return { action: 'allow', reason: 'CROSSNODE_BRIDGE' };
+  }
+
+  const toolLabel = input.toolName?.trim() || 'minimax_tool';
+
+  if (input.activePermission === 'read_only' || input.activePermission === 'crossnode_read_only') {
+    return {
+      action: 'deny',
+      reason: 'READ_ONLY',
+      message: formatNativeToolRedirectMessage(
+        toolLabel,
+        'Read-only mode disables native MiniMax tools; use Crossnode MCP tools instead.',
+      ),
+    };
+  }
+
+  if (input.swarm) {
+    if (isNativeSwarmOrchestrationTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: formatNativeToolRedirectMessage(
+          toolLabel,
+          `Native MiniMax orchestration tool "${toolLabel}" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.`,
+        ),
+      };
+    }
+    if (input.swarm.unattended && isNativeInteractivePromptTool(input.toolName)) {
+      return {
+        action: 'deny',
+        reason: 'SWARM_NATIVE_ORCHESTRATION_DENIED',
+        message: SWARM_UNATTENDED_DENY_MESSAGE,
+      };
+    }
+  }
+
+  if (
+    (input.subagentPolicy === 'off' || input.swarm?.role === 'worker') &&
+    isNativeSubagentTool(input.toolName)
+  ) {
+    return {
+      action: 'deny',
+      reason: 'SUBAGENT_POLICY_OFF',
+      message: SUBAGENT_POLICY_OFF_DENY_REASON,
+    };
+  }
+
+  if (input.activePermission === 'full_access') {
+    return { action: 'allow', reason: 'FULL_ACCESS' };
+  }
+
+  if (input.swarm?.unattended) {
+    return {
+      action: 'deny',
+      reason: 'SWARM_UNATTENDED',
+      message: formatNativeToolRedirectMessage(toolLabel, SWARM_UNATTENDED_DENY_MESSAGE),
+    };
+  }
+
+  return { action: 'delegate' };
+}
+
 function validateMinimaxExecutableArgs(executableArgs?: string[]): void {
   if (
     (executableArgs ?? []).some((arg) => BLOCKED_EXECUTABLE_ARG_PATTERN.test(arg))
@@ -586,6 +748,7 @@ async function startMinimaxProcess(
   });
 
   let maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+  let currentSubagentPolicy = options.subagentPolicy;
   const pending = new Map<
     number,
     {
@@ -932,11 +1095,12 @@ async function startMinimaxProcess(
     const name = validId(toolCall.name) ? toolCall.name : (announced ?? null);
     const tool = safeLabel(name) ?? safeLabel(toolCall.title);
     const denyOpt = findPermissionOption(offeredOptions, 'deny', 'reject_once');
-    const deny = (reason: string) => {
+    const deny = (reason: string, message?: string) => {
       turn.blockedTools.push(tool ?? toolCallId);
       lifecycle('native_permission_blocked', {
         toolCallId,
         reason,
+        ...(message ? { message } : {}),
         tool,
         kind: safeLabel(toolCall.kind),
         offered,
@@ -949,17 +1113,29 @@ async function startMinimaxProcess(
       }
     };
 
-    // Branch 2: Crossnode MCP bridge tools are always allowed here because Crossnode's
-    // RuntimeBridgeGate owns the authoritative permission check for every bridge call.
     const isBridge =
       isBridgeToolName(name, bridgePrefixes) &&
       (announced === undefined || announced === name);
-    if (isBridge) {
+    const activePermission =
+      turn.options.nativeControls?.permission_mode ??
+      options.nativeControls?.permission_mode ??
+      'default';
+    const activeSubagentPolicy = turn.options.subagentPolicy ?? currentSubagentPolicy;
+
+    const gate = evaluateMinimaxPermissionGate({
+      toolName: name ?? tool,
+      isBridge,
+      activePermission,
+      subagentPolicy: activeSubagentPolicy,
+      swarm: options.swarm,
+    });
+
+    if (gate.action === 'allow') {
       const allowOnce = findPermissionOption(offeredOptions, 'allow-once', 'allow_once');
       if (allowOnce && validId(allowOnce.optionId)) {
         lifecycle('native_permission_allowed', {
           toolCallId,
-          reason: 'CROSSNODE_BRIDGE',
+          reason: gate.reason,
           tool,
           offered,
           decision: allowOnce.optionId,
@@ -971,17 +1147,12 @@ async function startMinimaxProcess(
       return;
     }
 
-    // Branch 3: `read_only` denies all non-bridge native tools unconditionally.
-    const activePermission =
-      turn.options.nativeControls?.permission_mode ??
-      options.nativeControls?.permission_mode ??
-      'default';
-    if (activePermission === 'read_only') {
-      deny('READ_ONLY');
+    if (gate.action === 'deny') {
+      deny(gate.reason, gate.message);
       return;
     }
 
-    // Branch 4: Delegate non-bridge tool permission to Crossnode's native approval handler.
+    // Delegate non-bridge tool permission to Crossnode's native approval handler.
     const approvalHandler = turn.options.nativeApproval ?? options.nativeApproval;
     if (!approvalHandler) {
       deny('NO_APPROVAL_HANDLER');
@@ -1280,6 +1451,9 @@ async function startMinimaxProcess(
         if (thoughtOption.currentValue !== settings.reasoningEffort) {
           await applyConfigOption(thoughtOption, settings.reasoningEffort);
         }
+      }
+      if (settings.subagentPolicy !== undefined) {
+        currentSubagentPolicy = settings.subagentPolicy;
       }
       return true;
     } finally {
@@ -1967,6 +2141,7 @@ async function startMinimaxProcess(
     parked = false;
     initializing = true;
     options = turnOptions;
+    currentSubagentPolicy = turnOptions.subagentPolicy;
     maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
     dashboard?.close();
     dashboard = createDashboard();
@@ -1996,12 +2171,6 @@ async function startMinimaxProcess(
       const sessionCapabilities = record(agentCapabilities.sessionCapabilities)
         ? agentCapabilities.sessionCapabilities
         : {};
-      if (options.resume && agentCapabilities.loadSession !== true) {
-        throw makeError(
-          'NATIVE_RESUME_UNAVAILABLE',
-          'MiniMax did not advertise exact-session loading.',
-        );
-      }
       if (options.fork && !record(sessionCapabilities.fork)) {
         throw makeError('NATIVE_FORK_UNAVAILABLE', 'MiniMax did not advertise ACP session/fork.');
       }
@@ -2012,18 +2181,11 @@ async function startMinimaxProcess(
         if (replaying) options.progress?.('restoring_session');
         else if (options.fork) options.progress?.('forking_session');
         try {
-          return await request(
-            options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
-            {
-              ...(options.fork
-                ? { sessionId: options.fork.source_native_session_id }
-                : options.resume
-                  ? { sessionId: options.resume }
-                  : {}),
-              cwd: options.cwd,
-              mcpServers,
-            },
-          );
+          const params = { cwd: options.cwd, mcpServers };
+          if (options.fork) return await request('session/fork', { ...params, sessionId: options.fork.source_native_session_id });
+          if (options.resume)
+            return await resumeAcpSession(agentCapabilities, { ...params, sessionId: options.resume }, request, activateSignal);
+          return await request('session/new', params);
         } finally {
           replaying = false;
         }
