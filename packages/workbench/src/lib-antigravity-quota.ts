@@ -83,25 +83,21 @@ export function orderAntigravityGroups(
 }
 
 /**
- * Compact bar segments for Antigravity: always keep the currently active model family's
- * 5-hour + weekly pair when the active model maps to a family; only fall back to another
- * exhausted/limited family when no active model family is known.
+ * Compact bar segments for Antigravity: prefer the current model family's
+ * 5-hour + weekly pair (falling back to any exhausted/limited family first).
  */
 export function antigravityCompactQuotaSegments(
   windows: readonly QuotaWindow[],
   model: string | null | undefined,
   now = Date.now(),
 ) {
-  const groups = antigravityQuotaGroups(windows);
-  const matchedCurrent = currentAntigravityGroup(groups, model);
-  const ordered = orderAntigravityGroups(groups, model);
+  const ordered = orderAntigravityGroups(antigravityQuotaGroups(windows), model);
   if (!ordered.length) return quotaCompactSegments(windows, now);
   const current = ordered[0]!;
   const isUrgent = (view: QuotaRatioView) =>
     !quotaResetPending(view, now) && (view.limited || view.usedPercent >= 100);
-  const target = matchedCurrent
-    ? matchedCurrent
-    : current.views.some(isUrgent)
+  const target =
+    current.views.some(isUrgent)
       ? current
       : (ordered.find((group) => group.views.some(isUrgent)) ?? current);
   const picked: QuotaRatioView[] = [];

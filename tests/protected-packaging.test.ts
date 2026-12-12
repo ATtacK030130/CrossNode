@@ -25,7 +25,6 @@ import { obfuscateJs } from '../scripts/protected-obfuscate.ts';
 import { compileProtectedEntryBytecode } from '../scripts/protected-bytecode.ts';
 import { generateProtectedBootLoaderSource } from '../scripts/cn-boot-template.ts';
 import {
-  collectProtectedRemoteEntries,
   formatPackKeyFile,
   sourceRoot,
   writeRuntimeManifest,
@@ -39,38 +38,6 @@ import { BetaActivationGate } from '../packages/workbench/beta-activation-gate.t
 import { createActivationServer } from '../services/beta-activation-server/server.mjs';
 
 const execFileAsync = promisify(execFile);
-
-test('DSH desktop reader is available to protected runners and the workbench host', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-pack-'));
-  const archives: ProtectedArchive[] = [];
-  t.after(async () => {
-    await Promise.all(archives.map((archive) => archive.close()));
-    await fs.rm(root, { recursive: true, force: true });
-  });
-  const remote = path.join(root, 'remote');
-  await fs.mkdir(remote);
-  const reader = 'crossnode-dsh-desktop.mjs';
-  await fs.writeFile(path.join(remote, reader), 'desktop reader');
-  await fs.writeFile(path.join(remote, 'crossnode-dsh-session.mjs'), 'host bundle');
-  const pack = path.join(root, 'app.cnpack');
-  const { keys } = await buildProtectedPack(pack, {
-    masterKey: randomBytes(32),
-    salt: randomBytes(32),
-    version: '0.2.1',
-    nodeVersion: process.versions.node,
-    platform: 'darwin-arm64',
-    buildId: 'dsh-desktop-test',
-    entries: await collectProtectedRemoteEntries(remote),
-  });
-  const runner = await ProtectedArchive.open(pack, { index: keys.index, runners: keys.runners });
-  archives.push(runner);
-  assert.equal(await runner.readText('remote/' + reader), 'desktop reader');
-  await assert.rejects(runner.readText('remote/crossnode-dsh-session.mjs'), /domain|host/i);
-  const host = await ProtectedArchive.open(pack, keys);
-  archives.push(host);
-  assert.equal(await host.readText('remote/' + reader), 'desktop reader');
-  assert.equal(await host.readText('remote/crossnode-dsh-session.mjs'), 'host bundle');
-});
 
 test('CNPK v1 archive hides filenames & contents, enforces domain isolation, streams ranges, and detects tampering', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-cnpk-'));

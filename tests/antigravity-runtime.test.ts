@@ -26,10 +26,8 @@ const configOptions=[option('model','model',['model-a','model-b']),option('thoug
 const rl=createInterface({input:process.stdin});
 rl.on('close',()=>{if(scenario==='degraded-network-buffered'){const logDir=process.env.ACP_LOG_DIR;if(logDir){fs.mkdirSync(logDir,{recursive:true});fs.writeFileSync(logDir+'/acp-server-test-'+process.pid+'.log','E1122 23:57:23.535 264 errorreport.go:282] Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n');}}});
 rl.on('line',line=>{let f=JSON.parse(line);fs.appendFileSync(process.env.ACP_LOG,JSON.stringify(f)+'\\n');
-if(f.method==='initialize'){send({id:f.id,result:{protocolVersion:scenario==='bad-version'?2:1,agentInfo:{name:scenario==='other-agent'?'Different ACP Agent':'Antigravity ACP Server',version:scenario==='unverified-version'?'1.3.2':scenario==='legacy-version'?'1.4.12':scenario==='future-version'?'1.6.0':'1.5.4'},agentCapabilities:{loadSession:scenario!=='no-load',sessionCapabilities:scenario.startsWith('fast-resume')?{resume:{}}:{},promptCapabilities:{image:scenario!=='no-image'}}}});return;}
-if(f.method==='session/resume'&&scenario==='fast-resume-unavailable'){send({id:f.id,error:{code:-32601,message:'method not found'}});return;}
-if(f.method==='session/resume'&&scenario==='fast-resume-rejected'){send({id:f.id,error:{code:-32602,message:'invalid'}});return;}
-if(f.method==='session/new'||f.method==='session/load'||f.method==='session/resume'){
+if(f.method==='initialize'){send({id:f.id,result:{protocolVersion:scenario==='bad-version'?2:1,agentInfo:{name:scenario==='other-agent'?'Different ACP Agent':'Antigravity ACP Server',version:scenario==='unverified-version'?'1.3.2':scenario==='legacy-version'?'1.4.12':scenario==='future-version'?'1.6.0':'1.5.4'},agentCapabilities:{loadSession:scenario!=='no-load',promptCapabilities:{image:scenario!=='no-image'}}}});return;}
+if(f.method==='session/new'||f.method==='session/load'){
 if(scenario==='auth'){send({id:f.id,error:{code:-32000,message:'Authentication required token must never leak'}});return;}
 if(scenario==='degraded-network'||scenario==='degraded-network-buffered'||scenario==='degraded-unknown'){if(scenario==='degraded-network'){const logDir=process.env.ACP_LOG_DIR;if(logDir){fs.mkdirSync(logDir,{recursive:true});fs.writeFileSync(logDir+'/acp-server-test-'+process.pid+'.log','E1122 18:57:05.398 66 errorreport.go:282] Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n');}}
 send({id:f.id,result:{sessionId,modes:{currentModeId:'default',availableModes:[{id:'default'},{id:'plan'}]},configOptions:[option('mode','mode',['default','plan'])]}});return;}
@@ -178,23 +176,6 @@ test('ACP session_info_update becomes a native title, including one generated af
 test('ACP accepts the verified 1.4.x server line', async t => {
   const f = await fixture(t, 'legacy-version'), runtime = await f.create();
   assert.equal(runtime.sessionId, 'isolated-native');
-});
-
-for (const unavailable of [false,true]) test('ACP exact resume negotiates history without replay, unsupported='+unavailable, async t=>{
-  const f=await fixture(t,unavailable?'fast-resume-unavailable':'fast-resume',{resume:'isolated-native'});
-  const agent=await f.create();
-  assert.equal((await agent.prompt(input())).status,'completed');
-  const messages=(await f.wire()).filter(e=>['session/resume','session/prompt','session/load','session/new'].includes(e.method));
-  assert.deepEqual(messages.map(m=>m.method),['session/resume',...(unavailable?['session/load']:[]),'session/prompt']);
-  assert.equal(messages[0].params.sessionId,'isolated-native');
-  assert.equal(messages[0].params.cwd,f.directory);
-  assert.ok(Array.isArray(messages[0].params.mcpServers));
-  if(unavailable)assert.deepEqual(messages[0].params,messages[1].params);
-});
-test('rejected resume does not create or reload another thread',async t=>{
-  const f=await fixture(t,'fast-resume-rejected',{resume:'isolated-native'});
-  await assert.rejects(f.create());
-  assert.deepEqual((await f.wire()).map(m=>m.method),['initialize','session/resume']);
 });
 
 test('ACP exact load labels startup replay and never includes it in a new turn', async t => {

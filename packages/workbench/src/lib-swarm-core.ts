@@ -5,7 +5,6 @@ export interface SwarmSlotInput {
   provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok';
   node_id: string;
   model: string | null;
-  model_provider?: string | null;
   reasoning_effort: string | null;
   max_instances: number;
   display_label: string;
@@ -52,7 +51,6 @@ type SlotProfile = {
   node_id: string;
   archived_at?: string | null;
   model?: string | null;
-  model_provider?: string | null;
   reasoning_effort?: string | null;
 };
 
@@ -65,7 +63,6 @@ export function swarmSlotCandidates<P extends SlotProfile>(profiles: readonly P[
 export interface SwarmMentionOverride {
   profileId: string;
   model?: string | null;
-  modelProvider?: string | null;
   effort?: string | null;
 }
 
@@ -85,57 +82,52 @@ export function extractSwarmSlots<P extends SlotProfile>(
   const slots: SwarmSlotInput[] = [];
   const mentioned: P[] = [];
   const mentionedIds = new Set<string>();
-  const slotKeys = new Set<string>();
+  const seenSlotKeys = new Set<string>();
   let rest = text;
-
-  const addSlot = (slot: SwarmSlotInput) => {
-    const key = JSON.stringify([
-      slot.agent_profile_id,
-      slot.model,
-      slot.model_provider ?? null,
-      slot.reasoning_effort,
-    ]);
-    if (slotKeys.has(key)) return;
-    slotKeys.add(key);
-    slots.push(slot);
-  };
 
   for (const mention of mentions) {
     const profile = byId.get(mention.profileId);
     if (!profile) continue;
     const slot = swarmSlotFromProfile(profile, {
       model: mention.model,
-      modelProvider: mention.modelProvider,
       effort: mention.effort,
     });
-    addSlot(slot);
+    const slotKey = `${slot.agent_profile_id}|${slot.model ?? ''}|${slot.reasoning_effort ?? ''}`;
+    if (!seenSlotKeys.has(slotKey)) {
+      seenSlotKeys.add(slotKey);
+      slots.push(slot);
+    }
     if (!mentionedIds.has(profile.id)) {
       mentionedIds.add(profile.id);
       mentioned.push(profile);
     }
-    // Strip one `@Name` per structured mention so plain text can authorize the default separately.
-    const singlePattern = new RegExp(
+    // Strip matched `@Name` occurrences so plain-text fallback does not add a duplicate default slot.
+    const pattern = new RegExp(
       '(^|[^A-Za-z0-9._%+-])[@＠]' + escapeRegExp(profile.name) + '(?![A-Za-z0-9_-])',
-      'u',
+      'gu',
     );
-    rest = rest.replace(singlePattern, '$1');
+    rest = rest.replace(pattern, '$1');
   }
 
   // Longer names first so "@Claude Code Max" never also matches "@Claude Code".
   const ordered = [...candidates].sort((a, b) => b.name.length - a.name.length);
   for (const profile of ordered) {
-    const globalPattern = new RegExp(
+    const pattern = new RegExp(
       '(^|[^A-Za-z0-9._%+-])[@＠]' + escapeRegExp(profile.name) + '(?![A-Za-z0-9_-])',
-      'gu',
+      'u',
     );
-    const next = rest.replace(globalPattern, '$1');
-    if (next === rest) continue;
+    if (!pattern.test(rest)) continue;
     if (!mentionedIds.has(profile.id)) {
       mentionedIds.add(profile.id);
       mentioned.push(profile);
     }
-    addSlot(swarmSlotFromProfile(profile));
-    rest = next;
+    const slot = swarmSlotFromProfile(profile);
+    const slotKey = `${slot.agent_profile_id}|${slot.model ?? ''}|${slot.reasoning_effort ?? ''}`;
+    if (!seenSlotKeys.has(slotKey)) {
+      seenSlotKeys.add(slotKey);
+      slots.push(slot);
+    }
+    rest = rest.replace(new RegExp(pattern.source, 'gu'), '$1');
   }
   return { slots, mentioned };
 }
@@ -170,7 +162,6 @@ export function mergeCallSeatsIntoSwarmInput(
     mergedMentions.push({
       profileId: seat.profile.id,
       ...(seat.model ? { model: seat.model } : {}),
-      ...(seat.modelProvider ? { modelProvider: seat.modelProvider } : {}),
       ...(seat.effort ? { effort: seat.effort } : {}),
     });
     const seatBody = seat.text.trim();
@@ -193,7 +184,7 @@ export function mergeCallSeatsIntoSwarmInput(
 /** One authorized slot for an agent profile mentioned as `@Name`, with optional per-mention overrides. */
 export function swarmSlotFromProfile(
   profile: SlotProfile,
-  override?: { model?: string | null; modelProvider?: string | null; effort?: string | null },
+  override?: { model?: string | null; effort?: string | null },
 ): SwarmSlotInput {
   const overrideModel =
     typeof override?.model === 'string' && override.model.trim()
@@ -204,16 +195,6 @@ export function swarmSlotFromProfile(
       ? profile.model.trim().slice(0, 200)
       : null;
   const model = overrideModel ?? profileModel;
-  const overrideModelProvider =
-    typeof override?.modelProvider === 'string' && override.modelProvider.trim()
-      ? override.modelProvider.trim().slice(0, 100)
-      : null;
-  const profileModelProvider =
-    typeof profile.model_provider === 'string' && profile.model_provider.trim()
-      ? profile.model_provider.trim().slice(0, 100)
-      : null;
-  const modelProvider =
-    profile.provider === 'dsh' ? (overrideModelProvider ?? profileModelProvider) : null;
   const overrideEffort =
     typeof override?.effort === 'string' && override.effort.trim()
       ? override.effort.trim().slice(0, 64)
@@ -230,7 +211,6 @@ export function swarmSlotFromProfile(
     provider: profile.provider as SwarmSlotInput['provider'],
     node_id: profile.node_id,
     model,
-    ...(modelProvider ? { model_provider: modelProvider } : {}),
     reasoning_effort: effort,
     max_instances: 1,
     display_label: [profile.name, model].filter(Boolean).join(' · ').slice(0, 200),
@@ -244,7 +224,6 @@ export interface TurnSwarmAuthorizedSlot {
   provider: string;
   node_id?: string;
   model?: string | null;
-  model_provider?: string | null;
   reasoning_effort?: string | null;
   max_instances?: number;
   display_label: string;
@@ -285,9 +264,6 @@ export function turnSwarmMeta(turn: unknown): TurnSwarmMeta | null {
         provider,
         ...(typeof slot.node_id === 'string' && slot.node_id ? { node_id: slot.node_id } : {}),
         model: typeof slot.model === 'string' && slot.model.trim() ? slot.model.trim() : null,
-        ...(typeof slot.model_provider === 'string' && slot.model_provider.trim()
-          ? { model_provider: slot.model_provider.trim() }
-          : {}),
         reasoning_effort:
           typeof slot.reasoning_effort === 'string' && slot.reasoning_effort.trim()
             ? slot.reasoning_effort.trim()
@@ -521,7 +497,6 @@ export function shouldHideSwarmUserBubble(turn: {
   return !hasText && !hasAttachments;
 }
 
-const FINISHED_WORKSTREAM_STATUSES = new Set<string>(['verified', 'landed', 'completed']);
 const DONE_WORKSTREAM_STATUSES = new Set(['verified', 'landed', 'cancelled', 'completed']);
 const ACTIVE_MEMBER_STATES = new Set(['spawning', 'queued', 'working']);
 const PROBLEM_MEMBER_STATES = new Set(['failed', 'unknown']);
@@ -623,117 +598,6 @@ export function countWorkstreamProgress(workstreams: ReadonlyArray<{ status: str
   return { done, total: workstreams.length, active, blocked };
 }
 
-export type SwarmWorkstreamStatus =
-  | 'pending'
-  | 'in_progress'
-  | 'review'
-  | 'verified'
-  | 'landed'
-  | 'completed'
-  | 'blocked'
-  | 'failed'
-  | 'cancelled';
-
-export type EffectiveWorkstreamStatus = SwarmWorkstreamStatus | 'stopped';
-
-export interface SwarmWorkstreamLike {
-  status: SwarmWorkstreamStatus;
-  owner?: string | null;
-}
-
-export interface SwarmWorkstreamOwnerLike {
-  name: string;
-  member_state: string;
-}
-
-export interface SummarizedSwarmWorkstream<
-  W extends SwarmWorkstreamLike = SwarmWorkstreamLike,
-  M extends SwarmWorkstreamOwnerLike = SwarmWorkstreamOwnerLike,
-> {
-  workstream: W;
-  owner: M | undefined;
-  effectiveStatus: EffectiveWorkstreamStatus;
-  finished: boolean;
-}
-
-export interface SwarmWorkstreamSummary<
-  W extends SwarmWorkstreamLike = SwarmWorkstreamLike,
-  M extends SwarmWorkstreamOwnerLike = SwarmWorkstreamOwnerLike,
-> {
-  items: Array<SummarizedSwarmWorkstream<W, M>>;
-  total: number;
-  done: number;
-  active: number;
-  attention: number;
-  stopped: number;
-  pending: number;
-}
-
-/**
- * Derives a workstream's display status from its recorded status and its owner's live state.
- * Terminal / already-problem statuses are never overwritten; only `in_progress` / `review`
- * reflect a failed, blocked, or stopped owner (normal `waiting` is not overridden).
- */
-export function effectiveWorkstreamStatus(
-  ws: Pick<SwarmWorkstreamLike, 'status'>,
-  owner?: Pick<SwarmWorkstreamOwnerLike, 'member_state'> | null,
-): EffectiveWorkstreamStatus {
-  if (DONE_WORKSTREAM_STATUSES.has(ws.status) || ws.status === 'blocked' || ws.status === 'failed') {
-    return ws.status;
-  }
-  if ((ws.status === 'in_progress' || ws.status === 'review') && owner) {
-    if (owner.member_state === 'failed') return 'failed';
-    if (owner.member_state === 'unknown' || owner.member_state === 'waiting_for_user') return 'blocked';
-    if (
-      owner.member_state === 'stopped' ||
-      owner.member_state === 'killed' ||
-      owner.member_state === 'killing'
-    ) {
-      return 'stopped';
-    }
-  }
-  return ws.status;
-}
-
-/** Single-source-of-truth workstream derivation for Overview progress header and task rows. */
-export function summarizeSwarmWorkstreams<
-  W extends SwarmWorkstreamLike,
-  M extends SwarmWorkstreamOwnerLike,
->(workstreams: readonly W[], members: readonly M[]): SwarmWorkstreamSummary<W, M> {
-  const membersByName = new Map<string, M>();
-  for (const member of members) membersByName.set(member.name, member);
-
-  const items: Array<SummarizedSwarmWorkstream<W, M>> = [];
-  let done = 0;
-  let active = 0;
-  let attention = 0;
-  let stopped = 0;
-  let pending = 0;
-
-  for (const workstream of workstreams) {
-    const owner = workstream.owner ? membersByName.get(workstream.owner) : undefined;
-    const effectiveStatus = effectiveWorkstreamStatus(workstream, owner);
-    const finished = FINISHED_WORKSTREAM_STATUSES.has(effectiveStatus);
-    items.push({ workstream, owner, effectiveStatus, finished });
-
-    if (finished) done += 1;
-    else if (effectiveStatus === 'in_progress' || effectiveStatus === 'review') active += 1;
-    else if (effectiveStatus === 'failed' || effectiveStatus === 'blocked') attention += 1;
-    else if (effectiveStatus === 'stopped') stopped += 1;
-    else if (effectiveStatus === 'pending') pending += 1;
-  }
-
-  return {
-    items,
-    total: workstreams.length,
-    done,
-    active,
-    attention,
-    stopped,
-    pending,
-  };
-}
-
 export interface SwarmBoardMessageLike {
   seq: number;
   sender_name: string | null;
@@ -785,45 +649,6 @@ export function filterSwarmBoardMessages<M extends SwarmBoardMessageLike>(
     }
     return true;
   });
-}
-
-/** Returns a new array of board messages sorted newest-first (`seq` descending). */
-export function sortSwarmBoardMessagesNewestFirst<M extends { seq: number }>(
-  messages: readonly M[],
-): M[] {
-  return [...messages].sort((a, b) => b.seq - a.seq);
-}
-
-/**
- * Computes the immediately preceding contiguous `swarm.board_read` window before `oldestLoadedSeq`.
- * Returns `null` once seq #1 is already loaded.
- */
-export function computeSwarmBoardOlderPageQuery(
-  oldestLoadedSeq: number,
-  pageSize = 50,
-): { from_seq: number; to_seq: number; limit: number } | null {
-  if (!Number.isFinite(oldestLoadedSeq) || oldestLoadedSeq <= 1) return null;
-  const oldest = Math.floor(oldestLoadedSeq);
-  const limit = Math.max(1, Math.floor(pageSize));
-  return {
-    from_seq: Math.max(1, oldest - limit),
-    to_seq: oldest - 1,
-    limit,
-  };
-}
-
-/**
- * Merges two board message lists by `seq` (preferring `incoming` on collision) and returns them
- * sorted ascending by `seq`, preserving messages that slid out of a newer snapshot window.
- */
-export function mergeSwarmBoardMessages<M extends { seq: number }>(
-  existing: readonly M[],
-  incoming: readonly M[],
-): M[] {
-  const bySeq = new Map<number, M>();
-  for (const message of existing) bySeq.set(message.seq, message);
-  for (const message of incoming) bySeq.set(message.seq, message);
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
 const LEADING_DONE_TAG_RE =

@@ -238,33 +238,6 @@ test('SmoothHeight animates normal same-width height changes when visible and se
   detach();
 });
 
-test('SmoothHeight holds the starting height inline through the pending first frame, then releases it', async () => {
-  const attachSmoothHeight = await loadAttachSmoothHeight();
-  const h = createHarness({ width: 500, height: 499 });
-  const detach = attachSmoothHeight(h.box, h.content, h.env);
-
-  h.content.offsetHeight = 475;
-  h.triggerResizeObserver();
-  // Without this the box would paint 475px for one frame before easing down from 499px.
-  assert.equal(h.box.style.height, '499px');
-  h.animations[0]?.finish();
-  assert.equal(h.box.style.height, '');
-
-  // A tiny change settles immediately and leaves no inline height behind.
-  h.content.offsetHeight = 476;
-  h.triggerResizeObserver();
-  assert.equal(h.box.style.height, '');
-
-  // A resize cancels an in-flight ease and releases the held height too.
-  h.content.offsetHeight = 600;
-  h.triggerResizeObserver();
-  assert.equal(h.box.style.height, '476px');
-  h.dispatchWindowResize();
-  assert.equal(h.box.style.height, '');
-
-  detach();
-});
-
 test('SmoothHeight does NOT animate on width change (horizontal reflow), then animates subsequent same-width growth', async () => {
   const attachSmoothHeight = await loadAttachSmoothHeight();
   const h = createHarness({ width: 500, height: 100 });

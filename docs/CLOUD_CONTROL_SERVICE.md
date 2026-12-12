@@ -76,10 +76,11 @@ five idle minutes; that does not stop any conversation worker.
 
 Frames have two unsigned 32-bit big-endian lengths, JSON metadata, then optional
 raw bytes. Metadata is bounded to 64 KiB, and payloads to the existing durable
-frame limit plus framing allowance. Large commands use 64 KiB raw chunks, or 256 KiB when the current service advertises `stage_chunk_256k`.
+frame limit plus framing allowance. Large commands are streamed in 64 KiB raw
+chunks, without a second base64 representation.
 
 Only fixed methods are supported: `hello`, `inspect`, `start`, `start_checked`, `attach`,
-`verify_bundle`, `unsubscribe`, `stage`, `commit`, `publish_turn`, `discard`, `request_stop`, `owner`, `write`,
+`verify_bundle`, `unsubscribe`, `stage`, `commit`, `discard`, `request_stop`, `owner`, `write`,
 and `remove`. There is no caller-supplied program or generic shell execution RPC.
 `write` is restricted to the existing lease-bound runtime control inbox.
 
@@ -146,16 +147,6 @@ endpoint. The Host authenticates every tool request at the shared entry point.
 6. A lost commit reply remains publication-unknown. The coordinator observes
    the original journal; it does not restage or resend the message.
 
-A peer advertising `publish_turn` can replace steps 4–5 for ordinary messages
-whose four raw files total at most 256 KiB. The client verifies authority and
-cancellation immediately before sending the complete frame on the negotiated
-channel. From this point publication is possible. The service holds the same
-directory lock through staging, sync and commit. A stop during sync can fence
-the final rename. Losing the reply channel during sync does not revoke an
-already admitted command. The client must never retry a missing or malformed
-receipt through the two-step path. Larger inputs, control operations, forks and
-legacy peers retain the staging protocol.
-
 The controlled path creates and validates its private runtime directory as the
 execution user, so it does not also run a separate SSH mkdir/chown command.
 Legacy transport retains its original directory preparation.
@@ -201,7 +192,7 @@ of the saved identity. Windows remote and local execution paths are unchanged.
 ## Verification
 
 Scoped timing callbacks separate proxy-channel opening, hello, inspect,
-start/start_checked, attach, stage, commit and publish_turn. Each RPC reports client elapsed
+start/start_checked, attach, stage and commit. Each RPC reports client elapsed
 time, optional server handler time, and optional server queue time. Old services
 without timing metadata remain compatible; timing listeners cannot alter request
 outcomes. `connect` is an aggregate and overlaps proxy/hello measurements. Client

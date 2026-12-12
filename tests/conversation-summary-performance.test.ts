@@ -29,13 +29,13 @@ function fixture(t: TestContext) {
   return { db, sessions, profiles, chat, seed, branches: new ConversationBranches(db) };
 }
 
-test('settled conversation summaries use the projected status without hydrating any full sessions', t => {
+test('settled conversation summaries hydrate only their latest session, regardless of history length', t => {
   const f = fixture(t);
   for (let i = 0; i < 150; i++) f.seed('turn-' + i);
   const get = t.mock.method(f.sessions, 'get');
   const summary = f.chat.get('chat');
   t.diagnostic(`150 turns: ${get.mock.callCount()} full session reads`);
-  assert.equal(get.mock.callCount(), 0);
+  assert.equal(get.mock.callCount(), 1);
   assert.equal(summary.turn_count, 150);
   assert.equal(summary.last_session_id, 'turn-149');
   assert.equal(summary.status, 'idle');
@@ -43,55 +43,24 @@ test('settled conversation summaries use the projected status without hydrating 
   get.mock.resetCalls();
   const list = f.chat.list({ project_id: 'p' });
   assert.equal(list[0].turn_count, 150);
-  assert.equal(get.mock.callCount(), 0);
-});
-
-test('follow-up reads branch metadata once without copying old replies and grants only attachments since reset', async t => {
-  const f = fixture(t);
-  for (const id of ['before', 'reset', 'other', 'tail']) {
-    f.seed(id, 'succeeded', id === 'reset');
-    f.db.prepare('UPDATE conversation_turns SET attachments_json=? WHERE id=?')
-      .run(JSON.stringify([{ artifact_id: id }]), id);
-  }
-  f.db.exec("UPDATE agent_sessions SET runtime_directory='fixture'");
-  f.branches.fork('chat', 'other', ['before', 'reset', 'tail'], 'edit', 'Edited');
-  const reads = t.mock.method(f.db, 'prepare');
-  t.mock.method(f.chat.ports, 'host', () => ({ config: { grants: [] } }) as any);
-  const grant = t.mock.method(f.chat.ports, 'issueGrant', async (_input: Record<string, unknown>) => ({ id: 'grant' }));
-  const launch = t.mock.method(f.chat.ports, 'launch', (_input: Record<string, unknown>) => ({ status: 'accepted' }) as any);
-  await f.chat.send({ conversation_id: 'chat', id: 'next', expected_revision: 1, text: 'continue', idempotency_key: 'send-next' });
-  assert.deepEqual(grant.mock.calls.map(call => call.arguments[0].artifact_ids), [['reset', 'tail']]);
-  assert.deepEqual(launch.mock.calls.map(call => call.arguments[0].resume_from), ['tail']);
-  const queries = reads.mock.calls.map(call => call.arguments[0]).filter(sql => /FROM conversation_turns t WHERE t.id IN/i.test(sql));
-  assert.equal(queries.filter(sql => sql.includes('attachments_json')).length, 1);
-  for (const sql of queries) assert.doesNotMatch(sql, /t\.\*|assistant_text|projection_json/);
+  assert.equal(get.mock.callCount(), 1);
 });
 
 test('idle approval reconciliation inspects only the selected last turn instead of every historical reply', async t => {
   const f = fixture(t);
   for (let i = 0; i < 300; i++) f.seed('turn-' + i);
-  f.db.exec("UPDATE conversation_turns SET grant_id='grant-' || id");
-  // A closed project or a store without decisions exits before reading any summaries.
-  const outcomes = t.mock.fn((_grant: string) => [{
-    tool:'changes_apply', approval_state:'approved', operation_status:'succeeded', decided_at:'2026-10-31T00:00:00Z',
-  }]);
-  t.mock.method(f.chat.ports, 'host', () => ({store:{
-    hasDecidedApprovals:()=>true, approvalOutcomes:outcomes, revocationReason:()=>null,
-  }}) as any);
+  f.db.exec("UPDATE conversation_turns SET grant_id='fixture-grant'");
   const read = t.mock.method(f.chat, 'get');
   const started = performance.now();
   await f.chat.reconcileApprovals();
   t.diagnostic(`300 historical turns: ${read.mock.callCount()} summaries, ${(performance.now() - started).toFixed(2)} ms`);
   assert.equal(read.mock.callCount(), 1);
-  assert.deepEqual(outcomes.mock.calls.map(c=>c.arguments[0]),['grant-turn-299']);
-  outcomes.mock.resetCalls();
   const original = f.branches.ensure('chat');
   f.branches.fork('chat', 'turn-4', ['turn-1', 'turn-4'], 'branch-fixture', 'Edited');
   read.mock.resetCalls();
   const sessionRead = t.mock.method(f.sessions, 'get');
   await f.chat.reconcileApprovals();
   assert.equal(read.mock.callCount(), 1, 'the selected branch tail is considered even when it is not the newest stored turn');
-  assert.deepEqual(outcomes.mock.calls.map(c=>c.arguments[0]),['grant-turn-4']);
   assert.ok(sessionRead.mock.calls.length > 0);
   assert.ok(sessionRead.mock.calls.every(call => call.arguments[0] === 'turn-4'), 'only the selected tail session is loaded');
   f.branches.select('chat', original);
@@ -139,8 +108,6 @@ test('branch metadata and message paging preserve the selected immutable path an
   assert.equal(summary.branch_id, branch);
   assert.equal(summary.turn_count, 2);
   assert.equal(summary.status, 'idle');
-  // Message paging includes a change summary, even when the project is closed.
-  t.mock.method(f.chat.ports, 'host', () => { throw Object.assign(new Error('Closed'), {code:'PROJECT_CLOSED'}); });
   const page = f.chat.messages({ conversation_id: 'chat', limit: 1 });
   assert.equal(page[0].id, 'c');
   assert.equal(page[0].text, 'question-c');

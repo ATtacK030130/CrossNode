@@ -39,30 +39,6 @@ test('changing project tool authorization does not silently replace a saved Code
   await assert.rejects(f.call('conversations.update',{conversation_id:c.id,expected_revision:c.revision,settings:{...c.settings,native_controls:{...controls,sandbox_mode:'danger-full-access'}}}));
   assert.equal((await f.call('conversations.get',{conversation_id:c.id})).settings.authorization.full_access_confirmed,undefined);
 });
-test('standby rejects changed checkout, later hidden history and non-successful sources',async t=>{
-  const f=await setup(t);
-  const conversation=await f.create('standby-chat',{});
-  const p=f.backend.agentProfiles.get('native-codex');
-  const {previewAgentProfile}=await import('../packages/coordinator/src/agent-runtime.ts');
-  const profile=previewAgentProfile(p,f.backend.nodes);
-  const db=f.backend.db,project=f.host.config.workspace.id;
-  const add=(id:string)=>{
-    const now=new Date().toISOString();
-    db.prepare('INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,native_session_id,created_at,updated_at,agent_profile_json,runtime_directory) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(id,project,'local','grant1','codex',id,'fixture','{}','succeeded','native-thread',now,now,JSON.stringify(profile),f.root);
-    db.prepare('INSERT INTO conversation_turns(id,conversation_id,key,request_hash,text,status,grant_id,context_reset,created_at,updated_at,checkout_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run(id,conversation.id,id,'fixture','fixture','succeeded','grant1',0,now,now,1);
-  };
-  add('turn1');
-  const read=()=>f.backend.sessions.codexStandbyTarget(conversation.id,project,profile,'turn1');
-  assert.equal(read()?.native,'native-thread');
-  db.exec("UPDATE conversation_turns SET checkout_generation=2 WHERE id='turn1'");
-  assert.equal(read(),undefined);
-  db.exec("UPDATE conversation_turns SET checkout_generation=1 WHERE id='turn1'; UPDATE agent_sessions SET status='failed' WHERE id='turn1'");
-  assert.equal(read(),undefined);
-  db.exec("UPDATE agent_sessions SET status='succeeded' WHERE id='turn1'");
-  add('turn2');assert.equal(read(),undefined);
-});
 test('Codex selection is confirmed only by the same native context, profile execution revision, mode and actual receipt',async t=>{
   const f=await setup(t),controls={provider:'codex',codex_permissions:{mode:'profile',id:'research'}};
   let c=await f.create('receipt-chat',{native_controls:controls,authorization:{permission_mode:'read_only'}});
@@ -83,19 +59,6 @@ test('Codex selection is confirmed only by the same native context, profile exec
   f.backend.db.prepare('UPDATE agent_sessions SET agent_profile_json=? WHERE id=?').run(JSON.stringify({profile_id:'native-codex',profile_revision:999}),'receipt-turn');
   assert.equal((await f.call('conversations.get',{conversation_id:c.id})).codex_permission_state.status,'pending');
   f.backend.db.prepare('UPDATE agent_sessions SET agent_profile_json=? WHERE id=?').run(JSON.stringify({profile_id:'native-codex',profile_revision:1}),'receipt-turn');
-  const state=async()=>(await f.call('conversations.get',{conversation_id:c.id})).codex_permission_state.status;
-  assert.equal(await state(),'confirmed');
-  const unrelated=f.backend.db.prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES('receipt-turn','stream.event','{}',?)");
-  for(let i=0;i<100;i++) unrelated.run(now);
-  assert.equal(await state(),'confirmed');
-  event({...receipt,mode:'plan'});
-  const seq=f.backend.db.prepare("SELECT MAX(seq) n FROM session_events WHERE session_id='receipt-turn'").get()!.n;
-  unrelated.run(now);
-  assert.equal(await state(),'pending');
-  f.backend.db.prepare('DELETE FROM session_events WHERE seq=?').run(seq);
-  assert.equal(await state(),'confirmed','pruning the cached row must rediscover the preceding evidence');
-  f.backend.db.prepare("DELETE FROM session_events WHERE session_id='receipt-turn' AND kind='stream.event'").run();
-  assert.equal(await state(),'confirmed');
   const rowsBefore=f.backend.db.prepare('SELECT * FROM session_events').all();
   c=await f.call('conversations.update',{conversation_id:c.id,expected_revision:c.revision,settings:{...c.settings,native_controls:{provider:'codex',codex_permissions:{mode:'default'}}}});
   assert.equal(c.codex_permission_state.status,'pending');assert.equal(c.codex_permission_state.receipt.active_permission_profile.id,'research');assert.deepEqual(f.backend.db.prepare('SELECT * FROM session_events').all(),rowsBefore);

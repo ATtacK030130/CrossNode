@@ -28,7 +28,7 @@ function fixture(failBundle=false, windows=false){
   });
   const config=windows ? {username:'agent',remote_platform:'windows',remote_node:'C:/Node/node.exe',remote_root:'C:/owned'}
     : {username:'root',execution_user:'worker',remote_node:'/usr/bin/node',remote_root:'/owned'};
-  const nodes={config:()=>config,live:new Map([['node',{}]]),
+  const nodes={config:()=>config,
     async ensureConnected(){},
     async forward(){began.add('forward');await barrier;return {remotePort:1234,async close(){forwardCloses++;}};},
     async sftp(){began.add('sftp');sftpCount++;await barrier;const sftp=makeSftp();sftps.push(sftp);return sftp;},

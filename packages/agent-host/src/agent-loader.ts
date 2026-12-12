@@ -23,27 +23,6 @@ import {
 import { resolveAgentLocation } from '../../coordinator/src/agent-discovery.ts';
 import { quotaExecutable } from './quota-executable.ts';
 
-interface DshProfileProviders {
-  providers: Record<string, unknown>;
-  defaults: { provider?: string };
-}
-
-/**
- * Whether an unpinned DSH profile should import `profiles/desktop` instead of `profiles/web`
- * (callers only ask once `web` has no custom provider). Desktop wins when it selects a custom
- * route, or when `web` is absent altogether: its optional files read as an empty profile, so
- * a Desktop-only install would otherwise lose its default model and catalogue.
- */
-export function preferDshDesktopProfile(
-  web: DshProfileProviders,
-  desktop: DshProfileProviders | undefined,
-): boolean {
-  const desktopDefault = desktop?.defaults.provider;
-  if (!desktop || !desktopDefault || !desktop.providers[desktopDefault]) return false;
-  if (desktopDefault !== 'deepseek-official') return true;
-  return Object.keys(web.providers).length === 0;
-}
-
 export const agentLoadSchema = z
   .object({
     profile: catalogProfileSchema,
@@ -120,11 +99,6 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
       ? await resolveAgentLocation(profile.provider, managedLocation)
       : null) ?? (await resolveAgentLocation(profile.provider, location));
   if (profile.provider === 'minimax') {
-    if (!resolved && process.platform !== 'win32') {
-      const { minimaxPosixShimForRelease } = await import('./minimax-launcher.ts');
-      const recovered = await minimaxPosixShimForRelease(location);
-      if (recovered) resolved = await resolveAgentLocation('minimax', recovered.shim);
-    }
     const candidate = resolved?.executable ?? location;
     if (MINIMAX_CMD_WRAPPER.test(path.basename(candidate))) {
       try {
@@ -226,8 +200,14 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
           const desktopData = await readDshNativeProfile(home, 'desktop', dshOptions).catch(
             () => undefined,
           );
-          if (preferDshDesktopProfile(dshProfileData, desktopData)) {
-            dshProfileData = desktopData!;
+          const desktopDefault = desktopData?.defaults.provider;
+          if (
+            desktopData &&
+            desktopDefault &&
+            desktopDefault !== 'deepseek-official' &&
+            desktopData.providers[desktopDefault]
+          ) {
+            dshProfileData = desktopData;
             nativeProfile = 'desktop';
           }
         }

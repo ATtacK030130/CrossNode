@@ -49,7 +49,6 @@ interface Draft {
   minimax_profile: string;
   zcode_data_dir: string;
   grok_home: string;
-  dsh_source: "home" | "file";
   dsh_provider_file: string;
   dsh_native_home: string;
   dsh_native_profile: string;
@@ -87,9 +86,7 @@ const CLEAN = /^[^\x00-\x1f\x7f]+$/;
 const CONFIG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SHA = /^sha256:[a-f0-9]{64}$/;
 
-type InitialProfile = Params<"agent_profiles.load">["profile"];
-
-function fromProfile(p: Profile | InitialProfile | null): Draft {
+function fromProfile(p: Profile | null): Draft {
   const native = p?.native_config;
   return {
     id: p?.id ?? "",
@@ -116,7 +113,6 @@ function fromProfile(p: Profile | InitialProfile | null): Draft {
     minimax_profile: native?.kind === "minimax" ? (native.profile ?? "") : "",
     zcode_data_dir: native?.kind === "zcode" ? (native.data_dir ?? "") : "",
     grok_home: native?.kind === "grok" ? (native.grok_home ?? "") : "",
-    dsh_source: native?.kind === "dsh" && native.provider_file ? "file" : "home",
     dsh_provider_file:
       native?.kind === "dsh" ? (native.provider_file ?? "") : "",
     dsh_native_home: native?.kind === "dsh" ? (native.home ?? "") : "",
@@ -222,15 +218,13 @@ function configProblems(d: Draft): string[] {
     // Antigravity supports local and remote Windows/Linux nodes.
     if (d.provider === "dsh") {
       if (
-        d.dsh_source === "home"
+        d.dsh_native_home
           ? !isAbsolutePath(d.dsh_native_home)
           : !isAbsolutePath(d.dsh_provider_file) ||
             !/\.json$/i.test(d.dsh_provider_file)
       )
         out.push(agentT("选择有效的 DSH 原生目录或 provider JSON", "Choose a valid DSH directory or provider JSON"));
-      if (d.dsh_source === "home" && d.node_id === "local" && !d.executable.trim())
-        out.push(agentT("请选择 DSH 可执行文件", "Choose a DSH executable"));
-      if (d.dsh_source === "home" && !CONFIG_NAME.test(d.dsh_native_profile.trim()))
+      if (d.dsh_native_home && !CONFIG_NAME.test(d.dsh_native_profile.trim()))
         out.push(agentT("DSH 原生配置名格式不对", "Invalid DSH native profile name"));
       if (d.dsh_sha && !SHA.test(d.dsh_sha)) out.push(agentT("provider 摘要格式不对", "Invalid provider digest"));
     }
@@ -293,8 +287,8 @@ function toProfile(d: Draft): Params<"agent_profiles.create"> {
             ...(d.grok_home.trim() ? { grok_home: d.grok_home.trim() } : {}),
           } : {
             kind: "dsh" as const,
-            ...(d.dsh_source === "home"
-              ? { home: d.dsh_native_home, profile: d.dsh_native_profile.trim() }
+            ...(d.dsh_native_home
+              ? { home: d.dsh_native_home, profile: d.dsh_native_profile.trim() || "web" }
               : { provider_file: d.dsh_provider_file }),
             provider: d.dsh_provider,
             ...(d.dsh_sha ? { provider_sha256: d.dsh_sha } : {}),
@@ -345,48 +339,6 @@ function toDraftProfile(d: Draft): DraftProfile {
   };
 }
 
-// A hand-entered native directory needs the same route and catalog pins as auto-discovery.
-// Key the read by its exact source so a late reply cannot bind another profile.
-function useDshDirectory(d: Draft) {
-  const request =
-    d.provider === "dsh" && d.native && d.dsh_source === "home" && !d.dsh_sha &&
-    isAbsolutePath(d.dsh_native_home) && CONFIG_NAME.test(d.dsh_native_profile.trim()) &&
-    CONFIG_NAME.test(d.dsh_provider) && (d.executable.trim() || d.node_id !== "local")
-    ? {
-        provider: "dsh" as const,
-        node_id: d.node_id,
-        executable: d.executable.trim() || undefined,
-        executable_args: d.executable_arg.trim() ? [d.executable_arg.trim()] : [],
-        native_config: toProfile(d).native_config,
-        environment_keys: [],
-        web_search: "disabled" as const,
-      }
-    : null;
-  const binding = useResource(request && JSON.stringify(request), async (signal) => {
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    signal.throwIfAborted();
-    const result = await read("agent_profiles.load", { profile: request!, include_catalog: false }, signal);
-    const native = result.profile.native_config;
-    if (native?.kind !== "dsh" || !native.provider_sha256 || !native.catalog_sha256)
-      throw new Error(agentT("无法读取 DSH 原生配置", "Cannot read the DSH native configuration"));
-    return {
-      dsh_sha: native.provider_sha256,
-      dsh_catalog_sha: native.catalog_sha256,
-      home: result.profile.dsh?.home,
-      keys: result.profile.environment_keys,
-    };
-  });
-  const data = binding.data;
-  const resolved = data ? {
-    ...d,
-    dsh_sha: data.dsh_sha,
-    dsh_catalog_sha: data.dsh_catalog_sha,
-    dsh_home: d.dsh_home || data.home || "",
-    environment_keys: [...new Set([...lines(d.environment_keys), ...data.keys])].join("\n"),
-  } : d;
-  return { ...binding, resolved };
-}
-
 export function ProfileEditor(props: {
   profile: Profile | null;
   knownProfiles?: readonly Profile[];
@@ -398,23 +350,19 @@ export function ProfileEditor(props: {
   return (
     <AgentLoaderEditor
       {...props}
-      renderAdvanced={(animation, initial) => (
-        <AdvancedProfileEditor {...props} animation={animation} initial={initial} />
-      )}
+      renderAdvanced={(animation) => <AdvancedProfileEditor {...props} animation={animation} />}
     />
   );
 }
 
 function AdvancedProfileEditor({
   animation,
-  initial,
   profile,
   knownProfiles = [],
   onClose,
   onDone,
 }: {
   animation: AgentAnimationDraft;
-  initial: InitialProfile | null;
   profile: Profile | null;
   knownProfiles?: readonly Profile[];
   onClose: () => void;
@@ -425,23 +373,13 @@ function AdvancedProfileEditor({
   const nodes = useResource("nodes", (signal) =>
     read("nodes.list", {}, signal),
   );
-  const [draft, setDraft] = useState<Draft>(() => fromProfile(profile ?? initial));
+  const [draft, setDraft] = useState<Draft>(() => fromProfile(profile));
   const action = useAction();
   const remote = draft.node_id !== "local";
   const node = remote ? nodes.data?.find((n) => n.id === draft.node_id) : null;
-  const binding = useDshDirectory(draft);
-  const resolved = binding.resolved;
-  const bindingProblem = binding.loading
-    ? agentT("正在读取 DSH 原生配置…", "Reading the DSH native configuration…")
-    : binding.error?.message;
-  const problems = problemsOf(resolved, !profile);
-  if (bindingProblem) problems.unshift(bindingProblem);
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
-    const rebind = [
-      "dsh_source", "dsh_native_home", "dsh_native_profile", "dsh_provider_file", "dsh_provider",
-    ].includes(key);
-    setDraft({ ...draft, [key]: value, ...(rebind ? { dsh_sha: "", dsh_catalog_sha: "" } : {}) });
-  };
+  const problems = problemsOf(draft, !profile);
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
+    setDraft({ ...draft, [key]: value });
   const text = (key: keyof Draft) => ({
     value: draft[key] as string,
     onChange: (e: { target: { value: string } }) =>
@@ -489,7 +427,7 @@ function AdvancedProfileEditor({
       draft.executable_arg.trim();
   const submit = () => {
     if (problems.length || (!profile && animation.problem)) return;
-    const next = { ...toProfile(resolved), ...(!profile && animation.selection ? { animation: animation.selection } : {}) };
+    const next = { ...toProfile(draft), ...(!profile && animation.selection ? { animation: animation.selection } : {}) };
     void action
       .run(
         "save",
@@ -525,10 +463,7 @@ function AdvancedProfileEditor({
           },
     );
   };
-  const testProblem = bindingProblem ?? configProblems(resolved)[0] ?? null;
-  const testProfile = toDraftProfile(resolved);
-  const catalogReady = draft.provider !== "dsh" ||
-    (!bindingProblem && configProblems({ ...resolved, model: "", reasoning_effort: "" }).length === 0);
+  const testProblem = configProblems(draft)[0] ?? null;
   return (
     <Dialog
       open
@@ -686,8 +621,7 @@ function AdvancedProfileEditor({
       </div>
       <div className="stack">
         <ModelOptions
-          profile={testProfile}
-          profileReady={catalogReady}
+          profile={toDraftProfile(draft)}
           remotePlatform={node?.remote_platform}
           model={draft.model}
           modelProvider={draft.model_provider || undefined}
@@ -711,9 +645,7 @@ function AdvancedProfileEditor({
       />
       <Field
         label={agentT("环境变量引用（每行一个名字）", "Environment references (one name per line)")}
-        hint={binding.data
-          ? agentT("自动引用 {0}", "Automatically includes {0}", { "0": binding.data.keys.join(", ") })
-          : agentT("需要额外 API 环境变量时填写", "Add names of additional API environment variables")}
+        hint={agentT("需要额外 API 环境变量时填写", "Add names of additional API environment variables")}
       >
         <textarea
           className="textarea mono"
@@ -780,39 +712,34 @@ function AdvancedProfileEditor({
               </Field>
             ) : (
               <>
-                <Field label={agentT("DSH 配置来源", "DSH configuration source")}>
-                  <Select
-                    className="select"
-                    value={draft.dsh_source}
-                    onChange={(e) => set("dsh_source", e.target.value as Draft["dsh_source"])}
-                  >
-                    <option value="home">{agentT("原生目录", "Native directory")}</option>
-                    <option value="file">{agentT("provider 文件（.json）", "Provider file (.json)")}</option>
-                  </Select>
+                <Field
+                  label={
+                    draft.dsh_native_home
+                      ? agentT("DSH 原生目录", "DSH native directory")
+                      : agentT("provider 文件（.json）", "Provider file (.json)")
+                  }
+                >
+                  <input
+                    className="input mono"
+                    {...text(
+                      draft.dsh_native_home
+                        ? "dsh_native_home"
+                        : "dsh_provider_file",
+                    )}
+                  />
                 </Field>
-                {draft.dsh_source === "home" ? (
-                  <>
-                    <Field
-                      label={agentT("DSH 原生目录", "DSH native directory")}
-                      hint={agentT("填写包含 profiles 的目录，例如用户目录下的 .dsh", "Enter the folder containing profiles, such as .dsh in your home directory")}
-                    >
-                      <input className="input mono" {...text("dsh_native_home")} />
-                    </Field>
-                    <Field
-                      label={agentT("DSH 原生配置名", "DSH native profile")}
-                      hint={agentT("例如 desktop 或 web", "For example, desktop or web")}
-                    >
-                      <input className="input mono" {...text("dsh_native_profile")} />
-                    </Field>
-                  </>
-                ) : (
-                  <Field label={agentT("provider 文件（.json）", "Provider file (.json)")}>
-                    <input className="input mono" {...text("dsh_provider_file")} />
+                {draft.dsh_native_home ? (
+                  <Field
+                    label={agentT("DSH 原生配置名", "DSH native profile")}
+                    hint={agentT("例如 web 或 desktop", "For example, web or desktop")}
+                  >
+                    <input
+                      className="input mono"
+                      {...text("dsh_native_profile")}
+                      placeholder="web"
+                    />
                   </Field>
-                )}
-                {binding.error && (
-                  <Button small onClick={binding.reload}>{agentT("重新读取原生配置", "Retry native configuration")}</Button>
-                )}
+                ) : null}
                 <Field label={agentT("provider 名称", "Provider name")}>
                   <input className="input mono" {...text("dsh_provider")} />
                 </Field>
@@ -820,7 +747,7 @@ function AdvancedProfileEditor({
                   <input
                     className="input mono"
                     {...text("dsh_sha")}
-                    placeholder={binding.data?.dsh_sha ?? "sha256:…"}
+                    placeholder="sha256:…"
                   />
                 </Field>
               </>
@@ -840,13 +767,13 @@ function AdvancedProfileEditor({
               agentT("，不加载额外补丁", "; no additional patches loaded")
             }
           >
-            <input className="input mono" {...text("dsh_home")} placeholder={binding.data?.home} />
+            <input className="input mono" {...text("dsh_home")} />
           </Field>
         </div>
       ) : null}
 
       <DraftTestPanel
-        profile={testProfile}
+        profile={toDraftProfile(draft)}
         problem={testProblem}
         provider={draft.provider}
         node={remote ? (node ?? null) : null}

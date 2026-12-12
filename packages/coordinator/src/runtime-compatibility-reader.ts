@@ -6,8 +6,7 @@ import { captureDshResumeEvidence, restoreLegacyDshResumeEvidence, dshResumeEvid
 import type { DshResumeEvidence } from '../../agent-host/src/dsh-resume-compatibility.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
 import type { Nodes } from './nodes.ts';
-import {checkReaderCache, ReaderCacheMiss, runRemoteReader} from './remote-reader-cache.ts';
-import { nodeRuntimeHash, remoteCommand } from './nodes.ts';
+import { remoteCommand } from './nodes.ts';
 import type { ClientChannel } from 'ssh2';
 
 export interface RuntimeResumeEvidence {
@@ -29,7 +28,6 @@ export async function readRuntimeResumeEvidence(
     return { current: evidence, previous: saved ?? (previous ? await restoreLegacyDshResumeEvidence(previous, { signal }) : null) };
   }
   const node = nodes.config(current.node_id);
-  const binding = nodeRuntimeHash(node);
   await nodes.ensureConnected(node.id, signal);
   const bundle = await readRemoteBundleText('crossnode-runtime-compatibility.mjs', new URL('../../../dist/remote/crossnode-runtime-compatibility.mjs', import.meta.url));
   const input = {
@@ -50,10 +48,8 @@ export async function readRuntimeResumeEvidence(
         : undefined,
     execution_user: node.execution_user ?? node.username,
   };
-  const execute = (program: string) => new Promise<RuntimeResumeEvidence>((resolve, reject) => {
-    if (nodeRuntimeHash(nodes.config(node.id)) !== binding)
-      fail('NODE_CONFIG_CHANGED','The execution node changed during the compatibility check.');
-    const source = 'globalThis.__crossnodeResumeInput=' + JSON.stringify(input) + ';\n' + program;
+  const source = 'globalThis.__crossnodeResumeInput=' + JSON.stringify(input) + ';\n' + bundle;
+  return new Promise((resolve, reject) => {
     let channel: ClientChannel | undefined;
     let settled = false, output = '', bytes = 0;
     const decoder = new StringDecoder('utf8');
@@ -85,7 +81,6 @@ export async function readRuntimeResumeEvidence(
         if (settled) return;
         try {
           const response = JSON.parse(output + decoder.end());
-          if (code === 0) checkReaderCache(response);
           if (response.error) {
             const known = ['NATIVE_CONFIG_CHANGED', 'NATIVE_CONFIG_UNAVAILABLE', 'NATIVE_CONFIG_UNPINNED',
               'NATIVE_PROVIDER_UNAVAILABLE', 'EXECUTION_USER_MISMATCH', 'AGENT_PROFILE_CHANGED'];
@@ -95,10 +90,9 @@ export async function readRuntimeResumeEvidence(
           const value = { current: dshResumeEvidenceSchema.parse(response.current),
             previous: saved ?? (response.previous ? dshResumeEvidenceSchema.parse(response.previous) : null) };
           finish(undefined, value);
-        } catch (error) { finish(error instanceof ReaderCacheMiss || error instanceof CrossnodeError ? error : new CrossnodeError('RUNTIME_COMPATIBILITY_INVALID', '服务器返回的续接检查结果无效。')); }
+        } catch (error) { finish(error instanceof CrossnodeError ? error : new CrossnodeError('RUNTIME_COMPATIBILITY_INVALID', '服务器返回的续接检查结果无效。')); }
       });
       try { stream.end(source); } catch { finish(new CrossnodeError('NODE_DISCONNECTED', '服务器连接中断，可连接后重试续接。')); }
     }, error => finish(error));
   });
-  return runRemoteReader(bundle,!!node.remote_root && node.remote_platform !== 'windows',signal,execute,async()=>bundle);
 }

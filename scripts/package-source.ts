@@ -38,7 +38,6 @@ const docs = [
   'assets/swarm-relay-dark.webp', 'assets/swarm-relay-light.webp',
   'assets/nodes-topology-dark.svg', 'assets/nodes-topology-light.svg',
   'assets/themes-and-tools.webp',
-  'assets/v030-queue-en.webp', 'assets/v030-queue-zh.webp',
   'APP_UPDATES.md', 'MACOS.md',
   'BACKEND_API.md', 'NATIVE_AGENT_CONFIGURATION.md', 'EXTENSION_BACKEND.md',
   'CONNECTION_SERVICE.md', 'FRONTEND_CONTRACT_FIXES_20261025.md',

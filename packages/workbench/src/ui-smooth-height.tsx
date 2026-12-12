@@ -5,7 +5,7 @@ const DURATION = 220;
 const EASING = 'cubic-bezier(.2, .8, .2, 1)';
 
 export interface SmoothHeightBox {
-  style: { overflow: string; height?: string };
+  style: { overflow: string };
   getBoundingClientRect(): { height: number };
   animate?: (
     keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
@@ -65,7 +65,6 @@ export function attachSmoothHeight(
   const settle = () => {
     animation = null;
     box.style.overflow = '';
-    box.style.height = '';
   };
 
   const cancelAnimation = () => {
@@ -73,7 +72,6 @@ export function attachSmoothHeight(
     animation = null;
     current?.cancel();
     box.style.overflow = '';
-    box.style.height = '';
   };
 
   const cancelFrames = () => {
@@ -148,10 +146,6 @@ export function attachSmoothHeight(
     previous?.cancel();
     if (Math.abs(nextHeight - from) < 2 || !box.animate) return settle();
     box.style.overflow = 'clip';
-    // A new Web Animation is pending for its first frame, which would otherwise paint the
-    // content's new height once before easing from the old one. Hold the old height inline
-    // until the animation takes over; settle() releases it.
-    box.style.height = from + 'px';
     animation = box.animate(
       [{ height: from + 'px' }, { height: nextHeight + 'px' }],
       { duration: DURATION, easing: EASING },

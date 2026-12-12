@@ -10,7 +10,6 @@ import {PassThrough} from 'node:stream';
 import {DurableRuntimeJournal,durableLeaseDigest,durableJournalFilename} from '../packages/agent-host/src/durable-runtime.ts';
 import {remoteDurableIdleRetireScript,retireRemoteDurableRuntime} from '../packages/coordinator/src/remote-durable-retirement.ts';
 import {nodeRuntimeHash,type Nodes} from '../packages/coordinator/src/nodes.ts';
-import {ConversationRuntimes} from '../packages/coordinator/src/conversation-runtimes.ts';
 import type {RemoteDurableRuntimeRecord} from '../packages/coordinator/src/remote-durable-runtime.ts';
 
 function fixture(t:any){
@@ -203,39 +202,4 @@ test('a complete native cancellation receipt is not truncated to an arbitrary sm
       cancelled_message_ids:Array.from({length:300},()=>crypto.randomUUID())}});
   f.write('runtime-interrupt-'+f.digest.slice(0,32)+'.json',{version:1,action:'interrupt',lease:f.lease,session_id:f.sessionId,id:requestId,expires_at:1});
   assert.deepEqual(f.run({cursor:{seq:cursor.seq,offset:cursor.offset},provider:'claude',expected_native_session_id:nativeId}),{ok:true,state:'stop_published'});
-});
-test('saved idle retirement sends a merged cancellation signal and quickly reports a permanent denial',async()=>{
-  const config={remote_platform:'linux',username:'dev',remote_node:'/usr/bin/node',remote_root:'/home/dev/.crossnode'};
-  const record={node_id:'cloud',node_runtime_hash:nodeRuntimeHash(config as any),project_id:'project',
-    runtime_directory:'/home/dev/.crossnode/runtime',lease_sha256:'a'.repeat(64),runner:'/worker.mjs',mcpScript:'/mcp.mjs',
-    session_id:'session-old',conversation_id:'conversation-old',created_at:new Date().toISOString()};
-  const cursor={seq:1,offset:200};
-  const nodes={config:()=>config,ensureConnected:async()=>{},exec:async()=>{
-    const ch=Object.assign(new EventEmitter(),{stderr:new PassThrough(),close(){},end(){queueMicrotask(()=>{
-      ch.emit('data',Buffer.from(JSON.stringify({ok:true,state:'stopped_or_exiting'})));ch.emit('close',0);
-    });}});return ch;
-  }} as unknown as Nodes;
-  const abort=new AbortController();
-  let probes=0;
-  const pool=new ConversationRuntimes(nodes);
-  pool.verifyDurableTurnStopped=async (_record,_provider,signal)=>{
-    assert.ok(signal instanceof AbortSignal);
-    probes++;
-    return {stopped:false,reason:'REMOTE_PLATFORM_UNSUPPORTED'};
-  };
-  await assert.rejects(pool.retireSettledCandidate({record,cursor,provider:'claude'},abort.signal),
-    {code:'RUNTIME_TERMINATION_UNCONFIRMED',reason:'REMOTE_PLATFORM_UNSUPPORTED'});
-  assert.equal(probes,2);
-  const reported=pool.recentControlDiagnostics()[0];
-  assert.equal(reported?.conversation_id,record.conversation_id);
-  assert.equal(reported?.session_id,record.session_id);
-  assert.equal(reported?.method,'retire_saved_runtime');
-  assert.equal(reported?.code,'REMOTE_PLATFORM_UNSUPPORTED');
-  await assert.rejects(retireRemoteDurableRuntime({nodes,record,sessionId:record.session_id,cursor,
-    signal:abort.signal,verifyStopped:async signal=>{
-      assert.ok(!signal.aborted);
-      abort.abort();
-      assert.ok(signal.aborted);
-      return {stopped:false,reason:'REMOTE_RUNTIME_UNCONFIRMED'};
-    }}),{code:'CANCELLED'});
 });

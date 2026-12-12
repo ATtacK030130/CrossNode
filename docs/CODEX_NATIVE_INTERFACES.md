@@ -1,34 +1,6 @@
 # Codex 官方 SDK / App Server 接口与 Crossnode 适配档案
 
-2026-12-12 补录。保留 App Server 的 `turn/start` 和 `turn/started`，在现有主回合通知上标记开工。子线程、重放和未匹配的帧不能作为本轮开工证据。见[首发优化](AGENT_STARTUP_ROUNDS_1_2.md)。
-
 核对日期：2026-11-13（Asia/Shanghai）。本档案区分公开文档、安装版本导出、现有代码、回归测试和实际运行证据。接口存在、类型检查通过、模型真正执行成功是不同结论。
-
-### 2026-12-12 补充核对 · 原生线程待命
-
-本机 0.177.1 重新生成实验 schema，核对 `hooks/list`、`thread/read`、`thread/goal/get`、`thread/start`、`thread/resume`。沿用[官方 App Server 的线程生命周期](https://learn.chatgpt.com/docs/app-server)及[选定版本协议](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/README.md)。恢复支持 `excludeTurns`，不支持 `deferGoalContinuation`。只对有明确无目标证据的待机线程提前恢复。首次输入、授权确认和发送仍在正式回合中。新验证没有新增原生方法。见[第五轮隔离实测与边界](AGENT_STARTUP_ROUND_5.md)。
-
-### 2026-12-12 补充核对 · 远端连接
-
-已将同一版原生 doctor 和 App Server 的系统代理选项用于远端 Windows 节点。程序、账号环境与系统代理均在执行节点解析。Linux 保留原生网络设置，按主线程已证实的回退结果调节常驻进程的留存优先级。未新增原生协议方法。适用条件、验证范围及缺口见[第四轮记录](AGENT_STARTUP_ROUND_4.md)。
-
-### 2026-12-12 补充核对 · 本机 Codex 网络连接策略
-
-Windows 桌面档案的「概况」提供自动选择、跟随 Codex 默认设置、使用系统代理。偏好按档案独立保存。原生账号、配置文件、历史修订、会话权限和用户环境变量保持不变。设置影响新启动的本机 Codex 进程，活动轮次继续使用原进程。恢复会话时保留原线程 ID。
-
-- 官方实现核对：[0.177.1 的功能表](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/features/src/lib.rs#L1797-L1810) 将 `respect_system_proxy` 列为默认关闭的实验功能。`system_proxy_fallback` 是单独的选项。选择系统代理时在 App Server 启动参数中增加 `-c features.respect_system_proxy=true`。跟随默认设置时省略该参数。
-- 官方诊断：[doctor 的 Responses 连接检查](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/cli/src/doctor.rs#L2236-L2363) 调用[原生握手探测](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/codex-api/src/endpoint/responses_websocket.rs#L712-L777)。执行 `doctor --network-only --json`，只有状态成功且握手结果为 HTTP 101 才算 WebSocket 可达。连接升级后只短暂观察立即关闭，不能推断长回复稳定性。手动检测比较两条路径，不提交模型输入。
-- 自动检测限本机 Windows 的原生 codex.exe、启用的回环代理、未显式传入代理环境变量的档案。默认握手失败且系统代理的 HTTP 与 WebSocket 检查都成功时，才自动改用系统代理。其他情形保留原生默认设置。宿主在后台监测本地设置和可执行文件信息，相同条件的结果复用 24 小时。短期内多次回退可提前复查。发送不等待检测，不重新提交输入。
-- 证据分层：0.177.1 的实验 schema 核对了 `config/read`、`experimentalFeature/list` 和 `warning`。隔离 App Server 读取功能状态为关、开、关。实际档案原生网络对照中，默认握手 0/5，启用系统代理 5/5，均为检测时点的结果。构建后 Worker 加真实 CLI 连接本地模拟服务，覆盖预热、常驻、切回默认、再次启用系统代理。4 次用户输入均单次交付并沿用同一线程。线上首响应分位数及长回复稳定性待实际使用验证。
-
-### 2026-12-12 补充核对 · 预热与首段响应
-
-- Windows 选定 CLI `0.177.1` 重新导出实验 schema。核对了 `ThreadListParams.ancestorThreadId`、`ConfigRequirementsReadResponse.requirements`、`ErrorNotification.willRetry`、`WarningNotification.message` 和线程标识。保留原 0.167 系列归档，这次没有新增协议方法。
-- [官方 App Server](https://learn.chatgpt.com/docs/app-server) 的 `turn/start` 应答可以确定原生接收时间。Worker 的交接、配置、线程创建或恢复、子代理查询、消息提交和确认用进程内时钟测量。工作台从同轮事件分别计算首次活动和首段正文，计入工具执行的总时长不直接归因于模型。
-- 只在主线程恢复成功且支持按祖先查询时，让持久 Worker 的初次配置证据读取和 `thread/list` 并行。两项完成后才提交输入。缺少原始配置证据或热切换已拒绝时，放弃旧进程上的多余查询，新进程仍执行完整检查。验证见 `tests/codex-live-worker.test.ts`。
-- [0.177.1 的内置提供方合并规则](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/model-provider-info/src/lib.rs#L772-L803) 对 OpenAI 只合并目录 URL。不能把[自定义提供方的 WebSocket 设置](https://learn.chatgpt.com/docs/config-file/config-reference)套到内置通道上。[该版本的连接状态](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/client.rs#L838-L860)在当前模型客户端内保留。Crossnode 保持原路由、账号、权限和重试策略，不代发探测消息。
-- 诊断使用原生 `error` 的 `willRetry` 和 `responseStreamDisconnected`。该版本只用 `warning.message` 提示改走 HTTPS，按已核对的固定前缀识别。首条重连通知至该提示的间隔不含更早的连接等待。缺少边界就不显示该间隔，不复制原始错误或请求内容。验证见 `tests/bridge-startup.test.ts`。
-- 真实 CLI 与构建后的持久 Worker 连接本地模拟 Responses 服务，服务拒绝 WebSocket 升级。新建、常驻续聊、重启 Worker 恢复、再次续聊共 4 次输入，同一个原生线程，每轮恰好 1 次本地 Responses 提交。首轮和恢复轮各收到 4 条重连通知，常驻轮均为 0 条。这是隔离验证，尚无新版线上推理延迟对照。
 
 ## 1. 接入层的选择
 

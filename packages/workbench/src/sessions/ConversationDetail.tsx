@@ -1,5 +1,3 @@
-import { codexTransportNotice } from '../lib-codex-transport.ts';
-import { markSendClick, observeSendTiming, sendTiming } from '../lib-send-timing.ts';
 import { useSelectedConversationPreparation } from '../lib-conversation-preparation.ts';
 import { t as tr, useLocale as useChatLocale } from '../lib-i18n.ts';
 import { CHAT_SCROLL_BOTTOM_EPSILON, resolveChatScroll, resolveChatWheel } from '../lib-chat-scroll.ts';
@@ -9,12 +7,7 @@ import { ConversationChangesCard } from '../ui-changes-card.tsx';
 import { UserQuestionEntries, useUserQuestions } from '../ui-user-questions.tsx';
 import { ExternalWriteApprovalEntries, useExternalWriteApprovals } from '../ui-external-approvals.tsx';
 import { NativeSubagentLayout } from '../ui-native-subagents.tsx';
-import {
-  ConversationInterjections,
-  findLastEditableInterjection,
-  type QueuedActionOutcome,
-  type QueuedEditInput,
-} from '../ui-conversation-interjections.tsx';
+import { ConversationInterjections } from '../ui-conversation-interjections.tsx';
 import { replyTimelineParts, mergeInterjectionReceipts, renderedCallBatchIds, renderedInterjectionIds, tailOrphanInterjections, type ReplyCallAnchor } from '../lib-interjection-transcript.ts';
 import { InterleavedReply } from '../ui-interleaved-reply.tsx';
 import { PlanCard } from '../ui-plan.tsx';
@@ -27,7 +20,7 @@ import { StartupStage } from '../ui-boot-stage.tsx';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { SessionEvent } from '../../../client/src/index.ts';
-import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, toApiError, type Data, type Intent } from '../lib-api.ts';
+import { ApiError, client, forgetIntent, intents, mutate, newId, read, replayIntent, type Data, type Intent } from '../lib-api.ts';
 import { href, useCoalesced, useEventStream, useResource } from '../lib-hooks.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { sameSnapshot, useLiveResource } from '../lib-live-resource.ts';
@@ -35,7 +28,6 @@ import {
   appendLiveStreamDelta,
   clearLiveStreamOverlay,
   extractLiveTextDelta,
-  isStartupProgress,
   notifySharedSessionStreamReset,
   pauseLiveStreamOverlay,
   publishSharedSessionEvent,
@@ -65,13 +57,7 @@ import {
 } from '../lib-store.ts';
 import type { Profile, Project, PresenceState } from '../lib-types.ts';
 import { SoloAgentStrip } from '../ui-solo-agent-strip.tsx';
-import { Button, Dialog, Empty, ErrorNote, Loading, Notice, Pill, useAction } from '../ui-kit.tsx';
-import {
-  classifySwarmSnapshotDelivery,
-  isSwarmCoordinatorUnavailableState,
-  readSwarmMainChatDelivery,
-  type SwarmUiDeliveryStatus,
-} from '../../../contracts/src/swarm-delivery.ts';
+import { Button, Dialog, Empty, ErrorNote, Loading, Notice, useAction } from '../ui-kit.tsx';
 import type { ComposerMention } from '../lib-quote.ts';
 import {
   extractSwarmSlots,
@@ -146,10 +132,8 @@ import { claudeModesPatch, nativePermissionPatch, type NativePermissionOption } 
 import { MessageAttachments, discardAttachmentDraft, hasAttachmentDraft, moveAttachmentDraft, seedAttachmentDraft } from '../ui-chat-attachments.tsx';
 import type { ChatAttachment } from '../lib-chat-attachments.ts';
 import { attachmentLimitsForProvider } from '../lib-chat-attachments.ts';
-import { isLocalExecutionNode } from '../lib-directory-refs.ts';
 import { callSeatAttachmentDraftKey, callSeatDraftKey, readCallSeatDrafts, writeCallSeatDrafts } from '../lib-call-seat-drafts.ts';
 import { TaskBrowserHeaderTools, useTaskBrowserTools } from '../ui-task-browser.tsx';
-import { OverviewCompactBridge, type OverviewCompactState } from '../ui-overview-context.tsx';
 import { sharedFileLocateCache } from '../lib-file-locate-cache.ts';
 import { TitlebarCenterPortal, useTitlebarSlots } from '../ui-titlebar.tsx';
 import { Icon } from '../ui-icons.tsx';
@@ -305,7 +289,6 @@ export function ConversationDetail({
   onNew,
   paneMode = 'single',
   isFocused = true,
-  hiddenByMaximize = false,
   showProjectBadge = false,
   paneActions,
   sharedCallHost = null,
@@ -327,7 +310,6 @@ export function ConversationDetail({
   onNew?: () => void;
   paneMode?: 'single' | 'split';
   isFocused?: boolean;
-  hiddenByMaximize?: boolean;
   showProjectBadge?: boolean;
   paneActions?: ReactNode;
   sharedCallHost?: HTMLElement | null;
@@ -628,7 +610,7 @@ export function ConversationDetail({
       nativeControls.reload();
     }
   }, [currentConversation?.last_session_id, currentConversation?.status]);
-  const onComposerActivity = useSelectedConversationPreparation(conversationId, currentConversation, isFocused && !hiddenByMaximize);
+  useSelectedConversationPreparation(conversationId, currentConversation);
   // Background continuations are announced on the management stream, after the
   // preceding turn's SSE has ended. Refresh this detail, not only its sidebar row.
   useOnChange(() => conversation.reload(), [managementTick, projectTick, systemTick]);
@@ -650,10 +632,7 @@ export function ConversationDetail({
   const messagesLast = useRef<{ scope: string; rows: ConversationTurn[] } | null>(
     seedMessages ? { scope: messageScope, rows: seedMessages } : null,
   );
-  const messagesFull = useRef(bootstrapMessages===undefined);
-  // Only the owner-confirmed, contiguous new turn can extend the existing
-  // page. Never seed a fork, older scope, Swarm delivery or uncertain receipt.
-  const submittedTail = useRef<{scope:string; id:string} | null>(null);
+  const messagesFull = useRef(true);
   const messagesResource = useLiveResource(
     'conversation-messages:' + messageScope,
     async (signal) => {
@@ -695,14 +674,7 @@ export function ConversationDetail({
   const messages = { ...messagesResource, reload: reloadMessages };
   // A refreshed summary can discover an entire turn that started and finished
   // while no session subscription existed. Its body needs a separate read.
-  const reloadCurrentMessages = (immediate=false) => {
-    const tail=submittedTail.current;
-    if(tail?.scope===messageScope && tail.id===currentConversation?.active_session_id &&
-        tail.id===currentConversation.last_session_id && messagesLast.current?.rows.at(-1)?.id===tail.id)
-      reloadMessagesTail(immediate);
-    else messages.reload(immediate);
-  };
-  useOnChange(() => reloadCurrentMessages(), [
+  useOnChange(() => messages.reload(), [
     currentConversation?.last_session_id,
     currentConversation?.turn_count,
     currentConversation?.updated_at,
@@ -750,50 +722,6 @@ export function ConversationDetail({
     [profiles, fallbackProfiles.data],
   );
   const swarmAction = useAction();
-  type PendingSwarmSend = {
-    key: string;
-    conversationId: string;
-    swarmId: string;
-    text: string;
-    attachments: ChatAttachment[];
-    attachmentCount: number;
-    at: string;
-    status: SwarmUiDeliveryStatus;
-    seq?: number;
-    targetTurnId?: string;
-    knownTurnIds: string[];
-  };
-  const [pendingSwarmSends, setPendingSwarmSends] = useState<PendingSwarmSend[]>([]);
-  const latestTurnIdsRef = useRef<string[]>([]);
-  const beginPendingSwarmSend = (
-    targetConversationId: string,
-    swarmId: string,
-    text: string,
-    attachmentCount: number,
-    sentAttachments?: ChatAttachment[],
-  ) => {
-    const key = newId('swpending');
-    const knownTurnIds = [...latestTurnIdsRef.current];
-    setPendingSwarmSends((current) => [
-      ...current.filter((item) => item.conversationId === targetConversationId),
-      {
-        key,
-        conversationId: targetConversationId,
-        swarmId,
-        text,
-        attachments: sentAttachments ?? [],
-        attachmentCount,
-        at: new Date().toISOString(),
-        status: 'sending',
-        knownTurnIds,
-      },
-    ]);
-    stayAtBottom.current = true;
-    return { key, knownTurnIds };
-  };
-  const clearPendingSwarmSend = (key: string) => {
-    setPendingSwarmSends((current) => current.filter((item) => item.key !== key));
-  };
   const [swarmStart, setSwarmStart] = useState<{
     text: string;
     slots: SwarmSlotInput[];
@@ -858,13 +786,6 @@ export function ConversationDetail({
     const { slots, mentioned } = extractSwarmSlots(merged.text, availableProfiles, merged.mentions);
     const running = conversationSwarm.swarm;
     if (running && isSwarmOpen(running)) {
-      const idempotencyKey = newId('swsend');
-      const { key: pendingSwarmKey, knownTurnIds } = beginPendingSwarmSend(
-        conv.id,
-        running.id,
-        merged.text,
-        merged.attachmentIds.length,
-      );
       const sent = await swarmAction.run('swarm-send', () =>
         mutate(
           'swarm.send',
@@ -875,38 +796,15 @@ export function ConversationDetail({
             ...(merged.attachmentIds.length
               ? { attachments: merged.attachmentIds.map((artifact_id) => ({ artifact_id })) }
               : {}),
-            idempotency_key: idempotencyKey,
+            idempotency_key: newId('swsend'),
           },
           tr('发给协作编队', 'Message swarm'),
           { project_id: project.id },
         ),
       );
-      if (!sent) {
-        clearPendingSwarmSend(pendingSwarmKey);
-        return false;
-      }
-      const classified = classifySwarmSnapshotDelivery({
-        swarmId: running.id,
-        idempotencyKey,
-        snapshot: sent,
-        knownTurnIds: new Set(knownTurnIds),
-      });
-      setPendingSwarmSends((current) =>
-        current.map((item) =>
-          item.key === pendingSwarmKey
-            ? {
-                ...item,
-                swarmId: classified.swarm_id,
-                status: classified.status,
-                ...(classified.seq !== undefined ? { seq: classified.seq } : {}),
-                ...(classified.turn_id ? { targetTurnId: classified.turn_id } : {}),
-              }
-            : item,
-        ),
-      );
+      if (!sent) return false;
       clearMergedSeats();
       conversationSwarm.reload();
-      reloadSwarmStatus();
       reloadForSwarm();
       openSwarmPanel?.();
       return true;
@@ -1358,116 +1256,10 @@ export function ConversationDetail({
     () => mergeTurns(messages.data ?? [], olderScope === messageScope ? older : []),
     [messages.data, older, olderScope, messageScope],
   );
-  latestTurnIdsRef.current = turns.map((turn) => turn.id);
   useEffect(() => {
     if (pendingSend?.turnId && turns.some((turn) => turn.id === pendingSend.turnId))
       setPendingSend(null);
   }, [turns, pendingSend]);
-  useEffect(() => {
-    if (!pendingSwarmSends.length) return;
-    const snap = swarmStatusSnapshot.data;
-    const coord = snap?.members.find((m) => m.role === 'coordinator' || m.name === 'coordinator');
-    let changed = false;
-    let shouldReloadForSwarm = false;
-    const next: PendingSwarmSend[] = [];
-    for (const item of pendingSwarmSends) {
-      if (item.conversationId !== conversationId) {
-        changed = true;
-        continue;
-      }
-      if (item.status === 'sending') {
-        next.push(item);
-        continue;
-      }
-      if (
-        item.targetTurnId &&
-        item.status !== 'delivered_mid_turn' &&
-        turns.some((turn) => turn.id === item.targetTurnId)
-      ) {
-        changed = true;
-        continue;
-      }
-      const known = new Set(item.knownTurnIds);
-      const snapMatches = snap?.swarm.id === item.swarmId;
-      const coordDeliveredSeq = snapMatches ? coord?.delivered_seq : undefined;
-      const trimmedText = item.text.trim();
-      const seqReady =
-        item.seq === undefined ||
-        coordDeliveredSeq === undefined ||
-        coordDeliveredSeq >= item.seq;
-      const matchedDispatchTurn =
-        item.status !== 'delivered_mid_turn' &&
-        seqReady &&
-        turns.some(
-          (turn) =>
-            !known.has(turn.id) &&
-            turn.swarm?.swarm_id === item.swarmId &&
-            turn.swarm.phase === 'dispatch' &&
-            ((item.seq !== undefined &&
-              coordDeliveredSeq !== undefined &&
-              coordDeliveredSeq >= item.seq) ||
-              (trimmedText.length > 0 &&
-                (turn.text.trim() === trimmedText ||
-                  (trimmedText.length >= 16 && turn.text.includes(trimmedText))))),
-        );
-      if (matchedDispatchTurn) {
-        changed = true;
-        continue;
-      }
-      if (snapMatches && item.status !== 'delivered_mid_turn') {
-        const unavailable =
-          snap.swarm.status !== 'active' ||
-          isSwarmCoordinatorUnavailableState(coord?.member_state);
-        if (unavailable) {
-          if (item.status !== 'coordinator_unavailable') {
-            changed = true;
-            next.push({ ...item, status: 'coordinator_unavailable' });
-            continue;
-          }
-        } else if (
-          coord?.active_session_id &&
-          !known.has(coord.active_session_id) &&
-          item.seq !== undefined &&
-          coord.delivered_seq >= item.seq
-        ) {
-          if (turns.some((turn) => turn.id === coord.active_session_id)) {
-            changed = true;
-            continue;
-          }
-          if (item.status !== 'dispatched' || item.targetTurnId !== coord.active_session_id) {
-            changed = true;
-            shouldReloadForSwarm = true;
-            next.push({
-              ...item,
-              status: 'dispatched',
-              targetTurnId: coord.active_session_id,
-            });
-            continue;
-          }
-        } else if (
-          item.seq !== undefined &&
-          coord &&
-          coord.delivered_seq >= item.seq &&
-          (!coord.active_session_id || known.has(coord.active_session_id))
-        ) {
-          changed = true;
-          next.push({
-            ...item,
-            status: 'delivered_mid_turn',
-            ...(coord.active_session_id ? { targetTurnId: coord.active_session_id } : {}),
-          });
-          continue;
-        } else if (item.status === 'coordinator_unavailable') {
-          changed = true;
-          next.push({ ...item, status: 'queued_on_board' });
-          continue;
-        }
-      }
-      next.push(item);
-    }
-    if (changed) setPendingSwarmSends(next);
-    if (shouldReloadForSwarm) reloadForSwarm();
-  }, [conversationId, turns, swarmStatusSnapshot.data, pendingSwarmSends, reloadForSwarm]);
   // Use Host-computed extension changes (including skipped unready extensions) directly so
   // compaction turns, unstarted failed turns, edit forks, and pagination stay exact.
   const extensionChangesByTurn = useMemo(() => {
@@ -1545,7 +1337,7 @@ export function ConversationDetail({
     // Only a changed list (new or updated turn, older page, first load) moves the bottom
     // here; growth inside a rendered turn is followed by the ResizeObserver below.
     // Running after every render forced a synchronous layout for unrelated state.
-  }, [turns, logReady, messageScope, editing?.id, pendingSwarmSends.length]);
+  }, [turns, logReady, messageScope, editing?.id]);
   // Execution steps, code blocks, changes cards and images grow after this component renders;
   // keep a reader who was at the bottom there as the content or viewport settles.
   useEffect(() => {
@@ -1561,12 +1353,6 @@ export function ConversationDetail({
     observer.observe(log);
     return () => observer.disconnect();
   }, [logReady, messageScope]);
-  const refreshAfterDispatch = useCoalesced(() => {
-    submittedTail.current=null;
-    calls.reload();
-    interjections.reload();
-    onChanged();
-  },400);
   const refresh = useEventCallback(() => {
     calls.reload(true);
     conversation.reload(true);
@@ -1816,7 +1602,7 @@ export function ConversationDetail({
         ...(livePreparation.sessionId === streamSessionId ? livePreparation.events : []),
       ]
         .filter(
-          (event) => event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event),
+          (event) => event.kind === 'session.preparation' || event.kind === 'session.activity',
         )
         .map((event) => [event.sequence, event]),
     ).values(),
@@ -1915,11 +1701,8 @@ export function ConversationDetail({
       ),
     (event) => {
       publishSharedSessionEvent(event.session_id, event);
-      if (event.session_id === sentHere.current)
-        observeSendTiming(event, event.sequence <= Math.max(openMetaRef.current?.lastSequence ?? 0, replayUntilSeqRef.current));
-      if (event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event))
+      if (event.kind === 'session.preparation' || event.kind === 'session.activity')
         queueLivePreparation(event);
-      if (isStartupProgress(event)) return;
       const terminal =
         event.kind === 'turn.finished' ||
         /^session\.(succeeded|failed|cancelled|unknown|cleaned_up)$/.test(event.kind);
@@ -1941,11 +1724,6 @@ export function ConversationDetail({
       const classified = extractLiveTextDelta(event.session_id, event);
       if (event.sequence > replayUntilSeqRef.current) {
         if (classified.kind === 'delta') {
-          if (event.session_id === sentHere.current && !hiddenByMaximize &&
-              (event.payload as {native?:{method?:string}})?.native?.method !== 'item/plan/delta') {
-            const timing = sendTiming(event.session_id);
-            if (timing && timing.textReceived === undefined) timing.textReceived = Math.round(performance.now() - timing.started);
-          }
           const applied = appendLiveStreamDelta(
             event.session_id,
             classified.text,
@@ -1981,7 +1759,7 @@ export function ConversationDetail({
         replayUntilSeqRef.current = Math.max(replayUntilSeqRef.current, meta.lastSequence);
         pauseLiveStreamOverlay(streamSessionId);
       }
-      reloadCurrentMessages(true);
+      messages.reload(true);
       conversation.reload(true);
     },
     () => {
@@ -2125,43 +1903,6 @@ export function ConversationDetail({
         if (receiptScopeRef.current !== scope) return;
         acknowledgeMainSend(sent.turn);
         setOptimisticActive(sent.conversation.active_session_id);
-        const swarmDelivery = readSwarmMainChatDelivery(sent);
-        if (swarmDelivery) {
-          const baselineIds = latestTurnIdsRef.current;
-          const retryParams =
-            intent.params && typeof intent.params === 'object'
-              ? (intent.params as { text?: unknown; attachments?: unknown[] })
-              : undefined;
-          const retryText = typeof retryParams?.text === 'string' ? retryParams.text : '';
-          const retryAttachmentCount = Array.isArray(retryParams?.attachments)
-            ? retryParams.attachments.length
-            : 0;
-          const deliveredOnExistingTurn =
-            swarmDelivery.status === 'dispatched' &&
-            Boolean(swarmDelivery.turn_id && baselineIds.includes(swarmDelivery.turn_id));
-          if (swarmDelivery.status !== 'dispatched' || deliveredOnExistingTurn) {
-            const knownIds = new Set(baselineIds);
-            if (sent.turn?.id) knownIds.add(sent.turn.id);
-            setPendingSwarmSends((current) => [
-              ...current.filter((item) => item.conversationId === sent.conversation.id),
-              {
-                key: newId('swretry'),
-                conversationId: sent.conversation.id,
-                swarmId: swarmDelivery.swarm_id,
-                text: retryText,
-                attachments: [],
-                attachmentCount: retryAttachmentCount,
-                at: new Date().toISOString(),
-                status: deliveredOnExistingTurn ? 'delivered_mid_turn' : swarmDelivery.status,
-                ...(swarmDelivery.seq !== undefined ? { seq: swarmDelivery.seq } : {}),
-                ...(swarmDelivery.turn_id ? { targetTurnId: swarmDelivery.turn_id } : {}),
-                knownTurnIds: [...knownIds],
-              },
-            ]);
-          }
-          conversationSwarm.reload();
-          reloadSwarmStatus();
-        }
         refresh();
       } catch (error) {
         if (receiptScopeRef.current !== scope) return;
@@ -2274,15 +2015,7 @@ export function ConversationDetail({
   const usageLimitState = useConversationUsageLimitState(currentConversation);
   const usageLimitDocked =
     !!usageLimitState && !active && !currentConversation?.archived && !currentConversation?.deleted;
-  const sentHere = useRef<string | null>(null);
   const latestTurn = messages.data?.at(-1);
-  useEffect(() => {
-    if (!latestTurn || latestTurn.id !== sentHere.current || !latestTurn.assistant_text) return;
-    sentHere.current = null;
-    const timing = sendTiming(latestTurn.id);
-    if (timing && !document.hidden && !hiddenByMaximize)
-      timing.rendered = Math.round(performance.now() - timing.started);
-  }, [latestTurn, hiddenByMaximize]);
   const currentTurn =
     !active || latestTurn?.session?.id === streamSessionId || latestTurn?.id === streamSessionId
       ? latestTurn
@@ -2397,20 +2130,6 @@ export function ConversationDetail({
       : false;
   const registerOverviewHost = browserTools?.registerOverviewHost;
   const openOverviewWorktreeDialog = useCallback(() => setWorktreeDialogOpen(true), []);
-  // The sidebar's compact button runs the same /compact command the composer offers.
-  const overviewCompactRunRef = useRef<(() => unknown) | null>(null);
-  const [overviewCompactState, setOverviewCompactState] = useState<OverviewCompactState>({
-    available: false,
-    disabled: true,
-  });
-  const runOverviewCompact = useCallback(() => overviewCompactRunRef.current?.(), []);
-  const overviewCompact = useMemo(
-    () =>
-      overviewCompactState.available
-        ? { disabled: overviewCompactState.disabled, run: runOverviewCompact }
-        : null,
-    [overviewCompactState, runOverviewCompact],
-  );
   const overviewPermMode = currentConversation
     ? permissionModeOf(currentConversation.settings.authorization)
     : 'default';
@@ -2440,8 +2159,6 @@ export function ConversationDetail({
   const overviewProfileId = currentConversation?.agent_profile_id ?? null;
   const overviewExtIds = currentConversation?.settings.extension_ids;
   const overviewDisabledExtIds = currentConversation?.settings.disabled_extension_ids;
-  // A new conversation keeps the sidebar closed until the first message goes out.
-  const overviewStarted = Boolean(currentConversation?.last_session_id || turns.length > 0 || pendingSend);
   useEffect(() => {
     if (!registerOverviewHost) return;
     registerOverviewHost({
@@ -2460,8 +2177,6 @@ export function ConversationDetail({
       readOnlyReason: overviewReadOnlyReason,
       refreshKey: overviewRefreshKey,
       onOpenWorktreeDialog: boundCheckoutId ? openOverviewWorktreeDialog : undefined,
-      compact: overviewCompact,
-      started: overviewStarted,
     });
     return () => registerOverviewHost(null);
   }, [
@@ -2481,8 +2196,6 @@ export function ConversationDetail({
     overviewReadOnlyReason,
     overviewRefreshKey,
     openOverviewWorktreeDialog,
-    overviewCompact,
-    overviewStarted,
   ]);
   const turnNavItems = useMemo<TurnNavItem[]>(() => {
     void chatLocale;
@@ -2580,12 +2293,6 @@ export function ConversationDetail({
     },
     [lockActiveTurnNav, resolveTurnNavElement],
   );
-  // Keep queued-edit hooks above early returns so hook order stays unconditional.
-  const [queuedEditRequest, setQueuedEditRequest] = useState<{ id: string; nonce: number } | null>(null);
-  const [composerSeedNonce, setComposerSeedNonce] = useState(0);
-  useEffect(() => {
-    setQueuedEditRequest(null);
-  }, [conversationId]);
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
@@ -2762,97 +2469,6 @@ export function ConversationDetail({
                 permissionIntents.length
               ? tr('请先核对尚未确认的操作。', 'Reconcile unconfirmed operations first.')
               : null;
-  const returnDraftToComposer = (draft: string) => {
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    const draftKey = 'conversation:' + c.id;
-    const existing = readComposerDraft(project.id, draftKey);
-    const merged = existing.trim() ? existing + '\n' + trimmed : trimmed;
-    seedComposerDraft(project.id, draftKey, merged);
-    setComposerSeedNonce((value) => value + 1);
-  };
-  const pauseInterjection = async (id: string): Promise<QueuedActionOutcome> => {
-    const outcome = await interjectionAction.run<QueuedActionOutcome>(id + ':pause', async () => {
-      try {
-        const updated = await mutate(
-          'conversations.interjection.pause',
-          { conversation_id: c.id, id },
-          tr('暂停排队消息', 'Pause queued message'),
-          { project_id: project.id },
-        );
-        rememberInterjection(updated);
-        refresh();
-        return 'ok';
-      } catch (caught) {
-        if (toApiError(caught).code === 'BUSY') {
-          refresh();
-          return 'busy';
-        }
-        throw caught;
-      }
-    });
-    return outcome ?? 'failed';
-  };
-  const editInterjection = async (input: QueuedEditInput): Promise<QueuedActionOutcome> => {
-    const outcome = await interjectionAction.run<QueuedActionOutcome>(input.id + ':edit', async () => {
-      try {
-        const updated = await mutate(
-          'conversations.interjection.edit',
-          {
-            conversation_id: c.id,
-            id: input.id,
-            text: input.text,
-            ...(input.removeAttachmentIds.length
-              ? { remove_attachment_ids: input.removeAttachmentIds }
-              : {}),
-            // Keep paused when immediately sending so drain cannot race with send_now.
-            resume: input.sendNow ? false : input.resume,
-          },
-          tr('保存排队消息', 'Save queued message'),
-          { project_id: project.id },
-        );
-        rememberInterjection(updated);
-        if (input.sendNow) {
-          const sentNow = await mutate(
-            'conversations.interjection.send_now',
-            { conversation_id: c.id, id: input.id, interrupt_if_unsteerable: true },
-            tr('立即发送排队消息', 'Send queued message now'),
-            { project_id: project.id },
-          );
-          rememberInterjection(sentNow);
-        }
-        refresh();
-        return 'ok';
-      } catch (caught) {
-        if (toApiError(caught).code === 'BUSY') {
-          refresh();
-          return 'busy';
-        }
-        throw caught;
-      }
-    });
-    return outcome ?? 'failed';
-  };
-  const sendNowInterjection = (id: string) => {
-    void interjectionAction.run(id + ':send_now', async () => {
-      const updated = await mutate(
-        'conversations.interjection.send_now',
-        { conversation_id: c.id, id, interrupt_if_unsteerable: true },
-        tr('立即发送排队消息', 'Send queued message now'),
-        { project_id: project.id },
-      );
-      rememberInterjection(updated);
-      refresh();
-    });
-  };
-  const lastEditableQueued = findLastEditableInterjection(queuedInterjections);
-  const editLastQueued = () => {
-    if (!lastEditableQueued) return;
-    setQueuedEditRequest((current) => ({
-      id: lastEditableQueued.id,
-      nonce: (current?.nonce ?? 0) + 1,
-    }));
-  };
   const renderInterjections = (items: Data<'conversations.interjections'>, compact = false) => (
     <ConversationInterjections
       items={items}
@@ -2864,33 +2480,26 @@ export function ConversationDetail({
       onReload={() => interjections.reload(true)}
       onCancel={(id) =>
         void interjectionAction.run(id + ':cancel', async () => {
-          const updated = await mutate(
+          await mutate(
             'conversations.interjection.cancel',
             { conversation_id: c.id, id },
             tr('取消排队消息', 'Cancel queued message'),
             { project_id: project.id },
           );
-          rememberInterjection(updated);
           refresh();
         })
       }
       onResume={(id) =>
         void interjectionAction.run(id + ':resume', async () => {
-          const updated = await mutate(
+          await mutate(
             'conversations.interjection.resume',
             { conversation_id: c.id, id },
             tr('继续发送排队消息', 'Resume queued message'),
             { project_id: project.id },
           );
-          rememberInterjection(updated);
           refresh();
         })
       }
-      onPause={pauseInterjection}
-      onEdit={editInterjection}
-      onSendNow={sendNowInterjection}
-      onReturnToComposer={returnDraftToComposer}
-      editRequest={compact ? queuedEditRequest : null}
     />
   );
   const callList = calls.data?.calls ?? [];
@@ -3114,13 +2723,9 @@ export function ConversationDetail({
     sentAttachments?: ChatAttachment[],
     /** Set when collaborator calls sent just before already name this turn. */
     named?: { turnId: string; calls: CallSegmentSource[] },
-    submittedAt?: number,
   ): Promise<boolean> => {
     const target = conversationOverride ?? c;
     const id = named?.turnId ?? newId('session');
-    if (submittedAt !== undefined) markSendClick(id,submittedAt);
-    sentHere.current = id;
-    const baselineTurnIds = [...latestTurnIdsRef.current];
     const pendingKey = showPendingMessage(target.id, { turnId: id, calls: named?.calls }, text, attachmentIds.length, sentAttachments);
     // The Host resolves the turn's extensions itself: changes apply from this turn on, and one
     // that is not ready yet is skipped rather than blocking the message.
@@ -3167,41 +2772,6 @@ export function ConversationDetail({
       setPendingSend((current) => (current?.key === pendingKey ? null : current));
       return false;
     }
-    const swarmDelivery = readSwarmMainChatDelivery(sent);
-    if (swarmDelivery) {
-      const deliveredOnExistingTurn =
-        swarmDelivery.status === 'dispatched' &&
-        Boolean(swarmDelivery.turn_id && baselineTurnIds.includes(swarmDelivery.turn_id));
-      if (swarmDelivery.status === 'dispatched' && !deliveredOnExistingTurn) {
-        if (swarmDelivery.turn_id && swarmDelivery.turn_id !== id) {
-          setPendingSend((current) =>
-            current?.key === pendingKey ? { ...current, turnId: swarmDelivery.turn_id } : current,
-          );
-        }
-      } else {
-        setPendingSend((current) => (current?.key === pendingKey ? null : current));
-        const knownIds = new Set(baselineTurnIds);
-        if (sent.turn?.id) knownIds.add(sent.turn.id);
-        setPendingSwarmSends((current) => [
-          ...current.filter((item) => item.conversationId === target.id),
-          {
-            key: pendingKey,
-            conversationId: target.id,
-            swarmId: swarmDelivery.swarm_id,
-            text,
-            attachments: sentAttachments ?? [],
-            attachmentCount: attachmentIds.length,
-            at: new Date().toISOString(),
-            status: deliveredOnExistingTurn ? 'delivered_mid_turn' : swarmDelivery.status,
-            ...(swarmDelivery.seq !== undefined ? { seq: swarmDelivery.seq } : {}),
-            ...(swarmDelivery.turn_id ? { targetTurnId: swarmDelivery.turn_id } : {}),
-            knownTurnIds: [...knownIds],
-          },
-        ]);
-      }
-      conversationSwarm.reload();
-      reloadSwarmStatus();
-    }
     setConfirmedVersion(sent.conversation);
     setOptimisticActive(sent.conversation.active_session_id);
     setPickedWantWorktree(undefined);
@@ -3210,22 +2780,7 @@ export function ConversationDetail({
     setNewContext(false);
     setContextUnavailableCode(undefined);
     stayAtBottom.current = true;
-    const previous=messagesLast.current;
-    if (!swarmDelivery && !conversationOverride && !named && !newContext &&
-        previous?.scope===messageScope && messageScopeRef.current===messageScope &&
-        sent.turn?.id===id && sent.conversation.id===conversationId &&
-        sent.conversation.active_session_id===id && sent.conversation.last_session_id===id &&
-        sent.conversation.branch_id===target.branch_id && sent.conversation.turn_count===target.turn_count+1 &&
-        (previous.rows.at(-1)?.id??null)===target.last_session_id && !messagesFull.current) {
-      if (previous.rows.length>=PAGE && olderScope===messageScope && (older.length || more.busy)) {
-        const overflow=previous.rows.slice(0,previous.rows.length-PAGE+1);
-        setOlder(old=>[...old,...overflow.filter(turn=>!old.some(x=>x.id===turn.id))]);
-      }
-      messagesLast.current={scope:messageScope,rows:[...previous.rows,sent.turn].slice(-PAGE)};
-      submittedTail.current={scope:messageScope,id};
-      reloadMessagesTail(true);
-      refreshAfterDispatch();
-    } else refresh();
+    refresh();
     return true;
   };
   const continueInMainChat = async () => {
@@ -3518,9 +3073,6 @@ export function ConversationDetail({
     pendingSend.conversationId === c.id &&
     !editing &&
     !turns.some((turn) => turn.id === pendingSend.turnId);
-  const visiblePendingSwarmSends = editing
-    ? []
-    : pendingSwarmSends.filter((item) => item.conversationId === c.id);
   const loadedTurnIds = new Set(turns.map((turn) => turn.id));
   const hasEarlierTurns =
     !end &&
@@ -3939,7 +3491,7 @@ export function ConversationDetail({
             {!messages.data && messages.loading ? null : renderCallBatches(placedCalls.after.get(null))}
             {!messages.data && messages.loading ? (
               <DelayedMessagesLoading label={tr('读取消息', 'Loading messages')} />
-            ) : !visibleTurns.length && editIndex >= 0 ? null : !turns.length && !(calls.data?.calls.length) && !showPendingSend && !visiblePendingSwarmSends.length ? (
+            ) : !visibleTurns.length && editIndex >= 0 ? null : !turns.length && !(calls.data?.calls.length) && !showPendingSend ? (
               <Empty
                 title={tr('准备好了，发出第一条消息', 'Ready for your first message')}
                 seedId={c.agent_profile_id}
@@ -4356,79 +3908,6 @@ export function ConversationDetail({
                 />
               </div>
             ) : null}
-            {visiblePendingSwarmSends.map((item) => {
-              const deliveryTone =
-                item.status === 'coordinator_unavailable'
-                  ? 'bad'
-                  : item.status === 'delivered_mid_turn'
-                    ? 'ended'
-                    : item.status === 'dispatched'
-                      ? 'active'
-                      : 'muted';
-              const deliveryLabel =
-                item.status === 'sending'
-                  ? tr('正在发送给协作编队…', 'Sending to Swarm…')
-                  : item.status === 'dispatched'
-                    ? tr('已派发给协作编队协调者', 'Dispatched to Swarm coordinator')
-                    : item.status === 'delivered_mid_turn'
-                      ? tr('已送达协作编队协调者', 'Delivered to Swarm coordinator')
-                      : item.status === 'coordinator_unavailable'
-                        ? tr('已写入消息板 · 协调者当前不可用', 'Posted to board · Coordinator unavailable')
-                        : tr('已加入协作消息板 · 等待协调者处理', 'Queued on Swarm board · waiting for coordinator');
-              return (
-                <div
-                  key={item.key}
-                  className="chat-turn chat-swarm-pending"
-                  data-pending-swarm-send="1"
-                  data-swarm-delivery={item.status}
-                  aria-busy={item.status === 'sending' || item.status === 'dispatched' ? 'true' : undefined}
-                >
-                  <ChatMessage
-                    role="user"
-                    text={item.text}
-                    agentName={agentName}
-                    provider={c.agent_profile?.provider}
-                    at={clock(item.at)}
-                    slashCommands={nativeControls.data?.slash_commands}
-                    attachments={
-                      item.attachments.length ? (
-                        <MessageAttachments
-                          projectId={project.id}
-                          attachments={item.attachments}
-                        />
-                      ) : undefined
-                    }
-                  >
-                    {!item.attachments.length && item.attachmentCount ? (
-                      <span className="tag msg-tag">
-                        {item.attachmentCount +
-                          tr(
-                            ' 个附件',
-                            item.attachmentCount === 1 ? ' attachment' : ' attachments',
-                          )}
-                      </span>
-                    ) : null}
-                  </ChatMessage>
-                  <div className="chat-swarm-pending-state">
-                    <Pill tone={deliveryTone}>{deliveryLabel}</Pill>
-                    {openSwarmPanel && item.status !== 'sending' ? (
-                      <Button small variant="quiet" onClick={() => openSwarmPanel()}>
-                        {tr('查看编队', 'Open Swarm')}
-                      </Button>
-                    ) : null}
-                    {item.status === 'coordinator_unavailable' || item.status === 'delivered_mid_turn' ? (
-                      <Button
-                        small
-                        variant="quiet"
-                        onClick={() => clearPendingSwarmSend(item.key)}
-                      >
-                        {tr('收起', 'Dismiss')}
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
             {renderInterjections(
               tailOrphanInterjections(settledTranscriptInterjections, tailOrphanWindow),
             )}
@@ -4546,12 +4025,7 @@ export function ConversationDetail({
             nativeCapabilities={nativeControls.data}
             active={active}
             blocked={!!editBlockReason}
-            onContext={() =>
-              // Context lives in the Overview sidebar; without one, show the usage popover.
-              browserTools?.hasOverview
-                ? browserTools.openOverview('context')
-                : setContextRequest((value) => value + 1)
-            }
+            onContext={() => setContextRequest((value) => value + 1)}
             onDiff={
               browserTools
                 ? () =>
@@ -4932,20 +4406,9 @@ export function ConversationDetail({
                 </div>
               ) : null;
               return (
-                <>
-                <OverviewCompactBridge
-                  command={controls.slashCommands.find((command) => command.name === 'compact')}
-                  runRef={overviewCompactRunRef}
-                  onState={setOverviewCompactState}
-                />
                 <ChatComposer
-                  key={
-                    messageScope +
-                    (editing ? ':edit:' + editing.id : '') +
-                    (composerSeedNonce ? ':seed:' + composerSeedNonce : '')
-                  }
+                  key={messageScope + (editing ? ':edit:' + editing.id : '')}
                   provider={c.agent_profile?.provider}
-                  onEditorActivity={onComposerActivity}
                   isFocused={isFocused}
                   unfocusedHidden={isSplit && !isFocused}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
@@ -5127,7 +4590,6 @@ export function ConversationDetail({
                 )}
                 acknowledgedSubmission={editing ? null : acknowledgedSubmission}
                 attachmentProjectId={project.id}
-                directoryRefs={isLocalExecutionNode(project.node_id) ? 'local' : 'remote'}
                 disabled={
                   unavailable ||
                   (!active && needsNewContext && !newContext) ||
@@ -5158,11 +4620,9 @@ export function ConversationDetail({
                 }
                 active={active}
                 allowWhileActive
-                activeSendBehavior="queue"
-                onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}
                 stopping={action.busy === 'cancel'}
                 onStop={stopCurrentTurn}
-                onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode, submittedAt) => {
+                onSend={async (text, attachmentIds, mentions, sentAttachments) => {
                   if (editing) return (await editController.current?.send(text, attachmentIds)) ?? false;
                   const hasMainContent = !!(text.trim() || attachmentIds.length);
                   // Each capsule carries its own text to its agent; empty capsules stay for later.
@@ -5217,20 +4677,11 @@ export function ConversationDetail({
                   if (mainBlocked) return false;
                   if (toSwarm) {
                     swarmAction.clear();
-                    const swarmId = conversationSwarm.swarm!.id;
-                    const idempotencyKey = newId('swsend');
-                    const { key: pendingSwarmKey, knownTurnIds } = beginPendingSwarmSend(
-                      c.id,
-                      swarmId,
-                      text,
-                      attachmentIds.length,
-                      sentAttachments,
-                    );
                     const sent = await swarmAction.run('swarm-send', () =>
                       mutate(
                         'swarm.send',
                         {
-                          swarm_id: swarmId,
+                          swarm_id: conversationSwarm.swarm!.id,
                           text,
                           authorized_slots: swarmSlots!,
                           ...(attachmentIds.length
@@ -5239,37 +4690,14 @@ export function ConversationDetail({
                           from_main_chat: true,
                           ...(active && !attachmentIds.length ? { priority: 'urgent' as const } : {}),
                           ...(!active ? { await_dispatch: true } : {}),
-                          idempotency_key: idempotencyKey,
+                          idempotency_key: newId('swsend'),
                         },
                         tr('发给协作编队', 'Message swarm'),
                         { project_id: project.id },
                       ),
                     );
-                    if (!sent) {
-                      clearPendingSwarmSend(pendingSwarmKey);
-                      return false;
-                    }
-                    const classified = classifySwarmSnapshotDelivery({
-                      swarmId,
-                      idempotencyKey,
-                      snapshot: sent,
-                      knownTurnIds: new Set(knownTurnIds),
-                    });
-                    setPendingSwarmSends((current) =>
-                      current.map((item) =>
-                        item.key === pendingSwarmKey
-                          ? {
-                              ...item,
-                              swarmId: classified.swarm_id,
-                              status: classified.status,
-                              ...(classified.seq !== undefined ? { seq: classified.seq } : {}),
-                              ...(classified.turn_id ? { targetTurnId: classified.turn_id } : {}),
-                            }
-                          : item,
-                      ),
-                    );
+                    if (!sent) return false;
                     conversationSwarm.reload();
-                    reloadSwarmStatus();
                     reloadForSwarm();
                     stayAtBottom.current = true;
                     return true;
@@ -5288,13 +4716,7 @@ export function ConversationDetail({
                             expected_revision: c.revision,
                             text,
                             idempotency_key: newId('interjection-intent'),
-                            mode:
-                              deliveryMode === 'queue'
-                                ? 'queue'
-                                : deliveryMode === 'steer'
-                                  ? 'steer'
-                                  : 'auto',
-                            interrupt_if_unsteerable: false,
+                            mode: 'auto',
                             ...(attachmentIds.length
                               ? {
                                   attachments: attachmentIds.map((artifact_id) => ({
@@ -5322,7 +4744,7 @@ export function ConversationDetail({
                     stayAtBottom.current = true;
                     return true;
                   }
-                  return await sendNewMainTurn(text, attachmentIds, undefined, sentAttachments, named, submittedAt);
+                  return await sendNewMainTurn(text, attachmentIds, undefined, sentAttachments, named);
                 }}
                 toolbarStart={
                   <>
@@ -5401,7 +4823,6 @@ export function ConversationDetail({
                   </>
                 }
               />
-                </>
             );
             }}
           </ConversationControls>

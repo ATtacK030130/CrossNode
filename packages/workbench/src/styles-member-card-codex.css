@@ -254,7 +254,7 @@
   border-radius: 2.8cqw;
   background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #dfe5ff, #a9b6ff, #f2e9ff, var(--glow), #fff, #c7d2ff, #dfe5ff);
   box-shadow: 0 1.8cqw 3.6cqw rgb(6 10 50 / 0.5), 0 0 calc(2cqw + var(--engage, 0) * 3cqw) color-mix(in srgb, var(--glow) 60%, transparent);
-  transform: translateZ(calc(var(--engage, 0) * 42px));
+  transform: translateZ(42px);
 }
 .mcard-cx-tile.pop {
   animation: mcard-cx-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
@@ -465,7 +465,7 @@
   top: 14cqw;
   width: 40cqw;
   height: 40cqw;
-  transform: rotateY(180deg) translateZ(calc(var(--engage, 0) * 30px));
+  transform: rotateY(180deg) translateZ(30px);
   filter: drop-shadow(0 1.2cqw 2cqw rgb(4 6 40 / 0.45));
 }
 .mcard-cx-orrery > svg {

@@ -1,9 +1,7 @@
 import { t as tr } from './lib-i18n.ts';
-import type { DroppedDirectory } from './lib-directory-refs.ts';
 /** Read only bytes explicitly supplied by the drag/clipboard; never fetch a URL or open a local path. */
 type Transfer = Pick<DataTransfer, 'types' | 'items' | 'files' | 'getData'>;
-export type AttachmentTransfer = { handled: boolean; files: File[]; directories?: DroppedDirectory[]; error?: string };
-type DirectoryItem = DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> };
+export type AttachmentTransfer = { handled: boolean; files: File[]; error?: string };
 
 export function hasFileTransfer(transfer: Transfer): boolean {
   return Array.from(transfer.types).includes('Files') || transfer.files.length > 0
@@ -16,41 +14,13 @@ export function acceptsAttachmentDrag(transfer: Transfer): boolean {
     || Array.from(transfer.types).some(type => type === 'text/html' || type === 'text/uri-list');
 }
 
-/**
- * With `directories: true` dropped folders are captured (synchronously, while the DataTransfer is
- * still readable) as references for the caller to resolve to paths; files beside them still upload.
- * Without it a folder is refused as before.
- */
-export function readAttachmentTransfer(transfer: Transfer, options?: { directories?: boolean }): AttachmentTransfer {
+export function readAttachmentTransfer(transfer: Transfer): AttachmentTransfer {
   const fileItems = Array.from(transfer.items).filter(item => item.kind === 'file');
-  const directoryItems: DataTransferItem[] = [];
   for (const item of fileItems) {
     try {
-      const entry = item.webkitGetAsEntry?.();
-      if (entry?.isDirectory) {
-        if (!options?.directories)
-          return { handled: true, files: [], error: tr("请拖入图片或文件，暂不支持整个文件夹。", "Drop images or files. Folders are not supported yet.") };
-        directoryItems.push(item);
-      }
+      if (item.webkitGetAsEntry?.()?.isDirectory)
+        return { handled: true, files: [], error: tr("请拖入图片或文件，暂不支持整个文件夹。", "Drop images or files. Folders are not supported yet.") };
     } catch { /* Some applications provide file bytes without a filesystem entry. */ }
-  }
-  if (directoryItems.length) {
-    const directories: DroppedDirectory[] = directoryItems.map(item => {
-      let file: File | null = null;
-      let handle: Promise<FileSystemHandle | null> | null = null;
-      try { file = item.getAsFile(); } catch { /* not every source offers one */ }
-      try { handle = (item as DirectoryItem).getAsFileSystemHandle?.() ?? null; } catch { /* idem */ }
-      let name = file?.name ?? '';
-      try { name = item.webkitGetAsEntry?.()?.name || name; } catch { /* keep the file name */ }
-      return { name, file, handle };
-    });
-    // FileList also lists each folder as a pseudo-file, so take the plain files from their items.
-    const files: File[] = [];
-    for (const item of fileItems) {
-      if (directoryItems.includes(item)) continue;
-      try { const value = item.getAsFile(); if (value && !files.includes(value)) files.push(value); } catch { /* skip */ }
-    }
-    return { handled: true, files, directories };
   }
   // FileList is authoritative when present. Reading both representations adds each image twice.
   let files = Array.from(transfer.files);

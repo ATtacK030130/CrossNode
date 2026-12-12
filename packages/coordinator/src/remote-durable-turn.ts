@@ -82,19 +82,9 @@ export async function publishRemoteDurableTurn(options:{
       await Promise.race([done,new Promise<void>((yes,no)=>current.write(bytes,error=>error?no(error):yes()))]);
     };
     await write(JSON.stringify({version:1,files:all.map((f,i)=>({name:f.name,size:lengths[i]}))})+'\n');
-    // Preserve the 256 KiB window on the SSH fallback while respecting the
-    // 64 KiB per-write bound. Buffer views share storage. Commit still requires
-    // the remote staged receipt and the final local publication check.
-    const chunk = 64 * 1024;
-    for (const file of all) {
-      const bytes = Buffer.isBuffer(file.bytes) ? file.bytes : Buffer.from(file.bytes);
-      for (let offset = 0; offset < bytes.length;) {
-        const batch: Promise<void>[] = [];
-        for (let i = 0; i < 4 && offset < bytes.length; i++, offset += chunk)
-          batch.push(write(bytes.subarray(offset, offset + chunk)));
-        await Promise.all(batch);
-      }
-    }
+    // Stream bounded 256 KiB slices, avoiding another base64/JSON copy of image inputs.
+    for(const file of all){const bytes=Buffer.isBuffer(file.bytes)?file.bytes:Buffer.from(file.bytes);
+      for(let offset=0;offset<bytes.length;offset+=256*1024)await write(bytes.subarray(offset,offset+256*1024));}
     await done;
   }catch(error){finish(error);await done;}
   finally{clearTimeout(timer);options.signal.removeEventListener('abort',abort);channel?.close();}

@@ -141,7 +141,7 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
   assert.equal(w1Replay.replayed, true);
   assert.equal(w1Replay.members[0]!.member_id, w1.members[0]!.member_id);
 
-  // 2. Authorized cross-vendor slot locks the model/effort but is reusable.
+  // 2. Authorized cross-vendor slot rejects model override & enforces exact slot model/effort + max_instances=1
   assert.throws(
     () =>
       store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
@@ -170,17 +170,19 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
   assert.equal(ext.members[0]!.reasoning_effort, 'high');
   assert.equal(ext.members[0]!.origin, 'user_specified');
 
-  const reuse = {
-    idempotency_key: 'spawn_codex_second',
-    name: 'backend-codex-2',
-    brief: 'Second instance',
-    permission: 'workspace_full',
-    workspace: 'worktree',
-    authorized_slot_id: 'slot_codex_1',
-  } as const;
-  assert.equal(store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, reuse).members[0]!.provider, 'codex');
-  assert.equal(store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, reuse).replayed, true);
-  assert.equal(store.getAuthorizedSlot(swarmId, 'slot_codex_1').spawned_count, 2);
+  // Slot quota exhausted (max_instances = 1)
+  assert.throws(
+    () =>
+      store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
+        idempotency_key: 'spawn_codex_second',
+        name: 'backend-codex-2',
+        brief: 'Second instance',
+        permission: 'workspace_full',
+        workspace: 'worktree',
+        authorized_slot_id: 'slot_codex_1',
+      }),
+    /remaining|exhausted|quota|limit|capacity|max_instances/i,
+  );
 
   // 3. Read-only worker cannot spawn workspace_full helper or use worktree
   const roWorker = store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
@@ -279,12 +281,6 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
   assert.deepEqual(killed.orphaned_children, ['codex-helper']);
   assert.notEqual(store.getMember(swarmId, 'codex-helper').member_state, 'killed');
   assert.equal(store.canManage(SWARM_COORDINATOR_NAME, store.getMember(swarmId, 'codex-helper')), true);
-  store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
-    ...reuse,
-    idempotency_key: 'spawn_codex_replacement',
-    name: 'backend-codex-3',
-  });
-  assert.equal(store.getAuthorizedSlot(swarmId, 'slot_codex_1').spawned_count, 3);
 
   // Unknown member cannot be killed
   store.updateMemberState(swarmId, 'worker-a', { member_state: 'unknown' });

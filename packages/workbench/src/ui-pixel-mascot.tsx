@@ -1,9 +1,8 @@
 import { Avatar } from './ui-avatar.tsx';
-import { GROK_MARK } from './ui-provider-mark.tsx';
 
 /**
  * Pixel-art faces for called agents: Clawd (Claude), the Codex cloud, the Antigravity arch,
- * the DeepSeek whale, the MiniMax waveform M and the Grok black hole. Each sprite is a square colour grid rasterised
+ * the DeepSeek whale, and the MiniMax waveform M. Each sprite is a square colour grid rasterised
  * once into a hard-edged 320px PNG, so it stays crisp when shown large and downsamples cleanly at 20px.
  */
 
@@ -54,25 +53,6 @@ function paint(n: number, draw: (s: {
     },
   });
   return grid;
-}
-
-/**
- * Samples a 24×24-viewBox SVG path onto an n×n grid: the path spans `span` cells, centred, and a
- * cell counts as inside when at least `threshold` of its 4×4 sample points are. Browser only.
- */
-function pathMask(d: string, n: number, span: number, threshold: number, fillRule: CanvasFillRule = 'nonzero'): Mask {
-  const path = new Path2D(d);
-  const context = document.createElement('canvas').getContext('2d');
-  const off = (n - span) / 2, scale = span / 24, ss = 4;
-  return (x, y) => {
-    if (!context) return false;
-    const cx = Math.floor(x), cy = Math.floor(y);
-    let hits = 0;
-    for (let i = 0; i < ss; i++)
-      for (let j = 0; j < ss; j++)
-        if (context.isPointInPath(path, (cx + (i + 0.5) / ss - off) / scale, (cy + (j + 0.5) / ss - off) / scale, fillRule)) hits++;
-    return hits / (ss * ss) >= threshold;
-  };
 }
 
 /** A square grid from mask rows ('#' = filled), centred vertically. */
@@ -160,13 +140,6 @@ const SPRITES: Record<string, () => Grid> = {
     ], (x, y) => {
       const base = mix('#eb2c6b', '#fb5a45', band((x - 1) / 17, 6));
       return y <= 3 ? mix(base, '#ff9bb3', 0.22) : base;
-    }),
-  // Grok: the official black-hole mark (GROK_MARK, evenodd) in white on an obsidian disc, like the
-  // Grok app icon. A bare black mark would vanish on dark menus; the disc reads on light and dark.
-  grok: () =>
-    paint(32, (s) => {
-      const mark = pathMask(GROK_MARK, 32, 25, 0.45, 'evenodd');
-      s.shape((x, y) => Math.hypot(x - 16, y - 16) <= 15.7, (x, y) => (mark(x, y) ? '#ffffff' : '#0a0a0a'));
     }),
 };
 

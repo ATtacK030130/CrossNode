@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
-import { AgentProfiles } from '../packages/coordinator/src/agent-profiles.ts';
 import {
   dshNativeResolutionOptions,
   readDshNativeProfile,
@@ -195,7 +193,7 @@ test('DSH refuses executable catalog expressions and unsupported renamed patches
   );
 });
 
-async function globalNpmFixture(t: any, profileName = 'web') {
+async function globalNpmFixture(t: any) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-global-npm-'));
   t.after(async () => {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
@@ -204,7 +202,7 @@ async function globalNpmFixture(t: any, profileName = 'web') {
   });
 
   // Simulate `npm install -g @deepseek-ai/dsh`: bundles live under the global package,
-  // while the native profile has no node_modules at all.
+  // while ~/.dsh/profiles/web has no node_modules at all.
   const npmPrefix = path.join(root, 'npm');
   const dshPkg = path.join(npmPrefix, 'node_modules', '@deepseek-ai', 'dsh');
   const dshBin = path.join(dshPkg, 'lib', 'bin.js');
@@ -214,7 +212,7 @@ async function globalNpmFixture(t: any, profileName = 'web') {
   const api = path.join(dshModules, 'dsh-llm-deepseek-api-key');
   const protocol = path.join(dshModules, 'dsh-llm-deepseek');
   const home = path.join(root, 'dsh-home');
-  const profile = path.join(home, 'profiles', profileName);
+  const profile = path.join(home, 'profiles', 'web');
 
   for (const dir of [path.dirname(dshBin), base, webApp, api, protocol, profile]) {
     await fs.mkdir(dir, { recursive: true });
@@ -282,14 +280,12 @@ const PUBLIC_BASE_URL='https://api.deepseek.com/anthropic';
 const schema={reasoningEffort:z.union(['off','high'])};`,
   );
 
-  const bundles = ['@deepseek-ai/dsh-base'];
-  if (profileName === 'web') bundles.push('@deepseek-ai/dsh-web-app');
   await fs.writeFile(
     path.join(profile, 'package.json'),
     JSON.stringify({
-      name: 'dsh-profile-' + profileName,
+      name: 'dsh-profile-web',
       private: true,
-      dsh: { profile: { bundles } },
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
     }),
   );
   await fs.writeFile(path.join(profile, 'cordis.patch.yml'), '[]\n');
@@ -300,72 +296,6 @@ const schema={reasoningEffort:z.union(['off','high'])};`,
 
   return { root, npmPrefix, dshPkg, dshBin, home, profile };
 }
-
-test('DSH desktop-only official route survives deferred registration and catalog refresh (#19)', async (t) => {
-  const f = await globalNpmFixture(t, 'desktop');
-  const originalHome = process.env.DSH_HOME;
-  process.env.DSH_HOME = f.home;
-  t.after(() => {
-    if (originalHome === undefined) delete process.env.DSH_HOME;
-    else process.env.DSH_HOME = originalHome;
-  });
-  await fs.writeFile(path.join(f.profile, 'cordis.yml'), '[]\n');
-  await fs.writeFile(
-    path.join(f.profile, 'cordis.patch.yml'),
-    JSON.stringify([
-      { id: 'official', config: { models: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] } },
-      { id: 'default', config: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } },
-    ]),
-  );
-
-  // The registration dialog asks for metadata first and reads the models separately.
-  const profile = { node_id: 'local', provider: 'dsh' };
-  const loaded = await loadLocalAgent({ profile, location: f.dshBin, include_catalog: false });
-  assert.equal(loaded.catalog.reason, 'MODEL_CATALOG_DEFERRED');
-  const native = loaded.profile.native_config;
-  assert.ok(native?.kind === 'dsh');
-  assert.equal(native.home, f.home);
-  assert.equal(native.profile, 'desktop');
-  assert.equal(native.provider, 'deepseek-official');
-  assert.match(native.provider_sha256!, /^sha256:[a-f0-9]{64}$/);
-  assert.match(native.catalog_sha256!, /^sha256:[a-f0-9]{64}$/);
-  assert.deepEqual(loaded.profile.environment_keys, ['DEEPSEEK_API_KEY']);
-  assert.notEqual(loaded.profile.dsh?.home, f.home);
-  assert.equal(loaded.profile.dsh?.profile, 'crossnode');
-  assert.ok(!JSON.stringify(loaded).includes('synthetic-global-npm-key'));
-
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  const profiles = new AgentProfiles(db);
-  const saved = profiles.create({ ...loaded.profile, id: 'desktop-dsh', name: 'DSH' });
-  const stored = profiles.get(saved.id);
-  assert.deepEqual(stored.native_config, native);
-  const catalog = await readLocalModelCatalog(stored);
-  assert.equal(catalog.reason, null);
-  assert.equal(catalog.source, 'native_configuration');
-  assert.equal(catalog.current_model, 'deepseek-v4-pro');
-  assert.deepEqual(catalog.models.map((m) => [m.provider, m.id]), [
-    ['deepseek-official', 'deepseek-flash'],
-    ['deepseek-official', 'deepseek-v4-pro'],
-  ]);
-
-  // Re-loading an older connection without a native binding must keep its isolated home.
-  const { native_config: _missing, ...legacy } = loaded.profile;
-  const reloaded = await loadLocalAgent({ profile: legacy });
-  assert.deepEqual(reloaded.profile.native_config, native);
-  assert.deepEqual(reloaded.profile.dsh, legacy.dsh);
-  assert.deepEqual(reloaded.catalog.models, catalog.models);
-
-  // An explicit web selection is never silently replaced with desktop.
-  await assert.rejects(
-    loadLocalAgent({
-      location: f.dshBin,
-      profile: { ...profile, native_config: { ...native, profile: 'web' } },
-    }),
-    { code: 'NATIVE_CONFIG_UNSUPPORTED' },
-  );
-  assert.deepEqual(await fs.readdir(path.join(f.home, 'profiles')), ['desktop']);
-});
 
 test('DSH global npm installation resolves declared bundles from installation anchor across load, catalog, diagnostics, env and resume', async (t) => {
   const f = await globalNpmFixture(t);

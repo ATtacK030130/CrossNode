@@ -10,19 +10,17 @@ import {
   resolveAgentLocation,
 } from '../packages/coordinator/src/agent-discovery.ts';
 import { discoverySeeds } from '../packages/coordinator/src/agent-discovery-sources.ts';
-import { DSH_DESKTOP_GUI, DSH_DESKTOP_LAUNCHER } from '../packages/agent-host/src/dsh-desktop.ts';
 import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
 
 async function setup(t: TestContext) {
-  const tmp = await fs.realpath(os.tmpdir());
-  const directory = await fs.mkdtemp(path.join(tmp, 'crossnode-agent-discovery-'));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agent-discovery-'));
   const bin = path.join(directory, 'bin');
   await fs.mkdir(bin);
   const node = path.join(directory, 'node.exe');
   await fs.writeFile(node, 'MZsynthetic-node-not-executed');
   t.after(async () => {
     assert.equal(await fs.realpath(directory), path.resolve(directory));
-    assert.equal(path.dirname(directory), tmp);
+    assert.equal(path.dirname(directory), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(directory).startsWith('crossnode-agent-discovery-'));
     await fs.rm(directory, { recursive: true });
   });
@@ -145,75 +143,6 @@ test('Unrecognized wrappers, absent paths and missing Node require explicit manu
   );
   assert.equal(missing.candidates.length, 0);
   assert.ok(missing.providers.every((p) => p.manual_input_required));
-});
-
-test('macOS discovery uses the DeepSeek Harness app’s bundled command without executing it', async (t) => {
-  if (process.platform === 'win32') return t.skip('requires POSIX command modes and symlinks');
-  const f = await setup(t);
-  const app = path.join(f.directory, 'Applications', 'DeepSeek Harness.app');
-  const launcher = path.join(app, DSH_DESKTOP_LAUNCHER);
-  const electron = path.join(app, DSH_DESKTOP_GUI);
-  const archive = path.join(app, 'Contents', 'Resources', 'app.asar');
-  const plist = path.join(app, 'Contents', 'Info.plist');
-  await fs.mkdir(path.dirname(launcher), { recursive: true });
-  await fs.mkdir(path.dirname(electron));
-  await fs.writeFile(archive, 'synthetic archive');
-  await fs.writeFile(electron, 'synthetic Electron', { mode: 0o755 });
-  await fs.writeFile(
-    plist,
-    '<dict><key>CFBundleIdentifier</key><string>com.deepseek.dsh</string>' +
-      '<key>CFBundleShortVersionString</key><string>0.2.2-rc.5</string></dict>',
-  );
-  const marker = path.join(f.directory, 'launcher-ran');
-  await fs.writeFile(
-    launcher,
-    [
-      '#!/bin/sh',
-      `touch '${marker}'`,
-      'export ELECTRON_RUN_AS_NODE="1"',
-      '  exec "$resources/../MacOS/DeepSeek Harness" --expose-internals --no-warnings "$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"',
-      '',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
-  await fs.symlink(launcher, path.join(f.bin, 'dsh'));
-
-  const seeds = discoverySeeds({
-    platform: 'darwin',
-    environment: {},
-    home: f.directory,
-    defaults: true,
-    expanded: false,
-    additional: [],
-    projects: [],
-    providers: new Set(['dsh']),
-  });
-  assert.ok(seeds.some((seed) => seed.directory === app && seed.source === 'known_location'));
-  const report = await discoverLocalAgents(
-    { providers: ['dsh'], additional_directories: [app] },
-    {
-      ...f.context,
-      platform: 'darwin',
-      node_executable: undefined,
-    },
-  );
-  assert.equal(report.execution_performed, false);
-  assert.equal(report.candidates.length, 1);
-  const candidate = report.candidates[0]!;
-  assert.equal(candidate.installation_root, await fs.realpath(app));
-  assert.equal(candidate.profile_draft?.executable, await fs.realpath(launcher));
-  assert.deepEqual(candidate.profile_draft?.executable_args, []);
-  assert.equal(candidate.version, '0.2.2-rc.5');
-  assert.equal(candidate.version_checked, false);
-  await assert.rejects(fs.access(marker), { code: 'ENOENT' });
-  if (process.platform === 'darwin') {
-    for (const location of [app, electron, launcher]) {
-      assert.deepEqual(await resolveAgentLocation('dsh', location), {
-        executable: await fs.realpath(launcher),
-        executable_args: [],
-      });
-    }
-  }
 });
 
 test('Package names and declared bins are checked while DSH discovery does not invent required configuration', async (t) => {
@@ -592,14 +521,8 @@ test('True symlink or junction Codex launcher merges with its target and wins ev
   assert.equal(report.candidates[0].installation_root, await fs.realpath(versionDir));
 });
 
-function nativeFixtureBytes() {
-  if (process.platform === 'win32') return Buffer.from('MZsynthetic');
-  return Buffer.from(process.platform === 'darwin' ? 'cffaedfe' : '7f454c46', 'hex');
-}
-
 test('Claude stable launcher aliases survive managed version changes without pinning profiles to old binaries', async (t) => {
   const f = await setup(t);
-  const binary = process.platform === 'win32' ? 'claude.exe' : 'claude';
   const managed = path.join(f.directory, '.local', 'share', 'claude');
   const versions = [
     path.join(managed, 'versions', '1.0.0'),
@@ -607,48 +530,42 @@ test('Claude stable launcher aliases survive managed version changes without pin
   ];
   for (const directory of versions) {
     await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, binary), nativeFixtureBytes(), { mode: 0o755 });
+    await fs.writeFile(path.join(directory, 'claude.exe'), 'MZnot-executed');
   }
   const stable = path.join(f.directory, '.local', 'bin');
   await fs.symlink(versions[0], stable, process.platform === 'win32' ? 'junction' : 'dir');
   const context = {
     ...f.context,
-    include_default_directories: false,
-    platform: process.platform,
-    environment: { PATH: stable },
+    include_default_directories: true,
+    environment: { PATH: '' },
     known_locations: [
-      { provider: 'claude' as const, executable: path.join(versions[0], binary) },
+      { provider: 'claude' as const, executable: path.join(versions[0], 'claude.exe') },
     ],
   };
   const before = await discoverLocalAgents({ providers: ['claude'] }, context);
   assert.equal(before.candidates.length, 1);
   assert.equal(before.candidates[0].installation_root, managed);
-  assert.equal(before.candidates[0].executable, path.join(stable, binary));
-  const selected = await resolveAgentLocation('claude', path.join(stable, binary));
-  assert.equal(selected?.executable, path.join(stable, binary), 'manual selection retains the same stable launcher as discovery');
+  assert.equal(before.candidates[0].executable, path.join(stable, 'claude.exe'));
+  const selected = await resolveAgentLocation('claude', path.join(stable, 'claude.exe'));
+  assert.equal(selected?.executable, path.join(stable, 'claude.exe'), 'manual selection retains the same stable launcher as discovery');
   assert.equal(path.dirname(stable), path.join(f.directory, '.local'));
   await fs.unlink(stable);
   await fs.symlink(versions[1], stable, process.platform === 'win32' ? 'junction' : 'dir');
-  await fs.unlink(path.join(versions[0], binary));
+  await fs.unlink(path.join(versions[0], 'claude.exe'));
   const after = await discoverLocalAgents({ providers: ['claude'] }, context);
   assert.equal(after.candidates[0].installation_id, before.candidates[0].installation_id);
   assert.equal(after.candidates[0].executable, before.candidates[0].executable);
   assert.equal((await resolveAgentLocation('claude', selected!.executable))?.executable, selected!.executable);
-  assert.equal(await fs.realpath(selected!.executable), path.join(versions[1], binary));
+  assert.equal(await fs.realpath(selected!.executable), path.join(versions[1], 'claude.exe'));
 });
 
 test('manual native selection preserves explicit custom paths rather than finding another installation', async (t) => {
   const f = await setup(t);
-  const custom = path.join(
-    f.directory,
-    process.platform === 'win32' ? 'custom-claude.exe' : 'custom-claude',
-  );
-  await fs.writeFile(custom, nativeFixtureBytes(), { mode: 0o755 });
+  const custom = path.join(f.directory, 'custom-claude.exe');
+  await fs.writeFile(custom, 'MZnot-executed');
   assert.deepEqual(await resolveAgentLocation('claude', custom), { executable: custom, executable_args: [] });
   await fs.unlink(custom);
-  await fs.writeFile(path.join(f.bin, path.basename(custom)), nativeFixtureBytes(), {
-    mode: 0o755,
-  });
+  await fs.writeFile(path.join(f.bin, 'claude.exe'), 'MZdifferent-installation');
   assert.equal(await resolveAgentLocation('claude', custom), null);
 });
 
@@ -794,10 +711,7 @@ test('Native npm shims deduplicate with registered binaries, exclude Desktop GUI
   const codex = report.candidates.filter((c) => c.provider === 'codex');
   assert.equal(codex.length, 1, 'Store Desktop Codex is excluded and shadowed .bin/codex.cmd is absorbed');
   assert.equal(codex[0].supported, true);
-  assert.equal(
-    await resolveAgentLocation('claude', path.join(f.bin, 'claude.cmd')) !== null,
-    process.platform === 'win32',
-  );
+  assert.equal(await resolveAgentLocation('claude', path.join(f.bin, 'claude.cmd')) !== null, true);
   assert.equal(await resolveAgentLocation('claude', path.join(guiDir, 'claude.exe')), null);
   assert.equal(await resolveAgentLocation('claude', path.join(sidecarDir, 'claude.exe')), null);
   assert.equal(await resolveAgentLocation('codex', path.join(storeCodexDir, 'codex.exe')), null);

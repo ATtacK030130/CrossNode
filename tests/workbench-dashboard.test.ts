@@ -380,18 +380,12 @@ test('antigravityCompactQuotaSegments keeps the current model family 5h + weekly
     ['5h 15%', '周 90%'],
   );
   const exhausted = windows.map((w) => (w.id === '3p_5h' ? { ...w, used_percent: 100 } : w));
-  // Active model family stays pinned even when another family is exhausted.
   assert.deepEqual(
     antigravityCompactQuotaSegments(exhausted, 'gemini-4-neon', now).map((s) => s.text),
-    ['5h 2%', '周 78%'],
-  );
-  // Only fall back to another exhausted/limited family when no active model family is known.
-  assert.deepEqual(
-    antigravityCompactQuotaSegments(exhausted, null, now).map((s) => s.text),
     ['5h', '周 90%'],
   );
   assert.deepEqual(
-    antigravityCompactQuotaSegments(exhausted, null, now).map((s) => [s.spoken, s.resetShort]),
+    antigravityCompactQuotaSegments(exhausted, 'gemini-4-neon', now).map((s) => [s.spoken, s.resetShort]),
     [['5h 已用尽', '3h'], ['周 90%', '']],
   );
 });

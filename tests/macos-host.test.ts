@@ -7,7 +7,7 @@ import {streamBrowserLaunchOptions} from '../packages/coordinator/src/browsers.t
 import {macBrowserUpstream} from '../packages/coordinator/src/browser-network.ts';
 import {localAgentExecution, observeMacRuntime, parseMacProcessIdentity,
   parseMacRuntimeProcessList} from '../packages/coordinator/src/local-agent-execution.ts';
-import {parseDarwinBootIdentity, darwinRuntimeFileSystemIsLocal, dshHomeProfilePrefix, runtimeBootIdentity}
+import {parseDarwinBootIdentity, darwinRuntimeFileSystemIsLocal, runtimeBootIdentity}
   from '../packages/agent-host/src/runtime-lease.ts';
 import {ConversationRuntimes, verifyLocalRuntimeStopped} from '../packages/coordinator/src/conversation-runtimes.ts';
 import type {Nodes} from '../packages/coordinator/src/nodes.ts';
@@ -72,9 +72,6 @@ test('macOS process evidence ignores other users/self and preserves creation ide
   const table = '100 501 /usr/local/bin/node /Users/test/runtime with spaces/runtime-bootstrap.json\n'
     + '101 502 /usr/local/bin/node /Users/test/dsh\n102 501 /usr/local/bin/node /Users/test/dsh\n103 501 <defunct>\n';
   assert.equal(parseMacRuntimeProcessList(table, input, 501, 102), 1);
-  const desktopWorker = `104 501 /Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness /Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js --profile ${dshHomeProfilePrefix(input.dsh_home)}11111111-2222-3333-4444-555555555555\n`;
-  const otherDesktopWorker = `105 501 /Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness .../cli.js --profile ${dshHomeProfilePrefix('/Users/test/other-dsh')}11111111-2222-3333-4444-555555555555\n`;
-  assert.equal(parseMacRuntimeProcessList(table + desktopWorker + otherDesktopWorker, input, 501, 102), 2);
   assert.throws(() => parseMacRuntimeProcessList('truncated', input, 501, 102));
   const requested: string[][] = [];
   const observation = await observeMacRuntime(input, 100, {uid: 501, selfPid: 102, query: async args => {

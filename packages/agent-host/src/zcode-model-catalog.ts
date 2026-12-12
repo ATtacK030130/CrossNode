@@ -6,7 +6,6 @@ import { StringDecoder } from 'node:string_decoder';
 import { modelIdentifier } from '../../contracts/src/model-identifier.ts';
 import {
   emptyModelCatalog,
-  sortReasoningEfforts,
   type CatalogModel,
   type ModelCatalog,
 } from './model-catalog.ts';
@@ -159,10 +158,9 @@ function parseReasoningEfforts(raw: unknown): {
       : typeof raw.current === 'string'
         ? raw.current
         : null;
-  const sorted = sortReasoningEfforts(efforts);
   return {
-    efforts: sorted,
-    defaultEffort: resolveDefaultEffort(sorted, candidateDefault),
+    efforts,
+    defaultEffort: resolveDefaultEffort(efforts, candidateDefault),
   };
 }
 
@@ -339,14 +337,12 @@ function buildLocalConfigCatalog(
     seen.add(fullId);
 
     const rule = builtin?.modelConfigRules[modelId];
-    const efforts = sortReasoningEfforts(
-      (rule?.reasoningLevels ?? [])
-        .map((entry) => {
-          const id = normalizeZcodeReasoningLevel(entry.value);
-          return id ? { id, name: cleanLabel(entry.label, capitalize(id)) } : null;
-        })
-        .filter((entry): entry is { id: string; name: string } => entry !== null),
-    );
+    const efforts = (rule?.reasoningLevels ?? [])
+      .map((entry) => {
+        const id = normalizeZcodeReasoningLevel(entry.value);
+        return id ? { id, name: cleanLabel(entry.label, capitalize(id)) } : null;
+      })
+      .filter((entry): entry is { id: string; name: string } => entry !== null);
     const defaultEffort = resolveDefaultEffort(efforts, rule?.defaultReasoningLevel);
     const description = formatContextDescription(providerName, rule?.contextWindow);
 

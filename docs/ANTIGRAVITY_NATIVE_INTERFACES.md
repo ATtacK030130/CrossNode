@@ -1,7 +1,5 @@
 # Antigravity / Gemini CLI 原生接口档案
 
-2026-12-12 补录。普通历史先读取 ACP `initialize` 的 `sessionCapabilities.resume`，按[会话建立协议](https://agentclientprotocol.com/protocol/v1/session-setup)选择 `session/resume` 或 `session/load`。本机隔离的 agy 1.5.27 用空会话实测返回相同 ID 及模型、模式、配置选项。未发送模型请求。分叉、历史回放隔离及模型核验保留，详见[首发优化与验证边界](AGENT_STARTUP_ROUNDS_1_2.md)。
-
 核对日期：2026-11-10（北京时间）。本轮是官方资料与公开声明归档，不是 Crossnode 已完成接入的声明。
 
 运行证据补充（2026-11-11）：初次 Windows CLI 1.5.4 ACP 验收为 10/12 项。随后复用 Host 工具桥解决 MCP 审批和图片展示缺口，并实现限本机 Windows 1.5.4 的独立适配；原生工具采用明确拒绝、项目操作统一经 Host 的边界。见 [后续桥接验收与接入范围](ANTIGRAVITY_BRIDGE_ACCEPTANCE_20261111.md)、[初次验收历史](ANTIGRAVITY_ACP_ACCEPTANCE_20261111.md)。远端 CNS、macOS、Gemini 仍未开放；下面的 1.3.2 帮助与 0.1.23 SDK 静态档案保留原证据范围。

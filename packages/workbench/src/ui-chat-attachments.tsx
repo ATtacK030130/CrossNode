@@ -7,15 +7,11 @@ import { attachmentSize, attachmentUploadUrl, attachmentUrl, canAutoConvertImage
 import { useMenu } from './ui-file-refs.tsx';
 import { Icon } from './ui-icons.tsx';
 import { copyImageToClipboard, StepImageViewer } from './ui-step-image-viewer.tsx';
-import { directoryBaseName, directoryKey, isAbsoluteDirectoryPath, MAX_DIRECTORY_REFS } from './lib-directory-refs.ts';
 import './styles-chat-attachments.css';
 
-/** `directory` items are folder references: never uploaded, always ready, sent as their path. */
-type Item = { key: string; requestId: string; file: File; preview?: string; state: 'queued' | 'uploading' | 'ready' | 'failed'; artifact?: ChatAttachment; directory?: string; error?: string };
+type Item = { key: string; requestId: string; file: File; preview?: string; state: 'queued' | 'uploading' | 'ready' | 'failed'; artifact?: ChatAttachment; error?: string };
 type UploadedArtifact = { id: string; name?: string; path: string; bytes: number; mime_type?: string; kind?: ChatAttachment['kind'] };
-type SavedAttachment = { key: string; artifact: ChatAttachment; name: string; mime_type?: string } | { key: string; directory: string; name: string };
-const directoryItem = (key: string, directory: string): Item =>
-  ({ key, requestId: key, file: new File([], directoryBaseName(directory), { type: 'inode/directory' }), state: 'ready', directory });
+type SavedAttachment = { key: string; artifact: ChatAttachment; name: string; mime_type?: string };
 const MAX_UPLOADS_IN_FLIGHT = 2;
 const STREAM_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
 const IMAGE_NAME = /\.(png|jpe?g|jfif|pjpeg|gif|webp|bmp|avif|ico)$/i;
@@ -66,9 +62,7 @@ class AttachmentDraft {
       const parsed: unknown = JSON.parse(readChatDraft(this.storageKey) ?? '[]');
       if (!Array.isArray(parsed)) return [];
       return parsed.flatMap((item: SavedAttachment) => {
-        if (item && typeof item.key === 'string' && 'directory' in item)
-          return typeof item.directory === 'string' && isAbsoluteDirectoryPath(item.directory) ? [directoryItem(item.key, item.directory)] : [];
-        if (!item || typeof item.key !== 'string' || !('artifact' in item) || !item.artifact || typeof item.artifact.artifact_id !== 'string') return [];
+        if (!item || typeof item.key !== 'string' || !item.artifact || typeof item.artifact.artifact_id !== 'string') return [];
         const name = item.name || item.artifact.name || item.artifact.path?.split('/').pop() || 'attachment';
         const mime = item.mime_type || item.artifact.mime_type || (IMAGE_NAME.test(name) ? 'image/' + (name.split('.').pop()!.toLowerCase().replace('jpg', 'jpeg')) : 'application/octet-stream');
         return [{key:item.key,requestId:item.key,file:new File([], name, {type:mime}),state:'ready' as const,artifact:item.artifact,
@@ -78,9 +72,7 @@ class AttachmentDraft {
   }
   flushPersist() {
     if (this.storageKey) {
-      const saved: SavedAttachment[] = this.items.flatMap((item): SavedAttachment[] => item.directory
-        ? [{key:item.key,directory:item.directory,name:item.file.name}]
-        : item.artifact ? [{key:item.key,artifact:item.artifact,name:item.file.name,mime_type:item.file.type || item.artifact.mime_type}] : []);
+      const saved: SavedAttachment[] = this.items.flatMap(item => item.artifact ? [{key:item.key,artifact:item.artifact,name:item.file.name,mime_type:item.file.type || item.artifact.mime_type}] : []);
       writeChatDraft(this.storageKey, saved.length ? JSON.stringify(saved) : null);
     }
   }
@@ -154,35 +146,6 @@ class AttachmentDraft {
     this.items=[...this.items,...created];
     this.queue.push(...created.map(item=>item.key));
     this.changed(); this.drain();
-  }
-  /** Adds folder references by absolute path, skipping duplicates; returns how many were added. */
-  addDirectories(paths: readonly string[]): number {
-    const existing = new Set(this.items.flatMap(item => item.directory ? [directoryKey(item.directory)] : []));
-    const fresh: Item[] = [];
-    for (const value of paths) {
-      if (!isAbsoluteDirectoryPath(value)) continue;
-      const key = directoryKey(value);
-      if (existing.has(key)) continue;
-      existing.add(key);
-      fresh.push(directoryItem(crypto.randomUUID(), value));
-    }
-    const room = MAX_DIRECTORY_REFS - this.items.filter(item => item.directory).length;
-    if (fresh.length > room) this.reportError(tr(`每条消息最多引用 ${MAX_DIRECTORY_REFS} 个文件夹。`, `Each message can reference up to ${MAX_DIRECTORY_REFS} folders.`));
-    const added = fresh.slice(0, Math.max(0, room));
-    if (!added.length) return 0;
-    if (fresh.length <= room) this.reportError('');
-    this.items = [...this.items, ...added];
-    this.changed();
-    return added.length;
-  }
-  /** Puts folder references back ahead of anything added since, e.g. after a failed send. */
-  restoreDirectories(paths: readonly string[]) {
-    const existing = new Set(this.items.flatMap(item => item.directory ? [directoryKey(item.directory)] : []));
-    const restored = paths.filter(value => isAbsoluteDirectoryPath(value) && !existing.has(directoryKey(value)))
-      .map(value => directoryItem(crypto.randomUUID(), value));
-    if (!restored.length) return;
-    this.items = [...restored, ...this.items];
-    this.changed();
   }
   /** Adds an already-captured Coordinator artifact directly to the draft, enforcing active limits. */
   addReady(artifact: ChatAttachment, limits?: AttachmentLimits): { ok: true } | { ok: false; reason: string } {
@@ -329,9 +292,7 @@ export function useChatAttachments(projectId?: string, limits?: AttachmentLimits
   if (limits) store.limits = limits;
   const [,setVersion]=useState(0);
   useEffect(()=>{ const listener=()=>setVersion(value=>value+1); store.listeners.add(listener); listener(); return ()=>{store.listeners.delete(listener); if(!draftKey)store.clear(); else if(!store.listeners.size)store.reportError('');}; },[store,draftKey]);
-  return { items:store.items,error:store.error,reportError:(value:string)=>store.reportError(value),dismissError:()=>store.reportError(''),add:(files:File[])=>store.add(files,limits),
-    addDirectories:(paths:readonly string[])=>store.addDirectories(paths),restoreDirectories:(paths:readonly string[])=>store.restoreDirectories(paths),
-    directories:store.items.flatMap(item=>item.directory?[item.directory]:[]),addReady:(artifact:ChatAttachment,overrideLimits?:AttachmentLimits)=>store.addReady(artifact,overrideLimits ?? limits),restoreReady:(artifacts:ChatAttachment[])=>store.restoreReady(artifacts),remove:(key:string)=>store.remove(key),removeMany:(keys:readonly string[],options?:{persist?:boolean})=>store.removeMany(keys,options),flushPersist:()=>store.flushPersist(),clear:()=>store.clear(),retry:(key:string)=>store.retry(key),ready:store.items.length>0 && store.items.every(item=>item.state==='ready'),ids:store.items.flatMap(item=>item.artifact?[item.artifact.artifact_id]:[]),artifacts:store.items.flatMap(item=>item.artifact?[item.artifact]:[]) };
+  return { items:store.items,error:store.error,reportError:(value:string)=>store.reportError(value),dismissError:()=>store.reportError(''),add:(files:File[])=>store.add(files,limits),addReady:(artifact:ChatAttachment,overrideLimits?:AttachmentLimits)=>store.addReady(artifact,overrideLimits ?? limits),restoreReady:(artifacts:ChatAttachment[])=>store.restoreReady(artifacts),remove:(key:string)=>store.remove(key),removeMany:(keys:readonly string[],options?:{persist?:boolean})=>store.removeMany(keys,options),flushPersist:()=>store.flushPersist(),clear:()=>store.clear(),retry:(key:string)=>store.retry(key),ready:store.items.length>0 && store.items.every(item=>item.state==='ready'),ids:store.items.flatMap(item=>item.artifact?[item.artifact.artifact_id]:[]),artifacts:store.items.flatMap(item=>item.artifact?[item.artifact]:[]) };
 }
 function triggerDownload(url: string, name: string) {
   const link = document.createElement('a');
@@ -352,13 +313,7 @@ export function PendingAttachments({ value, disabled }: { value: ReturnType<type
     ? (activePreview.preview.startsWith('/api/v1/attachments/') ? activePreview.preview + '&download=1' : activePreview.preview)
     : undefined;
   return <>{value.error && <p className="chat-attachment-error chat-attachment-notice" role="alert"><span>{value.error}</span><button type="button" className="chat-attachment-error-dismiss" aria-label={tr("关闭附件提示", "Dismiss attachment notice")} onClick={value.dismissError}>×</button></p>}
-    {!!value.items.length && <ul className="chat-attachments" aria-label={tr("待发送附件", "Attachments to send")}>{value.items.map(item => item.directory
-      ? <li key={item.key} className="chat-attachment" data-state="ready" data-kind="directory" title={item.directory}>
-        <span className="chat-attachment-glyph" aria-hidden="true"><Icon name="folder" size={16} /></span>
-        <span className="chat-attachment-info"><b>{item.file.name}</b><small className="chat-attachment-path"><span dir="ltr">{item.directory}</span></small></span>
-        <button type="button" disabled={disabled} aria-label={tr("移除文件夹 ", "Remove folder ") + item.file.name} onClick={() => value.remove(item.key)}>×</button>
-      </li>
-      : <li key={item.key} className="chat-attachment" data-state={item.state}>
+    {!!value.items.length && <ul className="chat-attachments" aria-label={tr("待发送附件", "Attachments to send")}>{value.items.map(item => <li key={item.key} className="chat-attachment" data-state={item.state}>
       {item.preview ? <button type="button" className="chat-attachment-thumb"
         aria-label={tr("预览图片：", "Preview image: ") + item.file.name} aria-haspopup="dialog"
         onClick={event => { openerRef.current = event.currentTarget; setViewerKey(item.key); }}>

@@ -1,37 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { fail, id } from '../../contracts/src/index.ts';
+import { id } from '../../contracts/src/index.ts';
 
 export type WorkbenchLocale = 'zh-CN' | 'zh-TW' | 'en';
-export type ReplyFontStyle = 'serif' | 'sans';
-export const LOCAL_FONT_FAMILY_MAX_CHARS = 100;
-export const LOCAL_FONT_FAMILY_UNSAFE_RE = /[\x00-\x1f\x7f;{}<>\\"'`]/;
-
-export function isValidLocalFontFamily(value: string): boolean {
-  const trimmed = value.trim();
-  return (
-    trimmed.length > 0 &&
-    trimmed.length <= LOCAL_FONT_FAMILY_MAX_CHARS &&
-    !LOCAL_FONT_FAMILY_UNSAFE_RE.test(value)
-  );
-}
-
-export function normalizeLocalFontFamily(value: string | null): string | null {
-  if (value === null) return null;
-  if (LOCAL_FONT_FAMILY_UNSAFE_RE.test(value)) {
-    fail(
-      'INVALID_REQUEST',
-      'Local font family contains unsupported control or CSS syntax characters.',
-    );
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return null;
-  if (trimmed.length > LOCAL_FONT_FAMILY_MAX_CHARS) {
-    fail('INVALID_REQUEST', 'Local font family must be 100 characters or fewer.');
-  }
-  return trimmed;
-}
-
 export const workbenchLastRouteSchema = z.object({
   project_id: id,
   view: z.enum(['sessions', 'team', 'squad-run']),
@@ -46,30 +17,12 @@ export interface WorkbenchPreferenceValues {
   memory_enabled: boolean;
   usage_limit_auto_continue: boolean;
   last_route: WorkbenchLastRoute | null;
-  reply_font_style: ReplyFontStyle;
-  local_font_family: string | null;
-  ui_font_family: string | null;
-  mono_font_family: string | null;
 }
 export class WorkbenchPreferences {
   private db: DatabaseSync;
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec('CREATE TABLE IF NOT EXISTS workbench_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  }
-  private readFontFamily(key: string): string | null {
-    const row = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get(key);
-    const raw = typeof row?.value === 'string' ? row.value : null;
-    return raw !== null && isValidLocalFontFamily(raw) ? raw.trim() : null;
-  }
-  private writeFontFamily(key: string, value: string | null): void {
-    const normalized = normalizeLocalFontFamily(value);
-    if (normalized === null)
-      this.db.prepare('DELETE FROM workbench_preferences WHERE key=?').run(key);
-    else
-      this.db
-        .prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        .run(key, normalized);
   }
   get(): WorkbenchPreferenceValues {
     const row = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('locale');
@@ -78,7 +31,6 @@ export class WorkbenchPreferences {
     const memory = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('memory_enabled');
     const usageLimitAutoContinue = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('usage_limit_auto_continue');
     const saved = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('last_route');
-    const replyFontStyle = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('reply_font_style');
     let last_route: WorkbenchLastRoute | null = null;
     if (saved) {
       try { last_route = workbenchLastRouteSchema.safeParse(JSON.parse(String(saved.value))).data ?? null; }
@@ -93,10 +45,6 @@ export class WorkbenchPreferences {
       memory_enabled: memory?.value !== '0',
       usage_limit_auto_continue: usageLimitAutoContinue?.value !== '0',
       last_route,
-      reply_font_style: replyFontStyle?.value === 'sans' ? 'sans' : 'serif',
-      local_font_family: this.readFontFamily('local_font_family'),
-      ui_font_family: this.readFontFamily('ui_font_family'),
-      mono_font_family: this.readFontFamily('mono_font_family'),
     };
   }
   set(
@@ -106,12 +54,6 @@ export class WorkbenchPreferences {
     notifyApprovals?: boolean,
     memoryEnabled?: boolean,
     usageLimitAutoContinue?: boolean,
-    typography?: {
-      reply_font_style?: ReplyFontStyle;
-      local_font_family?: string | null;
-      ui_font_family?: string | null;
-      mono_font_family?: string | null;
-    },
   ) {
     this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('locale', locale);
     if (notifyMode !== undefined)
@@ -126,15 +68,6 @@ export class WorkbenchPreferences {
     else if (lastRoute !== undefined)
       this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
         .run('last_route', JSON.stringify(lastRoute));
-    if (typography?.reply_font_style !== undefined)
-      this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        .run('reply_font_style', typography.reply_font_style);
-    if (typography?.local_font_family !== undefined)
-      this.writeFontFamily('local_font_family', typography.local_font_family);
-    if (typography?.ui_font_family !== undefined)
-      this.writeFontFamily('ui_font_family', typography.ui_font_family);
-    if (typography?.mono_font_family !== undefined)
-      this.writeFontFamily('mono_font_family', typography.mono_font_family);
     return this.get();
   }
 }

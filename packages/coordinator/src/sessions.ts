@@ -117,61 +117,6 @@ const durableTurnSchema=z.object({
 }).strict();
 export type SessionDurableTurn=z.infer<typeof durableTurnSchema>;
 
-/** Compute an isolated per-conversation DSH home inside the conversation's runtime directory. */
-export function conversationDshHomePath(
-  runtimeDirectory: string,
-  nodeId: string,
-  remotePlatform?: 'linux' | 'windows',
-): string {
-  if (nodeId === 'local') return path.join(runtimeDirectory, 'dsh-home');
-  if (remotePlatform === 'windows') {
-    return runtimeDirectory.includes('\\') && !runtimeDirectory.includes('/')
-      ? path.win32.join(runtimeDirectory, 'dsh-home')
-      : runtimeDirectory.replace(/[\\/]+$/, '') + '/dsh-home';
-  }
-  return path.posix.join(runtimeDirectory, 'dsh-home');
-}
-
-function sameDshHomePath(
-  left: string | undefined,
-  right: string,
-  nodeId: string,
-  remotePlatform?: 'linux' | 'windows',
-): boolean {
-  if (!left) return false;
-  if ((nodeId === 'local' && process.platform === 'win32') || (nodeId !== 'local' && remotePlatform === 'windows'))
-    return path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
-  return path.posix.normalize(left) === path.posix.normalize(right);
-}
-
-function withConversationDshHome(
-  snapshot: AgentRuntimeSnapshot,
-  home: string,
-): AgentRuntimeSnapshot {
-  if (snapshot.provider !== 'dsh' || !snapshot.runtime.dsh) return snapshot;
-  if (snapshot.runtime.dsh.home === home) return snapshot;
-  const nextRuntime: AgentRuntimeSnapshot['runtime'] = {
-    ...snapshot.runtime,
-    dsh: { ...snapshot.runtime.dsh, home },
-  };
-  const nextBinding = {
-    provider: snapshot.provider,
-    node_id: snapshot.node_id,
-    node_runtime_hash: snapshot.node_runtime_hash,
-    executable: snapshot.executable,
-    executable_args: snapshot.executable_args,
-    model: snapshot.model,
-    runtime: nextRuntime,
-  };
-  const updated: AgentRuntimeSnapshot = {
-    ...snapshot,
-    runtime: nextRuntime,
-    runtime_hash: hash(canonical(nextBinding)),
-  };
-  updated.resume_compatibility = buildResumeCompatibility(updated);
-  return updated;
-}
-
 /** Persisted candidates only. The runtime separately proves lease ownership and process absence. */
 export function localDshRecoveryDirectories(db: DatabaseSync, home: string): string[] {
   const normalize = (value: unknown): string | null => {
@@ -188,9 +133,8 @@ export function localDshRecoveryDirectories(db: DatabaseSync, home: string): str
   for (const row of rows) {
     try {
       const snapshot = JSON.parse(String(row.agent_profile_json));
-      const effectiveHome = snapshot?.runtime?.swarm?.ephemeral_dsh_home ?? snapshot?.runtime?.dsh?.home;
       if (snapshot?.provider !== 'dsh' || snapshot.node_id !== 'local' ||
-          normalize(effectiveHome) !== expected) continue;
+          normalize(snapshot.runtime?.dsh?.home) !== expected) continue;
       const directory = normalize(row.runtime_directory);
       if (!directory || seen.has(directory)) continue;
       seen.add(directory);
@@ -387,10 +331,6 @@ export class Sessions {
   private drainingLeaseHosts = new Map<string, Host>();
   private leaseSweepTimer: ReturnType<typeof setInterval> | undefined;
   private durableNotifications:Array<{id:string;kind:string;payload:unknown}>|undefined;
-  readonly presentationTime = {messages:0,detail:0,lists:0};
-  readonly sendAdmission = new Map<string, {
-    conversation:string; receivedAt:number; started:number; ready:number; admitted:number;
-  }>();
   private readonly eventListeners = new Map<string, Set<() => void>>();
   /** Wake live readers only after the event and conversation projection are durable. */
   subscribe(id: string, listener: () => void): () => void {
@@ -421,7 +361,6 @@ export class Sessions {
   nodes: Nodes;
   profiles?: AgentProfiles;
   extensions?: ManagedExtensions;
-  private attachmentReader?: Artifacts;
   memoryPromptContext?: (input: {
     project_id: string;
     agent_profile_id?: string | null;
@@ -758,73 +697,6 @@ export class Sessions {
   /** An ended turn can still own a resident cloud CLI after a Host restart.
    * Select the latest owner of the directory, never an older settled turn
    * behind a live/uncertain owner. Retirement restores no execution authority. */
-  async prepareHistoryDirectory(conversationId:string,projectId:string,nodeId:string,sessionId:string) {
-    const last = this.db.prepare(`SELECT s.runtime_directory FROM agent_sessions s JOIN conversation_turns t ON t.id=s.id
-      WHERE t.conversation_id=? AND s.id=? AND s.project_id=? AND s.node_id=?`).get(conversationId,sessionId,projectId,nodeId);
-    if (typeof last?.runtime_directory !== 'string') return false;
-    const owner = this.retainedDurableRuntime(conversationId,nodeId,last.runtime_directory);
-    if (!owner) return true;
-    return this.conversationRuntimes.inspectHistoryOwner(owner,()=>this.markOwnedDurableRuntimeStopped(owner.record));
-  }
-
-  /** Select only the successful, visible Codex head. Never speculate across a
-   * fork, maintenance turn, goal, checkout change or hidden later edit. The
-   * regular send path resolves its own boundary independently. */
-  codexStandbyTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,source:string) {
-    if (profile.provider!=='codex' || profile.runtime.swarm || this.live.has(source)) return;
-    const row=this.db.prepare(`SELECT s.native_session_id,s.runtime_directory,s.node_runtime_hash,
-      s.agent_profile_json,t.sequence FROM conversation_turns t JOIN agent_sessions s ON t.id=s.id
-      JOIN conversations c ON t.conversation_id=c.id
-      WHERE t.id=? AND t.conversation_id=? AND t.kind='message' AND s.project_id=? AND c.project_id=s.project_id
-      AND s.status='succeeded' AND s.provider='codex' AND s.node_id=? AND c.agent_profile_id=?
-      AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.sidecar_of IS NULL
-      AND COALESCE(c.checkout_id,'primary')=COALESCE(t.checkout_id,'primary')
-      AND COALESCE(c.checkout_generation,1)=COALESCE(t.checkout_generation,1)
-      AND json_extract(s.request_json,'$.native_goal') IS NULL AND json_extract(s.request_json,'$.control') IS NULL
-      AND NOT EXISTS(SELECT 1 FROM conversation_goals g WHERE g.conversation_id=c.id AND g.status='active')
-      AND NOT EXISTS(SELECT 1 FROM conversation_turns newer JOIN agent_sessions a ON newer.id=a.id
-        WHERE newer.conversation_id=c.id AND newer.sequence>t.sequence AND a.native_session_id=s.native_session_id)
-      AND NOT EXISTS(SELECT 1 FROM session_durable_turns d WHERE d.session_id=s.id AND d.state<>'retired')`)
-      .get(source,conversationId,projectId,profile.node_id,profile.profile_id);
-    if (!row || !row.agent_profile_json || typeof row.native_session_id!=='string' ||
-        !/^[A-Za-z0-9_-]{1,200}$/.test(row.native_session_id) || typeof row.runtime_directory!=='string' ||
-        (row.node_runtime_hash??null)!==profile.node_runtime_hash) return;
-    if (profile.node_id!=='local') {
-      const saved=this.db.prepare("SELECT record_json,binding_json FROM session_durable_turns WHERE session_id=? AND state='retired'").get(source);
-      if(!saved)return;
-      const record=durableTurnSchema.parse(JSON.parse(String(saved.record_json)));
-      if(record.conversation_id!==conversationId || record.session_id!==source || record.runtime_directory!==row.runtime_directory)return;
-      this.assertDurableBinding(record,saved.binding_json,this.durableBinding(record).binding);
-      if(this.retainedDurableRuntime(conversationId,profile.node_id,record.runtime_directory))return;
-    }
-    const prior=JSON.parse(String(row.agent_profile_json));
-    if(prior.profile_id!==profile.profile_id || prior.profile_revision!==profile.profile_revision ||
-       prior.runtime_hash!==profile.runtime_hash) return;
-    return {source,native:row.native_session_id,directory:row.runtime_directory};
-  }
-
-  /** Only an exact, retired head may be reused for speculative Claude startup.
-   * The native cwd is also the runtime directory and cannot be substituted. */
-  claudeHistoryTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string) {
-    if (profile.provider!=='claude' || profile.node_id==='local') return;
-    const saved=this.db.prepare("SELECT record_json,binding_json FROM session_durable_turns WHERE session_id=? AND state='retired'").get(sessionId);
-    if (!saved) return;
-    const record=durableTurnSchema.parse(JSON.parse(String(saved.record_json)));
-    if (record.session_id!==sessionId || record.conversation_id!==conversationId ||
-        record.project_id!==projectId || record.node_id!==profile.node_id) return;
-    const {row,binding}=this.durableBinding(record);
-    this.assertDurableBinding(record,saved.binding_json,binding);
-    const previous=JSON.parse(String(row.agent_profile_json));
-    const request=JSON.parse(String(row.request_json));
-    if (row.status!=='succeeded' || row.provider!=='claude' || previous?.profile_id!==profile.profile_id ||
-        !previous?.runtime_hash || previous.runtime_hash!==profile.runtime_hash || request.control || request.fork_from ||
-        request.materialized_fork || request.native_goal || typeof row.native_session_id!=='string' ||
-        !row.native_session_id || row.native_session_id.length>200 || previous.runtime?.swarm ||
-        this.retainedDurableRuntime(conversationId,profile.node_id,record.runtime_directory) ||
-        [...this.live.values()].some(s=>s.runtimeDirectory===record.runtime_directory)) return;
-    return {source:sessionId,native:row.native_session_id,directory:record.runtime_directory};
-  }
-
   retainedDurableRuntime(conversationId:string,nodeId:string,directory:string):RetainedDurableRuntime|undefined {
     const stored=this.db.prepare(`SELECT d.*,s.project_id,s.provider,s.status AS session_status,s.node_runtime_hash,s.native_session_id,
       s.runtime_directory,s.agent_profile_json FROM session_durable_turns d
@@ -1071,8 +943,6 @@ export class Sessions {
              AND json_extract(payload_json,'$.native.error') IS NOT NULL
              AND COALESCE(json_extract(payload_json,'$.native.is_api_error_message'),1)<>0)
             OR json_extract(payload_json,'$.native.type')='rate_limit_event'
-            OR (json_extract(payload_json,'$.native.type')='system'
-                AND json_extract(payload_json,'$.native.subtype')='api_retry')
           ) ORDER BY seq DESC LIMIT 64`)
         .all(sessionId).map(row=>JSON.parse(String(row.payload_json)).native)
       : [];
@@ -1898,14 +1768,13 @@ export class Sessions {
     if (!matchesNode()) return { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
     if (retried === true) return { stopped: true, reason: 'OWNED_RUNTIME_STOPPED' };
     const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
-    const effectiveDshHome = profile?.runtime?.swarm?.ephemeral_dsh_home ?? profile?.runtime?.dsh?.home;
     if (row.node_id !== 'local') {
       const verified = await verifyRemoteRuntimeStopped(this.nodes, { node_id: String(row.node_id), provider: String(row.provider),
-        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome });
+        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: profile?.runtime?.dsh?.home });
       return matchesNode() ? verified : { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
     }
     return verifyLocalRuntimeStopped({ node_id: 'local', provider: String(row.provider),
-      runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome });
+      runtime_directory: String(row.runtime_directory ?? ''), dsh_home: profile?.runtime?.dsh?.home });
   }
 
   private recoveryFacts(id: string, host: Host) {
@@ -2502,29 +2371,10 @@ export class Sessions {
           randomBytes(6).toString('hex');
     const contextSource =
       args.resume_from ?? args.fork_from?.session_id ?? args.materialized_fork?.source_session_id;
-    const sessionConversationId = this.conversationForSession?.(args.id);
-    const dshRemotePlatform =
-      args.node_id !== 'local'
-        ? (this.nodes.config(args.node_id).remote_platform ?? 'linux')
-        : undefined;
     if (!contextSource && agentProfile && !args.control && !args.native_goal) {
-      if (sessionConversationId) runtimeDirectory = this.conversationRuntimes.freshConversationDirectory(
-        sessionConversationId, agentProfile, args.native_controls, 'fresh',undefined,args.id) ?? runtimeDirectory;
-    }
-    if (
-      !contextSource &&
-      sessionConversationId &&
-      agentProfile?.provider === 'dsh' &&
-      agentProfile.runtime.dsh &&
-      !agentProfile.runtime.swarm?.ephemeral_dsh_home
-    ) {
-      // Give each DSH conversation its own isolated DSH home under its stable
-      // runtimeDirectory so concurrent conversations on the same profile do not
-      // serialize on the profile's shared dsh.home or evict each other's warm workers.
-      agentProfile = withConversationDshHome(
-        agentProfile,
-        conversationDshHomePath(runtimeDirectory, args.node_id, dshRemotePlatform),
-      );
+      const conversationId = this.conversationForSession?.(args.id);
+      if (conversationId) runtimeDirectory = this.conversationRuntimes.freshConversationDirectory(
+        conversationId, agentProfile, args.native_controls, 'fresh') ?? runtimeDirectory;
     }
     if (contextSource) {
       const parent = this.get(contextSource);
@@ -2575,29 +2425,6 @@ export class Sessions {
         }
       }
       const previousProfile = this.resumeSnapshot(contextSource, parent.agent_profile);
-      if (
-        !independentFork &&
-        sessionConversationId &&
-        agentProfile?.provider === 'dsh' &&
-        agentProfile.runtime.dsh &&
-        !agentProfile.runtime.swarm?.ephemeral_dsh_home &&
-        previousProfile?.runtime.dsh?.home
-      ) {
-        const savedParentDir = this.db
-          .prepare('SELECT runtime_directory FROM agent_sessions WHERE id=?')
-          .get(contextSource)?.runtime_directory;
-        if (
-          typeof savedParentDir === 'string' &&
-          sameDshHomePath(
-            previousProfile.runtime.dsh.home,
-            conversationDshHomePath(savedParentDir, args.node_id, dshRemotePlatform),
-            args.node_id,
-            dshRemotePlatform,
-          )
-        ) {
-          agentProfile = withConversationDshHome(agentProfile, previousProfile.runtime.dsh.home);
-        }
-      }
       const currentNode = args.node_id !== 'local' ? this.nodes.config(args.node_id) : undefined;
       const binding = args.node_id !== 'local'
         ? this.db.prepare('SELECT node_runtime_hash FROM agent_sessions WHERE id=?').get(contextSource)
@@ -2702,7 +2529,6 @@ export class Sessions {
                 agentProfile,
                 args.native_controls,
                 'resume',
-                {source:args.resume_from,native:parent.native_session_id,directory:runtimeDirectory},args.id,
               ) ?? runtimeDirectory;
           }
         }
@@ -2805,15 +2631,7 @@ export class Sessions {
       resumeProviderChange,
     };
     this.live.set(args.id, state);
-    const submission = this.sendAdmission.get(args.id);
-    const timing = submission && submission.conversation === sessionConversationId ? {
-      queue_ms: Math.round(submission.started - submission.receivedAt),
-      preflight_ms: Math.round(submission.ready - submission.started),
-      admission_wait_ms: Math.round(submission.admitted - submission.ready),
-      persist_ms: Math.round(performance.now() - submission.admitted),
-      total_ms: Math.round(performance.now() - submission.receivedAt),
-    } : undefined;
-    this.event(args.id, 'session.activity', timing ? {...state.activity, submission:timing} : state.activity);
+    this.event(args.id, 'session.activity', state.activity);
     const stopHostActivity = host.store.subscribeActivity(args.grant_id, () => {
       if (this.live.get(args.id) === state && !host.closed)
         this.refreshActivity(args.id, state, true);
@@ -2828,9 +2646,7 @@ export class Sessions {
       await done;
     };
     host.shutdownHooks.add(stopWithHost);
-    void this.launch(args, host, state, agentProfile, extensionSnapshot, extensionChanges).finally(async () => {
-      if (sessionConversationId)
-        await this.conversationRuntimes.releaseUnconsumedReservation?.(sessionConversationId,args.id).catch(()=>{});
+    void this.launch(args, host, state, agentProfile, extensionSnapshot, extensionChanges).finally(() => {
       stopHostActivity();
       host.shutdownHooks.delete(stopWithHost);
       this.live.delete(args.id);
@@ -2933,19 +2749,6 @@ export class Sessions {
                 checkout_physical_key: initialCheckoutRecord.physical_key,
                 checkout_access: 'write' as const,
                 tryClaimCheckoutLease: () => {
-                  if (
-                    state.cancelled ||
-                    state.stop_reason ||
-                    host.closed ||
-                    host.store.revoked(args.grant_id)
-                  ) {
-                    state.queueAbort.abort();
-                    return {
-                      ok: false as const,
-                      reason: 'GRANT_REVOKED',
-                      source: 'checkout_fenced' as const,
-                    };
-                  }
                   const latestRecord = host.checkouts.getOptional(boundCheckoutId);
                   if (
                     !latestRecord ||
@@ -2980,32 +2783,14 @@ export class Sessions {
                       },
                     };
                   }
-                  try {
-                    if (turnGrant?.checkout) {
-                      host.bindSessionCheckoutLeaseEpoch(
-                        args.grant_id,
-                        args.id,
-                        claimed.lease.lease_epoch,
-                      );
-                    } else {
-                      host.checkouts.recordLeaseEpoch(
-                        latestRecord.physical_key,
-                        claimed.lease.lease_epoch,
-                      );
-                    }
-                  } catch (error) {
-                    this.checkoutLeases!.completeRelease(latestRecord.physical_key, args.id, {
-                      grant_revoked: true,
-                      host_quiescent: true,
-                      worker_stopped_or_reconciled: true,
-                    });
-                    const code = publicError(error).code;
-                    if (!state.stop_reason) state.stop_reason = code.toLowerCase();
-                    state.queueAbort.abort();
-                    return {
-                      ok: false as const,
-                      reason: code,
-                      source: 'checkout_fenced' as const,
+                  host.checkouts.recordLeaseEpoch(
+                    latestRecord.physical_key,
+                    claimed.lease.lease_epoch,
+                  );
+                  if (turnGrant?.checkout) {
+                    turnGrant.checkout = {
+                      ...turnGrant.checkout,
+                      lease_epoch: claimed.lease.lease_epoch,
                     };
                   }
                   activeCheckoutLease = {
@@ -3548,20 +3333,13 @@ export class Sessions {
       host.assertSessionAuthority(args.grant_id, args.id);
       monitor = setInterval(tick, 1000);
       this.startup(args.id, state, 'preparing_runtime');
-      const hostStart=performance.now();
-      const loopStart=performance.eventLoopUtilization();
-      const background={...this.presentationTime};
       this.phase(args.id, 'preparing');
-      const projected=performance.now();
       if(args.node_id!=='local'){
         const config=this.nodes.config(args.node_id);
         if(config.remote_platform!=='windows'&&state.runtimeDirectory.startsWith(executionRuntimeRoot(config.remote_root,config.execution_user??config.username)+'/'))
           await this.conversationRuntimes.prepareExecution(args.node_id,state.queueAbort.signal);
       }
-      const executionReady=performance.now();
-      // Reuse only the bounded file identity cache. Each turn still verifies
-      // its project, grant, file fingerprint, declared size and image digest.
-      const artifacts = this.attachmentReader ??= new Artifacts(this.db);
+      const artifacts = new Artifacts(this.db);
       const imageLimits = imageLimitsForProvider(args.provider);
       const attached = validateSessionAttachments(
         (args.attachments ?? []).map((item) => artifacts.get(item.artifact_id, args.project_id)),
@@ -3589,12 +3367,11 @@ export class Sessions {
               if (publicError(error).code === 'VERSION_CONFLICT') throw error;
             }
           }
-          await artifacts.openVerifiedFile(host, file.id); // Recheck immutable bytes before exporting a reference.
+          await artifacts.read(host, file.id, 0, 1); // Recheck immutable bytes before exporting a reference.
         }
       }
       validateSessionAttachments(attached, imageLimits);
       const attachmentPrompt = sessionAttachmentContext(attached, imageLimits);
-      const attachmentsReady=performance.now();
       const activeGrant = () => {
         if (extensionSnapshot) this.extensions!.registry.validateSnapshot(extensionSnapshot);
         if (
@@ -3710,17 +3487,13 @@ export class Sessions {
           model_consumption_verified: false,
         });
       const secret = path.join(host.config.state_dir, 'capabilities', args.grant_id + '.token');
-      // The conversation transport reads its grant at publication. Avoid
-      // yielding to queued history/list RPCs for an unused duplicate read.
-      const authorityReady=performance.now();
+      const token = await fs.readFile(secret);
       const address = host.server?.address();
       if (!address || typeof address === 'string')
         fail('STATE_UNKNOWN', 'Project Host is not listening.');
-      const resumeId = args.resume_from
-        ? this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(args.resume_from)?.native_session_id
+      const resume = args.resume_from
+        ? String(this.get(args.resume_from).native_session_id)
         : args.materialized_fork?.native_session_id;
-      if(args.resume_from && (typeof resumeId!=='string'||!resumeId))fail('STATE_UNKNOWN','The confirmed resume identity is unavailable.');
-      const resume=typeof resumeId==='string'?resumeId:undefined;
       const fork = args.fork_from ? this.nativeFork(args.fork_from.session_id, args.fork_from.boundary) : undefined;
       const conversationId = this.conversationForSession?.(args.id);
       // A queued turn may outlive an owner rename or an earlier native title notification.
@@ -3740,6 +3513,7 @@ export class Sessions {
         // Native team jobs need the same owned control channel as ordinary chats.
         // A job-only runtime is closed after this run; it never becomes another conversation.
         const runtimeKey = conversationId ?? 'native-session-' + args.id;
+        token.fill(0);
         const runtimeAbort = new AbortController();
         state.stop = () => runtimeAbort.abort();
         const knownSubagents =
@@ -3751,7 +3525,6 @@ export class Sessions {
           agentProfile.runtime.subagent_policy,
           agentProfile.runtime.swarm,
         );
-        const contextReady=performance.now();
         try { await this.conversationRuntimes.run({
           retainOnDisconnect: !!conversationId,
           conversationId: runtimeKey,
@@ -3776,43 +3549,11 @@ export class Sessions {
             state.cancelled || (!!state.stop_reason && state.stop_reason !== 'disconnected'),
           collect,
           validateInterjection: activeGrant,
-          catalogHint: () => {
-            if (!extensionSnapshot || !this.extensions || !host.scopedToolProfile) return;
-            const scope = host.toolScopeForGrant(turnGrant);
-            const catalog = this.extensions.sessionCatalog(args.id);
-            if (!catalog) return;
-            const assigned = extensionSnapshot.extensions.filter(e => e.definition.kind === 'mcp');
-            if (scope.has_mcp_extensions !== (assigned.length > 0)) return;
-            // The frozen hash covers full tool schemas. Include assignment order
-            // and revocation epochs, but never a grant, secret or session ID.
-            const key = hash(canonical([catalog.catalog_hash, assigned.map(e =>
-              [e.definition.id, e.definition_hash, e.revocation_epoch])]));
-            return { scope, key };
-          },
-          onPreparation: (stage, elapsedMs, progress, transfer, breakdown) => {
+          onPreparation: (stage, elapsedMs, progress) => {
             if (state.cancelled || state.stop_reason) return;
-            const now=performance.now();
-            const hostTiming = stage==='runtime_identity_ready' ? {
-              ...breakdown,
-              projection_ms:Math.round(projected-hostStart),
-              execution_ms:Math.round(executionReady-projected),
-              attachments_ms:Math.round(attachmentsReady-executionReady),
-              authority_ms:Math.round(authorityReady-attachmentsReady),
-              context_ms:Math.round(contextReady-authorityReady),
-              runtime_wait_ms:Math.round(Math.max(0,now-contextReady-elapsedMs)),
-              loop_active_ms:Math.round(performance.eventLoopUtilization(loopStart).active),
-              total_ms:Math.round(now-hostStart),
-            } : undefined;
             this.event(args.id, 'session.preparation', {
               stage,
               elapsed_ms: Math.round(elapsedMs),
-              ...(hostTiming ? {host_timing:hostTiming} : {}),
-              ...(stage==='turn_files_ready' || stage==='turn_publication_unconfirmed' ? {overlap_ms:{
-                messages:Math.round(this.presentationTime.messages-background.messages),
-                detail:Math.round(this.presentationTime.detail-background.detail),
-                lists:Math.round(this.presentationTime.lists-background.lists),
-              }} : {}),
-              ...(transfer ? {transfer} : {}),
               ...(progress ? {transferred_bytes:progress.transferred_bytes,total_bytes:progress.total_bytes,
                 reused_files:progress.reused_files,total_files:progress.total_files} : {}),
             });
@@ -3835,7 +3576,6 @@ export class Sessions {
       } else if (args.node_id === 'local') {
         if (fork) fail('SCOPE_DENIED', 'Native forks require an owned conversation runtime.');
         const directory = state.runtimeDirectory;
-        await fs.access(secret,fs.constants.R_OK);
         await fs.mkdir(directory, { recursive: true, mode: 0o700 });
         const bridgeFile = path.join(directory, args.id + '.bridge.json'),
           mcpFile = path.join(directory, args.id + '.mcp.json'),
@@ -3869,8 +3609,6 @@ export class Sessions {
             provider: args.provider,
             executable: args.local_executable,
             executable_args: args.local_executable_args,
-            ...(args.provider === 'codex' && agentProfile && this.conversationRuntimes.codexRoute?.(agentProfile)
-              ? {codex_system_proxy:true} : {}),
             mcp_config: mcpFile,
             native_controls: args.native_controls,
             dsh_control_intent: args.dsh_control_intent,
@@ -3901,6 +3639,7 @@ export class Sessions {
           }),
           { mode: 0o600 },
         );
+        token.fill(0);
         cleanup = async () => {
           await fs.unlink(inputFile).catch(() => {});
         };
@@ -4046,10 +3785,8 @@ export class Sessions {
           stage: bundle.reused ? 'components_reused' : 'components_uploaded',
           elapsed_ms: Math.round(performance.now() - componentStarted),
         });
-        activeGrant();
-        const token=await fs.readFile(secret);
-        try { activeGrant(); await upload(args.id + '.token', token); }
-        finally { token.fill(0); }
+        await upload(args.id + '.token', token);
+        token.fill(0);
         await upload(
           args.id + '.bridge.json',
           JSON.stringify({

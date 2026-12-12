@@ -93,7 +93,6 @@ import type { ProjectGitSummary } from '../../coordinator/src/checkout-status-ca
 import type { locateProjectFile, locateProjectFiles, ProjectDirectoryListing, ProjectFilePreview } from '../../coordinator/src/file-preview-read.ts';
 import type { externalCapabilities, openProjectFileExternally } from '../../coordinator/src/file-open-external.ts';
 import type { ConnectionServiceResults } from '../../connection-service/src/protocol.ts';
-import type { CodexNetwork } from '../../coordinator/src/codex-network.ts';
 import type { AgentProfiles } from '../../coordinator/src/agent-profiles.ts';
 import type {
   previewAgentProfile,
@@ -112,10 +111,6 @@ import type { Verifications } from '../../coordinator/src/verifications.ts';
 import type { SquadStore } from '../../squads/src/store.ts';
 import type { FeedbackStore } from '../../squads/src/feedback.ts';
 import type { SquadService } from '../../coordinator/src/squad-service.ts';
-import type {
-  SwarmMemberMessageResult,
-  SwarmMemberSessionsResult,
-} from '../../coordinator/src/swarm-service.ts';
 import type {
   InspectSwarmMemberEvidenceResult,
   SwarmAbortLandingResult,
@@ -267,9 +262,6 @@ type KnownResults = {
   'conversations.interjection.get': ConversationInterjection;
   'conversations.interjection.cancel': ConversationInterjection;
   'conversations.interjection.resume': ConversationInterjection;
-  'conversations.interjection.pause': ConversationInterjection;
-  'conversations.interjection.edit': ConversationInterjection;
-  'conversations.interjection.send_now': ConversationInterjection;
   'conversations.list': Conversation[];
   'conversations.list_deleted': Conversation[];
   'conversations.list_archived': Conversation[];
@@ -386,9 +378,6 @@ type KnownResults = {
   'agent_profiles.test.get': ReturnType<AgentConnectionTests['get']>;
   'agent_profiles.test.cancel': ReturnType<AgentConnectionTests['cancel']>;
   'agent_profiles.get': ReturnType<AgentProfiles['get']>;
-  'agent_profiles.codex_network.get': ReturnType<CodexNetwork['get']>;
-  'agent_profiles.codex_network.set': ReturnType<CodexNetwork['set']>;
-  'agent_profiles.codex_network.check': Awaited<ReturnType<CodexNetwork['check']>>;
   'agent_profiles.controls': ReturnType<typeof agentControlCapabilities>;
   'agent_profiles.permission_default.set': { agent_profile_id: string; permission_id: string | null };
   'agent_profiles.update': ReturnType<AgentProfiles['update']>;
@@ -455,10 +444,6 @@ type KnownResults = {
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
-    reply_font_style: 'serif' | 'sans';
-    local_font_family: string | null;
-    ui_font_family: string | null;
-    mono_font_family: string | null;
   };
   'system.preferences.set': {
     locale: 'zh-CN' | 'zh-TW' | 'en';
@@ -467,15 +452,6 @@ type KnownResults = {
     memory_enabled: boolean;
     usage_limit_auto_continue: boolean;
     last_route: { project_id: string; view: 'sessions' | 'team' | 'squad-run'; item: string | null } | null;
-    reply_font_style: 'serif' | 'sans';
-    local_font_family: string | null;
-    ui_font_family: string | null;
-    mono_font_family: string | null;
-  };
-  'system.fonts.list': {
-    fonts: string[];
-    source: 'macos' | 'windows' | 'linux' | 'unavailable';
-    cached: boolean;
   };
   'system.diagnostics': ReturnType<Backend['diagnostics']>;
   'projects.get': ProjectSummary;
@@ -587,7 +563,7 @@ type KnownResults = {
   'nodes.share.preview': Awaited<ReturnType<typeof previewNodeShare>>;
   'nodes.share.import': Awaited<ReturnType<typeof importNodeShare>>;
   'sessions.create': Session;
-  'sessions.get': Session & { first_response_at?: string };
+  'sessions.get': Session;
   'sessions.options.set': Session;
   'teams.member_options.get': {
     revision: number;
@@ -639,18 +615,6 @@ type KnownResults = {
   };
   'git.commit': Awaited<ReturnType<Workspaces['commitPaths']>>;
   'files.preview': ProjectFilePreview & { root?: string; execution_node: string };
-  'files.write': {
-    operation_id: string;
-    path: string;
-    before_sha256: string | null;
-    sha256: string;
-    bytes: number;
-    additions: number;
-    deletions: number;
-    diff: string;
-    checkout_id: string;
-    execution_node: string;
-  };
   'files.list': ProjectDirectoryListing & { execution_node: string };
   'files.locate': Awaited<ReturnType<typeof locateProjectFile>>;
   'files.locate_batch': Awaited<ReturnType<typeof locateProjectFiles>>;
@@ -673,14 +637,6 @@ type KnownResults = {
     reason: string;
     snapshot: SwarmSnapshot;
   };
-  'swarm.member_retry': {
-    target_name: string;
-    queued: boolean;
-    reason: string | null;
-    snapshot: SwarmSnapshot;
-  };
-  'swarm.member_sessions': SwarmMemberSessionsResult;
-  'swarm.member_message': SwarmMemberMessageResult;
   'swarm.member_kill': {
     replayed: boolean;
     target_name: string;

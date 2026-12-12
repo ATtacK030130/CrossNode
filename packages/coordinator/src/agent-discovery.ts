@@ -10,15 +10,6 @@ import type { AgentProvider } from '../../agent-host/src/profile.ts';
 import { discoverySeeds } from './agent-discovery-sources.ts';
 import type { DiscoverySource } from './agent-discovery-sources.ts';
 import {
-  minimaxLauncherNodeForScript,
-  minimaxScriptForPosixShim,
-} from '../../agent-host/src/minimax-launcher.ts';
-import {
-  DSH_DESKTOP_GUI,
-  DSH_DESKTOP_LAUNCHER,
-  resolveDshDesktopLauncher,
-} from '../../agent-host/src/dsh-desktop.ts';
-import {
   DISCOVERY_PROVIDERS,
   discoveryAdapter,
 } from './agent-discovery-adapters.ts';
@@ -305,12 +296,7 @@ async function packageForScript(script: string, provider: AgentProvider, io?: IO
 export async function knownNodeScript(script: string, provider: AgentProvider) {
   return (await packageForScript(script, provider))?.script ?? null;
 }
-async function wrapperTargetFromScript(
-  filename: string,
-  provider: AgentProvider,
-  platform: NodeJS.Platform,
-  io?: IO,
-) {
+async function wrapperTargetFromScript(filename: string, provider: AgentProvider, io?: IO) {
   const text = await boundedText(filename, 65536, io);
   if (!text) return null;
   const expression =
@@ -339,11 +325,35 @@ async function minimaxBundledNodeForScript(
   platform: NodeJS.Platform,
   io?: IO,
 ): Promise<string | null> {
-  // Windows `.mcode-launcher.cmd` or POSIX `.mcode-launcher` (`node=...`), read without executing.
-  const node = await minimaxLauncherNodeForScript(scriptPath, platform, (candidate, limit) =>
-    boundedText(candidate, limit, io),
-  );
-  return node && (await nativeFile(node, platform, io)) ? node : null;
+  const normalized = scriptPath.replace(/\\/g, '/');
+  if (!/\/node_modules\/@minimax-ai\/code\/cli\.js$/i.test(normalized)) return null;
+  const releaseDir = path.resolve(scriptPath, '..', '..', '..', '..');
+  const launcherPath = path.join(releaseDir, '.mcode-launcher.cmd');
+  const text = await boundedText(launcherPath, 65536, io);
+  if (!text) return null;
+  const dirWithSep = releaseDir.endsWith(path.sep) ? releaseDir : releaseDir + path.sep;
+  const expand = (raw: string) =>
+    path.resolve(
+      raw
+        .replace(/%~dp0/gi, dirWithSep)
+        .replace(/%dp0%/gi, releaseDir)
+        .replace(/%CD%/gi, releaseDir)
+        .replace(/\\/g, path.sep),
+    );
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^@?echo\b/i.test(line) || /^rem\b/i.test(line) || /^setlocal\b/i.test(line)) {
+      continue;
+    }
+    const quotedMatch = /^"([^"]+)"\s+"([^"]+\.(?:js|mjs|cjs))"/i.exec(line);
+    if (!quotedMatch) continue;
+    const candidateNode = expand(quotedMatch[1]!);
+    const candidateCli = expand(quotedMatch[2]!);
+    if (key(candidateCli, platform) !== key(path.resolve(scriptPath), platform)) continue;
+    const verifiedNode = await nativeFile(candidateNode, platform, io);
+    if (verifiedNode) return verifiedNode;
+  }
+  return null;
 }
 
 /** Resolve an explicitly selected installation directory, executable or npm launcher. */
@@ -383,12 +393,6 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
     const draft = selected?.profile_draft;
     return draft ? { executable: draft.executable, executable_args: draft.executable_args } : null;
   }
-  if (provider === 'dsh' && process.platform === 'darwin') {
-    const gui = location.endsWith(path.sep + DSH_DESKTOP_GUI);
-    const launcher = gui ? path.join(location, '..', '..', '..', DSH_DESKTOP_LAUNCHER) : location;
-    const desktop = await resolveDshDesktopLauncher(launcher);
-    if (desktop || gui) return desktop ? { executable: desktop.executable, executable_args: [] as string[] } : null;
-  }
   const native = await nativeFile(location, process.platform);
   // Validate the real target, but retain the selected launcher. Managed native
   // installers move this alias when updating and may remove its old target.
@@ -401,25 +405,14 @@ export async function resolveAgentLocation(provider: AgentProvider, location: st
     if (discoveryAdapter(provider).isExcludedBinary(native, siblings)) return null;
     return { executable: path.resolve(location), executable_args: [] as string[] };
   }
-  if (provider === 'minimax' && process.platform !== 'win32') {
-    const file = await regularFile(location);
-    if (file && path.basename(file.filename) === 'mcode') {
-      const script = await minimaxScriptForPosixShim(file.filename, (candidate, limit) =>
-        boundedText(candidate, limit),
-      );
-      if (script && (await packageForScript(script, provider))) {
-        return { executable: path.resolve(location), executable_args: [] as string[] };
-      }
-    }
-  }
   const extensionless = !/\.[^\\/]+$/.test(location);
   const wrapperLike =
     /\.(?:cmd|ps1|bat)$/i.test(location) ||
     (process.platform === 'win32' && extensionless);
   const found = wrapperLike
-    ? await wrapperTargetFromScript(location, provider, process.platform)
+    ? await wrapperTargetFromScript(location, provider)
     : (await packageForScript(location, provider)) ??
-      (extensionless ? await wrapperTargetFromScript(location, provider, process.platform) : null);
+      (extensionless ? await wrapperTargetFromScript(location, provider) : null);
   if (!found) return null;
   if (/\.(?:mjs|cjs|js)$/i.test(found.script)) {
     const runtimeNode =
@@ -502,11 +495,10 @@ function candidateRichness(candidate: AgentDiscoveryCandidate) {
 }
 function underPrefix(target: string | null | undefined, prefix: string, platform: NodeJS.Platform) {
   if (!target) return false;
-  // Both sides are resolved with the host `path`, so the separator must be the host's too
-  // (the `platform` argument may be simulated in cross-platform discovery tests).
   const a = key(path.resolve(target), platform);
   const b = key(path.resolve(prefix), platform);
-  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+  const sep = platform === 'win32' ? '\\' : '/';
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
 }
 function consolidateCandidates(
   raw: AgentDiscoveryCandidate[],
@@ -986,15 +978,6 @@ export async function discoverLocalAgents(
     const file = await regularFile(filename, io);
     if (!file) return;
     const adapter = discoveryAdapter(provider);
-    if (provider === 'dsh' && platform === 'darwin') {
-      const desktop = await read(() => resolveDshDesktopLauncher(file.filename, platform), 'file', io);
-      if (desktop) {
-        put(provider, desktop.root, filename, source, {
-          executable: desktop.executable, args: [], reason: 'NATIVE_FILENAME_ONLY', pathVersion: desktop.version,
-        });
-        return;
-      }
-    }
     const native = await nativeFile(filename, platform, io);
     if (native) {
       const siblingEntries = await entriesAt(path.dirname(native));
@@ -1014,33 +997,14 @@ export async function discoverLocalAgents(
       });
       return;
     }
-    if (provider === 'minimax' && platform !== 'win32' && path.basename(file.filename) === 'mcode') {
-      const script = await minimaxScriptForPosixShim(file.filename, (candidate, limit) =>
-        boundedText(candidate, limit, io),
-      );
-      const match = script ? await packageForScript(script, provider, io) : null;
-      if (match) {
-        const runtimeNode = (await minimaxBundledNodeForScript(script!, platform, io)) ?? node;
-        put(provider, path.dirname(path.dirname(file.filename)), filename, source, {
-          executable: runtimeNode ? path.resolve(filename) : null,
-          args: [],
-          metadata: match.metadata,
-          reason: runtimeNode ? 'KNOWN_NODE_PACKAGE' : 'NODE_RUNTIME_UNAVAILABLE',
-          stable: true,
-        });
-        return;
-      }
-    }
     const extensionless = !/\.[^\\/]+$/.test(filename);
     const wrapperLike =
       /\.(?:cmd|ps1|bat)$/i.test(filename) ||
       (platform === 'win32' && extensionless);
     const match = wrapperLike
-      ? await wrapperTargetFromScript(file.filename, provider, platform, io)
+      ? await wrapperTargetFromScript(file.filename, provider, io)
       : (await packageForScript(file.filename, provider, io)) ??
-        (extensionless
-          ? await wrapperTargetFromScript(file.filename, provider, platform, io)
-          : null);
+        (extensionless ? await wrapperTargetFromScript(file.filename, provider, io) : null);
     if (match) await inspectPackage(match.metadata, source, filename);
     else
       put(provider, path.dirname(file.filename), filename, source, {
@@ -1095,8 +1059,6 @@ export async function discoverLocalAgents(
           : [...sources][0];
       {
         if (metadata) await inspectPackage(metadata, source);
-        if (platform === 'darwin' && selected.has('dsh') && /\.app$/i.test(directory))
-          await inspectFile(path.join(directory, DSH_DESKTOP_LAUNCHER), 'dsh', source);
         for (const provider of providers.filter((provider) => selected.has(provider))) {
           const adapter = discoveryAdapter(provider);
           for (const name of adapter.binaries)

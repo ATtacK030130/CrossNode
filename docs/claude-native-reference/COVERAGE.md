@@ -1,11 +1,5 @@
 # 覆盖检查与版本差异
 
-2026-12-12 [历史预热](../AGENT_STARTUP_ROUND_4.md)仍使用原有的正式 CLI 恢复方法，不新增 SDK 条目。已验证打包 Worker 配合模拟 CLI 只在正式领取后恢复原 ID。跨 Host 活进程写权交接与云端模型时延仍待验证。
-
-2026-12-12 首发计时沿用已接入的 `command_lifecycle`，未增加 SDK 接口。时间来自与当前输入匹配的开始事件。未获得该事件的实例仅显示可证实的阶段，未做真实云端开工验收。
-
-2026-12-12 后台子代理：使用清单已收录的 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS`、`SDKSessionStateChangedMessage`、`SDKMessageOrigin`，未新增原生接口。Windows CLI 2.1.337 与 SDK 0.3.312 的 9 组隔离协议验收（含无状态帧和后续复用）见[主档案](../CLAUDE_NATIVE_INTERFACES.md)，不代表线上模型或其他节点验收。
-
 2026-11-12 完成后只读回执修复：公开接口清单未变。退休守卫正确接受同 lease/session 的元数据、模型目录和 MCP 状态查询回执，仍拒绝新的执行活动。相关 6 个测试文件 90 项通过；美5 CLI 2.1.311 节点完成 Linux 隔离日志验证及已确认闲置原会话恢复。见 [记录](../CLAUDE_IDLE_METADATA_RECOVERY_20261112.md)。
 
 2026-11-11 内存管理接入：Claude 公开接口清单未变；Crossnode/CNS 新增租约绑定的安全退休与新进程启动预算。原生子代理、后台任务、原生交互及未知状态参与保护，恢复仍使用已确认的原 native ID。自动预热到期按云端实际闲置判断，未设置子代理并发限制。代码、两节点测量与验收边界见 [内存管理记录](../CNS_MEMORY_MANAGEMENT_20261111.md)。

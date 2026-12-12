@@ -67,7 +67,6 @@ import type { SwarmHostConfig } from './ui-swarm-pane.tsx';
 /** The conversation's Swarm, as registered by the chat; `status` drives the strip badge. */
 export type SwarmDockHost = SwarmHostConfig & { status: string };
 import { OverviewPane, type OverviewHostConfig } from './ui-overview-pane.tsx';
-import type { OverviewFocusRequest } from './ui-overview-context.tsx';
 import { TitlebarToolsPortal, useTitlebarSlots } from './ui-titlebar.tsx';
 import type { OverviewSubagentsState } from './ui-native-subagents.tsx';
 import { subagentCounts } from './lib-native-subagents.ts';
@@ -133,8 +132,6 @@ type TaskBrowserToolsState = {
   subagentAttentionCount: number;
   changesScope: ChangesPaneRequest | null;
   toggle: (next: Tool) => void;
-  /** Opens (never toggles closed) the Overview, optionally scrolling to a section. */
-  openOverview: (focus?: OverviewFocusRequest['section']) => void;
   openChanges: (request: ChangesPaneRequest) => void;
   toggleChanges: (request: ChangesPaneRequest) => void;
   registerOverviewHost: (config: OverviewHostConfig | null) => void;
@@ -358,7 +355,6 @@ export function TaskBrowserWorkspace({
   const hiddenByCloseRef=useRef(hiddenByClose);hiddenByCloseRef.current=hiddenByClose;
   const [saved] = useState(() => preference(preferenceKey));
   const [overviewHost, setOverviewHost] = useState<OverviewHostConfig | null>(null);
-  const [overviewFocus, setOverviewFocus] = useState<OverviewFocusRequest | null>(null);
   const [subagentHost, setSubagentHost] = useState<OverviewSubagentsState | null>(null);
   const defaultChangesScope = useMemo<ChangesPaneRequest | null>(
     () =>
@@ -436,11 +432,8 @@ export function TaskBrowserWorkspace({
   const toolRef = useRef(tool);
   toolRef.current = tool;
   const overviewAutoOpenedScopeRef = useRef<string | null>(null);
-  // Like Claude Code: a brand-new conversation opens the Overview only once its first
-  // message is sent, so the empty composer keeps the full width.
-  const overviewStarted = overviewHost?.started !== false;
   useEffect(() => {
-    if (viewer || initiallyOpen || !canShowOverview || !overviewStarted) return;
+    if (viewer || initiallyOpen || !canShowOverview) return;
     if (overviewAutoOpenedScopeRef.current === preferenceKey) return;
     overviewAutoOpenedScopeRef.current = preferenceKey;
     if (
@@ -451,7 +444,6 @@ export function TaskBrowserWorkspace({
         open,
         autoOpenSuppressed,
         overviewDefaultOpen: readOverviewDefaultOpen(),
-        started: overviewStarted,
       })
     ) {
       toolRef.current = 'overview';
@@ -459,7 +451,7 @@ export function TaskBrowserWorkspace({
       openRef.current = true;
       setOpen(true);
     }
-  }, [viewer, initiallyOpen, canShowOverview, overviewStarted, preferenceKey, open, autoOpenSuppressed]);
+  }, [viewer, initiallyOpen, canShowOverview, preferenceKey, open, autoOpenSuppressed]);
   const [changesState, setChangesState] = useState<{ request: ChangesPaneRequest; nonce: number } | null>(null);
   const [sideQuestionHost, setSideQuestionHost] = useState<SideQuestionHostConfig | null>(null);
   const [sideQuestionVisited, setSideQuestionVisited] = useState(false);
@@ -537,9 +529,7 @@ export function TaskBrowserWorkspace({
         previous.readOnly === config.readOnly &&
         previous.readOnlyReason === config.readOnlyReason &&
         previous.refreshKey === config.refreshKey &&
-        previous.onOpenWorktreeDialog === config.onOpenWorktreeDialog &&
-        previous.compact === config.compact &&
-        previous.started === config.started
+        previous.onOpenWorktreeDialog === config.onOpenWorktreeDialog
       ) {
         return previous;
       }
@@ -1922,10 +1912,6 @@ export function TaskBrowserWorkspace({
       if (open && tool === next) closePanel();
       else selectTool(next);
     },
-    openOverview: (focus) => {
-      selectTool('overview');
-      if (focus) setOverviewFocus({ section: focus, nonce: Date.now() });
-    },
   };
 
   const fileTabStrip = fileTabs.length ? (
@@ -2094,7 +2080,6 @@ export function TaskBrowserWorkspace({
               workspaceId={overviewHost?.workspaceId ?? workspaceId ?? null}
               changesRequest={defaultChangesScope}
               hideHeader
-              focusRequest={overviewFocus}
               onOpenChanges={openChanges}
               onOpenFiles={() => selectTool('files')}
               onOpenFile={openFile}

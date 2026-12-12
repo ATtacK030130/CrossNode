@@ -40,8 +40,6 @@ export interface OverviewAutoOpenOptions {
   open: boolean;
   autoOpenSuppressed: boolean;
   overviewDefaultOpen: boolean;
-  /** False until a brand-new conversation sends its first message; omitted means started. */
-  started?: boolean;
 }
 
 export interface SwarmAutoRestoreOptions {
@@ -158,8 +156,7 @@ export function shouldAutoOpenOverview(options: OverviewAutoOpenOptions): boolea
     options.canShowOverview &&
     !options.open &&
     !options.autoOpenSuppressed &&
-    options.overviewDefaultOpen &&
-    options.started !== false
+    options.overviewDefaultOpen
   );
 }
 

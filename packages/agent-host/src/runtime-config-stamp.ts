@@ -6,7 +6,7 @@ import type { RuntimeSettings } from './runtime-settings.ts';
 import { codexConfigurationScopeSnapshot } from './codex-config-scope.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 import { zcodeDataDirectory } from './zcode-account.ts';
-import { zcodeV2Dir, resolveZcodeBuiltinConfigPath } from './zcode-credentials.ts';
+import { zcodeV2Dir } from './zcode-credentials.ts';
 import { grokHomeDirectory } from './grok-account.ts';
 
 type RuntimeConfigurationInput = {
@@ -91,7 +91,6 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   stamp: string;
   startupInvariantStamp: string;
   inferenceInvariantStamp: string;
-  claudeScope?: { stamp: string; hasProjectSettings: boolean };
 }> {
   const files = new Set<string>();
   const omitCtime = new Set<string>();
@@ -136,8 +135,6 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   } else if (input.provider === 'zcode') {
     const dataDir = native?.kind === 'zcode' ? native.data_dir : undefined;
     const v2 = zcodeV2Dir(process.env, dataDir);
-    const builtin = await resolveZcodeBuiltinConfigPath(input.executable,dataDir,process.env);
-    if (builtin) files.add(builtin);
     for (const name of ['provider_config.json', 'credentials.json'])
       files.add(path.join(v2, name));
     if (process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE && path.isAbsolute(process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE))
@@ -225,7 +222,6 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   const full = stamp(metadata);
   return {
     stamp: full,
-    ...(claudeScope ? { claudeScope } : {}),
     inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok'].includes(input.provider)
       ? stamp(metadata, true)
       : full,

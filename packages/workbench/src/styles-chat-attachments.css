@@ -73,13 +73,4 @@
 .message-attachment > a:hover { background: var(--paper-2); }
 .message-attachment > a span { overflow-wrap: anywhere; }
 .message-attachment small { white-space: nowrap; opacity: .7; }
-/* Folder references: a path, not an upload. */
-.chat-attachment[data-kind='directory'] .chat-attachment-glyph { display: grid; place-items: center; height: 32px; border-radius: 6px; background: var(--paper-2); color: var(--ink-2); font-size: 0; }
-/* Long paths lose their start, not their tail: the folder's own location is what tells them apart. */
-.chat-attachment-path { font-family: var(--mono); font-size: 11px !important; direction: rtl; text-align: left; }
-.msg-user-dirs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.msg-user-dirs:first-child { margin-top: 0; }
-.msg-user-dir { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; padding: 2px 8px 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink-2); font-size: 12px; line-height: 20px; cursor: default; }
-.msg-user-dir svg { flex: none; }
-.msg-user-dir b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ink); }
 @media(max-width: 600px) { .chat-attachment { max-width: 100%; } .chat-attachment-info b { max-width: 150px; } .message-attachment { min-width: 0; width: 100%; } }

@@ -208,7 +208,7 @@
   overflow-wrap: anywhere;
 }
 .msg-agent .md {
-  font-family: var(--reply-font, var(--serif));
+  font-family: var(--serif);
 }
 .md > :first-child {
   margin-top: 0;
@@ -1794,12 +1794,4 @@
 .chat-swarm-pill:hover .chat-swarm-pill-chev {
   color: var(--ink);
   transform: translateX(2px);
-}
-.chat-swarm-pending-state {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
 }

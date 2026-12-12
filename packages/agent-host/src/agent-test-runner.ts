@@ -11,10 +11,6 @@ import { runtimeSettings } from './runtime-settings.ts';
 import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { claudeLaunchSpec } from './claude.ts';
-import {
-  claudeArgsDisableUserSettings,
-  mergeClaudeSettingsSafeEnvFromDisk,
-} from './claude-settings-env.ts';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { runCodex, normalizeCodexEvent } from './codex.ts';
 import { runDsh, normalizeDshEvent } from './dsh.ts';
@@ -289,19 +285,12 @@ async function testAgent(input: TestInput) {
         const resolvedExecutable = await resolveAgentExecutableUpdate({ provider: 'claude',
           executable: input.profile.executable!, executable_args: input.profile.executable_args });
         abort.signal.throwIfAborted();
-        const launchArgs = [...input.profile.executable_args, ...spec.args];
-        const claudeEnvironment = claudeArgsDisableUserSettings(launchArgs)
-          ? await mergeClaudeSettingsSafeEnvFromDisk(environment, {
-              nativeConfig: input.profile.native_config,
-            })
-          : environment;
-        abort.signal.throwIfAborted();
         const child = spawn(
           resolvedExecutable.executable,
-          launchArgs,
+          [...input.profile.executable_args, ...spec.args],
           {
             cwd: directory,
-            env: claudeEnvironment,
+            env: environment,
             windowsHide: true,
             shell: false,
             detached: process.platform !== 'win32',

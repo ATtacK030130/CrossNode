@@ -1,7 +1,5 @@
 # DeepSeek 官方原生接口与 Crossnode 接入档案
 
-2026-12-12 首发优化。远端受管 Linux 节点可复用按摘要校验的两个只读检查程序。每次提交仍用当前配置及历史续接证据重新验证。Harness 返回当前 messageId 后记录接收，只有对应的持久事件才作为开工证据。未改 Harness 方法或授权范围。见[测试与边界](AGENT_STARTUP_ROUNDS_1_2.md)。
-
 2026-11-13 执行审批移除：原生approval/request通过现有Host授权回执自动回应；user-question/ask仍为真实问题通道，取消、sandbox和会话身份继续沿原协议。见 [执行审批移除](EXECUTION_APPROVAL_REMOVAL_20261113.md)。
 
 核对日期：2026-11-12（Asia/Shanghai）。本文分别记录官方公开接口、本机安装内容、Crossnode 适配现状；文档/源码核对不等于运行验收。本文没有调用模型，也没有读取或写出凭据。
@@ -189,9 +187,3 @@ Crossnode 已有 `adapter:'deepseek-native'` → `@deepseek-ai/dsh-llm-deepseek-
 ## 12. 实际会话的浏览器/命令阻塞（2026-11-13）
 
 用户后续真实会话出现多条STATE_UNKNOWN，已定位为旧公网导航unknown被Host扩大为全项目阻塞，SDK仍已发现并调用浏览器工具。现按可信创建范围保护原浏览器/URL，保留unknown证据，同时补执行前未执行标识、最小阻塞摘要、模型指引和UI分类。73项相关回归及最后Task Browser组合22项通过（集合交叉不累加），实际生产数据库只读验证全局阻塞从1条变0条，原未知记录和同资源保护仍保留。详见 [实际会话修复记录](DSH_BROWSER_WORKSPACE_RECOVERY_20261113.md)。源码、构建及当前Host加载状态分别记录，不以SDK隔离回归冒称实际应用已更新。
-
-## 13. macOS 桌面版内置 CLI（2026-12-10）
-
-- **官方文档和静态实现**。发现通过应用的标识和固定布局识别内置 `dsh`，扫描期间不执行启动器。读取器使用应用内的 Electron 解析 `app.asar` 中的档案依赖和 SDK 控制模块。受保护包向 Host 和持有 `index`、`runners` 密钥的 runner 提供同一读取器。参见[内置命令运行时](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#bundled-command-runtime)。
-- **隔离测试**。Node 替身覆盖档案解析、按清单定位 SDK、控制能力验证、带噪声的标准输出、诊断脱敏、取消和缓存失效。CNPK 测试覆盖 runner 与 Host 的读取权限。
-- **真实桌面运行时验证**。本机 `DeepSeek Harness.app 0.2.2-rc.5` 的内置 Electron 从实际 ASAR 解析出两个模型和原生状态控制能力，验证期间没有发出模型请求。

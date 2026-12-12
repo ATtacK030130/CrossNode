@@ -3,7 +3,6 @@ import path from 'node:path';
 import { z } from 'zod';
 import { CrossnodeError } from '../../contracts/src/error.ts';
 import type { NativeControls, NativeProvider } from './native-controls.ts';
-import { normalizeNativeToolKey } from './native-tool-redirects.ts';
 
 export const DSH_CONTROLLED_HOME_MARKER = 'crossnode-dsh-controlled-home-v1\n';
 
@@ -55,105 +54,6 @@ export const CLAUDE_SWARM_WORKTREE_WRITE_DISALLOWED_TOOLS = [
   'NotebookEdit',
   'Bash',
 ] as const;
-
-const NATIVE_SWARM_ORCHESTRATION_KEYS = new Set([
-  'swarm',
-  'teamcreate',
-  'teamdelete',
-  'sendmessage',
-  'listagents',
-  'managesubagents',
-  'definesubagent',
-  'workflow',
-  'runworkflow',
-  'worktree',
-  'enterworktree',
-  'exitworktree',
-  'createworktree',
-  'removeworktree',
-  'schedule',
-  'schedulewakeup',
-  'cron',
-  'croncreate',
-  'crondelete',
-  'cronlist',
-  'remotetrigger',
-  'monitor',
-]);
-
-const NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN =
-  /(?:^|[\s_./:-])(?:swarm|worktree|cron|schedule|workflow)(?:$|[\s_./:-])/i;
-
-const NATIVE_INTERACTIVE_PROMPT_KEYS = new Set([
-  'questionnaire',
-  'askuser',
-  'askuserquestion',
-  'askquestion',
-  'requestuserinput',
-  'userinput',
-  'enterplanmode',
-  'exitplanmode',
-]);
-
-const NATIVE_SUBAGENT_KEYS = new Set([
-  'agent',
-  'subagent',
-  'subagentfork',
-  'task',
-  'taskagent',
-  'spawnagent',
-  'invokesubagent',
-  'delegate',
-  'delegateagent',
-  'dispatchagent',
-  'runsubagent',
-  'createsubagent',
-]);
-
-function isMcpQualifiedTool(toolName: string): boolean {
-  return toolName.startsWith('mcp__') || toolName.startsWith('crossnode__');
-}
-
-/**
- * Matches provider-native multi-agent orchestration, worktree, workflow, cron, or schedule tools
- * that must be denied across all Swarm members (coordinator & worker) so Crossnode Swarm MCP
- * remains the single orchestration control plane.
- */
-export function isNativeSwarmOrchestrationTool(toolName: string | null | undefined): boolean {
-  if (!toolName || typeof toolName !== 'string') return false;
-  const trimmed = toolName.trim();
-  if (!trimmed || isMcpQualifiedTool(trimmed)) return false;
-  const key = normalizeNativeToolKey(trimmed);
-  if (!key) return false;
-  return (
-    NATIVE_SWARM_ORCHESTRATION_KEYS.has(key) ||
-    NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN.test(trimmed)
-  );
-}
-
-/**
- * Matches interactive user-question or plan-mode prompt tools that unattended Swarm workers
- * cannot invoke (even under `full_access`).
- */
-export function isNativeInteractivePromptTool(toolName: string | null | undefined): boolean {
-  if (!toolName || typeof toolName !== 'string') return false;
-  const trimmed = toolName.trim();
-  if (!trimmed || isMcpQualifiedTool(trimmed)) return false;
-  const key = normalizeNativeToolKey(trimmed);
-  return Boolean(key && NATIVE_INTERACTIVE_PROMPT_KEYS.has(key));
-}
-
-/**
- * Matches native subagent spawning tools disabled when `subagentPolicy === 'off'` or when running
- * as a Swarm worker (`swarm.role === 'worker'`).
- */
-export function isNativeSubagentTool(toolName: string | null | undefined): boolean {
-  if (!toolName || typeof toolName !== 'string') return false;
-  const trimmed = toolName.trim();
-  if (!trimmed || isMcpQualifiedTool(trimmed)) return false;
-  const key = normalizeNativeToolKey(trimmed);
-  return Boolean(key && NATIVE_SUBAGENT_KEYS.has(key));
-}
 
 export function clampSwarmNativeControls(
   provider: NativeProvider,
@@ -375,43 +275,6 @@ export function zcodeSwarmPolicyContext(
     : swarm.depth < 2
       ? 'Do not use native ZCode subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
       : 'Do not use native ZCode subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
-  const unattendedLine = swarm.unattended
-    ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
-    : '';
-  const worktreeLine = swarm.worktree_jailed_writes
-    ? ' All file edits and commands must execute via Crossnode MCP tools inside the assigned isolated worktree.'
-    : '';
-  return (
-    '\n\n[Crossnode subagent policy]\n' +
-    JSON.stringify({
-      mode: 'swarm',
-      role: swarm.role,
-      depth: swarm.depth,
-      unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
-    }) +
-    '\n' +
-    roleLine +
-    unattendedLine +
-    worktreeLine
-  );
-}
-
-export function grokSwarmPolicyContext(
-  swarm: SwarmRuntimeControls,
-  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
-): string {
-  const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
-  const roleLine = isCoordinator
-    ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : swarm.depth < 2
-      ? 'Do not use native Grok subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native Grok subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';

@@ -110,22 +110,6 @@ test('nextStreamTextSlice paces adaptively without splitting UTF-16 surrogate pa
   assert.ok(fastStep >= 150, `Expected fast catch-up step for 900-char backlog, got ${fastStep}`);
 });
 
-test('progress-only events never invalidate a live reply, even when they arrive late', () => {
-  for (const [kind, method] of [['session.preparation',''],['runtime.reused',''],
-    ['native.event','crossnode/runtimeProgress'],['native.event','crossnode/runtimeDecision']]) {
-    assert.deepEqual(extractLiveTextDelta('s',{session_id:'s',kind,sequence:1,created_at:new Date().toISOString(),
-      payload:{native:{method,params:{phase:'waiting_model'},startup_timing:{ms:{bridge:24}}}}}),{kind:'ignore'});
-  }
-});
-
-test('projected startup progress does not pause the live overlay or swallow interactive events',()=>{
-  const activity=(phase:string)=>extractLiveTextDelta('s',{session_id:'s',kind:'session.activity',
-    sequence:1,created_at:new Date().toISOString(),payload:{phase,source:'lifecycle'}});
-  for (const phase of ['preparing_bridge','starting_cli','restoring_session','submitting_message','waiting_model'])
-    assert.equal(activity(phase).kind,'ignore');
-  for (const phase of ['waiting_input','waiting_approval','cancelling']) assert.equal(activity(phase).kind,'structural');
-});
-
 test('lib-live-stream extracts multi-provider deltas and reconciles overlapping snapshots without duplication', () => {
   const sid = 'test-live-overlay-session';
   clearLiveStreamOverlay(sid);

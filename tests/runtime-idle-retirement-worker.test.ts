@@ -10,7 +10,7 @@ import { requestRuntimeIdleStop } from '../packages/agent-host/src/runtime-idle-
 import { durableJournalFilename, durableLeaseDigest } from '../packages/agent-host/src/durable-runtime.ts';
 import { runtimeShutdownFilename } from '../packages/agent-host/src/runtime-shutdown.ts';
 
-async function fixture(t: TestContext, holdInitial: boolean | 'startup' = false, expiry?: { safe: boolean; ttl: number }) {
+async function fixture(t: TestContext, holdInitial = false, expiry?: { safe: boolean; ttl: number }) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-idle-worker-')); await fs.chmod(directory, 0o700);
   const lease = 'e'.repeat(48), log = path.join(directory, 'fixture.log'), busy = path.join(directory, 'busy'), hold = path.join(directory, 'initial-hold');
   if (holdInitial) await fs.writeFile(hold, 'hold');
@@ -21,12 +21,7 @@ async function fixture(t: TestContext, holdInitial: boolean | 'startup' = false,
       b.onResolve({ filter: /claude-(?:sdk-)?runtime\.ts$/ }, () => ({ path: 'idle-runtime', namespace: 'fixture' }));
       b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: `
         import fs from 'node:fs';
-        export async function prepareClaudeSdkRuntime(){
-          if (${holdInitial==='startup'}) {
-            fs.appendFileSync(${JSON.stringify(log)},'startup\\n');
-            while(fs.existsSync(${JSON.stringify(hold)}))await new Promise(r=>setTimeout(r,10));
-          }
-          let alive=true;return {
+        export async function prepareClaudeSdkRuntime(){let alive=true;return {
           get alive(){return alive;},sessionId:'initial-native-id',get idleForRetirement(){return alive&&!fs.existsSync(${JSON.stringify(busy)});},
           prepareInitialContext:async()=>{while(alive&&fs.existsSync(${JSON.stringify(hold)}))await new Promise(r=>setTimeout(r,10));fs.appendFileSync(${JSON.stringify(log)},'initial-read\\n');return {native_session_id:'initial-native-id',used_tokens:12345,window_tokens:1000000,used_percent:1.2345,quality:'estimated',observed_at:new Date().toISOString()};},
           close:async()=>{alive=false;fs.appendFileSync(${JSON.stringify(log)},'closed\\n');},
@@ -65,26 +60,12 @@ async function fixture(t: TestContext, holdInitial: boolean | 'startup' = false,
   };
   t.after(async () => { await fs.unlink(hold).catch(() => {}); if (child.exitCode === null) child.kill('SIGTERM'); await closed;
     assert.equal(path.dirname(await fs.realpath(directory)), await fs.realpath(os.tmpdir())); await fs.rm(directory, { recursive: true }); });
-  const expected = holdInitial==='startup' ? 'preparing' : 'ready';
-  await until(frames => frames.some(frame => frame.type === 'crossnode.runtime.prewarm' && frame.state === expected));
+  await until(frames => frames.some(frame => frame.type === 'crossnode.runtime.prewarm' && frame.state === 'ready'));
   return { directory, lease, busy, hold, log, child, closed, until, frames,
     request: (session: string | null = null, native = 'initial-native-id') => requestRuntimeIdleStop(directory, lease, { session_id: session, native_session_id: native }),
     async send(id: string) { const temporary = command + '.tmp'; await fs.writeFile(temporary, JSON.stringify({ id, input: { ...input, prompt: 'synthetic input' } })); await fs.rename(temporary, command); },
   };
 }
-
-test('a turn admitted during Claude SDK startup claims once without a speculative context read', {timeout:20000}, async t => {
-  const f = await fixture(t,'startup');
-  await f.send('early');
-  await f.until(frames => frames.some(frame => frame.type==='crossnode.runtime.accepted'));
-  await fs.unlink(f.hold);
-  const frames = await f.until(frames => frames.some(frame => frame.type==='crossnode.runtime.done'));
-  assert.deepEqual(frames.filter(frame=>frame.type==='crossnode.runtime.prewarm').map(frame=>frame.state),
-    ['preparing','ready','claimed']);
-  assert.equal(await fs.readFile(f.log,'utf8'),'startup\nprompt\n');
-  assert.equal((await f.request('early')).status,'stopped');
-  assert.equal(await f.closed,0);
-});
 
 test('fresh candidate cannot retire while initialization is pending and retires after its exact identity settles', { timeout: 20000 }, async t => {
   const f = await fixture(t, true);

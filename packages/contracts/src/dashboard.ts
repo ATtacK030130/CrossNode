@@ -4,62 +4,12 @@ const count = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const percent = z.number().finite().min(0).max(100);
 const timestamp = z.string().datetime({ offset: true });
 export const dashboardQuality = z.enum(['reported', 'estimated', 'unavailable']);
-export const dashboardContextCategoryIdSchema = z.enum([
-  'system_prompt',
-  'system_tools',
-  'mcp_tools',
-  'mcp_instructions',
-  'skills',
-  'memory',
-  'messages',
-  'autocompact_buffer',
-  'free',
-  'deferred_mcp_tools',
-  'deferred_system_tools',
-  'other',
-]);
-export const dashboardContextCategorySchema = z.object({
-  id: dashboardContextCategoryIdSchema,
-  label: z.string().max(120).optional(),
-  tokens: count,
-  kind: z.enum(['used', 'free', 'buffer', 'deferred']),
-  quality: z.enum(['reported', 'estimated']),
-}).strict();
-export const dashboardContextBreakdownSchema = z.object({
-  basis: z.enum(['native', 'estimated']),
-  categories: z.array(dashboardContextCategorySchema).max(32),
-  details: z.object({
-    mcp_tools: z.array(z.object({
-      server: z.string().max(120),
-      name: z.string().max(160),
-      tokens: count,
-      deferred: z.boolean().optional(),
-    }).strict()).max(128).optional(),
-    memory_files: z.array(z.object({
-      path: z.string().max(400),
-      tokens: count,
-    }).strict()).max(64).optional(),
-    skills: z.object({
-      total: count,
-      included: count,
-      tokens: count,
-    }).strict().optional(),
-    message_breakdown: z.object({
-      tool_call_tokens: count,
-      tool_result_tokens: count,
-      attachment_tokens: count,
-      assistant_tokens: count,
-      user_tokens: count,
-    }).strict().optional(),
-  }).strict().optional(),
-}).strict();
 export const dashboardContextSchema = z.object({
   used_tokens: count.nullable(),
   window_tokens: count.positive().nullable(),
   used_percent: percent.nullable(),
   quality: dashboardQuality,
   reason: z.enum(['not_reported', 'compacting', 'compacted', 'model_changed', 'unsupported']).optional(),
-  breakdown: dashboardContextBreakdownSchema.optional(),
 }).strict();
 export const dashboardSpeedSchema = z.object({
   tokens_per_second: count.nullable(),
@@ -144,38 +94,12 @@ export const dashboardUpdateSchema = z.object({
   quota: dashboardQuotaSchema.optional(),
   usage: dashboardUsageSchema.optional(),
 }).strict();
-/** Prompt-cache accounting for one group of model calls (no provider request is made). */
-export const dashboardCacheGroupSchema = z.object({
-  /** cache_read / (input + cache_read + cache_write) * 100; null without any input tokens. */
-  hit_rate_percent: percent.nullable(),
-  cache_read_tokens: count,
-  cache_write_tokens: count,
-  /** Fresh (non-cached) input tokens. */
-  input_tokens: count,
-  calls: count,
-}).strict();
-
-export const dashboardCacheReadingSchema = z.object({
-  /** The most recent turn of the selected context that reported token usage. */
-  last_turn: dashboardCacheGroupSchema,
-  /** All turns of the current continuous native context (since the last reset, compaction or model change). */
-  session: dashboardCacheGroupSchema,
-  observed_at: timestamp.nullable(),
-  /** True while the selected turn has not reported usage yet, so `last_turn` is an earlier turn. */
-  stale: z.boolean(),
-}).strict();
-
 export type DashboardUpdate = z.infer<typeof dashboardUpdateSchema>;
-export type DashboardContextCategoryId = z.infer<typeof dashboardContextCategoryIdSchema>;
-export type DashboardContextCategory = z.infer<typeof dashboardContextCategorySchema>;
-export type DashboardContextBreakdown = z.infer<typeof dashboardContextBreakdownSchema>;
 export type DashboardContext = z.infer<typeof dashboardContextSchema>;
 export type DashboardSpeed = z.infer<typeof dashboardSpeedSchema>;
 export type DashboardQuota = z.infer<typeof dashboardQuotaSchema>;
 export type DashboardUsageEntry = z.infer<typeof dashboardUsageEntrySchema>;
 export type DashboardUsage = z.infer<typeof dashboardUsageSchema>;
-export type DashboardCacheGroup = z.infer<typeof dashboardCacheGroupSchema>;
-export type DashboardCacheReading = z.infer<typeof dashboardCacheReadingSchema>;
 
 type Observation = { observed_at: string | null; stale: boolean };
 export interface DashboardSnapshot {
@@ -201,8 +125,6 @@ export interface DashboardSnapshot {
   }>;
   context: DashboardContext & Observation;
   speed: DashboardSpeed & Observation;
-  /** Prompt-cache hit rate; omitted when no session is selected. */
-  cache?: DashboardCacheReading;
   quota: Omit<DashboardQuota, 'account_key'> & Observation & {
     /** Owner-visible selected Agent/node label; never a credential or account identifier. */
     source_label?: string;

@@ -10,14 +10,14 @@
 
 Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swarm · Collectible Member Cards · Interactive Task Browser · Native Terminal & Auditable Diffs
 
-[Windows Installer](https://github.com/ATtacK030130/CrossNode/releases/latest) · [Quick Start](#quick-start) · [macOS Preview](docs/MACOS.md) · [v0.3.0 Demo](#visual-overview) · [First Project](#configure-your-first-project) · [Development](#development-and-validation) · [MIT License](LICENSE)
+[Windows Installer](https://github.com/ATtacK030130/CrossNode/releases/latest) · [Quick Start](#quick-start) · [macOS Preview](docs/MACOS.md) · [Visual Overview](#visual-overview) · [First Project](#configure-your-first-project) · [Development](#development-and-validation) · [MIT License](LICENSE)
 
 <p>
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="Platform: Windows x64 and macOS Preview" />
-  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax%20%C2%B7%20Grok%20%C2%B7%20ZCode-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
+  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="Tech Stack" />
   <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="Protocols: MCP, SSH2, CDP" />
-  <img src="https://img.shields.io/badge/version-v0.3.0-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.3.0" />
+  <img src="https://img.shields.io/badge/version-v0.2.2-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.2.2" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT License" /></a>
 </p>
 
@@ -37,7 +37,7 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
 
 ## Highlights
 
-- **Seven coding agents** — Work with Claude Code, Codex, DeepSeek Harness, Antigravity, MiniMax Code, Grok, and ZCode in up to four panes. Switch between English, 简体中文, and 繁體中文.
+- **Five coding agents, one dispatch desk** — Run **Claude Code**, **Codex**, **DeepSeek Harness**, **Antigravity**, and **MiniMax Code** side-by-side with unified controls, 3D collectible member archive cards, 37 semantic character animation states, and full **English / 简体中文 / 繁體中文** UI localization.
 - **Local & SSH remote execution over one MCP bridge** — Separate where an agent runs from where code executes, with pinned `SHA256` SSH host-key verification, optional HTTP CONNECT proxy routing, and strict credential-vault isolation.
 - **Multi-agent Swarm in isolated Git worktrees** — Spawn cross-vendor workers into isolated worktrees, coordinate over a shared `@mention` board, inspect live topology and evidence before landing cleanly on `main`.
 - **Interactive embedded task browser** — Live CDP screencast (`1x`–`3x` HiDPI), compact ARIA snapshots (`e1`/`e2` refs), atomic `browser_batch` steps, a non-destructive **Element Picker**, and OS-verified local preview ownership.
@@ -48,27 +48,9 @@ Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swar
 
 ## Visual Overview
 
-### New in v0.3.0 · Edit a follow-up while the agent works
-
-While the agent adds offline reading, you remember a test case. Press **Enter** to queue it. Press **↑** in an empty composer to revise the latest pending message. For a change that affects the current task, press **Alt+Enter** to steer the running turn. If the agent cannot accept the update, it moves to the front of the queue.
-
-![Crossnode showing prompt cache hits, a context breakdown, and a queued test request being revised during a reply](docs/assets/v030-queue-en.webp)
-
-<sub>Recorded on Windows in the v0.3.0 workbench. The project, agent replies, and usage readings are examples. The recording shows the actual queue and keyboard interactions.</sub>
-
-| Where | What you can do |
-| --- | --- |
-| Overview | Type `/context` to inspect the space used by messages, tools, and memory. Compact the conversation here when `/compact` is supported. |
-| Status bar | Check context usage on the ring. Expand it for prompt cache hits, output speed, and available quota. |
-| Swarm | Send text, images, or files to one member. Right-click a portrait to see its status and retry a failed member independently. |
-| Composer | Choose **+ → Add folder** to reference a path in a local project. On Windows desktop you can also drop a folder into the chat. |
-| Settings → Preferences | Choose and preview separate fonts for replies, the interface, and code. |
-
-Crossnode prepares eligible sessions when you reopen a conversation. Startup timing separates submission, acceptance, and execution where the agent reports them. Codex profiles now include per-node connection checks. DeepSeek Harness accepts a native profile directory or a provider JSON file.
-
 ### 1. Collectible 3D Member Archive Cards
 
-Explore six interactive card designs inspired by Claude’s ginkgo leaves, the Codex orrery, DeepSeek sonar, Antigravity’s periodic table, the MiniMax voiceprint, and Grok’s orbital motif. Move the pointer to tilt a card and flip it to read the back.
+Every onboarded agent unlocks an interactive 3D collectible archive card driven by 240Hz spring tilt physics, holographic foil, Canvas sparkle particles, live series switches, and a collector backface — **Ginkgo** (Claude), **Celestial `Sol / Astra / Terra / Luna`** + animated Orrery (Codex), **DeepThink `Off / Low / High / Max`** + animated Sonar (DeepSeek Harness), **Elements `H / C / Ne / Ar`** + 118-element periodic table & Bohr atom (Antigravity), and **Channels `M / Speech / Hailuo / Music`** + live voiceprint signature (MiniMax Code).
 
 <p align="center">
   <picture>
@@ -78,9 +60,9 @@ Explore six interactive card designs inspired by Claude’s ginkgo leaves, the C
   </picture>
 </p>
 
-### 2. Seven agents, one workbench
+### 2. Five Agents, Live Presence
 
-Each CLI uses its own session adapter. Characters react as agents think, edit, test, and review. You can also import your own animation packs.
+Each supported CLI runs through its own native session adapter while sharing one calm workspace. Original character packs react dynamically to live tool states (`Thinking`, `Editing`, `Testing`, `Reviewing`, `Milestone`) — and custom packs can be imported directly.
 
 <p align="center">
   <picture>
@@ -97,16 +79,12 @@ Each CLI uses its own session adapter. Characters react as agents think, edit, t
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max thinking tiers, full MCP & browser workspace recovery |
 | **Antigravity** | `antigravity` · ACP Bridge | Model catalog & quota sync, native steering & subagent compatibility |
 | **MiniMax Code** | `minimax` · ACP (`mcode`) | Native steering, `/compact`, voiceprint account card, `~/.minimax` Skills/MCP import |
-| **Grok** | `grok` · ACP | Model and account discovery, reasoning effort, quota tracking, and compaction |
-| **ZCode** | `zcode` · App Server | BigModel and Z.AI Coding Plan, bring your own API key, live model and effort changes |
 
 <sub>Agent CLIs, provider accounts, and model subscriptions are configured separately. Crossnode never bundles credentials; character illustrations and collectible card artwork are original project assets under MIT and do not imply vendor endorsement.</sub>
 
 ### 3. Multi-Agent Swarm Workspace
 
 Fan out complex changes across cross-vendor workers in isolated Git worktrees (`workspace="worktree"`). Track goals and workstreams in **Overview**, follow `@mention` handoffs on the **Board**, inspect live workers in **Members**, and visualize active flows in **Graph** before landing verified diffs on `main`.
-
-Open a member’s conversation to inspect its steps and replies. Send a screenshot directly to the member handling that task. If a task fails, the coordinator can see a short error summary and you can retry just that member.
 
 <p align="center">
   <picture>
@@ -212,7 +190,7 @@ npm run workbench
 
 **02 · Optional SSH proxy routing** — Add a `"host:port"` mapping in `.crossnode/ssh-http-proxies.json` (for example `{"203.0.113.20:22":"http://127.0.0.1:8080"}`). Unlisted destinations connect directly; Crossnode keeps the original host fingerprint and never falls back to a direct dial for a mapped destination.
 
-**03 · Sign in to your agent CLI** — Complete each provider CLI's own authentication (`claude`, `codex`, `dsh`, `agy`, `mcode`, `grok`, or `zcode`) and choose its model inside Crossnode.
+**03 · Sign in to your agent CLI** — Complete each provider CLI's own authentication (`claude`, `codex`, `dsh`, or `antigravity`) and choose its model inside Crossnode.
 
 **04 · Start working** — Create a conversation, pick your permission mode, and keep chat, diffs, terminal, and task browser side-by-side.
 

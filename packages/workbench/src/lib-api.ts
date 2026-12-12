@@ -2,7 +2,6 @@ import { CrossnodeClient, CrossnodeApiError, isIdempotentReadMethod } from '../.
 import type { RpcParams } from '../../client/src/index.ts';
 import type { RpcData } from '../../client/src/types.ts';
 import type { Procedure } from '../../coordinator/src/contracts.ts';
-import { beginSendTiming } from './lib-send-timing.ts';
 import { createStore } from './lib-store.ts';
 import { chatSendPrefix, durableChatSendMethods } from '../chat-storage-contract.ts';
 import {
@@ -245,13 +244,10 @@ export function forgetIntent(requestId: string) {
 }
 
 async function send(intent: Intent) {
-  const timing = intent.method === 'conversations.send'
-    ? beginSendTiming((intent.params as Params<'conversations.send'>).id) : undefined;
   const durable = hasChatStorage && intent.persisted && durableChatSendMethods.has(intent.method);
   if (durable) {
     try {
       await writeChatSend(intent.requestId, JSON.stringify(intent));
-      if (timing) timing.storage = Math.round(performance.now() - timing.started);
     } catch {
       throw new ApiError('CHAT_STORAGE_UNAVAILABLE',
         t('无法保存原请求编号，消息尚未发送。请稍后重试。', 'The original request ID could not be saved. The message was not sent. Try again shortly.'),
@@ -265,7 +261,6 @@ async function send(intent: Intent) {
       requestId: intent.requestId,
       signal,
     });
-    if (timing) timing.receipt = Math.round(performance.now() - timing.started);
     forgetIntent(intent.requestId);
     return data;
   } catch (error) {

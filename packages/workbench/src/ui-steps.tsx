@@ -147,12 +147,7 @@ function clip(value: string, max = 4000) {
  * One session's step events: loaded once its view (`root`) nears the viewport, then followed
  * live. Shared by the single steps block and the chronological turn timeline.
  */
-export function useStepEvents(
-  sessionId: string,
-  live: boolean,
-  provider?: string,
-  onLiveEvent?: (event: StepEvent & { sequence: number }) => void,
-) {
+export function useStepEvents(sessionId: string, live: boolean, provider?: string) {
   const cached = stepCache.get(sessionId);
   const [events, setEvents] = useState<StepEvent[] | null>(cached?.events ?? null);
   const [truncated, setTruncated] = useState(cached?.truncated ?? false);
@@ -170,8 +165,6 @@ export function useStepEvents(
   liveRef.current = live;
   const providerRef = useRef(provider);
   providerRef.current = provider;
-  const onLiveEventRef = useRef(onLiveEvent);
-  onLiveEventRef.current = onLiveEvent;
   const liveStreamUsage = useRef(new Map<string, ClaudeStreamUsageEntry>());
   const liveStreamMsg = useRef<string | null>(null);
   const [liveUsageTick, setLiveUsageTick] = useState(0);
@@ -268,7 +261,6 @@ export function useStepEvents(
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const handleIncomingEvent = useCallback((event: StepEvent & { sequence: number }) => {
-    onLiveEventRef.current?.(event);
     // Before the sequence guard: step pages skip message rows, so a catch-up read can move past
     // DSH usage the stream has yet to deliver. The capture ignores repeats itself.
     if (providerRef.current === 'dsh' && event.kind === 'message.delta' && captureDshUsage(sessionIdRef.current, event.payload))

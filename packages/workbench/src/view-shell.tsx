@@ -38,11 +38,6 @@ import { ago } from './lib-format.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { errorHint } from './lib-labels.ts';
 import {
-  applyTypographyToDocument,
-  normalizeTypographyPreferences,
-  writeStoredTypography,
-} from './lib-typography.ts';
-import {
   bumpMemorySignal,
   bumpProjectSignal,
   bumpSubagentSignal,
@@ -79,7 +74,6 @@ const MemoriesView = lazyView(async () => ({ default: (await import('./view-memo
 const ConnectionsView = lazyView(async () => ({ default: (await import('./view-connection-status.tsx')).ConnectionsView }));
 const UsageView = lazyView(async () => ({ default: (await import('./view-usage.tsx')).UsageView }));
 import { handleModelCatalogEvent, invalidateModelCatalogs } from './lib-model-catalog-cache.ts';
-import { preparationNodeConnected } from './lib-conversation-preparation.ts';
 import { handleClaudeAccountEvent, claudeAccountSnapshots } from './lib-claude-account-cache.ts';
 import { useScratchChat } from './ui-scratch-chat.ts';
 
@@ -304,23 +298,6 @@ export function App() {
     (signal) => read('system.preferences.get', {}, signal),
     takeBootstrap('preferences', 'view-shell'),
   );
-  useEffect(() => {
-    const data = lastPosition.data;
-    if (!data || typeof data !== 'object') return;
-    if (
-      !(
-        'reply_font_style' in data ||
-        'local_font_family' in data ||
-        'ui_font_family' in data ||
-        'mono_font_family' in data
-      )
-    ) {
-      return;
-    }
-    const prefs = normalizeTypographyPreferences(data);
-    applyTypographyToDocument(prefs);
-    writeStoredTypography(prefs);
-  }, [lastPosition.data]);
   const unreadCounts = useResource(
     'conversation-unread-counts',
     (signal) => read('conversations.unread_counts', {}, signal),
@@ -343,11 +320,6 @@ export function App() {
     'system',
     (after, signal, onOpen, options) => client.managementEvents(after, signal, onOpen, options),
     (event) => {
-      if (event.kind === 'nodes.runtime_connected') {
-        const nodeId = (event.payload as {node_id?: unknown})?.node_id;
-        if (typeof nodeId === 'string') preparationNodeConnected(nodeId, event.sequence);
-        return;
-      }
       handleModelCatalogEvent(event);
       handleClaudeAccountEvent(event);
       // Usage-limit auto-continue updates are applied in place (composer card + sidebar);

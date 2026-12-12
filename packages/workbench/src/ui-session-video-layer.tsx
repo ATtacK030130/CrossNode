@@ -138,7 +138,7 @@ export function SessionVideoLayer({ source, poster, activated, surface, slotInde
     nodeRef.current = node;
     slotRefs.current[slotIndex] = node;
   }, [slotIndex, slotRefs]);
-  return <video disablePictureInPicture onContextMenu={(event) => event.preventDefault()} {...props} key={mediaSource} ref={attach}
+  return <video {...props} key={mediaSource} ref={attach}
     src={activated && mediaSource ? playable.current.url : undefined} poster={prepared?.poster ?? poster}
     data-original-source={source} data-preframed={!!prepared} data-source-pixels={prepared?.width}
     onLoadedMetadata={(event) => {

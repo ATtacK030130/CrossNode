@@ -260,8 +260,6 @@ export function DailyAvatar({ pack, size, label, onLoopEnd }: { pack: DailyAvata
       onError={(event) => { if (event.currentTarget.getAttribute('src') !== pack.full.poster) event.currentTarget.src = pack.full.poster; }} /> :
       <video key={selected.src} ref={attachVideo} src={activated ? selected.src : undefined}
         poster={selected.poster} muted loop={!onLoopEnd} playsInline preload="metadata" aria-hidden="true"
-        // Decorative portrait: never expose the browser's native video menu / PiP.
-        disablePictureInPicture onContextMenu={(event) => event.preventDefault()}
         onEnded={(event) => {
           const element = event.currentTarget;
           onLoopEnd?.();

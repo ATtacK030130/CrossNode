@@ -53,7 +53,7 @@ test(
       timeout_ms: null,
     });
     await f.call('sessions.create', second);
-    const queued = await f.queued(second.id);
+    const queued = await f.call('sessions.get', { session_id: second.id });
     assert.equal(queued.scheduling.state, 'queued');
     assert.equal(queued.scheduling.reason, 'GLOBAL_CAPACITY');
     assert.equal((await f.launches()).filter((r) => r.mode === 'model').length, 1);
@@ -85,7 +85,7 @@ test(
     const second = await f.request('runtime-revoked', 1, { timeout_ms: null });
     await f.call('sessions.create', second);
     assert.equal(
-      (await f.queued(second.id)).scheduling.reason,
+      (await f.call('sessions.get', { session_id: second.id })).scheduling.reason,
       'GLOBAL_CAPACITY',
     );
     f.host.store.revoke(second.grant_id);
@@ -117,102 +117,22 @@ test('Disconnecting a parent node cancels a preparing remote session without cla
     executable: node.remote_claude,
     executable_args: [],
   });
-  let preparing!: () => void;
-  const entered = new Promise<void>(resolve=>{preparing=resolve});
   f.backend.sessions.prepareNode = async (_node, signal) =>
-    new Promise((_resolve, reject) => {
-      signal.throwIfAborted();
+    new Promise((_resolve, reject) =>
       signal.addEventListener(
         'abort',
         () => reject(Object.assign(new Error('Synthetic stop'), { code: 'NODE_STOPPED' })),
         { once: true },
-      );
-      preparing();
-    });
+      ),
+    );
   const request = await f.request('preparing-child', 1, { timeout_ms: null });
   await f.call('sessions.create', request);
-  await entered;
   f.backend.nodes.disconnect(node.id, true);
   const result = await f.finished(request.id);
   assert.equal(result.status, 'failed');
   assert.equal(result.result.model_started, false);
   assert.equal(f.host.store.revoked(request.grant_id), true);
   assert.deepEqual(await f.launches(), []);
-});
-
-test('independent chat checks overlap, admission stays ordered and same-chat sends wait', {timeout:12000}, async t=>{
-  const f=await setup(t);
-  await f.call('agent_profiles.create',f.profile);
-  for (const id of ['a','b']) f.backend.conversations.create({
-    id,project_id:f.config.workspace.id,agent_profile_id:f.profile.id,expected_profile_revision:1,
-  });
-  let enter!:()=>void,release!:()=>void;
-  const entered=new Promise<void>(r=>{enter=r}),hold=new Promise<void>(r=>{release=r});
-  const seen:string[]=[];
-  t.mock.method(f.backend,'refreshOwnerConversationConfiguration',async({id}:{id:string})=>{
-    seen.push(id);
-    if(id==='a1'){enter();await hold;}
-    throw new Error('Synthetic stop before model launch');
-  });
-  const send=(id:string)=>assert.rejects(f.call('conversations.send',{id,conversation_id:id[0],
-    expected_revision:1,idempotency_key:id,text:'test'}), /Synthetic stop/);
-  const first=send('a1');await entered;
-  const second=send('a2');
-  try {await send('b1');assert.deepEqual(seen,['a1','b1']);}
-  finally{release()}
-  await Promise.all([first,second]);assert.deepEqual(seen,['a1','b1','a2']);
-  assert.deepEqual(await f.launches(),[]);
-});
-
-test('cancel fences both checking and queued sends but allows the next owner intent', {timeout:12000}, async t=>{
-  const f=await setup(t);
-  await f.call('agent_profiles.create',f.profile);
-  f.backend.conversations.create({id:'a',project_id:f.config.workspace.id,
-    agent_profile_id:f.profile.id,expected_profile_revision:1});
-  let enter!:()=>void,release!:()=>void;
-  const entered=new Promise<void>(r=>{enter=r}),hold=new Promise<void>(r=>{release=r});
-  const published:string[]=[];
-  t.mock.method(f.backend,'refreshOwnerConversationConfiguration',async({id}:{id:string})=>{
-    if(id==='a1'){enter();await hold;}
-  });
-  t.mock.method(f.backend.conversations,'send',async(p:{id:string})=>{
-    published.push(p.id);
-    throw new Error('Synthetic stop before model launch');
-  });
-  const send=(id:string)=>f.call('conversations.send',{id,conversation_id:'a',
-    expected_revision:1,idempotency_key:id,text:'test'});
-  const first=assert.rejects(send('a1'),{code:'CANCELLED'});
-  await entered;
-  const second=assert.rejects(send('a2'),{code:'CANCELLED'});
-  try {await f.call('conversations.cancel',{conversation_id:'a'});}
-  finally {release();}
-  await Promise.all([first,second]);
-  assert.deepEqual(published,[]);
-  assert.equal(f.backend.conversations.get('a').turn_count,0);
-  await assert.rejects(send('a3'),/Synthetic stop/);
-  assert.deepEqual(published,['a3']);
-  assert.deepEqual(await f.launches(),[]);
-});
-
-test('Codex network preference is idempotent and leaves history and profile identity unchanged',
-  {skip:process.platform!=='win32'},async t=>{
-  const f=await setup(t);
-  const id='network-policy';
-  await f.call('agent_profiles.create',{...f.profile,id,provider:'codex',environment_keys:[]});
-  const preview=()=>f.call('agent_profiles.preview',{id});
-  const before=await preview();
-  const params={id,expected_revision:1,network_revision:0,mode:'system'};
-  const key=randomUUID();
-  const changed=await f.call('agent_profiles.codex_network.set',params,key);
-  assert.equal(changed.effective,'system');
-  assert.deepEqual(await f.call('agent_profiles.codex_network.set',params,key),changed);
-  assert.deepEqual(await preview(),before);
-  assert.equal((await f.call('agent_profiles.get',{id})).revision,1);
-  await f.reopen();
-  assert.equal((await f.call('agent_profiles.codex_network.get',{id})).mode,'system');
-  assert.equal((await preview()).runtime_hash,before.runtime_hash);
-  await f.call('agent_profiles.archive',{id,expected_revision:1});
-  await assert.rejects(f.call('agent_profiles.codex_network.set',{...params,network_revision:1}),{code:'INVALID_REQUEST'});
 });
 
 async function setup(t: TestContext) {
@@ -348,15 +268,6 @@ if (argv.includes('--version')) {
         await pause(40);
       }
       throw new Error('Synthetic Agent profile session did not reach a terminal state.');
-    },
-    async queued(sessionId: string) {
-      for (let n=0;n<100;n++) {
-        const session = await call('sessions.get',{session_id:sessionId});
-        if (session.scheduling?.state === 'queued') return session;
-        if (!active.has(session.status)) throw new Error('Unexpected terminal state '+session.status);
-        await pause(20);
-      }
-      throw new Error('Session did not enter scheduler queue');
     },
     async started(sessionId: string) {
       for (let attempt = 0; attempt < 250; attempt++) {
@@ -1016,7 +927,7 @@ const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...val
 let guard;
 const guardModule = await import(pathToFileURL(path.join(directory, 'guard.mjs')).href);
 guardModule.apply({
-  get: name => name === 'tools' ? {guard: callback => {guard=callback}, schemas: () => [{name:'mcp__crossnode__workspace_info'}]} : name === 'loader' ? {await:async()=>{}} : undefined,
+  get: name => name === 'tools' ? {guard: callback => {guard=callback}, schemas: () => [{name:'mcp__crossnode__workspace_info'}]} : {await:async()=>{}},
   on(){}, provide(){}
 });
 assert.equal(guard({name:'mcp__crossnode__workspace_info'}), undefined);

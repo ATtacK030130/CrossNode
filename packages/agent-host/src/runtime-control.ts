@@ -23,7 +23,7 @@ export const runtimeControlRequest = z
     session_id: runtimeControlId,
     id: runtimeControlId,
     text: z.string().max(100000),
-    action: z.enum(['idle_touch', 'stop_subagent', 'goal_control', 'native_metadata', 'native_metadata_title', 'model_catalog','account_info','quota_read','mcp_status','mcp_reconnect','mcp_reconnect_result','mcp_reload','mcp_reload_result','mcp_oauth_login','mcp_oauth_result']).optional(),
+    action: z.enum(['stop_subagent', 'goal_control', 'native_metadata', 'native_metadata_title', 'model_catalog','account_info','quota_read','mcp_status','mcp_reconnect','mcp_reconnect_result','mcp_reload','mcp_reload_result','mcp_oauth_login','mcp_oauth_result']).optional(),
     goal_action: z.enum(['pause','clear']).optional(),
     goal_interrupt:z.boolean().optional(),
     expected_native_session_id:z.string().min(1).max(200).optional(),
@@ -37,8 +37,8 @@ export const runtimeControlRequest = z
   .refine(value => value.action === 'stop_subagent' || value.attempt_id === undefined)
   .refine(value => value.action === 'goal_control' ? !!value.goal_action : value.goal_action === undefined)
   .refine(value=>value.action==='goal_control'||value.goal_interrupt===undefined)
-  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0)
-  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('mcp_') || value.action?.startsWith('native_metadata') ? !!value.expected_native_session_id : value.expected_native_session_id===undefined)
+  .refine(value => value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0)
+  .refine(value => value.action?.startsWith('mcp_') || value.action?.startsWith('native_metadata') ? !!value.expected_native_session_id : value.expected_native_session_id===undefined)
   .refine(value => value.action==='mcp_reconnect'||value.action==='mcp_reconnect_result'||value.action?.startsWith('mcp_oauth_') ? !!value.server_name : value.server_name===undefined);
 export const runtimeControlResult = z
   .object({
@@ -89,7 +89,6 @@ export class RuntimeControlInbox {
     directory: string;
     lease: string;
     target: () => RuntimeControlTarget | null;
-    idleTouch?: (session: string, native: string) => void;
     modelCatalog?: () => Promise<ModelCatalog | null>;
     accountInfo?:(signal:AbortSignal)=>Promise<AgentAccount|null>;
     quotaRead?:(signal:AbortSignal)=>Promise<QuotaReaderResult|null>;
@@ -107,7 +106,6 @@ export class RuntimeControlInbox {
     directory: string;
     lease: string;
     target: () => RuntimeControlTarget | null;
-    idleTouch?: (session: string, native: string) => void;
     modelCatalog?: () => Promise<ModelCatalog | null>;
     accountInfo?:(signal:AbortSignal)=>Promise<AgentAccount|null>;
     quotaRead?:(signal:AbortSignal)=>Promise<QuotaReaderResult|null>;
@@ -167,13 +165,6 @@ export class RuntimeControlInbox {
     this.receiptSessionId = sessionId;
   }
   private async deliver(request: z.infer<typeof runtimeControlRequest>) {
-    if (request.action === 'idle_touch') {
-      // A selection is a hint only. Never start a query, activate grants or change
-      // the ordered mutation sequence, and never append it to a completed turn.
-      if (!this.stopped.signal.aborted && request.expires_at > Date.now())
-        this.options.idleTouch?.(request.session_id, request.expected_native_session_id!);
-      return;
-    }
     if(request.action?.startsWith('native_metadata')){
       const signal=AbortSignal.any([this.stopped.signal,AbortSignal.timeout(Math.max(1,Math.min(5000,request.expires_at-Date.now())))]);
           const parsed=nativeMetadataSchema.safeParse(await this.options.nativeMetadata?.(request,signal).catch(()=>null));

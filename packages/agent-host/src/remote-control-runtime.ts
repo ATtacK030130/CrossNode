@@ -3,8 +3,7 @@ import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {readDurableBootstrap,durableLeaseDigest,durableOwnerFilename} from './durable-runtime.ts';
-import {runtimeScanDiagnostic,scanLinuxRuntimeProcesses} from './runtime-recovery-probe.ts';
-import {runtimeCgroupPopulated, tryLaunchRuntimeScope} from './runtime-cgroup.ts';
+import {scanLinuxRuntimeProcesses} from './runtime-recovery-probe.ts';
 import {runtimeControlRequest,controlFilename} from './runtime-control.ts';
 import {runtimeInterruptRequestSchema,runtimeInterruptFilename} from './runtime-interrupt.ts';
 import {attachmentTransportLimits} from './image-input.ts';
@@ -112,18 +111,7 @@ export class RemoteControlRuntime {
       if(expected!==prior.bootstrap_sha256||priorStopped!==true)fail('RUNTIME_RECOVERY_PENDING');
       const priorDshHome=typeof prior.owner?.dsh_home==='string'&&prior.owner.dsh_home?prior.owner.dsh_home:undefined;
       const priorProvider=typeof prior.owner?.provider==='string'&&prior.owner.provider?prior.owner.provider:'claude';
-      if(process.platform==='linux'){
-        const populated = runtimeCgroupPopulated(prior.owner, prior.owner?.lease_sha256, uid()!);
-        let running = populated;
-        if(running === undefined)try{
-          running = await scanLinuxRuntimeProcesses({provider:priorProvider,runtime_directory:directory,
-            ...(priorDshHome?{dsh_home:priorDshHome}:{})},{uid:uid()!,selfPid:process.pid});
-        }catch(error){
-          throw Object.assign(controlError('REMOTE_RUNTIME_UNCONFIRMED'),{diagnostic:runtimeScanDiagnostic(error,'proc_scan')});
-        }
-        if(running)throw Object.assign(controlError('RUNTIME_STILL_RUNNING'),populated === true ?
-          {diagnostic:{stage:'cgroup_events',cgroup_checked:true,cgroup_isolated:true}} : {});
-      }
+      if(process.platform==='linux'&&await scanLinuxRuntimeProcesses({provider:priorProvider,runtime_directory:directory,...(priorDshHome?{dsh_home:priorDshHome}:{})},{uid:uid()!,selfPid:process.pid}))fail('RUNTIME_RECOVERY_PENDING');
       if(process.platform==='win32'&&await scanWindowsRuntimeProcesses({runtime_directory:directory,...(priorDshHome?{dsh_home:priorDshHome}:{})},process.pid))fail('RUNTIME_RECOVERY_PENDING');
       const current=this.inspect(record);if(current.bootstrap_sha256!==expected||current.owner_sha256!==prior.owner_sha256)fail();
     }else if(expected!==undefined&&expected!==null)fail();
@@ -136,10 +124,7 @@ export class RemoteControlRuntime {
     const claim=path.join(directory,'runtime-launch-'+record.lease_sha256+'.json');let fd:number;
     try{fd=fs.openSync(claim,'wx',0o600);}catch(e){if((e as NodeJS.ErrnoException).code==='EEXIST')fail('RUNTIME_RECOVERY_PENDING');throw e;}
     try{fs.writeFileSync(fd,JSON.stringify({version:1,lease_sha256:record.lease_sha256,...(prior.owner_sha256?{previous_owner_sha256:prior.owner_sha256}:{})}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-    const args = [record.runner,path.join(directory,'runtime-bootstrap.json')];
-    if(!await tryLaunchRuntimeScope(record.lease_sha256,directory,process.execPath,args)){
-      await new Promise<void>((resolve,reject)=>{const child=spawn(process.execPath,args,{cwd:directory,detached:true,stdio:'ignore',env:process.env,windowsHide:true});child.once('error',()=>reject(controlError('RUNTIME_COMMAND_FAILED')));child.once('spawn',()=>{child.unref();resolve();});});
-    }
+    await new Promise<void>((resolve,reject)=>{const child=spawn(process.execPath,[record.runner,path.join(directory,'runtime-bootstrap.json')],{cwd:directory,detached:true,stdio:'ignore',env:process.env,windowsHide:true});child.once('error',()=>reject(controlError('RUNTIME_COMMAND_FAILED')));child.once('spawn',()=>{child.unref();resolve();});});
     return{spawned:true};
   }
   private codeFile(file:string){
@@ -199,14 +184,12 @@ export class RemoteControlRuntime {
   async finishStageAsync(stage:RuntimeStage){
     if(this.finishStage!==defaultFinishStage)return this.finishStage(stage);
     if(stage.finished||stage.files.some(f=>f.written!==f.size))fail('INVALID_REQUEST');
-    const results = await Promise.allSettled(stage.files.map(async f=>{
+    await Promise.all(stage.files.map(async f=>{
       const fd=f.fd;
       if(fd<0)return;
       try{await fsyncAsync(fd);}
       finally{f.fd=-1;await closeAsync(fd).catch(()=>{});}
     }));
-    // Do not discard a file while a sibling flush is still using its descriptor.
-    for (const result of results) if (result.status === 'rejected') throw result.reason;
     return this.finalizeStagedCommand(stage);
   }
   commit(stage:RuntimeStage){

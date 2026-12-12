@@ -133,10 +133,6 @@ test(
               case 'agent_profiles.list':
                 data = profiles;
                 break;
-              case 'agent_profiles.codex_network.get':
-                data = { supported: true, mode: 'auto', effective: 'system', revision: 0, checking:false,
-                  result:{standard:{http:true,websocket:false,ms:180},system:{http:true,websocket:true,ms:1135},checked_at:Date.parse(now)} };
-                break;
               case 'agent_profiles.controls': {
                 const p = profiles.find((item) => item.id === req.params.agent_profile_id) ?? profiles[0];
                 data = agentControlCapabilities(p.provider, undefined, undefined, defaultPermissions[p.id] ?? null);
@@ -301,8 +297,7 @@ test(
 
     // 1. Overview tab: verify roster renders 4 items, spec strip has 4 cells, and runtime snapshot JSON is collapsed by default
     assert.equal(await page.locator('.agents-roster-item').count(), 4);
-    assert.equal(await page.locator('.agents-defaults-field').count(), 4);
-    await page.locator('.codex-network', {hasText:'WebSocket 1135 ms'}).waitFor();
+    assert.equal(await page.locator('.agents-defaults-field').count(), 3);
     await page.locator('.agents-defaults-title', { hasText: '新会话默认值' }).waitFor();
     // Editable fields read as selects without hovering: bordered with a visible chevron.
     const firstField = page.locator('.agents-spec-trigger').first();
@@ -319,9 +314,9 @@ test(
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'agents-1-overview-light.png') });
 
-    // Model, effort, permission and delegation defaults remain separate from networking.
-    const triggers = page.locator('.agents-defaults-grid .agents-spec-trigger');
-    assert.equal(await triggers.count(), 4);
+    // New-conversation defaults are edited in place: model, effort and permission.
+    const triggers = page.locator('.agents-spec-trigger');
+    assert.equal(await triggers.count(), 3);
     // Unset defaults show what a new conversation would use; no separate "default" entries.
     await triggers.nth(0).filter({ hasText: 'GPT-5.5' }).waitFor();
     await triggers.nth(2).filter({ hasText: '工作区·原生' }).waitFor();

@@ -11,7 +11,7 @@ type Child = NativeSubagentUpdate & {
   turn?: string;
   stopId?: string;
   runId?: string;
-  backgroundReport?: 'pending' | 'passive' | 'received';
+  background?: boolean;
   stream?: string;
   attemptSeq: number;
   aliasSet: Set<string>;
@@ -68,10 +68,6 @@ export class ProviderSubagents {
   }
   get running() {
     return [...this.children.values()].some(child => child.codexQueuedTurn || !subagentTerminal(child.status)) ||
-      this.awaitingClaudeBackgroundReport;
-  }
-  get awaitingClaudeBackgroundReport() {
-    return [...this.children.values()].some(child => child.backgroundReport === 'pending') ||
       [...this.backgroundTasks].some(([id, task]) => {
         const child = this.get(id);
         return !task.ambient && (!child || (!!task.runId && !!child.runId && task.runId > child.runId));
@@ -89,7 +85,7 @@ export class ProviderSubagents {
   }
   private publish(child: Child) {
     const {
-      turn: _turn, stopId: _stop, runId: _run, backgroundReport: _backgroundReport, stream: _stream,
+      turn: _turn, stopId: _stop, runId: _run, background: _background, stream: _stream,
       attemptSeq, aliasSet, codexQueuedTurn: _queued, messages: _messages, ...rest
     } = child;
     const aliases = [...aliasSet].filter(alias => alias !== child.native_id);
@@ -233,7 +229,6 @@ export class ProviderSubagents {
     for (const child of this.children.values()) {
       const queued = child.codexQueuedTurn;
       child.codexQueuedTurn = undefined;
-      child.backgroundReport = undefined;
       if (queued || !subagentTerminal(child.status)) {
         this.update(child.native_id, {
           status,
@@ -372,11 +367,6 @@ export class ProviderSubagents {
     return true;
   }
 
-  private expectClaudeBackgroundReport(child: Child, passive = false) {
-    if (child.backgroundReport === 'received') return;
-    if (passive) child.backgroundReport = 'passive';
-    else child.backgroundReport ??= 'pending';
-  }
   claude(event: Event): boolean {
     const ownerKey = string(event.parent_tool_use_id) ?? string(event.agent_id);
     const owner = this.get(ownerKey) ?? (ownerKey && this.provisional.has(ownerKey) ? this.promoteProvisional(ownerKey) : undefined);
@@ -410,14 +400,11 @@ export class ProviderSubagents {
         live.set(task.task_id, { runId: string(task.run_id), ambient: task.ambient === true });
         const child = this.get(task.task_id);
         // The level can precede task_started: do not manufacture a second row before tool-use aliases are known.
-        if (child && !subagentTerminal(child.status)) {
-          child.stopId = task.task_id;
-          this.expectClaudeBackgroundReport(child, task.ambient === true);
-          this.update(child.native_id, { can_stop: true });
-        }
+        if (child && !subagentTerminal(child.status)) { child.stopId = task.task_id; child.background = true; this.update(child.native_id, { can_stop: true }); }
       }
-      // A snapshot can discover running tasks. The matching completion notification
-      // releases a tracked task's pending report, even if its status changed first.
+      // SDK ordering between level and edge events is unspecified. Disappearance
+      // cannot release the grant before the matching result notification arrives.
+      // If an edge is missing, session_state_changed:idle settles it as unknown.
       this.backgroundTasks = live;
     }
     if (event.type === 'system' && event.subtype === 'task_started' && string(event.task_id)) {
@@ -445,7 +432,6 @@ export class ProviderSubagents {
           if (toolUseId) this.bindAlias(toolUseId, child.native_id);
           if (isNextRun) {
             this.startAttempt(child, incomingRunId);
-            child.backgroundReport = undefined;
           } else {
             if (incomingRunId) child.attempt_id = incomingRunId;
             child.status = 'running';
@@ -455,9 +441,7 @@ export class ProviderSubagents {
           }
           child.stopId = event.task_id;
           child.runId = incomingRunId ?? child.runId;
-          const backgroundTask = this.backgroundTasks.get(event.task_id);
-          const passive = event.skip_transcript === true || event.ambient === true || backgroundTask?.ambient === true;
-          if (event.is_backgrounded === true || backgroundTask || passive) this.expectClaudeBackgroundReport(child, passive);
+          child.background = event.is_backgrounded === true;
           this.update(child.native_id, {
             ...(isWorkflow ? { kind: 'workflow' as const } : {}),
             ...(workflowName ? { workflow_name: workflowName } : {}),
@@ -475,18 +459,15 @@ export class ProviderSubagents {
     if (task && string(event.run_id) && task.runId && event.run_id < task.runId) return true;
     if (task && event.type === 'system') {
       if (event.subtype === 'task_progress') this.update(task.native_id, { activity: string(event.summary) ?? string(event.last_tool_name) ?? event.description });
-      if (event.subtype === 'task_notification' && ['completed', 'failed', 'stopped'].includes(event.status)) {
-        task.backgroundReport = 'received';
-        this.update(task.native_id, {
-          status: event.status === 'completed' ? 'completed' : event.status === 'stopped' ? 'cancelled' : 'failed',
-          output: event.summary ?? task.output,
-          ...(string(event.run_id) ? { attempt_id: event.run_id } : {}),
-          observation_state: 'ended',
-          observation_reason: null,
-        });
-      }
+      if (event.subtype === 'task_notification') this.update(task.native_id, {
+        status: event.status === 'completed' ? 'completed' : event.status === 'stopped' ? 'cancelled' : 'failed',
+        output: event.summary ?? task.output,
+        ...(string(event.run_id) ? { attempt_id: event.run_id } : {}),
+        observation_state: 'ended',
+        observation_reason: null,
+      });
       if (event.subtype === 'task_updated') {
-        if (event.patch?.is_backgrounded === true) this.expectClaudeBackgroundReport(task);
+        if (event.patch?.is_backgrounded !== undefined) task.background = event.patch.is_backgrounded;
         const status = ({ completed: 'completed', failed: 'failed', killed: 'cancelled' } as Record<string, NativeSubagentUpdate['status']>)[event.patch?.status];
         this.update(task.native_id, {
           ...(status ? { status, observation_state: 'ended', observation_reason: null } : {}),
@@ -497,16 +478,13 @@ export class ProviderSubagents {
     if (event.type === 'user' && Array.isArray(blocks)) for (const block of blocks) {
       if (block?.type !== 'tool_result' || !string(block.tool_use_id)) continue;
       const toolUseId = block.tool_use_id as string;
-      const linkedId = string(event.tool_use_result?.agentId) ?? string(event.tool_use_result?.task_id)
-        ?? string(event.tool_use_result?.taskId) ?? string(block.agent_id);
-      const isAsyncLaunch = event.tool_use_result?.isAsync === true || event.tool_use_result?.status === 'async_launched';
+      const linkedId = string(event.tool_use_result?.agentId) ?? string(event.tool_use_result?.task_id) ?? string(block.agent_id);
       const pending = this.provisional.get(toolUseId);
       if (pending) {
+        this.provisional.delete(toolUseId);
         const linked = linkedId ? this.get(linkedId) : undefined;
         if (linked) {
-          this.provisional.delete(toolUseId);
           this.bindAlias(toolUseId, linked.native_id);
-          if (isAsyncLaunch) this.expectClaudeBackgroundReport(linked);
           const patch: Partial<NativeSubagentUpdate> = {};
           if (!linked.kind && pending.kind) patch.kind = pending.kind;
           if (!linked.workflow_name && pending.workflow_name) patch.workflow_name = pending.workflow_name;
@@ -517,19 +495,10 @@ export class ProviderSubagents {
           else this.publish(linked);
           continue;
         }
-        if (isAsyncLaunch && linkedId) {
-          // A launch receipt can arrive before task_started. Keep its identity
-          // attached so the root result cannot overtake the new background task.
-          const launched = this.promoteProvisional(toolUseId);
-          if (launched) {
-            this.bindAlias(linkedId, launched.native_id);
-            this.expectClaudeBackgroundReport(launched);
-            this.publish(launched);
-          }
+        if (event.tool_use_result?.isAsync === true || event.tool_use_result?.status === 'async_launched') {
+          // Async launch receipt for an unlinked background task; task_started / task_notification owns the lifecycle.
           continue;
         }
-        if (isAsyncLaunch) continue;
-        this.provisional.delete(toolUseId);
         const promoted = this.register(pending.id, pending.parent, {
           ...(pending.kind ? { kind: pending.kind } : {}),
           ...(pending.workflow_name ? { workflow_name: pending.workflow_name } : {}),
@@ -549,10 +518,6 @@ export class ProviderSubagents {
         continue;
       }
       const target = this.get(toolUseId);
-      if (target && isAsyncLaunch) {
-        this.expectClaudeBackgroundReport(target);
-        continue;
-      }
       // A background tool's initial receipt is not task completion.
       if (target && !target.stopId) this.update(target.native_id, {
         status: block.is_error ? 'failed' : 'completed',

@@ -8,7 +8,6 @@ import { classifyMinimaxRpcError, classifyMinimaxText } from './minimax-diagnost
 import { resolveMinimaxLaunchExecutable } from './minimax-runtime.ts';
 import {
   emptyModelCatalog,
-  sortReasoningEfforts,
   type CatalogModel,
   type ModelCatalog,
 } from './model-catalog.ts';
@@ -141,7 +140,7 @@ function parseEffortsList(raw: unknown): Array<{ id: string; name: string }> {
     seen.add(id);
     out.push({ id, name: cleanLabel(name, capitalizeEffort(id)) });
   }
-  return sortReasoningEfforts(out);
+  return out;
 }
 
 function extractModelMeta(row: ObjectValue): {

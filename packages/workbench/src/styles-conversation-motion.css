@@ -55,7 +55,7 @@
   min-width: 0;
 }
 .timeline-message .md {
-  font-family: var(--reply-font, var(--serif));
+  font-family: var(--serif);
 }
 /* Claude-CLI-inspired narrative beat: crisp primary-ink lead with a quiet anchor dot,
    visually distinct from the indented operations beneath it and the serif final answer. */

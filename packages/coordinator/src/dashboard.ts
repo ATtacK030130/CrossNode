@@ -11,14 +11,7 @@ import type {
   DashboardQuota,
   DashboardUpdate,
   DashboardSnapshot,
-  DashboardCacheGroup,
-  DashboardCacheReading,
 } from '../../contracts/src/dashboard.ts';
-import {
-  computeContextBreakdown,
-  type ContextBreakdownHints,
-  type ContextBreakdownHintsQuery,
-} from './context-breakdown.ts';
 import type { Conversations } from './conversations.ts';
 import type { TeamConversations } from './team-conversations.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
@@ -38,33 +31,13 @@ interface Stored {
   quota?: Sample<DashboardQuota>;
   quota_key?: string;
 }
-export interface SwarmMemberTelemetryTarget {
-  projectId: string;
-  swarmId: string;
-  memberName: string;
-  sessionId: string | null;
-  agentProfileId: string;
-  provider: DashboardUpdate['provider'];
-  model: string | null;
-  reasoningEffort: string | null;
-  conversationId: string;
-}
-
-export interface DashboardPorts {
+interface Ports {
   project: (id: string) => unknown;
   conversation: (id: string) => ReturnType<Conversations['get']>;
   teamConversation: (id: string) => ReturnType<TeamConversations['get']>;
   profile: (id: string) => ReturnType<AgentProfiles['get']>;
   initialContext?: (id:string) => {phase:NonNullable<DashboardSnapshot['context_phase']>;identity:string;
     reading?:{context:DashboardContext;observed_at:string;model?:string}} | undefined;
-  contextBreakdownHints?: (
-    input: ContextBreakdownHintsQuery,
-  ) => ContextBreakdownHints | null | undefined;
-  swarmMemberTelemetry?: (input: {
-    projectId: string;
-    swarmId: string;
-    memberName: string;
-  }) => SwarmMemberTelemetryTarget | null;
 }
 const emptyContext = (): DashboardSnapshot['context'] => ({
   used_tokens: null,
@@ -117,24 +90,10 @@ export function joinSpeedSamples(history: SpeedSamples | undefined, incoming: Sp
     .slice(-SPEED_SAMPLE_LIMIT);
 }
 
-function parseJsonRecord(value: unknown): Record<string, any> | null {
-  if (value === null || value === undefined) return null;
-  const text = String(value);
-  if (!text) return null;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, any>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Owner-only numeric projection. No messages, prompts, credentials, or inferred bills. */
 export class Dashboard {
   private db: DatabaseSync;
-  private ports: DashboardPorts;
+  private ports: Ports;
   private observations = 0;
   private readonly codexSpeedHistory: CodexSpeedHistory;
   private readonly snapshotContext = new WeakMap<
@@ -143,11 +102,10 @@ export class Dashboard {
       conversation?: ReturnType<Conversations['get']>;
       teamConversation?: ReturnType<TeamConversations['get']>;
       profile?: ReturnType<AgentProfiles['get']>;
-      swarmTarget?: SwarmMemberTelemetryTarget;
     }
   >();
   readonly epoch: string;
-  constructor(db: DatabaseSync, ports: DashboardPorts) {
+  constructor(db: DatabaseSync, ports: Ports) {
     this.db = db;
     this.ports = ports;
     this.codexSpeedHistory = new CodexSpeedHistory(db);
@@ -186,29 +144,9 @@ export class Dashboard {
       model_requests: false,
       metric_details_in_model_context: false,
       event_transport: 'dashboard.events',
-      context_details: true,
+      context_details: false,
       independent_quota_read: true,
     };
-  }
-  private resolveSwarmMemberTarget(input: {
-    project_id: string;
-    swarm_id?: string;
-    swarm_member_name?: string;
-  }): SwarmMemberTelemetryTarget | null {
-    if (Boolean(input.swarm_id) !== Boolean(input.swarm_member_name)) {
-      fail('INVALID_REQUEST', 'Provide both swarm_id and swarm_member_name together.');
-    }
-    if (!input.swarm_id || !input.swarm_member_name) return null;
-    const target =
-      this.ports.swarmMemberTelemetry?.({
-        projectId: input.project_id,
-        swarmId: input.swarm_id,
-        memberName: input.swarm_member_name,
-      }) ?? null;
-    if (!target || target.projectId !== input.project_id) {
-      fail('NOT_FOUND', 'Swarm member not found.');
-    }
-    return target;
   }
   /** Resolve only a registered, project-scoped selection; no caller-supplied credentials. */
   quotaProfile(
@@ -216,26 +154,12 @@ export class Dashboard {
     existingSnapshot?: DashboardSnapshot,
   ): CatalogProfile | null {
     const selected = existingSnapshot ?? this.get(input);
+    if (!selected.agent_profile_id) return null;
     const context = this.snapshotContext.get(selected);
-    let swarmTarget: SwarmMemberTelemetryTarget | null = null;
-    if (input.swarm_id || input.swarm_member_name) {
-      if (
-        context?.swarmTarget &&
-        context.swarmTarget.projectId === input.project_id &&
-        context.swarmTarget.swarmId === input.swarm_id &&
-        context.swarmTarget.memberName === input.swarm_member_name
-      ) {
-        swarmTarget = context.swarmTarget;
-      } else {
-        swarmTarget = this.resolveSwarmMemberTarget(input);
-      }
-    }
-    const resolvedProfileId = swarmTarget?.agentProfileId ?? selected.agent_profile_id;
-    if (!resolvedProfileId) return null;
     const profile =
-      context?.profile && context.profile.id === resolvedProfileId
+      context?.profile && context.profile.id === selected.agent_profile_id
         ? context.profile
-        : this.ports.profile(resolvedProfileId);
+        : this.ports.profile(selected.agent_profile_id);
     const {
       revision: _revision,
       created_at: _created,
@@ -243,15 +167,14 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    let target: Record<string, unknown> = { ...definition };
-    const resolvedSessionId = swarmTarget ? swarmTarget.sessionId : selected.session_id;
-    if (resolvedSessionId) {
+    let target: Record<string, unknown> = definition;
+    if (selected.session_id) {
       const row = this.db
         .prepare('SELECT status,agent_profile_json,request_json FROM agent_sessions WHERE id=?')
-        .get(resolvedSessionId);
-      const frozen = parseJsonRecord(row?.agent_profile_json);
+        .get(selected.session_id);
+      const frozen = row?.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
       if (frozen && (input.session_id || active.has(String(row?.status)))) {
-        const request = parseJsonRecord(row?.request_json) ?? {};
+        const request = JSON.parse(String(row!.request_json));
         const { swarm: _swarm, ...runtime } =
           frozen.runtime && typeof frozen.runtime === 'object' ? frozen.runtime : {};
         target = {
@@ -261,23 +184,13 @@ export class Dashboard {
           node_id: frozen.node_id,
           executable: frozen.executable,
           executable_args: frozen.executable_args,
-          model: request.model ?? frozen.model ?? swarmTarget?.model ?? undefined,
+          model: request.model ?? frozen.model ?? undefined,
           ...runtime,
         };
-        const parsedFrozen = catalogProfileSchema.safeParse(target);
-        if (parsedFrozen.success) return parsedFrozen.data;
-        const fallbackFrozen = catalogProfileSchema.safeParse(definition);
-        if (fallbackFrozen.success) return fallbackFrozen.data;
-        return null;
+        return catalogProfileSchema.parse(target);
       }
     }
-    if (swarmTarget) {
-      target.provider = swarmTarget.provider;
-      if (swarmTarget.model !== null) target.model = swarmTarget.model;
-      if (swarmTarget.reasoningEffort !== null) {
-        target.reasoning_effort = swarmTarget.reasoningEffort;
-      }
-    } else if (input.conversation_id) {
+    if (input.conversation_id) {
       const chat =
         context?.conversation && selected.conversation_id === input.conversation_id
           ? context.conversation
@@ -299,14 +212,11 @@ export class Dashboard {
       if (options?.model_provider !== undefined)
         target.model_provider = options.model_provider ?? undefined;
     }
-    const parsedTarget = catalogProfileSchema.safeParse(target);
-    if (parsedTarget.success) return parsedTarget.data;
-    const fallbackTarget = catalogProfileSchema.safeParse(definition);
-    return fallbackTarget.success ? fallbackTarget.data : null;
+    return catalogProfileSchema.parse(target);
   }
   emptyProfileSnapshot(
     input: z.infer<(typeof dashboardProcedures)['dashboard.profile_quota']>,
-  ): { profile: CatalogProfile | null; snapshot: DashboardSnapshot } {
+  ): { profile: CatalogProfile; snapshot: DashboardSnapshot } {
     this.ports.project(input.project_id);
     const profile = this.ports.profile(input.agent_profile_id);
     const {
@@ -316,8 +226,7 @@ export class Dashboard {
       archived_at: _archived,
       ...definition
     } = profile;
-    const parsedProfile = catalogProfileSchema.safeParse(definition);
-    const catalogProfile = parsedProfile.success ? parsedProfile.data : null;
+    const catalogProfile = catalogProfileSchema.parse(definition);
     const snapshot: DashboardSnapshot = {
       schema_version: 1,
       project_id: input.project_id,
@@ -333,7 +242,6 @@ export class Dashboard {
       speed: emptySpeed(),
       quota: emptyQuota(),
     };
-    this.snapshotContext.set(snapshot, { profile });
     return { profile: catalogProfile, snapshot };
   }
   private session(id: string) {
@@ -343,8 +251,8 @@ export class Dashboard {
       )
       .get(id);
     if (!row) fail('NOT_FOUND', 'Session not found.');
-    const request = parseJsonRecord(row.request_json) ?? {};
-    const profile = parseJsonRecord(row.agent_profile_json);
+    const request = JSON.parse(String(row.request_json));
+    const profile = row.agent_profile_json ? JSON.parse(String(row.agent_profile_json)) : null;
     return {
       id,
       project_id: String(row.project_id),
@@ -616,152 +524,6 @@ export class Dashboard {
     result.speed ??= legacySpeed;
     return result;
   }
-
-  /**
-   * Sessions of the selected continuous native context, newest first: the conversation's resume
-   * chain until a context reset, fork, compaction, or a provider/profile/model change. Without a
-   * conversation, sessions sharing the selected native session ID stand in for the chain.
-   */
-  private cacheLineage(
-    conversationId: string | null,
-    session: ReturnType<Dashboard['session']>,
-  ): string[] {
-    const limit = 400;
-    if (!conversationId) {
-      if (!session.native_session_id) return [session.id];
-      const rows = this.db
-        .prepare(
-          `SELECT id FROM agent_sessions WHERE project_id=? AND node_id=? AND provider=? AND native_session_id=?
-          ORDER BY rowid DESC LIMIT ?`,
-        )
-        .all(session.project_id, session.node_id, session.provider, session.native_session_id, limit)
-        .map((row) => String(row.id));
-      return rows.includes(session.id)
-        ? [session.id, ...rows.filter((id) => id !== session.id)]
-        : [session.id];
-    }
-    const lineage = [session.id];
-    const turnStmt = this.db.prepare(
-      'SELECT parent_session_id,context_reset,context_json,kind FROM conversation_turns WHERE id=? AND conversation_id=?',
-    );
-    const sessionStmt = this.db.prepare(
-      'SELECT provider,node_id,native_session_id,request_json,agent_profile_json FROM agent_sessions WHERE id=?',
-    );
-    const resumeParent = (turnId: string): string | undefined => {
-      const turn = turnStmt.get(turnId, conversationId);
-      if (!turn || Boolean(turn.context_reset) || turn.kind === 'compact') return undefined;
-      try {
-        const context = turn.context_json ? JSON.parse(String(turn.context_json)) : null;
-        if (!context || context.fork_from || typeof context.resume_from !== 'string')
-          return undefined;
-        return context.resume_from === turn.parent_session_id ? context.resume_from : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    let cursor = resumeParent(session.id);
-    while (cursor && lineage.length < limit && !lineage.includes(cursor)) {
-      const parent = sessionStmt.get(cursor);
-      if (!parent) break;
-      try {
-        const request = JSON.parse(String(parent.request_json));
-        if (!request || typeof request !== 'object') break;
-        const frozen = parent.agent_profile_json
-          ? JSON.parse(String(parent.agent_profile_json))
-          : null;
-        const profileId = frozen?.profile_id ?? request.agent_profile_id ?? null;
-        const model = request.model ?? frozen?.model ?? frozen?.runtime?.model ?? null;
-        if (
-          String(parent.provider) !== session.provider ||
-          String(parent.node_id) !== session.node_id ||
-          profileId !== session.profile_id ||
-          model !== session.model ||
-          (session.native_session_id &&
-            parent.native_session_id &&
-            String(parent.native_session_id) !== session.native_session_id)
-        )
-          break;
-      } catch {
-        break;
-      }
-      const parentTurn = turnStmt.get(cursor, conversationId);
-      // A compaction rebuilds the cached prefix: its own turn and older ones are another context.
-      if (!parentTurn || parentTurn.kind === 'compact') break;
-      lineage.push(cursor);
-      cursor = resumeParent(cursor);
-    }
-    return lineage;
-  }
-
-  /** Prompt-cache hit rate from recorded token usage; never calls a provider. */
-  private cacheReading(
-    conversationId: string | null,
-    session: ReturnType<Dashboard['session']>,
-    modelChanged: boolean,
-  ): DashboardCacheReading {
-    const group = (input = 0, read = 0, write = 0, calls = 0): DashboardCacheGroup => {
-      const total = input + read + write;
-      return {
-        hit_rate_percent: total > 0 ? Math.round((read / total) * 1000) / 10 : null,
-        cache_read_tokens: read,
-        cache_write_tokens: write,
-        input_tokens: input,
-        calls,
-      };
-    };
-    const empty: DashboardCacheReading = {
-      last_turn: group(),
-      session: group(),
-      observed_at: null,
-      stale: false,
-    };
-    // The next turn runs on another model; the earlier model's cache says nothing about it.
-    if (modelChanged) return { ...empty, stale: true };
-    let lineage: string[];
-    try {
-      lineage = this.cacheLineage(conversationId, session);
-    } catch {
-      lineage = [session.id]; // A malformed lineage record is a hard boundary.
-    }
-    let rows: Record<string, unknown>[];
-    try {
-      rows = this.db
-        .prepare(
-          `SELECT session_id,SUM(input_tokens) i,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w,
-          SUM(calls) c,MAX(observed_at) o FROM token_usage_entries
-          WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id`,
-        )
-        .all(JSON.stringify(lineage));
-    } catch {
-      return empty; // Minimal databases without the usage ledger.
-    }
-    const bySession = new Map(rows.map((row) => [String(row.session_id), row]));
-    const latestId = lineage.find((id) => bySession.has(id));
-    if (!latestId) return empty;
-    let i = 0,
-      r = 0,
-      w = 0,
-      c = 0;
-    for (const row of bySession.values()) {
-      i += Number(row.i ?? 0);
-      r += Number(row.r ?? 0);
-      w += Number(row.w ?? 0);
-      c += Number(row.c ?? 0);
-    }
-    const latest = bySession.get(latestId)!;
-    return {
-      last_turn: group(
-        Number(latest.i ?? 0),
-        Number(latest.r ?? 0),
-        Number(latest.w ?? 0),
-        Number(latest.c ?? 0),
-      ),
-      session: group(i, r, w, c),
-      observed_at: latest.o ? String(latest.o) : null,
-      stale: latestId !== session.id,
-    };
-  }
-
   /**
    * Call samples of the nearest earlier turn of the same conversation, or of the same team member.
    * An earlier turn on another model ends the curve: its speeds are not comparable.
@@ -872,15 +634,7 @@ export class Dashboard {
         const inheritedWindow = update.context.window_tokens === null && update.context.reason !== 'model_changed'
           ? previous?.value.window_tokens ?? null : null;
         const window = update.context.window_tokens ?? inheritedWindow;
-        const preservedBreakdown =
-          update.context.breakdown ??
-          (usable &&
-          update.context.reason !== 'model_changed' &&
-          !compactedContext(update.context.reason)
-            ? previous?.value.breakdown
-            : undefined);
         state.context = sample({ ...update.context, window_tokens: window,
-          ...(preservedBreakdown ? { breakdown: preservedBreakdown } : {}),
           ...(!usable && update.context.reason !== 'model_changed' && !compactedContext(update.context.reason) &&
             compactedContext(previous?.value.reason) ? { reason: previous!.value.reason } : {}),
           used_percent: update.context.used_tokens !== null && window !== null
@@ -1003,41 +757,13 @@ export class Dashboard {
     now = Date.now(),
   ): DashboardSnapshot {
     this.ports.project(input.project_id);
-    const swarmTarget = this.resolveSwarmMemberTarget(input);
-    if (swarmTarget && (input.team_conversation_id || input.session_id)) {
-      fail(
-        'INVALID_REQUEST',
-        'Swarm member telemetry cannot be combined with team_conversation_id or session_id.',
-      );
-    }
-    if (swarmTarget && !swarmTarget.sessionId) {
-      if (input.agent_profile_id && input.agent_profile_id !== swarmTarget.agentProfileId)
-        fail('SCOPE_DENIED', 'Agent does not own this session.');
-      const { snapshot } = this.emptyProfileSnapshot({
-        project_id: input.project_id,
-        agent_profile_id: swarmTarget.agentProfileId,
-        refresh: false,
-      });
-      snapshot.conversation_id = swarmTarget.conversationId || input.conversation_id || null;
-      snapshot.provider = swarmTarget.provider;
-      snapshot.model = swarmTarget.model ?? snapshot.model;
-      this.snapshotContext.set(snapshot, {
-        ...this.snapshotContext.get(snapshot),
-        swarmTarget,
-      });
-      return snapshot;
-    }
     let sessionId = input.session_id ?? null;
     let profileId: string | null = null;
     let expectedModel: string | null | undefined;
     let conversation: ReturnType<Conversations['get']> | undefined;
     let teamConversation: ReturnType<TeamConversations['get']> | undefined;
     const members: DashboardSnapshot['members'] = [];
-    if (swarmTarget) {
-      sessionId = swarmTarget.sessionId;
-      profileId = swarmTarget.agentProfileId;
-      expectedModel = swarmTarget.model ?? undefined;
-    } else if (input.conversation_id) {
+    if (input.conversation_id) {
       const chat = this.ports.conversation(input.conversation_id);
       conversation = chat;
       if (chat.project_id !== input.project_id)
@@ -1093,7 +819,7 @@ export class Dashboard {
     if (input.agent_profile_id && input.agent_profile_id !== profileId)
       fail('SCOPE_DENIED', 'Agent does not own this session.');
     const profile = profileId ? this.ports.profile(profileId) : null;
-    const rawProvider = swarmTarget?.provider ?? session?.provider ?? profile?.provider;
+    const rawProvider = session?.provider ?? profile?.provider;
     const provider =
       rawProvider === 'codex' || rawProvider === 'claude' || rawProvider === 'dsh' || rawProvider === 'antigravity' || rawProvider === 'minimax' || rawProvider === 'zcode' || rawProvider === 'grok'
         ? rawProvider
@@ -1107,9 +833,7 @@ export class Dashboard {
     const snapshot: DashboardSnapshot = {
       schema_version: 1,
       project_id: input.project_id,
-      conversation_id: swarmTarget
-        ? swarmTarget.conversationId || input.conversation_id || null
-        : (input.conversation_id ?? null),
+      conversation_id: input.conversation_id ?? null,
       team_conversation_id: input.team_conversation_id ?? null,
       session_id: sessionId,
       agent_profile_id: profileId,
@@ -1121,7 +845,7 @@ export class Dashboard {
       speed: emptySpeed(),
       quota: emptyQuota(),
     };
-    if(input.conversation_id&&!swarmTarget&&!session&&provider==='claude'){
+    if(input.conversation_id&&!session&&provider==='claude'){
       const initial=this.ports.initialContext?.(input.conversation_id);
       // An uninitialized empty chat has its own identity as well. Returning to
       // it after discarding a process must clear any retained initial reading.
@@ -1174,7 +898,7 @@ export class Dashboard {
       snapshot.speed = emptySpeed();
       snapshot.model = expectedModel ?? null;
     }
-    if (input.conversation_id && !swarmTarget && session) {
+    if (input.conversation_id && session) {
       const explicitContextBoundary = ['model_changed'].includes(
         snapshot.context.reason ?? '',
       );
@@ -1223,13 +947,6 @@ export class Dashboard {
       if (collectCodexSamples && snapshot.speed.samples?.length && continuity.samples?.length)
         snapshot.speed.samples = joinSpeedSamples(continuity.samples, snapshot.speed.samples);
     }
-    if (session) {
-      snapshot.cache = this.cacheReading(
-        swarmTarget ? null : (input.conversation_id ?? null),
-        session,
-        modelChanged,
-      );
-    }
     let quota = stored.quota;
     if (stored.quota_key) {
       const shared = this.db
@@ -1251,42 +968,10 @@ export class Dashboard {
         shared: !!stored.quota_key,
       };
     }
-    if (
-      provider &&
-      snapshot.context.used_tokens !== null &&
-      snapshot.context.quality !== 'unavailable' &&
-      !snapshot.context.breakdown
-    ) {
-      let hints: ContextBreakdownHints | undefined;
-      try {
-        hints =
-          this.ports.contextBreakdownHints?.({
-            projectId: input.project_id,
-            conversationId: swarmTarget
-              ? swarmTarget.conversationId || input.conversation_id || null
-              : (input.conversation_id ?? null),
-            sessionId,
-            agentProfileId: profileId,
-            provider,
-          }) ?? undefined;
-      } catch {
-        hints = undefined;
-      }
-      snapshot.context = {
-        ...snapshot.context,
-        breakdown: computeContextBreakdown({
-          provider,
-          used_tokens: snapshot.context.used_tokens,
-          window_tokens: snapshot.context.window_tokens,
-          ...(hints ?? {}),
-        }),
-      };
-    }
     this.snapshotContext.set(snapshot, {
       ...(conversation ? { conversation } : {}),
       ...(teamConversation ? { teamConversation } : {}),
       ...(profile ? { profile } : {}),
-      ...(swarmTarget ? { swarmTarget } : {}),
     });
     return snapshot;
   }

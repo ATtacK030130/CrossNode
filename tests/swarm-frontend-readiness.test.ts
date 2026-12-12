@@ -1239,7 +1239,7 @@ test('MCP JSON Schemas are RE2-safe (no Perl lookarounds), cold turns include <s
   assert.match(ctx.prompt, /Task triage & execution balance/);
   assert.match(ctx.prompt, /lightweight native subagents/);
   assert.match(ctx.prompt, /omit `authorized_slot_id` to spawn same-provider helper workers/);
-  assert.match(ctx.prompt, /<capacity enrolled_workers="0" max_concurrent_workers="6" soft_roster_limit="16" \/>/);
+  assert.match(ctx.prompt, /<capacity active_workers="0" max_active_workers="6" remaining_worker_slots="6" \/>/);
   assert.match(
     ctx.prompt,
     /<workspace checkout_id="primary" is_git="false" dirty="false" worktree_available="false" \/>/,

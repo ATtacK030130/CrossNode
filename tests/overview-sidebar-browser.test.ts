@@ -655,25 +655,13 @@ test(
     assert.equal(await page.locator('.overview-pane-head').count(), 0, 'Redundant Overview title bar should be omitted beneath the unified dock strip');
     assert.equal(await page.locator('.chat-header-tool[data-tool="overview"]').count(), 1, 'Exactly one Overview tool button should exist in the DOM');
 
-    // Wait for Environment, Changes, Context, Connectors, and unified Subtasks to hydrate
+    // Wait for Environment, Changes, Connectors, and unified Subtasks to hydrate (and verify Context is omitted)
     await page.locator('.overview-pane').getByText('master').waitFor();
     await page.locator('.overview-changes-stat-btn').getByText('+360').waitFor();
     await page.locator('.overview-pane').getByText('Magpie artifacts').waitFor();
     await page.locator('.overview-pane').getByText('代码审查指南').waitFor();
     await page.locator('.overview-section-subagents').getByText('查找前端入口与侧栏布局').waitFor();
-    // Context moved here from the status bar, whose ring now shows prompt-cache hit rate
-    assert.equal(await page.locator('.overview-section-context').count(), 1, 'Overview hosts the context section');
-    // Collapsed by default to a single row, like Claude Code; a click opens the details and is remembered.
-    const contextToggle = page.locator('.overview-context-toggle');
-    assert.equal(await contextToggle.getAttribute('aria-expanded'), 'false');
-    assert.equal(await page.locator('.overview-context-body').count(), 0);
-    await contextToggle.click();
-    assert.equal(await contextToggle.getAttribute('aria-expanded'), 'true');
-    await page.locator('.overview-context-body').waitFor();
-    assert.equal(await page.evaluate(() => localStorage.getItem('crossnode.overview.context.expanded.v1')), '1');
-    await contextToggle.click();
-    assert.equal(await contextToggle.getAttribute('aria-expanded'), 'false');
-    assert.equal(await page.locator('.session-dashboard .dashboard-context-ring').count(), 1, 'Status bar ring shows context usage');
+    assert.equal(await page.locator('.overview-pane').getByText('上下文').count(), 0, 'Context section must not appear in Overview');
 
     // Verify twin competing floating rail is completely gone when hosted inside Overview
     assert.equal(await page.locator('.native-subagent-rail').count(), 0, 'Standalone floating .native-subagent-rail must NOT render inside TaskBrowserWorkspace');

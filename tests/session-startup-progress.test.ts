@@ -9,7 +9,6 @@ import type { TestContext } from 'node:test';
 import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { Backend } from '../packages/coordinator/src/backend.ts';
-import { providerSubagentPolicyContext } from '../packages/agent-host/src/subagent-policy.ts';
 import { ManagedExtensions } from '../packages/coordinator/src/extensions.ts';
 import {
   lifecycleSessionActivity,
@@ -18,7 +17,8 @@ import {
 
 const execution = { skip: process.platform !== 'win32', timeout: 30000 };
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'unknown']);
-// Match only the synthetic user text, retaining the original input for the suffix assertion.
+// Synthetic CLI modes match the user text, not the managed extension instructions.
+// Preserve raw model input; remove only this fixture's exact terminal suffix once.
 const fixtureExtensionSuffix = ManagedExtensions.prototype.prompt({
   schema_version: 1,
   context: { project_id: 'startup-fixture', session_id: 'startup-fixture',
@@ -70,7 +70,8 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(input.type!=='user')return;
  const content=input.message.content;
  const prompt=typeof content==='string'?content:content.filter(block=>block.type==='text').map(block=>block.text).join('');
- const userPrompt=prompt.split('\\n\\n[Crossnode current-turn authorization]')[0].split('\\n\\n[Crossnode subagent policy]')[0];
+ const suffix=${JSON.stringify(fixtureExtensionSuffix)};
+ const userPrompt=prompt.endsWith(suffix)?prompt.slice(0,-suffix.length):prompt;
  log({type:'prompt',prompt,userPrompt});
  emit({...input,session_id:nativeId});
  emit({type:'system',subtype:'init',session_id:nativeId});
@@ -248,14 +249,8 @@ test(
     }
     assert.ok(observed.includes('initializing_agent'));
     await f.send(conversation.id, 'startup-second', 'again');
-    const settled = await f.finished('startup-second');
-    assert.equal(settled.status, 'succeeded');
-    assert.ok(Number.isFinite(Date.parse(settled.first_response_at)));
-    const warmEvents = await f.events('startup-second');
-    const receipts = warmEvents.filter((e:any)=>e.payload?.native?.startup_timing);
-    assert.equal(receipts.length,1);
-    assert.equal(receipts[0].payload.native.startup_timing.cli,'resident');
-    const warm = warmEvents
+    assert.equal((await f.finished('startup-second')).status, 'succeeded');
+    const warm = (await f.events('startup-second'))
       .filter((event: any) => event.kind === 'session.activity')
       .map((event: any) => event.payload.phase);
     assert.ok(warm.includes('reusing_runtime'));
@@ -355,7 +350,7 @@ test(
     assert.equal(responding.runtime.activity.source, 'native');
     const input = (await f.log()).find(row => row.type === 'prompt');
     assert.equal(input!.userPrompt, 'late');
-    assert.ok(input!.prompt.endsWith(providerSubagentPolicyContext('claude') + fixtureExtensionSuffix));
+    assert.equal(input!.prompt, 'late' + fixtureExtensionSuffix);
     const events = await f.events('late-progress-turn');
     assert.ok(
       events.some(

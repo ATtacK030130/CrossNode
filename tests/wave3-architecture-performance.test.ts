@@ -358,7 +358,7 @@ test('Wave 3B: ConnectionManager exposes connection_generation and attempt_id an
 
 test('Wave 3C: provider capability snapshot is immutable, complete, and surfaced in previewAgentProfile & system capabilities', (t) => {
   const all = allProviderCapabilities();
-  assert.deepEqual(Object.keys(all).sort(), ['antigravity', 'claude', 'codex', 'dsh', 'grok', 'minimax', 'zcode']);
+  assert.deepEqual(Object.keys(all).sort(), ['antigravity', 'claude', 'codex', 'dsh']);
   assert.equal(Object.isFrozen(all), true);
   assert.equal(Object.isFrozen(all.claude), true);
   assert.equal(providerCapabilities('claude').idle_retirement, true);

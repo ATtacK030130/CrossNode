@@ -12,8 +12,8 @@ import type {RuntimeBundleVerification} from './remote-runtime-bundles.ts';
 import {acquireRemoteToolForward} from './remote-tool-forwards.ts';
 import {RemoteRuntimeFileError} from './remote-runtime-files.ts';
 import type {RemoteDurableRuntimeOptions,RemoteDurableRuntimeRecord} from './remote-durable-runtime.ts';
-import {retirementBackoffMs, RuntimeStopVerificationError, waitForRemoteRuntimeStop} from './remote-runtime-stop-verification.ts';
-import {durableObserverProgress, observerRetry} from './durable-observer-progress.ts';
+import {retirementBackoffMs} from './remote-durable-retirement.ts';
+import {durableObserverProgress} from './durable-observer-progress.ts';
 import type {IdleRetirementExpected} from '../../agent-host/src/runtime-idle-retirement.ts';
 
 type Shared={
@@ -245,15 +245,6 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       return{known:false as const};
     }
   };
-  const requirePriorStop=async()=>{
-    const result=await options.verifyStopped?.(signal);
-    signal.throwIfAborted();
-    if(!result?.stopped){
-      const detail=new RuntimeStopVerificationError(result);
-      throw Object.assign(new CrossnodeError('RUNTIME_RECOVERY_PENDING',detail.message),
-        {reason:detail.reason,diagnostic:detail.diagnostic});
-    }
-  };
   try{
     const hello=await client.connect(signal,options.onTiming);assertNode();assertExecutionUid(hello.uid);
     if(options.bootstrap!==undefined){
@@ -272,7 +263,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
         if(checked.known){
           const result=checked.result;
           if(result?.status==='needs_verification'&&/^[a-f0-9]{64}$/.test(result.bootstrap_sha256??'')){
-            await requirePriorStop();
+            if(!(await options.verifyStopped?.())?.stopped)throw new CrossnodeError('RUNTIME_RECOVERY_PENDING','Prior runtime absence is not confirmed.');
             await startOnce('start',{record,...integrity,bootstrap:options.bootstrap,expected_bootstrap_sha256:result.bootstrap_sha256,prior_stopped:true});
           }else if(result?.status!=='spawned'||result.spawned!==true){
             throw new CrossnodeError('CONTROL_PROTOCOL_INVALID','Cloud control start response was invalid; startup was not replayed.');
@@ -280,12 +271,11 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
         }
       }else{
         const prior=await request('inspect',{record});
-        if(prior.existing)await requirePriorStop();
+        if(prior.existing&&!(await options.verifyStopped?.())?.stopped)throw new CrossnodeError('RUNTIME_RECOVERY_PENDING','Prior runtime absence is not confirmed.');
         await startOnce('start',{record,...integrity,bootstrap:options.bootstrap,expected_bootstrap_sha256:prior.bootstrap_sha256,prior_stopped:!!prior.existing});
       }
     }
   }catch(error){await binding.catch(()=>{});await forward?.close().catch(()=>{});releaseConsumer();throw error;}
-  const retry = observerRetry(signal);
   let initial=true;
   const observe=async()=>{
     assertNode();const hello=await client.connect(signal,options.onTiming);assertNode();assertExecutionUid(hello.uid);
@@ -330,12 +320,13 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       const revokeEndpoint=!forward&&options.revokeEndpoint===true&&client.currentHello?.capabilities.includes('revoke_endpoint');
       await request('attach',{record,cursor,subscription,...(forward?{endpoint:'http://127.0.0.1:'+forward.remotePort}:revokeEndpoint?{revoke_endpoint:true}:{})});
       if(bridgeLost)throw new CrossnodeError('DISCONNECTED','Tool tunnel changed before attachment.');
-      retry.attached();options.onConnection?.(true);if(signal.aborted)abort();
+      options.onConnection?.(true);if(signal.aborted)abort();
       bound=true;for(const action of beforeBound){if(settled||signal.aborted)break;action();}beforeBound.length=0;
       await done;
     }finally{clearInterval(watchdog);dispose();off();signal.removeEventListener('abort',abort);detachObserver=undefined;}
   };
   const run=async()=>{
+    let attempt=0;
     while(!closed&&!signal.aborted){
       try{
         await observe();if(closed||signal.aborted)return;
@@ -348,7 +339,7 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       // connection or the cloud worker was lost. Rebind it without a false
       // cloud-disconnected state; the tool bridge reports its own wait.
       options.onConnection?.(bridgeLost&&client.connected);await forward?.close().catch(()=>{});forward=undefined;
-      await retry.wait();
+      await delay([0,250,1000,2000,5000][Math.min(attempt++,4)],undefined,{signal}).catch(()=>{});
     }
   };
   const startupAbort=()=>{if(!readySeen&&!closed)options.onTerminal?.(new CrossnodeError('CANCELLED','Durable runtime startup was cancelled.'));};
@@ -360,29 +351,21 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
     if(retiring)return retiring;
     retiring=(async()=>{
       const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),10000);
-      let accepted=false;
-      const began=performance.now();
       try{
         const result=await request('request_idle_stop',{record,expected},stop.signal);
         if(result?.status!=='stopped')return false;
-        accepted=true;
         let idlePollAttempt=0;
         while(!stop.signal.aborted){
           const proof=await request('owner',{record},stop.signal);
           if(proof.owner?.lease_sha256!==record.lease_sha256)return false;
-          if(proof.alive===false&&proof.owner?.state==='closed'){
-            if(options.verifyStopped)await waitForRemoteRuntimeStop(options.verifyStopped,stop.signal);
+          if(proof.alive===false&&proof.owner?.state==='closed'&&
+              (!options.verifyStopped||(await options.verifyStopped()).stopped)){
             closed=true;signal.removeEventListener('abort',startupAbort);lifetime.abort();detachObserver?.();
             await forward?.close().catch(()=>{});return true;
           }
           await delay(retirementBackoffMs(idlePollAttempt++),undefined,{signal:stop.signal});
         }
-      }catch(error){
-        if(accepted)try{options.onDiagnostic?.({recorded_at:new Date().toISOString(),
-          method:'request_idle_stop',phase:'verify_stopped',outcome:'rejected',elapsed_ms:performance.now()-began,
-          ...(error instanceof RuntimeStopVerificationError ? {code:error.reason,diagnostic:error.diagnostic} :
-            {code:'RUNTIME_TERMINATION_UNCONFIRMED'})});}catch{/* Diagnostic observers cannot change the stop result. */}
-      }
+      }catch{/* Unknown retirement never falls through to unconditional stop. */}
       finally{clearTimeout(timer);}
       return false;
     })();
@@ -398,7 +381,9 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
         const proof=await request('owner',{record},stop.signal);
         if(proof.owner?.lease_sha256!==record.lease_sha256)throw new Error('Durable owner changed.');
         if(proof.owner.state==='closed'||proof.alive===false){
-          if(options.verifyStopped)await waitForRemoteRuntimeStop(options.verifyStopped,stop.signal,10);
+          if(options.verifyStopped){let stopped=false;for(let n=0;n<10&&!stop.signal.aborted;n++){
+            if((await options.verifyStopped()).stopped){stopped=true;break;}await delay(retirementBackoffMs(n),undefined,{signal:stop.signal});
+          }if(!stopped)throw new Error('Owned provider stop unconfirmed.');}
           else if(proof.alive===false&&proof.owner.state!=='closed')throw new Error('Owned cleanup unconfirmed.');
           const context = readRuntimeOwnerContext(proof.owner,record.lease_sha256);
           return context ? {context} : undefined;
@@ -406,10 +391,10 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
         await delay(retirementBackoffMs(closePollAttempt++),undefined,{signal:stop.signal});
       }
       stop.signal.throwIfAborted();
-    }catch(error){closing=undefined;if(error instanceof CrossnodeError&&(error.code==='NODE_CONFIG_CHANGED'||error instanceof RuntimeStopVerificationError))throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable stop could not be verified; ownership is retained.');}
+    }catch(error){closing=undefined;if(error instanceof CrossnodeError&&error.code==='NODE_CONFIG_CHANGED')throw error;throw new CrossnodeError('RUNTIME_TERMINATION_UNCONFIRMED','The durable stop could not be verified; ownership is retained.');}
     finally{clearTimeout(timer);closed=true;signal.removeEventListener('abort',startupAbort);lifetime.abort();await forward?.close().catch(()=>{});if(loopDone)releaseConsumer();}
   })();
-  return{wakeObserver:retry.wake,endpointFile:record.runtime_directory+'/runtime-endpoint-'+record.lease_sha256.slice(0,32)+'.json',record,verifiesStop:true as const,
+  return{endpointFile:record.runtime_directory+'/runtime-endpoint-'+record.lease_sha256.slice(0,32)+'.json',record,verifiesStop:true as const,
     mcpCommand:config.remote_node,mcpScript:record.mcpScript,endpoint:'',cursor:()=>({...cursor}),
     async write(name:string,bytes:string|Buffer,_atomic=false,beforePublish?:()=>void){
       if(path.posix.basename(name)!==name)throw new Error('Invalid durable file name.');
@@ -417,27 +402,13 @@ export async function openControlledRuntime(options:RemoteDurableRuntimeOptions)
       assertNode();await client.request('write',{record,name},signal,Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes),options.onTiming);
     },
     async remove(name:string){await request('remove',{record,name});},
-    async prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void,allowSingle=false){
-      let stageId:string|undefined,publishing=false, single=false;
-      try{
-        assertNode();
-        const batch = [...files,command];
-        if (allowSingle && await client.publishSmallTurn(record,batch,uid=>{
-          assertNode();assertExecutionUid(uid);
-          onPrepared();signal.throwIfAborted();
-          assertNode();beforePublish();signal.throwIfAborted();
-          single=true;publishing=true;
-        },signal,options.onTiming)) return;
-        assertNode();
-        const staged=await client.stage(record,batch,signal,options.onTiming);stageId=staged.stage_id;
+    async prepareTurn(files:Array<{name:string;bytes:string|Buffer}>,command:{name:string;bytes:string|Buffer},onPrepared:()=>void,beforePublish:()=>void){
+      let stageId:string|undefined,publishing=false;
+      try{assertNode();const staged=await client.stage(record,[...files,command],signal,options.onTiming);stageId=staged.stage_id;
         signal.throwIfAborted();onPrepared();signal.throwIfAborted();
         await client.commitStage(stageId,()=>{assertNode();beforePublish();signal.throwIfAborted();publishing=true;},signal,options.onTiming);
       }catch(error){if(stageId&&!publishing)void client.request('discard',{stage_id:stageId}).catch(()=>{});
-        // Explicit pre-commit refusal is conclusive. A duplicate ID may refer
-        // to an earlier acceptance, and a lost response is never a refusal.
-        const notSent = error instanceof RemoteControlRequestError && (error.delivery==='not_sent' ||
-          (single && error.delivery==='rejected' && error.code!=='IDEMPOTENCY_CONFLICT' &&
-            (error.phase==='publish_turn'||error.phase==='validation')));
+        const notSent=error instanceof RemoteControlRequestError&&error.delivery==='not_sent';
         throw new RemoteRuntimeFileError(publishing&&!notSent?'publish':'prepare',error);
       }
     },close,closeIfIdle};

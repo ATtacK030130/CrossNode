@@ -1,145 +1,101 @@
-/* Grok's member card (member-card-grok.tsx): "archive series".
+/* Grok's member card (member-card-grok.tsx): "orbit series".
    Overrides the shared card in styles-member-card.css, scoped to data-member='grok'.
    Like the others, the card keeps fixed colours in every theme; only the backdrop follows the app.
-   Monochrome after grok.com and x.ai (obsidian #0A0A0A, paper #F2F1ED, silver #8B9099, white),
-   hairlines instead of gradients, a serif wordmark like the poster's. The one colour is the poster's
-   red square (#E3261C), used only as the archive's marker. */
+   Strictly monochrome, after grok.com and x.ai: obsidian #0A0A0A, space silver #8B9099 / #C9CDD3, white.
+   --glow / --accent (a step along the silver scale and its text-safe ink) are set on the card box. */
 
 .mcard-overlay[data-member='grok'] {
   --gk-ink: #0a0a0a;
   --gk-ink-2: #3c4047;
   --gk-muted: #8b9099;
   --gk-silver: #c9cdd3;
-  --gk-paper: #f2f1ed;
-  --gk-red: #e3261c;
-  /* a concrete wall in soft light instead of the app's background */
+  --gk-paper: #f5f5f7;
+  /* an event horizon instead of the app's background */
   background:
-    radial-gradient(42% 34% at 50% 44%, rgb(255 255 255 / 0.7), transparent 72%),
-    rgb(232 231 226 / 0.97);
+    radial-gradient(40% 32% at 50% 44%, rgb(139 144 153 / 0.2), transparent 72%),
+    rgb(245 245 247 / 0.96);
 }
 :root[data-theme='dark'] .mcard-overlay[data-member='grok'] {
   background:
-    radial-gradient(42% 34% at 50% 44%, rgb(255 255 255 / 0.07), transparent 72%),
-    rgb(6 6 6 / 0.97);
+    radial-gradient(40% 32% at 50% 44%, rgb(201 205 211 / 0.14), transparent 72%),
+    rgb(6 6 8 / 0.96);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .mcard-overlay[data-member='grok'] {
     background:
-      radial-gradient(42% 34% at 50% 44%, rgb(255 255 255 / 0.07), transparent 72%),
-      rgb(6 6 6 / 0.97);
+      radial-gradient(40% 32% at 50% 44%, rgb(201 205 211 / 0.14), transparent 72%),
+      rgb(6 6 8 / 0.96);
   }
 }
-/* window light falling across the wall instead of paper grain */
+/* faint orbit rings instead of paper grain */
 .mcard-overlay[data-member='grok']::before {
-  opacity: 1;
+  opacity: 0.55;
   mix-blend-mode: normal;
-  background-image: repeating-linear-gradient(-24deg, transparent 0 120px, rgb(10 10 10 / 0.045) 120px 136px);
-  -webkit-mask-image: radial-gradient(55% 48% at 50% 46%, #000, transparent);
-  mask-image: radial-gradient(55% 48% at 50% 46%, #000, transparent);
-}
-:root[data-theme='dark'] .mcard-overlay[data-member='grok']::before {
-  background-image: repeating-linear-gradient(-24deg, transparent 0 120px, rgb(255 255 255 / 0.035) 120px 136px);
-}
-@media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .mcard-overlay[data-member='grok']::before {
-    background-image: repeating-linear-gradient(-24deg, transparent 0 120px, rgb(255 255 255 / 0.035) 120px 136px);
-  }
+  background-image: repeating-radial-gradient(circle at 50% 44%, transparent 0 46px, rgb(139 144 153 / 0.22) 46px 47.5px);
+  -webkit-mask-image: radial-gradient(48% 40% at 50% 44%, #000, transparent);
+  mask-image: radial-gradient(48% 40% at 50% 44%, #000, transparent);
 }
 
 [data-member='grok'] .mcard-box:focus-visible .mcard-face {
   box-shadow: 0 0 0 3px var(--gk-paper), 0 0 0 5px var(--gk-ink);
 }
 [data-member='grok'] .mcard-shadow {
-  border-radius: 3cqw;
   background: rgb(0 0 0 / 0.5);
 }
 
 /* ---------- Face ---------- */
-[data-member='grok'] .mcard-face {
-  border-radius: 3cqw;
-}
 [data-member='grok'] .mcard-front {
-  background: var(--gk-ink);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  background: #0a0a0a;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
-/* a hairline print rule round the illustration */
+/* a brushed space-silver bezel round the illustration; the light slides across it with the tilt */
 [data-member='grok'] .mcard-front::before {
   content: '';
   position: absolute;
-  inset: 2.2cqw;
-  border-radius: 1.9cqw;
-  border: 1px solid rgb(255 255 255 / 0.28);
+  inset: 2.95cqw;
+  border-radius: 3.4cqw;
+  background: linear-gradient(calc(135deg + var(--px, 0) * 50deg), #5b6068, #e6e8eb 35%, #8b9099 55%, #f5f5f7 75%, #5b6068);
 }
 [data-member='grok'] .mcard-art {
-  inset: 3.4cqw;
-  border-radius: 1.2cqw;
-  background: #1d2422;
-}
-/* the poster's wordmark runs nearly edge to edge: overscan less than the other cards, and drift less */
-[data-member='grok'] .mcard-art-img {
-  left: -2%;
-  top: -2%;
-  width: 104%;
-  height: 104%;
-  transform: translate(calc(var(--px, 0) * -1.2cqw), calc(var(--py, 0) * -1.2cqw));
+  background: #000;
 }
 [data-member='grok'] .mcard-art-shade {
   background:
-    linear-gradient(180deg, rgb(0 0 0 / 0.4) 0%, rgb(0 0 0 / 0) 13%),
-    linear-gradient(0deg, rgb(0 0 0 / 0.55) 0%, rgb(0 0 0 / 0.14) 30%, rgb(0 0 0 / 0) 44%);
+    linear-gradient(180deg, rgb(0 0 0 / 0.45) 0%, rgb(0 0 0 / 0) 15%),
+    linear-gradient(0deg, rgb(0 0 0 / 0.55) 0%, rgb(0 0 0 / 0.16) 30%, rgb(0 0 0 / 0) 46%);
 }
 [data-member='grok'] .mcard-art::after {
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
 }
 [data-member='grok'] .mcard-foil {
-  background-image: repeating-linear-gradient(112deg, #ffffff 0%, #d9d7d0 6%, #8b9099 12%, #f2f1ed 18%, #ffffff 24%, #aeb4bc 30%);
-  opacity: calc(0.03 + var(--engage, 0) * 0.14);
+  background-image: repeating-linear-gradient(112deg, #ffffff 0%, #c9cdd3 5%, #8b9099 10%, #e6e8eb 15%, #ffffff 20%, #aeb4bc 25%, #ffffff 30%);
+  opacity: calc(0.04 + var(--engage, 0) * 0.18);
 }
-/* the frame: brushed obsidian with fine scan lines */
+/* fine concentric orbits over brushed silver, on the frame only */
 [data-member='grok'] .mcard-frame-foil {
   background:
-    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.05) 0 1px, transparent 1px 0.9cqw),
+    repeating-radial-gradient(circle at 50% 42%, rgb(255 255 255 / 0.1) 0 0.25cqw, transparent 0.25cqw 1.2cqw),
     conic-gradient(from calc(var(--px, 0) * 140deg + var(--py, 0) * 70deg + 20deg) at var(--mx, 50%) var(--my, 30%),
-      #1a1a1a, #6a6e75, #222, #c9cdd3, #1a1a1a, #55595f, #1a1a1a);
-  opacity: calc(0.25 + var(--engage, 0) * 0.3);
+      #3c4047, #e6e8eb, #8b9099, #ffffff, #5b6068, #c9cdd3, #3c4047);
+  opacity: calc(0.22 + var(--engage, 0) * 0.3);
 }
 [data-member='grok'] .mcard-sheen {
-  background-image: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.28) 46%, rgb(255 255 255 / 0.42) 50%, rgb(255 255 255 / 0.22) 54%, transparent 62%);
+  background-image: linear-gradient(115deg, transparent 37%, rgb(201 205 211 / 0.34) 45%, rgb(255 255 255 / 0.5) 50%, rgb(201 205 211 / 0.3) 55%, transparent 63%);
 }
 [data-member='grok'] .mcard-glare {
-  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 255 255 / 0.66) 0%, rgb(255 255 255 / 0.18) 19%, rgb(128 128 128 / 0) 47%, rgb(0 0 0 / 0.42) 100%);
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 255 255 / 0.7) 0%, rgb(255 255 255 / 0.2) 19%, rgb(128 128 128 / 0) 47%, rgb(0 0 0 / 0.42) 100%);
 }
-
-/* print registration crosses at the four corners of the illustration, as on the poster */
-.mcard-gk-crops {
-  inset: 3.4cqw;
-  transform: translateZ(calc(var(--engage, 0) * 10px));
-}
-.mcard-gk-crops i {
-  position: absolute;
-  width: 4cqw;
-  height: 4cqw;
-  margin: -2cqw;
-  background:
-    linear-gradient(#fff, #fff) center / 100% 1px no-repeat,
-    linear-gradient(#fff, #fff) center / 1px 100% no-repeat;
-  opacity: 0.85;
-}
-.mcard-gk-crops .tl { left: 0; top: 0; }
-.mcard-gk-crops .tr { right: 0; top: 0; }
-.mcard-gk-crops .bl { left: 0; bottom: 0; }
-.mcard-gk-crops .br { right: 0; bottom: 0; }
 
 /* header: the slashed black-hole mark, then the house name */
 [data-member='grok'] .mcard-hdr {
-  top: 6.4cqw;
+  top: 6.6cqw;
   color: #fff;
-  text-shadow: 0 1px 6px rgb(0 0 0 / 0.7);
+  text-shadow: 0 1px 6px rgb(0 0 0 / 0.8);
 }
 [data-member='grok'] .mcard-hdr-brand {
   gap: 1.4cqw;
-  font: 700 2.7cqw var(--sans);
-  letter-spacing: 0.24em;
+  font: 700 2.8cqw var(--sans);
+  letter-spacing: 0.22em;
   text-transform: uppercase;
 }
 [data-member='grok'] .mcard-hdr-brand svg {
@@ -149,245 +105,292 @@
   filter: drop-shadow(0 0.2cqw 0.8cqw rgb(0 0 0 / 0.7));
 }
 [data-member='grok'] .mcard-hdr-no {
-  font: 600 2.6cqw var(--mono);
+  font: 500 2.4cqw var(--mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;
+  opacity: 0.9;
 }
 
-/* The panel is the file's cover sheet: obsidian, hairline-ruled, square-cornered. */
 [data-member='grok'] .mcard-panel {
   height: 37cqw;
   padding: 4cqw 4.4cqw 3.8cqw;
-  border-radius: 1.4cqw;
-  color: #fff;
-  background: rgb(10 10 10 / 0.94);
-  box-shadow: 0 1.4cqw 4.4cqw rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.16);
+  border-radius: 4cqw;
+  color: var(--gk-ink);
+  background: rgb(255 255 255 / 0.97);
+  box-shadow: 0 1.4cqw 4.4cqw rgb(0 0 0 / 0.5), 0 0.3cqw 0.8cqw rgb(0 0 0 / 0.25), inset 0 0 0 1px rgb(255 255 255 / 0.7);
 }
 [data-member='grok'] .mcard-panel::after {
-  background: linear-gradient(115deg, transparent 36%, rgb(255 255 255 / 0.32) 48%, rgb(255 255 255 / 0.16) 53%, transparent 64%);
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.8) 48%, rgb(201 205 211 / 0.5) 53%, transparent 64%);
   background-size: 320% 320%;
   background-position: calc(50% - var(--px, 0) * 70%) calc(50% - var(--py, 0) * 70%);
 }
 [data-member='grok'] .mcard-title-row {
-  gap: 2cqw;
+  gap: 1.8cqw;
 }
 [data-member='grok'] .mcard-title {
-  font: 600 9.4cqw/0.9 var(--serif);
-  letter-spacing: -0.035em;
-  color: #fff;
+  font: 700 7.6cqw/1 var(--sans);
+  letter-spacing: -0.045em;
+  color: var(--gk-ink);
 }
 [data-member='grok'] .mcard-by {
-  font: 600 2.6cqw var(--mono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font: 600 2.3cqw var(--mono);
+  letter-spacing: 0.16em;
   color: var(--gk-muted);
 }
 [data-member='grok'] .mcard-tag {
-  margin-top: 1.6cqw;
-  font: 400 3.2cqw/1.3 var(--sans);
-  color: rgb(255 255 255 / 0.78);
+  font: 400 3.15cqw/1.3 var(--sans);
+  color: var(--gk-ink-2);
 }
 [data-member='grok'] .mcard-tag b {
-  font-weight: 600;
-  color: #fff;
+  font-weight: 700;
+  color: var(--gk-ink);
 }
 .mcard-gk-meta {
-  margin-top: 1.6cqw;
+  margin-top: 1.4cqw;
   display: flex;
   align-items: center;
-  gap: 1.6cqw;
+  gap: 1.8cqw;
   white-space: nowrap;
 }
-.mcard-gk-red {
-  flex: none;
-  display: block;
-  width: 1.8cqw;
-  height: 1.8cqw;
-  background: var(--gk-red);
+/* four orbit dots filling up to the one in focus */
+.mcard-gk-dial {
+  display: flex;
+  align-items: center;
+  gap: 0.8cqw;
+  height: 3cqw;
 }
-.mcard-gk-role,
-.mcard-gk-no {
-  font: 600 2.6cqw var(--mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #a3a8b0;
+.mcard-gk-dial i {
+  width: 1.4cqw;
+  height: 1.4cqw;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 0.3cqw solid var(--gk-muted);
 }
-.mcard-gk-no {
-  margin-left: auto;
-  color: rgb(255 255 255 / 0.9);
+.mcard-gk-dial i.on {
+  border-color: var(--gk-ink);
+  background: var(--gk-ink);
+}
+.mcard-gk-role {
+  font: 500 2.4cqw var(--mono);
+  letter-spacing: 0.01em;
+  color: var(--gk-muted);
 }
 
-/* The composer: grok.com's dark pill, a file chip at the start, a white send button. */
+/* The composer is the way into the conversation: white, rounded, an orbit chip at the start. */
 [data-member='grok'] .mcard-start {
   gap: 1.8cqw;
   padding: 0 1.2cqw 0 1.3cqw;
   border-radius: 99px;
-  border: 1px solid rgb(255 255 255 / 0.24);
-  background: #1a1a1a;
-  box-shadow: none;
-  color: rgb(255 255 255 / 0.86);
-  font: 500 3.1cqw var(--sans);
+  border: 1px solid rgb(10 10 10 / 0.14);
+  background: #fff;
+  box-shadow: 0 0.6cqw 2cqw rgb(0 0 0 / 0.14);
+  color: var(--gk-ink-2);
+  font: 400 3.05cqw var(--sans);
 }
 [data-member='grok'] .mcard-start:hover:not(:disabled) {
-  border-color: rgb(255 255 255 / 0.5);
-  box-shadow: 0 0 0 0.6cqw rgb(255 255 255 / 0.07);
-  color: #fff;
+  border-color: rgb(10 10 10 / 0.5);
+  box-shadow: 0 0.6cqw 2cqw rgb(0 0 0 / 0.14), 0 0 0 0.6cqw rgb(10 10 10 / 0.06);
 }
 [data-member='grok'] .mcard-start:focus-visible {
-  outline-color: #fff;
+  outline-color: var(--gk-ink);
 }
 [data-member='grok'] .mcard-start:disabled {
   color: var(--gk-muted);
 }
 .mcard-gk-chip {
   flex: none;
-  height: 6.4cqw;
+  height: 6.6cqw;
   display: flex;
   align-items: center;
   gap: 0.9cqw;
-  padding: 0 2.2cqw 0 1.8cqw;
+  padding: 0 2cqw 0 1.6cqw;
   border-radius: 99px;
-  font: 600 2.9cqw var(--sans);
-  color: #fff;
-  background: rgb(255 255 255 / 0.08);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.3);
+  font: 600 2.5cqw var(--sans);
+  color: var(--gk-ink);
+  background: #f1f2f4;
+  box-shadow: inset 0 0 0 1px rgb(10 10 10 / 0.14);
 }
 .mcard-gk-chip svg {
-  width: 3.2cqw;
-  height: 3.2cqw;
+  width: 3cqw;
+  height: 3cqw;
 }
 [data-member='grok'] .mcard-send {
   width: 7cqw;
   height: 7cqw;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: none;
+  background: var(--gk-ink);
+  box-shadow: 0 0.4cqw 1.2cqw rgb(0 0 0 / 0.35);
 }
 [data-member='grok'] .mcard-start:hover:not(:disabled) .mcard-send {
-  background: #fff;
+  background: #000;
   transform: translateY(-0.4cqw);
 }
 [data-member='grok'] .mcard-send svg {
-  stroke: var(--gk-ink);
+  stroke: #fff;
 }
 
-/* The file tag, floating above the panel: a paper index card with a red marker and a barcode. */
-.mcard-gk-tag {
+/* Orbit tile, floating above the panel: obsidian glass in a brushed silver bezel. */
+.mcard-gk-tile {
   right: 8cqw;
   bottom: 39.5cqw;
-  width: 21cqw;
-  height: 27cqw;
-  box-sizing: border-box;
-  padding: 1.8cqw 2cqw 1.8cqw;
-  border-radius: 0.8cqw;
-  display: grid;
-  grid-template-rows: auto auto 1fr auto auto;
-  justify-items: center;
-  color: var(--gk-ink);
-  background:
-    linear-gradient(120deg, transparent 30%, rgb(255 255 255 / 0.7) 46%, transparent 62%) calc(50% - var(--px, 0) * 80%) calc(50% - var(--py, 0) * 80%) / 300% 300%,
-    var(--gk-paper);
-  box-shadow: 0 1.8cqw 3.6cqw rgb(0 0 0 / 0.55), inset 0 0 0 0.6cqw var(--gk-paper), inset 0 0 0 calc(0.6cqw + 1px) rgb(10 10 10 / 0.7);
-  transform: translateZ(calc(var(--engage, 0) * 42px));
+  width: 19.5cqw;
+  height: 23cqw;
+  padding: 0.75cqw;
+  border-radius: 2.8cqw;
+  background: conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg + 30deg), #5b6068, #ffffff, #8b9099, var(--glow), #3c4047, #e6e8eb, #5b6068);
+  box-shadow: 0 1.8cqw 3.6cqw rgb(0 0 0 / 0.6), 0 0 calc(1.4cqw + var(--engage, 0) * 2.4cqw) rgb(255 255 255 / 0.28);
+  transform: translateZ(42px);
 }
-.mcard-gk-tag.pop {
-  animation: mcard-gk-pop 0.45s cubic-bezier(0.3, 1.5, 0.5, 1);
+.mcard-gk-tile.pop {
+  animation: mcard-gk-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 @keyframes mcard-gk-pop {
   0% {
-    scale: 0.88;
+    scale: 0.86;
   }
   100% {
     scale: 1;
   }
 }
-.mcard-gk-tag-hd {
-  justify-self: stretch;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font: 700 2.4cqw var(--mono);
-  letter-spacing: 0.1em;
-  color: var(--gk-ink);
+.mcard-gk-tile-in {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 2.1cqw;
+  overflow: hidden;
+  color: #fff;
+  background:
+    radial-gradient(80% 55% at 50% 40%, rgb(255 255 255 / 0.14), transparent 72%),
+    linear-gradient(180deg, #1a1c21 0%, #0a0a0a 60%, #000 100%);
 }
-.mcard-gk-tag-hd .mcard-gk-red {
-  width: 1.6cqw;
-  height: 1.6cqw;
+.mcard-gk-tile-in::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgb(255 255 255 / 0.5) 46%, rgb(201 205 211 / 0.3) 52%, transparent 66%);
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px, 0) * 80%) calc(50% - var(--py, 0) * 80%);
+  mix-blend-mode: soft-light;
+  opacity: calc(0.3 + var(--engage, 0) * 0.7);
 }
-.mcard-gk-tag-no {
-  margin-top: 0.4cqw;
-  font: 600 6.6cqw/1 var(--serif);
-  letter-spacing: -0.03em;
+.mcard-gk-t-no {
+  position: absolute;
+  left: 1.6cqw;
+  top: 1.3cqw;
+  font: 600 1.8cqw var(--mono);
+  letter-spacing: 0.08em;
+  color: rgb(255 255 255 / 0.75);
 }
-.mcard-gk-tag-glyph {
-  align-self: center;
-  width: 6.6cqw;
-  height: 6.6cqw;
+.mcard-gk-t-glyph {
+  position: absolute;
+  left: 50%;
+  top: 4.4cqw;
+  width: 9cqw;
+  height: 9cqw;
+  margin-left: -4.5cqw;
+  color: #fff;
+  filter: drop-shadow(0 0 1.2cqw rgb(255 255 255 / 0.45));
 }
-.mcard-gk-tag-glyph svg {
+.mcard-gk-t-glyph svg {
   width: 100%;
   height: 100%;
 }
-.mcard-gk-tag-name {
-  font: 700 2.9cqw var(--sans);
-  letter-spacing: 0.01em;
+/* the orbit: four stops on a ring line, the focused one lit */
+.mcard-gk-t-ring {
+  position: absolute;
+  left: 2.4cqw;
+  right: 2.4cqw;
+  top: 15cqw;
+  height: 1.2cqw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(rgb(255 255 255 / 0.25), rgb(255 255 255 / 0.25)) center / 100% 0.2cqw no-repeat;
 }
-.mcard-gk-tag-code {
-  margin-top: 0.8cqw;
-  justify-self: stretch;
-  height: 2.4cqw;
+.mcard-gk-t-ring i {
+  width: 0.7cqw;
+  height: 0.7cqw;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.5);
+}
+.mcard-gk-t-ring i.on {
+  width: 1.2cqw;
+  height: 1.2cqw;
+  background: #fff;
+  box-shadow: 0 0 0 0.35cqw rgb(255 255 255 / 0.25), 0 0 1.2cqw rgb(255 255 255 / 0.8);
+}
+.mcard-gk-t-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3.6cqw;
+  text-align: center;
+  font: 700 2.4cqw var(--sans);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.mcard-gk-t-role {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1.5cqw;
+  text-align: center;
+  font: 500 1.6cqw var(--mono);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: rgb(255 255 255 / 0.6);
 }
 
 /* ---------- Back ---------- */
 [data-member='grok'] .mcard-back {
   background:
-    radial-gradient(80% 50% at 50% 24%, rgb(255 255 255 / 0.08), transparent 70%),
-    linear-gradient(180deg, #141414 0%, #0a0a0a 45%, #000 100%);
+    radial-gradient(80% 50% at 50% 24%, rgb(201 205 211 / 0.2), transparent 70%),
+    linear-gradient(180deg, #16181c 0%, #0a0a0a 45%, #000 100%);
 }
-.mcard-gk-light {
+.mcard-gk-field {
   background-size: 100% 100%;
-  opacity: 0.045;
+  opacity: 0.18;
 }
 [data-member='grok'] .mcard-back-rule {
-  inset: 2.2cqw;
-  border-radius: 1.9cqw;
-  border-color: rgb(255 255 255 / 0.3);
-  box-shadow: none;
+  border-color: rgb(255 255 255 / 0.36);
+  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.04);
 }
 [data-member='grok'] .mcard-back-top,
 [data-member='grok'] .mcard-back-bottom {
   color: #fff;
 }
 [data-member='grok'] .mcard-back-top {
-  top: 7cqw;
-  font: 600 2.6cqw var(--mono);
-  letter-spacing: 0.16em;
+  font: 500 2.2cqw var(--mono);
+  letter-spacing: 0.18em;
   text-transform: uppercase;
-  opacity: 0.9;
 }
 [data-member='grok'] .mcard-back-name {
-  top: 57cqw;
-  font: 600 11cqw/1 var(--serif);
-  letter-spacing: -0.035em;
-  color: #fff;
+  top: 56cqw;
+  font: 700 7.6cqw/1 var(--sans);
+  letter-spacing: -0.045em;
+  background: linear-gradient(90deg, #ffffff, #c9cdd3 60%, #8b9099);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0.4cqw 1.4cqw rgb(0 0 0 / 0.5));
 }
 [data-member='grok'] .mcard-back-line {
-  left: 13cqw;
-  right: 13cqw;
-  top: 70cqw;
+  left: 12cqw;
+  right: 12cqw;
+  top: 66cqw;
   color: rgb(255 255 255 / 0.8);
-  font: 400 3.1cqw/1.35 var(--sans);
+  font: 400 2.9cqw/1.35 var(--sans);
   font-style: normal;
   text-wrap: balance;
 }
 [data-member='grok'] .mcard-back-bottom {
-  bottom: 7.6cqw;
+  bottom: 8.2cqw;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 1.5cqw;
-  font: 600 2.6cqw var(--sans);
-  letter-spacing: 0.2em;
+  font: 600 2.3cqw var(--sans);
+  letter-spacing: 0.18em;
   text-transform: uppercase;
   opacity: 0.9;
 }
@@ -395,30 +398,26 @@
   width: 3.6cqw;
   height: 3.6cqw;
 }
-/* the file index: a hairline-ruled table, the open file printed white with its red marker */
+/* orbit index: one row per capability, the focused one lit */
 .mcard-gk-index {
   position: absolute;
-  left: 11cqw;
-  right: 11cqw;
-  top: 81cqw;
-  border-top: 1px solid rgb(255 255 255 / 0.3);
+  left: 12cqw;
+  right: 12cqw;
+  top: 78cqw;
+  display: grid;
+  gap: 1cqw;
 }
 .mcard-gk-ix {
-  position: relative;
   display: grid;
-  grid-template-columns: 4.4cqw 3.4cqw 1fr auto;
+  grid-template-columns: 3.4cqw 1fr 4cqw auto;
   align-items: center;
   column-gap: 1.8cqw;
-  height: 6.6cqw;
-  padding: 0 2cqw;
+  height: 6.2cqw;
+  padding: 0 2.2cqw;
+  border-radius: 1.4cqw;
   color: #fff;
-  border-bottom: 1px solid rgb(255 255 255 / 0.3);
-}
-.mcard-gk-ix em {
-  font: 600 2.5cqw var(--mono);
-  font-style: normal;
-  letter-spacing: 0.04em;
-  opacity: 0.6;
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
 }
 .mcard-gk-ix svg {
   width: 3.1cqw;
@@ -426,88 +425,85 @@
   color: var(--gk-silver);
 }
 .mcard-gk-ix b {
-  font: 600 3.3cqw var(--serif);
+  font: 600 2.4cqw var(--sans);
   white-space: nowrap;
+}
+.mcard-gk-ix em {
+  font: 500 1.8cqw var(--mono);
+  font-style: normal;
+  letter-spacing: 0.08em;
+  opacity: 0.55;
 }
 .mcard-gk-ix span {
-  font: 500 2.5cqw var(--mono);
+  font: 400 2.05cqw var(--sans);
   text-align: right;
   white-space: nowrap;
-  opacity: 0.72;
+  opacity: 0.75;
 }
 .mcard-gk-ix.on {
+  position: relative;
+  z-index: 2;
   color: var(--gk-ink);
-  background: var(--gk-paper);
-}
-.mcard-gk-ix.on::before {
-  content: '';
-  position: absolute;
-  left: -1.2cqw;
-  top: 50%;
-  width: 1.4cqw;
-  height: 1.4cqw;
-  margin-top: -0.7cqw;
-  background: var(--gk-red);
+  background: #fff;
+  transform: scale(1.04);
+  box-shadow: 0 0 0 0.3cqw rgb(255 255 255 / 0.22), 0 0 3.4cqw rgb(255 255 255 / 0.45);
 }
 .mcard-gk-ix.on svg {
   color: var(--gk-ink);
 }
 .mcard-gk-ix.on em,
 .mcard-gk-ix.on span {
-  opacity: 0.85;
+  color: var(--gk-ink-2);
+  opacity: 1;
 }
 [data-member='grok'] .mcard-back-sheen {
-  background-image: linear-gradient(115deg, transparent 36%, rgb(255 255 255 / 0.2) 46%, rgb(255 255 255 / 0.3) 50%, rgb(255 255 255 / 0.18) 55%, transparent 64%);
+  background-image: linear-gradient(115deg, transparent 36%, rgb(201 205 211 / 0.26) 46%, rgb(255 255 255 / 0.34) 50%, rgb(201 205 211 / 0.22) 55%, transparent 64%);
 }
 [data-member='grok'] .mcard-back-glare {
-  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 255 255 / 0.55) 0%, rgb(255 255 255 / 0.16) 20%, rgb(128 128 128 / 0) 48%, rgb(0 0 0 / 0.45) 100%);
+  background-image: radial-gradient(farthest-corner circle at var(--mx, 28%) var(--my, 16%), rgb(255 255 255 / 0.6) 0%, rgb(255 255 255 / 0.18) 20%, rgb(128 128 128 / 0) 48%, rgb(0 0 0 / 0.45) 100%);
 }
-.mcard-gk-reg {
-  left: 26cqw;
-  top: 11cqw;
-  width: 48cqw;
-  height: 48cqw;
-  transform: rotateY(180deg) translateZ(calc(var(--engage, 0) * 30px));
+.mcard-gk-map {
+  left: 25cqw;
+  top: 8cqw;
+  width: 50cqw;
+  height: 50cqw;
+  transform: rotateY(180deg) translateZ(30px);
   filter: drop-shadow(0 1.2cqw 2cqw rgb(0 0 0 / 0.5));
 }
-.mcard-gk-reg > svg {
+.mcard-gk-map > svg {
   width: 100%;
   height: 100%;
   overflow: visible;
   transform: translate(calc(var(--px, 0) * -1.2cqw), calc(var(--py, 0) * 1.2cqw));
 }
-.mcard-gk-reg-no {
-  font: 600 5.6px var(--mono);
+.mcard-gk-map-no {
+  font: 600 3px var(--mono);
   fill: rgb(255 255 255 / 0.45);
 }
-.mcard-gk-reg-no.on {
+.mcard-gk-map-no.on {
   fill: #fff;
 }
-.mcard-gk-reg-dot {
-  fill: var(--gk-red);
-}
 
-/* ---------- Caption: open each file ---------- */
+/* ---------- Caption: bring each orbit into focus ---------- */
 .mcard-gk-picker {
   display: flex;
   gap: 8px;
   margin-bottom: 6px;
 }
 .mcard-gk-picker button {
-  position: relative;
   width: 58px;
   height: 60px;
   display: grid;
   grid-template-rows: auto 1fr auto;
   padding: 5px 6px 6px;
   border: 0;
-  border-radius: 4px;
-  background: var(--gk-paper);
+  border-radius: 12px;
+  background: #fff;
   color: var(--gk-ink);
   text-align: left;
   font-family: var(--sans);
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgb(10 10 10 / 0.22);
+  box-shadow: inset 0 0 0 1px rgb(10 10 10 / 0.12), 0 1px 2px rgb(10 10 10 / 0.06);
   transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .mcard-gk-picker button:hover {
@@ -524,68 +520,58 @@
 .mcard-gk-picker .s {
   display: grid;
   place-items: center;
-  color: var(--gk-ink-2);
+  color: var(--gk-muted);
 }
 .mcard-gk-picker .s svg {
-  width: 18px;
-  height: 18px;
+  width: 19px;
+  height: 19px;
 }
 .mcard-gk-picker .nm {
   text-align: center;
-  font: 600 10px var(--serif);
-  color: var(--gk-ink-2);
+  font: 500 9.5px var(--sans);
+  color: var(--gk-muted);
 }
 .mcard-gk-picker button[aria-pressed='true'] {
   background: var(--gk-ink);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+  color: #fff;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.28);
 }
 .mcard-gk-picker button[aria-pressed='true'] :is(.n, .s, .nm) {
   color: #fff;
 }
-.mcard-gk-picker button[aria-pressed='true']::after {
-  content: '';
-  position: absolute;
-  right: 6px;
-  top: 7px;
-  width: 6px;
-  height: 6px;
-  background: var(--gk-red);
-}
-/* In the dark backdrop the files read as obsidian, the open one as paper. */
+/* In the dark backdrop the unpressed buttons read as obsidian, the pressed one as white. */
 :root[data-theme='dark'] .mcard-gk-picker button {
-  background: #141414;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
-}
-:root[data-theme='dark'] .mcard-gk-picker button :is(.s, .nm) {
-  color: #e6e6e3;
+  background: #16181c;
+  color: #f5f5f7;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
 }
 :root[data-theme='dark'] .mcard-gk-picker button[aria-pressed='true'] {
-  background: var(--gk-paper);
+  background: #f5f5f7;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.5);
 }
 :root[data-theme='dark'] .mcard-gk-picker button[aria-pressed='true'] :is(.n, .s, .nm) {
-  color: var(--gk-ink);
+  color: #0a0a0a;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .mcard-gk-picker button {
-    background: #141414;
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
-  }
-  :root[data-theme='auto'] .mcard-gk-picker button :is(.s, .nm) {
-    color: #e6e6e3;
+    background: #16181c;
+    color: #f5f5f7;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
   }
   :root[data-theme='auto'] .mcard-gk-picker button[aria-pressed='true'] {
-    background: var(--gk-paper);
+    background: #f5f5f7;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.5);
   }
   :root[data-theme='auto'] .mcard-gk-picker button[aria-pressed='true'] :is(.n, .s, .nm) {
-    color: var(--gk-ink);
+    color: #0a0a0a;
   }
 }
 [data-member='grok'] .mcard-blurb {
-  font: italic 400 15px/1.6 var(--serif);
+  font: 400 14.5px/1.6 var(--sans);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mcard-gk-tag.pop {
+  .mcard-gk-tile.pop {
     animation: none;
   }
   .mcard-gk-picker button {

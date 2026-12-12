@@ -25,7 +25,6 @@ async function inboxFixture(t: any, accountInfo?: (signal: AbortSignal) => Promi
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-control-'));
   const frames: any[] = [];
   const calls: string[] = [];
-  const touched:string[][]=[];
   const active = new AbortController();
   const state: { target: RuntimeControlTarget | null } = {
     target: {
@@ -42,7 +41,6 @@ async function inboxFixture(t: any, accountInfo?: (signal: AbortSignal) => Promi
     directory,
     lease,
     target: () => state.target,
-    idleTouch:(session,native)=>{ touched.push([session,native]); },
     emit: (value) => frames.push(value),
     intervalMs: 5,
     timeoutMs: 25,
@@ -73,22 +71,8 @@ async function inboxFixture(t: any, accountInfo?: (signal: AbortSignal) => Promi
     );
     await fs.rename(filename + '.pending', filename);
   };
-  return { directory, frames, calls, touched, active, state, inbox, publish };
+  return { directory, frames, calls, active, state, inbox, publish };
 }
-
-test('focus touches are short-lived hints without model input or sequence consumption',async t=>{
-  const f=await inboxFixture(t);
-  f.inbox.start();
-  const fields={action:'idle_touch',expected_native_session_id:'native',sequence:500};
-  await f.publish('expired','',{...fields,expires_at:Date.now()-2000});
-  await f.publish('touch','',fields);
-  await until(()=>f.touched.length===1);
-  assert.deepEqual(f.touched,[['turn-a','native']]);
-  assert.deepEqual(f.calls,[]);
-  await f.publish('message','actual input',{sequence:1});
-  await until(()=>f.calls.length===1);
-  assert.deepEqual(f.calls,['actual input']);
-});
 
 test('Account read deadline releases the inbox without stopping the active turn', {timeout:4000}, async t => {
   let reads=0;

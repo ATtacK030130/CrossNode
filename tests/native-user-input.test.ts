@@ -214,7 +214,7 @@ test('question broker preserves answers and cancellation and uses a separate hid
 
 test('restricted Claude and DSH keep native question tools available without filesystem permissions',async()=>{
   const args=claudeLaunchSpec({mcpConfig:path.resolve('mcp.json'),webSearch:'disabled',nativeControls:{provider:'claude',permission_mode:'crossnode_read_only'}}).args;
-  assert.equal(args[args.indexOf('--tools')+1],'AskUserQuestion,TodoWrite,ToolSearch');
+  assert.equal(args[args.indexOf('--tools')+1],'AskUserQuestion,TodoWrite');
   assert.ok(args.includes('--permission-prompt-tool=stdio'));
   const listeners:any={},tools={guard(fn:any){this.check=fn;},check:undefined as any,schemas:()=>[{name:'mcp__crossnode__workspace_info'},{name:'ask_user_question'}]};
   // The executor guard itself, rather than a text assertion, permits only the added information tool.

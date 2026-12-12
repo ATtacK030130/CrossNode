@@ -218,9 +218,7 @@ test('Attachment context overflow fails explicitly instead of silently dropping 
 test('Approval continuation preserves the source attachment and its explicit artifact grant', async () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,status TEXT,native_session_id TEXT,runtime_directory TEXT,provider TEXT,request_json TEXT,result_json TEXT,updated_at TEXT,project_id TEXT,grant_id TEXT,node_id TEXT);
-      CREATE TABLE operations(id TEXT,status TEXT,updated_at TEXT,created_at TEXT,grant_id TEXT,tool TEXT,result_json TEXT);
-      CREATE TABLE file_changes(operation_id TEXT,status TEXT);
+    db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,status TEXT,native_session_id TEXT,runtime_directory TEXT,provider TEXT,request_json TEXT,result_json TEXT,updated_at TEXT);
       CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT,kind TEXT,payload_json TEXT,created_at TEXT);`);
     new Artifacts(db);
     db.prepare(
@@ -246,10 +244,8 @@ test('Approval continuation preserves the source attachment and its explicit art
     const host = {
       closed: false,
       maintenance: false,
-      config: { grants, command_profiles: [], node_id:'local', workspace:{root:process.cwd()} },
-      checkouts: {list:()=>[{checkout_id:'primary',code_root:process.cwd()}]},
+      config: { grants, command_profiles: [] },
       store: {
-        db,
         hasUnresolvedMutations: () => false,
         revocationReason: () => null,
         approvalOutcomes: (id: string) =>
@@ -291,7 +287,7 @@ test('Approval continuation preserves the source attachment and its explicit art
         },
         launch: (input) => {
           launches.push(input);
-          db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(
+          db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?,?,?,?,?)').run(
             String(input.id),
             String(input.idempotency_key),
             'succeeded',
@@ -301,9 +297,6 @@ test('Approval continuation preserves the source attachment and its explicit art
             JSON.stringify(input),
             '{}',
             old,
-            'project',
-            String(input.grant_id),
-            'local',
           );
           return sessions.get(String(input.id)) as any;
         },

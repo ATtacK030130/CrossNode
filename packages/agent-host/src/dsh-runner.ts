@@ -102,7 +102,7 @@ try {
       'dsh',
       input.runtime,
       process.env,
-      dshNativeResolutionOptions({ ...input, signal: abort.signal }),
+      dshNativeResolutionOptions(input),
     ),
     signal: abort.signal,
     emit,

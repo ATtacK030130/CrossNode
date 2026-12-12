@@ -67,67 +67,9 @@ async function fixture(t: TestContext) {
   });
   return {pool,internals,profile,host,node,live,starts,commands,grants,closes,collected,prepare,send,
     waitStart(value:Promise<void>){startWait=value;},onTurn(value:typeof receiveTurn){receiveTurn=value;},
-    omitReady(value=true){omitReady=value;},stopReceipt(factory:(entry:any)=>any){stoppedContext=factory;}};
+    omitReady(){omitReady=true;},stopReceipt(factory:(entry:any)=>any){stoppedContext=factory;}};
 }
 
-test('Codex native standby is reserved by source, native ID, profile revision and one receiving turn',async t=>{
-  const f=await fixture(t);
-  const profile={...f.profile,provider:'codex',node_id:'local',profile_id:'expected',profile_revision:4,
-    executable:process.execPath,runtime:{web_search:'disabled',environment_keys:[]}};
-  const owner={source:'prev',native:'original',directory:'previous-directory'};
-  const nativeControls={provider:'codex',permission_mode:'read-only',sandbox_mode:'read-only',approval_policy:'never'} as const;
-  const prep=()=>f.pool.prepareFreshConversation({conversationId:'chat',profile,host:f.host,nativeControls,
-    mode:'resume',codexThread:owner,valid:()=>true});
-  await prep();
-  const start=f.starts[0];
-  assert.equal(start.prewarm.input.codex_thread.thread_id,'original');
-  assert.equal(start.prewarm.input.prompt,undefined);
-  const reserve=(p=profile,target=owner,id='send')=>f.pool.freshConversationDirectory('chat',p,nativeControls,'resume',target,id);
-  assert.equal(reserve({...profile,profile_revision:5}),undefined);
-  assert.equal(reserve({...profile,profile_id:'foreign'}),undefined);
-  assert.equal(reserve(profile,{...owner,native:'foreign'}),undefined);
-  assert.equal(reserve(profile,{...owner,source:'older'}),undefined);
-  assert.equal(reserve(),start.directory);
-  assert.equal(reserve(profile,owner,'other'),undefined);
-  await f.pool.releaseUnconsumedReservation('chat','other');
-  assert.deepEqual(f.closes,[]);
-  await f.pool.releaseUnconsumedReservation('chat','send');
-  assert.deepEqual(f.closes,[start.directory]);
-  await prep();
-  assert.equal(f.starts.length,2);
-  assert.equal(f.commands.length,0);
-});
-test('Codex remote standby preserves the verified execution cwd',async t=>{
-  const f=await fixture(t);
-  const profile={...f.profile,provider:'codex',profile_id:'remote',profile_revision:1,
-    node_runtime_hash:(await import('../packages/coordinator/src/nodes.ts')).nodeRuntimeHash(f.node as any)};
-  const target={source:'prev',native:'original',directory:'/owned/original'};
-  await f.pool.prepareFreshConversation({conversationId:'chat',profile,host:f.host,mode:'resume',
-    codexThread:target,valid:()=>true});
-  assert.equal(f.starts[0].directory,target.directory);
-  assert.equal(f.starts[0].prewarm.input.native_cwd,target.directory);
-  assert.equal(f.starts[0].prewarm.input.codex_thread.thread_id,target.native);
-});
-test('Claude history binds one standby worker to the previous directory and native session',async t=>{
-  const f=await fixture(t);
-  const history={source:'last',native:'original',directory:'/owned/old-runtime'};
-  await f.pool.prepareFreshConversation({conversationId:'chat',host:f.host,profile:f.profile,mode:'resume',
-    nativeControls:controls,history,valid:()=>true});
-  assert.equal(f.starts.length,1);
-  assert.equal(f.starts[0].directory,history.directory);
-  assert.equal(f.starts[0].prewarm.input.native_cwd,history.directory);
-  assert.equal(f.starts[0].prewarm.input.history_native_id,'original');
-  assert.deepEqual(f.grants,[]);
-  for (const mismatch of [{source:'other'},{native:'other'},{directory:'/owned/different'}])
-    assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls,'resume',{...history,...mismatch}),undefined);
-  const dir=f.pool.freshConversationDirectory('chat',f.profile,controls,'resume',history);
-  assert.equal(dir,history.directory);
-  await f.send('next',dir!,{resume:history.native});
-  assert.equal(f.starts.length,1);
-  assert.equal(f.commands.length,1);
-  assert.equal(f.commands[0].input.resume,history.native);
-  assert.equal(f.commands[0].input.native_cwd,history.directory);
-});
 test('fresh preparation starts one scoped worker without a model command or grant',async t=>{
   const f=await fixture(t);
   await f.prepare();await f.prepare();
@@ -162,19 +104,6 @@ test('prewarm diagnostics distinguish reservation from actual SDK claim and expl
   const entry=f.starts[0],receive=f.internals.receiver(entry);
   receive('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.prewarm',state:'claimed'})+'\n'));
   assert.deepEqual(observations.at(-1),{conversation_id:'chat',node_id:'server',stage:'worker',reason:'claimed'});
-});
-
-test('a failed CLI is replaced on the next selection, not continuously retried', async t => {
-  const f = await fixture(t);
-  await f.prepare();
-  f.internals.receiver(f.starts[0])('stdout', Buffer.from(JSON.stringify({
-    type:'crossnode.runtime.prewarm', state:'failed', reason:'prepare_failed',
-  })+'\n'));
-  assert.equal(f.starts.length,1);
-  await f.prepare(); await f.prepare();
-  assert.equal(f.starts.length,2);
-  assert.deepEqual(f.closes,[f.starts[0].directory]);
-  assert.equal(f.commands.length,0);
 });
 
 test('configuration and permission changes cannot reserve a stale spare directory',async t=>{
@@ -278,24 +207,6 @@ test('concurrent selections retire pending empty initialization without evicting
   assert.equal(f.internals.entries.size,1);assert.equal(f.commands.length,0);assert.equal(f.grants.length,0);
 });
 
-test('A to B to A during spare retirement keeps the final selection and sends once', async t=>{
-  const f = await fixture(t);
-  await f.prepare();
-  let release!:()=>void;
-  f.stopReceipt(()=>new Promise<void>(done=>{release=done;}));
-  const switching = f.prepare('other');
-  const back = f.prepare();
-  release();
-  await Promise.all([switching,back]);
-  f.stopReceipt(()=>undefined);
-  assert.deepEqual([...f.internals.freshPreparations.keys()],['chat']);
-  const directory = f.pool.freshConversationDirectory('chat',f.profile,controls)!;
-  assert.ok(directory);
-  await f.send('fast-return',directory);
-  assert.equal(f.commands.length,1);
-  assert.equal(f.starts.length,2);
-});
-
 test('send racing worker preparation waits for its handoff and submits once',async t=>{
   const f=await fixture(t);let release!:()=>void;
   f.waitStart(new Promise<void>(resolve=>{release=resolve;}));
@@ -338,57 +249,6 @@ test('ineligible and existing-context runtimes are never replaced by speculative
   assert.equal(f.starts.length,1);assert.equal(f.starts[0].directory,'/owned/original-history');
   assert.equal(f.starts[0].prewarm,undefined);assert.equal(f.closes.length,0);
   assert.equal(f.commands[0].input.resume,'original-native-id');
-});
-
-test('a stopped local worker owns its directory until gate and owner cleanup finish', async t=>{
-  const f = await fixture(t);
-  const profile = {...f.profile, node_id:'local', provider:'codex', executable:process.execPath,
-    runtime:{web_search:'disabled', environment_keys:[]}};
-  await f.pool.prepareFreshConversation({conversationId:'chat', host:f.host, profile, valid:()=>true});
-  const entry = f.starts[0];
-  await fs.mkdir(entry.directory, {recursive:true});
-  const gate = path.join(entry.directory,'.runtime-gate-abcd.token');
-  await fs.writeFile(gate,'fixture');
-  const closing = f.internals.drop(entry);
-  // The fixture's close is immediate. File cleanup has to yield to the event loop.
-  await Promise.resolve();
-  assert.equal(entry.stopConfirmed,true);
-  const held = f.internals.entries.get('chat') === entry;
-  await closing;
-  assert.ok(held, 'the next start must still be able to join the in-flight cleanup');
-  assert.equal(f.internals.entries.has('chat'),false);
-  await assert.rejects(fs.stat(gate),{code:'ENOENT'});
-});
-
-test('a local spare missing its worker handshake times out even when reserved', {timeout:3000}, async t=>{
-  const f = await fixture(t);
-  f.omitReady();
-  const profile = {...f.profile, node_id:'local', provider:'codex', executable:process.execPath,
-    runtime:{web_search:'disabled', environment_keys:[]}};
-  t.mock.timers.enable({apis:['setTimeout']});
-  const preparing = f.pool.prepareFreshConversation({conversationId:'chat', host:f.host, profile, valid:()=>true});
-  await new Promise(resolve => setImmediate(resolve));
-  assert.ok(f.starts[0]?.transport);
-  assert.ok(f.pool.freshConversationDirectory('chat',profile));
-  t.mock.timers.tick(15000);
-  await assert.rejects(preparing, {code:'RUNTIME_READY_TIMEOUT'});
-  assert.deepEqual(f.closes, [f.starts[0].directory]);
-  assert.equal(f.commands.length, 0);
-});
-
-test('an unselected spare without a ready frame does not hold up an owned history directory', {timeout:3000}, async t=>{
-  const f = await fixture(t);
-  f.omitReady();
-  const closed = assert.rejects(f.prepare(), /closed/);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(f.starts[0]?.transport);
-  f.omitReady(false);
-  await f.send('history','/owned/old',{resume:'native-id'});
-  await closed;
-  assert.deepEqual(f.closes,[f.starts[0].directory]);
-  assert.equal(f.starts[1].directory,'/owned/old');
-  assert.equal(f.commands.length,1);
-  assert.equal(f.commands[0].input.resume,'native-id');
 });
 
 test('missing worker ready frame does not deadlock discard or shutdown', {timeout:3000}, async t=>{
@@ -435,27 +295,6 @@ test('invalidated or failed preparation releases its node slot and cannot supply
   assert.equal(f.pool.freshConversationDirectory('chat',f.profile,controls),undefined);
 });
 
-test('selecting a resident supersedes an earlier cloud history check before opening its project',async()=>{
-  const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'codex',node_id:'server',
-    executable:'/usr/bin/codex'}),revision:1,created_at:'now',updated_at:'now',archived_at:null};
-  const current={id:'a',project_id:'old',agent_profile_id:'profile',turn_count:2,last_session_id:'previous',
-    settings:{},runtime_options:{}};
-  const opened:string[]=[];
-  let release!:(allowed:boolean)=>void;
-  const hold=new Promise<boolean>(resolve=>{release=resolve});
-  let checks=0;
-  const fake:any={closing:false,pendingPrewarmOpens:new Map(),recordClaudePrewarm:()=>{},agentProfiles:{get:()=>profile},
-    prewarmRuntime:()=>{},open:async(id:string)=>{opened.push(id);return {closed:false};},
-    nodes:{live:new Map([['server',{}]]),config:()=>({remote_platform:'linux',remote_root:'/owned',username:'root',execution_user:'dev'})},
-    sessions:{prepareHistoryDirectory:()=>{checks++;return hold;},conversationRuntimes:{hasAliveResident:(id:string)=>id==='b'}}};
-  const prepare=(Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
-  const first=prepare(current,'selected');
-  assert.equal(checks,1);
-  await prepare({...current,id:'b',project_id:'other'},'selected');
-  release(true);await first;
-  assert.deepEqual(opened,[]);
-});
-
 test('backend fresh selection uses the effective inference profile and excludes inherited history',async()=>{
   const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',node_id:'server',
     executable:'/usr/bin/claude',model:'old-model',reasoning_effort:'low'}),revision:1,created_at:'now',updated_at:'now',archived_at:null};
@@ -464,22 +303,13 @@ test('backend fresh selection uses the effective inference profile and excludes 
     turn_count:0,last_session_id:null,active_session_id:null,archived:false,deleted:false,forked:false,native_fork_pending:false,
     settings:{native_controls:controls},runtime_options:{model:'selected-model',reasoning_effort:'high'}};
   const host={closed:false};
-  const fake:any={closing:false,pendingPrewarmOpens:new Map(),recordClaudePrewarm:()=>{},agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>host,
+  const fake:any={closing:false,recordClaudePrewarm:()=>{},agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>host,
     nodes:{live:new Map([['server',{}]]),config:()=>({remote_platform:'linux',remote_root:'/owned',username:'root',execution_user:'dev'})},
     sessions:{conversationRuntimes:{prepareFreshConversation:async(input:any)=>{calls.push(input);}}}};
   const prepare=(Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
   await prepare(current);assert.equal(calls.length,1);
   assert.equal(calls[0].profile.model,'selected-model');assert.equal(calls[0].profile.runtime.reasoning_effort,'high');
   assert.equal(calls[0].valid(),true);
-  // An earlier project open on this node must not evict the later selection.
-  let release!: () => void;
-  const slow = new Promise<void>(resolve=>{release=resolve;});
-  fake.open = async (project:string) => { if(project==='slow') await slow; return host; };
-  const first = prepare({...current, id:'earlier', project_id:'slow'}, 'selected');
-  await prepare(current, 'selected');
-  release(); await first;
-  assert.deepEqual(calls.map(c=>c.conversationId),['chat','chat']);
-  calls.pop();
   // Changing conversation revision/authorization/title does not invalidate an empty spare whose runtime options and native controls match.
   current={...current,revision:2,title:'Renamed',settings:{...current.settings,authorization:{permission_mode:'full_access'}}};
   assert.equal(calls[0].valid(),true);
@@ -526,37 +356,10 @@ for(const fault of ['lease','command','hash','native'] as const)test('stop ident
   assert(!f.collected.some(event=>event.method==='crossnode/runtimeContextRetained'));
 });
 
-test('a network strategy change invalidates only the unused Codex worker and never alters the profile',async t=>{
-  const f=await fixture(t);
-  f.host.files={root:f.host.config.state_dir};
-  const profile:any={...f.profile,node_id:'local',profile_id:'profile',provider:'codex',runtime_hash:'same',
-    executable:process.execPath,runtime:{web_search:'disabled',environment_keys:[]}};
-  let route:string|undefined;
-  f.pool.codexRoute=()=>route;
-  const prepare=()=>f.pool.prepareFreshConversation({conversationId:'chat',host:f.host,profile,valid:()=>true});
-  await prepare();
-  assert.equal(f.pool.unclaimedCodexPreparation('profile'),'chat');
-  route='new';
-  assert.equal(f.pool.freshConversationDirectory('chat',profile),undefined);
-  await prepare();
-  const directory=f.pool.freshConversationDirectory('chat',profile)!;
-  assert.equal(f.pool.unclaimedCodexPreparation('profile'),undefined);
-  assert.equal(f.starts.length,2);assert.equal(f.starts[1].codexRoute,'new');
-  assert.deepEqual(f.closes,[f.starts[0].directory]);
-  const send=(id:string)=>f.send(id,directory,{profile,args:{id,provider:'codex',node_id:'local',grant_id:id}});
-  await send('first');
-  assert.equal(f.starts.length,2);
-  route=undefined;
-  await send('second');
-  assert.equal(f.starts.length,3);
-  assert.equal(f.commands.length,2);assert.equal(f.starts[2].codexRoute,undefined);
-  assert.equal(profile.runtime_hash,'same');
-});
-
 test('local non-Claude prewarm (codex, antigravity, grok, minimax) works for fresh and idle-resume and matches local runOwned binding', async t => {
   const f = await fixture(t);
   const localHost: any = { ...f.host, files: { root: f.host.config.state_dir } };
-  for (const provider of ['codex', 'antigravity', 'grok', 'minimax','zcode'] as const) {
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
     const localProfile: any = {
       provider,
       node_id: 'local',
@@ -603,14 +406,6 @@ test('local non-Claude prewarm (codex, antigravity, grok, minimax) works for fre
     assert.equal(f.starts.length, startsBefore + 1, `${provider} local runOwned must reuse the prewarmed entry without restarting`);
     assert.equal(f.pool.hasAliveResident(`chat-${provider}`), true);
 
-    // Only a focused selection extends local idle retention. A status read must not.
-    started.idleAt = Date.now() - 600_000;
-    const now = Date.now();
-    assert.ok(f.pool.hasAliveResident(`chat-${provider}`));
-    assert.ok(started.idleAt < now);
-    f.pool.noteResidentSelection(`chat-${provider}`);
-    assert.ok(started.idleAt >= now);
-
     // Once a live resident exists, another resume prewarm must be a no-op.
     await f.pool.prepareFreshConversation({
       conversationId: `chat-${provider}`,
@@ -624,7 +419,7 @@ test('local non-Claude prewarm (codex, antigravity, grok, minimax) works for fre
 });
 
 test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-resume while skipping active residents', async () => {
-  for (const provider of ['codex', 'antigravity', 'grok', 'minimax','zcode'] as const) {
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
     const profile = {
       ...agentProfileSchema.parse({
         id: `profile-${provider}`,
@@ -658,7 +453,6 @@ test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-r
     };
     const fake: any = {
       closing: false,
-      pendingPrewarmOpens: new Map(),
       recordClaudePrewarm: () => {},
       agentProfiles: { get: () => profile },
       conversations: { get: () => current },
@@ -667,7 +461,6 @@ test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-r
       sessions: {
         conversationRuntimes: {
           hasAliveResident: () => residentAlive,
-          noteResidentSelection: (id: string) => assert.equal(id,current.id),
           prepareFreshConversation: async (input: any) => { calls.push(input); },
         },
       },
@@ -678,18 +471,6 @@ test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-r
     assert.equal(calls[0].mode, 'resume');
     assert.equal(calls[0].valid(), true);
 
-    if (provider === 'codex') {
-      const checkout = {checkout_id:'branch', generation:2, code_root:process.cwd(), root_fs_id:'fs', status:'ready'};
-      fake.open = async()=>({ closed:false, checkouts:{getOptional:()=>({...checkout})} });
-      current = {...current,checkout_id:'branch',runtime_options:{subagent_policy:'off'}};
-      await prepare(current,'selected');
-      assert.equal(calls[1].profile.runtime.subagent_policy,'off');
-      assert.deepEqual(calls[1].checkout,{id:'branch',generation:2,code_root:process.cwd(),root_fs_id:'fs'});
-      assert.equal(calls[1].valid(),true);
-      checkout.generation++;
-      assert.equal(calls[1].valid(),false);
-      calls.pop();
-    }
     residentAlive = true;
     assert.equal(calls[0].valid(), false);
     await prepare(current, 'selected');
@@ -699,7 +480,7 @@ test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-r
 
 test('remote non-Claude prewarm sets native_cwd to the runtime directory matching dispatched command input', async t => {
   const f = await fixture(t);
-  for (const provider of ['codex', 'antigravity', 'grok', 'minimax','zcode'] as const) {
+  for (const provider of ['codex', 'antigravity', 'grok', 'minimax'] as const) {
     const remoteProfile: any = {
       provider,
       node_id: 'server',

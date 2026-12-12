@@ -56,9 +56,6 @@
           "conversations.interjection.get",
           "conversations.interjection.cancel",
           "conversations.interjection.resume",
-          "conversations.interjection.pause",
-          "conversations.interjection.edit",
-          "conversations.interjection.send_now",
           "conversations.goal.get",
           "conversations.goal.set",
           "conversations.goal.update",
@@ -115,15 +112,12 @@
           "swarm.landing_abort",
           "swarm.shutdown",
           "swarm.member_cancel",
-          "swarm.member_retry",
           "swarm.member_kill",
           "swarm.member_switch_model",
           "swarm.land_plan",
           "swarm.land_execute",
           "swarm.board_read",
           "swarm.inspect_evidence",
-          "swarm.member_sessions",
-          "swarm.member_message",
           "nodes.ensure",
           "nodes.pool.get",
           "nodes.pool.configure",
@@ -216,9 +210,6 @@
           "agent_profiles.test.cancel",
           "agent_profiles.list",
           "agent_profiles.get",
-          "agent_profiles.codex_network.get",
-          "agent_profiles.codex_network.check",
-          "agent_profiles.codex_network.set",
           "agent_profiles.controls",
           "agent_profiles.permission_default.set",
           "agent_profiles.update",
@@ -235,7 +226,6 @@
           "system.update.status",
           "system.preferences.get",
           "system.preferences.set",
-          "system.fonts.list",
           "events.state",
           "system.diagnostics",
           "backups.list",
@@ -351,7 +341,6 @@
           "git.branches",
           "git.log",
           "files.preview",
-          "files.write",
           "files.list",
           "files.locate",
           "files.locate_batch",
@@ -466,21 +455,6 @@
         "agent_profile_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "swarm_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "swarm_member_name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "trigger": {
-          "type": "string",
-          "enum": [
-            "popover_open"
-          ]
         }
       },
       "required": [
@@ -511,15 +485,6 @@
         "agent_profile_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "swarm_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "swarm_member_name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
         }
       },
       "required": [
@@ -2509,13 +2474,8 @@
           "type": "string",
           "enum": [
             "auto",
-            "queue",
-            "steer"
+            "queue"
           ]
-        },
-        "interrupt_if_unsteerable": {
-          "default": false,
-          "type": "boolean"
         },
         "runtime_options": {
           "type": "object",
@@ -2860,8 +2820,7 @@
         "idempotency_key",
         "text",
         "attachments",
-        "mode",
-        "interrupt_if_unsteerable"
+        "mode"
       ],
       "additionalProperties": false
     },
@@ -2933,86 +2892,6 @@
       "required": [
         "conversation_id",
         "id"
-      ],
-      "additionalProperties": false
-    },
-    "conversations.interjection.pause": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        }
-      },
-      "required": [
-        "conversation_id",
-        "id"
-      ],
-      "additionalProperties": false
-    },
-    "conversations.interjection.edit": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "text": {
-          "type": "string",
-          "maxLength": 100000
-        },
-        "remove_attachment_ids": {
-          "maxItems": 1500,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-          }
-        },
-        "resume": {
-          "default": false,
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "conversation_id",
-        "id",
-        "text",
-        "resume"
-      ],
-      "additionalProperties": false
-    },
-    "conversations.interjection.send_now": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "interrupt_if_unsteerable": {
-          "default": true,
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "conversation_id",
-        "id",
-        "interrupt_if_unsteerable"
       ],
       "additionalProperties": false
     },
@@ -5976,19 +5855,6 @@
                   }
                 ]
               },
-              "model_provider": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "reasoning_effort": {
                 "anyOf": [
                   {
@@ -6005,7 +5871,7 @@
                 "default": 1,
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 9007199254740991
+                "maximum": 8
               },
               "display_label": {
                 "type": "string",
@@ -6126,19 +5992,6 @@
                   }
                 ]
               },
-              "model_provider": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "reasoning_effort": {
                 "anyOf": [
                   {
@@ -6155,7 +6008,7 @@
                 "default": 1,
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 9007199254740991
+                "maximum": 8
               },
               "display_label": {
                 "type": "string",
@@ -6490,30 +6343,6 @@
       ],
       "additionalProperties": false
     },
-    "swarm.member_retry": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "swarm_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "target_name": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
-        },
-        "idempotency_key": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        }
-      },
-      "required": [
-        "swarm_id",
-        "target_name",
-        "idempotency_key"
-      ],
-      "additionalProperties": false
-    },
     "swarm.member_kill": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6751,95 +6580,6 @@
         "stdout_offset",
         "stderr_offset",
         "limit"
-      ],
-      "additionalProperties": false
-    },
-    "swarm.member_sessions": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "swarm_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "member_name": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
-        },
-        "limit": {
-          "default": 30,
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100
-        }
-      },
-      "required": [
-        "swarm_id",
-        "member_name",
-        "limit"
-      ],
-      "additionalProperties": false
-    },
-    "swarm.member_message": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "swarm_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "member_name": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
-        },
-        "text": {
-          "default": "",
-          "type": "string",
-          "maxLength": 16000
-        },
-        "attachments": {
-          "default": [],
-          "maxItems": 1500,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "artifact_id": {
-                "type": "string",
-                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-              }
-            },
-            "required": [
-              "artifact_id"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "priority": {
-          "default": "urgent",
-          "type": "string",
-          "enum": [
-            "normal",
-            "urgent"
-          ]
-        },
-        "interrupt_if_unsteerable": {
-          "default": false,
-          "type": "boolean"
-        },
-        "idempotency_key": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        }
-      },
-      "required": [
-        "swarm_id",
-        "member_name",
-        "text",
-        "attachments",
-        "priority",
-        "interrupt_if_unsteerable",
-        "idempotency_key"
       ],
       "additionalProperties": false
     },
@@ -10612,7 +10352,7 @@
       "properties": {
         "providers": {
           "minItems": 1,
-          "maxItems": 7,
+          "maxItems": 6,
           "type": "array",
           "items": {
             "type": "string",
@@ -10659,7 +10399,7 @@
       "properties": {
         "providers": {
           "minItems": 1,
-          "maxItems": 7,
+          "maxItems": 6,
           "type": "array",
           "items": {
             "type": "string",
@@ -12870,75 +12610,6 @@
       ],
       "additionalProperties": false
     },
-    "agent_profiles.codex_network.get": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "additionalProperties": false
-    },
-    "agent_profiles.codex_network.check": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "expected_revision": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "id",
-        "expected_revision"
-      ],
-      "additionalProperties": false
-    },
-    "agent_profiles.codex_network.set": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "expected_revision": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        },
-        "network_revision": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "default",
-            "system"
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "expected_revision",
-        "network_revision",
-        "mode"
-      ],
-      "additionalProperties": false
-    },
     "agent_profiles.controls": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -13560,56 +13231,6 @@
               "type": "null"
             }
           ]
-        },
-        "reply_font_style": {
-          "type": "string",
-          "enum": [
-            "serif",
-            "sans"
-          ]
-        },
-        "local_font_family": {
-          "anyOf": [
-            {
-              "type": "string",
-              "maxLength": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "ui_font_family": {
-          "anyOf": [
-            {
-              "type": "string",
-              "maxLength": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "mono_font_family": {
-          "anyOf": [
-            {
-              "type": "string",
-              "maxLength": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "system.fonts.list": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "refresh": {
-          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -18570,52 +18191,6 @@
       "required": [
         "project_id",
         "path"
-      ],
-      "additionalProperties": false
-    },
-    "files.write": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "project_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "workspace_id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        },
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
-        },
-        "content": {
-          "type": "string",
-          "maxLength": 2097152
-        },
-        "expected_sha256": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^sha256:[a-f0-9]{64}$"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "idempotency_key": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-        }
-      },
-      "required": [
-        "project_id",
-        "path",
-        "content",
-        "expected_sha256",
-        "idempotency_key"
       ],
       "additionalProperties": false
     },

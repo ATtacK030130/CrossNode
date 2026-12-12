@@ -7,7 +7,6 @@ import { z } from 'zod';
 import { agentProfileSchema } from './profile.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
 import { agentEnvironment } from './runtime-settings.ts';
-import { mergeClaudeSettingsSafeEnvFromDisk } from './claude-settings-env.ts';
 import { nativeCodexArguments, readDshProviderCatalogue } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { terminateOwned } from './owned-process.ts';
@@ -127,39 +126,14 @@ export const emptyModelCatalog = (
   model_called: false,
   checked_at: new Date().toISOString(),
 });
-const EFFORT_RANK = new Map<string, number>([
-  ['disabled', 0],
-  ['none', 1],
-  ['off', 2],
-  ['minimal', 3],
-  ['low', 4],
-  ['medium', 5],
-  ['high', 6],
-  ['xhigh', 7],
-  ['max', 8],
-  ['ultra', 9],
-]);
-
-/** Sort reasoning effort options ascending (lowest -> highest); unknown IDs keep relative order at the end. */
-export function sortReasoningEfforts<T extends { id: string }>(list: ReadonlyArray<T>): T[] {
-  if (list.length < 2) return [...list];
-  return [...list].sort((left, right) => {
-    const l = EFFORT_RANK.get(left.id.toLowerCase()) ?? 999;
-    const r = EFFORT_RANK.get(right.id.toLowerCase()) ?? 999;
-    return l - r;
-  });
-}
-
 function efforts(value: unknown): CatalogModel['reasoning_efforts'] {
   if (!Array.isArray(value)) return [];
-  return sortReasoningEfforts(
-    value.slice(0, 20).flatMap((v) => {
-      const id = typeof v === 'string' ? v : (v?.reasoningEffort ?? v?.id);
-      return typeof id === 'string' && effortId.test(id)
-        ? [{ id, name: text(v?.name) ? v.name : id }]
-        : [];
-    }),
-  );
+  return value.slice(0, 20).flatMap((v) => {
+    const id = typeof v === 'string' ? v : (v?.reasoningEffort ?? v?.id);
+    return typeof id === 'string' && effortId.test(id)
+      ? [{ id, name: text(v?.name) ? v.name : id }]
+      : [];
+  });
 }
 export function isCodexFastTier(tier: unknown): boolean {
   return tier === 'priority' || tier === 'fast';
@@ -286,7 +260,7 @@ export function dshModels(input: unknown, selectedProvider?: string): ModelCatal
                 id: m.id,
                 name: text(m.name) ? m.name : m.id,
                 provider,
-                reasoning_efforts: sortReasoningEfforts(choices.map((id) => ({ id, name: id }))),
+                reasoning_efforts: choices.map((id) => ({ id, name: id })),
                 default_reasoning_effort: null,
                 is_default: false,
               });
@@ -392,12 +366,10 @@ export async function readLocalModelCatalog(
       '{"disableAllHooks":true}',
     );
   if (profile.provider === 'dsh') args.push('--dump-config');
-  const effectiveEnv =
-    profile.provider === 'claude' ? await mergeClaudeSettingsSafeEnvFromDisk(env) : env;
   const yaml = profile.provider === 'dsh' ? await import('yaml') : undefined;
   return new Promise((resolve) => {
     const child = spawn(profile.executable!, args, {
-      env: effectiveEnv,
+      env,
       cwd: os.tmpdir(),
       shell: false,
       windowsHide: true,

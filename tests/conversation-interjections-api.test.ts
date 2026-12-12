@@ -53,8 +53,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(input.type==='control_request'){emit({type:'control_response',response:{subtype:'success',request_id:input.request_id,response:nativeClaude?{capabilities:['interrupt_receipt_v1','interrupt_cancel_queued_v1']}:{}}});return;}
  if(input.type==='user'){
   const prompt=typeof input.message.content==='string'?input.message.content:input.message.content.filter(b=>b.type==='text').map(b=>b.text).join('');
-  const suffix=${JSON.stringify(fixtureExtensionSuffix)},withoutExt=prompt.endsWith(suffix)?prompt.slice(0,-suffix.length):prompt;
-  const userPrompt=withoutExt.replace(/\\n\\n\\[Crossnode subagent policy\\][\\s\\S]*$/,'');
+  const suffix=${JSON.stringify(fixtureExtensionSuffix)},userPrompt=prompt.endsWith(suffix)?prompt.slice(0,-suffix.length):prompt;
   log({method:'claude/prompt',prompt,userPrompt});admitted.push(input.uuid);emit({...input,session_id:'claude-native'});emit({type:'system',subtype:'init',session_id:'claude-native'});
   if(nativeClaude&&admitted.length>1){emit({type:'command_lifecycle',command_uuid:input.uuid,state:'queued',session_id:'claude-native'});emit({type:'command_lifecycle',command_uuid:input.uuid,state:'started',session_id:'claude-native'});emit({type:'assistant',session_id:'claude-native',message:{id:'answer-after',role:'assistant',content:[{type:'text',text:'Reply: '+prompt}]}});waiting=[input,prompt];return;}
   if(nativeClaude)emit({type:'assistant',session_id:'claude-native',message:{id:'answer-before',role:'assistant',content:[{type:'text',text:'Before interjection'}]}});
@@ -299,110 +298,6 @@ test(
     assert.equal(
       (await f.history()).some((row) => row.userPrompt === 'must not run'),
       false,
-    );
-  },
-);
-
-test(
-  'Owner RPCs pause, edit, and send_now queued interjections cleanly over real Backend',
-  execution,
-  async (t) => {
-    const f = await fixture(t, 'claude');
-    await f.send('first-turn-edit', 'wait for edit');
-    await f.wait(
-      () => f.history(),
-      (rows) => rows.some((row) => row.method === 'claude/prompt'),
-      'first waiting prompt',
-    );
-    const req1 = await f.input('queued-first', 'initial first');
-    const req2 = await f.input('queued-second', 'initial second');
-    assert.equal((await f.call('conversations.interject', { ...req1, mode: 'queue' })).status, 'queued');
-    assert.equal((await f.call('conversations.interject', { ...req2, mode: 'queue' })).status, 'queued');
-    const paused = await f.call('conversations.interjection.pause', {
-      conversation_id: f.chat.id,
-      id: req2.id,
-    });
-    assert.equal(paused.status, 'paused');
-    const edited = await f.call('conversations.interjection.edit', {
-      conversation_id: f.chat.id,
-      id: req2.id,
-      text: 'edited urgent second',
-      resume: false,
-    });
-    assert.equal(edited.text, 'edited urgent second');
-    assert.equal(edited.status, 'paused');
-    // Promote edited req2 with send_now: interrupts waiting turn and dispatches edited text ahead of req1
-    await f.call('conversations.interjection.send_now', {
-      conversation_id: f.chat.id,
-      id: req2.id,
-      interrupt_if_unsteerable: true,
-    });
-    const delivered2 = await f.wait(
-      () => f.record(req2.id),
-      (row) => row.status === 'accepted',
-      'promoted edited interjection delivered',
-    );
-    assert.equal((await f.done(delivered2.delivered_session_id)).status, 'succeeded');
-    // Accepted interjection cannot be paused or edited
-    await assert.rejects(
-      () =>
-        f.call('conversations.interjection.edit', {
-          conversation_id: f.chat.id,
-          id: req2.id,
-          text: 'too late',
-        }),
-      { code: 'BUSY' },
-    );
-    await assert.rejects(
-      () =>
-        f.call('conversations.interjection.pause', {
-          conversation_id: f.chat.id,
-          id: req2.id,
-        }),
-      { code: 'BUSY' },
-    );
-    const delivered1 = await f.wait(
-      () => f.record(req1.id),
-      (row) => row.status === 'accepted',
-      'earlier queued interjection drained next',
-    );
-    assert.equal((await f.done(delivered1.delivered_session_id)).status, 'succeeded');
-    assert.deepEqual(
-      (await f.history()).filter((row) => row.method === 'claude/prompt').map((row) => row.userPrompt),
-      ['wait for edit', 'edited urgent second', 'initial first'],
-    );
-  },
-);
-
-test(
-  'mode steer alone queues without cancelling an unsteerable active turn over real Backend',
-  execution,
-  async (t) => {
-    const f = await fixture(t, 'claude');
-    const first = await f.send('wait-steer-no-cancel', 'wait before steer');
-    await f.wait(
-      () => f.history(),
-      (rows) => rows.some((row) => row.method === 'claude/prompt'),
-      'first waiting prompt',
-    );
-    const steerReq = await f.input('steer-queued', 'follow up without cancel');
-    const submitted = await f.call('conversations.interject', { ...steerReq, mode: 'steer' });
-    assert.equal(submitted.status, 'queued');
-    // Active turn must still be running, not cancelled
-    const activeTurn = await f.call('sessions.get', { session_id: first.turn.id });
-    assert.equal(activeTurn.status, 'running');
-    // Releasing the active turn lets it succeed and then drains the steered follow-up
-    await fs.writeFile(f.release, 'release');
-    assert.equal((await f.done(first.turn.id)).status, 'succeeded');
-    const delivered = await f.wait(
-      () => f.record(steerReq.id),
-      (row) => row.status === 'accepted',
-      'steered interjection drained after natural turn completion',
-    );
-    assert.equal((await f.done(delivered.delivered_session_id)).status, 'succeeded');
-    assert.deepEqual(
-      (await f.history()).filter((row) => row.method === 'claude/prompt').map((row) => row.userPrompt),
-      ['wait before steer', 'follow up without cancel'],
     );
   },
 );

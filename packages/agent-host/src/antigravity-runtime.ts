@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { resumeAcpSession } from './acp-session-resume.ts';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import type { AgentImageInput } from './image-input.ts';
@@ -350,36 +349,24 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
   if (platform === 'darwin') {
     const ownerHome = hostEnv.HOME || os.homedir();
     if (ownerHome && path.isAbsolute(ownerHome) && path.resolve(ownerHome) !== path.resolve(home)) {
-      const ownerLibrary = path.join(ownerHome, 'Library');
-      const realKeychains = path.join(ownerLibrary, 'Keychains');
+      const realKeychains = path.join(ownerHome, 'Library', 'Keychains');
       try {
-        const libraryStat = await fs.lstat(ownerLibrary);
-        if (libraryStat.isDirectory()) {
-          const stat = await fs.lstat(realKeychains);
-          const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
-          if (stat.isDirectory() && ownedByCurrentUser) {
-            const libraryDir = path.join(home, 'Library');
-            await directory(libraryDir);
-            const linkPath = path.join(libraryDir, 'Keychains');
-            try {
-              await fs.symlink(realKeychains, linkPath);
-            } catch (cause) {
-              if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-              const linkStat = await fs.lstat(linkPath);
-              if (linkStat.isSymbolicLink()) {
-                const existingTarget = await fs.readlink(linkPath);
-                if (path.resolve(libraryDir, existingTarget) !== path.resolve(realKeychains)) {
-                  const staging = await fs.mkdtemp(path.join(libraryDir, '.keychains-'));
-                  try {
-                    const replacement = path.join(staging, 'Keychains');
-                    await fs.symlink(realKeychains, replacement);
-                    await fs.rename(replacement, linkPath);
-                  } finally {
-                    await fs.rm(staging, { recursive: true, force: true });
-                  }
-                }
-              }
-            }
+        const stat = await fs.lstat(realKeychains);
+        const ownedByCurrentUser = typeof process.getuid !== 'function' || stat.uid === process.getuid();
+        if (stat.isDirectory() && !stat.isSymbolicLink() && ownedByCurrentUser) {
+          const libraryDir = path.join(home, 'Library');
+          await directory(libraryDir);
+          const linkPath = path.join(libraryDir, 'Keychains');
+          let existingLink: string | undefined;
+          try {
+            const linkStat = await fs.lstat(linkPath);
+            existingLink = linkStat.isSymbolicLink() ? await fs.readlink(linkPath) : '__non_symlink__';
+          } catch (cause) {
+            if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+          }
+          if (existingLink !== realKeychains && existingLink !== '__non_symlink__') {
+            if (existingLink !== undefined) await fs.unlink(linkPath).catch(() => {});
+            await fs.symlink(realKeychains, linkPath, 'dir');
           }
         }
       } catch {
@@ -1986,7 +1973,6 @@ async function startAntigravityProcess(
           webSearch: options.webSearch ?? 'disabled',
           subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
           mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
-          brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
           ...(options.swarm ? { swarm: options.swarm } : {}),
         });
       }
@@ -1999,6 +1985,8 @@ async function startAntigravityProcess(
         : record(agentCapabilities.session_capabilities)
           ? agentCapabilities.session_capabilities
           : {};
+      if (options.resume && agentCapabilities.loadSession !== true)
+        throw error('NATIVE_RESUME_UNAVAILABLE', 'Antigravity did not advertise exact-session loading.');
       if (options.fork && !record(sessionCapabilities.fork))
         throw error('NATIVE_FORK_UNAVAILABLE', 'Installed Antigravity CLI does not advertise ACP session/fork (requires agy >= 1.5.23).');
       sessionId = options.resume;
@@ -2007,12 +1995,18 @@ async function startAntigravityProcess(
       else if (options.fork) options.progress?.('forking_session');
       let created: unknown;
       try {
-        const params = { cwd: options.cwd, mcpServers: activeMcpServers };
-        created = options.fork
-          ? await request('session/fork', { ...params, sessionId: options.fork.source_native_session_id })
-          : options.resume
-            ? await resumeAcpSession(agentCapabilities, { ...params, sessionId: options.resume }, request, options.signal)
-            : await request('session/new', params);
+        created = await request(
+          options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new',
+          {
+            ...(options.fork
+              ? { sessionId: options.fork.source_native_session_id }
+              : options.resume
+                ? { sessionId: options.resume }
+                : {}),
+            cwd: options.cwd,
+            mcpServers: activeMcpServers,
+          },
+        );
       } catch (cause) {
         if (options.fork && record(cause) && cause.code === 'ACP_RPC_ERROR') {
           if (cause.rpcCode === -32601)
@@ -2143,7 +2137,6 @@ export async function createAntigravityRuntime(options: AntigravityRuntimeOption
       webSearch: options.webSearch ?? 'disabled',
       subagentPolicy: options.swarm?.role === 'worker' ? 'off' : options.subagentPolicy,
       mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
-      brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
       ...(options.swarm ? { swarm: options.swarm } : {}),
     }),
   ]);

@@ -12,13 +12,12 @@ import { Backend } from '../packages/coordinator/src/backend.ts';
 import { RuntimeBundleVersion } from '../packages/coordinator/src/runtime-bundle-version.ts';
 import type { ConversationRuntimes } from '../packages/coordinator/src/conversation-runtimes.ts';
 import { CrossnodeError } from '../packages/contracts/src/index.ts';
-import { providerSubagentPolicyContext } from '../packages/agent-host/src/subagent-policy.ts';
 import { ManagedExtensions } from '../packages/coordinator/src/extensions.ts';
 
 const execution = { skip: process.platform !== 'win32', timeout: 30000 };
 const active = new Set(['accepted', 'preparing', 'running', 'cancelling']);
-// Separate exactly the generated policy and empty extension suffix. Preserve
-// the raw prompt for grant checks and every user message for replay checks.
+// This fixture has no assigned extensions. Remove exactly its generated suffix,
+// once and only at the end; preserve raw prompts and all input counts/order.
 const fixtureExtensionSuffix = ManagedExtensions.prototype.prompt(
   {
     schema_version: 1,
@@ -184,7 +183,7 @@ test('Rejected inbox and pre-publication failures preserve the last native conte
     assert.equal((await f.log()).filter(r=>r.type==='prompt').length,promptCount);
     const next = await f.send(chat.id,'inbox-next-'+mode,'continue after '+mode);
     const continued = await f.finished(next.turn.session_id);
-    assert.equal(continued.status,'succeeded',JSON.stringify({mode,error:continued.result?.error}));
+    assert.equal(continued.status,'succeeded');
     assert.equal(continued.native_session_id,prior.native_session_id);
     promptCount++;
   }
@@ -265,7 +264,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  currentInput=input.uuid;
  const content=input.message.content;
  const prompt=typeof content==='string'?content:content.filter(block=>block.type==='text').map(block=>block.text).join('');
- const extensionSuffix=${JSON.stringify(providerSubagentPolicyContext('claude','balanced') + fixtureExtensionSuffix)};
+ const extensionSuffix=${JSON.stringify(fixtureExtensionSuffix)};
  const userPrompt=prompt.endsWith(extensionSuffix)?prompt.slice(0,-extensionSuffix.length):prompt;
  log({type:'prompt',prompt,userPrompt,uuid:input.uuid,selectedModel,selectedEffort});
  emit({...input,session_id:nativeId});

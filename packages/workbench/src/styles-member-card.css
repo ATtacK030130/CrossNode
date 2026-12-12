@@ -320,11 +320,7 @@
   justify-content: space-between;
   color: var(--mc-ivory);
   text-shadow: 0 1px 6px rgb(0 0 0 / 0.55);
-  /* Pieces floating off the face rise only while the card is engaged. A standing translateZ under the
-     box's 1200px perspective scales them ~1.5% and the compositor resamples their text, which shows
-     as soft type at rest (most on small light-on-dark text). At rest (--engage 0) the transform is the
-     identity, so text is drawn 1:1; the tile, seal and back emblems in each theme follow the same rule. */
-  transform: translateZ(calc(var(--engage, 0) * 28px));
+  transform: translateZ(28px);
 }
 .mcard-hdr-brand {
   display: flex;
@@ -359,7 +355,7 @@
   color: var(--mc-slate);
   background: rgb(250 249 245 / 0.965);
   box-shadow: 0 1.4cqw 4.4cqw rgb(48 22 10 / 0.36), 0 0.3cqw 0.8cqw rgb(48 22 10 / 0.18), inset 0 0 0 1px rgb(255 255 255 / 0.6);
-  transform: translateZ(calc(var(--engage, 0) * 18px));
+  transform: translateZ(18px);
 }
 .mcard-panel::after {
   content: '';
@@ -475,7 +471,7 @@
     conic-gradient(from calc(var(--px, 0) * 220deg + var(--py, 0) * 110deg), #fbe3d6, #f8eeb8, #d9f0d3, #cfe6f6, #e2d6f8, #f8d2e3, #fbe3d6);
   padding: 0.9cqw;
   box-shadow: 0 1.6cqw 3.2cqw rgb(48 22 10 / 0.45), inset 0 0 0 1px rgb(255 255 255 / 0.7);
-  transform: translateZ(calc(var(--engage, 0) * 42px));
+  transform: translateZ(42px);
 }
 .mcard-seal svg {
   width: 8.6cqw;
@@ -563,7 +559,7 @@
   width: 40cqw;
   height: 40cqw;
   color: var(--mc-ivory);
-  transform: rotateY(180deg) translateZ(calc(var(--engage, 0) * 30px));
+  transform: rotateY(180deg) translateZ(30px);
   filter: drop-shadow(0 1.4cqw 2cqw rgb(90 26 6 / 0.35));
 }
 .mcard-back-spark svg {

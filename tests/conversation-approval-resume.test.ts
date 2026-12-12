@@ -9,9 +9,7 @@ import { fail } from '../packages/contracts/src/index.ts';
 async function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,status TEXT,native_session_id TEXT,runtime_directory TEXT,provider TEXT,request_json TEXT,result_json TEXT,updated_at TEXT,project_id TEXT DEFAULT 'project',node_id TEXT DEFAULT 'local',grant_id TEXT);
- CREATE TABLE operations(id TEXT,grant_id TEXT,status TEXT,tool TEXT,updated_at TEXT,created_at TEXT,result_json TEXT);
- CREATE TABLE file_changes(operation_id TEXT,status TEXT);
+  db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,status TEXT,native_session_id TEXT,runtime_directory TEXT,provider TEXT,request_json TEXT,result_json TEXT,updated_at TEXT);
  CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT,kind TEXT,payload_json TEXT,created_at TEXT);`);
   const old = new Date(Date.now() - 60000).toISOString(),
     decided = new Date(Date.now() - 30000).toISOString();
@@ -40,10 +38,8 @@ async function fixture(t: TestContext) {
   const host = {
     closed: false,
     maintenance: false,
-    config: { grants, command_profiles: [],node_id:'local',workspace:{root:process.cwd()} },
-    checkouts: {list:()=>[{checkout_id:'primary',code_root:process.cwd()}]},
+    config: { grants, command_profiles: [] },
     store: {
-      db,
       hasUnresolvedMutations: () => false,
       approvalOutcomes: (id: string) => outcomes.get(id) ?? [],
       revocationReason: (id: string) => reasons.get(id) ?? null,
@@ -65,7 +61,7 @@ async function fixture(t: TestContext) {
     abandonGrant: async () => {},
     launch: (input: any) => {
       launches.push(input);
-      db.prepare('INSERT INTO agent_sessions(id,key,status,native_session_id,runtime_directory,provider,request_json,result_json,updated_at,grant_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+      db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?,?,?,?,?)').run(
         input.id,
         input.idempotency_key,
         'succeeded',
@@ -75,7 +71,6 @@ async function fixture(t: TestContext) {
         JSON.stringify(input),
         '{}',
         old,
-        input.grant_id,
       );
       return sessions.get(input.id);
     },
@@ -157,8 +152,7 @@ test('single conversation approval after original turn ended creates one system 
   assert.equal(messages[0].approval_resume, false);
   assert.equal(messages[1].approval_resume, true);
   assert.equal(messages[1].approval_source_session_id, 'original');
-  assert.match(messages[1].text, /without repeating the same operation/);
-  assert.match(messages[1].text, /"operation_id":"op-original","approval_state":"approved"/);
+  assert.match(messages[1].text, /Do not submit the same operation again/);
   assert.equal(f.conversations.get('chat').title, originalTitle, 'legacy approval continuation must not replace the native title');
   f.reopen();
   await f.conversations.reconcileApprovals();
@@ -223,9 +217,7 @@ test('refusal after known failure reaches Agent once as a system decision', asyn
   f.status('failed');
   await f.conversations.reconcileApprovals();
   assert.equal(f.launches.length, 2);
-  assert.match(f.launches[1].prompt, /after the owner approval decision/);
-  assert.match(f.launches[1].prompt, /If an action was denied, adjust the approach/);
-  assert.match(f.launches[1].prompt, /"operation_id":"op-original","approval_state":"denied","operation_status":"denied"/);
+  assert.match(f.launches[1].prompt, /denial is the owner decision/);
 });
 test('newer owner message prevents an older approval from starting a competing turn', async (t) => {
   const f = await fixture(t);

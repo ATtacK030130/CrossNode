@@ -40,7 +40,7 @@
   white-space: pre-wrap;
 }
 .assistant-output-replies { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.assistant-output-replies .md { font-family: var(--reply-font, var(--serif)); }
+.assistant-output-replies .md { font-family: var(--serif); }
 .assistant-output-part { min-width: 0; }
 .assistant-output-label { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.5; margin-bottom: 5px; }
 .assistant-output-note { margin: 8px 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; }

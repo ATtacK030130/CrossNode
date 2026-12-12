@@ -941,7 +941,6 @@ export function SplitWorkspace({
               onNew={onNew}
               paneMode={isSplit ? 'split' : 'single'}
               isFocused={!isSplit || isFocused}
-              hiddenByMaximize={hiddenByMaximize}
               showProjectBadge={isSplit && distinctProjectCount > 1}
               paneActions={paneActions}
               sharedCallHost={isSplit ? sharedCallHost : null}

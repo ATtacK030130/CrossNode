@@ -2,16 +2,15 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import {randomBytes} from 'node:crypto';
-import {ControlFrameDecoder,writeControlFrame,controlProtocolVersion,singleTurnPayloadLimit,type ControlFrame} from './remote-control-protocol.ts';
+import {ControlFrameDecoder,writeControlFrame,controlProtocolVersion,type ControlFrame} from './remote-control-protocol.ts';
 import {RemoteControlRuntime,controlError,type ControlRuntimeRecord,type RuntimeStage} from './remote-control-runtime.ts';
 import {streamDurableRuntime} from './durable-runtime-observer.ts';
 import {verifyControlBundle} from './remote-control-bundles.ts';
 import {remoteControlPaths,ensureControlDirectory,currentControlIdentity,controlOwnerAlive,samePlatformPath} from './remote-control-identity.ts';
 import {sanitizeControlFailure,type ControlRuntimeCode,type ControlRuntimePhase} from './remote-control-diagnostic.ts';
-import type {RuntimeStopDiagnostic} from '../../contracts/src/runtime-stop-diagnostic.ts';
 export {controlEnvironmentHash,remoteControlPaths,ensureControlDirectory,currentControlIdentity,controlOwnerAlive} from './remote-control-identity.ts';
 
-export const controlCapabilities=['idle_retirement','request_idle_stop','start_bundle_verified','inspect','start','start_checked','verify_bundle','attach','revoke_endpoint','stage','stage_chunk_256k','publish_turn','commit','discard','request_stop','owner','write','remove','unsubscribe','bounded_request_window','isolated_runtime_scheduling','control_response_priority','diagnostics'] as const;
+export const controlCapabilities=['idle_retirement','request_idle_stop','start_bundle_verified','inspect','start','start_checked','verify_bundle','attach','revoke_endpoint','stage','stage_chunk_256k','commit','discard','request_stop','owner','write','remove','unsubscribe','bounded_request_window','isolated_runtime_scheduling','control_response_priority','diagnostics'] as const;
 const validId=(id:unknown):id is string=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(id);
 const failure=(error:unknown,phase?:ControlRuntimePhase)=>sanitizeControlFailure(error,phase);
 const diagnosticLimit=64;
@@ -22,7 +21,6 @@ export interface ControlServiceDiagnostic {
   method: string;
   phase: ControlRuntimePhase;
   code: ControlRuntimeCode;
-  diagnostic?:RuntimeStopDiagnostic;
   queue_ms?: number;
   server_ms?: number;
 }
@@ -56,7 +54,6 @@ const methodPhase=(method:string):ControlRuntimePhase=>{
     case 'attach':return 'attach';
     case 'unsubscribe':return 'unsubscribe';
     case 'stage':return 'stage';
-    case 'publish_turn':return 'publish_turn';
     case 'commit':return 'commit';
     case 'discard':return 'discard';
     case 'request_stop':return 'request_stop';
@@ -78,9 +75,9 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
   const lowWaterBacklog=Math.floor(maxBacklog/2);
   const epoch=randomBytes(16).toString('hex'),identity=currentControlIdentity(),connections=new Set<net.Socket>(),locks=new Map<string,object>();
   const diagnostics:ControlServiceDiagnostic[]=[];
-  const recordDiagnostic=(method:string,phase:ControlRuntimePhase,code:ControlRuntimeCode,timing?:{server_ms:number;queue_ms:number},diagnostic?:RuntimeStopDiagnostic)=>{
+  const recordDiagnostic=(method:string,phase:ControlRuntimePhase,code:ControlRuntimeCode,timing?:{server_ms:number;queue_ms:number})=>{
     const safeMethod=method==='hello'||(controlCapabilities as readonly string[]).includes(method)?method:'other';
-    diagnostics.push({at:new Date().toISOString(),method:safeMethod,phase,code,...(diagnostic?{diagnostic}:{}),...(timing?{queue_ms:timing.queue_ms,server_ms:timing.server_ms}:{})});
+    diagnostics.push({at:new Date().toISOString(),method:safeMethod,phase,code,...(timing?{queue_ms:timing.queue_ms,server_ms:timing.server_ms}:{})});
     if(diagnostics.length>diagnosticLimit)diagnostics.splice(0,diagnostics.length-diagnosticLimit);
   };
   let lastActive=Date.now(),closing=false;
@@ -96,7 +93,6 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
     const stageRequestLanes=new Map<string,string>(),stageIdLanes=new Map<string,string>();
     const subscriptions=new Map<string,AbortController>(),lastCommands=new Map<string,string>();
     const connection={},pendingMethods=new Set<string>();
-    const publishing=new Set<string>();
     const lanes=new Map<string,Promise<void>>(),floatingTasks=new Set<Promise<void>>();
     let ended=false,pendingFrames=0,paused=false,heavyActive=0;
     const heavyWaiters:Array<()=>void>=[];
@@ -195,7 +191,7 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
     const response=(id:string,result:unknown)=>{const timing=takeTiming(id);return sendResponse({type:'response',id,ok:true,result,...(timing?{timing}:{})});};
     const reject=(id:string,error:unknown,phase:ControlRuntimePhase='validation',method='other')=>{
       const timing=takeTiming(id),sanitized=failure(error,phase);
-      recordDiagnostic(method,phase,sanitized.code,timing,sanitized.diagnostic);
+      recordDiagnostic(method,phase,sanitized.code,timing);
       return sendResponse({type:'response',id,ok:false,error:sanitized,...(timing?{timing}:{})}).catch(()=>{});
     };
     const releaseStage=(stage:RuntimeStage,drainPendingStream=false)=>{
@@ -222,8 +218,8 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
       // after that acknowledgment even if this connection disappears meanwhile.
     };
     socket.on('error',cleanup);socket.once('close',cleanup);
-    const locked=async<T>(record:ControlRuntimeRecord,work:()=>Promise<T>|T,create=true)=>{
-      const directory=runtime.directory(record,create);if(locks.has(directory))throw controlError('BUSY');locks.set(directory,connection);
+    const locked=async<T>(record:ControlRuntimeRecord,work:()=>Promise<T>|T)=>{
+      const directory=runtime.directory(record,true);if(locks.has(directory))throw controlError('BUSY');locks.set(directory,connection);
       try{return await work();}finally{if(locks.get(directory)===connection)locks.delete(directory);}
     };
     async function handleFrame({meta,payload}:ControlFrame){
@@ -264,7 +260,7 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
       let deferredCompletion=false;
       const phase=methodPhase(method);
       try{
-        if(method!=='write'&&method!=='publish_turn'&&payload.length)throw controlError('INVALID_REQUEST');
+        if(method!=='write'&&payload.length)throw controlError('INVALID_REQUEST');
         if(method==='hello'){await response(id,{protocol:controlProtocolVersion,root:options.root,version:options.version,binding:options.binding,epoch,...identity,capabilities:controlCapabilities});return;}
         if(method==='diagnostics'){
           await response(id,{epoch,version:options.version,connections:connections.size,locks:locks.size,active_requests:activeRequests.size,completed_window:completedRequestWindow,max_concurrent_ops:maxConcurrentOps,recent_errors:[...diagnostics]});
@@ -295,41 +291,6 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
           }).catch(()=>{}).finally(()=>{if(subscriptions.get(params.subscription)===abort)subscriptions.delete(params.subscription);});return;
         }
         if(method==='unsubscribe'){subscriptions.get(params.subscription)?.abort();subscriptions.delete(params.subscription);await response(id,{detached:true});return;}
-        if(method==='publish_turn'){
-          // The caller has already authorized publication. Keep this stage private
-          // to this task so socket cleanup cannot race an outstanding flush.
-          const files = params.files;
-          if (!Array.isArray(files) || files.length !== 4 || payload.length > singleTurnPayloadLimit ||
-              files.some(file => !Number.isSafeInteger(file?.size) || file.size < 0 || file.size > singleTurnPayloadLimit) ||
-              files.reduce((sum, file) => sum + file.size, 0) !== payload.length)
-            throw controlError('INVALID_REQUEST');
-          const committed = await locked(params.record,async()=>{
-            const stage = runtime.stage(params.record,files,id);
-            const lane = runtimeLaneKey(params.record);
-            publishing.add(lane);
-            try {
-              let offset = 0;
-              for (const [index, file] of files.entries()) {
-                runtime.chunk(stage,index,0,payload.subarray(offset, offset + file.size));
-                offset += file.size;
-              }
-              await runtime.finishStageAsync(stage);
-              if (files[0].name !== stage.commandId+'.token') throw controlError('INVALID_REQUEST');
-              // A complete, admitted request survives the loss of its reply
-              // channel. Only an explicit stop or failed owner check cancels it.
-              // commit rechecks the owner, stop marker, inbox and prior receipt.
-              // The command rename is last. No negative ACK after this point.
-              const result = runtime.commit(stage);
-              lastCommands.set(stage.directory,stage.commandId!);
-              return result;
-            } catch (error) {
-              runtime.discard(stage);
-              throw error;
-            } finally { publishing.delete(lane); }
-          },false);
-          await response(id,committed).catch(()=>socket.destroy());
-          return;
-        }
         if(method==='stage'){
           const directory=runtime.directory(params.record);if(locks.has(directory)||stages.size>=16)throw controlError('BUSY');
           const stage=runtime.stage(params.record,params.files,id);locks.set(directory,stage);stages.set(stage.id,stage);stageRequests.set(id,stage);
@@ -415,7 +376,7 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
           launchFloating(async()=>{await withHeavySlot(()=>handle(frame,queuedAt));});
           continue;
         }
-        if(meta.type==='request'&&(meta.method==='start'||meta.method==='start_checked'||meta.method==='publish_turn')){
+        if(meta.type==='request'&&(meta.method==='start'||meta.method==='start_checked')){
           const laneKey=runtimeLaneKey(meta.params?.record);
           enqueueLane(laneKey,async()=>{await withHeavySlot(()=>handle(frame,queuedAt));});
           continue;
@@ -434,11 +395,7 @@ export async function startRemoteControlService(options:RemoteControlServiceOpti
           continue;
         }
         const laneKey=meta.type==='request'?runtimeLaneKey(meta.params?.record):'control';
-        // A stop received during fsync must be visible to the final lease
-        // check, even when it arrived over the same proxy. requestStop itself
-        // validates the exact bootstrap before atomically writing the marker.
-        const fence = meta.type==='request' && meta.method==='request_stop' && publishing.has(laneKey);
-        enqueueLane(fence ? 'stop:'+laneKey : laneKey,()=>handle(frame,queuedAt));
+        enqueueLane(laneKey,()=>handle(frame,queuedAt));
       }
     });
     socket.once('end',()=>{

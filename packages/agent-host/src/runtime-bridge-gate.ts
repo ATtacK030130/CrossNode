@@ -22,9 +22,6 @@ interface Epoch {
   mode?: 'default'|'plan';
   disableTools?: boolean;
   catalogAllowed:boolean;
-  catalogKey?: string;
-  catalogUnchanged?: boolean;
-  scope?: NonNullable<ReturnType<typeof parseToolScope>>;
   catalog?:Promise<ExtensionCatalog>;
   controller: AbortController;
   bridge: BridgeClient;
@@ -55,11 +52,9 @@ export class RuntimeBridgeGate {
   private advertisedTools:ExtensionToolAlias[]=[];
   private advertisedBuiltinTools:ToolName[]|undefined;
   private advertisedActive = false;
-  private advertisedKey?: string;
   private advertisedSignature: string | undefined;
   private catalogClientSeen = false;
   private catalogServedGeneration = 0;
-  private catalogServedAt = 0;
   private catalogWaiters = new Set<() => void>();
   private readonly secret: string;
   private readonly server: ReturnType<typeof createServer>;
@@ -98,11 +93,7 @@ export class RuntimeBridgeGate {
     if (!path.isAbsolute(directory) || !path.isAbsolute(mcpConfig))
       fail('INVALID_CONFIG', 'Runtime bridge paths must be absolute.');
     const mcp = JSON.parse(await fs.readFile(mcpConfig, 'utf8'));
-    return this.openTemplate(directory,mcp?.mcpServers?.crossnode);
-  }
-
-  static async openTemplate(directory:string,entry:{command:string;args:string[];env?:Record<string,string>}):Promise<RuntimeBridgeGate>{
-    if (!path.isAbsolute(directory)) fail('INVALID_CONFIG','Runtime bridge path must be absolute.');
+    const entry = mcp?.mcpServers?.crossnode;
     if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args))
       fail('INVALID_CONFIG', 'The runtime requires its scoped Crossnode MCP configuration.');
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -166,8 +157,7 @@ export class RuntimeBridgeGate {
 
   /** Freeze capability bytes before admitting this turn. A durable runtime may
    * rebind only the endpoint file while retaining that same original grant. */
-  async activate(mcpConfig: string, signal: AbortSignal, policy: {mode?: 'default'|'plan'; disableTools?:boolean; notifyCatalog?: boolean;
-    catalogHint?: {scope?:unknown;key:string};
+  async activate(mcpConfig: string, signal: AbortSignal, policy: {mode?: 'default'|'plan'; disableTools?:boolean;
     onImageTransfer?: (activity: ImageTransferActivity) => void} = {}): Promise<BridgeClient> {
     if (this.closed || this.active || this.activating || this.unsolicitedCall)
       fail('BUSY', 'This runtime bridge already belongs to a turn or is closed.');
@@ -198,12 +188,7 @@ export class RuntimeBridgeGate {
       });
       const bridge = new BridgeClient({ ...(durable ? {endpoint_file: source.config.endpoint_file} : {endpoint}),
         token_file: tokenFile }, {durable, onProgress: progress.update});
-      const hint = policy.catalogHint;
-      const scope = hint && /^sha256:[a-f0-9]{64}$/.test(hint.key) ? parseToolScope(hint.scope) : null;
-      const catalogKey = scope && !policy.disableTools
-        ? JSON.stringify([hint!.key, scope, policy.mode ?? 'default']) : undefined;
       const epoch: Epoch = {
-        scope: scope ?? undefined, catalogKey,
         generation,
         mode: policy.mode,
         disableTools: policy.disableTools,
@@ -232,20 +217,7 @@ export class RuntimeBridgeGate {
         }
       };
       this.active = epoch;
-      if (policy.notifyCatalog !== false) {
-        // Reuse definitions only after a client actually received this exact
-        // catalog. Each invocation still resolves its alias in the new epoch.
-        if (this.catalogClientSeen && this.advertisedActive && catalogKey && catalogKey === this.advertisedKey) {
-          const tools = this.advertisedTools;
-          epoch.catalog = Promise.resolve({tools,byName:new Map(tools.map(item=>[item.definition.name,item])),
-            allowedBuiltinTools:this.advertisedBuiltinTools});
-          epoch.catalogUnchanged = true;
-        } else {
-          this.advertisedKey = undefined;
-          if (this.catalogClientSeen && !epoch.disableTools) void this.catalog(epoch).catch(() => {});
-          await fs.writeFile(this.catalogSignalFile,String(generation),{mode:0o600}).catch(()=>{});
-        }
-      }
+      await fs.writeFile(this.catalogSignalFile,String(generation),{mode:0o600}).catch(()=>{});
       return bridge;
     } catch (error) {
       if (tokenFile) await fs.unlink(tokenFile).catch(() => {});
@@ -287,10 +259,8 @@ export class RuntimeBridgeGate {
     const epoch = this.active;
     if (!epoch || epoch.controller.signal.aborted || epoch.disableTools) return 'inactive';
     if (!this.catalogClientSeen) return 'no_client';
-    options.signal?.throwIfAborted();
-    if (epoch.catalogUnchanged) return 'unchanged';
     const settle = async () => {
-      const ms = (options.settleMs ?? 20) - (performance.now() - this.catalogServedAt);
+      const ms = options.settleMs ?? 20;
       if (ms <= 0 || options.signal?.aborted || epoch.controller.signal.aborted) return;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, ms);
@@ -385,12 +355,10 @@ export class RuntimeBridgeGate {
   private catalog(epoch:Epoch):Promise<ExtensionCatalog> {
     if(epoch.disableTools)return Promise.resolve({tools:[],byName:new Map(),allowedBuiltinTools:[]});
     if(!epoch.catalog){
-      const extensionsPending=epoch.catalogAllowed && epoch.scope?.has_mcp_extensions !== false
+      const extensionsPending=epoch.catalogAllowed
         ? readExtensionTools(args=>epoch.bridge.call('extensions_list',args,{signal:epoch.controller.signal}))
         : Promise.resolve<ExtensionToolAlias[]>([]);
-      const scopePending=epoch.scope
-        ? Promise.resolve(filterAgentToolNames(epoch.scope,{mode:epoch.mode,disableTools:epoch.disableTools}))
-        : epoch.bridge.call('workspace_info',{},{signal:epoch.controller.signal})
+      const scopePending=epoch.bridge.call('workspace_info',{},{signal:epoch.controller.signal})
         .then(result=>{
           const data=(result as {data?:{tool_scope?:unknown}} | null)?.data;
           const scope=parseToolScope(data?.tool_scope);
@@ -423,9 +391,6 @@ export class RuntimeBridgeGate {
       const epoch=this.active;
       // Discovery is harmless when parked; it cannot poison a future turn.
       if(!epoch||epoch.controller.signal.aborted){
-        // Some clients intentionally display no tools while parked.
-        this.advertisedActive=false;
-        this.advertisedKey=undefined;
         response.end(JSON.stringify({ok:true,result:{generation:this.generation,active:false,tools:this.advertisedTools.map(item=>item.definition),
           ...(this.advertisedBuiltinTools!==undefined?{allowed_builtin_tools:this.advertisedBuiltinTools}:{})}}));
         return;
@@ -434,17 +399,14 @@ export class RuntimeBridgeGate {
         const resolved=await this.catalog(epoch);
         const {tools,allowedBuiltinTools}=resolved;
         if(this.active!==epoch||epoch.controller.signal.aborted)fail('GRANT_REVOKED','Tool discovery belongs to an ended turn.');
+        this.advertisedTools=tools;
+        this.advertisedBuiltinTools=allowedBuiltinTools;
+        this.advertisedActive=true;
+        this.advertisedSignature=this.catalogSignature(resolved);
         response.end(JSON.stringify({ok:true,result:{generation:epoch.generation,active:true,tools:tools.map(item=>item.definition),
           ...(allowedBuiltinTools!==undefined?{allowed_builtin_tools:allowedBuiltinTools}:{})}}),()=>{
-            if(this.active!==epoch || epoch.controller.signal.aborted || !response.writableFinished) return;
-            this.advertisedTools=tools;
-            this.advertisedBuiltinTools=allowedBuiltinTools;
-            this.advertisedActive=true;
-            this.advertisedSignature=this.catalogSignature(resolved);
-            this.advertisedKey=epoch.catalogKey;
             if(this.catalogServedGeneration<epoch.generation){
               this.catalogServedGeneration=epoch.generation;
-              this.catalogServedAt = performance.now();
               this.notifyCatalogWaiters();
             }
           });

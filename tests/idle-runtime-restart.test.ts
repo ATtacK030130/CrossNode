@@ -26,7 +26,7 @@ function catalogue(t: TestContext) {
       native_session_id,created_at,updated_at,runtime_directory,node_runtime_hash,agent_profile_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, 'project', 'remote', 'grant-' + id, 'claude', 'key-' + id, 'hash-' + id,
         JSON.stringify({ prompt: 'Do not replay this accepted message' }), 'running', 'native-original', at, at,
-        '/owned/runtime', hash, JSON.stringify({ profile_id: 'profile', runtime_hash: 'saved' }));
+        '/owned/runtime', hash, JSON.stringify({ profile_id: 'profile' }));
     db.prepare('INSERT INTO conversation_turns(id,conversation_id,kind,grant_id,context_reset,status,context_json) VALUES(?,?,?,?,?,?,?)')
       .run(id, 'chat', options.kind ?? 'message', 'grant-' + id, 0, 'running', '{}');
     const record: SessionDurableTurn = { session_id: id, conversation_id: 'chat', project_id: 'project', node_id: 'remote',
@@ -45,97 +45,9 @@ function catalogue(t: TestContext) {
   } };
 }
 
-test('selection shares one exact saved-owner check and does not send or stop live work',async t=>{
-  const f=catalogue(t);
-  const rt=f.sessions.conversationRuntimes as any;
-  let count=0;
-  let complete!:(answer:{stopped:boolean})=>void;
-  rt.verifyRemoteStop=async(input:any)=>{
-    count++;assert.equal(input.expected_lease_sha256,f.record.lease_sha256);
-    return new Promise(resolve=>{complete=resolve});
-  };
-  rt.retireDurableOwner=()=>assert.fail('selection cannot retire an active native process');
-  const check=()=>f.sessions.prepareHistoryDirectory('chat','project','remote','previous');
-  const a=check(),b=check();
-  assert.equal(count,1);
-  complete({stopped:false});
-  assert.deepEqual(await Promise.all([a,b]),[false,false]);
-  assert.ok(f.lookup());
-  const stopped=check();
-  complete({stopped:true});
-  assert.equal(await stopped,true);
-  assert.equal(f.lookup(),undefined);
-  assert.equal(await check(),true);
-  assert.equal(count,2);
-});
-test('foreground send never waits for an unresponsive history probe or accepts its late proof',async t=>{
-  const f=catalogue(t),rt=f.sessions.conversationRuntimes as any;
-  let complete!:()=>void,probe!:AbortSignal,admitted=false;
-  rt.verifyRemoteStop=(_input:unknown,signal:AbortSignal)=>{
-    probe=signal;
-    return new Promise(resolve=>{ complete=()=>resolve({stopped:true}); });
-  };
-  const checking=f.sessions.prepareHistoryDirectory('chat','project','remote','previous');
-  rt.runOwned=async()=>{admitted=true;assert.ok(f.lookup());};
-  const send=rt.run({conversationId:'chat',host:{config:{workspace:{id:'project'}}},
-    directory:'/owned/runtime',args:{provider:'claude',node_id:'remote'},signal:new AbortController().signal});
-  try {
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(probe.aborted,true);
-    assert.equal(admitted,true);
-  } finally { complete(); await send; }
-  assert.equal(await checking,false);
-  assert.equal(f.lookup()?.record.session_id,'previous');
-});
-
-test('foreground recovery joins an exact in-flight retirement and rejects a stale sweep snapshot', async t=>{
-  const f=catalogue(t),rt=f.sessions.conversationRuntimes as any;
-  let release!:()=>void, stops=0;
-  rt.retireDurableOwner=()=>{stops++;return new Promise<void>(resolve=>{release=resolve;});};
-  rt.verifyRemoteStop=()=>assert.fail('an ongoing retirement already owns the check');
-  const owner=f.lookup(),signal=new AbortController().signal;
-  const sweep=rt.retireSettledCandidate(owner,signal);
-  try{
-    assert.equal(await f.sessions.prepareHistoryDirectory('chat','project','remote','previous'),false);
-    assert.equal(await rt.retireSettledCandidate(owner,signal),false);
-    const send=rt.retireSavedRuntime({conversationId:'chat',args:{node_id:'remote'},
-      host:{config:{workspace:{id:'project'}}},directory:'/owned/runtime',signal});
-    release();await send;
-    assert.equal(await sweep,true);
-    assert.equal(f.lookup(),undefined);
-    assert.equal(await rt.retireSettledCandidate(owner,signal),false);
-    assert.equal(stops,1);
-  }finally {release();await sweep;}
-});
-
-test('late history check cannot release a replacement or a pending owner',async t=>{
-  const f=catalogue(t);const rt=f.sessions.conversationRuntimes as any;
-  let complete!:()=>void;
-  rt.verifyRemoteStop=()=>new Promise(resolve=>{complete=()=>resolve({stopped:true})});
-  const checking=f.sessions.prepareHistoryDirectory('chat','project','remote','previous');
-  f.add('new-owner',{lease:'e'.repeat(64),created_at:'2026-11-08T12:00:00.000Z'});
-  complete();assert.equal(await checking,false);
-  assert.equal(f.lookup()?.record.session_id,'new-owner');
-  f.add('pending',{lease:'f'.repeat(64),state:'pending',status:'running',created_at:'2026-11-08T13:00:00.000Z'});
-  await assert.rejects(f.sessions.prepareHistoryDirectory('chat','project','remote','previous'),{code:'RUNTIME_RECOVERY_PENDING'});
-});
-
-test('Claude restart prewarm accepts only an explicitly retired, successful, unchanged branch head',t=>{
-  const f=catalogue(t);
-  const profile={provider:'claude',node_id:'remote',profile_id:'profile',runtime_hash:'saved'};
-  const target=(changes={})=>f.sessions.claudeHistoryTarget('chat','project',{...profile,...changes} as any,'previous');
-  assert.equal(target(),undefined);
-  f.sessions.markDurableRuntimeRetired(f.record);
-  assert.deepEqual(target(),{source:'previous',native:'native-original',directory:'/owned/runtime'});
-  assert.equal(target({runtime_hash:'changed'}),undefined);
-  assert.equal(target({profile_id:'other'}),undefined);
-  f.add('replacement',{created_at:'2026-11-08T13:00:00.000Z'});
-  assert.throws(()=>target(),{code:'VERSION_CONFLICT'});
-});
-
 test('a settled resident owner survives Host restart as a cleanup candidate with its original identity and byte cursor', t => {
   const f = catalogue(t), next = f.restart(), candidate = f.lookup(next);
-  assert.deepEqual(candidate, { record: f.record, cursor: { seq: 41, offset: 8000 }, provider: 'claude', nativeSessionId: 'native-original' });
+  assert.deepEqual(candidate, { record: f.record, cursor: { seq: 41, offset: 8000 }, provider: 'claude' });
   assert.deepEqual(next.pendingDurableTurns(), [], 'idle ownership is separate from unfinished model work');
   assert.equal(next.live.size, 0);
 });
@@ -194,18 +106,18 @@ test('a changed node identity cannot authorize retirement of its earlier residen
   assert.throws(() => f.lookup(), { code: 'NODE_CONFIG_CHANGED' });
 });
 
-async function dispatch(t: TestContext, provider: 'claude' | 'codex' = 'claude') {
+async function dispatch(t: TestContext) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-idle-restart-'));
   await fs.mkdir(path.join(directory, 'capabilities'));
   await fs.writeFile(path.join(directory, 'capabilities', 'grant.token'), 'a'.repeat(64));
-  const config = { remote_platform: 'linux', remote_root: '/owned', username: 'dev' };
-  const pool = new ConversationRuntimes({ config: () => config, live: new Map([['remote', {}]]) } as unknown as Nodes), internal = pool as any;
+  const config = { remote_platform: 'linux', remote_root: '/owned' };
+  const pool = new ConversationRuntimes({ config: () => config } as unknown as Nodes), internal = pool as any;
   internal.bundles = { identity: async () => 'fixture-bundle' };
   const order: string[] = [], submitted: any[] = [];
   const record = { session_id: 'previous', conversation_id: 'chat', project_id: 'project', node_id: 'remote',
     node_runtime_hash: nodeRuntimeHash(config as any), runtime_directory: '/owned/runtime', native_session_id: 'native-original',
     lease_sha256: 'f'.repeat(64), runner: '/owned/old-worker.mjs', mcpScript: '/owned/old-mcp.mjs', created_at: '2026-11-08T09:42:00.000Z' };
-  const candidate = { record, cursor: { seq: 41, offset: 8000 }, provider };
+  const candidate = { record, cursor: { seq: 41, offset: 8000 }, provider: 'claude' };
   pool.retainedDurableRuntime = (conversation, node, runtime) => {
     assert.deepEqual([conversation, node, runtime], ['chat', 'remote', '/owned/runtime']); order.push('lookup'); return candidate;
   };
@@ -217,9 +129,9 @@ async function dispatch(t: TestContext, provider: 'claude' | 'codex' = 'claude')
     if (retirementError) throw retirementError;
   };
   internal.start = async (entry: any) => {
-    order.push(entry.prewarm ? 'prewarm' : 'launch'); const receive = internal.receiver(entry); entry.readyResolve();
+    order.push('launch'); const receive = internal.receiver(entry); entry.readyResolve();
     return { endpoint: 'http://127.0.0.1:1234', mcpCommand: '/usr/bin/node', mcpScript: '/owned/new-mcp',
-      verifiesStop: true, remove: async () => {}, close: async () => { order.push('close'); },
+      remove: async () => {}, close: async () => { order.push('close'); },
       prepareTurn: async (_files: any, command: any, prepared: () => void, publish: () => void) => {
         prepared(); publish(); submitted.push(JSON.parse(command.bytes)); order.push('publish');
         const id = entry.active.id;
@@ -237,12 +149,9 @@ async function dispatch(t: TestContext, provider: 'claude' | 'codex' = 'claude')
   pool.onCompactJobRegistered = () => {};
   let profileHash = 'profile';
   const host = { config: { state_dir: directory, workspace: { id: 'project' } }, shutdownHooks: new Set() };
-  const profile = () => ({ provider, node_id: 'remote', runtime_hash: profileHash, runtime: {}, executable: '/fixture/cli' });
-  const prewarm = () => pool.prepareFreshConversation({ conversationId: 'chat', mode: 'resume',
-    host: host as any, profile: profile() as any, valid: () => true });
   const send = (id: string, compact = false) => pool.run({ conversationId: 'chat',
-    args: { id, node_id: 'remote', provider, grant_id: 'grant', ...(compact ? { control: 'compact' } : {}) },
-    host, profile: profile(),
+    args: { id, node_id: 'remote', provider: 'claude', grant_id: 'grant', ...(compact ? { control: 'compact' } : {}) },
+    host, profile: { provider: 'claude', runtime_hash: profileHash, runtime: {}, executable: '/fixture/cli' },
     directory: '/owned/runtime', resume: 'native-original', prompt: 'Only the new user message', images: [],
     signal: new AbortController().signal, confirmedStop: () => false, onDispatch: () => {}, collect: () => {},
   } as any);
@@ -250,7 +159,7 @@ async function dispatch(t: TestContext, provider: 'claude' | 'codex' = 'claude')
     await pool.close(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
     assert.ok(path.basename(directory).startsWith('crossnode-idle-restart-')); await fs.rm(directory, { recursive: true });
   });
-  return { send, prewarm, order, submitted, changeProfile: () => { profileHash = 'updated-profile'; },
+  return { send, order, submitted, changeProfile: () => { profileHash = 'updated-profile'; },
     failRetirement: () => { retirementError = new CrossnodeError('RUNTIME_RECOVERY_PENDING', 'Owned stop is not yet confirmed'); } };
 }
 
@@ -261,23 +170,6 @@ test('after restart a new message retires the saved idle owner before launch and
   assert.equal(f.submitted[0].input.resume, 'native-original'); assert.equal(f.submitted[0].input.prompt, 'Only the new user message');
   await f.send('next-message');
   assert.deepEqual(f.order, ['lookup', 'retire', 'launch', 'publish', 'publish'], 'ordinary hot reuse does not retire its current worker');
-});
-
-test('closing a resume spare does not retire the saved worker in another directory', async t => {
-  const f = await dispatch(t, 'codex');
-  await f.prewarm();
-  await f.send('resume-once');
-  assert.deepEqual(f.order, ['prewarm', 'close', 'lookup', 'retire', 'launch', 'publish']);
-  assert.deepEqual(f.submitted.map(command => command.input.resume), ['native-original']);
-});
-
-test('an unconfirmed saved worker blocks resume even after a spare closed successfully', async t => {
-  const f = await dispatch(t, 'codex');
-  await f.prewarm();
-  f.failRetirement();
-  await assert.rejects(f.send('blocked'), { code: 'RUNTIME_RECOVERY_PENDING' });
-  assert.deepEqual(f.order, ['prewarm', 'close', 'lookup', 'retire']);
-  assert.deepEqual(f.submitted, []);
 });
 
 test('a compact after restart retires the saved idle CLI before opening the same native history', async t => {

@@ -289,11 +289,6 @@ test(
     assert.equal(page2.data.turns[0].turn_id, t1.turn.id);
     assert.ok(page2.data.turns[0].user_text.includes('KEYWORD_ALPHA'));
 
-    // The host's own reply is done, but call-1 is still gated: the sidebar must see it as working.
-    const hostWhileCalling = (await f.call('conversations.list', { project_id: f.fixture.config.workspace.id }))
-      .find((c: any) => c.id === f.chat.id);
-    assert.ok((hostWhileCalling.call_activity?.working_calls ?? 0) >= 1);
-
     const filtered = (
       await f.host.invoke(g1.token, {
         protocol_version: '0.1',
@@ -318,7 +313,6 @@ test(
       visibleChats.map((c: any) => c.id),
       [f.chat.id],
     );
-    assert.equal(visibleChats[0].call_activity, null);
     const unread = await f.call('conversations.unread_counts', {});
     const projectUnread = unread.find(
       (entry: any) => entry.project_id === f.fixture.config.workspace.id,

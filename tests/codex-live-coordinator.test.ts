@@ -7,7 +7,7 @@ import {ConversationRuntimes} from '../packages/coordinator/src/conversation-run
 import {agentProfileSchema} from '../packages/agent-host/src/profile.ts';
 import {previewAgentProfile,codexLiveRuntimeHash,claudeLiveRuntimeHash} from '../packages/coordinator/src/agent-runtime.ts';
 import {hash} from '../packages/p0-host/src/hash.ts';
-async function fixture(t:TestContext,notice?:Record<string,any>){
+async function fixture(t:TestContext){
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-codex-hot-pool-'));await fs.mkdir(path.join(dir,'capabilities'));
  const node={id:'remote',remote_platform:'linux',remote_root:'/owned',username:'root',execution_user:'dev',host:'fixture',port:22};
  const nodes={config:()=>node} as any;const pool=new ConversationRuntimes(nodes),internal=pool as any;
@@ -19,7 +19,6 @@ async function fixture(t:TestContext,notice?:Record<string,any>){
    prepareTurn:async(_files:any,command:any,prepare:()=>void,publish:()=>void)=>{prepare();publish();const value=JSON.parse(command.bytes);commands.push(value);const native=value.input.fork?'fork-child':value.input.resume??'thread-root';
     const frames=[{type:'crossnode.runtime.accepted',id:value.id},
      {type:'crossnode.runtime.event',id:value.id,event:{method:'crossnode/promptAnchor',params:{provider:'codex',native_session_id:native,turn_id:'native-'+value.id,prompt_sha256:hash(value.input.prompt)}}},
-     ...(notice?[{type:'crossnode.runtime.event',id:value.id,event:notice}]:[]),
      {type:'crossnode.runtime.event',id:value.id,event:{method:'turn/completed',params:{threadId:native,turn:{id:invalid?'foreign-turn':'native-'+value.id,status:'completed'}}}},
      {type:'crossnode.runtime.done',id:value.id,status:'completed',reusable:true,model_started:true}];
     for(const frame of frames)receive('stdout',Buffer.from(JSON.stringify(frame)+'\n'));
@@ -30,27 +29,6 @@ async function fixture(t:TestContext,notice?:Record<string,any>){
  t.after(async()=>{await pool.close();assert.equal(path.dirname(await fs.realpath(dir)),await fs.realpath(os.tmpdir()));await fs.rm(dir,{recursive:true});});
  return{pool,entries,commands,profile,send,dispatches,invalid:()=>invalid=true,get closes(){return closes;}};
 }
-test('only completed parent HTTPS fallback evidence influences remote retention',async t=>{
- const params={threadId:'thread-root',message:'Falling back from WebSockets to HTTPS transport. test'};
- for(const [i,notice] of [{method:'warning',params},{method:'warning',params:{...params,threadId:'child'}},
-    {method:'warning',params,crossnode:{replay:true}},{method:'warning',params,agent_id:'child'},
-    {method:'warning',params:{...params,turnId:'foreign'}},{method:'warning',params}].entries()){
-   const f=await fixture(t,notice);
-   let seen=0;
-   f.pool.onCodexFallback=(id,node,binding,revision)=>{
-     assert.equal(id,'agent');assert.equal(node,'remote');assert.ok(binding);assert.equal(revision,1);seen++;return true;
-   };
-   if(i===5)f.invalid();
-   await f.send('input');
-   assert.equal(seen,i===0?1:0);
-   if(!i){
-     const pool=f.pool as any,entry=f.entries[0];
-     assert.equal(pool.retention(entry,Date.now()),1.5);
-     assert.equal(pool.retention(entry,Date.now()+601000),1);
-   }
- }
-});
-
 test('Codex inference identity removes only model/effort and reuses confirmed thread with fresh turn authority',async t=>{
  const f=await fixture(t);assert.equal(codexLiveRuntimeHash(f.profile('a','high')),codexLiveRuntimeHash(f.profile('b','low')));assert.equal(claudeLiveRuntimeHash(f.profile()),undefined);
  assert.notEqual(codexLiveRuntimeHash(f.profile()),codexLiveRuntimeHash(f.profile('a','high',{web_search:'live'})));

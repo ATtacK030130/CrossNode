@@ -627,33 +627,6 @@
   background: color-mix(in srgb, var(--paper-2) 60%, var(--paper));
 }
 
-.codex-network-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-.codex-network-row .menu-trigger.agents-spec-trigger {
-  width: min(100%, 218px);
-}
-.codex-network-results {
-  display: grid;
-  grid-template-columns: max-content auto 1fr;
-  gap: 6px 16px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.codex-network-probe { display: contents; }
-.codex-network-probe [data-ok="true"] { color: var(--ok-ink, var(--ink)); }
-.codex-network-probe [data-ok="false"] { color: var(--persimmon-ink, var(--persimmon)); }
-.codex-network { container-type: inline-size; }
-@container (max-width: 340px) {
-  .codex-network-results { grid-template-columns: auto 1fr; }
-  .codex-network-probe strong { grid-column: 1 / -1; }
-}
-
 .agents-defaults-head {
   display: flex;
   flex-wrap: wrap;

@@ -77,10 +77,7 @@ export function AgentLoaderEditor({
   onClose: () => void;
   /** `created` is set only when a brand-new profile was registered (not on edits or reuse). */
   onDone: (id: string, created?: Profile) => void;
-  renderAdvanced: (
-    animation: AgentAnimationDraft,
-    initial: Params<"agent_profiles.load">["profile"] | null,
-  ) => ReactNode;
+  renderAdvanced: (animation: AgentAnimationDraft) => ReactNode;
   knownProfiles?: readonly Profile[];
 }) {
   useLocale();
@@ -307,16 +304,7 @@ export function AgentLoaderEditor({
       )
       .then((result) => { if (result) { window.dispatchEvent(new Event('crossnode:animations-changed')); onDone(result.id, profile ? undefined : result); } });
   };
-  if (advanced) {
-    const initial = !profile && provider === "dsh"
-      ? {
-          ...(loaded?.profile ?? connectionProfile(null, provider, nodeId)),
-          id: agentId,
-          name: name.trim() || providerLabel[provider],
-        }
-      : null;
-    return <>{renderAdvanced(animation, initial)}</>;
-  }
+  if (advanced) return <>{renderAdvanced(animation)}</>;
   const testProfile = loaded
     ? {
         ...loaded.profile,

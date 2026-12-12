@@ -1079,42 +1079,49 @@ export function buildSelfHandoffPack(input: SwarmSelfHandoffInput): SwarmSelfHan
 
 /**
  * Clean XML block injected for the Coordinator (`depth = 0`) listing all active
- * user-authorized cross-vendor slots.
+ * user-authorized cross-vendor slots (`remaining_instances > 0`).
  */
 export function formatAuthorizedSlotsXml(
   slots: readonly SwarmAuthorizedSlotRecord[],
   currentEpoch?: number,
 ): string {
-  const activeSlots = slots.filter((slot) => slot.max_instances > 0);
-  const isNewlyAuthorized = (slot: SwarmAuthorizedSlotRecord) =>
-    currentEpoch !== undefined && currentEpoch > 1 && slot.epoch === currentEpoch;
+  const activeSlots = slots
+    .map((slot) => ({
+      slot,
+      remaining: Math.max(0, slot.max_instances - slot.spawned_count),
+      newlyAuthorized:
+        typeof currentEpoch === 'number' && currentEpoch > 1 && slot.epoch === currentEpoch,
+    }))
+    .filter((entry) => entry.remaining > 0);
 
   if (activeSlots.length === 0) {
     return '';
   }
 
+  const hasNewlyAuthorized = activeSlots.some((entry) => entry.newlyAuthorized);
   const lines: string[] = [
     `<swarm_authorized_slots count="${activeSlots.length}">`,
-    '  <guidance>Reuse authorized_slot_id in swarm_spawn for cross-vendor workers in this Swarm; model and reasoning_effort are locked.</guidance>',
+    '  <guidance>Pass authorized_slot_id in swarm_spawn for cross-vendor workers; each slot&apos;s model and reasoning_effort are locked.</guidance>',
   ];
-  if (activeSlots.some(isNewlyAuthorized)) {
+  if (hasNewlyAuthorized) {
     lines.push(
-      '  <note>The user just authorized or updated the slot(s) marked newly_authorized=&quot;true&quot; in this turn (with locked model and reasoning_effort). Call swarm_spawn with their exact authorized_slot_id as requested.</note>',
+      '  <note>Use newly_authorized=&quot;true&quot; slot(s) via swarm_spawn with their exact authorized_slot_id.</note>',
     );
   }
 
-  for (const slot of activeSlots) {
+  for (const { slot, remaining, newlyAuthorized } of activeSlots) {
     const attrs = [
       `slot_id="${escapeXmlAttr(slot.slot_id)}"`,
       `provider="${escapeXmlAttr(slot.provider)}"`,
       `node_id="${escapeXmlAttr(slot.node_id)}"`,
       `model="${escapeXmlAttr(formatModelLabel(slot.model))}"`,
-      ...(slot.model_provider ? [`model_provider="${escapeXmlAttr(slot.model_provider)}"`] : []),
       `reasoning_effort="${escapeXmlAttr(formatModelLabel(slot.reasoning_effort))}"`,
+      `remaining_instances="${remaining}"`,
+      `max_instances="${slot.max_instances}"`,
       `spawned_count="${slot.spawned_count}"`,
       `display_label="${escapeXmlAttr(slot.display_label)}"`,
     ];
-    if (isNewlyAuthorized(slot)) {
+    if (newlyAuthorized) {
       attrs.push('newly_authorized="true"');
     }
     lines.push(`  <slot ${attrs.join(' ')} />`);

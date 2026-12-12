@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import {compressedReader, readerBootstrap, missing, unavailable} from './remote-reader-cache.ts';
+import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import type { ClientChannel } from 'ssh2';
 import { emptyModelCatalog, modelCatalogSchema } from '../../agent-host/src/model-catalog.ts';
 import { readRemoteBundleText } from '../../platform/src/protected-runtime.ts';
@@ -9,8 +9,59 @@ import type { CatalogProfile, ModelCatalog } from '../../agent-host/src/model-ca
 import type { Nodes } from './nodes.ts';
 import { execRemoteNodeChannel, WINDOWS_LOGON_EXEC_FAILED_EXIT } from './windows-logon-exec.ts';
 
+const missing = 'CROSSNODE_MODEL_READER_MISSING';
+const unavailable = 'CROSSNODE_MODEL_CACHE_UNAVAILABLE';
 const logonFallback = 'CROSSNODE_WINDOWS_LOGON_FALLBACK';
 type Reply = ModelCatalog | { cache_status: typeof missing | typeof unavailable | typeof logonFallback };
+
+/** The executable cache contains only the reviewed reader bundle, never credentials or profiles. */
+function bootstrap(digest: string, bundle?: string) {
+  const compressed = bundle === undefined ? undefined : brotliCompressSync(Buffer.from(bundle), {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 },
+  }).toString('base64');
+  return `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { brotliDecompressSync } from 'node:zlib';
+const expected = ${JSON.stringify(digest)};
+const directory = path.join(os.homedir(), '.crossnode-model-readers');
+const filename = path.join(directory, expected + '.mjs');
+const uid = process.getuid?.();
+const secure = (s, directory) => !s.isSymbolicLink() && (directory ? s.isDirectory() : s.isFile() && s.nlink === 1) && (uid === undefined || s.uid === uid) && (process.platform === 'win32' || (s.mode & 0o077) === 0);
+const checksum = bytes => createHash('sha256').update(bytes).digest('hex');
+const reply = cache_status => process.stdout.write(JSON.stringify({cache_status}) + '\\n');
+let ready = false;
+try {
+  try { await fs.mkdir(directory, {mode:0o700}); } catch (error) { if(error.code !== 'EEXIST') throw error; }
+  if(!secure(await fs.lstat(directory), true)) throw new Error('unsafe cache');
+  let existing;
+  try { existing = await fs.lstat(filename); } catch(error) { if(error.code !== 'ENOENT') throw error; }
+  if(existing && !secure(existing, false)) throw new Error('unsafe reader');
+  if(existing) ready = checksum(await fs.readFile(filename)) === expected;
+  ${
+    bundle === undefined
+      ? ''
+      : `if(!ready) {
+    const bytes = brotliDecompressSync(Buffer.from(${JSON.stringify(compressed)}, 'base64'), {maxOutputLength:4*1024*1024});
+    if(checksum(bytes) !== expected) throw new Error('invalid bundle');
+    const temporary = path.join(directory, expected + '.' + randomUUID() + '.tmp');
+    try {
+      await fs.writeFile(temporary, bytes, {flag:'wx',mode:0o600});
+      await fs.rename(temporary, filename);
+    } finally { await fs.unlink(temporary).catch(() => {}); }
+    const installed = await fs.lstat(filename);
+    ready = secure(installed, false) && checksum(await fs.readFile(filename)) === expected;
+    if(!ready) throw new Error('invalid installed reader');
+  }`
+  }
+} catch { reply(${JSON.stringify(unavailable)}); process.exit(0); }
+if(!ready) { reply(${JSON.stringify(missing)}); process.exit(0); }
+await import(pathToFileURL(filename).href);
+`;
+}
 
 /** Reuses a content-addressed reader on the actual execution user's server home. */
 export async function readRemoteModelCatalog(
@@ -149,10 +200,10 @@ export async function readRemoteModelCatalog(
     return first;
   };
   let transport: 'cached_runner' | 'uploaded_runner' | 'stdin' = 'cached_runner';
-  let result = await run(readerBootstrap(digest));
+  let result = await run(bootstrap(digest));
   if ('cache_status' in result && result.cache_status === missing) {
     transport = 'uploaded_runner';
-    result = await run(readerBootstrap(digest, await compressedReader(bundle)));
+    result = await run(bootstrap(digest, bundle));
   }
   if ('cache_status' in result) {
     transport = 'stdin';
