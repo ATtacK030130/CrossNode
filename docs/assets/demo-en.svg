@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="136" height="42" viewBox="0 0 136 42" role="img" aria-label="Open demo">
+  <style>
+    svg { color: #faf9f5; --bg: #141413; --border: #141413 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #141413; --bg: #faf9f5; --border: #faf9f5 }
+    }
+    text { font: 600 14px system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif }
+  </style>
+  <rect x=".5" y=".5" width="135" height="41" rx="20.5" fill="var(--bg)" stroke="var(--border)"/>
+  <g fill="currentColor">
+    <path transform="translate(15 13)" d="M2 2.2a1.5 1.5 0 012.3-1.3l10 5.8a1.5 1.5 0 010 2.6l-10 5.8A1.5 1.5 0 012 13.8Z"/>
+    <text x="79" y="26.1" text-anchor="middle">Open demo</text>
+  </g>
+</svg>

@@ -615,6 +615,20 @@ try {
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   await layout(page);
 
+  // A link from the English README opens the tour in English. A visitor's
+  // subsequent choice takes precedence, including on a fresh navigation.
+  const visitor = await open(1280, 800);
+  const tourLink = start + '?lang=en#tour';
+  await visitor.goto(tourLink);
+  await visitor.waitForSelector('#tour');
+  assert.equal(await visitor.locator('html').getAttribute('lang'), 'en');
+  assert.ok(await visitor.locator('#tour').evaluate((el) => el.getBoundingClientRect().top < 120));
+  await visitor.locator('.lang').click();
+  await visitor.reload();
+  await visitor.waitForSelector('#tour');
+  assert.equal(await visitor.locator('html').getAttribute('lang'), 'zh-CN');
+  await visitor.close();
+
   const phone = await open(390, 844, true);
   await phone.locator('.menu').tap();
   await phone.locator('#nav a').first().tap();

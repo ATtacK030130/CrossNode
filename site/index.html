@@ -21,10 +21,13 @@
     <script>
       const root = document.documentElement;
       let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      // The English README suggests a language for first-time visitors.
+      let lang = new URLSearchParams(location.search).get('lang');
       try {
         theme = localStorage.getItem('crossnode-site-theme') || theme;
-        if (localStorage.getItem('crossnode-site-lang') === 'en') root.lang = 'en';
+        lang = localStorage.getItem('crossnode-site-lang') || lang;
       } catch {}
+      if (lang === 'en') root.lang = 'en';
       root.dataset.theme = theme;
     </script>
     <link rel="stylesheet" href="assets/crossnode.css" />

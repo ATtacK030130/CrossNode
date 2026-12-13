@@ -32,6 +32,9 @@ const excludedScripts = new Set([
 const docs = [
   'README.zh-CN.md',
   'assets/logo.svg', 'assets/readme-hero.svg',
+  'assets/demo-en.svg', 'assets/download-en.svg', 'assets/demo-zh.svg', 'assets/download-zh.svg',
+  'assets/tour-en-dark.webp', 'assets/tour-en-light.webp',
+  'assets/tour-zh-dark.webp', 'assets/tour-zh-light.webp',
   'assets/hero-dark.webp', 'assets/hero-light.webp',
   'assets/member-cards-dark.webp', 'assets/member-cards-light.webp',
   'assets/agents-live-dark.webp', 'assets/agents-live-light.webp',

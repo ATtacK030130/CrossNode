@@ -1,56 +1,54 @@
-<div align="center">
-
-<img src="docs/assets/logo.svg" width="88" height="88" alt="Crossnode Logo" />
-
-# Crossnode
-
-**Your agents. Your projects. One workbench.**
-
-**English (Current)** | [简体中文](./docs/README.zh-CN.md)
-
-Multi-Agent Desktop Workbench · Local & SSH Execution Nodes · Multi-Agent Swarm · Collectible Member Cards · Interactive Task Browser · Native Terminal & Auditable Diffs
-
-[Windows Installer](https://github.com/ATtacK030130/CrossNode/releases/latest) · [Quick Start](#quick-start) · [macOS Preview](docs/MACOS.md) · [v0.3.0 Demo](#visual-overview) · [First Project](#configure-your-first-project) · [Development](#development-and-validation) · [MIT License](LICENSE)
-
-<p>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Preview-c96442?style=flat-square&labelColor=171717" alt="Platform: Windows x64 and macOS Preview" />
-  <img src="https://img.shields.io/badge/agents-Claude%20%C2%B7%20Codex%20%C2%B7%20DeepSeek%20%C2%B7%20Antigravity%20%C2%B7%20MiniMax%20%C2%B7%20Grok%20%C2%B7%20ZCode-7c5cc4?style=flat-square&labelColor=171717" alt="Supported Agents" />
-  <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%2019%20%C2%B7%20Node%2024-2f8a57?style=flat-square&labelColor=171717" alt="Tech Stack" />
-  <img src="https://img.shields.io/badge/bridge-MCP%20%C2%B7%20SSH2%20%C2%B7%20CDP-343434?style=flat-square&labelColor=171717" alt="Protocols: MCP, SSH2, CDP" />
-  <img src="https://img.shields.io/badge/version-v0.4.0-c98a1c?style=flat-square&labelColor=171717" alt="Version v0.4.0" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4d4c48?style=flat-square&labelColor=171717" alt="MIT License" /></a>
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en"><img src="docs/assets/readme-hero.svg" width="100%" alt="Crossnode website · Six member cards fan out across the workbench" /></a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.webp" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.webp" />
-  <img src="docs/assets/hero-dark.webp" width="100%" alt="Crossnode — Real three-pane React workbench cycling unified Changes Diff, Live Task Browser, and native xterm.js Terminal" />
-</picture>
+<p align="center">
+  <strong>One desktop workbench for local and remote coding agents.</strong><br />
+  <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode</sub>
+</p>
 
-<sub>Captured directly from Crossnode's real React workbench (Obsidian Dark &amp; Warm Ivory Light) cycling Changes Diff, Live Task Browser, and xterm.js Terminal. All workspaces and repositories shown are fictional.</sub>
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><img src="docs/assets/demo-en.svg" width="136" height="42" alt="Try the 42-second interactive demo" /></a>&nbsp;&nbsp;
+  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="docs/assets/download-en.svg" width="128" height="42" alt="Download the latest Crossnode release" /></a>
+</p>
+
+<div align="center">
+
+[**简体中文**](docs/README.zh-CN.md) · [Website](https://attack030130.github.io/CrossNode/?lang=en) · [Quick&nbsp;start](#quick-start) · [Members](https://attack030130.github.io/CrossNode/?lang=en#cards) · [Development](#development-and-validation)
 
 </div>
 
----
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tour-en-dark.webp" />
+    <img src="docs/assets/tour-en-light.webp" width="100%" alt="Pick the Mount Fuji cover, ask Claude for reflections, then switch to moonlight. Open the interactive workbench." />
+  </picture></a>
+</p>
 
-> **Crossnode connects local and SSH-connected coding agents to your execution host through one MCP bridge.** Keep conversations beside the files, diffs, terminals, browser previews, and verifiable operation receipts they produce.
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><strong>Open the 42-second tour ↗</strong></a><br />
+  <sub>Select the Mount Fuji illustration and ask Claude to animate the boat. The demo runs on sample data without a sign-in or installation.</sub>
+</p>
 
-## Highlights
+## Build a travel journal together
 
-- **Seven coding agents** — Work with Claude Code, Codex, DeepSeek Harness, Antigravity, MiniMax Code, Grok, and ZCode in up to four panes. Switch between English, 简体中文, and 繁體中文.
-- **Local & SSH remote execution over one MCP bridge** — Separate where an agent runs from where code executes, with pinned `SHA256` SSH host-key verification, optional HTTP CONNECT proxy routing, and strict credential-vault isolation.
-- **Multi-agent Swarm in isolated Git worktrees** — Spawn cross-vendor workers into isolated worktrees, coordinate over a shared `@mention` board, inspect live topology and evidence before landing cleanly on `main`.
-- **Interactive embedded task browser** — Live CDP screencast (`1x`–`3x` HiDPI), compact ARIA snapshots (`e1`/`e2` refs), atomic `browser_batch` steps, a non-destructive **Element Picker**, and OS-verified local preview ownership.
-- **Native PTY terminal & auditable rollback** — Windows ConPTY (`crossnode-terminal`) and macOS POSIX PTY with automatic SSH loopback port-forwarding, paired with SQLite operation receipts (`op_...`) and hash-checked `changes_restore` undo.
-- **Cross-session memory & scoped extensions** — Revisioned Markdown memory across `project` / `profile` / `global` scopes, full-text history search over conversations and Swarm decisions, plus per-project Skills and MCP servers.
+**Point to the change.** Pick the illustration in the task browser to reference it in chat. While Claude works, press **Alt+Enter** to steer the current task or **Enter** to queue a follow-up.
 
----
+**Split the work.** Ask Codex to remember the theme and DeepSeek to check the mobile layout. Keep up to four conversations side by side. In Swarm, give each agent a Git worktree, coordinate on the shared board and inspect each set of changes and test results.
 
-## Visual Overview
+**Check the result.** Open a localhost link in the SSH terminal to forward the remote dev server. Review the preview alongside the diff, then [try undoing a change](https://attack030130.github.io/CrossNode/?lang=en#safety) in the browser demo.
 
-### New in v0.3.0 · Edit a follow-up while the agent works
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-relay-dark.webp" />
+    <img src="docs/assets/swarm-relay-light.webp" width="100%" alt="Swarm overview, handoffs on the board, individual worktrees and the live graph" />
+  </picture></a>
+</p>
 
-While the agent adds offline reading, you remember a test case. Press **Enter** to queue it. Press **↑** in an empty composer to revise the latest pending message. For a change that affects the current task, press **Alt+Enter** to steer the running turn. If the agent cannot accept the update, it moves to the front of the queue.
+<details>
+<summary><strong>Queue, steering and context usage · Desktop recording and shortcuts</strong></summary>
+
+While the agent adds offline reading, you remember a test case. Press **Enter** to queue it. Press **↑** in an empty composer to revise the latest pending message. For a change that affects the current task, press **Alt+Enter** to steer the running turn. If the agent cannot accept the update, Crossnode moves it to the front of the queue.
 
 ![Crossnode showing prompt cache hits, a context breakdown, and a queued test request being revised during a reply](docs/assets/v030-queue-en.webp)
 
@@ -66,75 +64,74 @@ While the agent adds offline reading, you remember a test case. Press **Enter** 
 
 Crossnode prepares eligible sessions when you reopen a conversation. Startup timing separates submission, acceptance, and execution where the agent reports them. Codex profiles now include per-node connection checks. DeepSeek Harness accepts a native profile directory or a provider JSON file.
 
-### 1. Collectible 3D Member Archive Cards
+</details>
 
-Explore six interactive card designs inspired by Claude’s ginkgo leaves, the Codex orrery, DeepSeek sonar, Antigravity’s periodic table, the MiniMax voiceprint, and Grok’s orbital motif. Move the pointer to tilt a card and flip it to read the back.
+## Meet your agents
+
+[Explore all six member cards](https://attack030130.github.io/CrossNode/?lang=en#cards), from Claude’s ginkgo leaves to Grok’s orbit. Scroll through the collection, tilt a card and flip it over. In the workbench, the portraits react as each agent thinks, edits, tests and finishes.
 
 <p align="center">
-  <picture>
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#cards"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/member-cards-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/member-cards-light.webp" />
-    <img src="docs/assets/member-cards-dark.webp" width="100%" alt="Crossnode four real 3D interactive collectible member archive cards: Claude Ginkgo, Codex Celestial, DeepSeek DeepThink, and Antigravity Elements with holographic tilt and flipped collector backs" />
-  </picture>
+    <img src="docs/assets/member-cards-light.webp" width="100%" alt="Four cards in the desktop workbench. Open the gallery to explore all six." />
+  </picture></a>
 </p>
 
-### 2. Seven agents, one workbench
+Crossnode supports seven coding agents. Six have collectible cards. Set up each provider’s CLI, account and subscription separately.
 
-Each CLI uses its own session adapter. Characters react as agents think, edit, test, and review. You can also import your own animation packs.
+<details>
+<summary><strong>Compare all seven agent integrations</strong></summary>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/agents-live-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/agents-live-light.webp" />
-    <img src="docs/assets/agents-live-dark.webp" width="100%" alt="Crossnode four-agent live animated roster: Claude Code, Codex, DeepSeek Harness, and Antigravity" />
+    <img src="docs/assets/agents-live-light.webp" width="100%" alt="Four agent portraits in different working states" />
   </picture>
 </p>
 
 | Agent | Provider Adapter | Highlights |
 | :--- | :--- | :--- |
 | **Claude Code** | `claude` · Native CLI / SDK | Native permission modes, effort & output controls, session fork & interrupt recovery |
-| **Codex** | `codex` · App Server | Reasoning effort tiers, fast parallel read-only scouts, live quota tracking |
+| **Codex** | `codex` · App Server | Reasoning effort tiers, parallel read-only tasks, live quota tracking |
 | **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max thinking tiers, full MCP & browser workspace recovery |
 | **Antigravity** | `antigravity` · ACP Bridge | Model catalog & quota sync, native steering & subagent compatibility |
 | **MiniMax Code** | `minimax` · ACP (`mcode`) | Native steering, `/compact`, voiceprint account card, `~/.minimax` Skills/MCP import |
 | **Grok** | `grok` · ACP | Model and account discovery, reasoning effort, quota tracking, and compaction |
 | **ZCode** | `zcode` · App Server | BigModel and Z.AI Coding Plan, bring your own API key, live model and effort changes |
 
-<sub>Agent CLIs, provider accounts, and model subscriptions are configured separately. Crossnode never bundles credentials; character illustrations and collectible card artwork are original project assets under MIT and do not imply vendor endorsement.</sub>
+Choose English, 简体中文 or 繁體中文 for the interface, or import your own character animation packs.
 
-### 3. Multi-Agent Swarm Workspace
+</details>
 
-Fan out complex changes across cross-vendor workers in isolated Git worktrees (`workspace="worktree"`). Track goals and workstreams in **Overview**, follow `@mention` handoffs on the **Board**, inspect live workers in **Members**, and visualize active flows in **Graph** before landing verified diffs on `main`.
+## Local and SSH workspaces
 
-Open a member’s conversation to inspect its steps and replies. Send a screenshot directly to the member handling that task. If a task fails, the coordinator can see a short error summary and you can retry just that member.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-relay-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/swarm-relay-light.webp" />
-    <img src="docs/assets/swarm-relay-dark.webp" width="100%" alt="Crossnode real SwarmPane cycling Overview, shared @mention Board, Members in isolated Git worktrees, and live Topology Graph" />
-  </picture>
-</p>
-
-### 4. Local & SSH Remote Nodes Over One MCP Bridge
-
-Whether an agent runs locally on your desktop or remotely on a cloud Linux box, every file edit, command, terminal, and browser action flows through `crossnode-p0` with verified SSH fingerprints and zero credential exposure to the model.
+[Explore execution nodes](https://attack030130.github.io/CrossNode/?lang=en#capabilities). An agent can run on one machine while files and tests stay on another. A shared MCP bridge records commands and changes. When you undo an edit, Crossnode checks the file hash before restoring the previous contents.
 
 <p align="center">
-  <picture>
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#capabilities"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nodes-topology-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/nodes-topology-light.svg" />
-    <img src="docs/assets/nodes-topology-dark.svg" width="100%" alt="Animated Crossnode execution topology: Desktop Workbench connected through crossnode-p0 MCP Bridge to Local Windows/macOS and SSH Remote Linux/Windows execution nodes" />
+    <img src="docs/assets/nodes-topology-light.svg" width="100%" alt="The desktop connects through MCP to local and SSH execution nodes" />
+  </picture></a>
+</p>
+
+<details>
+<summary><strong>See the desktop diff, browser and terminal</strong></summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.webp" />
+    <img src="docs/assets/hero-light.webp" width="100%" alt="Desktop recording of the changes view, task browser and native terminal" />
   </picture>
 </p>
 
-### 5. Warm Ivory & Obsidian Dual Themes (Real Workbench Split)
+Recorded in the desktop workbench with sample data. The terminal uses ConPTY on Windows and a POSIX PTY on macOS. The task browser supports 1×–3× streaming, element picking, ARIA snapshots and `browser_batch`. Enable Skills and MCP servers per project, keep versioned memory across projects or profiles, and search past conversations and Swarm decisions.
 
-Built around **The Graphite Dispatch Desk** aesthetic — calm Warm Ivory (`#f0eee6` / `#faf9f5`) for daylight and deep Obsidian (`#0a0a0a` / `#111111`) for focus, paired with semantic Persimmon, Moss, Saffron, and Plum state accents and live `zh` / `en` switching.
+</details>
 
-<p align="center">
-  <img src="docs/assets/themes-and-tools.webp" width="100%" alt="Crossnode 2x Retina split comparison of the real workbench in Warm Ivory Light and Obsidian Dark themes" />
-</p>
+<details>
+<summary><strong>Compare the Warm Ivory and Obsidian themes</strong></summary>
+
+<img src="docs/assets/themes-and-tools.webp" width="100%" alt="The same desktop in Warm Ivory and Obsidian" />
 
 | Surface | Light · Warm Ivory | Dark · Obsidian | Semantic Accents |
 | :--- | :--- | :--- | :--- |
@@ -142,33 +139,17 @@ Built around **The Graphite Dispatch Desk** aesthetic — calm Warm Ivory (`#f0e
 | Tonal Panel / Hairline | `#f5f3ec` · `#e2dfd5` | `#171717` · `#232323` | Healthy / Done: `#2f8a57` / `#4bb678` (Moss) |
 | Primary / Muted Ink | `#141413` · `#696862` | `#ededed` · `#8c8c88` | Review / Wait: `#7c5cc4` · `#c98a1c` (Plum / Saffron) |
 
----
+</details>
 
 ## Quick Start
 
-> [!NOTE]
-> **Windows x64** is the primary release target with signed installer updates. **macOS (`arm64` & `x64`, macOS 13.5+)** ships as an experimental ad-hoc preview build — see [docs/MACOS.md](docs/MACOS.md) for Mac build instructions and Gatekeeper notes.
+| Platform | Installation |
+| --- | --- |
+| **Windows x64** | Get the installer from [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest). Moving from a source build? Read the [data migration and update guide](docs/APP_UPDATES.md) before the first launch. |
+| **macOS 13.5+ preview** | Look for the `arm64.app.zip` (Apple Silicon) or `x64.app.zip` (Intel) archive in [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest). The preview uses an ad-hoc signature and is unnotarized. See the [macOS guide](docs/MACOS.md) for setup and first launch. |
 
-### Option A · Windows Installer (Recommended)
-
-Download the latest installer from [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest). Existing source-build users should review the [data adoption instructions](docs/APP_UPDATES.md) before their first installed launch.
-
-### Option B · macOS Preview (`arm64` & `x64`, macOS 13.5+)
-
-Download `Crossnode_<version>_arm64.app.zip` (Apple Silicon M1–M4) or `Crossnode_<version>_x64.app.zip` (Intel) from [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest), unzip it, and move `Crossnode.app` into `/Applications`.
-
-> [!WARNING]
-> **First-launch Gatekeeper notice (macOS):** Preview builds are **ad-hoc signed** and not yet Apple-notarized. After unzipping, macOS may block launch with **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"** — this is expected Gatekeeper quarantine behavior, not a corrupted download. Allow **only** `Crossnode.app` without disabling Gatekeeper globally:
->
-> 1. **Terminal (recommended, also resolves the "damaged" prompt on macOS 15 Sequoia+):**
->    ```sh
->    xattr -dr com.apple.quarantine /Applications/Crossnode.app
->    ```
-> 2. **Or via System Settings:** Double-click `Crossnode.app` once to trigger the prompt, then open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
->
-> See [docs/MACOS.md](docs/MACOS.md) for full macOS details.
-
-### Option C · Build from Source (Windows)
+<details>
+<summary><strong>Build from source on Windows</strong></summary>
 
 ```powershell
 git clone https://github.com/ATtacK030130/CrossNode.git
@@ -182,8 +163,7 @@ npm run build:desktop
 .\Start-Crossnode.vbs
 ```
 
-<details>
-<summary><strong>Prerequisites & browser-mode fallback (click to expand)</strong></summary>
+**Prerequisites**
 
 | Requirement | Used for |
 | :--- | :--- |
@@ -194,7 +174,7 @@ npm run build:desktop
 | OpenSSH · optional | SSH-connected execution nodes |
 | FFmpeg + FFprobe · optional | Local media processing & custom character animation packs |
 
-**Prefer running in your system browser instead of the Tauri desktop shell?**
+**Open the workbench in your browser**
 
 ```powershell
 npm run workbench
@@ -204,28 +184,24 @@ npm run workbench
 
 </details>
 
----
-
 ## Configure Your First Project
 
-**01 · Open a project** — Add a local project directory, or register an SSH execution node and select a remote workspace path.
-
-**02 · Optional SSH proxy routing** — Add a `"host:port"` mapping in `.crossnode/ssh-http-proxies.json` (for example `{"203.0.113.20:22":"http://127.0.0.1:8080"}`). Unlisted destinations connect directly; Crossnode keeps the original host fingerprint and never falls back to a direct dial for a mapped destination.
-
-**03 · Sign in to your agent CLI** — Complete each provider CLI's own authentication (`claude`, `codex`, `dsh`, `agy`, `mcode`, `grok`, or `zcode`) and choose its model inside Crossnode.
-
-**04 · Start working** — Create a conversation, pick your permission mode, and keep chat, diffs, terminal, and task browser side-by-side.
+1. **Open a project.** Choose a local folder or add an SSH node, verify its host fingerprint and select a remote workspace.
+2. **Connect an agent.** Set up the provider’s CLI and account on the machine that will run the agent. Choose a model in Crossnode.
+3. **Start a conversation.** Select a permission mode and try “How do I preview this project locally?” Follow the reply, file changes and terminal output in the same window.
 
 <details>
-<summary><strong>Data storage & execution boundaries</strong></summary>
+<summary><strong>Agent CLIs, SSH proxy and data storage</strong></summary>
 
-- **Local application state**: Stored outside the repository under `%LOCALAPPDATA%/CrossnodeWorkstation/workbenches/` (Windows) or `~/Library/Application Support/CrossnodeWorkstation/` (macOS). Back up this directory to preserve conversations and settings; never commit it to Git.
-- **Operating-system privileges**: Commands execute with your OS user's privileges. Permission scopes and project path checks are workflow guardrails, not an OS sandbox against malicious code running as that same user.
-- **Configured providers**: Files, tool outputs, and messages may be sent to your chosen model provider. Review each provider's terms and data policies before connecting private projects.
+Supported CLI commands include `claude`, `codex`, `dsh`, `agy`, `mcode`, `grok` and `zcode`.
+
+**Optional SSH proxy routing** — Add a `"host:port"` mapping in `.crossnode/ssh-http-proxies.json` (for example `{"203.0.113.20:22":"http://127.0.0.1:8080"}`). Unlisted destinations connect directly. Mapped destinations retain the original host fingerprint and always use the configured proxy.
+
+- **Local application data** lives under `%LOCALAPPDATA%/CrossnodeWorkstation/` on Windows and `~/Library/Application Support/CrossnodeWorkstation/` on macOS. Windows installations use `installed/stable/`, while source checkouts use `workbenches/<key>/`. Back up this data separately from your Git repository.
+- **Commands** run with your OS account’s privileges. Permission settings and project path checks do not provide an OS sandbox.
+- **Model providers** may receive file contents, tool output and messages. Review each provider's terms and data policies before connecting private projects.
 
 </details>
-
----
 
 ## Development and Validation
 
@@ -235,7 +211,7 @@ npm test
 ```
 
 <details>
-<summary><strong>Build scripts, repository map & clean source packaging (click to expand)</strong></summary>
+<summary><strong>Build scripts, repository map and source packaging</strong></summary>
 
 ### Key Commands
 
@@ -269,11 +245,11 @@ scripts/                Build, packaging, and acceptance utilities
 tests/                  Unit, integration, and real-browser tests
 ```
 
-### Clean Source Packaging & Advanced CLI
+### Source packaging and advanced CLI
 
-Run `npm run package:source -- --output <new-directory>` (add `--zip` on Windows) to export an allowlisted, secret-scanned source copy with a `SHA-256` manifest.
+Use `npm run package:source -- --output <new-directory>` (add `--zip` on Windows) to export an allowlisted, secret-scanned source copy with a `SHA-256` manifest.
 
-The advanced `frontend:connect` CLI requires explicit SSH targets (`--host`, `--user`, `--remote-root`, `--remote-claude`); pass `--plan` to inspect without connecting.
+The advanced `frontend:connect` CLI requires explicit SSH targets (`--host`, `--user`, `--remote-root`, `--remote-claude`). Pass `--plan` to inspect without connecting.
 
 </details>
 
@@ -281,14 +257,11 @@ The advanced `frontend:connect` CLI requires explicit SSH targets (`--host`, `--
 
 ## License
 
-**MIT** — Crossnode source code and its included project character illustrations, state animations, and collectible card artwork are licensed under the [MIT License](LICENSE).
+The [MIT License](LICENSE) covers Crossnode’s source code, original character illustrations, state animations and collectible card artwork.
 
-Third-party dependencies retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Product and company names identify integrations and do not imply endorsement.
-
----
+For third-party licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Product and company names identify integrations and do not imply endorsement.
 
 <p align="center">
-  <img src="docs/assets/logo.svg" width="32" height="32" alt="Crossnode" /><br>
-  <strong>Crossnode</strong><br>
-  <sub>Your agents. Your projects. One workbench.</sub>
+  <a href="https://attack030130.github.io/CrossNode/?lang=en"><img src="docs/assets/logo.svg" width="36" height="36" alt="Crossnode" /></a><br />
+  <a href="https://attack030130.github.io/CrossNode/?lang=en">Website</a> · <a href="https://attack030130.github.io/CrossNode/?lang=en#faq">FAQ</a> · <a href="https://github.com/ATtacK030130/CrossNode/releases/latest">Latest release</a>
 </p>
