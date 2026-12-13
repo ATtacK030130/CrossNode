@@ -2793,7 +2793,6 @@
               "additionalProperties": false
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -2802,7 +2801,6 @@
             },
             "disabled_extension_ids": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -3446,7 +3444,6 @@
               "additionalProperties": false
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -3455,7 +3452,6 @@
             },
             "disabled_extension_ids": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -4102,7 +4098,6 @@
               "additionalProperties": false
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -4111,7 +4106,6 @@
             },
             "disabled_extension_ids": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -4671,7 +4665,6 @@
               "additionalProperties": false
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -4680,7 +4673,6 @@
             },
             "disabled_extension_ids": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -5092,7 +5084,6 @@
               "additionalProperties": false
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -5101,7 +5092,6 @@
             },
             "disabled_extension_ids": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -8047,7 +8037,6 @@
                 },
                 "required_mcp_ids": {
                   "default": [],
-                  "maxItems": 256,
                   "type": "array",
                   "items": {
                     "type": "string",
@@ -8367,7 +8356,6 @@
                     },
                     "required_mcp_ids": {
                       "default": [],
-                      "maxItems": 256,
                       "type": "array",
                       "items": {
                         "type": "string",
@@ -8652,7 +8640,6 @@
           ]
         },
         "extension_ids": {
-          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string",
@@ -8661,7 +8648,6 @@
         },
         "disabled_extension_ids": {
           "default": [],
-          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string",
@@ -9062,7 +9048,6 @@
       "type": "object",
       "properties": {
         "ids": {
-          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string",
@@ -9204,7 +9189,6 @@
         },
         "allow": {
           "default": [],
-          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string",
@@ -9213,7 +9197,6 @@
         },
         "deny": {
           "default": [],
-          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string",
@@ -9381,7 +9364,6 @@
             },
             "allow": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -9390,7 +9372,6 @@
             },
             "deny": {
               "default": [],
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -13525,6 +13506,24 @@
         "usage_limit_auto_continue": {
           "type": "boolean"
         },
+        "word_wrap": {
+          "type": "object",
+          "properties": {
+            "markdown": {
+              "type": "boolean"
+            },
+            "diff": {
+              "type": "boolean"
+            },
+            "tools": {
+              "type": "boolean"
+            },
+            "file": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
         "last_route": {
           "anyOf": [
             {
@@ -16278,7 +16277,6 @@
               "pattern": "^[a-zA-Z0-9_-]{1,100}$"
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -16286,7 +16284,6 @@
               }
             },
             "disabled_extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -16943,7 +16940,6 @@
               "pattern": "^[a-zA-Z0-9_-]{1,100}$"
             },
             "extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",
@@ -16951,7 +16947,6 @@
               }
             },
             "disabled_extension_ids": {
-              "maxItems": 256,
               "type": "array",
               "items": {
                 "type": "string",

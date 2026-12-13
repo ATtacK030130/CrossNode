@@ -1,4 +1,5 @@
 import { Fragment, cloneElement, memo, useEffect, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import type { SpinnerActivityLike } from './lib-agent-activity.ts';
 import { buildPlan, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
 import { buildSteps } from './lib-steps.ts';
 import { timelineSegments } from './lib-turn-timeline.ts';
@@ -27,7 +28,7 @@ export type TurnExecution = {
   live: boolean;
   interrupted?: boolean;
   startedAt?: string | null;
-  activity?: { phase?: string | null; label?: string | null; stage?: string | null } | null;
+  activity?: SpinnerActivityLike | null;
   /** When true, lift the live plan card into the composer dock instead of rendering it inline. */
   dockPlan?: boolean;
   initialPlan?: Plan | null;

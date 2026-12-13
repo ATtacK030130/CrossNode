@@ -85,6 +85,7 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   const retains = async () => {
     assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '81.8 tok/s');
     assert.match(await contextPanel.locator('.overview-context-pct').innerText(), /1\.8/);
+    assert.equal(await contextPanel.locator('.overview-context-note').count(), 0);
     assert.match(await compactQuota(), /40%/);
     assert.match(await compactQuota(), /20%/);
   };

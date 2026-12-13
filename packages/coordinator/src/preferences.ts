@@ -39,7 +39,13 @@ export const workbenchLastRouteSchema = z.object({
 }).strict();
 export type WorkbenchLastRoute = z.infer<typeof workbenchLastRouteSchema>;
 export type NotificationMode = 'never' | 'background' | 'always';
+export const wordWrapSchema = z.object({
+  markdown: z.boolean(), diff: z.boolean(), tools: z.boolean(), file: z.boolean(),
+}).partial().strict();
+export type WordWrapPreferences = z.infer<typeof wordWrapSchema>;
+
 export interface WorkbenchPreferenceValues {
+  word_wrap?: WordWrapPreferences;
   locale: WorkbenchLocale;
   notify_mode: NotificationMode;
   notify_approvals: boolean;
@@ -86,7 +92,13 @@ export class WorkbenchPreferences {
     }
     const notify_mode: NotificationMode =
       mode?.value === 'never' || mode?.value === 'always' ? mode.value : 'background';
+    const wordWrap: WordWrapPreferences = {};
+    for (const key of wordWrapSchema.keyof().options) {
+      const saved = this.db.prepare('SELECT value FROM workbench_preferences WHERE key=?').get('word_wrap.' + key);
+      if (saved?.value === '0' || saved?.value === '1') wordWrap[key] = saved.value === '1';
+    }
     return {
+      ...(Object.keys(wordWrap).length ? { word_wrap: wordWrap } : {}),
       locale: row?.value === 'en' ? 'en' : row?.value === 'zh-TW' ? 'zh-TW' : 'zh-CN',
       notify_mode,
       notify_approvals: approvals?.value !== '0',
@@ -112,6 +124,7 @@ export class WorkbenchPreferences {
       ui_font_family?: string | null;
       mono_font_family?: string | null;
     },
+    wordWrap?: WordWrapPreferences,
   ) {
     this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('locale', locale);
     if (notifyMode !== undefined)
@@ -135,6 +148,12 @@ export class WorkbenchPreferences {
       this.writeFontFamily('ui_font_family', typography.ui_font_family);
     if (typography?.mono_font_family !== undefined)
       this.writeFontFamily('mono_font_family', typography.mono_font_family);
+    if (wordWrap) {
+      const save = this.db.prepare('INSERT INTO workbench_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+      for (const key of wordWrapSchema.keyof().options) {
+        if (wordWrap[key] !== undefined) save.run('word_wrap.' + key, wordWrap[key] ? '1' : '0');
+      }
+    }
     return this.get();
   }
 }

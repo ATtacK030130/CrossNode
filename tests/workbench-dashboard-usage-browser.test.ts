@@ -115,6 +115,24 @@ async function fits(page: Page) {
   assert.equal(await page.locator('.dashboard-popover').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, 'popover content does not overflow horizontally');
 }
 
+test('MiniMax M4 puts weekly remaining first in the bar and shows both reset times in the panel', async t => {
+  const data = snapshot();
+  data.provider = 'minimax';
+  data.model = 'MiniMax-M4';
+  data.quota.provider_label = 'M Plan';
+  const { page } = await fixture(t, data);
+  const bar = page.locator('.dashboard-usage-quota');
+  assert.equal(await bar.count(), 2);
+  assert.match(await bar.first().textContent() ?? '', /周.*60%/);
+  assert.match(await bar.last().textContent() ?? '', /5.*20%/);
+  await open(page);
+  const rows = page.locator('.dashboard-quota-row');
+  assert.equal(await rows.first().getAttribute('data-quota-id'), 'weekly');
+  assert.deepEqual(await rows.locator('.dashboard-usage-row-value').allTextContents(), ['60%', '20%']);
+  assert.equal(await rows.locator('.dashboard-quota-reset[title]').count(), 2);
+  await fits(page);
+});
+
 test('Fable aliases render once while paid usage remains a separate monthly spending row', { timeout: 30000 }, async t => {
   const initial=snapshot();
   const weekly={unit:'percent' as const,used_percent:9,window_minutes:10080,resets_at:iso(86400000)};

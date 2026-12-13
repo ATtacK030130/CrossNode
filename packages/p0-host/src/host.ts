@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { createServer } from 'node:http';
+import { enableIdleCompaction } from '../../platform/src/sqlite.ts';
 import type { Server } from 'node:http';
 import os from 'node:os';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -59,6 +60,7 @@ interface SessionAuthority {
 }
 
 interface RunningCommandMeta {
+  grant_id: string;
   checkout_id: string;
   physical_key: string;
   effect: CommandEffect;
@@ -112,6 +114,15 @@ export class Host {
     const record = this.checkouts.getOptional(checkoutId);
     if (!record) return false;
     return this.checkoutBusy.has(record.physical_key);
+  }
+  runningCommandActivity(grantId: string) {
+    let count = 0, lastOutputMs = 0;
+    for (const [id, command] of this.commands.running) {
+      if (this.runningCommandEffects.get(id)?.grant_id !== grantId) continue;
+      count++;
+      lastOutputMs = Math.max(lastOutputMs, command.lastOutputMs ?? 0);
+    }
+    return { count, lastOutputMs };
   }
   runningCommandsForCheckout(checkoutId = PRIMARY_CHECKOUT_ID): number {
     const record = this.checkouts.getOptional(checkoutId);
@@ -314,7 +325,11 @@ export class Host {
       store.recover();
       const checkouts = new HostCheckouts(store.db, config.workspace.id, config.state_dir, files);
       await checkouts.ensurePrimary();
-      return new Host(config, files, checkouts, store, lock);
+      const host = new Host(config, files, checkouts, store, lock);
+      host.shutdownHooks.add(enableIdleCompaction(store.db, () =>
+        !host.closed && !host.maintenance && !host.busy && !host.commands.running.size && !host.sessionAuthorities.size,
+      ));
+      return host;
     } catch (error) {
       store?.close();
       await lock.close();
@@ -697,6 +712,7 @@ export class Host {
       extraEnv,
     );
     this.runningCommandEffects.set(operationId, {
+      grant_id: ctx.grant.id,
       checkout_id: ctx.checkout_id,
       physical_key: ctx.physical_key,
       effect,

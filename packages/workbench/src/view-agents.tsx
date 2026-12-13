@@ -1,3 +1,4 @@
+import { MinimaxPlanHelp } from './ui-minimax-plan.tsx';
 import { patchAgentProfile, useAgentProfiles, useAppearances } from './lib-catalog-resources.ts';
 import { t as agentT, useLocale } from './lib-i18n.ts';
 import { agentLabels } from './lib-agent-localization.ts';
@@ -583,6 +584,7 @@ function ProfileInfo({ profile, node, onChanged }: { profile: Profile; node?: No
   return (
     <div className="agents-info-stack">
       <ProfileSessionDefaults profile={profile} onSaved={onChanged} />
+      {profile.provider === 'minimax' && !profile.archived_at && <MinimaxPlanHelp />}
       {profile.provider === 'codex' && !profile.archived_at &&
         <CodexNetworkSettings key={profile.id} id={profile.id} revision={profile.revision} />}
 

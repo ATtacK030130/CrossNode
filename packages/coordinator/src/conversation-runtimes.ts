@@ -501,6 +501,7 @@ interface ActiveTurn {
   forkReuse?: { binding: string; source: string; nativeId?: string; completed: boolean; conflicting: boolean };
 }
 interface Transport {
+  localProcessAlive?: () => boolean;
   wakeObserver?(): boolean;
   closeIfIdle?: (expected: {session_id:string|null;native_session_id:string|null}) => Promise<boolean>;
   durable?: { record: RemoteDurableRuntimeRecord; cursor: () => DurableCursor };
@@ -2703,6 +2704,11 @@ export class ConversationRuntimes {
     return promise;
   }
 
+  localProcessAliveForSession(sessionId: string): boolean | null {
+    const entry = [...this.entries.values()].find(entry => entry.active?.id === sessionId);
+    return entry?.transport?.localProcessAlive?.() ?? null;
+  }
+
   interjectionCapabilityForSession(sessionId: string): NativeInterjectionCapability {
     const entry = [...this.entries.values()].find(entry => entry.active?.id === sessionId);
     return entry ? this.interjectionCapability(entry.key, sessionId) : {supported:false,reason:'NO_ACTIVE_TURN'};
@@ -3820,6 +3826,7 @@ export class ConversationRuntimes {
       const address = entry.host.server!.address();
       if (!address || typeof address === 'string') throw new Error('Project Host is unavailable.');
       return {
+        localProcessAlive: () => execution.child.exitCode === null && execution.child.signalCode === null,
         readCompactReceipt: async sessionId => {
           const file=path.join(entry.directory,compactReceiptFilename(entry.lease,sessionId));
           const stat=await fs.lstat(file);

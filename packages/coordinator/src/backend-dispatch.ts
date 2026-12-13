@@ -376,6 +376,7 @@ export async function dispatchManagementProcedure(
             mono_font_family: p.mono_font_family,
           }
         : undefined,
+      p.word_wrap,
     );
     if (
       p.usage_limit_auto_continue !== undefined &&
@@ -904,7 +905,7 @@ export async function dispatchManagementProcedure(
     return backend.projections.unreadSummary();
   }
   if (method === 'conversations.unread_counts') {
-    return backend.projections.unreadSummary().items;
+    return backend.conversations.unreadCountsInBatches();
   }
   if (method === 'conversations.mark_read') return backend.conversations.markRead(p);
   if (method === 'conversations.changes_summary') return backend.conversations.changesSummary(p);

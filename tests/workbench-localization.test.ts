@@ -25,7 +25,7 @@ test('locale preference persists across database restart and validates supported
  assert.equal(procedures['system.preferences.set'].safeParse({locale:'en',model:'changed'}).success,false);
 });
 
-test('lazy app labels and placeholders switch both ways without translating interpolation values',()=>{
+test('lazy app labels and placeholders switch both ways without translating interpolation values',async()=>{
  const items=liveMessages(()=>[{label:tr('设置','Settings')}]);
  assert.equal(Array.isArray(items),true);
  setLocale('zh-CN');assert.equal(items.map(x=>x.label).join(','),'设置');assert.equal(sessionStatus.running[0],'运行中');
@@ -33,7 +33,7 @@ test('lazy app labels and placeholders switch both ways without translating inte
  assert.equal(JSON.stringify(items),'[{"label":"Settings"}]');
  assert.deepEqual(Object.keys(items),['0']);
  assert.equal(tr('名称：{name}','Name: {name}',{name:'设置 $& <xml>'}),'Name: 设置 $& <xml>');
- setLocale('zh-TW');
+ await setLocale('zh-TW');
  assert.equal(items.map(x=>x.label).join(','),'設定');
  assert.equal(sessionStatus.running[0],'執行中');
  assert.equal(tr('名称：{name}','Name: {name}',{name:'设置 $& <xml>'}),'名稱：设置 $& <xml>');
