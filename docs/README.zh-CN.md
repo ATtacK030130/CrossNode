@@ -3,18 +3,18 @@
 </p>
 
 <p align="center">
-  <strong>本机与远端的编程 Agent，共用一张工作台。</strong><br />
+  <strong>本机与远端 Agent 的编程工作台</strong><br />
   <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode</sub>
 </p>
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#tour"><img src="assets/demo-zh.svg" width="136" height="42" alt="体验工作台，打开 42 秒交互演示" /></a>&nbsp;&nbsp;
-  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="assets/download-zh.svg" width="128" height="42" alt="下载 Crossnode 最新版" /></a>
+  <a href="https://attack030130.github.io/CrossNode/#tour"><img src="assets/demo-zh.svg" width="118" height="42" alt="体验工作台，打开 42 秒交互演示" /></a>&nbsp;
+  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="assets/download-zh.svg" width="108" height="42" alt="下载 Crossnode 最新版" /></a>
 </p>
 
 <div align="center">
 
-[**English**](../README.md) · [官网](https://attack030130.github.io/CrossNode/) · [快速开始](#快速开始) · [成员档案](https://attack030130.github.io/CrossNode/#cards) · [开发与验证](#开发与验证)
+[**English**](../README.md) · [官网](https://attack030130.github.io/CrossNode/) · [快速开始](#快速开始) · [档案卡](https://attack030130.github.io/CrossNode/#cards)
 
 </div>
 

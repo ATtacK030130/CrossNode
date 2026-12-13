@@ -3,18 +3,18 @@
 </p>
 
 <p align="center">
-  <strong>One desktop workbench for local and remote coding agents.</strong><br />
+  <strong>One workbench for local and remote coding agents.</strong><br />
   <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode</sub>
 </p>
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><img src="docs/assets/demo-en.svg" width="136" height="42" alt="Try the 42-second interactive demo" /></a>&nbsp;&nbsp;
-  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="docs/assets/download-en.svg" width="128" height="42" alt="Download the latest Crossnode release" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><img src="docs/assets/demo-en.svg" width="118" height="42" alt="Try the 42-second interactive demo" /></a>&nbsp;
+  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="docs/assets/download-en.svg" width="108" height="42" alt="Download the latest Crossnode release" /></a>
 </p>
 
 <div align="center">
 
-[**简体中文**](docs/README.zh-CN.md) · [Website](https://attack030130.github.io/CrossNode/?lang=en) · [Quick&nbsp;start](#quick-start) · [Members](https://attack030130.github.io/CrossNode/?lang=en#cards) · [Development](#development-and-validation)
+[**简体中文**](docs/README.zh-CN.md) · [Website](https://attack030130.github.io/CrossNode/?lang=en) · [Install](#quick-start) · [Cards](https://attack030130.github.io/CrossNode/?lang=en#cards)
 
 </div>
 
