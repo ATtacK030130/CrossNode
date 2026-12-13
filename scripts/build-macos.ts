@@ -136,6 +136,32 @@ async function adHocSignRuntime(runtime: string, target: ReturnType<typeof insta
   await writeRuntimeManifest(runtime, await releaseConfig(), target);
 }
 
+/** Image the finalized app, then verify the actual copy users will install. */
+export async function createMacosDiskImage(app: string, image: string, staging: string) {
+  const contents = await fs.mkdtemp(path.join(staging, 'dmg-contents-'));
+  const mount = await fs.mkdtemp(path.join(staging, 'dmg-mount-'));
+  const appName = path.basename(app);
+  try {
+    await run('/usr/bin/ditto', [app, path.join(contents, appName)]);
+    await fs.symlink('/Applications', path.join(contents, 'Applications'));
+    await run('/usr/bin/hdiutil', ['create', '-volname', 'Crossnode', '-srcfolder', contents,
+      '-fs', 'HFS+', '-format', 'UDZO', image]);
+    await run('/usr/bin/hdiutil', ['verify', image]);
+    await run('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, image]);
+    try {
+      if (await fs.readlink(path.join(mount, 'Applications')) !== '/Applications') {
+        throw new Error('Mac disk image is missing its Applications shortcut.');
+      }
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.join(mount, appName)]);
+    } finally {
+      await run('/usr/bin/hdiutil', ['detach', mount]);
+    }
+  } finally {
+    // Never recursively remove a mount point, including when detach fails.
+    await fs.rm(contents, { recursive: true, force: true });
+  }
+}
+
 export async function buildMacosApp(
   options: ({ runtime?: string; output?: string; keyFile?: string; arch?: string } & ProtectedBuildOptions) = {},
 ) {
@@ -215,8 +241,8 @@ export async function buildMacosApp(
   await run('/usr/bin/codesign', ['--force', '--sign', '-', app]);
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   await fs.mkdir(output, { recursive: true });
-  const archive = `Crossnode_${release.version}_${targetArch}.app.zip`;
-  await run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, path.join(output, archive)]);
+  const archive = `Crossnode_${release.version}_${targetArch}.dmg`;
+  await createMacosDiskImage(app, path.join(output, archive), staging);
   const bytes = await fs.readFile(path.join(output, archive));
   await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify({ version: release.version,
     platform: target.platform, host_arch: process.arch, target_arch: targetArch, cross_compiled: crossArch,

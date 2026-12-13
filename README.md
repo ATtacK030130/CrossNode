@@ -155,10 +155,10 @@ Download the latest installer from [**Releases**](https://github.com/ATtacK03013
 
 ### Option B · macOS Preview (`arm64` & `x64`, macOS 13.5+)
 
-Download `Crossnode_<version>_arm64.app.zip` (Apple Silicon M1–M4) or `Crossnode_<version>_x64.app.zip` (Intel) from [**Releases**](https://github.com/ATtacK030130/CrossNode/releases/latest), unzip it, and move `Crossnode.app` into `/Applications`.
+For DMG builds, download `Crossnode_<version>_arm64.dmg` (Apple Silicon) or `Crossnode_<version>_x64.dmg` (Intel) from the build artifacts or [**Releases**](https://github.com/ATtacK030130/CrossNode/releases) when available, open the image, and drag `Crossnode.app` onto **Applications**. Older releases may still provide `.app.zip` archives.
 
 > [!WARNING]
-> **First-launch Gatekeeper notice (macOS):** Preview builds are **ad-hoc signed** and not yet Apple-notarized. After unzipping, macOS may block launch with **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"** — this is expected Gatekeeper quarantine behavior, not a corrupted download. Allow **only** `Crossnode.app` without disabling Gatekeeper globally:
+> **First-launch Gatekeeper notice (macOS):** Preview builds are **ad-hoc signed** and not yet Apple-notarized. After installing the app, macOS may block launch with **"Apple could not verify 'Crossnode'"** or **"Crossnode is damaged and can't be opened"** — this is expected Gatekeeper quarantine behavior, not a corrupted download. Allow **only** `Crossnode.app` without disabling Gatekeeper globally:
 >
 > 1. **Terminal (recommended, also resolves the "damaged" prompt on macOS 15 Sequoia+):**
 >    ```sh
@@ -247,7 +247,7 @@ npm test
 | `npm run build:desktop` | Desktop host (`dist/native/workbench-host.mjs`) and Tauri 2 shell |
 | `npm run doctor` | Check local runtime and CLI tool availability |
 | `npm run smoke:desktop` | Isolated native desktop smoke check on Windows or macOS |
-| `npm run build:macos` | Experimental ad-hoc signed Mac `.app.zip` for the current architecture |
+| `npm run build:macos` | Experimental Mac `.dmg` containing an ad-hoc signed app for the current architecture |
 | `npm run contracts` | Regenerate tool and API contract schemas |
 
 > For frontend edits, rebuild `build:workbench`. For backend/host edits, rebuild `build:desktop` (plus `build:native` / `build:remote` as needed) before restarting.
