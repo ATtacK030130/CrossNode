@@ -27,66 +27,68 @@
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/#tour"><strong>打开 42 秒交互演示 ↗</strong></a><br />
-  <sub>试着点选富士山插画，给 Claude 补一句「让船动起来」。演示使用示例项目，无需安装或登录。</sub>
+  <sub>在浏览器里试用示例项目，无需安装或登录。</sub>
 </p>
 
-## 在工作台里改一页旅行手记
+## 一起做一页旅行手记
 
-**指给 Agent 看要改哪里。** 用任务浏览器拾取插画，输入框就会带上对应的页面引用。Agent 还在工作时，按 **Alt+Enter** 补充眼下的要求，按 **Enter** 把下一件事排进队列。
+用任务浏览器选中富士山，插画的引用就会出现在输入框里。给 Claude 补一句「让船动起来」，再在另一个窗格里请 Codex 保存读者的日夜主题偏好。
 
-**分头完成同一个任务。** 在分屏里让 Codex 记住日夜主题，请 DeepSeek 检查手机布局。桌面端最多同时显示四个对话窗格。切到 Swarm，可以在独立的 Git 工作树里分配任务，通过讨论板交接，逐个查看修改和测试结果。
-
-**预览远端运行的页面。** 从 SSH 终端打开开发服务的本地地址，工作台会转发端口。把预览和文件差异并排检查，想退回上一步时，可以先[体验一次改动回滚](https://attack030130.github.io/CrossNode/#safety)。
+[打开 Swarm 讨论板](https://attack030130.github.io/CrossNode/?scene=swarm#tour)，点一位成员就能看到它的分支和测试结果。Codex 在 `wt/sunset` 做主题，DeepSeek 在 `wt/layout` 检查窄屏布局。两边共 21 项测试通过后，Claude 把两个分支交给你审阅。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#tour"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-relay-dark.webp" />
-    <img src="assets/swarm-relay-light.webp" width="100%" alt="Swarm 工作区的概览、讨论板、成员工作树和协作图" />
+  <a href="https://attack030130.github.io/CrossNode/?scene=swarm#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-zh-dark.webp" />
+    <img src="assets/swarm-zh-light.webp" width="100%" alt="Codex 完成 12 项主题测试，DeepSeek 完成 9 项布局检查，Claude 汇总两个分支。" />
   </picture></a>
 </p>
 
 <details>
-<summary><strong>排队、插话和上下文用量 · 桌面录屏与快捷键</strong></summary>
+<summary><strong>在分屏里查看上下文、修改排队消息</strong></summary>
 
-给阅读应用加离线模式时，你想起还要补一个断网测试。按 **Enter** 把新要求排到下一轮，输入框为空时按 **↑** 修改最近一条待发消息。想让 Agent 优先看到补充信息，按 **Alt+Enter**。当前轮次无法接收时，消息会排到队首。
+[打开示例分屏](https://attack030130.github.io/CrossNode/?scene=split#tour)，对照 Claude 的封面改动与 Codex 的主题测试。工作台最多可以同时显示四个对话窗格。
 
-![Crossnode 实机录屏，展开缓存命中率、查看右侧上下文分类，再编辑队列里的一条测试要求](assets/v030-queue-zh.webp)
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?scene=split#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/split-zh-dark.webp" />
+    <img src="assets/split-zh-light.webp" width="100%" alt="左侧 Claude 画封面，右侧 Codex 保存主题选择。展开底栏可查看上下文占用、缓存命中率和输出速度。" />
+  </picture></a>
+</p>
 
-<sub>在 Windows 上运行 v0.3.0 工作台录制。对话、模型回复和用量读数使用演示数据，快捷键与队列操作由工作台实际执行。</sub>
-
-| 在哪里 | 可以做什么 |
+| 想做什么 | 操作 |
 | --- | --- |
-| 右侧「概览」 | 输入 `/context` 查看消息、工具和记忆各占多少空间。支持 `/compact` 的会话可在这里压缩上下文。 |
-| 底栏用量面板 | 圆环显示上下文占用，展开查看缓存命中率、输出速度与可用额度。 |
-| Swarm 成员 | 打开成员对话发送文字、图片和文件。右键头像查看状态，失败时可以单独重试。 |
-| 主输入框 | 在本机项目中点「＋」引用文件夹路径。Windows 桌面版也可以直接拖入文件夹。 |
-| 设置 → 偏好设置 | 分别选择并预览回复正文、界面和代码字体。 |
-
-打开历史会话时，工作台会提前准备符合条件的原生会话。「启动耗时」按阶段展示提交、接收和开工信息。Codex 档案可按节点检测连接，DeepSeek Harness 可选原生配置目录或 provider JSON 文件。
+| 让 Claude 先画完，再补一条夜景测试 | 输入要求后按 **Enter** 排队。输入框为空时，按 **↑** 编辑最近一条待发消息。 |
+| 让 Claude 现在就加上倒影 | 按 **Alt+Enter** 插话。当前任务无法接收时，补充要求会排到队首。 |
+| 查看上下文占用 | 看底栏圆环，点开查看缓存命中率、输出速度和可用额度。输入 `/context` 查看消息、工具和记忆各占多少空间。 |
+| 引用项目素材 | 点输入框旁的「＋」选择文件夹。在 Windows 桌面版中也可把文件夹拖进对话。 |
 
 </details>
 
 ## 认识你的搭档
 
-[翻开六套成员档案卡](https://attack030130.github.io/CrossNode/#cards)，从 Claude 的银杏一路滚动到 Grok 的轨道。停在喜欢的卡面上，移动指针看光泽，点一下翻到背面。回到工作台，角色会跟着思考、编辑、测试和完成状态切换动作。
+点一张卡，直接打开这位成员的档案。在[官网卡册](https://attack030130.github.io/CrossNode/#cards)上下滚动可以换人，点卡面翻到背面，放大后也能用 **←** 和 **→** 浏览。
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/#card-claude"><img width="32%" src="assets/card-claude.webp" alt="Claude · 银杏" /></a>
+  <a href="https://attack030130.github.io/CrossNode/#card-codex"><img width="32%" src="assets/card-codex.webp" alt="Codex · 星盘" /></a>
+  <a href="https://attack030130.github.io/CrossNode/#card-deepseek"><img width="32%" src="assets/card-deepseek.webp" alt="DeepSeek · 声呐" /></a><br />
+  <a href="https://attack030130.github.io/CrossNode/#card-antigravity"><img width="32%" src="assets/card-antigravity.webp" alt="Antigravity · 元素" /></a>
+  <a href="https://attack030130.github.io/CrossNode/#card-minimax"><img width="32%" src="assets/card-minimax.webp" alt="MiniMax · 声纹" /></a>
+  <a href="https://attack030130.github.io/CrossNode/#card-grok"><img width="32%" src="assets/card-grok.webp" alt="Grok · 轨道" /></a>
+</p>
+
+试试 [Antigravity 的元素卡](https://attack030130.github.io/CrossNode/#card-antigravity)。把卡下方的氖换成碳，编号和徽章会跟着变。翻到背面，还能在元素周期表里找到它。
+
+<details>
+<summary><strong>对比七种 Agent 的接入方式和能力</strong></summary>
+
+Crossnode 支持七种编程 Agent，六位有专属档案卡，ZCode 使用品牌标志。工作台会根据任务状态播放角色动作，也支持导入自定义动画包。各家的 CLI 和账号需单独配置。
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/#cards"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/member-cards-dark.webp" />
-    <img src="assets/member-cards-light.webp" width="100%" alt="Claude 银杏、Codex 星盘、DeepSeek 声呐和 Antigravity 元素四张卡的工作台实录，点击浏览全部六套" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/members-dark.webp" />
+    <img src="assets/members-light.webp" width="100%" alt="六位成员从敲键盘切换到庆祝动作，ZCode 显示品牌标志。" />
   </picture></a>
-</p>
-
-Crossnode 支持七种编程 Agent，其中六位有专属档案卡。各家的 CLI、账号和模型订阅需要单独配置。
-
-<details>
-<summary><strong>查看七种 Agent 的接入方式与能力</strong></summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/agents-live-dark.webp" />
-    <img src="assets/agents-live-light.webp" width="100%" alt="四位成员的工作状态动画" />
-  </picture>
 </p>
 
 | Agent | 原生适配器 | 核心能力 |
@@ -99,45 +101,40 @@ Crossnode 支持七种编程 Agent，其中六位有专属档案卡。各家的 
 | **Grok** | `grok` · ACP | 读取模型与账号、调节推理强度、查看额度和压缩会话 |
 | **ZCode** | `zcode` · App Server | 支持 BigModel 与 Z.AI Coding Plan、自带 API Key、切换模型与思考强度 |
 
-界面可切换简体中文、繁體中文或 English，也支持导入自定义角色动画包。
-
 </details>
 
-## 本机与 SSH 远端
+## 在远端运行，在本机预览
 
-[查看执行节点](https://attack030130.github.io/CrossNode/#capabilities)。Agent 可以在一台机器上运行，把文件读写和测试交给另一台。Crossnode 通过同一个 MCP 桥接层连接工作区，记录命令输出和改动。撤销改动时，Crossnode 会先核对文件哈希，再恢复对应文件。
+[打开 SSH 终端示例](https://attack030130.github.io/CrossNode/?scene=ssh#tour)，点输出里的 `http://localhost:5173/`。工作台会转发远端端口，右侧任务浏览器随即打开旅行手记。代码、依赖和开发服务都可以留在服务器上。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#capabilities"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/nodes-topology-dark.svg" />
-    <img src="assets/nodes-topology-light.svg" width="100%" alt="桌面工作台通过 MCP 连接本机与 SSH 执行节点" />
+  <a href="https://attack030130.github.io/CrossNode/?scene=ssh#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tunnel-zh-dark.webp" />
+    <img src="assets/tunnel-zh-light.webp" width="100%" alt="点击 SSH 终端里的开发服务地址，在任务浏览器里查看转发后的富士山旅行手记。" />
+  </picture></a>
+</p>
+
+本机 Agent 可以通过 MCP 操作远端项目。多人并行时，可以共享目录，也可以给成员分配独立的 Git 工作树。[对比本机、SSH 与 Swarm 的工作方式](https://attack030130.github.io/CrossNode/#compare)。
+
+## 改一次日落时间，再撤销
+
+[试着改一行代码](https://attack030130.github.io/CrossNode/#safety)，让手记从 18:00 开始显示夜景。先看差异，再应用改动，然后撤销。网页演示只操作示例数据。
+
+在桌面工作台中，可以按操作编号追溯文件改动。撤销前，Crossnode 会核对文件哈希，保护你之后手动编辑的内容。
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/#safety"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/undo-zh-dark.webp" />
+    <img src="assets/undo-zh-light.webp" width="100%" alt="应用 src/useSunset.ts 的一行修改，画面变成月夜。撤销后恢复日落。" />
   </picture></a>
 </p>
 
 <details>
-<summary><strong>查看桌面工作台的文件差异、浏览器和终端</strong></summary>
+<summary><strong>工作台偏好、记忆与工具</strong></summary>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.webp" />
-    <img src="assets/hero-light.webp" width="100%" alt="桌面工作台在文件差异、实时浏览器和原生终端之间切换" />
-  </picture>
-</p>
-
-录屏使用示例项目。Windows 终端使用 ConPTY，macOS 使用 POSIX PTY。任务浏览器支持 1–3 倍清晰度、元素拾取、ARIA 快照和 `browser_batch`。可按项目启用 Skills 和 MCP 服务，按项目、档案或全局范围保存记忆，也可以搜索历史对话与 Swarm 决策。
-
-</details>
-
-<details>
-<summary><strong>对照暖纸与黑曜石两套桌面主题</strong></summary>
-
-<img src="assets/themes-and-tools.webp" width="100%" alt="暖纸与黑曜石两套工作台主题对照" />
-
-| 界面层级 | 浅色 · Warm Ivory | 深色 · Obsidian | 状态语义色 |
-| :--- | :--- | :--- | :--- |
-| 画布 / 卡片纸面 | `#f0eee6` · `#faf9f5` | `#0a0a0a` · `#111111` | 活跃 / 焦点：`#c96442` / `#d97757`（柿红 Persimmon） |
-| 次级面板 / 分割线 | `#f5f3ec` · `#e2dfd5` | `#171717` · `#232323` | 健康 / 完成：`#2f8a57` / `#4bb678`（苔绿 Moss） |
-| 主墨 / 弱化文字 | `#141413` · `#696862` | `#ededed` · `#8c8c88` | 审查 / 等待：`#7c5cc4` · `#c98a1c`（梅紫 / 藏红花） |
+- **界面**可切换暖纸和黑曜石主题，以及简体中文、繁體中文和英文。在「设置 → 偏好设置」里可分别预览回复正文、界面与代码字体。
+- **记忆**可按项目、档案和全局范围保存，支持查看历史版本。历史搜索可以找回对话和 Swarm 决策。
+- **工具**可按项目启用 Skills 和 MCP 服务。任务浏览器支持元素拾取、ARIA 快照和批量操作。终端在 Windows 上使用 ConPTY，在 macOS 上使用 POSIX PTY。
 
 </details>
 
