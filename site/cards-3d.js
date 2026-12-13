@@ -337,15 +337,21 @@ function useCollectionScroll() {
       step = (root.offsetHeight - stage.offsetHeight) / cast.length;
       request();
     }
-    go.current = (index) => {
+    go.current = (index, animate = true) => {
       // Map an explicit selection back to the same band, so the next scroll
       // continues here and does not undo a manual pick.
       const delta = root.getBoundingClientRect().top - inset + (index + 0.5) * step;
-      show(index, true);
+      show(index, animate);
       direction = 0;
       window.scrollBy({ top: delta, behavior: 'instant' });
       request();
     };
+    // README links land in the chosen member's scroll band. The next scroll
+    // or roster click continues from that member, with no extra scroll lock.
+    function linkedMember() {
+      const index = cast.findIndex((m) => location.hash === '#card-' + m.label.toLowerCase());
+      if (index >= 0) go.current(index, false);
+    }
     function motionChanged() {
       if (calm.matches) setPrint((old) => ({ ...old, previous: null }));
       request();
@@ -354,11 +360,14 @@ function useCollectionScroll() {
     observer.observe(root);
     observer.observe(stage);
     measure();
+    linkedMember();
+    window.addEventListener('hashchange', linkedMember);
     window.addEventListener('scroll', request, { passive: true });
     window.addEventListener('resize', measure);
     calm.addEventListener('change', motionChanged);
     return () => {
       observer.disconnect();
+      window.removeEventListener('hashchange', linkedMember);
       window.removeEventListener('scroll', request);
       window.removeEventListener('resize', measure);
       calm.removeEventListener('change', motionChanged);

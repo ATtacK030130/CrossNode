@@ -64,9 +64,12 @@ function createClock() {
     previous,
     inView = false,
     covered = false;
-  let status = calm.matches ? 'manual' : 'playing';
-  let time = 0,
-    ambient = 0;
+  // A still from the README opens at the corresponding point in the film.
+  // Hold it there until the visitor clicks a control or resumes playback.
+  const scene = location.hash === '#tour' && new URLSearchParams(location.search).get('scene');
+  let time = scene === 'swarm' ? 25 : scene === 'ssh' ? 35 : scene === 'split' ? 19.8 : 0;
+  let ambient = time;
+  let status = time ? 'paused' : calm.matches ? 'manual' : 'playing';
   const frozen = () =>
     !inView ||
     covered ||
@@ -213,7 +216,8 @@ export function Pointer({ clock, stage }) {
           return;
         }
         const [start, end, selector, fx = 0.5, fy = 0.5] = move;
-        const dest = stage.current.querySelector(selector)?.getBoundingClientRect();
+        // On a direct scene link the first paint may precede the parent ref.
+        const dest = stage.current?.querySelector(selector)?.getBoundingClientRect();
         if (!dest?.width) {
           node.hidden = true;
           ring.hidden = true;

@@ -428,6 +428,40 @@ async function checkScrollExperience() {
   await phone.close();
 }
 
+async function checkReadmeLinks() {
+  const page = await open(1280, 800, false, 'no-preference');
+  for (const [scene, target] of [
+    ['split', '.peer .telemetry'],
+    ['swarm', '.swarm .worker-2[aria-pressed=true]'],
+    ['ssh', '.terminal .tty-link'],
+  ]) {
+    await page.goto(start + '?lang=en&scene=' + scene + '#tour');
+    await page.waitForSelector(target);
+    assert.equal(await page.locator('.desktop').getAttribute('data-playback'), 'paused');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  }
+  await page.locator('.terminal .tty-link').click();
+  await page.waitForSelector('.browser .landscape');
+  assert.match(await page.locator('.browser-tabs').textContent(), /SSH/);
+  await page.goto(start + '?scene=swarm#tour');
+  await page.locator('.swarm .worker-1').click();
+  assert.match(await page.locator('.report').textContent(), /Codex/);
+  await page.close();
+
+  const phone = await open(390, 844, true);
+  for (const name of ['grok', 'claude', 'codex', 'deepseek', 'antigravity', 'minimax']) {
+    await phone.goto(start + '#card-' + name);
+    const id = name === 'deepseek' ? 'dsh' : name;
+    const card = phone.locator('#cards[data-art=' + id + '] .mcard-box');
+    await card.waitFor();
+    const bounds = await card.boundingBox();
+    assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 844, name + ' card in view');
+  }
+  await phone.locator('#cards .mcard-box').tap();
+  await phone.waitForSelector('#cards[data-art=minimax] .mcard-box[data-side=back]');
+  await phone.close();
+}
+
 // Each member owns one interval of ordinary page scroll. Verify both directions,
 // a high-velocity pass, explicit selection, and release into the next section.
 async function checkCollection() {
@@ -651,6 +685,7 @@ try {
   await checkNativeSize();
   await checkScrollExperience();
   await checkCollection();
+  await checkReadmeLinks();
   assert.deepEqual([...errors], []);
   console.log(
     'Crossnode site passed offline desktop, bilingual layout, theme, interaction, touch and renderer checks.',
