@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#faf9f5" />
+    <title>Crossnode · 多 Agent 编程工作台</title>
+    <meta
+      name="description"
+      content="在同一张桌面工作台上调度七种编程 Agent，连接本机与 SSH 远端。试用分屏对话、Swarm、终端、任务浏览器与文件回滚。"
+    />
+    <meta property="og:title" content="Crossnode · 多 Agent 编程工作台" />
+    <meta
+      property="og:description"
+      content="One desktop for your coding agents, local projects and SSH workspaces."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
+    <link rel="preload" href="assets/claude/collectible-card.webp" as="image" />
+    <link rel="preload" href="assets/codex/collectible-card.webp" as="image" />
+    <script>
+      const root = document.documentElement;
+      let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try {
+        theme = localStorage.getItem('crossnode-site-theme') || theme;
+        if (localStorage.getItem('crossnode-site-lang') === 'en') root.lang = 'en';
+      } catch {}
+      root.dataset.theme = theme;
+    </script>
+    <link rel="stylesheet" href="assets/crossnode.css" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="workbench.css" />
+    <script defer src="assets/crossnode.js"></script>
+  </head>
+  <body>
+    <div id="site">
+      <noscript>
+        <main class="wrap prose">
+          <h1>Crossnode</h1>
+          <p>让本地和远端的编程 Agent 在同一张工作台协作。</p>
+          <a class="button primary" href="https://github.com/ATtacK030130/CrossNode/releases/latest"
+            >下载 Crossnode</a
+          >
+          <a class="button" href="https://github.com/ATtacK030130/CrossNode">GitHub</a>
+        </main>
+      </noscript>
+    </div>
+  </body>
+</html>

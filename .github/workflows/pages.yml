@@ -1,0 +1,47 @@
+name: Deploy Crossnode Website to GitHub Pages
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'site/**'
+      - 'LICENSE'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages'
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Setup Pages
+        uses: actions/configure-pages@v6
+      - name: Prepare the static site
+        run: |
+          mkdir -p _site/assets
+          cp site/index.html site/styles.css site/workbench.css _site/
+          cp LICENSE _site/LICENSE.txt
+          cp site/assets/{crossnode.js,crossnode.css,logo.svg,*-LICENSE.txt} _site/assets/
+          cp -R site/assets/{fonts,claude,codex,deepseek,antigravity,minimax,grok} _site/assets/
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
