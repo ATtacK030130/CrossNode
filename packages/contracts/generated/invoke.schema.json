@@ -76,6 +76,7 @@
         "swarm_switch_model",
         "swarm_cancel_turn",
         "swarm_kill",
+        "swarm_schedule",
         "swarm_overview_update",
         "swarm_land_plan",
         "swarm_land_execute",

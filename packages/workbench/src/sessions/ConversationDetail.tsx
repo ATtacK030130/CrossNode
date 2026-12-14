@@ -4656,6 +4656,7 @@ export function ConversationDetail({
                 ? undefined
                 : {
                     running: isSwarmOpen(conversationSwarm.swarm),
+                    swarmId: swarmHostId,
                     inlineMention: swarmInlineMention,
                     run: runSwarmCommand,
                   }

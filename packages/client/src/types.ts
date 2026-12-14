@@ -125,6 +125,7 @@ import type {
   SwarmPendingModelSwitch,
   SwarmReadBoardResult,
   SwarmRecord,
+  SwarmScheduleRecord,
   SwarmSnapshot,
 } from '../../swarm/src/index.ts';
 import type {
@@ -683,6 +684,22 @@ type KnownResults = {
   };
   'swarm.member_sessions': SwarmMemberSessionsResult;
   'swarm.member_message': SwarmMemberMessageResult;
+  'swarm.schedule.create': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.pause': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.resume': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.cancel': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
   'swarm.member_kill': {
     replayed: boolean;
     target_name: string;

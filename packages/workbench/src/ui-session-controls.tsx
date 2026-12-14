@@ -1,3 +1,4 @@
+import { parseScheduleCommand } from './lib-swarm-view.ts';
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { liveLabels } from './lib-chat-i18n.ts';
 import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
@@ -63,6 +64,7 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
   /** Crossnode-managed /swarm: starts a Swarm, or messages the running one's coordinator. */
   onSwarm?: {
     running: boolean;
+    swarmId?: string | null;
     inlineMention?: SlashCommand['inlineMention'];
     run: (text: string, attachmentIds?: string[], mentions?: ComposerMention[]) => boolean | Promise<boolean>;
   };
@@ -494,6 +496,20 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
   const dshNativePlan = c.agent_profile?.provider === 'dsh' && nativeCapabilities?.functions.plan.implementation === 'native';
   const slashCommands: SlashCommand[] = [
     ...swarmSlashCommands,
+    ...(onSwarm?.swarmId ? [{
+      name: 'schedule', description: tr('在协作编队里创建定时唤醒主控', 'Schedule a Swarm coordinator wake-up'),
+      argumentHint: '5m | every 1h | cron 0 9 * * 1-5 <prompt>',
+      acceptsArgument: true, requiresArgument: true, disabled: blocked || busy || !onSwarm.running,
+      run: async (argument: string) => !!await run('schedule', async () => {
+        const schedule = parseScheduleCommand(argument);
+        if (!schedule) throw new Error(tr('请输入时间和提示词，如 5m 检查进度', 'Enter a time and prompt, e.g. 5m check progress'));
+        const result = await mutate('swarm.schedule.create', {
+          swarm_id: onSwarm.swarmId!, idempotency_key: newId('swsch'), ...schedule,
+        }, tr('创建定时任务', 'Create schedule'), { project_id: c.project_id });
+        onChanged();
+        return result;
+      }),
+    }] : []),
     ...(planEnabled ? [{
       name: 'plan',
       description: workMode === 'plan'

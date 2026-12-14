@@ -51,7 +51,7 @@ const descriptions: Record<string, string> = {
   team_cancel_job:
     'Supervisor only: request cancellation of a job in this team. Pass revision, supervisor_term, and idempotency_key.',
   swarm_status:
-    'Read the current Swarm metadata, Overview card, member roster states (with a sanitized last_error {code, message} per member), wake budget, and active loop-guard edges.',
+    'Read the current Swarm metadata, Overview card, member roster states (with a sanitized last_error {code, message} per member), active schedules, wake budget, and active loop-guard edges.',
   swarm_post:
     'Post a message to the Swarm board. Use mentions[] to wake recipients (only Coordinator may use mentions:["all"] or priority:"urgent"; ack/status_update do not wake). Preserve idempotency_key.',
   swarm_read_board:
@@ -68,6 +68,8 @@ const descriptions: Record<string, string> = {
     'Interrupt an active or queued turn (or clear a failed/rate-limited state) of a managed Swarm member so it stops and does not re-run the cancelled wake. Preserve idempotency_key.',
   swarm_kill:
     'Terminate an idle, stopped, or failed managed member (does not cascade to helpers). Worktrees with unlanded changes require worktree_action: keep_branch or force_discard. Preserve idempotency_key.',
+  swarm_schedule:
+    'Create, list, or cancel autonomous Swarm timers/cron wake-ups (action:"create"|"list"|"cancel"). For create, provide prompt, idempotency_key, optional target_name (default "coordinator"; depth-1 workers may only target themselves or "coordinator"), and exactly one of delay_seconds (5..86400), interval_seconds (15..86400), or 5-field cron. Delay accepts cancel_on_message (never, any, or sender name). Repeating jobs accept max_runs, exact_timing (disable jitter), and is_daemon (continue until cancelled unless bounded).',
   swarm_overview_update:
     'Coordinator only: update the Swarm title, goal, structured workstreams, or recorded decisions on the shared Overview card. Preserve idempotency_key.',
   swarm_land_plan:
