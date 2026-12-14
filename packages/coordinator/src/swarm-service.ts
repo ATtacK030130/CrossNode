@@ -209,7 +209,7 @@ export interface SwarmServicePorts {
   profiles: Pick<AgentProfiles, 'get'>;
   /** Refreshes data-only DSH configuration pins before a DSH member launches (owner parity). */
   refreshDshConfiguration?: (profileId: string) => Promise<unknown>;
-  sessions: Pick<Sessions, 'create' | 'cancel' | 'get'> & {
+  sessions: Pick<Sessions, 'create' | 'cancel' | 'get' | 'extensions'> & {
     live?: Sessions['live'];
     forkEligibility?: Sessions['forkEligibility'];
     conversationRuntimes?: Pick<
@@ -4478,6 +4478,12 @@ export class SwarmService {
         }
       }
       const turnArtifactIds = [...turnArtifactIdSet];
+      await this.ports.sessions.extensions?.probeForTurn({
+        project_id: swarm.project_id,
+        session_id: sessionId,
+        provider: member.provider,
+        agent_profile_id: member.agent_profile_id,
+      });
       const grantArtifactIds = [
         ...new Set<string>([
           ...this.store.listSwarmArtifactIds(swarmId),
