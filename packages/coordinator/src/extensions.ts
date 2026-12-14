@@ -635,6 +635,42 @@ export class ManagedExtensions {
       os_sandbox: false,
     };
   }
+  private describeSummary(
+    record: ExtensionRecord,
+    catalog?: SessionExtensionCatalog,
+  ) {
+    const definition = record.definition;
+    const common = {
+      id: definition.id,
+      kind: definition.kind,
+      revision: record.revision,
+      definition_hash: record.definition_hash,
+    };
+    if (definition.kind === 'skill') {
+      return {
+        ...common,
+        ...definition.metadata,
+        file_count: definition.files.length,
+        scripts_auto_executed: false,
+      };
+    }
+    const tools = catalog?.catalogs[definition.id]?.tools ?? [];
+    return {
+      ...common,
+      name: definition.name,
+      connector_node_id: definition.node_id,
+      execution_location:
+        definition.transport.type === 'http' ? 'remote_http_service' : 'connector_node',
+      service_origin:
+        definition.transport.type === 'http' ? new URL(definition.transport.url).origin : null,
+      allowed_tools: definition.allowed_tools,
+      tool_count: tools.length,
+      tool_names: tools.map((tool) => tool.name),
+      approval: definition.approval,
+      required_mode: 'execute',
+      os_sandbox: false,
+    };
+  }
   /** Resuming with changed assigned skills, skill dependencies, or MCP permissions needs a new native session. */
   runtimeHash(snapshot: ExtensionSnapshot, catalog: SessionExtensionCatalog | null) {
     return hash(
@@ -1010,7 +1046,37 @@ export class ManagedExtensions {
     const snapshot = this.authorized(grant, ownerApproved);
     const catalog = this.sessionCatalog(grant.session_id);
     if (tool === 'extensions_list') {
-      return this.catalogPage(snapshot, catalog, Number(args.offset), Number(args.limit));
+      let records = this.sessionRecords(snapshot);
+      if (args.kind === 'skill' || args.kind === 'mcp') {
+        records = records.filter((record) => record.definition.kind === args.kind);
+      }
+      if (typeof args.extension_id === 'string' && args.extension_id.length > 0) {
+        records = records.filter((record) => record.definition.id === args.extension_id);
+      }
+      const offset = Number(args.offset),
+        limit = Number(args.limit);
+      const summaryMode = args.summary === true;
+      const entries = records
+        .slice(offset, offset + limit)
+        .map((record) => {
+          if (summaryMode) return this.describeSummary(record, catalog ?? undefined);
+          const metadata = this.describe(record);
+          if (record.definition.kind !== 'mcp') return metadata;
+          return {
+            ...metadata,
+            tools: catalog?.catalogs[record.definition.id]?.tools ?? [],
+          };
+        });
+      const result = {
+        snapshot_hash: snapshot.snapshot_hash,
+        extensions: entries,
+        total: records.length,
+        next_offset: Math.min(records.length, offset + limit),
+        complete: offset + limit >= records.length,
+      };
+      if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024)
+        fail('OUTPUT_LIMIT', 'This tool catalog page exceeds 1 MiB. Request a smaller page.');
+      return result;
     }
     if (tool === 'skills_read') {
       const record = this.sessionRecords(snapshot).find(

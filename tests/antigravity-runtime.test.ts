@@ -645,7 +645,7 @@ test('ACP policy ignores object key order but preserves foreign files and array 
   await prepareAntigravityCrossnodePolicy(f.options);
   assert.deepEqual(JSON.parse(await fs.readFile(settingsFile, 'utf8')), saved);
   for (const foreign of [
-    { ...reordered, allowNonWorkspaceAccess: true },
+    { ...reordered, toolPermission: 'ask' },
     { ...reordered, extra: true },
     { ...reordered, permissions: { deny: [...saved.permissions.deny].reverse() } },
   ]) {
@@ -661,16 +661,26 @@ test('ACP owned app policy migrates legacy Crossnode strict config, installs fai
   assert.equal(path.basename(path.dirname(prepared.settingsFile)), 'crossnode');
   const saved = JSON.parse(await fs.readFile(prepared.settingsFile, 'utf8'));
   assert.equal(saved.toolPermission, 'always-proceed');
-  assert.equal(saved.allowNonWorkspaceAccess, false);
-  assert.ok(saved.permissions.deny.includes('command(*)'));
-  // Exact legacy Crossnode strict settings migrate cleanly without manual intervention.
+  assert.equal(saved.allowNonWorkspaceAccess, true);
+  assert.deepEqual(saved.permissions.deny, ['write_file(*)', 'command(*)', 'unsandboxed(*)']);
+  // Generation 1 legacy Crossnode strict settings migrate cleanly without manual intervention.
   await fs.writeFile(prepared.settingsFile, JSON.stringify({
     toolPermission: 'strict',
     allowNonWorkspaceAccess: false,
     permissions: { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)'] },
   }, null, 2) + '\n');
   await prepareAntigravityCrossnodePolicy(f.options);
-  assert.equal(JSON.parse(await fs.readFile(prepared.settingsFile, 'utf8')).toolPermission, 'always-proceed');
+  assert.equal(JSON.parse(await fs.readFile(prepared.settingsFile, 'utf8')).allowNonWorkspaceAccess, true);
+  // Generation 2 legacy Crossnode always-proceed + allowNonWorkspaceAccess:false settings also migrate cleanly.
+  await fs.writeFile(prepared.settingsFile, JSON.stringify({
+    toolPermission: 'always-proceed',
+    allowNonWorkspaceAccess: false,
+    permissions: { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)'] },
+  }, null, 2) + '\n');
+  await prepareAntigravityCrossnodePolicy(f.options);
+  const migratedGen2 = JSON.parse(await fs.readFile(prepared.settingsFile, 'utf8'));
+  assert.equal(migratedGen2.allowNonWorkspaceAccess, true);
+  assert.ok(!migratedGen2.permissions.deny.includes('read_file(*)'));
   // Foreign or user-modified settings still fail closed with ANTIGRAVITY_POLICY_CONFLICT.
   await fs.writeFile(prepared.settingsFile, '{"toolPermission":"always-proceed"}');
   await assert.rejects(f.create(), code('ANTIGRAVITY_POLICY_CONFLICT'));
@@ -688,6 +698,7 @@ test('ACP MCP config converts stdio env without leaking or altering values', asy
     { name: 'crossnode', command: process.execPath, args: ['owned-bridge'], env: [
       { name: 'CROSSNODE_BRIDGE_CONFIG', value: 'owned-path' },
       { name: 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD', value: '1' },
+      { name: 'CROSSNODE_AGY_STAGED_MEDIA_DIR', value: path.join(f.directory, '.cns-agy-home', 'staged-media') },
     ] },
     { name: 'plain', command: process.execPath, args: ['plain-bridge'], env: [{ name: 'FOO', value: 'bar' }] },
   ]); }
