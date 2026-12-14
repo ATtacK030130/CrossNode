@@ -413,6 +413,12 @@
                     "$ref": "#/components/schemas/conversations.compact"
                   },
                   {
+                    "$ref": "#/components/schemas/conversations.prepare_handoff"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.switch_agent"
+                  },
+                  {
                     "$ref": "#/components/schemas/conversations.create"
                   },
                   {
@@ -4498,6 +4504,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -5304,6 +5346,15 @@
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               },
+              "mode": {
+                "default": "auto",
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "native",
+                  "crossnode_cc"
+                ]
+              },
               "instructions": {
                 "type": "string",
                 "minLength": 1,
@@ -5314,7 +5365,186 @@
               "conversation_id",
               "id",
               "expected_revision",
-              "idempotency_key"
+              "idempotency_key",
+              "mode"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.prepare_handoff": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.prepare_handoff"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "handoff_mode": {
+                "default": "cc_compact",
+                "type": "string",
+                "enum": [
+                  "cc_compact",
+                  "replay_recent",
+                  "clean"
+                ]
+              },
+              "compact_strategy": {
+                "type": "string",
+                "enum": [
+                  "llm",
+                  "deterministic"
+                ]
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "cancel_prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "handoff_mode"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.switch_agent": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.switch_agent"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "expected_revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "target_agent_profile_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasoning_effort": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "handoff_mode": {
+                "default": "cc_compact",
+                "type": "string",
+                "enum": [
+                  "cc_compact",
+                  "replay_recent",
+                  "clean"
+                ]
+              },
+              "compact_strategy": {
+                "type": "string",
+                "enum": [
+                  "llm",
+                  "deterministic"
+                ]
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "custom_summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40000
+              },
+              "prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "id",
+              "expected_revision",
+              "idempotency_key",
+              "target_agent_profile_id",
+              "handoff_mode"
             ],
             "additionalProperties": false
           }
@@ -5408,6 +5638,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -6309,6 +6575,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -7096,6 +7398,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -7554,6 +7892,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -8099,6 +8473,42 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "auto_compact": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "default",
+                                    "off",
+                                    "window"
+                                  ]
+                                },
+                                "window_tokens": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 16000,
+                                      "maximum": 2000000
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -8579,6 +8989,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -24095,6 +24541,42 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "auto_compact": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "default",
+                                  "off",
+                                  "window"
+                                ]
+                              },
+                              "window_tokens": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 16000,
+                                    "maximum": 2000000
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "mode"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -24878,6 +25360,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -28313,6 +28831,8 @@
     "conversations.goal.set",
     "conversations.goal.update",
     "conversations.compact",
+    "conversations.prepare_handoff",
+    "conversations.switch_agent",
     "conversations.create",
     "conversations.get",
     "conversations.prepare",

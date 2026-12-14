@@ -19,6 +19,8 @@ import {
 import { Icon } from './ui-icons.tsx';
 import { NativeSubagentEmbeddedSection, type OverviewSubagentsState } from './ui-native-subagents.tsx';
 import { OverviewContextSection, type OverviewFocusRequest } from './ui-overview-context.tsx';
+import { COMPACT_MODE_PREF_KEY, readCompactMode, serializeStoredCompactMode } from './lib-cc-compact.ts';
+import { MAX_COMPACT_INSTRUCTIONS, type CompactMode } from './lib-handoff-view.ts';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { DiffStats } from './ui-steps.tsx';
 import type { ChangesPaneRequest } from './ui-task-browser.tsx';
@@ -43,12 +45,24 @@ export type OverviewHostConfig = {
   refreshKey?: string | number;
   onOpenWorktreeDialog?: () => void;
   /** Native context compaction (the same action as /compact), when the provider supports it. */
-  compact?: { disabled: boolean; run: () => unknown } | null;
+  compact?: { disabled: boolean; run: OverviewCompactRun } | null;
   /**
    * False for a brand-new conversation before its first message is sent; the Overview then
    * waits to auto-open until the user actually sends something. Undefined means started.
    */
   started?: boolean;
+  /** Custom `runtime_options.auto_compact` threshold, and the saver that persists it. */
+  autoCompact?: {
+    option: OverviewAutoCompactOption | null;
+    disabled: boolean;
+    save: (next: OverviewAutoCompactOption) => unknown;
+  } | null;
+};
+
+/** `runtime_options.auto_compact` exactly as the coordinator's `autoCompactOptionSchema` accepts it. */
+export type OverviewAutoCompactOption = {
+  mode: 'default' | 'off' | 'window';
+  window_tokens?: number | null;
 };
 
 export type OverviewPaneProps = {
@@ -372,6 +386,151 @@ function formatInProgressOperation(op: string): string {
       return tr('操作进行中', 'In progress');
   }
 }
+
+export type OverviewCompactRun = (options: { mode: CompactMode; instructions: string }) => unknown;
+
+function OverviewCompact({ config, active }: { config: NonNullable<OverviewHostConfig['compact']>; active: boolean }) {
+  const [mode, setMode] = useState(readCompactMode);
+  const [focus, setFocus] = useState(false);
+  const [instructions, setInstructions] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const accepted = await config.run({ mode, instructions: focus ? instructions.trim() : '' });
+      if (!accepted) setFailed(true);
+      else {
+        setInstructions('');
+        setFocus(false);
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="overview-compact" role="group" aria-label={tr('压缩上下文', 'Compact context')}>
+      <div className="overview-compact-row">
+        <select className="input" value={mode} disabled={busy} aria-label={tr('压缩引擎', 'Compact engine')}
+          onChange={(event) => {
+            const next = event.currentTarget.value as CompactMode;
+            setMode(next);
+            try { localStorage.setItem(COMPACT_MODE_PREF_KEY, serializeStoredCompactMode(next)); }
+            catch { /* The explicit mode still works with storage disabled. */ }
+          }}>
+          <option value="auto">{tr('自动', 'Auto')}</option>
+          <option value="native">{tr('原生 /compact', 'Native /compact')}</option>
+          <option value="crossnode_cc">{tr('CC 9段结构化', 'CC 9 sections')}</option>
+        </select>
+        <button type="button" className="overview-compact-focus" aria-expanded={focus} disabled={busy}
+          onClick={() => setFocus(!focus)}>{tr('压缩重点', 'Focus')}</button>
+        <button type="button" className="ctx-compact-btn" disabled={config.disabled || active || busy}
+          title={active ? tr('回复结束后可以压缩', 'Available after the reply') : tr('压缩上下文', 'Compact context')}
+          onClick={() => void run()}>{busy ? tr('压缩中…', 'Compacting…') : tr('压缩会话', 'Compact')}</button>
+      </div>
+      {focus && <textarea className="input" rows={2} autoFocus disabled={busy}
+        aria-label={tr('压缩重点', 'Compact focus')} placeholder={tr('需要保留的决策、文件或待办…', 'Decisions, files or tasks to keep…')}
+        maxLength={MAX_COMPACT_INSTRUCTIONS} value={instructions} onChange={event => setInstructions(event.currentTarget.value)} />}
+      {failed && <span className="err" role="alert">{tr('压缩未启动，请查看会话提示。', 'Could not start compaction. Check the conversation.')}</span>}
+    </div>
+  );
+}
+
+/** Bounds mirror `autoCompactOptionSchema` in `packages/agent-host/src/inference-options.ts`. */
+const AUTO_COMPACT_MIN_TOKENS = 16_000;
+const AUTO_COMPACT_MAX_TOKENS = 2_000_000;
+const AUTO_COMPACT_FALLBACK_TOKENS = 200_000;
+
+function autoCompactTokensValid(tokens: number): boolean {
+  return Number.isInteger(tokens) && tokens >= AUTO_COMPACT_MIN_TOKENS && tokens <= AUTO_COMPACT_MAX_TOKENS;
+}
+
+/**
+ * 自动压缩门槛: the custom `runtime_options.auto_compact` threshold, next to the context reading.
+ * `default` and `off` are provider-native; `window` is enforced by the Coordinator host.
+ */
+function OverviewAutoCompact({ config }: { config: NonNullable<OverviewHostConfig['autoCompact']> }) {
+  useLocale();
+  const option = config.option ?? null;
+  const mode = option?.mode ?? 'default';
+  const [tokens, setTokens] = useState(String(option?.window_tokens ?? AUTO_COMPACT_FALLBACK_TOKENS));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setTokens(String(option?.window_tokens ?? AUTO_COMPACT_FALLBACK_TOKENS));
+  }, [option?.window_tokens, mode]);
+  const parsed = Number(tokens);
+  const valid = mode !== 'window' || autoCompactTokensValid(parsed);
+  const commit = (next: OverviewAutoCompactOption) => {
+    setBusy(true);
+    void Promise.resolve()
+      .then(() => config.save(next))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="overview-autocompact" role="group" aria-label={tr('自动压缩门槛', 'Auto-compact threshold')}>
+      <span className="overview-autocompact-label">{tr('自动压缩门槛', 'Auto-compact threshold')}</span>
+      <div className="overview-autocompact-row">
+        <select
+          className="input overview-autocompact-mode"
+          value={mode}
+          disabled={config.disabled || busy}
+          onChange={(event) => {
+            const value = event.currentTarget.value as OverviewAutoCompactOption['mode'];
+            if (value !== 'window') {
+              commit({ mode: value });
+              return;
+            }
+            const next = Number(tokens);
+            commit({
+              mode: 'window',
+              window_tokens: autoCompactTokensValid(next) ? next : AUTO_COMPACT_FALLBACK_TOKENS,
+            });
+          }}
+        >
+          <option value="default">{tr('默认', 'Default')}</option>
+          <option value="off">{tr('关闭', 'Off')}</option>
+          <option value="window">{tr('自定义', 'Custom')}</option>
+        </select>
+        {mode === 'window' ? (
+          <input
+            className="input mono overview-autocompact-tokens"
+            type="number"
+            min={AUTO_COMPACT_MIN_TOKENS}
+            max={AUTO_COMPACT_MAX_TOKENS}
+            step={1000}
+            value={tokens}
+            disabled={config.disabled || busy}
+            aria-label={tr('自动压缩窗口（token）', 'Auto-compact window (tokens)')}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setTokens(value);
+            }}
+            onBlur={() => {
+              if (valid) commit({ mode: 'window', window_tokens: parsed });
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || !valid) return;
+              event.preventDefault();
+              commit({ mode: 'window', window_tokens: parsed });
+            }}
+          />
+        ) : null}
+      </div>
+      {mode === 'window' && !valid ? (
+        <p className="overview-autocompact-hint" role="status">
+          {tr(
+            `需为 ${AUTO_COMPACT_MIN_TOKENS}–${AUTO_COMPACT_MAX_TOKENS} 的整数 token`,
+            `Must be a whole number of tokens between ${AUTO_COMPACT_MIN_TOKENS} and ${AUTO_COMPACT_MAX_TOKENS}`,
+          )}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 
 export function OverviewPane({
   host,
@@ -844,7 +1003,7 @@ export function OverviewPane({
     return parts.join(' · ');
   }, [gitStats, hasAnyGitChanges]);
 
-  const extensionIssueText = useMemo(() => {
+  const extensionIssueText = (() => {
     const issues = extPreview?.blocking_issues ?? [];
     if (extPreview && 'snapshot_bytes' in extPreview && typeof extPreview.snapshot_bytes === 'number' &&
         issues.some(issue => issue.code === 'EXTENSION_SNAPSHOT_LIMIT')) {
@@ -863,7 +1022,7 @@ export function OverviewPane({
       `有 ${issues.length} 项扩展配置待处理`,
       `${issues.length} extension issue${issues.length === 1 ? '' : 's'} need attention`,
     );
-  }, [extPreview, tr]);
+  })();
 
   // Derived Connectors list (deduplicated)
   const { connectorItems, blockingIssues } = useMemo(() => {
@@ -1243,6 +1402,10 @@ export function OverviewPane({
 
         {/* Section 3: Context window (moved here from the status bar) */}
         <OverviewContextSection host={host} projectId={effectiveProjectId} focusRequest={focusRequest} />
+        {host?.compact ? (
+          <OverviewCompact key={host.conversationId} config={host.compact} active={Boolean(host.active)} />
+        ) : null}
+        {host?.autoCompact ? <OverviewAutoCompact config={host.autoCompact} /> : null}
 
         {/* Section 4: Connectors */}
         <section className="overview-section" aria-label={tr('连接器', 'Connectors')}>

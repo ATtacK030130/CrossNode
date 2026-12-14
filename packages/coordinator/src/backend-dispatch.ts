@@ -1033,6 +1033,12 @@ export async function dispatchManagementProcedure(
       }
     }
     const updated = backend.conversations.update(p);
+    if (p.runtime_options !== undefined) {
+      backend.autoCompact.onOptionsChanged(
+        p.conversation_id,
+        updated.runtime_options.auto_compact ?? null,
+      );
+    }
     if (
       p.settings &&
       (canonical(updated.settings.disabled_extension_ids) !==
@@ -1061,14 +1067,29 @@ export async function dispatchManagementProcedure(
   if (method === 'conversations.mcp.oauth.login') return backend.nativeMcp().loginOAuth(p);
   if (method === 'conversations.mcp.oauth.get') return backend.nativeMcp().getOAuth(p.conversation_id,p.id);
   if (method === 'conversations.messages') return backend.conversations.messages(p);
+  if (method === 'conversations.prepare_handoff') {
+    return backend.conversations.prepareHandoff(p);
+  }
+  if (method === 'conversations.switch_agent') {
+    if (backend.conversationPermissionChanges.has(p.conversation_id))
+      fail('BUSY', 'Wait for the permission change to finish before switching Agent.');
+    if (backend.conversationForksInFlight.has(p.conversation_id))
+      fail('BUSY', '正在为当前会话创建分支，请稍候。');
+    return backend.conversations.switchAgent(p, () => {
+      backend.conversationGoals.pauseForUser(p.conversation_id);
+      void backend.sessions.conversationRuntimes.discardFreshPreparation(p.conversation_id).catch(() => {});
+    });
+  }
   if (method === 'conversations.compact') {
-    backend.conversationGoals.pauseForUser(p.conversation_id);
     if (backend.conversationPermissionChanges.has(p.conversation_id))
       fail('BUSY', 'Wait for the permission change to finish.');
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     await backend.refreshOwnerConversationConfiguration(p);
-    return backend.conversations.compact(p);
+    return backend.conversations.compact(p, () => {
+      backend.conversationGoals.pauseForUser(p.conversation_id);
+      backend.autoCompact.onManualCompact(p.conversation_id);
+    });
   }
   if (method === 'conversations.calls.list') return backend.conversationCalls.list(p);
   if (method === 'conversations.calls.send') {

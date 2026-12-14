@@ -18,6 +18,12 @@ import { t, useLocale, setLocale, prepareLocale, liveMessages, type Locale } fro
 import { Select } from './ui-select.tsx';
 import { usageLimitAutoContinuePreference } from './lib-usage-limit-continue.ts';
 import {
+  COMPACT_MODE_PREF_KEY,
+  parseStoredCompactMode,
+  serializeStoredCompactMode,
+} from './lib-cc-compact.ts';
+import { COMPACT_MODES, describeCompactMode, type CompactMode } from './lib-handoff-view.ts';
+import {
   TYPOGRAPHY_STORAGE_KEY,
   applyTypographyToDocument,
   normalizeTypographyPreferences,
@@ -433,6 +439,20 @@ function Preferences() {
       );
     }
   };
+  const [compactMode, setCompactMode] = useState<CompactMode>(() =>
+    parseStoredCompactMode(
+      typeof localStorage === 'undefined' ? null : localStorage.getItem(COMPACT_MODE_PREF_KEY),
+    ),
+  );
+  const changeCompactMode = (next: CompactMode) => {
+    setCompactMode(next);
+    try {
+      localStorage.setItem(COMPACT_MODE_PREF_KEY, serializeStoredCompactMode(next));
+    } catch {
+      /* Private mode: the choice still applies to this session. */
+    }
+    toast(describeCompactMode(next, locale === 'en' ? 'en' : 'zh'), 'ok');
+  };
   const autoContinueEnabled = usageLimitAutoContinuePreference(preferences.data);
   const toggleAutoContinue = async () => {
     if (autoContinueAction.busy || preferences.loading) return;
@@ -629,6 +649,29 @@ function Preferences() {
                 <span className="memory-switch-thumb" aria-hidden="true" />
               </button>
             </div>
+          </div>
+        </section>
+        <section className="settings-row" id="compact-engine" aria-labelledby="settings-compact-engine">
+          <div className="settings-row-copy">
+            <h2 className="h2" id="settings-compact-engine">{t('手动压缩引擎', 'Manual compact engine')}</h2>
+            <p>
+              {t(
+                '手动压缩会话时使用的引擎：自动（按供应商能力选择）、供应商原生压缩，或 Crossnode 的九段式交接摘要。',
+                'Engine used by a manual compact: auto (follows the provider), the provider’s native compaction, or Crossnode’s nine-section handoff summary.',
+              )}
+            </p>
+          </div>
+          <div className="settings-row-control" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Select
+              className="select"
+              value={compactMode}
+              aria-labelledby="settings-compact-engine"
+              onChange={(event) => changeCompactMode(event.target.value as CompactMode)}
+            >
+              {COMPACT_MODES.map((mode) => (
+                <option key={mode} value={mode}>{describeCompactMode(mode, locale === 'en' ? 'en' : 'zh')}</option>
+              ))}
+            </Select>
           </div>
         </section>
       </div>

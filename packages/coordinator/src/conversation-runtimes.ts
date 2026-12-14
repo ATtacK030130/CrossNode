@@ -796,6 +796,9 @@ export class ConversationRuntimes {
     try { await done; return true; }
     finally { this.retiringOwners.delete(convId); }
   }
+  hasResident(conversationId: string): boolean {
+    return this.entries.get(conversationId)?.alive === true;
+  }
   nodeResidentCapacity(nodeId: string): number {
     if (nodeId === 'local') return this.capacity;
     const mem = this.nodeMemoryBytes?.(nodeId);
