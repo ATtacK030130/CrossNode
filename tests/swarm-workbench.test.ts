@@ -5,6 +5,7 @@ import {
   effectiveWorkstreamStatus,
   extractSwarmSlots,
   isCoordinatorCalmStandby,
+  conversationPlanLive,
   isSwarmActiveForMainChat,
   isSwarmOpen,
   mergeCallSeatsIntoSwarmInput,
@@ -993,4 +994,33 @@ test('extractSwarmSlots and mergeCallSeatsIntoSwarmInput preserve DSH model_prov
   const extracted = extractSwarmSlots(merged.text, profiles, merged.mentions);
   assert.equal(extracted.slots[0]?.model_provider, 'command-code');
   assert.equal('model_provider' in (extracted.slots[1] ?? {}), false);
+});
+
+test('a settled dispatch keeps its in-progress plan live only while the attached Swarm works', () => {
+  const host = { id: 'sw_plan', status: 'active' };
+  const snapshot = {
+    swarm: host,
+    members: [{ member_state: 'waiting' }, { member_state: 'working' }],
+  };
+  const activity = { swarm_id: 'sw_plan', status: 'active', working_members: 1 };
+  assert.equal(conversationPlanLive(true, null, null, null), true);
+  assert.equal(conversationPlanLive(false, host, snapshot, activity), true);
+  assert.equal(conversationPlanLive(false, host, { swarm: host, members: [{ member_state: 'waiting' }] }, activity), false);
+  assert.equal(conversationPlanLive(false, host, null, activity), true);
+  for (const status of ['paused', 'stopped', 'completed'] as const) {
+    assert.equal(conversationPlanLive(false, host, { ...snapshot, swarm: { ...host, status } }, activity), false);
+  }
+});
+
+test('queued or spawning workers keep in-progress execution plans live', () => {
+  const host = { id: 'sw_plan_q', status: 'active' };
+  for (const state of ['queued', 'spawning'] as const) {
+    assert.equal(
+      conversationPlanLive(false, host, {
+        swarm: host,
+        members: [{ member_state: 'waiting' }, { member_state: state }],
+      }),
+      true,
+    );
+  }
 });
