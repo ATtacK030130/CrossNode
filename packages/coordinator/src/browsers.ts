@@ -303,6 +303,32 @@ export class Browsers {
       proxy: this.sharedProxy?.stats() ?? null,
     };
   }
+  activeInteractiveLogins(): Array<{
+    profile_id: string;
+    owner_browser_id: string;
+    project_id: string;
+    url: string;
+    title: string;
+  }> {
+    const items: Array<{
+      profile_id: string;
+      owner_browser_id: string;
+      project_id: string;
+      url: string;
+      title: string;
+    }> = [];
+    // Interactive external login windows are not tracked in this branch.
+    return items;
+  }
+  activeCreations(): Array<{ browser_id: string; project_id: string }> {
+    const items: Array<{ browser_id: string; project_id: string }> = [];
+    for (const [browserId, entry] of this.creating) {
+      if (!this.live.has(browserId)) {
+        items.push({ browser_id: browserId, project_id: entry.projectId });
+      }
+    }
+    return items;
+  }
   prewarmEnabled(): boolean {
     return process.env.CROSSNODE_BROWSER_PREWARM !== '0';
   }

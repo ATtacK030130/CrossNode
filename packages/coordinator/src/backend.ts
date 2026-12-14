@@ -2289,6 +2289,7 @@ export class Backend {
     // while an approved external tool is awaiting a remote response.
     const readOnly =
       request.method.startsWith('dashboard.') ||
+      request.method.startsWith('background_tasks.') ||
       request.method.startsWith('usage.') ||
       request.method.startsWith('subagents.') ||
       request.method === 'conversations.goal.get' ||
