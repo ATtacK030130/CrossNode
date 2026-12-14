@@ -107,3 +107,23 @@ export function scheduleTextareaScrollToCaretEnd(el: HTMLTextAreaElement | null)
     sync();
   }
 }
+
+// macOS WKWebView can fall through arrow-key handling at input boundaries and insert legacy
+// Cocoa arrow control characters (U+001C..U+001F, U+F700..U+F703) that render as missing glyphs.
+const STRAY_ARROW_CONTROL_FULL_RE = /^[\u001c-\u001f\uf700-\uf703]+$/;
+const STRAY_ARROW_CONTROL_GLOBAL_RE = /[\u001c-\u001f\uf700-\uf703]/g;
+
+export function isStrayArrowControlInsert(
+  inputType: string | null | undefined,
+  data: string | null | undefined,
+): boolean {
+  return (
+    inputType === 'insertText' &&
+    typeof data === 'string' &&
+    STRAY_ARROW_CONTROL_FULL_RE.test(data)
+  );
+}
+
+export function stripStrayArrowControlChars(text: string): string {
+  return text.replace(STRAY_ARROW_CONTROL_GLOBAL_RE, '');
+}

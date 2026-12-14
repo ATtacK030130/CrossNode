@@ -9,7 +9,9 @@ import { build } from 'esbuild';
 import {
   alternateDeliveryMode,
   createComposerKeys,
+  isStrayArrowControlInsert,
   shouldEditLastQueued,
+  stripStrayArrowControlChars,
 } from '../packages/workbench/src/lib-composer-keys.ts';
 import { getLocale, setLocale } from '../packages/workbench/src/lib-i18n.ts';
 
@@ -360,4 +362,21 @@ test('ChatComposer and ConversationDetail wire deliveryMode, ArrowUp edit, and p
   assert.ok(queueStyles.includes(`prefers-reduced-motion: reduce`));
   assert.ok(queueStyles.includes(`@media (hover: none), (max-width: 720px)`));
   assert.ok(queueStyles.includes(`.chat-send-split`));
+});
+
+test('macOS arrow-key control characters (U+001C..U+001F, U+F700..U+F703) are blocked and stripped', () => {
+  for (const ch of ['\u001c', '\u001d', '\u001e', '\u001f', '\uf700', '\uf701', '\uf702', '\uf703']) {
+    assert.equal(isStrayArrowControlInsert('insertText', ch), true);
+    assert.equal(stripStrayArrowControlChars(`hello${ch}world`), 'helloworld');
+  }
+  assert.equal(isStrayArrowControlInsert('insertText', 'a'), false);
+  assert.equal(isStrayArrowControlInsert('insertText', '中文'), false);
+  assert.equal(isStrayArrowControlInsert('insertFromPaste', '\u001d'), false);
+  assert.equal(stripStrayArrowControlChars('第一行\n\t第二行'), '第一行\n\t第二行');
+
+  const appSource = readSource('packages/workbench/src/app.tsx');
+  const richComposerSource = readSource('packages/workbench/src/ui-quote-composer.tsx');
+  assert.ok(appSource.includes(`document.addEventListener('beforeinput', guardStrayArrowInsert, true)`));
+  assert.ok(richComposerSource.includes(`stripStrayArrowControlCharsFromDom(root)`));
+  assert.ok(richComposerSource.includes(`event.key === 'ArrowRight' && live.focus >= docLen`));
 });

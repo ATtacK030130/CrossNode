@@ -46,6 +46,7 @@ import { directoryBaseName, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { pixelMascotUrl } from './ui-pixel-mascot.tsx';
 import { providerLabel } from './lib-labels.ts';
 import { parseSentSlashCommand, type SentSlashCommandInfo } from './lib-composer-slash.ts';
+import { stripStrayArrowControlChars } from './lib-composer-keys.ts';
 import { splitTextWithSentMentions, type SentMentionInfo } from './lib-swarm-core.ts';
 import './styles-side-questions.css';
 
@@ -211,13 +212,33 @@ function maintainTrailingSentinel(root: HTMLElement): void {
   }
 }
 
+function stripStrayArrowControlCharsFromDom(root: HTMLElement): boolean {
+  let stripped = false;
+  const walk = (container: Node) => {
+    for (const child of container.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const raw = child.nodeValue ?? '';
+        const cleaned = stripStrayArrowControlChars(raw);
+        if (cleaned !== raw) {
+          child.nodeValue = cleaned;
+          stripped = true;
+        }
+      } else if (child instanceof HTMLElement && !child.dataset.quoteId) {
+        walk(child);
+      }
+    }
+  };
+  walk(root);
+  return stripped;
+}
+
 function readSegmentsFromDom(
   root: HTMLElement,
   quoteMap: ReadonlyMap<string, ComposerQuoteItem>,
 ): ComposerSegment[] {
   const out: ComposerSegment[] = [];
   const pushText = (raw: string) => {
-    const text = raw.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+    const text = stripStrayArrowControlChars(raw).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
     if (!text) return;
     const prev = out.at(-1);
     if (prev?.type === 'text') prev.text += text;
@@ -974,6 +995,12 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         const root = editorRef.current;
         if (!root) return;
         if (allowSentinelCleanup) {
+          if (stripStrayArrowControlCharsFromDom(root) && document.activeElement === root) {
+            const currentRange = readDomSelectionRange(root);
+            if (currentRange) {
+              applyDomSelection(root, currentRange.start, currentRange.end);
+            }
+          }
           maintainTrailingSentinel(root);
         }
         const prevSegments = segmentsRef.current;
@@ -1259,6 +1286,18 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
             };
             return;
           }
+        }
+        // Prevent macOS WKWebView from falling through at composer boundaries and inserting
+        // legacy Cocoa arrow control characters (e.g. U+001D on ArrowRight at end of input).
+        if (
+          isMac &&
+          collapsed &&
+          !event.shiftKey &&
+          ((event.key === 'ArrowRight' && live.focus >= docLen) ||
+            (event.key === 'ArrowLeft' && live.focus <= 0))
+        ) {
+          event.preventDefault();
+          return;
         }
       }
     };
