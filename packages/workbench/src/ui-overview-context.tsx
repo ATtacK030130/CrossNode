@@ -8,14 +8,12 @@ import {
 } from 'react';
 import { useFeature } from './lib-caps.ts';
 import { t as tr } from './lib-i18n.ts';
-import { formatCompactTokens } from './lib-dashboard-reading.ts';
-import { ContextBreakdownPanel } from './ui-context-breakdown.tsx';
+import { ContextBreakdownPanel, ContextFooter } from './ui-context-breakdown.tsx';
 import { useActiveDashboardSnapshot } from './lib-dashboard-share.ts';
 import { finite, useDashboardDerived } from './ui-dashboard-sections.tsx';
 import { Icon } from './ui-icons.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
-import type { SlashCommand } from './ui-conversation.tsx';
-import type { OverviewHostConfig } from './ui-overview-pane.tsx';
+import type { OverviewCompactRun, OverviewHostConfig } from './ui-overview-pane.tsx';
 
 export type OverviewFocusRequest = { section: 'context'; nonce: number };
 export type OverviewCompactState = { available: boolean; disabled: boolean };
@@ -72,6 +70,7 @@ export function OverviewContextSection({
   });
   const derived = useDashboardDerived(data, {
     provider: host?.provider ?? undefined,
+    autoCompact: host?.autoCompact?.option ?? null,
     active: Boolean(host?.active),
     loading: !data,
     unscoped: !host?.conversationId && !host?.teamConversationId,
@@ -104,15 +103,6 @@ export function OverviewContextSection({
     contextPercent !== null || (context?.quality !== 'unavailable' && finite(context?.used_tokens));
   const hasBreakdown = Boolean(context?.breakdown && context.breakdown.categories.length > 0);
   const windowTokens = context?.window_tokens ?? null;
-  const footer = (untilAutoCompact: number | null) => (
-    <ContextFooter
-      untilAutoCompact={untilAutoCompact}
-      windowTokens={windowTokens}
-      compact={host?.compact ?? null}
-      active={Boolean(host?.active)}
-    />
-  );
-
   return (
     <section
       ref={root}
@@ -122,6 +112,9 @@ export function OverviewContextSection({
       <button
         type="button"
         className="overview-section-head overview-context-toggle"
+        title={derived.usingCustomThreshold
+          ? [contextTokenText, derived.contextWindowNote].filter(Boolean).join(' · ')
+          : undefined}
         aria-expanded={expanded}
         onClick={toggle}
       >
@@ -147,8 +140,15 @@ export function OverviewContextSection({
                 breakdown={context?.breakdown ?? null}
                 usedTokens={context?.used_tokens ?? null}
                 windowTokens={windowTokens}
+                autoCompact={host?.autoCompact?.option ?? null}
                 stale={contextStale}
-                footer={(model) => footer(model.untilAutoCompact)}
+                footer={(model) => (
+                  <ContextFooter
+                    untilAutoCompact={model.untilAutoCompact}
+                    windowTokens={derived.effectiveWindowTokens}
+                    modelWindowTokens={derived.usingCustomThreshold ? derived.modelWindowTokens : null}
+                  />
+                )}
               />
             ) : hasReading ? (
               <div
@@ -174,7 +174,7 @@ export function OverviewContextSection({
                     <i style={{ width: `${Math.max(0, Math.min(100, contextPercent))}%` }} />
                   </div>
                 ) : null}
-                {footer(null)}
+                {derived.contextWindowNote && <p className="overview-context-note">{derived.contextWindowNote}</p>}
               </div>
             ) : null}
             {contextNote || !hasReading ? (
@@ -189,76 +189,22 @@ export function OverviewContextSection({
   );
 }
 
-/** "120K until auto-compact" beside a compact action, like the CLI's /compact. */
-function ContextFooter({
-  untilAutoCompact,
-  windowTokens,
-  compact,
-  active,
-}: {
-  untilAutoCompact: number | null;
-  windowTokens: number | null;
-  compact: OverviewHostConfig['compact'];
-  active: boolean;
-}) {
-  const [busy, setBusy] = useState(false);
-  if (untilAutoCompact === null && !compact) return null;
-  const ratio = untilAutoCompact !== null && windowTokens ? untilAutoCompact / windowTokens : null;
-  const level =
-    ratio === null ? undefined : ratio < 0.05 ? 'full' : ratio < 0.15 ? 'high' : undefined;
-  const disabled = !compact || compact.disabled || active || busy;
-  const reason = active
-    ? tr('回复进行中，完成后可以压缩', 'Available after the current reply finishes')
-    : compact?.disabled
-      ? tr('当前无法压缩', 'Compaction is not available right now')
-      : tr(
-          '压缩当前上下文，释放空间（同 /compact）',
-          'Compact the current context to free space (same as /compact)',
-        );
-  return (
-    <div className="ctx-footer">
-      <span className="ctx-footer-text" data-level={level}>
-        {untilAutoCompact !== null
-          ? tr(
-              `距自动压缩还剩 ${formatCompactTokens(untilAutoCompact)}`,
-              `${formatCompactTokens(untilAutoCompact)} until auto-compact`,
-            )
-          : null}
-      </span>
-      {compact ? (
-        <button
-          type="button"
-          className="ctx-compact-btn"
-          disabled={disabled}
-          title={reason}
-          onClick={() => {
-            setBusy(true);
-            void Promise.resolve()
-              .then(() => compact.run())
-              .finally(() => setBusy(false));
-          }}
-        >
-          {busy ? tr('压缩中…', 'Compacting…') : tr('压缩会话', 'Compact session')}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
 /**
  * Mounted where /compact is defined so the sidebar can offer the same action: it mirrors the
  * command's availability into state and keeps the latest runner in a ref.
  */
 export function OverviewCompactBridge({
   command,
+  run,
   runRef,
   onState,
 }: {
-  command: SlashCommand | undefined;
-  runRef: MutableRefObject<(() => unknown) | null>;
+  command: { disabled?: boolean } | undefined;
+  run: OverviewCompactRun;
+  runRef: MutableRefObject<OverviewCompactRun | null>;
   onState: Dispatch<SetStateAction<OverviewCompactState>>;
 }) {
-  runRef.current = command ? () => command.run('') : null;
+  runRef.current = command ? run : null;
   const available = Boolean(command);
   const disabled = Boolean(command?.disabled);
   useEffect(() => {

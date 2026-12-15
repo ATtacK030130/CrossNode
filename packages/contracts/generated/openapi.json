@@ -278,6 +278,12 @@
                     "$ref": "#/components/schemas/dashboard.events"
                   },
                   {
+                    "$ref": "#/components/schemas/background_tasks.list"
+                  },
+                  {
+                    "$ref": "#/components/schemas/background_tasks.stop"
+                  },
+                  {
                     "$ref": "#/components/schemas/usage.summary"
                   },
                   {
@@ -405,6 +411,12 @@
                   },
                   {
                     "$ref": "#/components/schemas/conversations.compact"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.prepare_handoff"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.switch_agent"
                   },
                   {
                     "$ref": "#/components/schemas/conversations.create"
@@ -588,6 +600,18 @@
                   },
                   {
                     "$ref": "#/components/schemas/swarm.member_message"
+                  },
+                  {
+                    "$ref": "#/components/schemas/swarm.schedule.create"
+                  },
+                  {
+                    "$ref": "#/components/schemas/swarm.schedule.pause"
+                  },
+                  {
+                    "$ref": "#/components/schemas/swarm.schedule.resume"
+                  },
+                  {
+                    "$ref": "#/components/schemas/swarm.schedule.cancel"
                   },
                   {
                     "$ref": "#/components/schemas/nodes.ensure"
@@ -1710,6 +1734,90 @@
               "project_id",
               "after",
               "limit"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "background_tasks.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "background_tasks.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "background_tasks.stop": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "background_tasks.stop"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "task_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "action": {
+                "default": "stop",
+                "type": "string",
+                "enum": [
+                  "stop",
+                  "pause",
+                  "resume"
+                ]
+              },
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "task_id",
+              "action"
             ],
             "additionalProperties": false
           }
@@ -4396,6 +4504,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -5202,6 +5346,15 @@
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               },
+              "mode": {
+                "default": "auto",
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "native",
+                  "crossnode_cc"
+                ]
+              },
               "instructions": {
                 "type": "string",
                 "minLength": 1,
@@ -5212,7 +5365,186 @@
               "conversation_id",
               "id",
               "expected_revision",
-              "idempotency_key"
+              "idempotency_key",
+              "mode"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.prepare_handoff": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.prepare_handoff"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "handoff_mode": {
+                "default": "cc_compact",
+                "type": "string",
+                "enum": [
+                  "cc_compact",
+                  "replay_recent",
+                  "clean"
+                ]
+              },
+              "compact_strategy": {
+                "type": "string",
+                "enum": [
+                  "llm",
+                  "deterministic"
+                ]
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "cancel_prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "handoff_mode"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.switch_agent": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.switch_agent"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "expected_revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "target_agent_profile_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasoning_effort": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "handoff_mode": {
+                "default": "cc_compact",
+                "type": "string",
+                "enum": [
+                  "cc_compact",
+                  "replay_recent",
+                  "clean"
+                ]
+              },
+              "compact_strategy": {
+                "type": "string",
+                "enum": [
+                  "llm",
+                  "deterministic"
+                ]
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "custom_summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40000
+              },
+              "prepare_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "id",
+              "expected_revision",
+              "idempotency_key",
+              "target_agent_profile_id",
+              "handoff_mode"
             ],
             "additionalProperties": false
           }
@@ -5306,6 +5638,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -6207,6 +6575,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -6994,6 +7398,42 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -7452,6 +7892,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -7997,6 +8473,42 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "auto_compact": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "default",
+                                    "off",
+                                    "window"
+                                  ]
+                                },
+                                "window_tokens": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 16000,
+                                      "maximum": 2000000
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -8477,6 +8989,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -10240,6 +10788,230 @@
               "attachments",
               "priority",
               "interrupt_if_unsteerable",
+              "idempotency_key"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "swarm.schedule.create": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "swarm.schedule.create"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "target_name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "delay_seconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 86400
+              },
+              "interval_seconds": {
+                "type": "integer",
+                "minimum": 15,
+                "maximum": 86400
+              },
+              "cron": {
+                "type": "string",
+                "minLength": 9,
+                "maxLength": 100
+              },
+              "max_runs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "cancel_on_message": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "exact_timing": {
+                "type": "boolean"
+              },
+              "is_daemon": {
+                "type": "boolean"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "prompt",
+              "idempotency_key",
+              "swarm_id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "swarm.schedule.pause": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "swarm.schedule.pause"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "schedule_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "swarm_id",
+              "schedule_id",
+              "idempotency_key"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "swarm.schedule.resume": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "swarm.schedule.resume"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "schedule_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "swarm_id",
+              "schedule_id",
+              "idempotency_key"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "swarm.schedule.cancel": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "swarm.schedule.cancel"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "schedule_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "swarm_id",
+              "schedule_id",
               "idempotency_key"
             ],
             "additionalProperties": false
@@ -23769,6 +24541,42 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "auto_compact": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "default",
+                                  "off",
+                                  "window"
+                                ]
+                              },
+                              "window_tokens": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 16000,
+                                    "maximum": 2000000
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "mode"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -24552,6 +25360,42 @@
                           "balanced",
                           "aggressive"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "auto_compact": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "default",
+                              "off",
+                              "window"
+                            ]
+                          },
+                          "window_tokens": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 16000,
+                                "maximum": 2000000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "null"
@@ -26186,6 +27030,7 @@
                       "swarm_switch_model",
                       "swarm_cancel_turn",
                       "swarm_kill",
+                      "swarm_schedule",
                       "swarm_overview_update",
                       "swarm_land_plan",
                       "swarm_land_execute",
@@ -27941,6 +28786,8 @@
     "dashboard.profile_quota",
     "dashboard.capabilities",
     "dashboard.events",
+    "background_tasks.list",
+    "background_tasks.stop",
     "usage.summary",
     "trash.list",
     "trash.count",
@@ -27984,6 +28831,8 @@
     "conversations.goal.set",
     "conversations.goal.update",
     "conversations.compact",
+    "conversations.prepare_handoff",
+    "conversations.switch_agent",
     "conversations.create",
     "conversations.get",
     "conversations.prepare",
@@ -28045,6 +28894,10 @@
     "swarm.inspect_evidence",
     "swarm.member_sessions",
     "swarm.member_message",
+    "swarm.schedule.create",
+    "swarm.schedule.pause",
+    "swarm.schedule.resume",
+    "swarm.schedule.cancel",
     "nodes.ensure",
     "nodes.pool.get",
     "nodes.pool.configure",

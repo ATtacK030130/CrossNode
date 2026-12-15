@@ -1,5 +1,6 @@
 import type { Backend } from './backend.ts';
 import type { procedures } from './contracts.ts';
+import { listBackgroundTasks, stopBackgroundTask } from './background-tasks.ts';
 import { agentControlCapabilities, resolveProfileDefaultPermission } from '../../agent-host/src/native-controls.ts';
 import * as fs from 'node:fs/promises';
 import { tokenHash, hash, canonical } from '../../p0-host/src/hash.ts';
@@ -182,6 +183,8 @@ export async function dispatchManagementProcedure(
   admit: (work: (assertCurrent?: () => void) => Promise<unknown>) => Promise<unknown> = work => work(),
 ): Promise<unknown> {
   if ((method as string) === 'system.update.status') return backend.updates.status();
+  if (method === 'background_tasks.list') return listBackgroundTasks(backend, p);
+  if (method === 'background_tasks.stop') return stopBackgroundTask(backend, p, requestId);
   if (method.startsWith('terminals.')) {
     backend.requireOpen(p.project_id);
     if (method === 'terminals.targets') return backend.terminals.targets(p);
@@ -1030,6 +1033,12 @@ export async function dispatchManagementProcedure(
       }
     }
     const updated = backend.conversations.update(p);
+    if (p.runtime_options !== undefined) {
+      backend.autoCompact.onOptionsChanged(
+        p.conversation_id,
+        updated.runtime_options.auto_compact ?? null,
+      );
+    }
     if (
       p.settings &&
       (canonical(updated.settings.disabled_extension_ids) !==
@@ -1058,14 +1067,29 @@ export async function dispatchManagementProcedure(
   if (method === 'conversations.mcp.oauth.login') return backend.nativeMcp().loginOAuth(p);
   if (method === 'conversations.mcp.oauth.get') return backend.nativeMcp().getOAuth(p.conversation_id,p.id);
   if (method === 'conversations.messages') return backend.conversations.messages(p);
+  if (method === 'conversations.prepare_handoff') {
+    return backend.conversations.prepareHandoff(p);
+  }
+  if (method === 'conversations.switch_agent') {
+    if (backend.conversationPermissionChanges.has(p.conversation_id))
+      fail('BUSY', 'Wait for the permission change to finish before switching Agent.');
+    if (backend.conversationForksInFlight.has(p.conversation_id))
+      fail('BUSY', '正在为当前会话创建分支，请稍候。');
+    return backend.conversations.switchAgent(p, () => {
+      backend.conversationGoals.pauseForUser(p.conversation_id);
+      void backend.sessions.conversationRuntimes.discardFreshPreparation(p.conversation_id).catch(() => {});
+    });
+  }
   if (method === 'conversations.compact') {
-    backend.conversationGoals.pauseForUser(p.conversation_id);
     if (backend.conversationPermissionChanges.has(p.conversation_id))
       fail('BUSY', 'Wait for the permission change to finish.');
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     await backend.refreshOwnerConversationConfiguration(p);
-    return backend.conversations.compact(p);
+    return backend.conversations.compact(p, () => {
+      backend.conversationGoals.pauseForUser(p.conversation_id);
+      backend.autoCompact.onManualCompact(p.conversation_id);
+    });
   }
   if (method === 'conversations.calls.list') return backend.conversationCalls.list(p);
   if (method === 'conversations.calls.send') {

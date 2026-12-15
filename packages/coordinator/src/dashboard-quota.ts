@@ -1,3 +1,4 @@
+import { catalogProfileRuntimeFields } from '../../agent-host/src/runtime-settings.ts';
 import * as fs from 'node:fs/promises';
 import { createHmac, randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -288,7 +289,7 @@ export class DashboardQuotas {
       if (!frozen || typeof frozen !== 'object' || !frozen.runtime || typeof frozen.runtime !== 'object' ||
         typeof frozen.executable !== 'string' || frozen.provider !== row.provider || frozen.node_id !== row.node_id ||
         (base.agent_profile_id && frozen.profile_id !== base.agent_profile_id)) return false;
-      const { swarm: _swarm, ...runtime } = frozen.runtime as Record<string, unknown>;
+      const runtime = catalogProfileRuntimeFields(frozen.runtime);
       const parsed = catalogProfileSchema.safeParse({ provider: frozen.provider, node_id: frozen.node_id,
         executable: frozen.executable, executable_args: frozen.executable_args, ...runtime });
       if (!parsed.success) return false;
@@ -497,7 +498,7 @@ export class DashboardQuotas {
         frozen.node_id !== row.node_id
       )
         return false;
-      const { swarm: _swarm, ...runtime } = frozen.runtime as Record<string, unknown>;
+      const runtime = catalogProfileRuntimeFields(frozen.runtime);
       const parsed = catalogProfileSchema.safeParse({
         provider: frozen.provider,
         node_id: frozen.node_id,

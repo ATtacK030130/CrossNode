@@ -75,7 +75,8 @@ import { SwarmService } from './swarm-service.ts';
 const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
 import { refreshDshAgentConfiguration } from './agent-configuration-refresh.ts';
 import { selectLocalFile } from './file-picker.ts';
-import { InferenceOptionsStore } from '../../agent-host/src/inference-options.ts';
+import { InferenceOptionsStore, inferenceOptionsSchema, type AutoCompactOption } from '../../agent-host/src/inference-options.ts';
+import { AutoCompactController } from './auto-compact.ts';
 import {
   PROVIDER_DEFAULT_CORE_MCP_TOKENS,
   estimateTokensForText,
@@ -173,6 +174,18 @@ const COMMAND_SUPPORT_CANDIDATE_SESSION_SCAN_LIMIT = 100;
 const COMMAND_SUPPORT_MATCHED_SESSION_LIMIT = 20;
 const COMMAND_SUPPORT_RECENT_NATIVE_EVENTS_LIMIT = 100;
 const COMMAND_SUPPORT_EARLY_NATIVE_EVENTS_LIMIT = 20;
+
+export function hostAutoCompactRequest(conversation_id: string, expected_revision: number, idempotency_key: string) {
+  // The controller's logical key contains colons and may exceed the wire ID bound.
+  const identity = hash(canonical([conversation_id, idempotency_key])).slice(7);
+  return {
+    conversation_id,
+    mode: 'crossnode_cc' as const,
+    id: 'auto_compact_' + identity,
+    expected_revision,
+    idempotency_key: 'auto_key_' + identity,
+  };
+}
 
 export class Backend {
   private dshCommandSupport = new Map<string, {plan:boolean;permission:boolean;goal:boolean}>();
@@ -421,6 +434,7 @@ export class Backend {
   sessions: Sessions;
   subagents: NativeSubagents;
   dashboard: Dashboard;
+  autoCompact: AutoCompactController;
   dashboardQuotas?: DashboardQuotas;
   usage: TokenUsageStore;
   readonly agentAccounts: AgentAccounts;
@@ -483,6 +497,19 @@ export class Backend {
       .get(conversationId);
     return row != null && row.sidecar_of != null;
   }
+  private sessionAutoCompactOption(sessionId: string | null): AutoCompactOption | null {
+    if (!sessionId) return null;
+    try {
+      const row = this.db
+        .prepare('SELECT inference_options_json FROM agent_sessions WHERE id=?')
+        .get(sessionId);
+      if (!row?.inference_options_json) return null;
+      const parsed = inferenceOptionsSchema.safeParse(JSON.parse(String(row.inference_options_json)));
+      return parsed.success ? (parsed.data.auto_compact ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
   private buildContextBreakdownHints(input: ContextBreakdownHintsQuery): ContextBreakdownHints {
     const mcpTools: ContextBreakdownToolItem[] = [
       {
@@ -535,6 +562,54 @@ export class Backend {
       ...(skillsTotal > 0 ? { skills: { total: skillsTotal, included: skillsTotal, tokens: skillsTokens } } : {}),
       ...(memoryFiles.length > 0 ? { memory_files: memoryFiles } : {}),
     };
+  }
+  private maybeTriggerHostAutoCompact(sessionId: string): void {
+    try {
+      const turnRow = this.db
+        .prepare('SELECT conversation_id, kind FROM conversation_turns WHERE id=?')
+        .get(sessionId);
+      if (!turnRow?.conversation_id) return;
+      const conversationId = String(turnRow.conversation_id);
+      if (this.isSidecarConversationId(conversationId)) return;
+      const conv = this.conversations.get(conversationId);
+      const sessionRow = this.db
+        .prepare("SELECT json_extract(request_json,'$.control') AS control, provider, status FROM agent_sessions WHERE id=?")
+        .get(sessionId);
+      if (sessionRow?.status !== 'succeeded' || this.conversations.activePathLastTurnId(conversationId) !== sessionId) return;
+      const isCompactTurn = sessionRow.control === 'compact' || turnRow.kind === 'compact';
+      const rawProvider = String(sessionRow?.provider ?? conv.agent_profile?.provider ?? '');
+      const provider =
+        rawProvider === 'codex' ||
+        rawProvider === 'claude' ||
+        rawProvider === 'dsh' ||
+        rawProvider === 'antigravity' ||
+        rawProvider === 'minimax' ||
+        rawProvider === 'grok' ||
+        rawProvider === 'zcode'
+          ? rawProvider
+          : null;
+      const snap = this.dashboard.get({ project_id: conv.project_id, conversation_id: conversationId });
+      const isIdle =
+        !conv.active_session_id &&
+        !this.conversations.interjections.hasOutstanding(conversationId);
+      const runtimeLaunchedWith = this.sessionAutoCompactOption(sessionId);
+      const hasActiveRuntime = this.sessions.conversationRuntimes.hasResident(conversationId);
+      void this.autoCompact
+        .onTurnSucceeded({
+          conversationId,
+          sessionId,
+          provider,
+          configured: conv.runtime_options.auto_compact ?? null,
+          runtimeLaunchedWith,
+          hasActiveRuntime,
+          usedTokens: snap.context.used_tokens,
+          isCompactTurn,
+          isIdle,
+        })
+        .catch(() => {});
+    } catch {
+      /* Auto-compact check must never disrupt turn completion. */
+    }
   }
   private reconcileSettledDurableRuntimes(nodeId:string){
     if(this.closing||nodeId==='local'||this.settledRetirements.has(nodeId))return;
@@ -1758,6 +1833,14 @@ export class Backend {
       this.dashboardQuotas?.peekCachedQuota(profile) ?? Promise.resolve(null);
     this.conversations.verifyQuotaAfterReset = (profile, resetsAtMs) =>
       this.dashboardQuotas?.verifyQuotaAfterReset(profile, resetsAtMs) ?? Promise.resolve({ status: 'clear' });
+    this.autoCompact = new AutoCompactController({
+      triggerCompact: async ({ conversation_id, idempotency_key }) => {
+        if (this.closing) return;
+        const conv = this.conversations.get(conversation_id);
+        if (conv.active_session_id) return;
+        await this.conversations.compact(hostAutoCompactRequest(conversation_id, conv.revision, idempotency_key));
+      },
+    });
     this.dashboard = new Dashboard(this.db, {
       project: (id) => this.project(id),
       conversation: (id) => this.conversations.get(id),
@@ -1805,10 +1888,19 @@ export class Backend {
       if (!this.closing) {
         const receivedAt = new Date().toISOString();
         const observed = this.dashboard.observe(id, update, receivedAt);
-        if (observed && this.dashboardQuotas) {
-          const parsed = dashboardUpdateSchema.safeParse(update);
-          if (parsed.success && parsed.data.quota?.windows.length) {
-            void this.dashboardQuotas.observeNative(id, parsed.data, receivedAt).catch(() => {});
+        const parsed = observed ? dashboardUpdateSchema.safeParse(update) : null;
+        if (parsed?.success && this.dashboardQuotas && parsed.data.quota?.windows.length) {
+          void this.dashboardQuotas.observeNative(id, parsed.data, receivedAt).catch(() => {});
+        }
+        if (parsed?.success && typeof parsed.data.context?.used_tokens === 'number') {
+          const turnRow = this.db
+            .prepare('SELECT conversation_id FROM conversation_turns WHERE id=?')
+            .get(id);
+          if (turnRow?.conversation_id) {
+            this.autoCompact.observePostCompactUsage(
+              String(turnRow.conversation_id),
+              parsed.data.context.used_tokens,
+            );
           }
         }
         try {
@@ -1862,6 +1954,10 @@ export class Backend {
       this.conversations.observe(id, kind, payload);
       if (kind === 'session.succeeded' || kind === 'session.failed') {
         this.historySearch?.enqueueTurn(id);
+      }
+      // Sessions.live still owns the turn at session.succeeded. Wait for release.
+      if (kind === 'session.cleaned_up' && !this.closing) {
+        this.maybeTriggerHostAutoCompact(id);
       }
       this.conversationCalls.observeSession(id, kind);
       this.conversationSideQuestions.observeSession(id, kind);
@@ -2289,6 +2385,7 @@ export class Backend {
     // while an approved external tool is awaiting a remote response.
     const readOnly =
       request.method.startsWith('dashboard.') ||
+      request.method.startsWith('background_tasks.') ||
       request.method.startsWith('usage.') ||
       request.method.startsWith('subagents.') ||
       request.method === 'conversations.goal.get' ||

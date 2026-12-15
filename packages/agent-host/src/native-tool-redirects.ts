@@ -60,6 +60,7 @@ const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
   [['exit_worktree'], { mcpTools: ['swarm_land_plan', 'swarm_land_execute'], guidance: 'Plan and merge isolated worktrees via Crossnode MCP `swarm_land_plan` and `swarm_land_execute`.' }],
   [['workflow', 'run_workflow'], { mcpTools: ['swarm_spawn', 'swarm_overview_update'], guidance: 'Orchestrate multi-track parallel work via Crossnode MCP `swarm_overview_update` + `swarm_spawn`.' }],
   [['agent', 'task', 'subagent', 'spawn_agent', 'invoke_subagent'], { mcpTools: ['swarm_spawn', 'swarm_models'], guidance: SWARM_GUIDANCE }],
+  [['schedule', 'cron_create', 'cron_list', 'cron_delete'], { mcpTools: ['swarm_schedule'], guidance: 'In a Swarm use action create, list or cancel. To create pass idempotency_key, prompt, and one of delay_seconds, interval_seconds or cron.' }],
 
   // Web / Browser
   [['web_fetch', 'fetch_url', 'read_url_content'], { mcpTools: ['browser_open', 'browser_snapshot'], guidance: 'Inspect web pages via Crossnode MCP `browser_open` + `browser_snapshot`.' }],

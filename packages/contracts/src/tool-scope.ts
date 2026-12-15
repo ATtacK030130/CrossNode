@@ -85,6 +85,7 @@ const SWARM_WORKER_L1_TOOLS = new Set<string>([
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
 ]);
 
 const SWARM_COORDINATOR_ONLY_TOOLS = new Set<string>([

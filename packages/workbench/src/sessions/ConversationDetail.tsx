@@ -53,6 +53,7 @@ import { queueCelebration } from '../lib-celebrations.ts';
 import { audienceTheme, CallAudience, CallAudienceChip } from '../ui-call-audience.tsx';
 import { audienceMember, audienceMembers, type AudienceMember } from '../lib-call-audience.ts';
 import { AgentActivityPill } from '../ui-agent-activity.tsx';
+import { BackgroundTasksIndicator } from '../ui-background-tasks.tsx';
 import { clock, field } from '../lib-format.ts';
 import {
   consumeHistoryJump,
@@ -128,6 +129,9 @@ import { CallEntry, CallMessage, CallSegments, callSettingsLabel, type CallSegme
 import { permissionText } from '../ui-call-seat-menu.tsx';
 // The collaborator panel loads on demand; its stylesheet still has to ship in app.css.
 import '../styles-call-panel.css';
+// The Agent Switch dialog and its handoff card load on demand too; their stylesheets ship in app.css.
+import '../styles-agent-switch.css';
+import '../styles-cc-handoff.css';
 import type { CallMainSegmentApi, CallMentionSource } from '../ui-call-mention.tsx';
 import { CompactTurn, ConversationControls } from '../ui-session-controls.tsx';
 import { ClaudeAccount } from '../ui-claude-account.tsx';
@@ -151,6 +155,7 @@ import { isLocalExecutionNode } from '../lib-directory-refs.ts';
 import { callSeatAttachmentDraftKey, callSeatDraftKey, readCallSeatDrafts, writeCallSeatDrafts } from '../lib-call-seat-drafts.ts';
 import { TaskBrowserHeaderTools, useTaskBrowserTools } from '../ui-task-browser.tsx';
 import { OverviewCompactBridge, type OverviewCompactState } from '../ui-overview-context.tsx';
+import type { OverviewAutoCompactOption, OverviewCompactRun } from '../ui-overview-pane.tsx';
 import { sharedFileLocateCache } from '../lib-file-locate-cache.ts';
 import { TitlebarCenterPortal, useTitlebarSlots } from '../ui-titlebar.tsx';
 import { Icon } from '../ui-icons.tsx';
@@ -198,6 +203,11 @@ const CallTargetChips = lazyView(
 );
 const CallPanel = lazyView(
   async () => ({ default: (await import('../ui-call-panel.tsx')).CallPanel }),
+  { compact: true },
+);
+// The two-step Agent Switch dialog loads on demand, like the collaborator panel.
+const AgentSwitchDialog = lazyView(
+  async () => ({ default: (await import('../ui-agent-switch-dialog.tsx')).AgentSwitchDialog }),
   { compact: true },
 );
 const CallTurnLiveWatcher = lazyOptional(async () => ({
@@ -1217,6 +1227,8 @@ export function ConversationDetail({
   const [editing, setEditing] = useState<ConversationTurn | null>(null);
   const editController = useRef<ConversationEditController | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const [agentSwitchOpen, setAgentSwitchOpen] = useState(false);
+  useEffect(() => { setAgentSwitchOpen(false); }, [conversationId]);
   const [antigravityReloginOpen, setAntigravityReloginOpen] = useState(false);
   useEffect(() => { setAntigravityReloginOpen(false); }, [conversationId]);
   const [rewinding, setRewinding] = useState<ConversationTurn | null>(null);
@@ -2432,12 +2444,12 @@ export function ConversationDetail({
   const registerOverviewHost = browserTools?.registerOverviewHost;
   const openOverviewWorktreeDialog = useCallback(() => setWorktreeDialogOpen(true), []);
   // The sidebar's compact button runs the same /compact command the composer offers.
-  const overviewCompactRunRef = useRef<(() => unknown) | null>(null);
+  const overviewCompactRunRef = useRef<OverviewCompactRun | null>(null);
   const [overviewCompactState, setOverviewCompactState] = useState<OverviewCompactState>({
     available: false,
     disabled: true,
   });
-  const runOverviewCompact = useCallback(() => overviewCompactRunRef.current?.(), []);
+  const runOverviewCompact = useCallback<OverviewCompactRun>((options) => overviewCompactRunRef.current?.(options), []);
   const overviewCompact = useMemo(
     () =>
       overviewCompactState.available
@@ -2458,6 +2470,32 @@ export function ConversationDetail({
       : overviewPermMode === 'read_only'
         ? tr('当前会话处于只读权限模式', 'Current conversation is in read-only mode')
         : null;
+  // The sidebar's auto-compact threshold reads the live conversation, so the saver stays stable.
+  const saveOverviewAutoCompact = useCallback(
+    async (next: OverviewAutoCompactOption) => {
+      const current = latestConversationRef.current;
+      if (!current) return;
+      await mutate(
+        'conversations.update',
+        {
+          conversation_id: current.id,
+          expected_revision: current.revision,
+          runtime_options: { ...current.runtime_options, auto_compact: next },
+        },
+        tr('自动压缩', 'Auto-compact'),
+        { project_id: project.id },
+      );
+    },
+    [project.id],
+  );
+  const overviewAutoCompactOption = currentConversation?.runtime_options.auto_compact ?? null;
+  const overviewAutoCompact = useMemo(
+    () =>
+      currentConversation
+        ? { option: overviewAutoCompactOption, disabled: overviewReadOnly, save: saveOverviewAutoCompact }
+        : null,
+    [currentConversation, overviewAutoCompactOption, overviewReadOnly, saveOverviewAutoCompact],
+  );
   const swarmWorking = Boolean(
     (currentConversation?.swarm_activity?.working_members ?? 0) > 0 ||
       swarmStatusSnapshot.data?.members.some((member) =>
@@ -2496,6 +2534,7 @@ export function ConversationDetail({
       onOpenWorktreeDialog: boundCheckoutId ? openOverviewWorktreeDialog : undefined,
       compact: overviewCompact,
       started: overviewStarted,
+      autoCompact: overviewAutoCompact,
     });
     return () => registerOverviewHost(null);
   }, [
@@ -2517,6 +2556,7 @@ export function ConversationDetail({
     openOverviewWorktreeDialog,
     overviewCompact,
     overviewStarted,
+    overviewAutoCompact,
   ]);
   const turnNavItems = useMemo<TurnNavItem[]>(() => {
     void chatLocale;
@@ -3872,6 +3912,7 @@ export function ConversationDetail({
         <SoloAgentStrip
           profileId={c.agent_profile_id}
           celebrationScope={c.id}
+          onAvatarClick={() => setAgentSwitchOpen(true)}
           compact={isSplit}
           avatarSize={isSplit ? 32 : undefined}
           title={c.title || tr('新会话', 'New conversation')}
@@ -4656,6 +4697,7 @@ export function ConversationDetail({
                 ? undefined
                 : {
                     running: isSwarmOpen(conversationSwarm.swarm),
+                    swarmId: swarmHostId,
                     inlineMention: swarmInlineMention,
                     run: runSwarmCommand,
                   }
@@ -5005,6 +5047,7 @@ export function ConversationDetail({
                 <>
                 <OverviewCompactBridge
                   command={controls.slashCommands.find((command) => command.name === 'compact')}
+                  run={controls.compact}
                   runRef={overviewCompactRunRef}
                   onState={setOverviewCompactState}
                 />
@@ -5440,11 +5483,13 @@ export function ConversationDetail({
                       onOpenDialog={() => setWorktreeDialogOpen(true)}
                     />
                     {controls.modeIndicator}
+                    {isFocused ? <BackgroundTasksIndicator projectId={project.id} /> : null}
                   </>
                 }
                 toolbarEnd={
                   <>
                     <SessionDashboard
+                      autoCompact={overviewAutoCompactOption}
                       projectId={project.id}
                       conversationId={c.id}
                       contextRequest={contextRequest}
@@ -5498,6 +5543,25 @@ export function ConversationDetail({
           projectId={project.id}
           onClose={() => setVersionsOpen(false)}
           onSelected={versionChanged}
+        />
+      )}
+      {agentSwitchOpen && (
+        <AgentSwitchDialog
+          conversationId={c.id}
+          projectId={project.id}
+          revision={c.revision}
+          currentProfileId={c.agent_profile_id}
+          currentProfileName={agentName}
+          currentProvider={c.agent_profile?.provider ?? null}
+          turnCount={turns.length}
+          active={active}
+          archived={c.archived}
+          deleted={c.deleted}
+          onClose={() => setAgentSwitchOpen(false)}
+          onSwitched={() => {
+            setAgentSwitchOpen(false);
+            refresh();
+          }}
         />
       )}
       {worktreeDialogOpen && boundCheckoutId && (

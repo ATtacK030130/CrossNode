@@ -685,7 +685,9 @@ export class Sessions {
            conversation.deleted_at||conversation.archived_at||conversation.project_id!==row.project_id||
            profile&&conversation.agent_profile_id!==profile.profile_id)
           fail('SCOPE_DENIED','Durable conversation owner changed.');
-        if((request.control==='compact')!==(turn.kind==='compact')||(request.control==='compact'&&!!turn.context_reset))
+        const isCcCompactTurn = turn.kind === 'compact' && turn.compact_mode === 'crossnode_cc';
+        if((isCcCompactTurn && request.control !== undefined) ||
+           (request.control==='compact')!==(turn.kind==='compact' && !isCcCompactTurn)||(request.control==='compact'&&!!turn.context_reset))
           fail('SCOPE_DENIED','Durable turn context is invalid.');
         const hasBranches=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_branch_heads'").get();
         const branch=hasBranches?this.db.prepare('SELECT b.id,b.path_json FROM conversation_branch_heads h JOIN conversation_branches b ON b.id=h.branch_id AND b.conversation_id=h.conversation_id WHERE h.conversation_id=?').get(record.conversation_id):undefined;
@@ -2361,6 +2363,23 @@ export class Sessions {
         { ...effective, revision, created_at, updated_at, archived_at },
         this.nodes,
       );
+      if (options?.auto_compact) {
+        const autoCompactRuntime = { ...agentProfile.runtime, auto_compact: options.auto_compact };
+        const autoCompactBinding = {
+          provider: agentProfile.provider,
+          node_id: agentProfile.node_id,
+          node_runtime_hash: agentProfile.node_runtime_hash,
+          executable: agentProfile.executable,
+          executable_args: agentProfile.executable_args,
+          model: agentProfile.model,
+          runtime: autoCompactRuntime,
+        };
+        agentProfile = {
+          ...agentProfile,
+          runtime: autoCompactRuntime,
+          runtime_hash: hash(canonical(autoCompactBinding)),
+        };
+      }
       if (task.swarm_controls) {
         const swarmRuntime = { ...agentProfile.runtime, swarm: task.swarm_controls };
         const swarmBinding = {

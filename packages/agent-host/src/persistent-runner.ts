@@ -15,6 +15,7 @@ import { nativeUserDialogBroker, type NativeUserDialogHandler } from './native-u
 import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { nodeChildEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
+import type { AutoCompactOption } from './inference-options.ts';
 import { nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
 import { TurnImageCache } from './turn-image-cache.ts';
 import type { AgentImageInput } from './image-input.ts';
@@ -171,7 +172,7 @@ interface Runtime {
   startMcpOAuth?(id:string,serverName:string,signal?:AbortSignal):Promise<NativeMcpOAuthResult>;
   interruptCurrent?(signal?: AbortSignal): Promise<{ status: 'stopped' | 'unconfirmed' | 'unsupported' | 'idle';
     reusable: boolean; sessionId: string | null; cancelledMessageIds: string[]; reason?: string }>;
-  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive' }, signal: AbortSignal): Promise<boolean>;
+  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive'; autoCompact?: AutoCompactOption }, signal: AbortSignal): Promise<boolean>;
   readonly alive: boolean;
   readonly idleForRetirement?: boolean;
   readonly modelCatalog?: ModelCatalog;
@@ -773,6 +774,7 @@ async function create(
     : (await import('./claude-runtime.ts')).createClaudeRuntime;
   return createRuntime({
     ...base,
+    autoCompact: input.runtime?.auto_compact,
     nativeUserDialogSupported: !!input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only' && !input.runtime?.swarm?.unattended,
     mcpConfig: bridgeGate.mcpConfig,
     env: environment,

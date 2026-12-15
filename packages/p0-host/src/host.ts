@@ -1450,6 +1450,7 @@ export class Host {
       case 'swarm_switch_model':
       case 'swarm_cancel_turn':
       case 'swarm_kill':
+      case 'swarm_schedule':
       case 'swarm_overview_update':
       case 'swarm_land_plan':
       case 'swarm_land_execute':

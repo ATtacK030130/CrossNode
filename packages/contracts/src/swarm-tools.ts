@@ -84,6 +84,7 @@ export const swarmToolNames = [
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
   'swarm_overview_update',
   'swarm_land_plan',
   'swarm_land_execute',
@@ -96,9 +97,39 @@ export const SWARM_MUTATING_TOOL_NAMES = [
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
   'swarm_overview_update',
   'swarm_land_execute',
 ] as const;
+
+const scheduleFields = {
+  name: z.string().trim().min(1).max(80).optional(),
+  prompt: z.string().trim().min(1).max(4000).optional(),
+  target_name: swarmMemberNameSchema.optional(),
+  delay_seconds: z.number().int().min(5).max(86400).optional(),
+  interval_seconds: z.number().int().min(15).max(86400).optional(),
+  cron: z.string().trim().min(9).max(100).optional(),
+  max_runs: z.number().int().min(1).max(100).optional(),
+  cancel_on_message: swarmMemberNameSchema.optional(),
+  exact_timing: z.boolean().optional(),
+  is_daemon: z.boolean().optional(),
+};
+
+const scheduleShape = z.object(scheduleFields);
+export const scheduleCreateSchema = z.object({
+  ...scheduleFields,
+  idempotency_key: id,
+  prompt: z.string().trim().min(1).max(4000),
+}).strict().superRefine(validateSchedule);
+
+function validateSchedule(value: z.infer<typeof scheduleShape>, ctx: z.RefinementCtx) {
+  if ([value.delay_seconds, value.interval_seconds, value.cron].filter((v) => v !== undefined).length !== 1)
+    ctx.addIssue({ code: 'custom', path: ['delay_seconds'], message: 'Choose exactly one timer trigger.' });
+  if (value.delay_seconds === undefined && value.cancel_on_message && value.cancel_on_message !== 'never')
+    ctx.addIssue({ code: 'custom', path: ['cancel_on_message'], message: 'Only one-shot timers support early cancellation.' });
+  if (value.delay_seconds !== undefined && (value.is_daemon || (value.max_runs ?? 1) > 1))
+    ctx.addIssue({ code: 'custom', path: ['delay_seconds'], message: 'A one-shot timer runs once.' });
+}
 
 export const swarmToolSchemas = {
   swarm_status: z.object({}).strict(),
@@ -201,6 +232,56 @@ export const swarmToolSchemas = {
       worktree_action: swarmWorktreeActionSchema.default('require_landed'),
     })
     .strict(),
+  swarm_schedule: z
+    .object({
+      action: z.enum(['create', 'list', 'cancel']),
+      idempotency_key: id.optional(),
+      ...scheduleFields,
+      schedule_id: id.optional(),
+      include_inactive: z.boolean().optional(),
+    })
+    .strict()
+    .superRefine((value, ctx) => {
+      if (value.action === 'create') {
+        if (!value.idempotency_key) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['idempotency_key'],
+            message: 'idempotency_key is required when action="create".',
+          });
+        }
+        if (!value.prompt) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['prompt'],
+            message: 'prompt is required when action="create".',
+          });
+        }
+        if (value.schedule_id !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['schedule_id'],
+            message: 'schedule_id is only allowed when action="cancel".',
+          });
+        }
+        validateSchedule(value, ctx);
+      } else if (value.action === 'cancel') {
+        if (!value.idempotency_key) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['idempotency_key'],
+            message: 'idempotency_key is required when action="cancel".',
+          });
+        }
+        if (!value.schedule_id) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['schedule_id'],
+            message: 'schedule_id is required when action="cancel".',
+          });
+        }
+      }
+    }),
   swarm_overview_update: z
     .object({
       idempotency_key: id,

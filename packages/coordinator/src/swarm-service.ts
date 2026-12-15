@@ -78,6 +78,7 @@ import {
   type SwarmRecord,
   type SwarmRestartLocalProcessProof,
   type SwarmRestartRecoveryDecision,
+  type SwarmScheduleRecord,
   type SwarmSnapshot,
   type SwarmWatchdogMemberProbe,
   type SwarmWatchdogSchedulerInfo,
@@ -341,6 +342,7 @@ const DEPTH_0_OR_1_TOOLS = new Set([
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
+  'swarm_schedule',
 ]);
 
 function normalizeProvider(provider: string): SwarmProvider {
@@ -580,6 +582,8 @@ export class SwarmService {
   private targetedRetryAllowed = new Set<string>();
   private busyRetryCount = new Map<string, number>();
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private scheduleTickPromise: Promise<SwarmScheduleRecord[]> | null = null;
   private nowMs: () => number;
   private closed = false;
 
@@ -885,6 +889,7 @@ export class SwarmService {
         worktree_action: params.worktree_action,
         ...(worktreeCleanup ? { worktree_cleanup: worktreeCleanup } : {}),
       });
+      this.armNextScheduleTimer();
     }
     return {
       replayed: killed.replayed,
@@ -2322,6 +2327,7 @@ export class SwarmService {
             last_error: sanitizeSwarmMemberError(m.last_error),
           })),
           paused_loop_edges: snap.active_loop_edges.filter((edge) => edge.paused),
+          schedules: snap.schedules,
           authorized_slots:
             member.depth === 0
               ? snap.authorized_slots
@@ -2956,6 +2962,149 @@ export class SwarmService {
         break;
       }
 
+      case 'swarm_schedule': {
+        const args = swarmToolSchemas.swarm_schedule.parse(rawArgs);
+        if (args.action === 'list') {
+          data = {
+            action: 'list',
+            schedules: this.store.schedules.list(swarm.id, {
+              include_inactive: args.include_inactive === true,
+            }),
+          };
+          break;
+        }
+        if (args.action === 'create') {
+          if (
+            swarm.status === 'completed' ||
+            swarm.status === 'cancelled' ||
+            swarm.status === 'shutdown'
+          ) {
+            fail('SWARM_CLOSED', `Swarm "${swarm.id}" is ${swarm.status} and cannot accept schedules.`);
+          }
+          const targetName = args.target_name ?? SWARM_COORDINATOR_NAME;
+          if (
+            member.depth !== 0 &&
+            targetName !== member.name &&
+            targetName !== SWARM_COORDINATOR_NAME
+          ) {
+            fail(
+              'SCOPE_DENIED',
+              `Worker "${member.name}" can only schedule wake-ups for itself or "${SWARM_COORDINATOR_NAME}".`,
+            );
+          }
+          const targetMember = this.store.getMember(swarm.id, targetName);
+          if (
+            targetMember.member_state === 'killed' ||
+            targetMember.member_state === 'killing'
+          ) {
+            fail('INVALID_REQUEST', `Cannot schedule a wake-up for killed member "${targetName}".`);
+          }
+          if (args.cancel_on_message && !['any', 'never'].includes(args.cancel_on_message))
+            this.store.getMember(swarm.id, args.cancel_on_message);
+          const created = this.store.schedules.create(
+            swarm.id,
+            member.name,
+            {
+              idempotency_key: args.idempotency_key!,
+              ...(args.name !== undefined ? { name: args.name } : {}),
+              prompt: args.prompt!,
+              target_name: targetName,
+              ...(args.delay_seconds !== undefined ? { delay_seconds: args.delay_seconds } : {}),
+              ...(args.interval_seconds !== undefined
+                ? { interval_seconds: args.interval_seconds }
+                : {}),
+              ...(args.cron !== undefined ? { cron: args.cron } : {}),
+              ...(args.max_runs !== undefined ? { max_runs: args.max_runs } : {}),
+              ...(args.is_daemon !== undefined ? { is_daemon: args.is_daemon } : {}),
+              ...(args.exact_timing !== undefined ? { exact_timing: args.exact_timing } : {}),
+              ...(args.cancel_on_message !== undefined ? { cancel_on_message: args.cancel_on_message } : {}),
+            },
+            this.nowMs(),
+          );
+          if (!created.replayed) {
+            this.emit('swarm.schedule.created', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              schedule: created.schedule,
+            });
+            this.armNextScheduleTimer();
+          }
+          data = {
+            action: 'create',
+            replayed: created.replayed,
+            schedule: created.schedule,
+          };
+          break;
+        }
+        // action === 'cancel'
+        const existing = this.store.schedules.get(swarm.id, args.schedule_id!);
+        if (
+          member.depth !== 0 &&
+          existing.created_by !== member.name &&
+          existing.target_name !== member.name
+        ) {
+          fail(
+            'SCOPE_DENIED',
+            `Worker "${member.name}" can only cancel schedules it created or that target itself.`,
+          );
+        }
+        const cancelRequestHash = hash(
+          canonical({
+            operation: 'swarm_schedule_cancel',
+            swarm_id: swarm.id,
+            caller: member.name,
+            schedule_id: existing.id,
+          }),
+        );
+        const cancelled = this.store.runInSavepoint('swarm_schedule_cancel', () => {
+          const priorIntent = this.store.lookupIntent(swarm.id, member.name, args.idempotency_key!);
+          if (priorIntent) {
+            if (priorIntent.request_hash !== cancelRequestHash) {
+              fail(
+                'IDEMPOTENCY_CONFLICT',
+                `Idempotency key "${args.idempotency_key}" was already used for another request.`,
+              );
+            }
+            return {
+              replayed: true as const,
+              wasActive: false,
+              schedule: this.store.schedules.get(swarm.id, existing.id),
+            };
+          }
+          const wasActive = existing.status === 'active' || existing.status === 'paused';
+          const updated = this.store.schedules.cancel(
+            swarm.id,
+            existing.id,
+            member.name,
+            this.nowMs(),
+          );
+          this.store.recordIntent(
+            swarm.id,
+            member.name,
+            args.idempotency_key!,
+            'swarm_schedule_cancel',
+            cancelRequestHash,
+            { schedule_id: updated.id, status: updated.status },
+          );
+          return { replayed: false as const, wasActive, schedule: updated };
+        });
+        if (!cancelled.replayed && cancelled.wasActive) {
+          this.emit('swarm.schedule.cancelled', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            schedule: cancelled.schedule,
+            cancelled_by: member.name,
+          });
+          this.armNextScheduleTimer();
+        }
+        data = {
+          action: 'cancel',
+          replayed: cancelled.replayed,
+          schedule: cancelled.schedule,
+        };
+        break;
+      }
+
       case 'swarm_cancel_turn': {
         const args = swarmToolSchemas.swarm_cancel_turn.parse(rawArgs);
         data = this.executeMemberCancel(swarm, member.name, {
@@ -3368,6 +3517,7 @@ export class SwarmService {
           } else {
             this.scheduleWake(swarm.id, SWARM_COORDINATOR_NAME, null, 0);
           }
+          this.armNextScheduleTimer();
           return this.store.snapshot(swarm.id);
         }
 
@@ -3400,6 +3550,7 @@ export class SwarmService {
             project_id: swarm.project_id,
             reason: input.reason ?? null,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(swarm.id);
         }
 
@@ -3454,6 +3605,7 @@ export class SwarmService {
             project_id: swarm.project_id,
             epoch: swarm.epoch,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(swarm.id);
         }
 
@@ -3730,6 +3882,7 @@ export class SwarmService {
             status: updated.status,
             reason: input.reason ?? null,
           });
+          this.armNextScheduleTimer();
           return this.store.snapshot(updated.id);
           } finally {
             this.shuttingDownSwarms.delete(input.swarm_id);
@@ -3926,6 +4079,89 @@ export class SwarmService {
 
         case 'swarm.member_message':
           return await this.memberMessage(params);
+
+        case 'swarm.schedule.create': {
+          const { swarm_id, ...input } = swarmOwnerProcedures[method].parse(params);
+          const swarm = this.store.getSwarm(swarm_id);
+          if (swarm.status !== 'active') fail('INVALID_REQUEST', 'Schedules require an active Swarm.');
+          const target = this.store.getMember(swarm_id, input.target_name ?? SWARM_COORDINATOR_NAME);
+          if (['killed', 'killing'].includes(target.member_state))
+            fail('INVALID_REQUEST', 'Cannot schedule a killed member.');
+          if (input.cancel_on_message && !['any', 'never'].includes(input.cancel_on_message))
+            this.store.getMember(swarm_id, input.cancel_on_message);
+          const { schedule, replayed } = this.store.schedules.create(swarm_id, '__owner__',
+            { ...input, target_name: target.name }, this.nowMs());
+          if (!replayed) {
+            this.emit('swarm.schedule.created', { swarm_id, project_id: swarm.project_id, schedule });
+            this.armNextScheduleTimer();
+          }
+          return { schedule, snapshot: this.store.snapshot(swarm_id) };
+        }
+        case 'swarm.schedule.pause':
+        case 'swarm.schedule.resume':
+        case 'swarm.schedule.cancel': {
+          const input = swarmOwnerProcedures[method].parse(params);
+          const operation = method.replace('swarm.schedule.', 'owner_schedule_');
+          const swarm = this.store.getSwarm(input.swarm_id);
+          const existing = this.store.schedules.get(swarm.id, input.schedule_id);
+          const requestHash = hash(
+            canonical({
+              operation,
+              swarm_id: swarm.id,
+              schedule_id: existing.id,
+            }),
+          );
+          const result = this.store.runInSavepoint(operation, () => {
+            const priorIntent = this.store.lookupIntent(
+              swarm.id,
+              '__owner__',
+              input.idempotency_key,
+            );
+            if (priorIntent) {
+              if (priorIntent.request_hash !== requestHash) {
+                fail(
+                  'IDEMPOTENCY_CONFLICT',
+                  `Idempotency key "${input.idempotency_key}" was already used for another schedule request.`,
+                );
+              }
+              return {
+                replayed: true as const,
+                wasActive: false,
+                schedule: this.store.schedules.get(swarm.id, existing.id),
+              };
+            }
+            const wasActive = existing.status === 'active' || existing.status === 'paused';
+            if (method === 'swarm.schedule.resume' && swarm.status !== 'active')
+              fail('INVALID_REQUEST', 'Resume the Swarm first.');
+            const updated = method === 'swarm.schedule.cancel'
+              ? this.store.schedules.cancel(swarm.id, existing.id, 'owner', this.nowMs())
+              : this.store.schedules.setOwnerPaused(swarm.id, existing.id, method === 'swarm.schedule.pause', this.nowMs());
+            this.store.recordIntent(
+              swarm.id,
+              '__owner__',
+              input.idempotency_key,
+              operation,
+              requestHash,
+              { schedule_id: updated.id, status: updated.status },
+            );
+            return { replayed: false as const, wasActive, schedule: updated };
+          });
+          if (!result.replayed && result.wasActive) {
+            this.emit(method === 'swarm.schedule.cancel' ? 'swarm.schedule.cancelled' :
+              method === 'swarm.schedule.pause' ? 'swarm.schedule.paused' : 'swarm.schedule.resumed', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              schedule: result.schedule,
+              ...(method === 'swarm.schedule.cancel' ? { cancelled_by: 'owner' } : {}),
+            });
+            this.armNextScheduleTimer();
+          }
+          return {
+            schedule: result.schedule,
+            snapshot: this.store.snapshot(swarm.id),
+          };
+        }
+
 
         default:
           fail('INVALID_REQUEST', `Unknown Swarm procedure "${method}".`);
@@ -4374,7 +4610,11 @@ export class SwarmService {
         }
       }
     }
-    const schedulingPriority = this.computeSchedulingPriority(member);
+    const schedulingPriority =
+      member.role !== 'coordinator' &&
+      this.store.schedules.hasPendingRun(swarmId, member.name, member.delivered_seq)
+        ? ('P1' as const)
+        : this.computeSchedulingPriority(member);
     const permissionMode = member.permission === 'workspace_full' ? 'full_access' : 'read_only';
     const modes: Array<'read' | 'edit' | 'execute'> =
       member.permission === 'workspace_full' ? ['read', 'edit', 'execute'] : ['read'];
@@ -4522,6 +4762,7 @@ export class SwarmService {
               '- Swarm Board (`swarm_post` / `swarm_spawn`, Team channel): Strictly for agent-to-agent coordination (task briefs, review feedback, blockers, and `[done]` team closure). Do not duplicate long user summaries onto the Board.',
               'When delegating to a user-authorized cross-vendor agent listed in <swarm_authorized_slots>, call `swarm_spawn` with its exact `authorized_slot_id` (and a clear `brief` + unique `idempotency_key`; do not override locked model/reasoning_effort).',
               'When user messages include attachments (artifact_ids on board posts), you can materialize them into the workspace with `artifacts_save` or inspect bytes via `artifacts_read`, and forward relevant artifact_ids to workers via swarm_spawn(artifact_ids=[...]) or swarm_post(artifact_ids=[...]) so they can also inspect or save the images or files.',
+              '- Autonomous scheduled wake-ups: use `swarm_schedule` (`action: "create" | "list" | "cancel"`) with `delay_seconds` (5..86400), `interval_seconds` (15..86400), or 5-field `cron` to wake yourself or a managed member automatically without polling.\n' +
               'Use `swarm_overview_update` to track workstreams. If the user cancels or skips a worker task (or a worker hits quota/rate limits and is no longer needed), immediately call `swarm_cancel_turn` (or `swarm_kill`) on that worker to stop its active/queued turn and clear any failure alert, and mark its workstream `cancelled` via `swarm_overview_update`. Once all workstreams are `verified`, `landed`, or `cancelled` and you have delivered your final report to the user, the Swarm automatically enters quiet standby awaiting the user.',
               '</swarm_protocol>',
             ].join('\n')
@@ -4531,6 +4772,7 @@ export class SwarmService {
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
                 `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native subagent/workflow/swarm tools.`,
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
+                ...(member.depth < 2 ? [`For autonomous delayed/periodic wake-ups or reminders, use \`swarm_schedule\` (\`action: "create" | "list" | "cancel"\`, targeting yourself or \`@coordinator\`).`] : []),
                 '</swarm_protocol>',
               ].join('\n');
             })();
@@ -5952,6 +6194,7 @@ export class SwarmService {
       }
     }
 
+    this.armNextScheduleTimer();
     return summary;
   }
 
@@ -5968,6 +6211,7 @@ export class SwarmService {
       });
     }, ms);
     this.watchdogTimer.unref();
+    this.armNextScheduleTimer();
   }
 
   stopWatchdog(): void {
@@ -5975,6 +6219,203 @@ export class SwarmService {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
+    this.clearScheduleTimer();
+  }
+
+  private clearScheduleTimer(): void {
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+  }
+
+  /** Arm a single precise one-shot timer for the earliest active `swarm_schedules.next_run_at`. */
+  private armNextScheduleTimer(minDelayMs = 0): void {
+    this.clearScheduleTimer();
+    if (this.closed) return;
+    const nextMs = this.store.schedules.nextDueAtMs();
+    if (nextMs === null) return;
+    const rawDelay = nextMs - this.nowMs();
+    const delayMs = Math.max(minDelayMs, Math.min(Math.max(0, rawDelay), 2_147_483_647));
+    this.scheduleTimer = setTimeout(() => {
+      this.scheduleTimer = null;
+      if (this.closed) return;
+      void this.runDueSchedules().catch((error) => {
+        this.emit('swarm.watchdog.error', { error: publicError(error) });
+      });
+    }, delayMs);
+    this.scheduleTimer.unref?.();
+  }
+
+  /**
+   * Fire all active Swarm schedules due at `nowMs`, serialized to prevent concurrent double-fires.
+   * Posts a host directive mentioning the target member, increments run_count / next_run_at,
+   * wakes the target, and re-arms the precise next-due timer.
+   */
+  async runDueSchedules(nowMs = this.nowMs()): Promise<SwarmScheduleRecord[]> {
+    if (this.closed) return [];
+    if (this.scheduleTickPromise) {
+      await this.scheduleTickPromise.catch(() => {});
+      if (this.closed) return [];
+    }
+    const run = this.executeDueSchedules(nowMs);
+    this.scheduleTickPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.scheduleTickPromise === run) {
+        this.scheduleTickPromise = null;
+      }
+    }
+  }
+
+  private async executeDueSchedules(nowMs: number): Promise<SwarmScheduleRecord[]> {
+    const triggered: SwarmScheduleRecord[] = [];
+    let skippedOverdue = false;
+    try {
+      for (const pausedSwarmId of this.store.schedules.pausedSwarmIds()) {
+        try {
+          const sw = this.store.getSwarm(pausedSwarmId);
+          if (sw.status === 'active') {
+            this.store.schedules.resumeSwarm(pausedSwarmId, nowMs);
+          } else if (
+            sw.status === 'completed' ||
+            sw.status === 'cancelled' ||
+            sw.status === 'shutdown'
+          ) {
+            this.store.schedules.deactivate(pausedSwarmId, 'swarm_closed', nowMs);
+          }
+        } catch {
+          this.store.schedules.deactivate(pausedSwarmId, 'swarm_closed', nowMs);
+        }
+      }
+
+      const dueSchedules = this.store.schedules.due(nowMs);
+      for (const sched of dueSchedules) {
+        if (this.closed) break;
+        const current = this.store.schedules.get(sched.swarm_id, sched.id);
+        if (current.status !== 'active' || current.run_count !== sched.run_count) continue;
+        let swarm: SwarmRecord;
+        try {
+          swarm = this.store.getSwarm(sched.swarm_id);
+        } catch {
+          this.store.schedules.deactivate(sched.swarm_id, 'swarm_closed', nowMs);
+          continue;
+        }
+        if (
+          swarm.status === 'completed' ||
+          swarm.status === 'cancelled' ||
+          swarm.status === 'shutdown'
+        ) {
+          this.store.schedules.deactivate(swarm.id, 'swarm_closed', nowMs);
+          continue;
+        }
+        if (swarm.status !== 'active') {
+          this.store.schedules.pauseSwarm(swarm.id, nowMs);
+          continue;
+        }
+        try {
+          this.ports.host(swarm.project_id);
+        } catch {
+          skippedOverdue = true;
+          continue;
+        }
+        let target: SwarmMemberRecord;
+        try {
+          target = this.store.getMember(swarm.id, sched.target_name);
+        } catch {
+          this.store.schedules.deactivate(swarm.id, 'member_killed', nowMs, sched.target_name);
+          continue;
+        }
+        if (target.member_state === 'killed' || target.member_state === 'killing') {
+          this.store.schedules.deactivate(swarm.id, 'member_killed', nowMs, target.name);
+          continue;
+        }
+        if (target.member_state === 'unknown') {
+          skippedOverdue = true;
+          continue;
+        }
+        if (swarm.epoch_wake_count >= swarm.epoch_wake_limit) {
+          this.store.setSwarmAttention(
+            swarm.id,
+            `Scheduled wake-up "${sched.name ?? sched.id}" paused: Swarm wake budget (${swarm.epoch_wake_limit}) exhausted.`,
+          );
+          this.emit('swarm.attention_required', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            reason: 'BUDGET_EXHAUSTED',
+          });
+          continue;
+        }
+
+        const nextRunNumber = sched.run_count + 1;
+        const label = sched.name ? ` "${sched.name}"` : '';
+        const body = `[Scheduled task${label} (${sched.id}, run ${nextRunNumber}/${sched.max_runs}, created by @${sched.created_by})]\n${sched.prompt}`;
+        const prevState = target.member_state;
+        const fired = this.store.runInSavepoint('swarm_schedule_fire', () => {
+          if (target.member_state === 'waiting_for_user') {
+            this.store.updateMemberState(swarm.id, target.name, { member_state: 'queued' });
+          }
+          const routed = this.router.routePost(
+            swarm.id,
+            null,
+            {
+              idempotency_key: `sched_${sched.id}_run_${nextRunNumber}`,
+              kind: 'directive',
+              priority: 'urgent',
+              body,
+              mentions: [target.name],
+              artifact_ids: [],
+              evidence_op_ids: [],
+            },
+            { is_user_origin: false },
+          );
+          const updated = this.store.schedules.recordRun(sched.id, nowMs, routed.message.seq);
+          if (!routed.replayed) {
+            this.store.incrementEpochWakeCount(swarm.id, 1);
+          }
+          return { routed, updated };
+        });
+
+        if (prevState === 'waiting_for_user') {
+          const afterMember = this.store.getMember(swarm.id, target.name);
+          this.emit('swarm.member.state_changed', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            member_name: target.name,
+            previous_member_state: prevState,
+            member_state: afterMember.member_state,
+            previous_runtime_state: target.runtime_state,
+            runtime_state: afterMember.runtime_state,
+            active_session_id: afterMember.active_session_id,
+          });
+        }
+
+        if (!fired.routed.replayed) {
+          this.emit('swarm.board.posted', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            seq: fired.routed.message.seq,
+            sender: null,
+            kind: 'directive',
+            priority: 'urgent',
+            target_name: target.name,
+            epoch: swarm.epoch,
+          });
+          this.emit('swarm.schedule.triggered', {
+            swarm_id: swarm.id,
+            project_id: swarm.project_id,
+            schedule: fired.updated,
+            board_seq: fired.routed.message.seq,
+          });
+          this.scheduleWake(swarm.id, target.name, null, 0);
+          triggered.push(fired.updated);
+        }
+      }
+    } finally {
+      this.armNextScheduleTimer(skippedOverdue ? 5_000 : 10);
+    }
+    return triggered;
   }
 
   private memberProbes(swarm: SwarmRecord, members: SwarmMemberRecord[]) {
@@ -6049,6 +6490,8 @@ export class SwarmService {
    */
   async runWatchdogTick(nowMs = this.nowMs()): Promise<SwarmWatchdogTickResult[]> {
     if (this.closed) return [];
+    await this.runDueSchedules(nowMs);
+    if (this.closed) return [];
     const results: SwarmWatchdogTickResult[] = [];
     const activeSwarms = this.store.listSwarms().filter((s) => s.status === 'active');
 
@@ -6060,12 +6503,16 @@ export class SwarmService {
 
       const probes = this.memberProbes(swarm, members);
 
+      const hasActiveSchedules = this.store.schedules
+        .list(swarm.id)
+        .some((sched) => sched.status === 'active');
       const tickResult = evaluateSwarmWatchdogTick({
         swarm,
         members: probes,
         watchdog_state: watchdogState,
         last_board_activity_ms: lastBoardActivityMs,
         now_ms: nowMs,
+        has_active_schedules: hasActiveSchedules,
         thresholds: this.ports.watchdogThresholds,
       });
 

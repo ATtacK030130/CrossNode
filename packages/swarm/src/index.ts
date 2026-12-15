@@ -233,3 +233,18 @@ export {
   sanitizeSwarmMemberError,
 } from './member-error.ts';
 export type { SwarmMemberErrorSummary } from './member-error.ts';
+export {
+  SWARM_SCHEDULE_DEFAULT_REPEATING_RUNS,
+  SWARM_SCHEDULE_MAX_ACTIVE,
+  SwarmScheduleStore,
+  computeNextCronTime,
+  nextCronRun,
+  parseCron,
+} from './schedules.ts';
+export type {
+  ParsedCron,
+  SwarmScheduleCreateInput,
+  SwarmScheduleRecord,
+  SwarmScheduleStatus,
+  SwarmScheduleTrigger,
+} from './schedules.ts';

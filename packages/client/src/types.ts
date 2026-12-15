@@ -38,7 +38,16 @@ export type Conversation = Omit<StoredConversation, 'native_fork_pending' | 'for
   fork_parent_id?: string | null;
   fork_root_id?: string | null;
 };
-export type { ConversationTurn, ConversationTurnSwarmMeta } from '../../coordinator/src/conversations.ts';
+export type {
+  CcCompactSection,
+  ConversationAgentEndpointSummary,
+  ConversationAgentHandoffMeta,
+  ConversationHandoffSummary,
+  ConversationPreparedHandoff,
+  ConversationTurn,
+  ConversationTurnSwarmMeta,
+  PostCompactRecoveryInfo,
+} from '../../coordinator/src/conversations.ts';
 import type { TrashItem, TrashClearResult } from '../../coordinator/src/trash-contracts.ts';
 import type { Tasks } from '../../coordinator/src/tasks.ts';
 import type { TeamConversations } from '../../coordinator/src/team-conversations.ts';
@@ -125,8 +134,27 @@ import type {
   SwarmPendingModelSwitch,
   SwarmReadBoardResult,
   SwarmRecord,
+  SwarmScheduleRecord,
   SwarmSnapshot,
 } from '../../swarm/src/index.ts';
+import type {
+  BackgroundTaskAction,
+  BackgroundTaskCategory,
+  BackgroundTaskItem,
+  BackgroundTaskNavigation,
+  BackgroundTaskStatus,
+  BackgroundTaskStopResult,
+  BackgroundTasksListResult,
+} from '../../coordinator/src/background-tasks.ts';
+export type {
+  BackgroundTaskAction,
+  BackgroundTaskCategory,
+  BackgroundTaskItem,
+  BackgroundTaskNavigation,
+  BackgroundTaskStatus,
+  BackgroundTaskStopResult,
+  BackgroundTasksListResult,
+};
 import type {
   HistoryDocumentResult,
   HistorySearchHit,
@@ -205,6 +233,8 @@ type KnownResults = {
   'dashboard.profile_quota': import('../../contracts/src/dashboard.ts').DashboardSnapshot;
   'dashboard.events': ReturnType<Backend['dashboard']['events']>;
   'dashboard.capabilities': ReturnType<Backend['dashboard']['capabilities']>;
+  'background_tasks.list': BackgroundTasksListResult;
+  'background_tasks.stop': BackgroundTaskStopResult;
   'usage.summary': import('../../coordinator/src/usage.ts').UsageSummary;
   'teams.chat': import('../../teams/src/contracts.ts').TeamChatPage;
   'team_conversations.create': ReturnType<TeamConversations['get']>;
@@ -300,6 +330,8 @@ type KnownResults = {
   'conversations.usage_limit_continue.cancel': ConversationUsageLimitContinueState | null;
   'conversations.usage_limit_continue.resume_now': Awaited<ReturnType<Conversations['send']>>;
   'conversations.compact': Awaited<ReturnType<Conversations['compact']>>;
+  'conversations.prepare_handoff': Awaited<ReturnType<Conversations['prepareHandoff']>>;
+  'conversations.switch_agent': Awaited<ReturnType<Conversations['switchAgent']>>;
   'conversations.goal.get': ConversationGoal | null;
   'conversations.goal.set': ConversationGoal;
   'conversations.goal.update': ConversationGoal;
@@ -683,6 +715,22 @@ type KnownResults = {
   };
   'swarm.member_sessions': SwarmMemberSessionsResult;
   'swarm.member_message': SwarmMemberMessageResult;
+  'swarm.schedule.create': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.pause': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.resume': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
+  'swarm.schedule.cancel': {
+    schedule: SwarmScheduleRecord;
+    snapshot: SwarmSnapshot;
+  };
   'swarm.member_kill': {
     replayed: boolean;
     target_name: string;
