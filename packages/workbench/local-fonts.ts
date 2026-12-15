@@ -23,7 +23,7 @@ export interface ResolvedLocalFont {
  * Strict allowlist of optional user-installed Claude/Anthropic font files.
  * No proprietary font binaries are bundled in this repository; users may install
  * personal/non-commercial font packs into Crossnode's local `state/fonts/` directory
- * (under `<state_dir>/fonts/` or `CROSSNODE_LOCAL_FONTS_DIR`), and Crossnode loads them
+ * (e.g. via `node scripts/install-anthropic-cjk-fonts.mjs`), and Crossnode loads them
  * automatically with graceful fallback to bundled SIL OFL fonts when absent.
  */
 export const LOCAL_FONT_CATALOG: readonly LocalFontSpec[] = [
@@ -201,7 +201,9 @@ export async function buildLocalFontsCss(
         family: 'Anthropic Sans CJK',
         resolved: sansRegular,
         weight: '400',
-        ...(sansRegular.spec.latinOnly ? { unicodeRange: LATIN_UNICODE_RANGE } : {}),
+        // Restrict single-weight Anthropic Sans to Latin 400 so bold Latin uses Figtree Variable
+        // (real 500-700 weights) and CJK UI uses native ClearType-hinted system fonts without faux-bold blur.
+        unicodeRange: LATIN_UNICODE_RANGE,
       }),
     );
   }

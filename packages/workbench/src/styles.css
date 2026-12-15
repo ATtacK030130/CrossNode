@@ -136,6 +136,7 @@ body {
   font: 14px/1.6 var(--sans);
   font-feature-settings: 'tnum' 1;
   -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 button,
