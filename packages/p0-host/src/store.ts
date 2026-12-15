@@ -1,3 +1,4 @@
+import type { BrowserUploadPreview } from '../../contracts/src/permissions.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqliteDatabase } from '../../platform/src/sqlite.ts';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +35,9 @@ export interface ExternalWritePreviewFile {
   diff: string;
   diff_truncated: boolean;
 }
+export type { BrowserUploadPreview };
+export type BrowserUploadPreviewFile = BrowserUploadPreview['files'][number];
+
 export interface ApprovalEnvelope {
   version: 1 | 2;
   request_hash: string;
@@ -48,7 +52,8 @@ export interface ApprovalEnvelope {
   grant: Record<string, unknown>;
   policy: { command_profile_hash: string | null; resource_policy_hash: string | null };
   resolved_command?: { executable: string; cwd: string; prefix_args?: string[] };
-  approval_reason?: 'external_write';
+  approval_reason?: 'external_write' | 'browser_upload';
+  browser_upload?: BrowserUploadPreview;
   external_paths?: string[];
   preview_files?: ExternalWritePreviewFile[];
   created_at: string;
@@ -612,6 +617,7 @@ export class Store {
         .run(
           JSON.stringify({
             approval_required: true,
+            ...(envelope?.browser_upload ? { browser_upload: envelope.browser_upload } : {}),
             ...(envelope?.approval_reason ? { approval_reason: envelope.approval_reason } : {}),
             ...(envelope?.external_paths ? { external_paths: envelope.external_paths } : {}),
           }),
@@ -667,6 +673,7 @@ export class Store {
           revocation_reason: revocation,
           content_redacted: ['changes_apply', 'browser_action', 'browser_batch', 'agent_native_approval'].includes(String(r.tool)),
           approval_reason: envelope?.approval_reason ?? null,
+          browser_upload: envelope?.browser_upload ?? null,
           external_paths: envelope?.external_paths ?? [],
           preview_files: envelope?.preview_files ?? [],
         };

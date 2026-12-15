@@ -424,6 +424,7 @@ export class Sessions {
   nodes: Nodes;
   profiles?: AgentProfiles;
   extensions?: ManagedExtensions;
+  onSessionClosed?: (sessionId: string) => Promise<void>;
   private attachmentReader?: Artifacts;
   memoryPromptContext?: (input: {
     project_id: string;
@@ -636,6 +637,7 @@ export class Sessions {
           state.stop_reason = 'disconnected';
           state.queueAbort.abort();
           state.host.store.revoke(state.grant_id, 'session_lost');
+          void this.onSessionClosed?.(sessionId);
           void this.extensions?.closeSession(sessionId);
           this.finish(sessionId, queued ? 'failed' : 'unknown', {
             error: {
@@ -2119,6 +2121,7 @@ export class Sessions {
       .prepare('UPDATE agent_sessions SET status=?,result_json=?,updated_at=? WHERE id=?')
       .run(status, JSON.stringify(result), new Date().toISOString(), id);
     if(['succeeded','failed','cancelled'].includes(status))this.db.prepare("UPDATE session_durable_turns SET state='settled',updated_at=? WHERE session_id=?").run(new Date().toISOString(),id);
+    if (['succeeded', 'failed', 'cancelled', 'unknown'].includes(status)) void this.onSessionClosed?.(id);
     this.event(id, 'session.' + status, result);
     if(['succeeded','failed','cancelled'].includes(status)&&!this.durableNotifications){
       this.recoveredActivities.delete(id);this.durableConnections.delete(id);
@@ -2813,6 +2816,7 @@ export class Sessions {
       state.queueAbort.abort();
       state.stop_reason = 'host_closed';
       host.store.revoke(state.grant_id, 'host_closed');
+      void this.onSessionClosed?.(args.id);
       await this.extensions?.closeSession(args.id, false, true);
       state.stop?.();
       await done;
@@ -3075,6 +3079,7 @@ export class Sessions {
               ? 'session_cancelled'
               : 'session_finished',
         );
+        void this.onSessionClosed?.(args.id);
         await this.extensions?.closeSession(args.id);
       }
       if (activeCheckoutLease && this.checkoutLeases) {
@@ -3316,6 +3321,7 @@ export class Sessions {
         }
       } catch (error) {
         state.stop_reason = publicError(error).code.toLowerCase();
+        void this.onSessionClosed?.(args.id);
         void this.extensions?.closeSession(args.id);
         host.store.revoke(args.grant_id, 'authorization_invalid');
         this.event(args.id, 'session.authorization_stopped', {
@@ -4224,6 +4230,7 @@ export class Sessions {
                 : 'session_finished';
       host.endSessionAuthority(args.grant_id, args.id, revokeReason);
       await host.revokeGrant(args.grant_id, revokeReason);
+      void this.onSessionClosed?.(args.id);
       await this.extensions?.closeSession(
         args.id,
         ['session_cancelled', 'authorization_invalid'].includes(revokeReason),
@@ -4279,6 +4286,7 @@ export class Sessions {
     // Revoke local authority synchronously before issuing the independent native
     // stop. Draining local operations must not delay its delivery to Claude.
     const revoke = state.host.revokeGrant(state.grant_id, reason);
+    void this.onSessionClosed?.(id);
     const closeExtensions = this.extensions?.closeSession(id, reason !== 'host_closed', reason === 'host_closed');
     if (!['unknown', 'succeeded', 'failed', 'cancelled'].includes(this.get(id).status))
       this.phase(id, 'cancelling');

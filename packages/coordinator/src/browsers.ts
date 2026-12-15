@@ -1,3 +1,4 @@
+import type { UploadContext } from '../../p0-host/src/browser-upload.ts';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import type { Host } from '../../p0-host/src/host.ts';
 import { CrossnodeError, fail } from '../../contracts/src/index.ts';
@@ -22,6 +23,7 @@ import type {
 } from './browser-live.ts';
 import {
   browserOpenFailureMessage,
+  sanitizeBrowserDisplayUrl,
   type BrowserPopupNotice,
   type NewWindowRequest,
 } from './browser-diagnostics.ts';
@@ -1265,6 +1267,7 @@ export class Browsers {
     };
     const existingDialog = surface.observer.getPendingDialog();
     if (existingDialog) return buildDialogSnapshot(existingDialog);
+    if (actor) await surface.interaction.showVisualCursor({ mode: 'reading', label: '正在读取页面…' });
     let offDialog: (() => void) | undefined;
     const dialogRace = new Promise<{ kind: 'dialog'; dialog: NonNullable<ReturnType<BrowserObserver['getPendingDialog']>> }>((resolve) => {
       offDialog = surface.observer.onDialogOpened((dialog) => resolve({ kind: 'dialog', dialog }));
@@ -1337,6 +1340,7 @@ export class Browsers {
     await surface.interaction.runAction(actor, async () => {
       try {
         await surface.page.goto(target.href, { waitUntil: 'domcontentloaded' });
+        if (actor) await surface.interaction.showVisualCursor({ mode: 'reading', label: '正在打开网页…' });
       } catch {
         const netMsg = surface.network?.failure()?.message ?? surface.sharedProxyReg?.failure()?.message;
         fail(
@@ -1398,17 +1402,24 @@ export class Browsers {
     p: BrowserActionStepInput,
     options: BrowserSnapshotOptions = {},
     actor?: BrowserActor,
+    upload?: UploadContext,
   ) {
     snapshotOptionsSchema.parse(options);
     const surface = this.get(host, id);
-    const runWork = async () => {
+    const runWork = async (controlEpoch?: number) => {
       await executeBrowserStep(
         {
           page: surface.page,
           ax: surface.ax,
           observer: surface.observer,
           docEpoch: () => surface.interaction.getDocEpoch(),
-          uploadRoot: host.config.workspace.root,
+          files: host.files,
+          protectedDirs: [host.config.state_dir],
+          ...upload,
+          visual: actor ? surface.interaction : undefined,
+          assertControl: () => surface.interaction.assertAgentControl(
+            actor && { ...actor, expected_revision: undefined }, controlEpoch),
+          onUpload: (state, total) => surface.interaction.setUploadProgress(state, total),
         },
         p,
       );
@@ -1463,6 +1474,7 @@ export class Browsers {
     input: { steps: BrowserActionStepInput[]; stop_on_error?: boolean },
     options: BrowserSnapshotOptions = {},
     actor?: BrowserActor,
+    upload?: UploadContext,
   ) {
     snapshotOptionsSchema.parse(options);
     const surface = this.get(host, id);
@@ -1500,7 +1512,13 @@ export class Browsers {
               ax: surface.ax,
               observer: surface.observer,
               docEpoch: () => surface.interaction.getDocEpoch(),
-              uploadRoot: host.config.workspace.root,
+              files: host.files,
+              protectedDirs: [host.config.state_dir],
+              ...upload,
+              visual: actor ? surface.interaction : undefined,
+              assertControl: () => surface.interaction.assertAgentControl(
+                actor && { ...actor, expected_revision: undefined }, controlEpoch),
+              onUpload: (state, total) => surface.interaction.setUploadProgress(state, total),
             },
             step,
           );
@@ -1568,6 +1586,7 @@ export class Browsers {
   ) {
     const surface = this.get(host, id);
     const result = await surface.interaction.runAction(actor, async () => {
+      if (actor && !surface.observer.getPendingDialog()) await surface.interaction.showVisualCursor({ mode: 'reading', label: '检查页面…' });
       return executeBrowserEval(surface.page, input, surface.observer);
     });
     const state = surface.interaction.state();
@@ -1730,6 +1749,29 @@ export class Browsers {
   async disconnectOwner(host: Host, id: string, ownerId: string) {
     return this.get(host, id).interaction.disconnectOwner(ownerId);
   }
+  targetInfo(host: Host, id: string) {
+    const surface = this.get(host, id);
+    const url = surface.page.url();
+    const origin = URL.canParse(url) ? new URL(url).origin : 'null';
+    return { url: sanitizeBrowserDisplayUrl(url) ?? '', origin: origin === 'null' ? 'unknown' : origin, navigation_mode: surface.navigation_mode,
+      title: surface.interaction.state().title };
+  }
+
+  async releaseSession(sessionId: string): Promise<void> {
+    await Promise.allSettled(Array.from(this.live.values(), async surface => {
+      const driver = surface.interaction;
+      if (driver.state().controller_session_id === sessionId) await driver.releaseAgent(sessionId);
+    }));
+  }
+
+  async indicateAgent(host: Host, id: string, actor: BrowserActor, attention = false) {
+    const surface = this.get(host, id);
+    const driver = surface.interaction;
+    driver.observe(actor);
+    if (attention) await driver.showAttentionCursor('等待上传授权…');
+    else await driver.showVisualCursor({ mode: 'reading', label: '正在打开网页…' });
+  }
+
   async screenshot(
     host: Host,
     id: string,
@@ -1764,31 +1806,36 @@ export class Browsers {
     let mimeType: 'image/png' | 'image/jpeg' = 'image/png';
     let compressed = false;
     const docEpoch = observed.doc_epoch ?? surface.interaction.getDocEpoch();
-    if (useSmart) {
-      const captured = await captureSmartScreenshot(
-        surface.page,
-        surface.ax,
-        docEpoch,
-        options,
-        MAX_BYTES,
-      );
-      bytes = captured.bytes;
-      mimeType = captured.mime_type;
-      compressed = captured.compressed;
-    } else {
-      bytes = await surface.interaction.screenshot();
-      if (bytes.byteLength > MAX_BYTES) {
+    await surface.interaction.hideVisualCursorForScreenshot();
+    try {
+      if (useSmart) {
         const captured = await captureSmartScreenshot(
           surface.page,
           surface.ax,
           docEpoch,
-          { format: 'auto' },
+          options,
           MAX_BYTES,
         );
         bytes = captured.bytes;
         mimeType = captured.mime_type;
         compressed = captured.compressed;
+      } else {
+        bytes = await surface.interaction.screenshot();
+        if (bytes.byteLength > MAX_BYTES) {
+          const captured = await captureSmartScreenshot(
+            surface.page,
+            surface.ax,
+            docEpoch,
+            { format: 'auto' },
+            MAX_BYTES,
+          );
+          bytes = captured.bytes;
+          mimeType = captured.mime_type;
+          compressed = captured.compressed;
+        }
       }
+    } finally {
+      await surface.interaction.restoreVisualCursorAfterScreenshot();
     }
     const ext = mimeType === 'image/jpeg' ? '.jpg' : '.png';
     const artifact = await this.artifacts.capture(host, 'browser/' + id + ext, bytes);

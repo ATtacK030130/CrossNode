@@ -334,6 +334,8 @@
           "pending.summary",
           "approvals.get",
           "approvals.revalidate",
+          "approvals.browser_upload_grants.list",
+          "approvals.browser_upload_grants.clear",
           "approvals.decide",
           "tools.invoke",
           "operations.list",
@@ -2762,6 +2764,7 @@
                       "changes_restore",
                       "commands_start",
                       "commands_exec",
+                      "browser_upload",
                       "browser_action",
                       "browser_batch",
                       "browser_eval",
@@ -3413,6 +3416,7 @@
                       "changes_restore",
                       "commands_start",
                       "commands_exec",
+                      "browser_upload",
                       "browser_action",
                       "browser_batch",
                       "browser_eval",
@@ -4067,6 +4071,7 @@
                       "changes_restore",
                       "commands_start",
                       "commands_exec",
+                      "browser_upload",
                       "browser_action",
                       "browser_batch",
                       "browser_eval",
@@ -4634,6 +4639,7 @@
                       "changes_restore",
                       "commands_start",
                       "commands_exec",
+                      "browser_upload",
                       "browser_action",
                       "browser_batch",
                       "browser_eval",
@@ -5053,6 +5059,7 @@
                       "changes_restore",
                       "commands_start",
                       "commands_exec",
+                      "browser_upload",
                       "browser_action",
                       "browser_batch",
                       "browser_eval",
@@ -17565,6 +17572,7 @@
               "changes_restore",
               "commands_start",
               "commands_exec",
+              "browser_upload",
               "browser_action",
               "browser_batch",
               "browser_eval",
@@ -17997,6 +18005,51 @@
       ],
       "additionalProperties": false
     },
+    "approvals.browser_upload_grants.list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "conversation_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        }
+      },
+      "required": [
+        "project_id"
+      ],
+      "additionalProperties": false
+    },
+    "approvals.browser_upload_grants.clear": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "conversation_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        }
+      },
+      "required": [
+        "project_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
     "approvals.decide": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -18004,6 +18057,13 @@
         "project_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "upload_grant_scope": {
+          "type": "string",
+          "enum": [
+            "once",
+            "session_origin"
+          ]
         },
         "operation_id": {
           "type": "string",
