@@ -71,7 +71,7 @@ test('Depth-scoped Swarm tool filtering & legacy ToolScope backward compatibilit
   assert.ok(coordScope);
   const coordSwarm = filterAgentToolNames(coordScope).filter((t) => t.startsWith('swarm_'));
   const workerTools = ['swarm_status', 'swarm_post', 'swarm_read_board', 'swarm_inspect_evidence',
-    'swarm_models', 'swarm_spawn', 'swarm_switch_model', 'swarm_cancel_turn', 'swarm_kill', 'swarm_schedule'];
+    'swarm_models', 'swarm_spawn', 'swarm_switch_model', 'swarm_cancel_turn', 'swarm_kill'];
   assert.deepEqual(coordSwarm.sort(), [...workerTools, 'swarm_overview_update', 'swarm_land_plan', 'swarm_land_execute'].sort());
   assert.ok(coordSwarm.includes('swarm_overview_update'));
   assert.ok(coordSwarm.includes('swarm_land_plan'));

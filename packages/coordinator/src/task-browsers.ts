@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { CrossnodeError, type Grant } from '../../contracts/src/index.ts';
+import { CrossnodeError, toolSchemas, type Grant } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { Browsers } from './browsers.ts';
@@ -1391,12 +1391,14 @@ export class TaskBrowsers {
       this.allowedService(host, grant, target, String(binding.service_id))
     );
   }
-  agentList(host: Host, grant: Grant) {
+  agentList(host: Host, grant: Grant, rawArgs: unknown = {}) {
+    const { include_closed } = toolSchemas.browser_tabs.parse(rawArgs);
     const target = this.targetForGrant(host, grant);
     if (!target)
       return {
         target: null,
         tabs: [],
+        closed_tabs_count: 0,
         services: [],
         auto_open: false,
         web_enabled: false,
@@ -1409,6 +1411,9 @@ export class TaskBrowsers {
         },
       };
     const list = this.list(host, target);
+    const accessible = list.tabs.filter((tab) => this.canAccess(host, grant, tab.browser_id));
+    const open = accessible.filter((tab) => tab.status !== 'closed');
+    const closed = accessible.filter((tab) => tab.status === 'closed');
     return {
       target,
       auto_open: list.auto_open,
@@ -1431,7 +1436,8 @@ export class TaskBrowsers {
           idempotency_key: 'choose-a-new-intent-key',
         },
       },
-      tabs: list.tabs.filter((tab) => this.canAccess(host, grant, tab.browser_id)),
+      tabs: include_closed ? [...open, ...closed] : open,
+      closed_tabs_count: closed.length,
       services: [
         ...list.services.filter((service) => this.allowedService(host, grant, target, service.id)),
         ...(list.auto_open &&

@@ -101,7 +101,7 @@ export const SWARM_MUTATING_TOOL_NAMES = [
 ] as const;
 
 export const swarmToolSchemas = {
-  swarm_status: z.object({}).strict(),
+  swarm_status: z.object({ include_killed: z.boolean().optional() }).strict(),
   swarm_post: z
     .object({
       idempotency_key: id,
