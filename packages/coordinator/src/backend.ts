@@ -2288,7 +2288,7 @@ export class Backend {
     // Keep normal mutation ordering. Reads and revocations must remain responsive
     // while an approved external tool is awaiting a remote response.
     const readOnly =
-      request.method.startsWith('dashboard.') ||
+      (request.method.startsWith('dashboard.') && request.method !== 'dashboard.quota.consume_reset_credit') ||
       request.method.startsWith('usage.') ||
       request.method.startsWith('subagents.') ||
       request.method === 'conversations.goal.get' ||
