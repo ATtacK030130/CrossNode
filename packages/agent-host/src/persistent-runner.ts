@@ -774,6 +774,7 @@ async function create(
     : (await import('./claude-runtime.ts')).createClaudeRuntime;
   return createRuntime({
     ...base,
+    autoCompact: input.runtime?.auto_compact,
     nativeUserDialogSupported: !!input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only' && !input.runtime?.swarm?.unattended,
     mcpConfig: bridgeGate.mcpConfig,
     env: environment,
