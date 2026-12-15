@@ -1412,8 +1412,12 @@ export class TaskBrowsers {
       };
     const list = this.list(host, target);
     const accessible = list.tabs.filter((tab) => this.canAccess(host, grant, tab.browser_id));
-    const open = accessible.filter((tab) => tab.status !== 'closed');
-    const closed = accessible.filter((tab) => tab.status === 'closed');
+    const isOpenTab = (tab: (typeof accessible)[number]) =>
+      (tab.active || tab.status === 'creating') &&
+      tab.status !== 'closed' &&
+      tab.status !== 'closed_after_restart';
+    const open = accessible.filter(isOpenTab);
+    const closed = accessible.filter((tab) => !isOpenTab(tab));
     return {
       target,
       auto_open: list.auto_open,
