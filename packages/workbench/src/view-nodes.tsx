@@ -161,9 +161,22 @@ export function NodesView() {
               shareReady={shareReady}
               onShare={() => setSharing(node)}
               onDisconnect={() => {
-                if (!confirm(agentT("断开此节点及其全部通道？\n运行中的会话会停止，外部 Agent 将无法调用本机工具。", "Disconnect this node and all channels? Running sessions stop and external Agents lose local tool access."))) return;
+                const isConnecting = !node.connected && node.lifecycle?.state === 'connecting';
+                const prompt = isConnecting
+                  ? agentT("停止正在进行的后台连接尝试？", "Stop the ongoing background connection attempt?")
+                  : agentT("断开此节点及其全部通道？\n运行中的会话会停止，外部 Agent 将无法调用本机工具。", "Disconnect this node and all channels? Running sessions stop and external Agents lose local tool access.");
+                if (!confirm(prompt)) return;
                 void action
-                  .run('off:' + node.id, () => mutate('nodes.disconnect', { node_id: node.id }, agentT("断开节点 ", "Disconnect node") + node.name), agentT("已断开", "Disconnected"))
+                  .run(
+                    'off:' + node.id,
+                    () =>
+                      mutate(
+                        'nodes.disconnect',
+                        { node_id: node.id },
+                        (isConnecting ? agentT("停止连接节点 ", "Stop connecting node ") : agentT("断开节点 ", "Disconnect node")) + node.name,
+                      ),
+                    isConnecting ? agentT("已停止连接", "Connection stopped") : agentT("已断开", "Disconnected"),
+                  )
                   .then(nodes.reload);
               }}
               onRemove={() => {
@@ -178,7 +191,7 @@ export function NodesView() {
       )}
       {connecting ? (
         <ConnectDialog
-          node={connecting}
+          node={nodes.data?.find((n) => n.id === connecting.id) ?? connecting}
           onClose={() => setConnecting(null)}
           onNodeUpdated={(updated) => {
             setConnecting(updated);
@@ -334,15 +347,18 @@ function NodeServerRow({
 
   const cns = cnsSummaryText(node.connected, node.runtime_readiness);
   const lifecycleUnknown = node.lifecycle?.state === 'unknown';
+  const connecting = !node.connected && node.lifecycle?.state === 'connecting';
   const dotState = lifecycleUnknown
     ? 'unknown'
-    : !node.connected
-      ? 'offline'
-      : cns.tone === 'bad' || stateTone === 'bad'
-        ? 'bad'
-        : cns.tone === 'wait' || stateTone === 'wait'
-          ? 'wait'
-          : 'live';
+    : connecting
+      ? 'wait'
+      : !node.connected
+        ? 'offline'
+        : cns.tone === 'bad' || stateTone === 'bad'
+          ? 'bad'
+          : cns.tone === 'wait' || stateTone === 'wait'
+            ? 'wait'
+            : 'live';
 
   const telemetrySupported = feature.flag === true;
   const waitingSample = node.connected && telemetrySupported && !snapshot && !error && current?.status !== 'unavailable';
@@ -350,7 +366,9 @@ function NodeServerRow({
 
   const cpuVal = node.connected && snapshot ? snapshot.cpu.used_percent : null;
   const cpuSub = !node.connected
-    ? agentT('未连接', 'Disconnected')
+    ? connecting
+      ? agentT('正在连接…', 'Connecting…')
+      : agentT('未连接', 'Disconnected')
     : snapshot
       ? snapshot.cpu.logical_processors + agentT(' 核', ' cores')
       : waitingSample
@@ -398,13 +416,15 @@ function NodeServerRow({
     ? { text: agentT('状态未确认', 'Unconfirmed'), tone: 'unknown' as const }
     : node.pending_trust && !node.connected
       ? { text: agentT('待核验指纹', 'Trust pending'), tone: 'wait' as const }
-      : node.connected && cns.tone === 'bad'
-        ? { text: agentT('CNS 异常', 'CNS failed'), tone: 'bad' as const }
-        : node.connected && stateTone === 'bad'
-          ? { text: stateText, tone: 'bad' as const }
-          : node.connected && stateTone === 'wait'
-            ? { text: stateText, tone: 'wait' as const }
-            : null;
+      : connecting
+        ? { text: agentT('正在连接', 'Connecting'), tone: 'wait' as const }
+        : node.connected && cns.tone === 'bad'
+          ? { text: agentT('CNS 异常', 'CNS failed'), tone: 'bad' as const }
+          : node.connected && stateTone === 'bad'
+            ? { text: stateText, tone: 'bad' as const }
+            : node.connected && stateTone === 'wait'
+              ? { text: stateText, tone: 'wait' as const }
+              : null;
 
   return (
     <article
@@ -480,9 +500,16 @@ function NodeServerRow({
               {agentT('断开', 'Disconnect')}
             </Button>
           ) : (
-            <Button small variant="primary" icon="link" onClick={onConnect}>
-              {agentT('连接', 'Connect')}
-            </Button>
+            <>
+              {connecting ? (
+                <Button small variant="quiet" icon="unlink" busy={disconnectBusy} onClick={onDisconnect}>
+                  {agentT('停止连接', 'Stop')}
+                </Button>
+              ) : null}
+              <Button small variant="primary" icon="link" onClick={onConnect}>
+                {agentT('连接', 'Connect')}
+              </Button>
+            </>
           )}
           <Button small variant="quiet" onClick={onEdit}>
             {agentT('编辑', 'Edit')}
@@ -505,7 +532,13 @@ function NodeServerRow({
           <div className="node-drawer-col">
             <div className="node-drawer-head">
               <h4>{agentT('硬件与实时占用', 'Hardware & live usage')}</h4>
-              {node.connected ? <Pill tone={stateTone}>{stateText}</Pill> : <Pill tone="muted">{agentT('未连接', 'Disconnected')}</Pill>}
+              {node.connected ? (
+                <Pill tone={stateTone}>{stateText}</Pill>
+              ) : connecting ? (
+                <Pill tone="wait">{agentT('正在连接', 'Connecting')}</Pill>
+              ) : (
+                <Pill tone="muted">{agentT('未连接', 'Disconnected')}</Pill>
+              )}
               {current?.sampled_at ? (
                 <span className="node-drawer-stamp">
                   <span className="mono">{clockSeconds(current.sampled_at)}</span>
@@ -526,9 +559,11 @@ function NodeServerRow({
               </p>
             ) : !node.connected ? (
               <p className="tele-note">
-                {node.lifecycle?.state === 'stopped'
-                  ? agentT('重新连接节点后恢复实时采集。', 'Reconnect the node to resume live sampling.')
-                  : agentT('连接节点后自动采集 CPU、内存与文件系统占用。', 'Connect the node to sample CPU, memory and file systems.')}
+                {connecting
+                  ? agentT('正在尝试建立连接，连接成功后将自动开始实时采集。', 'Connecting to node; live sampling will start automatically once connected.')
+                  : node.lifecycle?.state === 'stopped'
+                    ? agentT('重新连接节点后恢复实时采集。', 'Reconnect the node to resume live sampling.')
+                    : agentT('连接节点后自动采集 CPU、内存与文件系统占用。', 'Connect the node to sample CPU, memory and file systems.')}
               </p>
             ) : (
               <>
@@ -1044,6 +1079,7 @@ export function ConnectDialog({
   };
   const denied = status.error?.code === 'SCOPE_DENIED';
   const showGenericError = action.error && !(mismatchOpen && action.error.code === 'SSH_HOST_KEY_MISMATCH');
+  const showBusyNotice = Boolean(showGenericError && action.error?.code === 'BUSY');
   return (
     <Dialog
       open
@@ -1066,6 +1102,18 @@ export function ConnectDialog({
         </>
       }
     >
+      {!currentNode.connected && currentNode.lifecycle?.state === 'connecting' && !action.error ? (
+        <Notice
+          tone="wait"
+          icon="refresh"
+          title={agentT("后台正在尝试连接此节点", "Background connection in progress")}
+        >
+          {agentT(
+            "继续点击下方按钮会直接复用当前连接尝试；如改为输入新认证，则会立即替换后台重连。",
+            "Clicking below reuses the active connection attempt; entering new credentials will immediately replace the background reconnect.",
+          )}
+        </Notice>
+      ) : null}
       {fingerprintUpdatedNotice ? (
         <Notice tone="accepted" icon="check" title={agentT("节点主机指纹已更新", "Host fingerprint updated")}>
           <span className="mono" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{fingerprintUpdatedNotice}</span>
@@ -1073,7 +1121,31 @@ export function ConnectDialog({
           {agentT("旧指纹绑定的认证已清除，请核对下方密码后继续连接。", "Credentials bound to the previous fingerprint were cleared; verify the password below and connect.")}
         </Notice>
       ) : null}
-      {showGenericError ? <ErrorNote error={action.error} /> : null}
+      {showBusyNotice && action.error ? (
+        <Notice
+          tone="wait"
+          icon="history"
+          title={agentT("该节点正在连接中", "Connection already in progress")}
+          detail={
+            <>
+              <span className="mono">{action.error.code}</span>
+              {action.error.message ? ` · ${action.error.message}` : ''}
+            </>
+          }
+          action={
+            <Button small variant="quiet" onClick={action.clear}>
+              {agentT("忽略", "Dismiss")}
+            </Button>
+          }
+        >
+          {agentT(
+            "已有连接尝试正在进行中，请稍候几秒，或在节点列表点击“停止连接”后再重试。",
+            "A connection attempt is already in progress. Wait a few seconds, or click Stop in the node list before retrying.",
+          )}
+        </Notice>
+      ) : showGenericError ? (
+        <ErrorNote error={action.error} />
+      ) : null}
       {mismatchOpen ? (
         <div className="stack tight">
           {hostKeyRevoked && hostProbe ? (

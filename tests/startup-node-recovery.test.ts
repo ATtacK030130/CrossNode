@@ -68,15 +68,42 @@ async function fixture(t: TestContext) {
   const clients = new Set<ssh2.Connection>();
   const authentications = new Map<string, number>();
   const rejected = new Set<string>();
+  const authHandlers = new Map<
+    string,
+    (info: {
+      password: string;
+      accept: () => void;
+      reject: () => void;
+      client: ssh2.Connection;
+    }) => void
+  >();
   const commands: string[] = [];
   let response = '';
   const server = new ssh2.Server({ hostKeys: [key] }, (client) => {
     clients.add(client);
+    let clientClosed = false;
     client.on('error', () => {});
-    client.on('close', () => clients.delete(client));
+    client.on('close', () => {
+      clientClosed = true;
+      clients.delete(client);
+    });
     client.on('authentication', (ctx) => {
       if (ctx.method !== 'password') return ctx.reject();
       authentications.set(ctx.username, (authentications.get(ctx.username) ?? 0) + 1);
+      const handler = authHandlers.get(ctx.username);
+      if (handler) {
+        handler({
+          password: ctx.password,
+          accept: () => {
+            if (!clientClosed) ctx.accept();
+          },
+          reject: () => {
+            if (!clientClosed) ctx.reject();
+          },
+          client,
+        });
+        return;
+      }
       if (ctx.password === password && !rejected.has(ctx.username)) ctx.accept();
       else ctx.reject();
     });
@@ -121,6 +148,7 @@ async function fixture(t: TestContext) {
       return nodes;
     },
     rejected,
+    authHandlers,
     commands,
     reply(value: unknown) {
       response = typeof value === 'string' ? value : JSON.stringify(value);
@@ -453,5 +481,178 @@ test(
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(f.count('runtime-auth-fail'), beforeDrop + 1);
     assert.equal(nodes.live.has('runtime-auth-fail'), false);
+  },
+);
+
+test(
+  'ensureConnected aborts underlying SSH connection when the sole waiter cancels, but keeps running when another waiter remains',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('abort-sole');
+    await f.add('abort-multi');
+    const nodes = f.reopen();
+
+    // Part 1: Sole waiter abort immediately tears down the SSH attempt and frees isConnecting.
+    let soleEntered = false;
+    let solePeerClosed = false;
+    f.authHandlers.set('abort-sole', ({ client }) => {
+      soleEntered = true;
+      client.once('close', () => {
+        solePeerClosed = true;
+      });
+    });
+    const soleAbort = new AbortController();
+    const solePromise = nodes.ensureConnected('abort-sole', soleAbort.signal);
+    await until(
+      () => soleEntered && nodes.isConnecting('abort-sole'),
+      'sole ensureConnected never entered SSH handshake',
+    );
+    soleAbort.abort();
+    await assert.rejects(solePromise, { code: 'CANCELLED' });
+    assert.equal(nodes.isConnecting('abort-sole'), false);
+    assert.equal(nodes.live.has('abort-sole'), false);
+    await until(() => solePeerClosed, 'aborted sole ensureConnected did not close underlying SSH peer');
+
+    // Part 2: With two waiters, cancelling one rejects only that caller while the other succeeds on the same handshake.
+    const multiBefore = f.count('abort-multi');
+    let multiEntered = false;
+    let multiPeerClosed = false;
+    let releaseMulti!: () => void;
+    f.authHandlers.set('abort-multi', ({ accept, client }) => {
+      multiEntered = true;
+      client.once('close', () => {
+        multiPeerClosed = true;
+      });
+      releaseMulti = accept;
+    });
+    const abortA = new AbortController();
+    const abortB = new AbortController();
+    const waiterA = nodes.ensureConnected('abort-multi', abortA.signal);
+    const waiterB = nodes.ensureConnected('abort-multi', abortB.signal);
+    await until(
+      () => multiEntered && nodes.isConnecting('abort-multi'),
+      'multi ensureConnected never entered SSH handshake',
+    );
+    abortA.abort();
+    await assert.rejects(waiterA, { code: 'CANCELLED' });
+    assert.equal(nodes.isConnecting('abort-multi'), true);
+    assert.equal(multiPeerClosed, false);
+    releaseMulti();
+    const connected = await waiterB;
+    assert.equal(connected.connected, true);
+    assert.equal(nodes.live.has('abort-multi'), true);
+    assert.equal(nodes.isConnecting('abort-multi'), false);
+    assert.equal(f.count('abort-multi'), multiBefore + 1);
+  },
+);
+
+test(
+  'Manual connect with saved credentials coalesces into an in-flight ensureConnected without BUSY',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('coalesce-node');
+    const before = f.count('coalesce-node');
+    const nodes = f.reopen();
+    let entered = false;
+    let release!: () => void;
+    f.authHandlers.set('coalesce-node', ({ accept }) => {
+      entered = true;
+      release = accept;
+    });
+    const bgAbort = new AbortController();
+    const bgPromise = nodes.ensureConnected('coalesce-node', bgAbort.signal);
+    await until(
+      () => entered && nodes.isConnecting('coalesce-node'),
+      'background ensureConnected never entered SSH handshake',
+    );
+    const manualPromise = nodes.connect('coalesce-node', {});
+    // Even if the background caller cancels, the manual waiter keeps the shared connection alive.
+    bgAbort.abort();
+    await assert.rejects(bgPromise, { code: 'CANCELLED' });
+    assert.equal(nodes.isConnecting('coalesce-node'), true);
+    release();
+    const manualResult = await manualPromise;
+    assert.equal(manualResult.connected, true);
+    assert.equal(nodes.live.has('coalesce-node'), true);
+    assert.equal(nodes.isConnecting('coalesce-node'), false);
+    assert.equal(f.count('coalesce-node'), before + 1);
+  },
+);
+
+test(
+  'Manual connect with explicit credentials preempts a stalled background ensureConnected without BUSY',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('preempt-node');
+    const nodes = f.reopen();
+    const newPassword = 'SYNTHETIC-updated-node-password';
+    let stalled = false;
+    let stalledPeerClosed = false;
+    f.authHandlers.set('preempt-node', ({ password: presented, accept, reject, client }) => {
+      if (presented === password) {
+        stalled = true;
+        client.once('close', () => {
+          stalledPeerClosed = true;
+        });
+        return;
+      }
+      if (presented === newPassword) accept();
+      else reject();
+    });
+    const bgOutcome = nodes.ensureConnected('preempt-node').then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await until(
+      () => stalled && nodes.isConnecting('preempt-node'),
+      'background ensureConnected never reached stalled handshake',
+    );
+    const manualResult = await nodes.connect('preempt-node', { password: newPassword }, undefined, {
+      remember_credentials: true,
+    });
+    assert.equal(manualResult.connected, true);
+    assert.equal(manualResult.credential_save?.saved, true);
+    assert.equal(nodes.live.has('preempt-node'), true);
+    assert.equal(nodes.isConnecting('preempt-node'), false);
+    const bgError = (await bgOutcome) as { code?: string } | null;
+    assert.equal(bgError?.code, 'CANCELLED');
+    await until(() => stalledPeerClosed, 'preempted background SSH transport was not closed');
+
+    // Reopen and verify the newly remembered credentials reconnect cleanly.
+    const reopened = f.reopen();
+    await reopened.startRecovery();
+    assert.equal(reopened.live.has('preempt-node'), true);
+  },
+);
+
+test(
+  'Two concurrent manual connect calls still reject the second attempt with BUSY',
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    await f.add('double-manual', false);
+    const before = f.count('double-manual');
+    const nodes = f.reopen();
+    let entered = false;
+    let release!: () => void;
+    f.authHandlers.set('double-manual', ({ accept }) => {
+      entered = true;
+      release = accept;
+    });
+    const first = nodes.connect('double-manual', { password });
+    await until(
+      () => entered && nodes.isConnecting('double-manual'),
+      'first manual connect never entered SSH handshake',
+    );
+    await assert.rejects(nodes.connect('double-manual', { password }), { code: 'BUSY' });
+    release();
+    const result = await first;
+    assert.equal(result.connected, true);
+    assert.equal(nodes.live.has('double-manual'), true);
+    assert.equal(nodes.isConnecting('double-manual'), false);
+    assert.equal(f.count('double-manual'), before + 1);
   },
 );

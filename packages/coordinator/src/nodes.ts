@@ -376,7 +376,7 @@ const RUNTIME_RECONNECT_RETRYABLE = new Set([
   'SERVICE_UNAVAILABLE',
   'DISCONNECTED',
 ]);
-const DEFAULT_RUNTIME_RECONNECT_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
+const DEFAULT_RUNTIME_RECONNECT_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 120_000, 300_000];
 const SAFE_DIAGNOSTIC_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
 export type NodeTransportEvent = {
   node_id: string;
@@ -420,6 +420,8 @@ export class Nodes {
   private execOwners=new WeakMap<ClientChannel,{nodeId:string;client:Client;pool?:SshPool}>();
   private poolSecrets=new Map<string,{password?:string;passphrase?:string}>();
   private ensuring=new Map<string,Promise<unknown>>();
+  private ensuringControllers=new Map<string,AbortController>();
+  private ensuringWaiters=new Map<string,Set<symbol>>();
   private disabled=new Set<string>();
   private attempts=new Map<string,AbortController>();
   private closed=false;
@@ -711,6 +713,15 @@ export class Nodes {
     signal?: AbortSignal,
     options: { remember_credentials?: boolean; use_saved_credentials?: boolean; confirm_pending_trust?: boolean } = {},
   ) {
+    return this.connectInternal(id, input, signal, options, false);
+  }
+  private async connectInternal(
+    id: string,
+    input: unknown = {},
+    signal?: AbortSignal,
+    options: { remember_credentials?: boolean; use_saved_credentials?: boolean; confirm_pending_trust?: boolean } = {},
+    fromEnsure = false,
+  ) {
     let effectsStarted = false;
     let activeClient: Client | undefined;
     let privateKey: Buffer | undefined;
@@ -732,38 +743,90 @@ export class Nodes {
         .parse(options);
       credentials = credentialSchema.parse(input);
       const explicit = credentials.password !== undefined || credentials.passphrase !== undefined;
-      if (this.live.has(id)) {
-        credentials.password = undefined;
-        credentials.passphrase = undefined;
-        return {
-          ...this.get(id),
-          ...(parsedOptions.remember_credentials
-            ? {
-                credential_save: {
-                  saved: false,
-                  reason: 'RECONNECT_REQUIRED',
-                } as CredentialSaveResult,
-              }
-            : {}),
-        };
+      const canCoalesceWithEnsuring =
+        !explicit &&
+        parsedOptions.use_saved_credentials &&
+        !parsedOptions.remember_credentials &&
+        !parsedOptions.confirm_pending_trust;
+      let config!: NodeConfig;
+      while (true) {
+        if (this.closed) fail('DISCONNECTED', 'Node manager has closed.');
+        signal?.throwIfAborted();
+        if (this.live.has(id)) {
+          credentials.password = undefined;
+          credentials.passphrase = undefined;
+          return {
+            ...this.get(id),
+            ...(parsedOptions.remember_credentials
+              ? {
+                  credential_save: {
+                    saved: false,
+                    reason: 'RECONNECT_REQUIRED',
+                  } as CredentialSaveResult,
+                }
+              : {}),
+          };
+        }
+        const existingEnsuring = !fromEnsure ? this.ensuring.get(id) : undefined;
+        if (existingEnsuring) {
+          config = this.config(id);
+          if (this.hasPendingTrust(id) && !parsedOptions.confirm_pending_trust) {
+            credentials.password = undefined;
+            credentials.passphrase = undefined;
+            throw new CrossnodeError(
+              'HOST_TRUST_CONFIRMATION_REQUIRED',
+              'This node was imported without probing the server. Confirm the server host and fingerprint before connecting.',
+            );
+          }
+          const existingController = this.ensuringControllers.get(id);
+          const existingWaiters = this.ensuringWaiters.get(id);
+          if (canCoalesceWithEnsuring) {
+            if (existingController && existingWaiters && !existingController.signal.aborted) {
+              await this.awaitEnsuring(
+                id,
+                existingEnsuring,
+                existingController,
+                existingWaiters,
+                signal,
+                'Node connection cancelled.',
+              );
+              if (this.closed) fail('DISCONNECTED', 'Node manager has closed.');
+              signal?.throwIfAborted();
+              return { ...this.get(id), ...({} as { credential_save?: CredentialSaveResult }) };
+            }
+            await this.waitForPendingSettlement(existingEnsuring, signal, 'Node connection cancelled.');
+            continue;
+          }
+          this.cancelRuntimeReconnect(id);
+          if (existingController && !existingController.signal.aborted) {
+            existingController.abort(new CrossnodeError('CANCELLED', 'Node connection cancelled.'));
+          }
+          await this.waitForPendingSettlement(existingEnsuring, signal, 'Node connection cancelled.');
+          continue;
+        }
+        if (this.connecting.has(id))
+          fail('BUSY', 'A connection attempt is already in progress for this node.');
+        config = this.config(id);
+        if (this.hasPendingTrust(id) && !parsedOptions.confirm_pending_trust) {
+          credentials.password = undefined;
+          credentials.passphrase = undefined;
+          throw new CrossnodeError(
+            'HOST_TRUST_CONFIRMATION_REQUIRED',
+            'This node was imported without probing the server. Confirm the server host and fingerprint before connecting.',
+          );
+        }
+        break;
       }
-      if (this.connecting.has(id))
-        fail('BUSY', 'A connection attempt is already in progress for this node.');
-      const config = this.config(id);
-      if (this.hasPendingTrust(id) && !parsedOptions.confirm_pending_trust) {
-        credentials.password = undefined;
-        credentials.passphrase = undefined;
-        throw new CrossnodeError(
-          'HOST_TRUST_CONFIRMATION_REQUIRED',
-          'This node was imported without probing the server. Confirm the server host and fingerprint before connecting.',
-        );
-      }
+      if (!fromEnsure) this.clearRuntimeReconnectTimer(id);
       attempt = new AbortController();
       this.attempts.set(id, attempt);
       let credentialSave: CredentialSaveResult | undefined;
       this.connecting.add(id);
       registeredConnecting = true;
-      abort = () => activeClient?.destroy();
+      abort = () => {
+        activeClient?.destroy();
+        socket?.destroy();
+      };
       attempt.signal.addEventListener('abort', abort, { once: true });
       const ssh2 = await loadSsh2();
       signal?.throwIfAborted();
@@ -784,6 +847,8 @@ export class Nodes {
       signal?.throwIfAborted();
       attempt.signal.throwIfAborted();
       privateKey = config.private_key_file ? await readPrivateKeyFile(config.private_key_file) : undefined;
+      signal?.throwIfAborted();
+      attempt.signal.throwIfAborted();
       if (!privateKey && !credentials.password)
         fail(
           'AUTH_REQUIRED',
@@ -797,20 +862,47 @@ export class Nodes {
       await new Promise<void>((resolve, reject) => {
         let ready = false;
         let hostKeyMismatch = false;
+        let settled = false;
+        const finish = (cb: () => void) => {
+          if (settled) return;
+          settled = true;
+          transportSignal.removeEventListener('abort', onAbort);
+          cb();
+        };
+        const onAbort = () => {
+          finish(() => reject(new CrossnodeError('CANCELLED', 'Node connection cancelled.')));
+          client.destroy();
+          socket?.destroy();
+        };
+        if (transportSignal.aborted) {
+          onAbort();
+          return;
+        }
+        transportSignal.addEventListener('abort', onAbort, { once: true });
         client.on('error', (error) => {
-          this.recordTransportError(id, error, ready ? 'transport' : 'connect');
-          if (!ready) reject(sshConnectionFailure(error, hostKeyMismatch));
+          if (!transportSignal.aborted) {
+            this.recordTransportError(id, error, ready ? 'transport' : 'connect');
+          }
+          if (!ready) {
+            finish(() =>
+              reject(
+                transportSignal.aborted
+                  ? new CrossnodeError('CANCELLED', 'Node connection cancelled.')
+                  : sshConnectionFailure(error, hostKeyMismatch),
+              ),
+            );
+          }
         });
         client.once('ready', () => {
           if (this.closed || attempt!.signal.aborted || signal?.aborted || this.connectionGeneration(id) !== generation) {
+            finish(() => reject(new CrossnodeError('CANCELLED', 'Node connection cancelled.')));
             client.destroy();
-            reject(new CrossnodeError('CANCELLED', 'Node connection cancelled.'));
             return;
           }
           effectsStarted = true;
           ready = true;
           this.live.set(id, client);
-          resolve();
+          finish(resolve);
         });
         client.on('close', () => {
           if (this.connectionGeneration(id) === generation && this.live.get(id) === client) {
@@ -818,7 +910,15 @@ export class Nodes {
             if(replacement)this.live.set(id,replacement);
             else {this.live.delete(id);this.handleUnexpectedDisconnect(id);}
           }
-          if (!ready) reject(sshConnectionFailure(undefined, hostKeyMismatch));
+          if (!ready) {
+            finish(() =>
+              reject(
+                transportSignal.aborted
+                  ? new CrossnodeError('CANCELLED', 'Node connection cancelled.')
+                  : sshConnectionFailure(undefined, hostKeyMismatch),
+              ),
+            );
+          }
         });
         client.connect({
           host: config.host,
@@ -841,7 +941,7 @@ export class Nodes {
         // do not wait for TCP to batch small writes during SSH preparation.
         client.setNoDelay(true);
       });
-      attempt.signal.throwIfAborted();
+      transportSignal.throwIfAborted();
       this.clearPendingTrust(id);
       if (parsedOptions.remember_credentials) {
         if (!credentials.password && !credentials.passphrase)
@@ -867,7 +967,7 @@ export class Nodes {
           }
         }
       }
-      attempt.signal.throwIfAborted();
+      transportSignal.throwIfAborted();
       this.disabled.delete(id);
       this.clearRuntimeReconnectTimer(id);
       this.reconnectAttempts.delete(id);
@@ -880,6 +980,7 @@ export class Nodes {
       return { ...this.get(id), ...(credentialSave ? { credential_save: credentialSave } : {}) };
     } catch (error) {
       if (!effectsStarted) markRequestRejected(error);
+      if (activeClient && this.live.get(id) === activeClient) this.live.delete(id);
       activeClient?.destroy();
       socket?.destroy();
       throw error;
@@ -1041,26 +1142,129 @@ export class Nodes {
     this.pools.get(id)?.configure(defaults);
     return this.poolStatus(id);
   }
+  private async waitForPendingSettlement(
+    pending: Promise<unknown>,
+    signal?: AbortSignal,
+    cancelMessage = 'Node connection cancelled.',
+  ) {
+    if (!signal) {
+      await pending.catch(() => {});
+      return;
+    }
+    if (signal.aborted) fail('CANCELLED', cancelMessage);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(new CrossnodeError('CANCELLED', cancelMessage));
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      pending.then(done, done);
+      if (signal.aborted) onAbort();
+    });
+  }
+  private async awaitEnsuring(
+    _id: string,
+    pending: Promise<unknown>,
+    controller: AbortController,
+    waiters: Set<symbol>,
+    signal?: AbortSignal,
+    cancelMessage = 'Node preparation cancelled.',
+  ) {
+    if (signal?.aborted) fail('CANCELLED', cancelMessage);
+    const token = Symbol('ensure-waiter');
+    waiters.add(token);
+    if (!signal) {
+      try {
+        await pending;
+      } finally {
+        waiters.delete(token);
+      }
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (cb: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        waiters.delete(token);
+        cb();
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        waiters.delete(token);
+        if (waiters.size === 0 && !controller.signal.aborted) {
+          controller.abort(new CrossnodeError('CANCELLED', 'Node connection cancelled.'));
+          void pending.finally(() => reject(new CrossnodeError('CANCELLED', cancelMessage))).catch(() => {});
+          return;
+        }
+        reject(new CrossnodeError('CANCELLED', cancelMessage));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      pending.then(
+        () => finish(resolve),
+        (error) => finish(() => reject(error)),
+      );
+      if (signal.aborted) onAbort();
+    });
+  }
   async ensureConnected(id:string,signal?:AbortSignal){
     if(this.closed)fail('DISCONNECTED','Node manager has closed.');
     signal?.throwIfAborted();
     if(this.disabled.has(id))fail('NODE_STOPPED','This server was explicitly disconnected. Reconnect it to resume tasks.');
     if(this.beforeAutomaticConnect)await this.beforeAutomaticConnect(id,signal);
-    if(this.closed)fail('DISCONNECTED','Node manager has closed.');
-    if(signal?.aborted)fail('CANCELLED','Node preparation cancelled.');
-    if(this.disabled.has(id))fail('NODE_STOPPED','This server was explicitly disconnected. Reconnect it to resume tasks.');
-    if(this.live.has(id))return this.get(id);
-    let pending=this.ensuring.get(id);
-    if(!pending){pending=this.connect(id,this.poolSecrets.get(id)??{});this.ensuring.set(id,pending);void pending.finally(()=>this.ensuring.delete(id)).catch(()=>{});}
-    if(signal){
-      await new Promise<void>((resolve,reject)=>{
-        const abort=()=>reject(new CrossnodeError('CANCELLED','Node preparation cancelled.'));
-        signal.addEventListener('abort',abort,{once:true});
-        pending!.then(()=>resolve(),reject).finally(()=>signal.removeEventListener('abort',abort));
-        if(signal.aborted)abort();
-      });
-    }else await pending;
-    signal?.throwIfAborted();return this.get(id);
+    while(true){
+      if(this.closed)fail('DISCONNECTED','Node manager has closed.');
+      if(signal?.aborted)fail('CANCELLED','Node preparation cancelled.');
+      if(this.disabled.has(id))fail('NODE_STOPPED','This server was explicitly disconnected. Reconnect it to resume tasks.');
+      if(this.live.has(id))return this.get(id);
+      const existing=this.ensuring.get(id);
+      const existingController=this.ensuringControllers.get(id);
+      const existingWaiters=this.ensuringWaiters.get(id);
+      if(existing&&existingController&&existingWaiters){
+        if(existingController.signal.aborted){
+          await this.waitForPendingSettlement(existing,signal,'Node preparation cancelled.');
+          continue;
+        }
+        await this.awaitEnsuring(id,existing,existingController,existingWaiters,signal,'Node preparation cancelled.');
+        if(this.closed)fail('DISCONNECTED','Node manager has closed.');
+        if(signal?.aborted)fail('CANCELLED','Node preparation cancelled.');
+        return this.get(id);
+      }
+      if(this.connecting.has(id))fail('BUSY','A connection attempt is already in progress for this node.');
+      const sharedAbort=new AbortController();
+      const waiters=new Set<symbol>();
+      let pending!:Promise<unknown>;
+      pending=(async()=>{
+        try{
+          return await this.connectInternal(id,this.poolSecrets.get(id)??{},sharedAbort.signal,{},true);
+        }finally{
+          if(this.ensuring.get(id)===pending){
+            this.ensuring.delete(id);
+            this.ensuringControllers.delete(id);
+            this.ensuringWaiters.delete(id);
+          }
+        }
+      })();
+      this.ensuring.set(id,pending);
+      this.ensuringControllers.set(id,sharedAbort);
+      this.ensuringWaiters.set(id,waiters);
+      await this.awaitEnsuring(id,pending,sharedAbort,waiters,signal,'Node preparation cancelled.');
+      if(this.closed)fail('DISCONNECTED','Node manager has closed.');
+      if(signal?.aborted)fail('CANCELLED','Node preparation cancelled.');
+      return this.get(id);
+    }
   }
   /** Begin once per backend lifetime; never delay showing the application. */
   startRecovery(): Promise<void> {
@@ -1586,6 +1790,7 @@ export class Nodes {
     this.nextGeneration(id);
     this.cancelRuntimeReconnect(id);
     if(manual){this.disabled.add(id);this.db.prepare('INSERT INTO node_connection_intent VALUES(?,1) ON CONFLICT(node_id) DO UPDATE SET manually_stopped=1').run(id);}
+    this.ensuringControllers.get(id)?.abort(new CrossnodeError('CANCELLED', 'Node connection cancelled.'));
     this.attempts.get(id)?.abort();
     const pool=this.pools.get(id);this.pools.delete(id);pool?.close();
     const secret=this.poolSecrets.get(id);if(secret){secret.password=undefined;secret.passphrase=undefined;}this.poolSecrets.delete(id);
@@ -1621,6 +1826,6 @@ export class Nodes {
   close() {
     this.closed=true;
     this.stopRecovery();
-    for (const id of new Set([...this.live.keys(),...this.pools.keys(),...this.attempts.keys()])) this.disconnect(id);
+    for (const id of new Set([...this.live.keys(),...this.pools.keys(),...this.attempts.keys(),...this.ensuringControllers.keys()])) this.disconnect(id);
   }
 }
