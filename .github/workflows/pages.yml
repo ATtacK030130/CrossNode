@@ -36,7 +36,7 @@ jobs:
           mkdir -p _site/assets
           cp site/index.html site/styles.css site/workbench.css _site/
           cp LICENSE _site/LICENSE.txt
-          cp site/assets/{crossnode.js,crossnode.css,logo.svg,*-LICENSE.txt} _site/assets/
+          cp site/assets/{crossnode.js,crossnode.css,logo.svg,og-card.png,*-LICENSE.txt} _site/assets/
           cp -R site/assets/{fonts,claude,codex,deepseek,antigravity,minimax,grok} _site/assets/
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v5

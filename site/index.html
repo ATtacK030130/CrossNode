@@ -9,24 +9,35 @@
       name="description"
       content="在同一张桌面工作台上调度七种编程 Agent，连接本机与 SSH 远端。试用分屏对话、Swarm、终端、任务浏览器与文件回滚。"
     />
-    <meta property="og:title" content="Crossnode · 多 Agent 编程工作台" />
+    <meta property="og:title" content="Crossnode" />
     <meta
       property="og:description"
-      content="One desktop for your coding agents, local projects and SSH workspaces."
+      content="One workbench for your coding agents, local or remote."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://attack030130.github.io/CrossNode/?lang=en" />
+    <meta property="og:image" content="https://attack030130.github.io/CrossNode/assets/og-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Six Crossnode member cards fanned over the workbench"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
     <link rel="preload" href="assets/claude/collectible-card.webp" as="image" />
     <link rel="preload" href="assets/codex/collectible-card.webp" as="image" />
     <script>
       const root = document.documentElement;
       let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      // The English README suggests a language for first-time visitors.
-      let lang = new URLSearchParams(location.search).get('lang');
+      // Honor explicit ?lang= first, then saved preference, then browser language.
+      const paramLang = new URLSearchParams(location.search).get('lang');
+      let lang = paramLang;
       try {
         theme = localStorage.getItem('crossnode-site-theme') || theme;
-        lang = localStorage.getItem('crossnode-site-lang') || lang;
+        lang = paramLang || localStorage.getItem('crossnode-site-lang');
       } catch {}
+      if (!lang) lang = /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
       if (lang === 'en') root.lang = 'en';
       root.dataset.theme = theme;
     </script>
