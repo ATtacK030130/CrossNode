@@ -9,11 +9,27 @@ export const nativePermissionAuthoritySchema = z
     mode: z.enum(['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']),
   })
   .strict();
+export const uploadGrantScopeSchema = z.enum(['once', 'session_origin']);
+export const browserUploadPreviewSchema = z.object({
+  browser_id: z.string(),
+  target_url: z.string(),
+  target_origin: z.string(),
+  action: z.enum(['upload', 'drop_files']),
+  upload_mode: z.string(),
+  files: z.array(z.object({
+    path: z.string(), name: z.string(), bytes: z.number().int().nonnegative(),
+    mime_type: z.string(), external: z.boolean(),
+  })),
+});
+
+export type BrowserUploadPreview = z.infer<typeof browserUploadPreviewSchema>;
+
 export const approvalTools = [
   'changes_apply',
   'changes_restore',
   'commands_start',
   'commands_exec',
+  'browser_upload',
   'browser_action',
   'browser_batch',
   'browser_eval',

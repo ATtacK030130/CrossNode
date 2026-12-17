@@ -1201,6 +1201,7 @@ export class Backend {
       this.workspaces.policyGet(projectId).primary_write_policy;
     this.checkoutStatusCache = new CheckoutStatusCache(this.db);
     this.browsers = new Browsers(this.artifacts, this.db, host.config.state_dir);
+    this.sessions.onSessionClosed = sessionId => this.browsers.releaseSession(sessionId);
     this.taskBrowsers = new TaskBrowsers(this.db, this.browsers, this.services);
     this.taskBrowsers.isControlPort = (port) => [...this.hosts.values()].some(host => {
       const address = host.server?.address();
@@ -1577,7 +1578,10 @@ export class Backend {
         host: (id) => this.requireOpen(id),
         refreshDshConfiguration: (profileId) => this.refreshOwnerDshConfiguration(profileId),
         checkExtensions: (input) => { this.extensions.resolveTurn(input); },
-        closeSessionExtensions: (sessionId) => this.extensions.closeSession(sessionId, true),
+        closeSessionExtensions: (sessionId) => {
+          void this.browsers.releaseSession(sessionId);
+          return this.extensions.closeSession(sessionId, true);
+        },
         closeSidecarRuntime: (conversationId) =>
           this.sessions.conversationRuntimes.closeConversation(conversationId),
         event: (kind, payload) => {
@@ -2447,6 +2451,7 @@ export class Backend {
         'grants.list',
         'grants.get',
         'approvals.list',
+        'approvals.browser_upload_grants.list',
         'questions.list',
         // Replies must reach an MCP call even while its approval RPC awaits it.
         // Durable request identity and authorization are still enforced below.
@@ -2605,6 +2610,7 @@ export class Backend {
             'grants.issue',
             'grants.revoke',
             'approvals.decide',
+            'approvals.browser_upload_grants.clear',
             'questions.answer',
             'questions.respond',
             'questions.cancel',
@@ -3463,7 +3469,27 @@ export class Backend {
       tool === 'mcp_call'
         ? this.extensions.invokeApproved(grant, tool, args)
         : host.scopedResourceTool!(grant, tool, args);
-    host.scopedResourceTool = async (grant, tool, args, beforeAction) => {
+    const browserActor = (session_id: string) => {
+      let label = 'AI';
+      try {
+        const session = this.sessions.get(session_id);
+        const providers: Record<string, string> = {
+          antigravity: 'Gemini', gemini: 'Gemini', claude: 'Claude', codex: 'Codex',
+          minimax: 'MiniMax', dsh: 'DeepSeek', deepseek: 'DeepSeek', grok: 'Grok',
+        };
+        label = providers[session.provider] ?? session.provider;
+        const id = session.agent_profile?.profile_id;
+        if (id) label = this.agentProfiles.get(id).name.trim() || label;
+      } catch { /* A missing display profile does not affect tool access. */ }
+      return { session_id, label: label.slice(0, 20) };
+    };
+    host.onBrowserUploadPending = (grant, id) => {
+      if (this.taskBrowsers.canAccess(host, grant, id))
+        void this.browsers.indicateAgent(host, id, browserActor(grant.session_id), true).catch(() => {});
+    };
+    host.browserTargetInfo = id => this.browsers.targetInfo(host, id);
+    host.browserUploadScopeKey = grant => this.taskBrowsers.targetForGrant(host, grant)?.id ?? null;
+    host.scopedResourceTool = async (grant, tool, args, beforeAction, options) => {
       if (tool === 'skills_install') {
         const session = this.extensions.sessionSnapshot(grant.session_id);
         if (!session) fail('SCOPE_DENIED', 'Skill installation requires a managed Crossnode session.');
@@ -3491,13 +3517,16 @@ export class Backend {
       if (tool === 'skills_install_cancel') return this.skillInstalls.cancel(String(args.install_id),
         this.skillInstallSession(String(args.install_id), grant.session_id));
       if (tool === 'browser_tabs') return this.taskBrowsers.agentList(host, grant);
-      if (tool === 'browser_open')
-        return this.taskBrowsers.agentOpen(
+      if (tool === 'browser_open') {
+        const opened = await this.taskBrowsers.agentOpen(
           host,
           grant,
           args as Parameters<TaskBrowsers['agentOpen']>[2],
           beforeAction,
         );
+        await this.browsers.indicateAgent(host, opened.browser_id, browserActor(grant.session_id)).catch(() => {});
+        return opened;
+      }
       if (tool === 'host_conversation_read')
         return this.conversationCalls.readHostConversation(grant, args as Parameters<ConversationCalls['readHostConversation']>[1]);
       if (tool === 'call_result_read')
@@ -3735,7 +3764,7 @@ export class Backend {
         grant.id === 'local-owner'
           ? undefined
           : {
-              session_id: grant.session_id,
+              ...browserActor(grant.session_id),
               expected_revision: args.expected_revision as number | undefined,
               before_action: () => {
                 beforeAction?.();
@@ -3802,7 +3831,7 @@ export class Backend {
                 stop_on_error: args.stop_on_error !== false,
               },
               args.snapshot as Parameters<Browsers['batch']>[3],
-              actor,
+              actor, options,
             );
           const {
             browser_id: _browserId,
@@ -3814,7 +3843,7 @@ export class Backend {
           } = args;
           return this.browsers.action(host, id,
             stepArgs as unknown as Parameters<Browsers['action']>[2],
-            snapshotOpts as Parameters<Browsers['action']>[3], actor);
+            snapshotOpts as Parameters<Browsers['action']>[3], actor, options);
         });
       const { browser_id: _shotBrowserId, ...shotOpts } = args;
       const artifact = await this.browsers.screenshot(
@@ -4021,6 +4050,7 @@ export class Backend {
           session_id: sessionId,
           error: publicError(error),
         });
+        void this.browsers.releaseSession(sessionId);
         await this.extensions.closeSession(sessionId, true);
         if (this.sessions.live.has(sessionId)) await this.sessions.cancel(sessionId);
       }

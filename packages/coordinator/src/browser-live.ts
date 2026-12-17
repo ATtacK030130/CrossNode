@@ -1,3 +1,9 @@
+import {
+  buildVisualCursorUpdateScript, buildVisualCursorDismissScript,
+  buildVisualCursorHideForScreenshotScript, buildVisualCursorRestoreAfterScreenshotScript,
+  shouldUseFastCursor, type BrowserVisualStepInput,
+  buildVisualCursorThinkingScript,
+} from './browser-visual-overlay.ts';
 import { createHash } from 'node:crypto';
 import type { CDPSession, Page } from 'playwright-core';
 import { z } from 'zod';
@@ -42,13 +48,20 @@ function fail(code:string,message:string):never{
 }
 
 export interface BrowserActor {
+  label?: string;
   session_id: string;
   expected_revision?: number;
   /** Trusted Host callback; never serialized or accepted from Agent arguments. */
   before_action?: () => void;
 }
 
+export interface BrowserUploadProgress {
+  state: 'uploading' | 'done' | 'error';
+  total: number;
+}
+
 export interface BrowserLiveState {
+  upload?: BrowserUploadProgress;
   browser_id: string;
   mode: 'agent' | 'taking_over' | 'owner';
   control_epoch: number;
@@ -165,7 +178,8 @@ const SHARP_FRAME_IDLE_MS = 450;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const OWNER_LEASE_MS = 30000;
 const AUTOMATIC_OWNER_IDLE_MS = 2500;
-const AGENT_LEASE_MS = 10000;
+// Cover the 3–15 second model turn between observations. Owner takeover remains immediate.
+export const AGENT_LEASE_MS = 20_000;
 const SHARP_CAPTURE_ECHO_WINDOW_MS = 120;
 const MAX_QUEUE = 64;
 
@@ -215,6 +229,21 @@ export class BrowserLive {
   private captureTail: Promise<void> = Promise.resolve();
   private agentId: string | null = null;
   private agentExpires = 0;
+  private agentLabel = 'AI';
+  private leaseExpiryTimer?: ReturnType<typeof setTimeout>;
+
+  private renewAgent() {
+    this.agentExpires = Date.now() + AGENT_LEASE_MS;
+    clearTimeout(this.leaseExpiryTimer);
+    this.leaseExpiryTimer = setTimeout(() => {
+      if (!this.agentId || this.closed || this.mode !== 'agent') return;
+      if (this.queued) return this.renewAgent();
+      this.agentId = null;
+      void this.dismissVisualCursor();
+      this.emitState();
+    }, AGENT_LEASE_MS);
+    this.leaseExpiryTimer.unref();
+  }
   private title = '';
   private titleRefresh?: Promise<void>;
   private lastTitleReadAt = 0;
@@ -542,10 +571,11 @@ export class BrowserLive {
     this.docEpoch++;
     this.lastNavigationAt = Date.now();
     this.onNavigationHook?.();
-    this.loaded();
+    void this.showVisualCursor({ mode: 'reading', label: '正在打开网页…' });
+    this.finishLoading(false);
     this.requestFrame(true);
   };
-  private loaded = () => {
+  private finishLoading(reinjectCursor: boolean) {
     if (this.loading && !this.stoppedNavigationIds.has(this.navigationId)) {
       this.loading = false;
       if (this.loadPhase !== 'error') this.loadPhase = 'idle';
@@ -553,6 +583,18 @@ export class BrowserLive {
     this.requestFrame(true);
     void this.refreshTitle();
     void this.refreshNavigationHistory().finally(() => this.emitState());
+    if (
+      reinjectCursor &&
+      !this.closed &&
+      this.mode === 'agent' &&
+      this.agentId &&
+      this.screenshotHiding === 0
+    ) {
+      void this.showVisualCursor({ mode: 'thinking', label: this.agentLabel + ' 思考中…' });
+    }
+  }
+  private loaded = () => {
+    this.finishLoading(true);
   };
   private requestFailed = (request: { isNavigationRequest?: () => boolean; frame?: () => unknown; failure?: () => { errorText?: string } | null; url?: () => string }) => {
     if (this.closed || !this.isRealPage()) return;
@@ -611,6 +653,13 @@ export class BrowserLive {
     return this.docEpoch;
   }
 
+  private upload?: BrowserUploadProgress;
+
+  setUploadProgress(state: BrowserUploadProgress['state'], total: number) {
+    this.upload = { state, total };
+    this.emitState();
+  }
+
   state(): BrowserLiveState {
     const viewport = this.page.viewportSize() ?? { width: 1280, height: 800 };
     const agentActive = this.mode === 'agent' && this.agentExpires > Date.now();
@@ -620,6 +669,7 @@ export class BrowserLive {
       control_epoch: this.controlEpoch,
       owner_id: this.ownerId,
       owner_control_mode: this.ownerId ? (this.automaticOwner ? 'automatic' : 'explicit') : null,
+      upload: this.upload,
       controller_session_id: agentActive ? this.agentId : null,
       page_revision: this.pageRevision,
       doc_epoch: this.docEpoch,
@@ -997,6 +1047,60 @@ export class BrowserLive {
     return result;
   }
 
+  private async visualScript(script: string): Promise<number> {
+    // A page frozen by a modal dialog must not stall release or takeover.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        this.page.evaluate<{ glideMs?: number } | undefined>(script),
+        new Promise<undefined>(resolve => {
+          timer = setTimeout(() => resolve(undefined), 2000);
+          timer.unref();
+        }),
+      ]);
+      return result?.glideMs ?? 0;
+    } catch {
+      // Navigation and frame teardown must not fail the underlying tool.
+      return 0;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async showVisualCursor(input: BrowserVisualStepInput): Promise<number> {
+    if (this.closed || this.mode !== 'agent' || !this.agentId) return 0;
+    return this.visualScript(buildVisualCursorUpdateScript({
+      agentName: this.agentLabel, waitForGlide: true, fastMode: shouldUseFastCursor(), ...input,
+    }));
+  }
+
+  async showThinkingCursor(agentName = this.agentLabel) {
+    if (!this.closed && this.mode === 'agent' && this.agentId)
+      await this.visualScript(buildVisualCursorThinkingScript(agentName));
+  }
+
+  async showAttentionCursor(label: string) {
+    await this.showVisualCursor({ mode: 'attention', label });
+  }
+
+  private screenshotHiding = 0;
+
+  async hideVisualCursorForScreenshot() {
+    this.screenshotHiding++;
+    await this.visualScript(buildVisualCursorHideForScreenshotScript());
+  }
+
+  async restoreVisualCursorAfterScreenshot() {
+    this.screenshotHiding = Math.max(0, this.screenshotHiding - 1);
+    await this.visualScript(buildVisualCursorRestoreAfterScreenshotScript());
+  }
+
+  async dismissVisualCursor() {
+    clearTimeout(this.leaseExpiryTimer);
+    this.upload = undefined;
+    await this.visualScript(buildVisualCursorDismissScript());
+  }
+
   /** Optional read lease covers Agent's observe-think-act interval. */
   observe(actor?: BrowserActor) {
     this.requireOpen();
@@ -1007,8 +1111,11 @@ export class BrowserLive {
         'BROWSER_BUSY',
         'Another Agent currently controls this page. Read again after its lease ends.',
       );
+    const changed = this.agentId !== actor.session_id;
     this.agentId = actor.session_id;
-    this.agentExpires = Date.now() + AGENT_LEASE_MS;
+    this.agentLabel = actor.label?.trim() || (changed ? 'AI' : this.agentLabel);
+    this.renewAgent();
+    if (changed) this.emitState();
   }
 
   /** Releases only this execution's observation lease, after its in-flight work. */
@@ -1020,6 +1127,8 @@ export class BrowserLive {
       if (this.mode === 'agent' && this.agentId === sessionId) {
         this.agentId = null;
         this.agentExpires = 0;
+        await this.dismissVisualCursor();
+        this.emitState();
         this.record('control.agent_released', { session_id: sessionId });
       }
       return this.state();
@@ -1064,7 +1173,7 @@ export class BrowserLive {
       this.interacting();
       return await work();
     } finally {
-      if (actor && this.mode === 'agent') this.agentExpires = Date.now() + AGENT_LEASE_MS;
+      if (actor && this.agentId === actor.session_id) this.renewAgent();
       void this.refreshTitle();
       this.requestFrame(true);
     }
@@ -1084,7 +1193,7 @@ export class BrowserLive {
         this.interacting();
         return await work(epoch);
       } finally {
-        if (actor && this.mode === 'agent') this.agentExpires = Date.now() + AGENT_LEASE_MS;
+        if (actor && this.agentId === actor.session_id) this.renewAgent();
         // Never block action completion on page.title(), which Chromium pauses while
         // a JS modal dialog (alert/confirm/prompt) is open.
         void this.refreshTitle();
@@ -1109,6 +1218,7 @@ export class BrowserLive {
     this.ownerExpires = Date.now() + OWNER_LEASE_MS;
     this.agentId = null;
     this.agentExpires = 0;
+    void this.dismissVisualCursor();
     this.inputs.clear();
     this.lastInput = 0;
     this.record('control.taking_over', { control_epoch: epoch });
@@ -2165,6 +2275,7 @@ export class BrowserLive {
     this.viewers.clear();
     this.inputs.clear();
     const drain = Promise.allSettled([
+      this.dismissVisualCursor(),
       this.tail.then(() => this.releaseHeld()),
       this.reconcileStream(),
       this.devtools?.then((session) => session.detach()).catch(() => {}),
