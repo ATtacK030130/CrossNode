@@ -116,6 +116,8 @@ async function ensureOwnedDir(target: string) {
   }
 }
 
+let atomicFileSeq = 0;
+
 async function writeOwnedFile(target: string, content: string) {
   const existing = await fs.lstat(target).catch((cause: NodeJS.ErrnoException) => {
     if (cause.code === 'ENOENT') return null;
@@ -124,7 +126,26 @@ async function writeOwnedFile(target: string, content: string) {
   if (existing && (!existing.isFile() || existing.isSymbolicLink())) {
     throw makeError('INVALID_CONFIG', 'Antigravity runtime hook target must be an ordinary file.');
   }
-  await fs.writeFile(target, content, { mode: 0o600 });
+  const tmpFile = `${target}.${process.pid}.${++atomicFileSeq}.tmp`;
+  await fs.writeFile(tmpFile, content, { mode: 0o600 });
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tmpFile, target);
+        return;
+      } catch (cause) {
+        const code = (cause as NodeJS.ErrnoException).code;
+        if ((code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+          await new Promise<void>(resolve => setTimeout(resolve, 10 * (attempt + 1)));
+          continue;
+        }
+        throw cause;
+      }
+    }
+  } catch {
+    await fs.unlink(tmpFile).catch(() => {});
+    await fs.writeFile(target, content, { mode: 0o600 });
+  }
 }
 
 export function normalizeAntigravitySubagentPolicy(
@@ -171,10 +192,23 @@ export function antigravitySubagentPolicyContext(
   );
 }
 
-/** Update live subagent policy read by `pre-tool-hook.mjs` without restarting `agy`. */
+function normalizeAllowedSessionIds(ids: readonly string[] | undefined): string[] | undefined {
+  if (ids === undefined) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of ids) {
+    if (!validId(candidate) || !/^[A-Za-z0-9_-]{8,128}$/.test(candidate) || seen.has(candidate)) continue;
+    seen.add(candidate);
+    out.push(candidate);
+  }
+  return out;
+}
+
+/** Update live subagent policy (and optional session isolation list) read by `pre-tool-hook.mjs` without restarting `agy`. */
 export async function writeAntigravitySubagentPolicy(
   cwd: string,
   policy?: AntigravitySubagentPolicy | null,
+  options: { allowedSessionIds?: readonly string[] } = {},
 ): Promise<string> {
   if (!path.isAbsolute(cwd)) {
     throw makeError('INVALID_CONFIG', 'Antigravity subagent policy requires an absolute runtime directory.');
@@ -182,11 +216,93 @@ export async function writeAntigravitySubagentPolicy(
   const homeRoot = path.join(cwd, '.cns-agy-home');
   await ensureOwnedDir(homeRoot);
   const policyFile = path.join(homeRoot, 'subagent-policy.json');
-  await writeOwnedFile(
-    policyFile,
-    JSON.stringify({ policy: normalizeAntigravitySubagentPolicy(policy) }) + '\n',
-  );
+  let existingPolicy: AntigravitySubagentPolicy | undefined;
+  let existingAllowedIds: string[] | undefined;
+  if (policy === undefined || options.allowedSessionIds === undefined) {
+    try {
+      const stat = await fs.lstat(policyFile);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 256 * 1024) {
+        const parsed: unknown = JSON.parse(await fs.readFile(policyFile, 'utf8'));
+        if (record(parsed)) {
+          if (parsed.policy === 'off' || parsed.policy === 'balanced' || parsed.policy === 'aggressive') {
+            existingPolicy = parsed.policy;
+          }
+          if (Array.isArray(parsed.allowedSessionIds)) {
+            existingAllowedIds = normalizeAllowedSessionIds(
+              parsed.allowedSessionIds.filter((item): item is string => typeof item === 'string'),
+            );
+          }
+        }
+      }
+    } catch {
+      // Missing or uninitialized policy file is normal on first write.
+    }
+  }
+  const resolvedPolicy =
+    policy === undefined && existingPolicy !== undefined
+      ? existingPolicy
+      : normalizeAntigravitySubagentPolicy(policy);
+  const resolvedAllowedIds =
+    options.allowedSessionIds !== undefined
+      ? normalizeAllowedSessionIds(options.allowedSessionIds)
+      : existingAllowedIds;
+  const payload: { policy: AntigravitySubagentPolicy; allowedSessionIds?: string[] } = {
+    policy: resolvedPolicy,
+    ...(resolvedAllowedIds !== undefined ? { allowedSessionIds: resolvedAllowedIds } : {}),
+  };
+  await writeOwnedFile(policyFile, JSON.stringify(payload) + '\n');
   return policyFile;
+}
+
+/**
+ * Install a fail-closed deny-all workspace PreToolUse hook BEFORE spawning a prewarmed `agy acp`
+ * process so the prewarm window never runs without a hook. Replaced atomically upon `activateSession`.
+ */
+export async function prepareAntigravityPrewarmHook(
+  cwd: string,
+): Promise<{ hookScript: string; hooksFile: string }> {
+  if (!path.isAbsolute(cwd)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity prewarm hook requires an absolute owned runtime directory.');
+  }
+  const cwdStat = await fs.lstat(cwd).catch(() => null);
+  if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
+    throw makeError('INVALID_CONFIG', 'Antigravity runtime directory must be an ordinary directory.');
+  }
+  const homeRoot = path.join(cwd, '.cns-agy-home');
+  const agentsDir = path.join(cwd, '.agents');
+  await ensureOwnedDir(homeRoot);
+  await ensureOwnedDir(agentsDir);
+  const hookScript = path.join(homeRoot, 'pre-tool-hook.mjs');
+  const hooksFile = path.join(agentsDir, 'hooks.json');
+  const scriptSource = [
+    `import fs from 'node:fs';`,
+    `let raw = '';`,
+    `try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(2); }`,
+    `let input;`,
+    `try { input = JSON.parse(raw); } catch { process.exit(2); }`,
+    `if (!input || typeof input !== 'object' || Array.isArray(input)) process.exit(2);`,
+    `process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Antigravity prewarm runtime has no active Crossnode session authorization yet.' }) + '\\n');`,
+    '',
+  ].join('\n');
+  const hooksConfig = {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: '.*',
+          hooks: [
+            {
+              type: 'command',
+              command: `"${process.execPath}" "${hookScript}"`,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  await writeOwnedFile(hookScript, scriptSource);
+  await writeOwnedFile(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
+  return { hookScript, hooksFile };
 }
 
 type HookOptions = {
@@ -194,13 +310,16 @@ type HookOptions = {
   subagentPolicy?: AntigravitySubagentPolicy;
   mcpSchemaRoot?: string;
   brainRoot?: string;
+  stagedMediaDir?: string;
+  allowedSessionIds?: readonly string[];
   swarm?: SwarmRuntimeControls;
 };
 
 const mcpDispatchers = ['call_mcp_tool', 'list_resources', 'read_resource'];
 const mcpToolSuffix = /^[A-Za-z0-9_-]{1,128}$/;
 const schemaExtensions = ['.json', '.md'];
-const spillFile = /^[A-Za-z0-9_-]{8,128}[/\\]\.system_generated[/\\]steps[/\\][0-9]{1,8}[/\\]output\.txt$/;
+const spillFile = /^[A-Za-z0-9_-]{8,128}[/\\]\.system_generated[/\\]steps[/\\][0-9]{1,8}[/\\](?:output\.txt|media_[0-9]{1,4}\.(?:png|jpg|jpeg|webp|gif|pdf|mp4|mov|webm|mp3|wav|ogg|m4a|flac|txt|json))$/i;
+const stagedMediaFile = /^[a-f0-9]{64}\.(?:mp4|mov|webm|mp3|wav|ogg|m4a|flac|pdf|png|jpg|jpeg|webp|gif)$/i;
 
 /** One allowlist for the installed PreToolUse hook and the ACP completion observer. */
 function hookAllowlist(allowedMcpServers: readonly string[], options: HookOptions) {
@@ -210,6 +329,7 @@ function hookAllowlist(allowedMcpServers: readonly string[], options: HookOption
     ? servers.map(name => path.resolve(options.mcpSchemaRoot!, name))
     : [];
   const brainRoot = options.brainRoot ? path.resolve(options.brainRoot) : null;
+  const stagedMediaDir = options.stagedMediaDir ? path.resolve(options.stagedMediaDir) : null;
   const swarmEnforced = options.swarm !== undefined;
   const swarmWorker = options.swarm?.role === 'worker';
   const swarmUnattended = options.swarm?.unattended === true;
@@ -228,7 +348,7 @@ function hookAllowlist(allowedMcpServers: readonly string[], options: HookOption
     }),
     ...(options.webSearch === 'disabled' ? [] : ['search_web']),
   ];
-  return { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmWorker, swarmUnattended, builtins };
+  return { servers, prefixes, mcpSchemaDirs, brainRoot, stagedMediaDir, swarmEnforced, swarmWorker, swarmUnattended, builtins };
 }
 
 type Allowlist = ReturnType<typeof hookAllowlist>;
@@ -245,6 +365,12 @@ function ownedRead(allowed: Allowlist, raw: string): boolean {
           if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !/[\\/]/.test(rel)) return true;
         } catch { /* An unused server may have no local schema directory. */ }
       }
+    }
+    if (allowed.stagedMediaDir) {
+      try {
+        const relStaged = path.relative(realpathSync(allowed.stagedMediaDir), file);
+        if (relStaged && !relStaged.startsWith('..') && !path.isAbsolute(relStaged) && !/[\\/]/.test(relStaged) && stagedMediaFile.test(relStaged)) return true;
+      } catch { /* staged dir may not exist yet */ }
     }
     if (!allowed.brainRoot) return false;
     return spillFile.test(path.relative(realpathSync(allowed.brainRoot), file));
@@ -321,12 +447,16 @@ export async function prepareAntigravityCrossnodeHook(
   if (options.brainRoot !== undefined && !path.isAbsolute(options.brainRoot)) {
     throw makeError('INVALID_CONFIG', 'Antigravity hook brain root must be an absolute path.');
   }
+  if (options.stagedMediaDir !== undefined && !path.isAbsolute(options.stagedMediaDir)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity hook staged media directory must be an absolute path.');
+  }
   const cwdStat = await fs.lstat(cwd).catch(() => null);
   if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
     throw makeError('INVALID_CONFIG', 'Antigravity runtime directory must be an ordinary directory.');
   }
-  const { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmWorker, swarmUnattended, builtins } =
+  const { servers, prefixes, mcpSchemaDirs, brainRoot, stagedMediaDir: optStagedMediaDir, swarmEnforced, swarmWorker, swarmUnattended, builtins } =
     hookAllowlist(allowedMcpServers, options);
+  const stagedMediaDir = optStagedMediaDir ?? path.resolve(path.join(cwd, '.cns-agy-home', 'staged-media'));
 
   const homeRoot = path.join(cwd, '.cns-agy-home');
   const agentsDir = path.join(cwd, '.agents');
@@ -335,7 +465,11 @@ export async function prepareAntigravityCrossnodeHook(
 
   const hookScript = path.join(homeRoot, 'pre-tool-hook.mjs');
   const hooksFile = path.join(agentsDir, 'hooks.json');
-  const policyFile = await writeAntigravitySubagentPolicy(cwd, swarmWorker ? 'off' : options.subagentPolicy);
+  const policyFile = await writeAntigravitySubagentPolicy(
+    cwd,
+    swarmWorker ? 'off' : options.subagentPolicy,
+    options.allowedSessionIds !== undefined ? { allowedSessionIds: options.allowedSessionIds } : {},
+  );
 
   const scriptSource = [
     `import fs from 'node:fs';`,
@@ -345,6 +479,7 @@ export async function prepareAntigravityCrossnodeHook(
     `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
     `const ALLOWED_MCP_SCHEMA_DIRS = ${JSON.stringify(mcpSchemaDirs)};`,
     `const ALLOWED_BRAIN_ROOT = ${JSON.stringify(brainRoot)};`,
+    `const ALLOWED_STAGED_MEDIA_DIR = ${JSON.stringify(stagedMediaDir)};`,
     `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
@@ -379,12 +514,52 @@ export async function prepareAntigravityCrossnodeHook(
     `  }`,
     `  return '';`,
     `};`,
-    `const readSubagentPolicy = () => {`,
-    `  if (SWARM_WORKER) return 'off';`,
+    `const readPolicyData = () => {`,
     `  try {`,
     `    const parsed = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));`,
-    `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
-    `  } catch { return 'balanced'; }`,
+    `    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { policy: 'balanced', allowedSessionIds: null };`,
+    `    const policy = parsed.policy === 'off' || parsed.policy === 'aggressive' ? parsed.policy : 'balanced';`,
+    `    const allowedSessionIds = Array.isArray(parsed.allowedSessionIds)`,
+    `      ? parsed.allowedSessionIds.filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(id))`,
+    `      : null;`,
+    `    return { policy, allowedSessionIds };`,
+    `  } catch { return { policy: 'balanced', allowedSessionIds: null }; }`,
+    `};`,
+    `const readSubagentPolicy = () => SWARM_WORKER ? 'off' : readPolicyData().policy;`,
+    `const isAllowedBrainSession = (realBrain, targetSessionId) => {`,
+    `  const { allowedSessionIds } = readPolicyData();`,
+    `  if (!allowedSessionIds || allowedSessionIds.length === 0) return true;`,
+    `  if (allowedSessionIds.includes(targetSessionId)) return true;`,
+    `  const visited = new Set(allowedSessionIds);`,
+    `  const queue = allowedSessionIds.map(ownerId => ({ ownerId, depth: 0 }));`,
+    `  while (queue.length > 0) {`,
+    `    const { ownerId, depth } = queue.shift();`,
+    `    if (depth >= 10) continue;`,
+    `    const subDir = path.join(realBrain, ownerId, '.system_generated', 'subagents');`,
+    `    let entries;`,
+    `    try { entries = fs.readdirSync(subDir, { withFileTypes: true }); } catch { continue; }`,
+    `    for (const entry of entries) {`,
+    `      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;`,
+    `      const metaPath = path.join(subDir, entry.name);`,
+    `      let stat;`,
+    `      try { stat = fs.lstatSync(metaPath); } catch { continue; }`,
+    `      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) continue;`,
+    `      let childId = entry.name.slice(0, -5);`,
+    `      try {`,
+    `        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));`,
+    `        if (meta && typeof meta.conversationId === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(meta.conversationId)) {`,
+    `          childId = meta.conversationId;`,
+    `        }`,
+    `      } catch {}`,
+    `      if (!/^[A-Za-z0-9_-]{8,128}$/.test(childId)) continue;`,
+    `      if (childId === targetSessionId) return true;`,
+    `      if (!visited.has(childId) && visited.size < 256) {`,
+    `        visited.add(childId);`,
+    `        queue.push({ ownerId: childId, depth: depth + 1 });`,
+    `      }`,
+    `    }`,
+    `  }`,
+    `  return false;`,
     `};`,
     `const resolveReadFilePath = () => {`,
     `  const rawCandidate = typeof args.Path === 'string' ? args.Path : typeof args.path === 'string' ? args.path : '';`,
@@ -426,7 +601,21 @@ export async function prepareAntigravityCrossnodeHook(
     `  try { realBrain = fs.realpathSync(ALLOWED_BRAIN_ROOT); realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
     `  const rel = path.relative(realBrain, realTarget);`,
     `  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;`,
-    `  return ${spillFile}.test(rel);`,
+    `  const parts = rel.split(/[\\\\/]+/);`,
+    `  return parts.length === 5 && /^[A-Za-z0-9_-]{8,128}$/.test(parts[0]) && parts[1] === '.system_generated' && parts[2] === 'steps' && /^[0-9]{1,8}$/.test(parts[3]) && /^(?:output\\.txt|media_[0-9]{1,4}\\.(?:png|jpg|jpeg|webp|gif|pdf|mp4|mov|webm|mp3|wav|ogg|m4a|flac|txt|json))$/i.test(parts[4]) && isAllowedBrainSession(realBrain, parts[0]);`,
+    `};`,
+    `const isOwnedStagedMediaRead = () => {`,
+    `  if (name !== 'read_file' || !ALLOWED_STAGED_MEDIA_DIR) return false;`,
+    `  const rawPath = resolveReadFilePath();`,
+    `  if (!rawPath || !path.isAbsolute(rawPath)) return false;`,
+    `  let stat, dirStat;`,
+    `  try { stat = fs.lstatSync(rawPath); dirStat = fs.lstatSync(ALLOWED_STAGED_MEDIA_DIR); } catch { return false; }`,
+    `  if (!stat.isFile() || stat.isSymbolicLink() || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;`,
+    `  let realDir, realTarget;`,
+    `  try { realDir = fs.realpathSync(ALLOWED_STAGED_MEDIA_DIR); realTarget = fs.realpathSync(rawPath); } catch { return false; }`,
+    `  const rel = path.relative(realDir, realTarget);`,
+    `  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes('/') || rel.includes('\\\\')) return false;`,
+    `  return /^[a-f0-9]{64}\\.(?:mp4|mov|webm|mp3|wav|ogg|m4a|flac|pdf|png|jpg|jpeg|webp|gif)$/i.test(rel);`,
     `};`,
     `const isOwnedMcp =`,
     `  ALLOWED_MCP_PREFIXES.some(prefix => name.startsWith(prefix) && ${mcpToolSuffix}.test(name.slice(prefix.length))) ||`,
@@ -439,6 +628,8 @@ export async function prepareAntigravityCrossnodeHook(
     `  out = { decision: 'auto_approve', reason: 'Crossnode owned MCP lazy tool schema file' };`,
     `} else if (isOwnedSystemGeneratedOutputRead()) {`,
     `  out = { decision: 'auto_approve', reason: 'Antigravity truncated tool output spill file' };`,
+    `} else if (isOwnedStagedMediaRead()) {`,
+    `  out = { decision: 'auto_approve', reason: 'Crossnode host-authorized staged media file' };`,
     `} else if (name === 'invoke_subagent') {`,
     `  const typeName = readStringArg(['TypeName', 'typeName', 'type_name']);`,
     `  const normalizedType = typeName.toLowerCase().replace(/[^a-z0-9]+/g, '');`,
@@ -619,6 +810,7 @@ export interface AntigravitySubagentTrackerOptions {
   emit: (event: ObjectValue) => void;
   sendCancelChild: (childSessionId: string) => void;
   onMediaPath?: (childId: string, filePath: string) => void;
+  onAllowedSessionsChanged?: (allowedSessionIds: string[]) => void | Promise<void>;
   pollIntervalMs?: number;
   unlinkedGraceMs?: number;
 }
@@ -637,6 +829,7 @@ export class AntigravitySubagentTracker {
   private readonly emit: (event: ObjectValue) => void;
   private readonly sendCancelChild: (childSessionId: string) => void;
   private readonly onMediaPath?: (childId: string, filePath: string) => void;
+  private readonly onAllowedSessionsChanged?: (allowedSessionIds: string[]) => void | Promise<void>;
   private readonly pollIntervalMs: number;
   private readonly unlinkedGraceMs: number;
 
@@ -649,6 +842,7 @@ export class AntigravitySubagentTracker {
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private syncInFlight: Promise<void> | undefined;
   private syncPendingOptions: { forceUnlinked?: boolean; baselineOnly?: boolean } | undefined;
+  private lastAllowedSessionsKey = '';
 
   constructor(options: AntigravitySubagentTrackerOptions) {
     this.brainBaseDir = options.brainBaseDir;
@@ -656,8 +850,31 @@ export class AntigravitySubagentTracker {
     this.emit = options.emit;
     this.sendCancelChild = options.sendCancelChild;
     this.onMediaPath = options.onMediaPath;
+    this.onAllowedSessionsChanged = options.onAllowedSessionsChanged;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.unlinkedGraceMs = options.unlinkedGraceMs ?? DEFAULT_UNLINKED_GRACE_MS;
+  }
+
+  getAllowedSessionIds(): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (candidate: string) => {
+      if (!validId(candidate) || !/^[A-Za-z0-9_-]{8,128}$/.test(candidate) || seen.has(candidate)) return;
+      seen.add(candidate);
+      out.push(candidate);
+    };
+    push(this.rootSessionId);
+    for (const childId of this.children.keys()) push(childId);
+    return out;
+  }
+
+  private notifyAllowedSessionsIfChanged() {
+    if (!this.onAllowedSessionsChanged) return;
+    const ids = this.getAllowedSessionIds();
+    const key = ids.join('\n');
+    if (key === this.lastAllowedSessionsKey) return;
+    this.lastAllowedSessionsKey = key;
+    void Promise.resolve(this.onAllowedSessionsChanged(ids)).catch(() => {});
   }
 
   /** Seed verified ancestry from Coordinator DB on cold resume without republishing stale cards. */
@@ -697,6 +914,7 @@ export class AntigravitySubagentTracker {
       });
       this.children.set(child.childId, child);
     }
+    this.notifyAllowedSessionsIfChanged();
   }
 
   /** Baseline existing brain/ children, messages, and transcript offsets so resumed turns never replay history. */
@@ -1054,7 +1272,8 @@ export class AntigravitySubagentTracker {
         activeInCurrentTurn: true,
         aliases: toolCallId ? [toolCallId] : [],
       });
-      this.children.set(childId, child);
+        this.children.set(childId, child);
+        this.notifyAllowedSessionsIfChanged();
     } else if (toolCallId) {
       this.bindAlias(toolCallId, childId);
     }
@@ -1298,6 +1517,7 @@ export class AntigravitySubagentTracker {
               for (const alias of old.aliases) this.aliasToChildId.set(alias, childId);
               this.children.set(childId, old);
               child = old;
+              this.notifyAllowedSessionsIfChanged();
             }
           }
         }
@@ -1379,6 +1599,7 @@ export class AntigravitySubagentTracker {
             for (const msg of inboundMessages) child.knownInboundMsgIds.add(msg.id);
             child.transcriptOffset = await this.currentTranscriptSize(childId);
             this.children.set(childId, child);
+            this.notifyAllowedSessionsIfChanged();
           } else {
             const initialStatus: NativeSubagentUpdate['status'] =
               nativeState === 'SUBAGENT_STATE_KILLED' ? 'cancelled' : 'running';
@@ -1404,6 +1625,7 @@ export class AntigravitySubagentTracker {
             });
             if (initialMsg) child.knownInboundMsgIds.add(initialMsg.id);
             this.children.set(childId, child);
+            this.notifyAllowedSessionsIfChanged();
             this.publishChild(child);
           }
         } else {

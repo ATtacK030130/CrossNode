@@ -193,6 +193,28 @@ export class TaskBrowsers {
       this.assertTarget(host,target);
       return target;
     }
+    const swarmTables = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('swarm_member_sessions','swarms')",
+      )
+      .get() as { n?: number } | undefined;
+    if (Number(swarmTables?.n ?? 0) === 2) {
+      const swarmRow = this.db
+        .prepare(
+          `SELECT sw.host_conversation_id AS id
+           FROM swarm_member_sessions sms
+           JOIN swarms sw ON sw.id = sms.swarm_id
+           JOIN conversations c ON c.id = sw.host_conversation_id
+           WHERE sms.session_id = ? AND sw.project_id = ? AND c.project_id = ? AND c.deleted_at IS NULL
+           ORDER BY sms.rowid DESC LIMIT 1`,
+        )
+        .get(grant.session_id, host.config.workspace.id, host.config.workspace.id);
+      if (swarmRow?.id) {
+        const target = { kind: 'conversation' as const, id: String(swarmRow.id) };
+        this.assertTarget(host, target);
+        return target;
+      }
+    }
     return null;
   }
   private settings(host: Host, target: BrowserTaskTarget) {

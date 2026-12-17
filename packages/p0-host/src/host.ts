@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { createServer } from 'node:http';
 import { enableIdleCompaction } from '../../platform/src/sqlite.ts';
@@ -67,6 +68,59 @@ interface RunningCommandMeta {
   sandbox_contained: boolean;
 }
 
+export const INTERNAL_MEDIA_SOURCE = Symbol.for('crossnode.mediaSource');
+export interface InternalMediaSourceMeta {
+  filename: string;
+  artifact_id?: string;
+  source_path: string;
+  media_kind: 'video' | 'audio' | 'document' | 'image';
+  mime_type: string;
+  bytes: number;
+  sha256: string;
+  duration_ms: number | null;
+  has_audio: boolean;
+  has_video: boolean;
+  width?: number;
+  height?: number;
+}
+
+interface MediaStageTicketEntry {
+  ticket: string;
+  grantId: string;
+  scopeHash: string;
+  filename: string;
+  size: number;
+  mtimeMs: number;
+  sha256: string;
+  mimeType: string;
+  ext: string;
+  expiresAt: number;
+}
+
+export interface CompletedBackgroundCommandSummary {
+  operation_id: string;
+  command: string;
+  status: string;
+  exit_code: number | null;
+  duration_ms: number;
+}
+
+interface TrackedBackgroundCommand {
+  operation_id: string;
+  command: string;
+  startedAtMs: number;
+  delivered: boolean;
+  completed?: CompletedBackgroundCommandSummary;
+}
+
+interface HostInvokeContext {
+  request_id: string;
+  media_stage?: boolean;
+  internal_discovery?: boolean;
+}
+
+const MEDIA_STAGE_TICKET_TTL_MS = 60_000;
+
 const UNATTENDED_SWARM_APPROVAL_DENIED =
   'Unattended Swarm worker cannot request interactive user approval; report the blocker to @coordinator on the Swarm board.';
 
@@ -81,6 +135,12 @@ function canReadExternal(grant: Grant): boolean {
   return (
     grant.id === 'local-owner' ||
     ['ask', 'auto', 'full_access'].includes(grant.permission_mode ?? '')
+  );
+}
+function canReadExternalMedia(grant: Grant): boolean {
+  return (
+    canReadExternal(grant) ||
+    (Boolean(grant.swarm) && grant.permission_mode === 'full_access')
   );
 }
 function canWriteExternalDirectly(grant: Grant): boolean {
@@ -144,7 +204,10 @@ export class Host {
   beginOwnerOperation?: () => (() => void);
   private sessionAuthorities = new Map<string, SessionAuthority>();
   private sessionCheckoutLeaseEpochs = new Map<string, number>();
+  private sessionProducedArtifacts = new Map<string, Set<string>>();
   private runningCommandEffects = new Map<string, RunningCommandMeta>();
+  private mediaStageTickets = new Map<string, MediaStageTicketEntry>();
+  private backgroundCommandsByGrant = new Map<string, Map<string, TrackedBackgroundCommand>>();
   private waitInterrupts = new Set<() => void>();
   private toolTransportReceipts: DurableToolReceipts;
   scopedResourceTool?: (
@@ -177,6 +240,12 @@ export class Host {
   scopedTeamTool?: (grant: Grant, tool: string, args: Record<string, unknown>) => Promise<unknown>;
   /** Swarm collaboration is separately authorized from project tool modes. */
   scopedSwarmTool?: (grant: Grant, tool: string, args: Record<string, unknown>) => Promise<unknown>;
+  /** Read-only busy-worker Swarm board hint (never advances delivered_seq). */
+  scopedSwarmHint?: (
+    grant: Grant,
+  ) => { unread_count: number; has_urgent: boolean; hint: string } | null;
+  /** Coordinator-supplied provider identity for interactive user-question attribution. */
+  scopedSessionProvider?: (grant: Grant) => UserInputRequest['provider'] | null;
   /** Coordinator-provided capability hints used by MCP bridges to hide inapplicable tools. */
   scopedToolProfile?: (
     grant: Grant,
@@ -480,6 +549,28 @@ export class Host {
       });
     }
   }
+  /** Checks whether `artifactId` was granted initially or produced by this live session. */
+  grantHasArtifact(grant: Pick<Grant, 'id' | 'artifact_ids'>, artifactId: string): boolean {
+    return (
+      (grant.artifact_ids?.includes(artifactId) ?? false) ||
+      (this.sessionProducedArtifacts.get(grant.id)?.has(artifactId) ?? false)
+    );
+  }
+  /** Authorizes a session-produced artifact (e.g. a browser screenshot) in memory
+   * without mutating `config.grants`, preserving immutable `leaseScope` and `grant-v2:*` hashes. */
+  authorizeSessionProducedArtifact(grantId: string, sessionId: string, artifactId: string): void {
+    if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
+    const grant = this.config.grants.find((g) => g.id === grantId);
+    if (!grant || grant.session_id !== sessionId)
+      fail('SCOPE_DENIED', 'Session artifact authorization requires its own grant.');
+    if (this.store.revoked(grantId)) fail('GRANT_REVOKED', 'Session capability was revoked.');
+    let set = this.sessionProducedArtifacts.get(grantId);
+    if (!set) {
+      set = new Set<string>();
+      this.sessionProducedArtifacts.set(grantId, set);
+    }
+    set.add(artifactId);
+  }
   /** Shared by workspace_info and a turn's immutable tool discovery hint.
    * Informational only. Every call still passes the current grant checks. */
   toolScopeForGrant(grant: Grant): ToolScope {
@@ -495,7 +586,7 @@ export class Host {
       has_calls: profile.has_calls ?? false,
       has_mcp_extensions: profile.has_mcp_extensions ?? false,
       has_visual_origins: grant.visual_origins.length > 0,
-      has_artifacts: (grant.artifact_ids?.length ?? 0) > 0,
+      has_artifacts: (grant.artifact_ids?.length ?? 0) > 0 || (this.sessionProducedArtifacts.get(grant.id)?.size ?? 0) > 0,
       swarm_role: profile.swarm_role ?? grant.swarm?.role ?? ('none' as const),
       swarm_depth:
         profile.swarm_depth !== undefined
@@ -517,6 +608,8 @@ export class Host {
       fail('SCOPE_DENIED','Session authority ownership does not match.');
     this.sessionAuthorities.delete(grantId);
     this.sessionCheckoutLeaseEpochs.delete(grantId);
+    this.sessionProducedArtifacts.delete(grantId);
+    this.purgeGrantTransientState(grantId);
     // Multiple finally/stop paths may finish the same execution. Preserve its
     // recorded terminal reason instead of replacing cancellation with completion.
     if(!this.closed&&!this.store.revoked(grantId))this.store.revoke(grantId,reason);
@@ -526,6 +619,7 @@ export class Host {
   refreshSessionLease(grantId:string,sessionId:string):void { this.assertSessionAuthority(grantId,sessionId); }
   endSessionLease(grantId:string,sessionId:string,reason:RevocationReason='session_finished'):void { this.endSessionAuthority(grantId,sessionId,reason); }
   async revokeGrant(grantId: string, reason: RevocationReason = 'owner_revoked'): Promise<void> {
+    this.purgeGrantTransientState(grantId);
     this.store.revoke(grantId, reason);
     if (['session_finished', 'session_lost', 'host_closed'].includes(reason)) return;
     const owned = [...this.commands.running.keys()].filter(
@@ -556,6 +650,132 @@ export class Host {
   interruptWaits(): void {
     for (const wake of [...this.waitInterrupts]) wake();
     this.waitInterrupts.clear();
+  }
+  private purgeGrantTransientState(grantId: string): void {
+    this.backgroundCommandsByGrant.delete(grantId);
+    this.sessionProducedArtifacts.delete(grantId);
+    const now = Date.now();
+    for (const [ticketId, entry] of this.mediaStageTickets) {
+      if (entry.grantId === grantId || entry.expiresAt <= now) {
+        this.mediaStageTickets.delete(ticketId);
+      }
+    }
+  }
+  private issueMediaStageTicket(
+    grant: Grant,
+    staging: { filename: string; size: number; mtimeMs: number; sha256: string; mimeType: string; ext: string },
+  ): string {
+    const now = Date.now();
+    for (const [id, existing] of this.mediaStageTickets) {
+      if (existing.expiresAt <= now) this.mediaStageTickets.delete(id);
+    }
+    const ticket = 'mst_' + randomUUID().replaceAll('-', '');
+    this.mediaStageTickets.set(ticket, {
+      ticket,
+      grantId: grant.id,
+      scopeHash: this.leaseScope(grant),
+      filename: staging.filename,
+      size: staging.size,
+      mtimeMs: staging.mtimeMs,
+      sha256: staging.sha256,
+      mimeType: staging.mimeType,
+      ext: staging.ext,
+      expiresAt: now + MEDIA_STAGE_TICKET_TTL_MS,
+    });
+    return ticket;
+  }
+  private consumeMediaStageTicket(grant: Grant, ticket: string): MediaStageTicketEntry {
+    const entry = this.mediaStageTickets.get(ticket);
+    if (!entry) fail('NOT_FOUND', 'Media stream ticket is invalid or already consumed.');
+    this.mediaStageTickets.delete(ticket);
+    if (entry.expiresAt <= Date.now()) {
+      fail('GRANT_EXPIRED', 'Media stream ticket has expired.');
+    }
+    if (entry.grantId !== grant.id || entry.scopeHash !== this.leaseScope(grant)) {
+      fail('SCOPE_DENIED', 'Media stream ticket does not belong to this capability.');
+    }
+    this.checkMode(grant, 'read');
+    return entry;
+  }
+  private summarizeCommandForNotice(
+    args: Record<string, unknown>,
+    profile: Parameters<Commands['start']>[1],
+  ): string {
+    const raw =
+      typeof args.script === 'string' && args.script.trim()
+        ? args.script.trim()
+        : typeof args.executable === 'string' && args.executable.trim()
+          ? [
+              path.basename(args.executable.trim()),
+              ...(Array.isArray(args.args) ? args.args.map(String) : []),
+            ].join(' ')
+          : typeof args.profile_id === 'string' && args.profile_id.trim()
+            ? args.profile_id.trim()
+            : [path.basename(profile.executable), ...profile.args].join(' ');
+    const singleLine = raw.replace(/\s+/g, ' ').trim();
+    return singleLine.length > 120 ? singleLine.slice(0, 117) + '...' : singleLine;
+  }
+  private trackBackgroundCommand(grantId: string, operationId: string, commandSummary: string): void {
+    if (grantId === 'local-owner') return;
+    const running = this.commands.running.get(operationId);
+    if (!running) return;
+    let map = this.backgroundCommandsByGrant.get(grantId);
+    if (!map) {
+      map = new Map();
+      this.backgroundCommandsByGrant.set(grantId, map);
+    }
+    const entry: TrackedBackgroundCommand = {
+      operation_id: operationId,
+      command: commandSummary,
+      startedAtMs: Date.now(),
+      delivered: false,
+    };
+    map.set(operationId, entry);
+    void running.done.then(() => {
+      if (this.closed || !this.backgroundCommandsByGrant.get(grantId)?.has(operationId)) return;
+      try {
+        const op = this.store.localGet(operationId);
+        const resultObj =
+          op.result && typeof op.result === 'object'
+            ? (op.result as { exit_code?: unknown })
+            : null;
+        entry.completed = {
+          operation_id: operationId,
+          command: commandSummary,
+          status: op.status,
+          exit_code: typeof resultObj?.exit_code === 'number' ? resultObj.exit_code : null,
+          duration_ms: Math.max(0, Date.now() - entry.startedAtMs),
+        };
+      } catch {
+        /* Host closing or store unavailable. */
+      }
+    });
+  }
+  private drainCompletedBackgroundCommands(
+    grantId: string,
+    polledOperationId?: string,
+  ): CompletedBackgroundCommandSummary[] {
+    const map = this.backgroundCommandsByGrant.get(grantId);
+    if (!map || map.size === 0) return [];
+    if (polledOperationId) {
+      const polled = map.get(polledOperationId);
+      if (polled?.completed) {
+        polled.delivered = true;
+      }
+    }
+    const batch: CompletedBackgroundCommandSummary[] = [];
+    for (const entry of map.values()) {
+      if (entry.completed && !entry.delivered) {
+        entry.delivered = true;
+        batch.push(entry.completed);
+        if (batch.length >= 5) break;
+      }
+    }
+    for (const [opId, entry] of map) {
+      if (entry.delivered) map.delete(opId);
+    }
+    if (map.size === 0) this.backgroundCommandsByGrant.delete(grantId);
+    return batch;
   }
   private async awaitCommandIfRequested(
     grant: Grant,
@@ -1262,7 +1482,7 @@ export class Host {
       throw error;
     }
   }
-  async invoke(token: string, input: unknown, context: {request_id: string} = { request_id: randomUUID() }): Promise<unknown> {
+  async invoke(token: string, input: unknown, context: HostInvokeContext = { request_id: randomUUID() }): Promise<unknown> {
     const grant = this.authenticate(token);
     return this.executePresented(grant, input, context);
   }
@@ -1291,7 +1511,7 @@ export class Host {
   private async executePresented(
     grant: Grant,
     input: unknown,
-    context: { request_id: string } = { request_id: randomUUID() },
+    context: HostInvokeContext = { request_id: randomUUID() },
     explicitCheckoutId?: string,
   ) {
     const release = this.beginOwnerOperation?.();
@@ -1301,7 +1521,7 @@ export class Host {
   private async executePresentedAdmitted(
     grant: Grant,
     input: unknown,
-    context: { request_id: string },
+    context: HostInvokeContext,
     explicitCheckoutId?: string,
   ) {
     const request = invokeSchema.parse(input);
@@ -1309,7 +1529,7 @@ export class Host {
     const detail = args.response_detail === 'compact' ? 'compact' : 'full';
     let result: unknown;
     try {
-      result = await this.execute(grant, input, undefined, explicitCheckoutId);
+      result = await this.execute(grant, input, undefined, explicitCheckoutId, context);
     } catch (error) {
       try {
         await this.onToolReceipt?.(grant, request.tool, args, { error: publicError(error) }, context);
@@ -1325,21 +1545,48 @@ export class Host {
     }
     const operation = (result as { data?: { id?: string; operation?: { id?: string } } }).data;
     const id = operation?.id ?? operation?.operation?.id;
-    return presentToolResult(
+    let presented = presentToolResult(
       request.tool,
       result,
       detail,
       id ? this.commands.running.get(id)?.output() : undefined,
     );
+    if (
+      grant.id !== 'local-owner' &&
+      !context.internal_discovery &&
+      !['agent_native_approval', 'agent_user_input', 'agent_user_input_cancel'].includes(request.tool) &&
+      presented &&
+      typeof presented === 'object' &&
+      !Array.isArray(presented)
+    ) {
+      const completedBg = this.drainCompletedBackgroundCommands(
+        grant.id,
+        request.tool === 'commands_status' && typeof args.operation_id === 'string'
+          ? args.operation_id
+          : undefined,
+      );
+      const swarmNotice = !request.tool.startsWith('swarm_')
+        ? (this.scopedSwarmHint?.(grant) ?? null)
+        : null;
+      if (completedBg.length > 0 || swarmNotice) {
+        presented = {
+          ...(presented as Record<string, unknown>),
+          ...(completedBg.length > 0 ? { completed_background_commands: completedBg } : {}),
+          ...(swarmNotice ? { _swarm_notice: swarmNotice } : {}),
+        };
+      }
+    }
+    return presented;
   }
   private async execute(
     grant: Grant,
     input: unknown,
     approvedOperation?: string,
     explicitCheckoutId?: string,
+    context?: HostInvokeContext,
   ): Promise<unknown> {
     const release = this.beginOwnerOperation?.();
-    try { return await this.executeAdmitted(grant, input, approvedOperation, explicitCheckoutId); }
+    try { return await this.executeAdmitted(grant, input, approvedOperation, explicitCheckoutId, context); }
     finally { release?.(); }
   }
   private async executeAdmitted(
@@ -1347,6 +1594,7 @@ export class Host {
     input: unknown,
     approvedOperation?: string,
     explicitCheckoutId?: string,
+    context?: HostInvokeContext,
   ): Promise<unknown> {
     if (this.closed)
       fail('STATE_UNKNOWN', 'Host is closed. Reopen the project before making requests.');
@@ -1536,23 +1784,162 @@ export class Host {
           result = await this.scopedResourceTool(grant, request.tool, args, checkDocumentGrant);
         } else {
           const input = String(args.path);
-          const nodeAccess = canReadExternal(grant);
-          const projectPath = path.isAbsolute(input) && nodeAccess ? undefined
-            : path.isAbsolute(input) ? path.relative(ctx.root, input) : input;
-          const filename = path.isAbsolute(input) && nodeAccess
-            ? await fs.realpath(input).catch((error: NodeJS.ErrnoException) => {
-              if (error.code === 'ENOENT') fail('NOT_FOUND', 'Document does not exist on the execution node: ' + input);
-              throw error;
-            })
-            : await ctx.files.resolve(projectPath!);
+          const nodeAccess = canReadExternalMedia(grant);
+          const insideCheckout =
+            path.isAbsolute(input) &&
+            inside(
+              process.platform === 'win32' ? ctx.root.toLowerCase() : ctx.root,
+              process.platform === 'win32' ? path.resolve(input).toLowerCase() : path.resolve(input),
+            );
+          const isExternalAbsolute = path.isAbsolute(input) && !insideCheckout;
+          let projectPath: string | undefined;
+          let filename: string;
+          if (isExternalAbsolute) {
+            if (!nodeAccess) fail('SCOPE_DENIED', 'Use an ordinary project-relative path.');
+            filename = await ctx.files.resolveExternalReadFile(input, {
+              protectedDirs: [this.config.state_dir],
+            });
+          } else {
+            projectPath = path.isAbsolute(input) ? path.relative(ctx.root, input) : input;
+            filename = await ctx.files.resolve(projectPath);
+          }
           result = await this.documents.read({ filename, name: path.basename(filename) }, args, checkDocumentGrant);
-          if (projectPath !== undefined && await ctx.files.resolve(projectPath) !== filename)
+          if (isExternalAbsolute) {
+            if (
+              (await ctx.files.resolveExternalReadFile(input, {
+                protectedDirs: [this.config.state_dir],
+              })) !== filename
+            ) {
+              fail('VERSION_CONFLICT', 'The document path changed during reading.');
+            }
+          } else if (projectPath !== undefined && (await ctx.files.resolve(projectPath)) !== filename) {
             fail('VERSION_CONFLICT', 'The document path changed during reading.');
+          }
         }
         checkDocumentGrant();
         const { frames: _frames, content: _content, ...metadata } = result as Record<string, unknown>;
         this.store.event(grant.id, null, 'documents.read', metadata);
         return this.evidence(result);
+      }
+      case 'media_read': {
+        const checkMediaGrant = () => {
+          if (this.closed) fail('CANCELLED', 'Host closed before media could be read.');
+          if (grant.id !== 'local-owner') {
+            if (this.store.revoked(grant.id))
+              fail('GRANT_REVOKED', 'Session capability was revoked before media reading.');
+            this.checkGrantLifetime(grant);
+          }
+          this.checkMode(grant, 'read');
+        };
+        checkMediaGrant();
+        let filename: string;
+        let displayPath: string;
+        let sourceName: string;
+        let artifactId: string | undefined;
+        let expectedSha256: string | undefined;
+        let verifyPath: () => Promise<boolean>;
+        if (typeof args.artifact_id === 'string') {
+          if (!this.grantHasArtifact(grant, args.artifact_id))
+            fail('SCOPE_DENIED', 'Artifact is not granted to this session.');
+          if (!this.scopedResourceTool)
+            fail('NOT_FOUND', 'Media attachments require the Coordinator Host.');
+          const loaded = (await this.scopedResourceTool(
+            grant,
+            request.tool,
+            args,
+            checkMediaGrant,
+          )) as { filename: string; name: string; sha256: string; artifact_id: string };
+          filename = loaded.filename;
+          sourceName = loaded.name;
+          displayPath = loaded.name;
+          artifactId = loaded.artifact_id;
+          expectedSha256 = loaded.sha256;
+          verifyPath = async () => {
+            checkMediaGrant();
+            return this.grantHasArtifact(grant, loaded.artifact_id);
+          };
+        } else {
+          const rawPath = String(args.path);
+          const nodeAccess = canReadExternalMedia(grant);
+          const insideCheckout =
+            path.isAbsolute(rawPath) &&
+            inside(
+              process.platform === 'win32' ? ctx.root.toLowerCase() : ctx.root,
+              process.platform === 'win32' ? path.resolve(rawPath).toLowerCase() : path.resolve(rawPath),
+            );
+          if (path.isAbsolute(rawPath) && !insideCheckout) {
+            if (!nodeAccess) fail('SCOPE_DENIED', 'Use an ordinary project-relative path.');
+            filename = await ctx.files.resolveExternalReadFile(rawPath, {
+              protectedDirs: [this.config.state_dir],
+            });
+            displayPath = filename;
+            sourceName = path.basename(filename);
+            verifyPath = async () =>
+              (await ctx.files.resolveExternalReadFile(rawPath, {
+                protectedDirs: [this.config.state_dir],
+              })) === filename;
+          } else {
+            const rel = path.isAbsolute(rawPath) ? path.relative(ctx.root, rawPath) : rawPath;
+            filename = await ctx.files.resolve(rel);
+            displayPath = rel.replaceAll('\\', '/');
+            sourceName = path.basename(filename);
+            verifyPath = async () => (await ctx.files.resolve(rel)) === filename;
+          }
+        }
+        const inspected = await this.media.inspectMedia(
+          {
+            filename,
+            displayPath,
+            sourceName,
+            ...(artifactId ? { artifactId } : {}),
+            ...(expectedSha256 ? { expectedSha256 } : {}),
+            files: ctx.files,
+          },
+          args,
+          {
+            nativeStage: Boolean(context?.media_stage),
+            beforeStart: checkMediaGrant,
+            verifyPath,
+          },
+        );
+        checkMediaGrant();
+        const stageTicket = inspected.staging
+          ? this.issueMediaStageTicket(grant, inspected.staging)
+          : undefined;
+        const payload = {
+          ...inspected.metadata,
+          ...(stageTicket ? { stage_ticket: stageTicket } : {}),
+        };
+        this.store.event(grant.id, null, 'media.read', {
+          tool: 'media_read',
+          source_path: payload.source_path,
+          ...(payload.artifact_id ? { artifact_id: payload.artifact_id } : {}),
+          media_kind: payload.media_kind,
+          mime_type: payload.mime_type,
+          bytes: payload.bytes,
+          sha256: payload.sha256,
+          duration_ms: payload.duration_ms,
+          staged: Boolean(stageTicket),
+        });
+        const evidence = this.evidence(payload);
+        Object.defineProperty(evidence, INTERNAL_MEDIA_SOURCE, {
+          value: {
+            filename,
+            ...(artifactId ? { artifact_id: artifactId } : {}),
+            source_path: payload.source_path,
+            media_kind: payload.media_kind,
+            mime_type: payload.mime_type,
+            bytes: payload.bytes,
+            sha256: payload.sha256,
+            duration_ms: payload.duration_ms,
+            has_audio: payload.has_audio,
+            has_video: payload.has_video,
+            ...(payload.width !== undefined ? { width: payload.width } : {}),
+            ...(payload.height !== undefined ? { height: payload.height } : {}),
+          } satisfies InternalMediaSourceMeta,
+          enumerable: false,
+        });
+        return evidence;
       }
       case 'images_read':
       case 'video_frames': {
@@ -1562,9 +1949,13 @@ export class Host {
           this.checkGrantLifetime(grant);
           this.checkMode(grant, 'read');
         };
+        const externalAccess = {
+          allowExternal: canReadExternalMedia(grant),
+          protectedDirs: [this.config.state_dir],
+        };
         const result = request.tool === 'images_read'
-          ? await this.media.images(args, checkMediaGrant, ctx.files)
-          : await this.media.video(args, checkMediaGrant, ctx.files);
+          ? await this.media.images(args, checkMediaGrant, ctx.files, externalAccess)
+          : await this.media.video(args, checkMediaGrant, ctx.files, externalAccess);
         if (this.closed) fail('CANCELLED', 'Host closed before media could be returned.');
         if (this.store.revoked(grant.id)) fail('GRANT_REVOKED', 'Session capability was revoked during media reading.');
         this.checkGrantLifetime(grant);
@@ -1625,7 +2016,7 @@ export class Host {
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
         const artifactId = String(args.artifact_id);
-        if (!grant.artifact_ids?.includes(artifactId))
+        if (!this.grantHasArtifact(grant, artifactId))
           fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
         return this.mutate(
           ctx,
@@ -1633,7 +2024,7 @@ export class Host {
           args,
           async () => {
             const loaded = (await this.scopedResourceTool!(grant, request.tool, args, () => {
-              if (!grant.artifact_ids?.includes(artifactId))
+              if (!this.grantHasArtifact(grant, artifactId))
                 fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
             })) as {
               info: {
@@ -2266,6 +2657,13 @@ export class Host {
         }
         try {
           this.startCommand(record.operation.id, profile, ctx.root, ctx);
+          if (waitMs === 0) {
+            this.trackBackgroundCommand(
+              grant.id,
+              record.operation.id,
+              this.summarizeCommandForNotice(args, profile),
+            );
+          }
         } catch (error) {
           this.store.finish(record.operation.id, 'failed', { error: publicError(error) });
         }
@@ -2283,12 +2681,13 @@ export class Host {
           return this.evidence(await this.awaitCommandIfRequested(grant, existing.id, waitMs));
         }
         const frozen = approvedOperation ? this.store.approvalEnvelope(approvedOperation)?.resolved_command : undefined;
-        if (approvedOperation && !frozen && !path.isAbsolute(String(args.executable)))
+        if (approvedOperation && !frozen && (typeof args.executable !== 'string' || !path.isAbsolute(args.executable)))
           fail('APPROVAL_REVALIDATION_REQUIRED', 'Resolve this command on the execution node for owner review before approving it.');
+        const { script: _frozenScript, shell: _frozenShell, ...unfrozenArgs } = args;
         const resolved = await resolveNodeCommand(
           frozen
             ? {
-                ...args,
+                ...unfrozenArgs,
                 executable: frozen.executable,
                 cwd: frozen.cwd,
                 ...(frozen.prefix_args?.length
@@ -2345,6 +2744,13 @@ export class Host {
           );
         try {
           this.startCommand(record.operation.id, resolved.profile, resolved.cwd, ctx);
+          if (waitMs === 0) {
+            this.trackBackgroundCommand(
+              grant.id,
+              record.operation.id,
+              this.summarizeCommandForNotice(args, resolved.profile),
+            );
+          }
         } catch (error) {
           this.store.finish(record.operation.id, 'failed', { error: publicError(error) });
         }
@@ -2501,6 +2907,61 @@ export class Host {
           send(200, { name: 'crossnode-p0', protocol_version: PROTOCOL_VERSION });
           return;
         }
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (parsedUrl.pathname === '/v1/media-stream' && req.method === 'GET') {
+          const token = req.headers.authorization?.startsWith('Bearer ')
+            ? req.headers.authorization.slice(7)
+            : '';
+          const grant = this.authenticate(token);
+          const ticket = parsedUrl.searchParams.get('ticket') ?? '';
+          if (!ticket) fail('INVALID_REQUEST', 'Missing media stream ticket.');
+          const entry = this.consumeMediaStageTicket(grant, ticket);
+          const stat = await fs.lstat(entry.filename).catch((err: NodeJS.ErrnoException) => {
+            if (err.code === 'ENOENT') fail('NOT_FOUND', 'Media source file is no longer available.');
+            throw err;
+          });
+          if (
+            stat.isSymbolicLink() ||
+            !stat.isFile() ||
+            stat.nlink !== 1 ||
+            stat.size !== entry.size ||
+            stat.mtimeMs !== entry.mtimeMs
+          ) {
+            fail('VERSION_CONFLICT', 'Media file changed after the staging ticket was issued.');
+          }
+          res.socket?.setTimeout(60_000);
+          res.writeHead(200, {
+            'Content-Type': entry.mimeType,
+            'Content-Length': String(entry.size),
+            'X-Crossnode-Media-Sha256': entry.sha256,
+            'Cache-Control': 'no-store',
+          });
+          const fileStream = createReadStream(entry.filename, { highWaterMark: 65536 });
+          await new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              if (!fileStream.destroyed) fileStream.destroy();
+            };
+            req.once('aborted', cleanup);
+            res.once('close', () => {
+              cleanup();
+              resolve();
+            });
+            fileStream.on('data', () => {
+              res.socket?.setTimeout(60_000);
+            });
+            fileStream.once('error', (streamErr) => {
+              cleanup();
+              reject(streamErr);
+            });
+            fileStream.once('end', () => {
+              resolve();
+            });
+            fileStream.pipe(res);
+          }).catch(() => {
+            if (!res.destroyed) res.destroy();
+          });
+          return;
+        }
         if (req.url !== '/v1/invoke' || req.method !== 'POST') {
           send(404, { error: { code: 'NOT_FOUND', message: 'Unknown endpoint.' } });
           return;
@@ -2523,6 +2984,23 @@ export class Host {
           input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         } catch {
           fail('INVALID_REQUEST', 'Malformed JSON.');
+        }
+        const mediaStage = req.headers['x-crossnode-media-stage'] === '1';
+        const internalDiscovery = req.headers['x-crossnode-internal-discovery'] === '1';
+        const parsedInvoke =
+          input && typeof input === 'object' && !Array.isArray(input)
+            ? (input as { tool?: unknown; arguments?: Record<string, unknown> })
+            : null;
+        const requestedWaitMs =
+          parsedInvoke &&
+          ['commands_status', 'commands_exec', 'commands_start'].includes(String(parsedInvoke.tool)) &&
+          typeof parsedInvoke.arguments?.wait_ms === 'number'
+            ? Math.max(0, Math.min(600_000, Math.trunc(parsedInvoke.arguments.wait_ms)))
+            : 0;
+        if (requestedWaitMs > 20_000) {
+          res.socket?.setTimeout(requestedWaitMs + 15_000);
+        } else if (parsedInvoke?.tool === 'media_read') {
+          res.socket?.setTimeout(60_000);
         }
         const requestId = req.headers['x-crossnode-request-id'];
         const receiptOffset = req.headers['x-crossnode-receipt-offset'];
@@ -2550,12 +3028,12 @@ export class Host {
           res.end(encoded.bytes);
           return;
         }
-        if (requestId !== undefined) {
+        if (requestId !== undefined && !(mediaStage && parsedInvoke?.tool === 'media_read')) {
           if (typeof requestId !== 'string') fail('INVALID_REQUEST', 'Tool transport identity must be a single value.');
           const grant = this.authenticate(token);
           const scope = this.leaseScope(grant);
           const response = await this.toolTransportReceipts.invoke(grant.id, scope, requestId, input,
-            () => this.invoke(token, input, {request_id: requestId}));
+            () => this.invoke(token, input, { request_id: requestId, media_stage: mediaStage, internal_discovery: internalDiscovery }));
           const current = this.authenticate(token);
           if (this.leaseScope(current) !== scope)
             fail('SCOPE_DENIED', 'The original tool receipt scope changed.');
@@ -2569,7 +3047,12 @@ export class Host {
           }
           send(response.status, response.body);
         } else {
-          const result = await this.invoke(token, input);
+          const effectiveReqId = typeof requestId === 'string' ? requestId : randomUUID();
+          const result = await this.invoke(token, input, {
+            request_id: effectiveReqId,
+            media_stage: mediaStage,
+            internal_discovery: internalDiscovery,
+          });
           send(200, { ok: true, result });
         }
       } catch (error) {
@@ -2609,6 +3092,9 @@ export class Host {
     for (const grantId of this.sessionAuthorities.keys()) if(!this.store.revoked(grantId))this.store.revoke(grantId, 'host_closed');
     this.sessionAuthorities.clear();
     this.sessionCheckoutLeaseEpochs.clear();
+    this.sessionProducedArtifacts.clear();
+    this.mediaStageTickets.clear();
+    this.backgroundCommandsByGrant.clear();
     // Stop session-owned processes before draining HTTP requests which can be
     // waiting for those very processes. Stores remain open until work settles.
     // A remote stop can remain unconfirmed after its local reader has stopped.
