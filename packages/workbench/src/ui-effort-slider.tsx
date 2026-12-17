@@ -7,7 +7,7 @@ import './styles-effort-slider.css';
 /** One position on the effort slider. `id: null` is "Default" (follow the model / Agent). */
 export type EffortStop = { id: string | null; label: string; description?: string };
 
-const RANK = ['disabled', 'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const RANK = ['disabled', 'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 /** High and above wear the aurora foil and get rising motes. */
 const isFoil = (id: string | null) => !!id && RANK.indexOf(id.toLowerCase()) >= RANK.indexOf('high');
 

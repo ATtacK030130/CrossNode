@@ -67,7 +67,7 @@ import { buildWindowsAclCommand } from './windows-acl.ts';
 import { RemoteCompactJobs } from './remote-compact-jobs.ts';
 import type { RemoteCompactJobRecord } from './remote-compact-jobs.ts';
 import { packTurnImages, readImageManifest, type ImageManifest } from '../../agent-host/src/turn-image-cache.ts';
-import type { AgentImageInput } from '../../agent-host/src/image-input.ts';
+import type { AgentImageInput, InlineMedia } from '../../agent-host/src/image-input.ts';
 import { openRemoteDurableRuntime, retireRemoteDurableRuntime } from './remote-durable-runtime.ts';
 import type { RemoteDurableRuntimeRecord } from './remote-durable-runtime.ts';
 import {closeRemoteControlClients,listRemoteControlClients,remoteControlClientFor,remoteControlClientKey,remoteControlIdentity,retireUnusedRemoteControlClients,supportsRemoteControl,verifyAvailableRemoteBundle,type RemoteControlClientSnapshot,type RetiredControlClientSummary} from './remote-controlled-runtime.ts';
@@ -389,6 +389,7 @@ interface ConversationRun {
   directory: string;
   prompt: string;
   images: AgentImageInput[];
+  media?: InlineMedia[];
   catalogHint?: () => {scope: unknown; key: string} | undefined;
   resume?: string;
   fork?: NativeForkSpec;
@@ -425,6 +426,7 @@ async function runtimeCommandJson(
   add('executable_args', options.profile.executable_args);
   add('mcp_config', mcpFile);
   add('prompt', options.prompt);
+  if (options.media?.length) add('media', options.media);
   add('mode', args.work_mode);
   add('native_controls', args.native_controls);
   add('dsh_control_intent', args.dsh_control_intent);
