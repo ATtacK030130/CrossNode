@@ -209,7 +209,7 @@ export interface SwarmServicePorts {
   profiles: Pick<AgentProfiles, 'get'>;
   /** Refreshes data-only DSH configuration pins before a DSH member launches (owner parity). */
   refreshDshConfiguration?: (profileId: string) => Promise<unknown>;
-  sessions: Pick<Sessions, 'create' | 'cancel' | 'get'> & {
+  sessions: Pick<Sessions, 'create' | 'cancel' | 'get' | 'extensions'> & {
     live?: Sessions['live'];
     forkEligibility?: Sessions['forkEligibility'];
     conversationRuntimes?: Pick<
@@ -328,6 +328,7 @@ type PendingContextTransfer =
   | {
       kind: 'structured_handoff' | 'self_handoff';
       prefix_xml: string;
+      covered_board_seq?: number;
     };
 
 const COORDINATOR_ONLY_TOOLS = new Set([
@@ -2271,8 +2272,14 @@ export class SwarmService {
     let data: Record<string, unknown>;
     switch (tool) {
       case 'swarm_status': {
-        swarmToolSchemas.swarm_status.parse(rawArgs);
+        const args = swarmToolSchemas.swarm_status.parse(rawArgs);
         const snap = this.store.snapshot(swarm.id);
+        const killed = snap.members.filter((m) => m.member_state === 'killed');
+        const order = ['working', 'spawning', 'queued', 'waiting', 'waiting_for_user', 'paused', 'stopped', 'failed', 'unknown', 'killing', 'killed'];
+        const rank = (m: SwarmMemberRecord) => { if (m.role === 'coordinator') return -1; const i = order.indexOf(m.member_state); return i < 0 ? order.length : i; };
+        const members = snap.members
+          .filter((m) => args.include_killed || m.member_state !== 'killed' || m.role === 'coordinator' || m.name === member.name)
+          .sort((a, b) => rank(a) - rank(b));
         data = {
           swarm: {
             id: snap.swarm.id,
@@ -2294,7 +2301,11 @@ export class SwarmService {
             permission: member.permission,
             checkout_id: member.checkout_id,
           },
-          members: this.memberProbes(snap.swarm, snap.members).map(({ member: m, ...probe }) => ({
+          killed_members_count: killed.length,
+          ...(!args.include_killed && killed.length > 0
+            ? { killed_member_names: killed.slice(-10).map((m) => m.name) }
+            : {}),
+          members: this.memberProbes(snap.swarm, members).map(({ member: m, ...probe }) => ({
             last_activity_age_ms: Math.max(0, this.nowMs() - probe.last_activity_ms),
             activity_phase: probe.activity_phase,
             activity_source: probe.activity_source,
@@ -2511,16 +2522,23 @@ export class SwarmService {
           mentions_me: args.mentions_me,
           viewer_name: args.mentions_me ? member.name : undefined,
         });
+        const firstSeq = page.messages[0]?.seq;
+        const isContiguousUnfiltered =
+          !args.sender &&
+          !args.mentions_me &&
+          (firstSeq === undefined || firstSeq <= member.delivered_seq + 1);
         const maxSeq = page.messages.reduce(
           (acc, item) => Math.max(acc, item.seq),
           member.delivered_seq,
         );
-        if (maxSeq > member.delivered_seq) {
-          this.store.advanceDeliveredSeq(swarm.id, member.name, maxSeq);
+        const nextDeliveredSeq =
+          isContiguousUnfiltered && maxSeq > member.delivered_seq ? maxSeq : member.delivered_seq;
+        if (nextDeliveredSeq > member.delivered_seq) {
+          this.store.advanceDeliveredSeq(swarm.id, member.name, nextDeliveredSeq);
         }
         return {
           board_head_seq: page.board_head_seq,
-          delivered_seq: maxSeq,
+          delivered_seq: nextDeliveredSeq,
           has_more: page.has_more,
           messages: page.messages,
         };
@@ -2851,6 +2869,7 @@ export class SwarmService {
                 this.pendingTransfer.set(this.memberKey(swarm.id, created.name), {
                   kind: 'structured_handoff',
                   prefix_xml: pack.text,
+                  covered_board_seq: currentSwarm.board_head_seq,
                 });
               }
             }
@@ -2889,6 +2908,7 @@ export class SwarmService {
               this.pendingTransfer.set(this.memberKey(swarm.id, created.name), {
                 kind: 'structured_handoff',
                 prefix_xml: pack.text,
+                covered_board_seq: currentSwarm.board_head_seq,
               });
             }
           }
@@ -3048,7 +3068,9 @@ export class SwarmService {
 
     const piggyback = this.router.consumePiggybackDelta(swarm.id, member.name);
     if (piggyback) {
-      data.piggyback_delta = piggyback;
+      const { messages: _omitted, ...compactPiggyback } = piggyback;
+      void _omitted;
+      data.piggyback_delta = compactPiggyback;
     }
     return data;
   }
@@ -4434,13 +4456,27 @@ export class SwarmService {
         member.depth === 0
           ? await this.getWorkspaceControlInfo(swarm.project_id, member.checkout_id)
           : null;
+      const handoffCoveredSeq =
+        transfer?.kind === 'structured_handoff' && typeof transfer.covered_board_seq === 'number'
+          ? transfer.covered_board_seq
+          : 0;
+      const envelopeFromSeq =
+        handoffCoveredSeq > member.delivered_seq ? handoffCoveredSeq + 1 : undefined;
       const envelope = this.router.buildWakeDeltaEnvelope(swarmId, memberName, {
         ...(workspaceControl ? { workspace: workspaceControl } : {}),
+        ...(envelopeFromSeq !== undefined ? { from_seq: envelopeFromSeq } : {}),
       });
       const pendingAttachments =
         member.role === 'coordinator' ? this.pendingMainTurnAttachments.get(swarmId) : undefined;
       const turnArtifactIdSet = new Set<string>();
-      for (const msg of envelope.messages) {
+      const attachmentMessages =
+        envelopeFromSeq !== undefined
+          ? this.store.readBoardMessages(swarmId, {
+              from_seq: member.delivered_seq + 1,
+              limit: 200,
+            }).messages
+          : envelope.messages;
+      for (const msg of attachmentMessages) {
         if (!msg.mentions.includes(memberName) && !msg.mentions.includes('all')) continue;
         for (const artifactId of msg.artifact_ids) {
           if (artifactId) turnArtifactIdSet.add(artifactId);
@@ -4452,6 +4488,12 @@ export class SwarmService {
         }
       }
       const turnArtifactIds = [...turnArtifactIdSet];
+      await this.ports.sessions.extensions?.probeForTurn({
+        project_id: swarm.project_id,
+        session_id: sessionId,
+        provider: member.provider,
+        agent_profile_id: member.agent_profile_id,
+      });
       const grantArtifactIds = [
         ...new Set<string>([
           ...this.store.listSwarmArtifactIds(swarmId),

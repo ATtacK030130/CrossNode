@@ -198,7 +198,7 @@ export interface ConversationPorts {
     extension_ids?: string[];
     disabled_extension_ids: string[];
     expected_extensions_hash?: string;
-  }) => void;
+  }) => void | Promise<void>;
   issueGrant: (input: Record<string, unknown>) => Promise<{ id: string }>;
   abandonGrant: (host: Host, grantId: string, sessionId: string) => Promise<void>;
   launch: (input: Record<string, unknown>, host: Host, requestThreadTitle?: boolean) => Session;
@@ -1129,8 +1129,13 @@ export class Conversations {
 
   private contextRecovery(id: string): { available: boolean; reason?: string } {
     const rows = this.recoveryPath(id);
+    // Use branch order, including Swarm follow-up reports. Older unknown effects
+    // still participate in the separate send and recovery safety checks.
+    const settled = rows.findLast(row => !activeStates.has(String(row.session_status ?? row.status)));
     if (this.interjections.hasUncertain(id, rows.map(row => String(row.id))))
       return { available: false, reason: 'uncertain_input' };
+    if ((settled?.session_status ?? settled?.status) === 'succeeded')
+      return { available: false, reason: 'later_turn_succeeded' };
     const unknown = rows.filter(row => row.session_status === 'unknown' || (!row.session_id && row.status === 'unknown'));
     if (!unknown.length) return { available: false, reason: 'native_context_unavailable' };
     for (const row of unknown) {
@@ -4033,7 +4038,7 @@ export class Conversations {
       await this.ports.nativePlanSupported?.(profile) === true;
     // Check before recording the turn, so an unusable extension set is a plain rejection
     // rather than a failed message. The launch resolves the same assignment again.
-    this.ports.checkExtensions?.({
+    await this.ports.checkExtensions?.({
       project_id: conversation.project_id,
       session_id: args.id,
       provider: profile.provider,

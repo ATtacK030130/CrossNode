@@ -1743,13 +1743,30 @@ export class Host {
             grant.permission_mode === 'full_access' && !isWorkspaceJailed(grant)
               ? 'execution_node'
               : 'project',
-          node_command: {
-            available: permissionCanUseNodeCommand(grant),
-            requires_approval: false,
-            platform: os.platform(),
-            default_shell: await commandShell(),
-            native_command_guidance: 'For a single native tool such as ffmpeg or ffprobe, pass its absolute executable or bare PATH name and args directly to commands_exec. Names resolve on this execution node; shell scripts require an explicit shell. Normal stderr is not failure. In a PowerShell script, capture and check each native LASTEXITCODE immediately before filtering output; preserve failures of subsequent PowerShell commands too.',
-          },
+          node_command: await (async () => {
+            const effectiveMode = sandboxModeForGrant(
+              grant.permission_mode,
+              this.config.sandbox_mode,
+              isWorkspaceJailed(grant),
+            );
+            const winRestrictedSandbox =
+              process.platform === 'win32' &&
+              ((effectiveMode === 'workspace_sandbox' &&
+                this.sandboxCapabilities.workspace_sandbox_available) ||
+                (effectiveMode === 'strict_offline' &&
+                  this.sandboxCapabilities.strict_offline_available));
+            return {
+              available: permissionCanUseNodeCommand(grant),
+              requires_approval: false,
+              platform: os.platform(),
+              default_shell: await commandShell(),
+              native_command_guidance:
+                'For a single native tool such as ffmpeg or ffprobe, pass its absolute executable or bare PATH name and args directly to commands_exec. Names resolve on this execution node; shell scripts require an explicit shell. Normal stderr is not failure. In a PowerShell script, capture and check each native LASTEXITCODE immediately before filtering output; preserve failures of subsequent PowerShell commands too.' +
+                (winRestrictedSandbox
+                  ? ' Under Windows workspace_sandbox, prefer pwsh/powershell/cmd rather than Git Bash (MSYS2 cannot initialize under a restricted token).'
+                  : ''),
+            };
+          })(),
           command_profiles: grant.command_profiles,
           command_slots: this.commands.maxConcurrent,
           command_slots_available: Math.max(
@@ -2452,6 +2469,8 @@ export class Host {
       return this.evidence(this.store.get(record.operation.id, grant.id));
     }
     if (checkoutMutation) this.checkoutBusy.set(ctx.physical_key, record.operation.id);
+    let liveResult: unknown;
+    let hasLiveResult = false;
     try {
       this.store.finish(record.operation.id, 'running', null);
       const result = await work(record.operation.id);
@@ -2460,6 +2479,10 @@ export class Host {
         tool === 'mcp_call' &&
         (result as { effect_status?: string } | null)?.effect_status === 'unknown';
       this.store.finish(record.operation.id, uncertainMcp ? 'unknown' : 'succeeded', result);
+      if (!uncertainMcp && (tool === 'browser_action' || tool === 'browser_batch')) {
+        liveResult = result;
+        hasLiveResult = true;
+      }
     } catch (error) {
       const changes = this.store.changes(record.operation.id);
       this.store.finish(
@@ -2481,7 +2504,8 @@ export class Host {
         this.checkoutBusy.delete(ctx.physical_key);
       }
     }
-    return this.evidence(this.store.get(record.operation.id, grant.id));
+    const op = this.store.get(record.operation.id, grant.id);
+    return this.evidence(hasLiveResult ? { ...op, result: liveResult } : op);
   }
   async listen() {
     const server = createServer(async (req, res) => {

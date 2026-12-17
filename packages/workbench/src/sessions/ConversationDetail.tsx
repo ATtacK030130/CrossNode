@@ -87,6 +87,7 @@ import {
 } from '../lib-swarm.ts';
 import {
   countWorkstreamProgress,
+  conversationPlanLive,
   isCoordinatorCalmStandby,
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
@@ -2465,6 +2466,9 @@ export function ConversationDetail({
       ),
   );
   const overviewActive = active || swarmWorking;
+  const planLive = conversationPlanLive(
+    active, conversationSwarm.swarm, swarmStatusSnapshot.data, currentConversation?.swarm_activity,
+  );
   const swarmChangesStamp = swarmHostId
     ? `${swarmHostId}:${swarmHostStatus ?? ''}:${swarmTick}:${swarmStatusSnapshot.data?.swarm.board_head_seq ?? 0}:${swarmWorking ? 1 : 0}`
     : '';
@@ -3552,13 +3556,22 @@ export function ConversationDetail({
       footer: tr('Shift + 右键：浏览器菜单', 'Shift + right-click: browser menu'),
     });
   };
-  const dockedPlanSessionId =
-    active &&
-    latestVisibleTurn &&
-    ACTIVE.has(latestVisibleTurn.status) &&
-    latestVisibleTurn.session
-      ? latestVisibleTurn.session.id
-      : null;
+  // A report may arrive while the dispatch plan is still running. Never
+  // revive a historical plan from an unrelated turn or another Swarm.
+  const dockedPlanTurn = (() => {
+    if (!planLive || editing || !latestVisibleTurn) return null;
+    if (active) return ACTIVE.has(latestVisibleTurn.status) ? latestVisibleTurn : null;
+    const swarmId = swarmHostId ?? c.swarm_activity?.swarm_id;
+    for (let i = visibleTurns.length - 1; i >= 0; i--) {
+      const turn = visibleTurns[i]!;
+      const meta = turnSwarmMeta(turn);
+      if (!meta || meta.swarm_id !== swarmId) break;
+      if (turn.session && (turn.assistant_output?.plan || getCachedPlan(turn.session.id))) return turn;
+      if (meta.phase === 'dispatch') break;
+    }
+    return latestVisibleTurn;
+  })();
+  const dockedPlanSessionId = dockedPlanTurn?.session?.id ?? null;
   const showPendingSend =
     !!pendingSend &&
     pendingSend.conversationId === c.id &&
@@ -4561,11 +4574,11 @@ export function ConversationDetail({
             const resolvedPlan =
               dockedPlan?.sessionId === dockedPlanSessionId
                 ? dockedPlan.plan
-                : (latestVisibleTurn?.assistant_output?.plan ?? cached ?? null);
+                : (dockedPlanTurn?.assistant_output?.plan ?? cached ?? null);
             if (!resolvedPlan) return null;
             return (
               <div className="chat-plan-dock">
-                <PlanCard key={dockedPlanSessionId} plan={resolvedPlan} live docked />
+                <PlanCard key={dockedPlanSessionId} plan={resolvedPlan} live={planLive} docked />
               </div>
             );
           })()}

@@ -30,6 +30,7 @@ import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts'
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
 import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash } from './agent-runtime.ts';
 import type { SessionInput } from './sessions.ts';
+import { onboardingCommand } from './onboarding-remote.ts';
 import { Nodes, durableNodeRuntimeMatches, nodeControlBinding, nodeRuntimeHash, remoteCommand, sameRemoteExecutionUser, shellQuote, windowsFramedNodeStdinCommand } from './nodes.ts';
 import { isClientInstanceId } from './client-instance.ts';
 import { RemoteRuntimeBundles, RUNTIME_BUNDLE_FILES } from './remote-runtime-bundles.ts';
@@ -1001,6 +1002,20 @@ export class ConversationRuntimes {
         provider, runtime_directory: record.runtime_directory }, probeSignal),
     });
     try { return await transport.close(); } finally { observer.abort(); this.retireSupersededControlClients(record.node_id); }
+  }
+
+  /** Probe only after a failed attach. A different current bundle, a clock
+   * jump or an unreachable node says nothing about the recorded runner. */
+  async durableRunnerMissing(record: DurableTurnRecord, signal: AbortSignal): Promise<boolean> {
+    const config = this.nodes.config(record.node_id);
+    if (!durableNodeRuntimeMatches(this.nodes, record.node_id, record.node_runtime_hash, config))
+      fail('NODE_CONFIG_CHANGED', 'The original runtime node changed.');
+    if (!record.runner.startsWith(config.remote_root + '/') || record.runner.split(/[\\/]/).includes('..'))
+      return false;
+    const script = "try{require('node:fs').statSync(process.argv[1])}catch(e){if(e.code==='ENOENT')process.stdout.write('missing')}";
+    const result = await onboardingCommand(this.nodes, record.node_id,
+      remoteCommand(config, ['-e', script, record.runner]), signal, 5000, 1024);
+    return result === 'missing' && durableNodeRuntimeMatches(this.nodes, record.node_id, record.node_runtime_hash);
   }
 
   verifyDurableTurnStopped(record: DurableTurnRecord, provider: string, signal?: AbortSignal) {
@@ -3807,8 +3822,10 @@ export class ConversationRuntimes {
       const closed = new Promise<void>((resolve) => execution.child.once('close', () => resolve()));
       try {
         const boot = await runtimeBootIdentity();
+        if (!boot)
+          fail('RUNTIME_BOOT_IDENTITY_UNAVAILABLE', 'Could not observe local host boot identity to record the owned runtime process.');
         const supervisor = execution.child.pid ? await startedSupervisor(recoveryInput, execution.child.pid) : null;
-        if (!boot || !supervisor || supervisor.pid !== execution.child.pid ||
+        if (!supervisor || supervisor.pid !== execution.child.pid ||
             !samePath(supervisor.executable, localAgentSupervisorPath()) || execution.child.exitCode !== null)
           throw new Error('Could not record the owned runtime process.');
         const owner: LocalRuntimeOwner = { version: 1, directory: entry.directory, provider: entry.provider,

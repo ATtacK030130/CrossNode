@@ -216,3 +216,25 @@ test('stdio MCP client exposes files_search options and commands_exec wait_ms en
   assert.equal(execData.status, 'succeeded');
   assert.equal(execData.result.exit_code, 0);
 });
+
+test('Windows cmd.exe executes quoted scripts via crossnode-executor without CRT quote corruption', { skip: process.platform !== 'win32' }, async () => {
+  const { windowsExecution } = await import('../packages/p0-host/src/windows-executor.ts');
+  const cmdExe = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
+  let stdout = '';
+  let stderr = '';
+  const exec = windowsExecution(
+    cmdExe,
+    ['/d', '/c', 'echo "hello cmd world" && echo ok-line-2'],
+    process.cwd(),
+    process.env,
+    (stream, data) => {
+      if (stream === 'stdout') stdout += data.toString('utf8');
+      else stderr += data.toString('utf8');
+    },
+  );
+  await new Promise<void>((resolve) => exec.child.once('close', () => resolve()));
+  assert.equal(exec.error, null, stderr);
+  assert.equal(exec.exitCode, 0, stderr);
+  assert.match(stdout, /"hello cmd world"/);
+  assert.match(stdout, /ok-line-2/);
+});

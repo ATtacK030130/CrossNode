@@ -16,6 +16,7 @@ import { readAgentModels, closeAgentModelCatalogs, observeAgentModelCatalogs,
   seedAgentModelCatalog, modelCatalogKey, catalogLookupProfile, openAgentLogin } from './agent-models.ts';
 import { loadAgent } from './agent-loading.ts';
 import { selectLocalFile } from './file-picker.ts';
+import { clearMinimaxPlanKey, readMinimaxPlanStatus, writeMinimaxPlanKey } from '../../agent-host/src/quota-minimax.ts';
 import { listLocalFonts } from './local-fonts.ts';
 import { AgentAccounts, readAgentAccount, agentAccountScope } from './agent-account.ts';
 import type { Conversation } from './conversations.ts';
@@ -385,6 +386,13 @@ export async function dispatchManagementProcedure(
       backend.conversations.usageLimitContinue.onPreferenceChanged();
     }
     return updated;
+  }
+  if (method === 'system.minimax_plan_quota.get') return readMinimaxPlanStatus();
+  if (method === 'system.minimax_plan_quota.set') {
+    if (p.key?.trim()) writeMinimaxPlanKey(p.site, p.key);
+    else clearMinimaxPlanKey();
+    backend.accountRefresh?.notify();
+    return readMinimaxPlanStatus();
   }
   if (method === 'system.fonts.list') return listLocalFonts(p);
   if (method === 'skills.install') {
@@ -1180,20 +1188,16 @@ export async function dispatchManagementProcedure(
         .get(sourceId, p.project_id);
       if (source?.grant_id) backend.assertConversationGrant(p.project_id, String(source.grant_id));
     }
-    if (
-      !backend.db
-        .prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?')
-        .get(p.id, p.idempotency_key)
-    )
+    if (!backend.db.prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?').get(p.id, p.idempotency_key)) {
       backend.assertSessionGrantProject(p.project_id, p.grant_id);
-    if (
-      p.agent_profile_id &&
-      !backend.db
-        .prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?')
-        .get(p.id, p.idempotency_key)
-    )
-      await backend.validateAgentStorage(backend.agentProfiles.get(p.agent_profile_id));
-    // Storage validation yields to other launches. The write ownership gate
+      const profile = p.agent_profile_id ? backend.agentProfiles.get(p.agent_profile_id) : undefined;
+      if (profile) await backend.validateAgentStorage(profile);
+      await backend.extensions.probeForTurn({
+        project_id: p.project_id, session_id: p.id, provider: profile?.provider ?? p.provider,
+        agent_profile_id: profile?.id, extension_ids: p.extension_ids, disabled_extension_ids: p.disabled_extension_ids,
+      });
+    }
+    // Storage validation and MCP discovery yield to other launches. The write ownership gate
     // must also run after it, adjacent to synchronous session acceptance.
     if (
       !backend.db
