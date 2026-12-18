@@ -138,13 +138,19 @@ export function inside(root: string, target: string) {
 function identity(stat: { dev: number; ino: number }) {
   return `${stat.dev}:${stat.ino}`;
 }
+// Collation can tie distinct Unicode names. Traversal and cursors must use
+// the same total order, including for composed and decomposed spellings.
+function compareSearchNames(a: string, b: string): number {
+  if (a === b) return 0;
+  return a.localeCompare(b) || (a < b ? -1 : 1);
+}
 function comparePathSegments(a: string, b: string): number {
   if (a === b) return 0;
   const pa = a ? a.split('/') : [];
   const pb = b ? b.split('/') : [];
   const len = Math.min(pa.length, pb.length);
   for (let i = 0; i < len; i++) {
-    if (pa[i] !== pb[i]) return pa[i].localeCompare(pb[i]);
+    if (pa[i] !== pb[i]) return compareSearchNames(pa[i], pb[i]);
   }
   return pa.length - pb.length;
 }
@@ -153,7 +159,7 @@ function dirBeforeCursor(relDir: string, afterParts: string[]): boolean {
   const relParts = relDir.split('/');
   const len = Math.min(relParts.length, afterParts.length);
   for (let i = 0; i < len; i++) {
-    if (relParts[i] !== afterParts[i]) return relParts[i].localeCompare(afterParts[i]) < 0;
+    if (relParts[i] !== afterParts[i]) return compareSearchNames(relParts[i], afterParts[i]) < 0;
   }
   return false;
 }
@@ -309,24 +315,24 @@ function text(bytes: Buffer) {
   }
 }
 
+function utf16Bom(bytes: Buffer): 'utf-16le' | 'utf-16be' | undefined {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
+}
+
 /** Read-only text decoder supporting UTF-8, UTF-16LE/BE (BOM), and strict GB18030 fallback. */
 export function decodeTextBytes(bytes: Buffer): {
   content: string;
   encoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'gb18030';
   bom: boolean;
 } {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+  const encoding = utf16Bom(bytes);
+  if (encoding) {
     try {
-      return { content: utf16leDecoder.decode(bytes.subarray(2)), encoding: 'utf-16le', bom: true };
+      const decoder = encoding === 'utf-16le' ? utf16leDecoder : utf16beDecoder;
+      return { content: decoder.decode(bytes.subarray(2)), encoding, bom: true };
     } catch {
-      fail('PATH_UNSUPPORTED', 'Binary or invalid UTF-16LE file is not supported by text tools.');
-    }
-  }
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    try {
-      return { content: utf16beDecoder.decode(bytes.subarray(2)), encoding: 'utf-16be', bom: true };
-    } catch {
-      fail('PATH_UNSUPPORTED', 'Binary or invalid UTF-16BE file is not supported by text tools.');
+      fail('PATH_UNSUPPORTED', `Binary or invalid ${encoding.toUpperCase()} file is not supported by text tools.`);
     }
   }
   if (bytes.includes(0))
@@ -1695,55 +1701,80 @@ export class Files {
       before?: string[];
       after?: string[];
     };
-    type OrderedMatch = { entry: MatchEntry; rel: string };
-    const matches: OrderedMatch[] = [];
+    const matches: MatchEntry[] = [];
     let scanned = 0;
     let totalBytes = 0;
     let truncated = false;
-    let lastCompletedRel: string | null = null;
+    let resumeAt: { rel: string; line: number } | undefined;
 
+    const inspect = async (abs: string) => {
+      const stat = await fs.lstat(abs).catch(() => undefined);
+      if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE) return;
+      if (!isExternal && stat.nlink !== 1) return;
+      return stat;
+    };
+
+    // Reserve in traversal order before opening a file. Release only the unread
+    // part, even on a binary, decoding error, short read, or failed open.
     const scanFileAbs = async (
       absPath: string,
       displayPath: string,
-      minLine = 0,
-    ): Promise<MatchEntry[]> => {
-      if (!isSingleFile && binarySearchExtension.test(absPath)) return [];
-      let stat;
-      try {
-        stat = await fs.lstat(absPath);
-      } catch {
-        return [];
-      }
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE) return [];
-      if (!isExternal && stat.nlink !== 1) return [];
-      if (totalBytes + stat.size > MAX_SEARCH_BYTES) {
-        truncated = true;
-        return [];
-      }
-      let bytes: Buffer;
-      try {
-        bytes = await fs.readFile(absPath);
-      } catch {
-        return [];
-      }
-      if (bytes.subarray(0, Math.min(8192, bytes.length)).includes(0)) return [];
+      minLine: number,
+      stat: Stats | undefined,
+    ): Promise<MatchEntry[] | null> => {
+      if (!stat) return [];
+      let reserved = stat.size;
+      totalBytes += reserved;
+      let count = 0;
       let content: string;
       try {
-        content = decodeTextBytes(bytes).content;
+        const handle = await fs.open(absPath, 'r');
+        try {
+          const opened = await handle.stat();
+          if (!opened.isFile() || opened.size > MAX_FILE || (!isExternal && opened.nlink !== 1))
+            return [];
+          if (identity(opened) !== identity(stat)) {
+            const current = await inspect(absPath);
+            if (!current || identity(current) !== identity(opened)) return [];
+          }
+          // A log can grow or rotate between discovery and open. Resize its
+          // reservation, or defer the entire candidate to the next page.
+          const growth = opened.size - reserved;
+          if (totalBytes + growth > MAX_SEARCH_BYTES) return null;
+          totalBytes += growth;
+          reserved = opened.size;
+          const fill = async (buffer: Buffer) => {
+            while (count < buffer.length) {
+              const { bytesRead } = await handle.read(buffer, count, buffer.length - count, null);
+              if (!bytesRead) return false;
+              count += bytesRead;
+            }
+            return true;
+          };
+          const head = Buffer.allocUnsafe(Math.min(reserved, 8192));
+          if (!(await fill(head))) return [];
+          if (head.includes(0) && !utf16Bom(head)) return [];
+          let bytes = head;
+          if (count !== reserved) {
+            bytes = Buffer.allocUnsafe(reserved);
+            head.copy(bytes);
+            if (!(await fill(bytes))) return [];
+          }
+          content = decodeTextBytes(bytes).content;
+        } finally {
+          await handle.close();
+        }
       } catch {
         return [];
+      } finally {
+        totalBytes -= reserved - count;
       }
       scanned++;
-      totalBytes += bytes.length;
       const fileMatches: MatchEntry[] = [];
       const lines = content.split(/\r?\n/);
       for (let i = minLine; i < lines.length; i++) {
         const value = lines[i];
         if (!matchLine(value)) continue;
-        if (fileMatches.length >= limit) {
-          truncated = true;
-          break;
-        }
         const entry: MatchEntry = {
           path: displayPath,
           line: i + 1,
@@ -1756,14 +1787,17 @@ export class Files {
           entry.after = lines.slice(i + 1, afterEnd).map((l) => l.slice(0, 500));
         }
         fileMatches.push(entry);
+        // A single extra entry distinguishes a complete file from a partial one.
+        if (fileMatches.length > limit) break;
       }
       return fileMatches;
     };
 
     if (isSingleFile) {
-      const singleMatches = await scanFileAbs(baseAbs, baseDisplay, cursorLine);
+      const singleMatches =
+        (await scanFileAbs(baseAbs, baseDisplay, cursorLine, await inspect(baseAbs))) ?? [];
       const limitedSingle = singleMatches.slice(0, limit);
-      const singleTruncated = truncated || singleMatches.length > limit;
+      const singleTruncated = singleMatches.length > limit;
       const lastSingle = limitedSingle.at(-1);
       return {
         matches: limitedSingle,
@@ -1778,79 +1812,57 @@ export class Files {
       ? { layers: [] as IgnoreLayer[], excluded_parent: false, budget: { bytes: 0 } }
       : await this.discoveryRules(baseDisplay, includeIgnored);
     if (!rules.excluded_parent) {
-      const SEARCH_QUEUE_LIMIT = 128;
-      type SearchCandidate = {
-        seq: number;
+      let enqueued = 0;
+      let stopped = false;
+      // Keep metadata and content reads concurrent. Admit files and consume
+      // matches in directory order so a fast later file cannot skip a slow one.
+      const checks: Array<{
         abs: string;
         display: string;
         rel: string;
         minLine: number;
+        stat: Promise<Stats | undefined>;
+      }> = [];
+      const scans: Array<{ rel: string; entries: Promise<MatchEntry[] | null> }> = [];
+      const consume = async () => {
+        const { rel, entries } = scans.shift()!;
+        const result = await entries;
+        if (result === null) {
+          stopped = truncated = true;
+          return;
+        }
+        for (const entry of result) {
+          if (matches.length >= limit) {
+            stopped = truncated = true;
+            return;
+          }
+          matches.push(entry);
+          resumeAt = { rel, line: entry.line };
+        }
+        resumeAt = { rel, line: Number.MAX_SAFE_INTEGER };
       };
-      const queue: SearchCandidate[] = [];
-      let queueHead = 0;
-      let enqueued = 0;
-      let producerDone = false;
-      let stopped = false;
-      let nextSeq = 0;
-      const completed = new Map<number, { rel: string; entries: MatchEntry[] }>();
-      const spaceWaiters: Array<() => void> = [];
-      const itemWaiters: Array<() => void> = [];
-      const wakeAll = (waiters: Array<() => void>) => {
-        while (waiters.length) waiters.shift()!();
-      };
-      const wakeOne = (waiters: Array<() => void>) => {
-        waiters.shift()?.();
-      };
-      const stopSearch = () => {
-        if (stopped) return;
-        stopped = true;
-        wakeAll(spaceWaiters);
-        wakeAll(itemWaiters);
-      };
-      const drainOrdered = () => {
-        while (completed.has(nextSeq)) {
-          const item = completed.get(nextSeq)!;
-          completed.delete(nextSeq);
-          nextSeq++;
-          lastCompletedRel = item.rel;
-          for (const entry of item.entries) {
-            if (matches.length >= limit) {
-              truncated = true;
-              stopSearch();
-              return;
-            }
-            matches.push({ entry, rel: item.rel });
+      const schedule = async () => {
+        const target = checks.shift()!;
+        const stat = await target.stat;
+        const size = stat?.size ?? 0;
+        while (
+          scans.length &&
+          (scans.length >= SEARCH_CONCURRENCY || totalBytes + size > MAX_SEARCH_BYTES)
+        ) {
+          await consume();
+          if (stopped || matches.length >= limit) {
+            stopped = truncated = true;
+            return;
           }
         }
-        if (
-          matches.length >= limit &&
-          (!producerDone || queueHead < queue.length || completed.size > 0)
-        ) {
-          truncated = true;
-          stopSearch();
+        if (totalBytes + size > MAX_SEARCH_BYTES) {
+          stopped = truncated = true;
+          return;
         }
-      };
-      const enqueue = async (abs: string, display: string, rel: string, minLine: number) => {
-        while (queue.length - queueHead >= SEARCH_QUEUE_LIMIT && !stopped) {
-          await new Promise<void>((resolve) => spaceWaiters.push(resolve));
-        }
-        if (stopped) return;
-        queue.push({ seq: enqueued++, abs, display, rel, minLine });
-        wakeOne(itemWaiters);
-      };
-      const dequeue = async (): Promise<SearchCandidate | null> => {
-        while (queueHead >= queue.length) {
-          if (stopped || producerDone) return null;
-          await new Promise<void>((resolve) => itemWaiters.push(resolve));
-        }
-        if (stopped) return null;
-        const item = queue[queueHead++];
-        if (queueHead >= 64) {
-          queue.splice(0, queueHead);
-          queueHead = 0;
-        }
-        wakeOne(spaceWaiters);
-        return item;
+        scans.push({
+          rel: target.rel,
+          entries: scanFileAbs(target.abs, target.display, target.minLine, stat),
+        });
       };
       const walk = async (dirAbs: string, relDir: string, layers: IgnoreLayer[], depth: number) => {
         if (stopped) return;
@@ -1873,7 +1885,7 @@ export class Files {
         } catch {
           return;
         }
-        dirents.sort((a, b) => a.name.localeCompare(b.name));
+        dirents.sort((a, b) => compareSearchNames(a.name, b.name));
         for (const entry of dirents) {
           if (stopped) return;
           if (enqueued >= MAX_SEARCH_FILES) {
@@ -1906,71 +1918,29 @@ export class Files {
             let minLine = 0;
             if (cursorRel !== null) {
               const cmp = comparePathSegments(rel, cursorRel);
-              if (cmp < 0) continue;
+              if (cmp < 0 || (cmp === 0 && cursorLine === Number.MAX_SAFE_INTEGER)) continue;
               if (cmp === 0) minLine = cursorLine;
             }
-            await enqueue(full, isExternal ? full : rel, rel, minLine);
+            enqueued++;
+            checks.push({ abs: full, display: isExternal ? full : rel, rel, minLine, stat: inspect(full) });
+            if (checks.length >= SEARCH_CONCURRENCY) await schedule();
           }
         }
       };
-      const producer = (async () => {
-        try {
-          await walk(baseAbs, isExternal ? '' : baseDisplay, rules.layers, 0);
-        } finally {
-          producerDone = true;
-          wakeAll(itemWaiters);
-          drainOrdered();
-        }
-      })();
-      const worker = async () => {
-        for (;;) {
-          if (stopped || totalBytes >= MAX_SEARCH_BYTES) {
-            if (totalBytes >= MAX_SEARCH_BYTES) {
-              truncated = true;
-              stopSearch();
-            }
-            return;
-          }
-          const target = await dequeue();
-          if (!target) return;
-          let fileMatches: MatchEntry[] = [];
-          try {
-            fileMatches = await scanFileAbs(target.abs, target.display, target.minLine);
-          } finally {
-            completed.set(target.seq, { rel: target.rel, entries: fileMatches });
-            drainOrdered();
-          }
-          if (totalBytes >= MAX_SEARCH_BYTES) {
-            truncated = true;
-            stopSearch();
-            return;
-          }
-        }
-      };
-      await Promise.all([
-        producer,
-        ...Array.from({ length: SEARCH_CONCURRENCY }, () => worker()),
-      ]);
-      drainOrdered();
-      if (queueHead < queue.length || completed.size > 0) truncated = true;
+      try {
+        await walk(baseAbs, isExternal ? '' : baseDisplay, rules.layers, 0);
+        while (!stopped && checks.length) await schedule();
+        while (!stopped && scans.length) await consume();
+      } finally {
+        await Promise.all([...checks.map((item) => item.stat), ...scans.map((item) => item.entries)]);
+      }
     }
 
-    matches.sort((a, b) => comparePathSegments(a.rel, b.rel) || a.entry.line - b.entry.line);
-    const limited = matches.slice(0, limit);
-    const isTruncated = truncated || matches.length > limit;
-    const last = limited.at(-1);
-    const nextCursor = isTruncated
-      ? last
-        ? encodeCursor(last.rel, last.entry.line)
-        : lastCompletedRel !== null
-          ? encodeCursor(lastCompletedRel, Number.MAX_SAFE_INTEGER)
-          : null
-      : null;
     return {
-      matches: limited.map((item) => item.entry),
+      matches,
       files_scanned: scanned,
-      truncated: isTruncated,
-      next_cursor: nextCursor,
+      truncated,
+      next_cursor: truncated && resumeAt ? encodeCursor(resumeAt.rel, resumeAt.line) : null,
       ...(isExternal ? { external: true } : {}),
     };
   }
@@ -2393,6 +2363,7 @@ export class Files {
       await fs.unlink(filename);
       return;
     }
+    if (before?.equals(bytes)) return;
     if (expected === null) {
       if (target.external) await this.createExternalParents(filename, options, created);
       else await this.createParents(target.path, created);
@@ -2587,29 +2558,33 @@ export class Files {
     store: Store,
     options: MutationAccessOptions = {},
   ) {
-    store.transaction(() => {
-      for (const file of prepared)
-        store.db
-          .prepare('INSERT INTO file_changes VALUES(?,?,?,?,?)')
-          .run(
-            operationId,
-            file.path,
-            file.before,
-            file.after === null ? 'absent' : hash(file.after),
-            'prepared',
-          );
-    });
+    // A no-op still gets the ordinary revalidation and operation receipt.
+    // Only actual changes belong in the undo journal.
+    const plan = prepared.map((file) => ({
+      file,
+      afterHash: file.after === null ? null : hash(file.after),
+      unchanged: file.after !== null && file.before?.equals(file.after) === true,
+    }));
+    const mutations = plan.filter((item) => !item.unchanged);
+    if (mutations.length) {
+      store.transaction(() => {
+        const insert = store.db.prepare('INSERT INTO file_changes VALUES(?,?,?,?,?)');
+        for (const { file, afterHash } of mutations)
+          insert.run(operationId, file.path, file.before, afterHash ?? 'absent', 'prepared');
+      });
+    }
     const applied = [];
-    for (const file of prepared) {
+    for (const { file, afterHash, unchanged } of plan) {
       await this.replace(file.path, file.expected, file.after, options);
-      store.db
-        .prepare("UPDATE file_changes SET status='applied' WHERE operation_id=? AND path=?")
-        .run(operationId, file.path);
+      if (!unchanged)
+        store.db
+          .prepare("UPDATE file_changes SET status='applied' WHERE operation_id=? AND path=?")
+          .run(operationId, file.path);
       const stats = diffLineStats(file.diff);
       applied.push({
         path: file.path,
         before_hash: file.expected,
-        after_hash: file.after === null ? null : hash(file.after),
+        after_hash: afterHash,
         ...(file.after === null ? { deleted: true } : {}),
         ...(file.external ? { external: true } : {}),
         diff: file.diff,

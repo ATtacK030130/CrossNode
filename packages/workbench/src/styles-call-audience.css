@@ -175,6 +175,25 @@
 .call-audience-badge[data-tone='bad'] {
   background: var(--brick);
 }
+.call-audience-badge[data-tone='warn'] {
+  background: var(--saffron);
+  color: #fff;
+}
+.call-audience-seat[data-waiting='1'] .call-audience-figure-visual {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 3.5px var(--saffron);
+}
+.call-audience-unread[data-tone='warn'] {
+  color: var(--saffron);
+}
+.call-audience-unread-dot[data-tone='warn'] {
+  background: var(--saffron);
+}
+.call-audience-card-badge[data-tone='warn'] {
+  background: var(--saffron-tint);
+  color: var(--saffron-ink);
+}
 /* The dismiss button takes the same corner while the seat is hovered. */
 .call-audience-seat:hover:has(.call-audience-dismiss) .call-audience-badge,
 .call-audience-seat:focus-within:has(.call-audience-dismiss) .call-audience-badge {

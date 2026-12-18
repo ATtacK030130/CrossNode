@@ -1,11 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {ConversationInterjections, captureInterjectionDisplayAnchor} from '../packages/coordinator/src/conversation-interjections.ts';
 import {conversationSettingsSchema} from '../packages/coordinator/src/conversation-contracts.ts';
 import type {Conversation,ConversationTurn} from '../packages/coordinator/src/conversations.ts';
 import type {Host} from '../packages/p0-host/src/host.ts';
 import type {NativeInterjectionResult} from '../packages/agent-host/src/native-interjection.ts';
+import {testPng} from './fixtures/png.ts';
 
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 
@@ -39,23 +44,28 @@ function fixture() {
   db.exec('CREATE TABLE conversation_turns(id TEXT,status TEXT,settings_json TEXT); CREATE TABLE agent_sessions(id TEXT,request_json TEXT,status TEXT,agent_profile_json TEXT,inference_options_json TEXT)');
   db.prepare('INSERT INTO agent_sessions VALUES(?,?,?,?,?)').run('turn','{}','running',JSON.stringify({profile_id:'profile',profile_revision:1}),'{}');
   const c={id:'chat',project_id:'project',branch_id:'original',deleted:false,revision:1,agent_profile_id:'profile',expected_profile_revision:1,
-    agent_profile:{id:'profile',revision:1,archived_at:null},status:'running',active_session_id:'turn',last_session_id:'turn',cleanup_pending:false,
+    agent_profile:{id:'profile',provider:'antigravity',revision:1,archived_at:null},status:'running',active_session_id:'turn',last_session_id:'turn',cleanup_pending:false,
     settings:conversationSettingsSchema.parse({}),runtime_options:{}} as unknown as Conversation;
   db.prepare('INSERT INTO conversation_turns VALUES(?,?,?)').run('turn','running',JSON.stringify(c.settings));
-  let capable=true,unresolved=false,allowed=true;
+  let capable=true,imageCapable=false,audioCapable=false,embeddedContextCapable=false,unresolved=false,allowed=true;
   let deliver:(...args:any[])=>Promise<NativeInterjectionResult>=async()=>({status:'accepted',delivery:'current_turn',native_message_id:'native'});
   const sends:any[]=[];
   const interrupts:Array<{conversationId:string;sessionId:string}>=[];
   const ports={get:(id:string)=>{assert.equal(id,'chat');return c;},
     host:()=>({closed:false,maintenance:false,store:{hasUnresolvedMutations:()=>unresolved}} as unknown as Host),
-    capability:()=>({supported:capable}),allowed:()=>allowed,ensureBranch:()=>c.branch_id='original',pathIds:()=>['turn'],
+    capability:()=>({
+      supported:capable,
+      ...(imageCapable?{images:true}:{}),
+      ...(audioCapable?{audio:true}:{}),
+      ...(embeddedContextCapable?{embeddedContext:true}:{}),
+    }),allowed:()=>allowed,ensureBranch:()=>c.branch_id='original',pathIds:()=>['turn'],
     profileRevisionCompatible:(profileId:string,revision:number)=>profileId===c.agent_profile_id&&revision===c.agent_profile?.revision&&!c.agent_profile.archived_at,
     interrupt:(conversationId:string,sessionId:string)=>{interrupts.push({conversationId,sessionId});},
     deliver:(...args:any[])=>deliver(...args),send:async(input:any)=>{sends.push(input);c.active_session_id=input.id;c.status='running';
       db.prepare('INSERT INTO conversation_turns(id,status) VALUES(?,?)').run(input.id,'accepted');return {turn:{id:input.id} as ConversationTurn};}};
   const store=new ConversationInterjections(db,ports);
   const args=(id='input')=>({id,conversation_id:'chat',idempotency_key:id,expected_revision:1,text:'Please also check the tests.'});
-  return {db,c,ports,store,args,sends,interrupts,setCapability:(v:boolean)=>capable=v,setUnresolved:(v:boolean)=>unresolved=v,setAllowed:(v:boolean)=>allowed=v,
+  return {db,c,ports,store,args,sends,interrupts,setCapability:(v:boolean)=>capable=v,setImageCapability:(v:boolean)=>imageCapable=v,setAudioCapability:(v:boolean)=>audioCapable=v,setEmbeddedContextCapability:(v:boolean)=>embeddedContextCapable=v,setUnresolved:(v:boolean)=>unresolved=v,setAllowed:(v:boolean)=>allowed=v,
     delivery:(fn:typeof deliver)=>deliver=fn,async close(){await store.close();db.close();}};
 }
 
@@ -252,4 +262,166 @@ test('Steer mode with an explicit interrupt falls back to interrupt when native 
     await f.store.reconcile();
     assert.equal(f.sends.length,0);
   } finally {await f.close();}
+});
+
+test('Attachments steer with scoped artifact refs plus inline previews when supported, while visual images stay queued without image steering',async()=>{
+  const f=fixture();
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cn-ij-img-'));
+  const artifactsDir=path.join(dir,'artifacts');
+  await fs.mkdir(artifactsDir,{recursive:true});
+  const png=testPng();
+  const pngHash='sha256:'+createHash('sha256').update(png).digest('hex');
+  const pdfBytes=Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n','utf8');
+  const pdfHash='sha256:'+createHash('sha256').update(pdfBytes).digest('hex');
+  const mp4Bytes=Buffer.from([0x00,0x00,0x00,0x18,0x66,0x74,0x79,0x70,0x69,0x73,0x6f,0x6d]);
+  const mp4Hash='sha256:'+createHash('sha256').update(mp4Bytes).digest('hex');
+  const zipBytes=Buffer.from('PK\x03\x04demozip','binary');
+  const zipHash='sha256:'+createHash('sha256').update(zipBytes).digest('hex');
+  await fs.writeFile(path.join(artifactsDir,'art-img'),png);
+  await fs.writeFile(path.join(artifactsDir,'art-pdf'),pdfBytes);
+  await fs.writeFile(path.join(artifactsDir,'art-mp4'),mp4Bytes);
+  await fs.writeFile(path.join(artifactsDir,'art-zip'),zipBytes);
+  f.db.exec('CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY,project_id TEXT,path TEXT,hash TEXT,bytes INTEGER,created_at TEXT,metadata_json TEXT,storage_id TEXT)');
+  const now=new Date().toISOString();
+  f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+    .run('art-img','project','attachment/shot.png',pngHash,png.length,now,JSON.stringify({name:'shot.png',mime_type:'image/png',kind:'image'}),null);
+  f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+    .run('art-pdf','project','attachment/doc.pdf',pdfHash,pdfBytes.length,now,JSON.stringify({name:'doc.pdf',mime_type:'application/pdf',kind:'file'}),null);
+  f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+    .run('art-mp4','project','attachment/clip.mp4',mp4Hash,mp4Bytes.length,now,JSON.stringify({name:'clip.mp4',mime_type:'video/mp4',kind:'video'}),null);
+  f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+    .run('art-zip','project','attachment/pkg.zip',zipHash,zipBytes.length,now,JSON.stringify({name:'pkg.zip',mime_type:'application/zip',kind:'file'}),null);
+  (f.ports as any).host=()=>({
+    closed:false,maintenance:false,
+    config:{workspace:{id:'project'},state_dir:dir},
+    store:{hasUnresolvedMutations:()=>false},
+  });
+  const delivered:any[]=[];
+  f.delivery(async(_conv:string,_sess:string,input:any)=>{
+    delivered.push(input);
+    return {status:'accepted',delivery:'current_turn',native_message_id:'agy-img-'+delivered.length};
+  });
+  try {
+    // Without capability.images, pure image AND mixed image+PDF interjections queue for next_turn (never dropping vision).
+    f.setImageCapability(false);
+    const queuedImg=f.store.submit({...f.args('img-queued'),text:'',attachments:[{artifact_id:'art-img'}]});
+    assert.equal(queuedImg.status,'queued');
+    assert.equal(queuedImg.delivery,'next_turn');
+    const queuedMixedImgPdf=f.store.submit({...f.args('img-pdf-queued'),mode:'steer',text:'look at both',attachments:[{artifact_id:'art-img'},{artifact_id:'art-pdf'}]});
+    assert.equal(queuedMixedImgPdf.status,'queued');
+    assert.equal(queuedMixedImgPdf.delivery,'next_turn');
+    assert.equal(delivered.length,0);
+
+    const waitSettled=async(id:string)=>{
+      for(let i=0;i<100 && f.store.get({conversation_id:'chat',id}).status==='dispatching';i++){
+        await new Promise(r=>setTimeout(r,5));
+      }
+    };
+
+    // Without embeddedContext, PDF and ZIP still steer via scoped_artifact + artifact_ids + manifest!
+    const pdfScoped=f.store.submit({...f.args('pdf-scoped'),mode:'steer',text:'read pdf and zip',attachments:[{artifact_id:'art-pdf'},{artifact_id:'art-zip'}]});
+    assert.equal(pdfScoped.status,'dispatching');
+    await waitSettled('pdf-scoped');
+    assert.equal(f.store.get({conversation_id:'chat',id:'pdf-scoped'}).status,'accepted');
+    assert.equal(delivered.length,1);
+    assert.deepEqual(delivered[0].artifact_ids,['art-pdf','art-zip']);
+    assert.equal(delivered[0].images,undefined);
+    assert.equal(delivered[0].embeddedContexts,undefined);
+    assert.match(delivered[0].text,/^read pdf and zip\n\n<crossnode_message_attachments>/);
+    assert.match(delivered[0].text,/"artifact_id":"art-pdf".*"delivery":"scoped_artifact"/);
+    assert.match(delivered[0].text,/"artifact_id":"art-zip".*"delivery":"scoped_artifact"/);
+
+    // Enabling capability.images lets sendNow steer that queued pure-image draft natively with artifact_ids + manifest (unlocking artifacts_save).
+    f.setImageCapability(true);
+    const sentNow=f.store.sendNow({conversation_id:'chat',id:'img-queued',interrupt_if_unsteerable:true});
+    assert.equal(sentNow.status,'dispatching');
+    await waitSettled('img-queued');
+    assert.equal(f.interrupts.length,0);
+    assert.equal(f.store.get({conversation_id:'chat',id:'img-queued'}).status,'accepted');
+    assert.equal(f.store.get({conversation_id:'chat',id:'img-queued'}).delivery,'current_turn');
+    assert.equal(delivered.length,2);
+    assert.deepEqual(delivered[1].artifact_ids,['art-img']);
+    assert.match(delivered[1].text,/<crossnode_message_attachments>/);
+    assert.match(delivered[1].text,/"artifact_id":"art-img".*"delivery":"native_image"/);
+    assert.equal(delivered[1].images.length,1);
+    assert.equal(delivered[1].images[0].mime_type,'image/png');
+    assert.equal(delivered[1].images[0].sha256,pngHash);
+
+    // Fresh image + text interjection steers directly when capability.images is true.
+    const steered=f.store.submit({...f.args('img-direct'),mode:'steer',text:'check screenshot',attachments:[{artifact_id:'art-img'}]});
+    assert.equal(steered.status,'dispatching');
+    await waitSettled('img-direct');
+    assert.equal(f.store.get({conversation_id:'chat',id:'img-direct'}).status,'accepted');
+    assert.equal(delivered.length,3);
+    assert.match(delivered[2].text,/^check screenshot\n\n<crossnode_message_attachments>/);
+    assert.equal(delivered[2].images[0].image_base64,png.toString('base64'));
+    assert.deepEqual(delivered[2].artifact_ids,['art-img']);
+
+    // Native audio + UTF-8 embeddedContext + PDF/MP4 resource.blob + ZIP scoped_artifact all steer in one message when advertised.
+    const wav=Buffer.from('RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00','binary');
+    const wavHash='sha256:'+createHash('sha256').update(wav).digest('hex');
+    const noteText='hello embedded context\n';
+    const noteBuf=Buffer.from(noteText,'utf8');
+    const noteHash='sha256:'+createHash('sha256').update(noteBuf).digest('hex');
+    await fs.writeFile(path.join(artifactsDir,'art-wav'),wav);
+    await fs.writeFile(path.join(artifactsDir,'art-txt'),noteBuf);
+    f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+      .run('art-wav','project','attachment/clip.wav',wavHash,wav.length,now,JSON.stringify({name:'clip.wav',mime_type:'audio/wav'}),null);
+    f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)')
+      .run('art-txt','project','attachment/notes.txt',noteHash,noteBuf.length,now,JSON.stringify({name:'notes.txt',mime_type:'text/plain'}),null);
+
+    f.setAudioCapability(true);
+    f.setEmbeddedContextCapability(true);
+    const mixed=f.store.submit({...f.args('mixed-steer'),mode:'steer',text:'check all formats',attachments:[
+      {artifact_id:'art-img'},{artifact_id:'art-wav'},{artifact_id:'art-txt'},{artifact_id:'art-pdf'},{artifact_id:'art-mp4'},{artifact_id:'art-zip'},
+    ]});
+    assert.equal(mixed.status,'dispatching');
+    await waitSettled('mixed-steer');
+    assert.equal(f.store.get({conversation_id:'chat',id:'mixed-steer'}).status,'accepted');
+    assert.equal(delivered.length,4);
+    assert.deepEqual(delivered[3].artifact_ids,['art-img','art-wav','art-txt','art-pdf','art-mp4','art-zip']);
+    assert.equal(delivered[3].images[0].sha256,pngHash);
+    assert.equal(delivered[3].audio[0].mime_type,'audio/wav');
+    assert.equal(delivered[3].audio[0].sha256,wavHash);
+    assert.equal(delivered[3].embeddedContexts.length,3);
+    assert.equal(delivered[3].embeddedContexts[0].text,noteText);
+    assert.equal(delivered[3].embeddedContexts[1].mime_type,'application/pdf');
+    assert.equal(delivered[3].embeddedContexts[1].blob_base64,pdfBytes.toString('base64'));
+    assert.equal(delivered[3].embeddedContexts[2].mime_type,'video/mp4');
+    assert.equal(delivered[3].embeddedContexts[2].blob_base64,mp4Bytes.toString('base64'));
+    assert.match(delivered[3].text,/"artifact_id":"art-pdf".*"delivery":"embedded_context"/);
+    assert.match(delivered[3].text,/"artifact_id":"art-mp4".*"delivery":"embedded_context"/);
+    assert.match(delivered[3].text,/"artifact_id":"art-zip".*"delivery":"scoped_artifact"/);
+
+    // Wire text exceeding 100,000 chars even with compact manifest stays queued for next_turn.
+    const nearLimit=f.store.submit({...f.args('wire-too-long'),mode:'steer',text:'x'.repeat(99_900),attachments:[{artifact_id:'art-zip'}]});
+    assert.equal(nearLimit.status,'queued');
+    assert.equal(nearLimit.delivery,'next_turn');
+    assert.equal(delivered.length,4);
+
+    // A preview decoding failure preserves the original; a changed original must
+    // never trigger next_turn or interrupt an otherwise healthy running turn.
+    const badPdf = Buffer.from('not PDF');
+    await fs.writeFile(path.join(artifactsDir, 'bad-pdf'), badPdf);
+    f.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)').run('bad-pdf', 'project', 'attachment/test.pdf',
+      'sha256:' + createHash('sha256').update(badPdf).digest('hex'), badPdf.length, now, null, null);
+    const pdfOnly = { mode: 'steer', text: '', interrupt_if_unsteerable: true, attachments: [{ artifact_id: 'bad-pdf' }] };
+    f.store.submit({ ...f.args('unsupported-preview'), ...pdfOnly });
+    await waitSettled('unsupported-preview');
+    assert.equal(delivered.length, 5);
+    assert.deepEqual(delivered[4].artifact_ids, ['bad-pdf']);
+    assert.equal(delivered[4].embeddedContexts, undefined);
+    assert.match(delivered[4].text, /"delivery":"scoped_artifact"/);
+    await fs.writeFile(path.join(artifactsDir, 'bad-pdf'), Buffer.from('changed'));
+    f.store.submit({ ...f.args('changed-original'), ...pdfOnly });
+    await waitSettled('changed-original');
+    const bad = f.store.get({ conversation_id: 'chat', id: 'changed-original' });
+    assert.equal(bad.status, 'rejected');
+    assert.equal(bad.error?.code, 'VERSION_CONFLICT');
+    assert.deepEqual(f.interrupts, []);
+    assert.equal(delivered.length, 5);
+  } finally {
+    await f.close();
+    await fs.rm(dir,{recursive:true,force:true});
+  }
 });

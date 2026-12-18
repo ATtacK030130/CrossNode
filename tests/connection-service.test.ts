@@ -494,8 +494,23 @@ test('Two real bridge workers share one server pool and stopping one preserves t
   const until=async(predicate:(rows:any[])=>boolean)=>{const end=Date.now()+30000;while(Date.now()<end){const rows=await serviceCall(state,'connections.list');if(predicate(rows))return rows;await delay(100);}throw new Error('Pooled bridges did not reach expected state');};
   const ready=await until(rows=>rows.every(r=>r.available));assert.notEqual(ready[0].worker_pid,ready[1].worker_pid);
   const pools=await serviceCall(state,'service.pools');assert.equal(pools.length,1);assert.deepEqual(pools[0].bridge_leases.sort(),['pool-0','pool-1']);assert.ok(remote.clients<=2);assert.ok(remote.totalClients<=2);
-  const updated=await serviceCall(state,'service.pool.configure',{server_id:pools[0].node_id,expected_revision:0,policy:{...pools[0].policy,max_connections:2}});assert.equal(updated.revision,1);
-  await assert.rejects(serviceCall(state,'service.pool.configure',{server_id:pools[0].node_id,expected_revision:0,policy:pools[0].policy}),error=>{assert.equal((error as any).code,'VERSION_CONFLICT');assert.equal(requestErrorOutcome(error),'rejected');return true;});
+  const retired = {server_id:pools[0].node_id,expected_revision:0,policy:{...pools[0].policy,max_connections:2}};
+  await assert.rejects(serviceCall(state,'service.pool.configure',retired),error=>{
+    assert.equal((error as any).code,'UPGRADE_REQUIRED');
+    assert.equal(requestErrorOutcome(error),'rejected');
+    return true;
+  });
+  // Pool tuning was retired. The supported transition still advances the
+  // policy revision and rejects stale intent without releasing either borrower.
+  const nodes=service.manager.transportPools.nodes;
+  const updated=nodes.clearLegacyPoolLimits(pools[0].node_id,0);
+  assert.equal(updated.revision,1);
+  assert.throws(()=>nodes.clearLegacyPoolLimits(pools[0].node_id,0),error=>{
+    assert.equal((error as any).code,'VERSION_CONFLICT');
+    assert.equal(requestErrorOutcome(error),'rejected');
+    return true;
+  });
+  assert.deepEqual((await serviceCall(state,'service.pools'))[0].bridge_leases.sort(),['pool-0','pool-1']);
   await serviceCall(state,'connections.stop',{id:'pool-0'});const remaining=await until(rows=>!rows[0].worker_alive&&rows[1].available);
   assert.equal(remaining[1].status.health.mcp,true);assert.ok(remote.clients>=1);
   const after=await serviceCall(state,'service.pools');assert.deepEqual(after[0].bridge_leases,['pool-1']);

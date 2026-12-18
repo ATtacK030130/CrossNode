@@ -1,24 +1,50 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { UserInputRecord } from '../../contracts/src/user-input.ts';
+import { mutate, newId, read, toApiError } from './lib-api.ts';
 import type { AudienceMember } from './lib-call-audience.ts';
 import { isActiveCall, type CallRun } from './lib-call-view.ts';
 import { createComposerKeys } from './lib-composer-keys.ts';
 import { clock } from './lib-format.ts';
+import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import {
+  renderedInterjectionIds,
+  replyTimelineParts,
+  type Interjection,
+  type ReplyTimelinePart,
+} from './lib-interjection-transcript.ts';
+import { useLiveResource } from './lib-live-resource.ts';
 import { Avatar } from './ui-avatar.tsx';
 import { callSettingsLabel } from './ui-call-entry.tsx';
 import { MessageAttachments } from './ui-chat-attachments.tsx';
 import { AssistantActions, ChatMessage, ReplyTiming, type ReplyFeedbackControl } from './ui-conversation.tsx';
+import {
+  ConversationInterjections,
+  type QueuedActionOutcome,
+  type QueuedEditInput,
+} from './ui-conversation-interjections.tsx';
+import {
+  ExternalWriteApprovalEntries,
+  type ExternalWriteApprovalRecord,
+} from './ui-external-approvals.tsx';
 import { Icon } from './ui-icons.tsx';
 import { InterleavedReply } from './ui-interleaved-reply.tsx';
-import { Button, ErrorNote, Notice } from './ui-kit.tsx';
+import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
 import { Tip } from './ui-tip.tsx';
+import { UserQuestionEntries } from './ui-user-questions.tsx';
 import './styles-call-panel.css';
 
 /** Follow-ups typed but not sent survive closing the panel or looking at another collaborator. */
 const drafts = new Map<string, string>();
+const EMPTY_QUESTIONS: UserInputRecord[] = [];
+const EMPTY_APPROVALS: ExternalWriteApprovalRecord[] = [];
+const EMPTY_INTERJECTIONS: Interjection[] = [];
+const QUEUE_STATUSES = new Set<Interjection['status']>(['queued', 'dispatching', 'paused', 'unknown', 'rejected']);
 
-function statusText(call: CallRun) {
+function statusText(call: CallRun, waitingInput: boolean, waitingApproval: boolean) {
   if (call.status === 'cancelling') return tr('停止中', 'Stopping');
+  if (waitingInput) return tr('等待回答', 'Waiting for answer');
+  if (waitingApproval) return tr('等待审批', 'Waiting for approval');
   if (isActiveCall(call)) return tr('协作中', 'Working');
   if (call.status === 'succeeded') return tr('已完成', 'Completed');
   if (call.status === 'cancelled') return tr('已停止', 'Stopped');
@@ -26,17 +52,26 @@ function statusText(call: CallRun) {
   return tr('失败', 'Failed');
 }
 
-/** One call in full: what was asked, the work, the reply, its file changes and whether it is carried over. */
-function PanelCall({ call, projectId, busy, readOnly, recordsHref, feedback, changes, onStop, onToggleIncluded }: {
+/** One call in full: what was asked, the work, the reply, its questions/approvals, file changes and carry-over. */
+function PanelCall({
+  call, projectId, busy, readOnly, parts, unplacedQuestions, approvals, recordsHref, feedback, changes,
+  onStop, onToggleIncluded, onQuestionChanged, onApprovalChanged, onAsyncQuestionReply,
+}: {
   call: CallRun;
   projectId: string;
   busy: boolean;
   readOnly: boolean;
+  parts: ReplyTimelinePart[];
+  unplacedQuestions: UserInputRecord[];
+  approvals: ExternalWriteApprovalRecord[];
   recordsHref?: string;
   feedback?: ReplyFeedbackControl;
   changes: ReactNode;
   onStop: () => void;
   onToggleIncluded: (included: boolean) => void;
+  onQuestionChanged: () => void;
+  onApprovalChanged: () => void;
+  onAsyncQuestionReply?: (text: string, mode: 'steer' | 'send') => Promise<boolean>;
 }) {
   const running = isActiveCall(call);
   const output = call.assistant_output?.version === 1 ? call.assistant_output : undefined;
@@ -44,6 +79,7 @@ function PanelCall({ call, projectId, busy, readOnly, recordsHref, feedback, cha
   const streaming = running && !call.timing?.response_completed_at;
   const timing = call.timing ? { ...call.timing, status: call.status } : undefined;
   const synced = !!call.synced_to_turn_id;
+  const hasReplyTimeline = Boolean(call.session || output || text || streaming || parts.some((part) => part.kind !== 'reply'));
   return (
     <section className="call-panel-call" data-panel-call-id={call.id}>
       <ChatMessage
@@ -53,10 +89,10 @@ function PanelCall({ call, projectId, busy, readOnly, recordsHref, feedback, cha
         at={clock(call.created_at)}
         attachments={call.attachments.length ? <MessageAttachments projectId={projectId} attachments={call.attachments} /> : undefined}
       />
-      {call.session || output || text || streaming ? (
+      {hasReplyTimeline ? (
         <InterleavedReply
           projectId={projectId}
-          parts={[{ kind: 'reply', text, output }]}
+          parts={parts}
           execution={call.session ? {
             provider: call.provider,
             sessionId: call.session.id,
@@ -64,9 +100,17 @@ function PanelCall({ call, projectId, busy, readOnly, recordsHref, feedback, cha
             interrupted: !running && call.status !== 'succeeded',
             hideElapsed: true,
           } : undefined}
+          onQuestionChanged={onQuestionChanged}
+          onAsyncQuestionReply={onAsyncQuestionReply}
           element={<ChatMessage role="assistant" agentName={call.agent_name} provider={call.provider} hideHeader text={text}
             assistantOutput={output} imageScopeKey={call.id} streaming={streaming} pending={streaming && !text} pendingLabel="Working" />}
         />
+      ) : null}
+      {unplacedQuestions.length > 0 ? (
+        <UserQuestionEntries records={unplacedQuestions} onChanged={onQuestionChanged} />
+      ) : null}
+      {approvals.length > 0 ? (
+        <ExternalWriteApprovalEntries projectId={projectId} records={approvals} onChanged={onApprovalChanged} />
       ) : null}
       {call.error ? (
         <Notice tone={call.status === 'unknown' ? 'unknown' : 'bad'} title={call.error.message} detail={call.error.code} />
@@ -120,6 +164,12 @@ type PanelView = { kind: 'bottom' } | { kind: 'call'; id: string } | { kind: 'fr
 export function CallPanel({
   member, calls, projectId, focus, mainActive, readOnly, busy, unavailable, settings, draftKey, followError, onClearFollowError,
   recordsHref, feedback, renderChanges, onClose, onJump, onStop, onToggleIncluded, onContinue, onFollowUp, onConfigure,
+  questions = EMPTY_QUESTIONS,
+  approvals = EMPTY_APPROVALS,
+  refreshKey,
+  onQuestionChanged,
+  onApprovalChanged,
+  onCallsReload,
   active = true,
 }: {
   member: AudienceMember;
@@ -150,14 +200,108 @@ export function CallPanel({
   onFollowUp: (text: string) => Promise<boolean>;
   /** Puts this collaborator back into the composer, to change settings or add files. */
   onConfigure: () => void;
+  questions?: UserInputRecord[];
+  approvals?: ExternalWriteApprovalRecord[];
+  refreshKey?: number;
+  onQuestionChanged?: () => void;
+  onApprovalChanged?: () => void;
+  onCallsReload?: () => void;
 }) {
   useLocale();
+  const sidecarId = member.seat.sidecar_conversation_id;
   const running = calls.findLast(isActiveCall);
   const headline = running ?? calls.at(-1);
   const focused = calls.find((call) => call.id === focus.callId);
   const body = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const view = useRef<PanelView>({ kind: 'bottom' });
+  const interjectAction = useAction();
+  const [interjectionReceipts, setInterjectionReceipts] = useState<Interjection[]>(EMPTY_INTERJECTIONS);
+  const interjectionsSource = useLiveResource(
+    'call-interjections:' + sidecarId,
+    (signal) => read('conversations.interjections', { conversation_id: sidecarId }, signal),
+  );
+  const rememberInterjection = useCallback((item: Interjection) => {
+    setInterjectionReceipts((previous) => {
+      const rest = previous.filter((entry) => entry.id !== item.id);
+      return [...rest, item];
+    });
+  }, []);
+  const allInterjections = useMemo(() => {
+    const server = interjectionsSource.data ?? EMPTY_INTERJECTIONS;
+    if (!interjectionReceipts.length) return server;
+    const byId = new Map(server.map((item) => [item.id, item]));
+    for (const item of interjectionReceipts) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    }
+    return [...byId.values()].sort(
+      (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+    );
+  }, [interjectionsSource.data, interjectionReceipts]);
+  const hasPendingInterjection = useMemo(
+    () => allInterjections.some((item) => item.status === 'queued' || item.status === 'dispatching'),
+    [allInterjections],
+  );
+  useOnChange(() => interjectionsSource.reload(true), [refreshKey, calls.length, running?.status]);
+  useVisiblePoll(() => {
+    if (running || hasPendingInterjection) interjectionsSource.reload(false);
+  }, 2000);
+
+  const visibleInterjections = useMemo(() => {
+    const turnIds = new Set(calls.map((call) => call.sidecar_turn_id));
+    return allInterjections.filter(
+      (item) => !(item.delivery === 'next_turn' && item.delivered_session_id && turnIds.has(item.delivered_session_id)),
+    );
+  }, [calls, allInterjections]);
+
+  const { partsByCall, unplacedQuestionsByCall, approvalsByCall, queuedInterjections } = useMemo(() => {
+    const partsByCall = new Map<string, ReplyTimelinePart[]>();
+    const unplacedQuestionsByCall = new Map<string, UserInputRecord[]>();
+    const approvalsByCall = new Map<string, ExternalWriteApprovalRecord[]>();
+    for (const call of calls) {
+      const output = call.assistant_output?.version === 1 ? call.assistant_output : undefined;
+      const text = call.assistant_text ?? '';
+      const callQuestions = questions.filter(
+        (q) => q.call_id === call.id || q.session_id === call.sidecar_turn_id,
+      );
+      const callApprovals = approvals.filter(
+        (a) => a.call_id === call.id || a.session_id === call.sidecar_turn_id,
+      );
+      const parts = replyTimelineParts({
+        text,
+        output,
+        anchors: [],
+        items: visibleInterjections,
+        sessionId: call.sidecar_turn_id,
+        questions: callQuestions,
+      });
+      partsByCall.set(call.id, parts);
+      const placedQuestionIds = new Set(
+        parts.flatMap((part) => (part.kind === 'question' ? [part.item.id] : [])),
+      );
+      unplacedQuestionsByCall.set(
+        call.id,
+        callQuestions.filter((q) => q.status === 'pending' && !placedQuestionIds.has(q.id)),
+      );
+      approvalsByCall.set(call.id, callApprovals);
+    }
+    const inlinedIds = renderedInterjectionIds(partsByCall.values());
+    const queuedInterjections = visibleInterjections.filter(
+      (item) => !inlinedIds.has(item.id) && QUEUE_STATUSES.has(item.status),
+    );
+    return { partsByCall, unplacedQuestionsByCall, approvalsByCall, queuedInterjections };
+  }, [calls, questions, approvals, visibleInterjections]);
+
+  const hasPendingQuestion = useMemo(
+    () => questions.some((q) => q.status === 'pending') || Boolean(member.waitingInput),
+    [questions, member.waitingInput],
+  );
+  const hasPendingApproval = useMemo(
+    () => approvals.some((a) => a.approval_state === 'pending') || Boolean(member.waitingApproval),
+    [approvals, member.waitingApproval],
+  );
+  const waiting = hasPendingQuestion || hasPendingApproval;
+
   const place = useCallback(() => {
     const element = body.current;
     const target = view.current;
@@ -176,10 +320,14 @@ export function CallPanel({
     if (shown.current === focus.nonce) return;
     shown.current = focus.nonce;
     const target = calls.find((call) => call.id === focus.callId) ?? calls.at(-1);
-    view.current = !target || isActiveCall(target) ? { kind: 'bottom' } : { kind: 'call', id: target.id };
+    const targetWaiting = target
+      ? questions.some((q) => q.status === 'pending' && (q.call_id === target.id || q.session_id === target.sidecar_turn_id)) ||
+        approvals.some((a) => a.approval_state === 'pending' && (a.call_id === target.id || a.session_id === target.sidecar_turn_id))
+      : false;
+    view.current = !target || isActiveCall(target) || targetWaiting ? { kind: 'bottom' } : { kind: 'call', id: target.id };
     place();
-  }, [focus.nonce, focus.callId, calls, place]);
-  // Steps, code blocks and change cards arrive after the first paint; hold the chosen spot.
+  }, [focus.nonce, focus.callId, calls, questions, approvals, place]);
+  // Steps, code blocks, question cards and change cards arrive after the first paint; hold the chosen spot.
   useEffect(() => {
     const observer = new ResizeObserver(place);
     if (body.current) observer.observe(body.current);
@@ -212,14 +360,166 @@ export function CallPanel({
     else drafts.delete(draftKey);
     setDraft(value);
   };
-  const blocked = readOnly ? tr('会话已归档', 'This conversation is archived')
-    : unavailable ?? (running ? tr('协作中，完成后可以继续追问', 'Still working; ask more when it finishes') : undefined);
+  const sendSidecarInterjection = useCallback(
+    async (text: string, mode: 'auto' | 'steer' = 'auto'): Promise<boolean> => {
+      const submitOnce = async (expectedRevision: number) => {
+        const id = newId('input');
+        return mutate(
+          'conversations.interject',
+          {
+            conversation_id: sidecarId,
+            id,
+            idempotency_key: id,
+            expected_revision: expectedRevision,
+            text,
+            attachments: [],
+            mode,
+          },
+          tr('向协作者插话', 'Send message to collaborator'),
+          { project_id: projectId },
+        );
+      };
+      const result = await interjectAction.run('send', async () => {
+        try {
+          return await submitOnce(member.seat.sidecar_revision);
+        } catch (error) {
+          if (toApiError(error).code === 'VERSION_CONFLICT') {
+            const fresh = await read('conversations.get', { conversation_id: sidecarId });
+            return submitOnce(fresh.revision);
+          }
+          throw error;
+        }
+      });
+      if (!result) return false;
+      rememberInterjection(result);
+      interjectionsSource.reload(true);
+      onCallsReload?.();
+      return true;
+    },
+    [sidecarId, member.seat.sidecar_revision, projectId, interjectAction, rememberInterjection, interjectionsSource, onCallsReload],
+  );
+  const pauseInterjection = async (id: string): Promise<QueuedActionOutcome> => {
+    let outcome: QueuedActionOutcome = 'ok';
+    const result = await interjectAction.run(id + ':pause', async () => {
+      try {
+        return await mutate(
+          'conversations.interjection.pause',
+          { conversation_id: sidecarId, id },
+          tr('暂停排队消息', 'Pause queued message'),
+          { project_id: projectId },
+        );
+      } catch (error) {
+        outcome = toApiError(error).code === 'BUSY' ? 'busy' : 'failed';
+        if (outcome === 'busy') return null;
+        throw error;
+      }
+    });
+    if (result) rememberInterjection(result);
+    interjectionsSource.reload(true);
+    return result ? 'ok' : outcome;
+  };
+  const editInterjection = async (input: QueuedEditInput): Promise<QueuedActionOutcome> => {
+    let outcome: QueuedActionOutcome = 'ok';
+    const result = await interjectAction.run(input.id + ':edit', async () => {
+      try {
+        const edited = await mutate(
+          'conversations.interjection.edit',
+          {
+            conversation_id: sidecarId,
+            id: input.id,
+            text: input.text,
+            remove_attachment_ids: input.removeAttachmentIds,
+            resume: input.sendNow ? false : input.resume,
+          },
+          tr('修改排队消息', 'Edit queued message'),
+          { project_id: projectId },
+        );
+        if (input.sendNow) {
+          return await mutate(
+            'conversations.interjection.send_now',
+            { conversation_id: sidecarId, id: input.id, interrupt_if_unsteerable: true },
+            tr('立即发送插话', 'Send interjection now'),
+            { project_id: projectId },
+          );
+        }
+        return edited;
+      } catch (error) {
+        outcome = toApiError(error).code === 'BUSY' ? 'busy' : 'failed';
+        if (outcome === 'busy') return null;
+        throw error;
+      }
+    });
+    if (result) rememberInterjection(result);
+    interjectionsSource.reload(true);
+    onCallsReload?.();
+    return result ? 'ok' : outcome;
+  };
+  const cancelInterjection = (id: string) => {
+    void interjectAction
+      .run(id + ':cancel', () =>
+        mutate(
+          'conversations.interjection.cancel',
+          { conversation_id: sidecarId, id },
+          tr('取消排队消息', 'Cancel queued message'),
+          { project_id: projectId },
+        ),
+      )
+      .then((res) => {
+        if (res) rememberInterjection(res);
+        interjectionsSource.reload(true);
+      });
+  };
+  const resumeInterjection = (id: string) => {
+    void interjectAction
+      .run(id + ':resume', () =>
+        mutate(
+          'conversations.interjection.resume',
+          { conversation_id: sidecarId, id },
+          tr('继续发送排队消息', 'Resume queued message'),
+          { project_id: projectId },
+        ),
+      )
+      .then((res) => {
+        if (res) rememberInterjection(res);
+        interjectionsSource.reload(true);
+        onCallsReload?.();
+      });
+  };
+  const sendNowInterjection = (id: string) => {
+    void interjectAction
+      .run(id + ':send_now', () =>
+        mutate(
+          'conversations.interjection.send_now',
+          { conversation_id: sidecarId, id, interrupt_if_unsteerable: true },
+          tr('立即发送插话', 'Send interjection now'),
+          { project_id: projectId },
+        ),
+      )
+      .then((res) => {
+        if (res) rememberInterjection(res);
+        interjectionsSource.reload(true);
+        onCallsReload?.();
+      });
+  };
+
+  const blocked = readOnly
+    ? tr('会话已归档', 'This conversation is archived')
+    : unavailable;
+  const placeholder = blocked
+    ?? (running
+      ? hasPendingQuestion
+        ? tr('请先回答上方问题，或在此输入排队补充…', 'Answer above, or queue a follow-up…')
+        : member.seat.interjection_capability?.supported
+          ? tr('协作中，随时插话或补充要求…', 'Working — interject or steer anytime…')
+          : tr('协作中，输入后会排队在完成后发送…', 'Working — queues to send after this turn…')
+      : tr('继续让 {0} 做…', 'Ask {0} for more…', { 0: member.name }));
   const submit = async () => {
     const text = draft.trim();
     if (!text || blocked || sending || busy) return;
     setSending(true);
     try {
-      if (!(await onFollowUp(text))) return;
+      const ok = running ? await sendSidecarInterjection(text, 'auto') : await onFollowUp(text);
+      if (!ok) return;
       write('');
       view.current = { kind: 'bottom' };
     } finally {
@@ -236,6 +536,14 @@ export function CallPanel({
         : settled.some((call) => call.synced_to_turn_id) ? tr('结果已带入主会话', 'Results are in the main chat')
           : null;
   const target = focused ?? headline;
+  const handleQuestionChanged = () => {
+    onQuestionChanged?.();
+    onCallsReload?.();
+  };
+  const handleApprovalChanged = () => {
+    onApprovalChanged?.();
+    onCallsReload?.();
+  };
 
   return (
     <>
@@ -245,8 +553,8 @@ export function CallPanel({
         <div className="call-panel-who">
           <b>{member.name}</b>
           {headline ? (
-            <span>
-              {statusText(headline)}
+            <span data-waiting={waiting ? '1' : undefined}>
+              {statusText(headline, hasPendingQuestion, hasPendingApproval)}
               {headline.timing?.accepted_at ? <> · <ReplyTiming timing={{ ...headline.timing, status: headline.status }} /></> : null}
               {callSettingsLabel(headline) ? ' · ' + callSettingsLabel(headline) : null}
             </span>
@@ -278,11 +586,24 @@ export function CallPanel({
               projectId={projectId}
               busy={busy}
               readOnly={readOnly}
+              parts={partsByCall.get(call.id) ?? [{ kind: 'reply', text: call.assistant_text ?? '', output: call.assistant_output?.version === 1 ? call.assistant_output : undefined }]}
+              unplacedQuestions={unplacedQuestionsByCall.get(call.id) ?? EMPTY_QUESTIONS}
+              approvals={approvalsByCall.get(call.id) ?? EMPTY_APPROVALS}
               recordsHref={recordsHref(call)}
               feedback={feedback(call)}
               changes={renderChanges(call)}
               onStop={() => onStop(call)}
               onToggleIncluded={(included) => onToggleIncluded(call, included)}
+              onQuestionChanged={handleQuestionChanged}
+              onApprovalChanged={handleApprovalChanged}
+              onAsyncQuestionReply={
+                blocked
+                  ? undefined
+                  : async (replyText, mode) =>
+                      running
+                        ? sendSidecarInterjection(replyText, mode === 'steer' ? 'steer' : 'auto')
+                        : onFollowUp(replyText)
+              }
             />
           ))}
         </div>
@@ -299,15 +620,35 @@ export function CallPanel({
             ) : null}
           </div>
         ) : null}
+        {queuedInterjections.length > 0 ? (
+          <ConversationInterjections
+            compact
+            items={queuedInterjections}
+            projectId={projectId}
+            provider={member.provider}
+            busyId={interjectAction.busy}
+            disabled={readOnly}
+            onCancel={cancelInterjection}
+            onResume={resumeInterjection}
+            onReload={() => interjectionsSource.reload(true)}
+            onPause={pauseInterjection}
+            onEdit={editInterjection}
+            onSendNow={sendNowInterjection}
+            onReturnToComposer={(text) => {
+              if (!draft.trim()) write(text);
+            }}
+          />
+        ) : null}
         <ErrorNote error={followError} onDismiss={onClearFollowError} />
+        <ErrorNote error={interjectAction.error} onDismiss={interjectAction.clear} />
         <form className="call-panel-follow" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <textarea
             className="call-panel-input"
             rows={1}
             value={draft}
             disabled={!!blocked}
-            placeholder={blocked ?? tr('继续让 {0} 做…', 'Ask {0} for more…', { 0: member.name })}
-            aria-label={tr('继续追问 {0}', 'Follow up with {0}', { 0: member.name })}
+            placeholder={placeholder}
+            aria-label={running ? tr('向 {0} 插话', 'Message {0}', { 0: member.name }) : tr('继续追问 {0}', 'Follow up with {0}', { 0: member.name })}
             onChange={(event) => write(event.target.value)}
             onCompositionStart={() => keys.compositionStart()}
             onCompositionEnd={() => keys.compositionEnd()}
@@ -320,8 +661,16 @@ export function CallPanel({
               if (next === 'send') void submit();
             }}
           />
-          <Button type="submit" small variant="primary" icon="send" iconOnly busy={sending} disabled={!draft.trim() || !!blocked || busy}>
-            {tr('发送追问', 'Send follow-up')}
+          <Button
+            type="submit"
+            small
+            variant="primary"
+            icon="send"
+            iconOnly
+            busy={sending}
+            disabled={!draft.trim() || !!blocked || busy}
+          >
+            {running ? tr('发送插话', 'Send message') : tr('发送追问', 'Send follow-up')}
           </Button>
         </form>
         {unavailable || readOnly ? null : (

@@ -26,11 +26,13 @@ import { externalCapabilities, openProjectFileExternally, opensAsProgram } from 
 import {
   bareFileRefFromCode,
   fileKind,
+  fileName,
   fileRefFromCode,
   fileRefFromHref,
   resolveFrom,
   truncatePreviewText,
 } from '../packages/workbench/src/lib-file-refs.ts';
+import { parseInline, parseMarkdown, parseMarkdownIncremental } from '../packages/workbench/src/lib-markdown.ts';
 import {
   canonicalFileUrlKey,
   fileNameFromFileUrl,
@@ -79,6 +81,55 @@ test('Markdown link targets resolve file URLs, line suffixes and line anchors', 
   assert.deepEqual(resolveFrom('docs/guide', { path: '../img/a.png' }), { path: 'docs/img/a.png' });
   assert.deepEqual(resolveFrom('docs', { path: 'packages/a.ts', line: 2 }), { path: 'packages/a.ts', line: 2 });
   assert.deepEqual(resolveFrom('', { path: '../outside.md' }), { path: '../outside.md' });
+});
+
+test('Codex citations use the Markdown file link path and a literal filename label', () => {
+  const output = 'D:/repo/交付/产品 Q_断裂分析与改善方案.pptx';
+  const citation = `:codex-file-citation{path="${output}" purpose="output"}`;
+  const first = { t: 'link', href: output, c: [{ t: 'text', v: '产品 Q_断裂分析与改善方案.pptx' }] };
+  assert.deepEqual(parseInline(citation), [first]);
+  assert.deepEqual(parseInline(`见${citation}，:codex-file-citation{purpose="source" path="src/app.ts:3-9"}。`), [
+    { t: 'text', v: '见' }, first, { t: 'text', v: '，' },
+    { t: 'link', href: 'src/app.ts:3-9', c: [{ t: 'text', v: 'app.ts:3-9' }] },
+    { t: 'text', v: '。' },
+  ]);
+
+  for (const [input, expected] of [
+    ['D:\\new\\tests\\中文.docx', 'D:\\new\\tests\\中文.docx'],
+    ['\\\\nas\\资料\\笔记.md', '\\\\nas\\资料\\笔记.md'],
+    ["D:\\tmp\\'draft'.md", "D:\\tmp\\'draft'.md"],
+    ['D:\\\\new\\\\tests\\\\中文.docx', 'D:\\new\\tests\\中文.docx'],
+    ['output/版本 #2 (a) %20_**原稿**.pptx', 'output/版本 #2 (a) %20_**原稿**.pptx'],
+    ['file:///D:/My%20Doc.md', 'D:/My Doc.md'],
+  ]) {
+    const [link] = parseInline(`:codex-file-citation{path="${input}"}`);
+    assert.ok(link.t === 'link', input);
+    assert.deepEqual(fileRefFromHref(link.href), { path: expected });
+    assert.deepEqual(link.c, [{ t: 'text', v: fileName(expected) }]);
+  }
+});
+
+test('Codex file citations respect code examples, incomplete streams and non-file targets', () => {
+  const citation = ':codex-file-citation{path="out/报告.pptx" purpose="output"}';
+  assert.deepEqual(parseInline('`' + citation + '`'), [{ t: 'code', v: citation }]);
+  assert.deepEqual(parseMarkdown('~~~text\n' + citation + '\n~~~'), [
+    { t: 'code', lang: 'text', text: citation, open: false },
+  ]);
+  assert.deepEqual(parseInline('\\' + citation), [{ t: 'text', v: citation }]);
+  for (const text of [
+    ':codex-file-citation{purpose="output"}',
+    ':codex-file-citation{path=""}',
+    ':codex-file-citation{path="https://example.org/doc.pdf"}',
+    ':codex-file-citation{path="javascript:alert(1)"}',
+  ]) {
+    assert.deepEqual(parseInline(text), [{ t: 'text', v: text }]);
+  }
+
+  const prefix = '已生成。\n\n';
+  const partial = parseMarkdownIncremental(null, prefix + citation.slice(0, -1));
+  assert.deepEqual(partial.blocks[1], { t: 'para', c: [{ t: 'text', v: citation.slice(0, -1) }] });
+  const complete = parseMarkdownIncremental(partial, prefix + citation);
+  assert.deepEqual(complete.blocks, parseMarkdown(prefix + '[报告.pptx](out/报告.pptx)'));
 });
 
 async function project(t: TestContext) {

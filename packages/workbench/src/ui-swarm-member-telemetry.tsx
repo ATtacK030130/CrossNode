@@ -41,7 +41,7 @@ import './styles-context-breakdown.css';
 import './styles-swarm-member-telemetry.css';
 
 // --- swarm-member-telemetry-helpers:start ---
-/** Display names for all 7 supported Swarm agent providers. */
+/** Display names for all 8 supported Swarm agent providers. */
 export const SWARM_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   claude: 'Claude',
   codex: 'Codex',
@@ -50,9 +50,10 @@ export const SWARM_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   minimax: 'MiniMax',
   grok: 'Grok',
   zcode: 'ZCode',
+  pi: 'Pi',
 };
 
-/** Human-readable label covering all 7 supported providers with safe fallback. */
+/** Human-readable label covering all 8 supported providers with safe fallback. */
 export function swarmProviderLabel(provider: string): string {
   const normalized = provider.trim().toLowerCase();
   if (normalized && Object.prototype.hasOwnProperty.call(SWARM_PROVIDER_LABELS, normalized)) {

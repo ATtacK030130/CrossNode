@@ -17,6 +17,10 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(windows)]
 mod browser_dock;
 #[cfg(windows)]
+mod native_browser;
+#[cfg(windows)]
+mod native_browser_pipe;
+#[cfg(windows)]
 mod updater;
 #[cfg(windows)]
 mod win_frame;
@@ -493,8 +497,8 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
     command
         .arg(host_entry)
         .arg("--desktop")
-        // The shell serves no browser frames; an inherited value must not make the Host expect them.
-        .env_remove("CROSSNODE_NATIVE_BROWSER")
+        // Only this Windows shell owns the private WebView2 transport.
+        .env("CROSSNODE_NATIVE_BROWSER", "webview2-v1")
         .current_dir(&root)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
@@ -617,7 +621,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         .manage(timing)
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![startup::startup_phase,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke])
+        .invoke_handler(tauri::generate_handler![startup::startup_phase,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke,native_browser::set_browser_view,native_browser::release_browser_view,native_browser::focus_browser_view])
         .setup(move |app| {
         let _ = wake_app.set(app.handle().clone());
         let window_state_file = match &explicit_config {
@@ -836,6 +840,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                         }
                     }
                     browser_dock::close_for_main(&handle);
+                    native_browser::close_all(&handle);
                     let code = state.stop();
                     if !smoke && !native_test {
                         closing_handoff::clear_closing(&control_root);
@@ -879,7 +884,13 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 let host_wait_ms = host_wait_started.elapsed().as_millis() as u64;
                 let origin = launch.origin().ascii_serialization();
                 app.manage(browser_dock::BrowserDock::new(launch.clone(), data_directory.clone(), smoke));
-                app.manage(updater::Updates::new(origin.clone(),setup_state.clone(),input,control_root.clone()));
+                let profiles = data_directory.with_file_name("browser-pages");
+                app.manage(native_browser::NativeBrowsers::new(&launch, profiles, input.clone()));
+                app.manage(updater::Updates::new(origin.clone(),setup_state.clone(),input.clone(),control_root.clone()));
+                app.add_capability(tauri::ipc::CapabilityBuilder::new("desktop-native-browser-view")
+                    .local(false).webview("main").webview("browser-dock").remote(format!("{origin}/*"))
+                    .permission("allow-set-browser-view").permission("allow-release-browser-view")
+                    .permission("allow-focus-browser-view"))?;
                 app.add_capability(tauri::ipc::CapabilityBuilder::new("desktop-updates").local(false).webview("main")
                     .remote(format!("{origin}/*")).permission("allow-update-status").permission("allow-update-check")
                     .permission("allow-update-download").permission("allow-update-install").permission("allow-update-cancel").permission("allow-update-restart")
@@ -933,6 +944,8 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                         setup_state.log.clone(),
                     );
                 }
+                // Queue the native capabilities before the first workbench request.
+                native_browser_pipe::start(app.clone(), host_output, input, setup_state.log.clone());
                 window.navigate(launch.clone())?;
                 let navigation_ms = launch_started.elapsed().as_millis() as u64;
                 let window_shown_ms = match shown_early_ms {
@@ -971,7 +984,6 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                         }
                     }
                 });
-                updater::watch_host_output(app.clone(), host_output);
                 Ok(())
             };
             if let Err(error) = attach() {

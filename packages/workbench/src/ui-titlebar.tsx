@@ -190,37 +190,15 @@ function WindowControls({
                 />
               </>
             ) : (
-              <>
-                <rect
-                  className="win-glyph-frame-inner"
-                  x="4.5"
-                  y="4.5"
-                  width="7"
-                  height="7"
-                  rx="1.25"
-                  strokeWidth="1"
-                />
-                <path
-                  className="win-glyph-corner-tl"
-                  d="M3.5 6.25V4.75a1.25 1.25 0 0 1 1.25-1.25h1.5"
-                  strokeWidth="1.45"
-                />
-                <path
-                  className="win-glyph-corner-tr"
-                  d="M9.75 3.5h1.5a1.25 1.25 0 0 1 1.25 1.25v1.5"
-                  strokeWidth="1.45"
-                />
-                <path
-                  className="win-glyph-corner-bl"
-                  d="M3.5 9.75v1.5a1.25 1.25 0 0 0 1.25 1.25h1.5"
-                  strokeWidth="1.45"
-                />
-                <path
-                  className="win-glyph-corner-br"
-                  d="M12.5 9.75v1.5a1.25 1.25 0 0 1-1.25 1.25h-1.5"
-                  strokeWidth="1.45"
-                />
-              </>
+              <rect
+                className="win-glyph-max"
+                x="3.75"
+                y="3.75"
+                width="8.5"
+                height="8.5"
+                rx="1.5"
+                strokeWidth="1.4"
+              />
             )}
           </svg>
         </button>
@@ -262,9 +240,11 @@ export interface AppTitlebarProps {
   railOpen: boolean;
   onToggleRail: () => void;
   onBrandClick?: () => void;
+  /** Optional global status pill rendered to the left of dock tools (0px when empty). */
+  rightStatus?: ReactNode;
 }
 
-export function AppTitlebar({ railOpen, onToggleRail, onBrandClick }: AppTitlebarProps) {
+export function AppTitlebar({ railOpen, onToggleRail, onBrandClick, rightStatus }: AppTitlebarProps) {
   useLocale();
   const slots = useTitlebarSlots();
   const windowControls = readWindowControls();
@@ -410,6 +390,11 @@ export function AppTitlebar({ railOpen, onToggleRail, onBrandClick }: AppTitleba
       />
 
       <div className="app-titlebar-right">
+        {rightStatus ? (
+          <div className="app-titlebar-status" data-no-drag="true">
+            {rightStatus}
+          </div>
+        ) : null}
         <div
           id="app-titlebar-tools"
           className="app-titlebar-tools"

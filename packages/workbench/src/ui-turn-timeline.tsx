@@ -14,7 +14,7 @@ import { ErrorNote } from './ui-kit.tsx';
 import { Icon } from './ui-icons.tsx';
 import { PlanCard } from './ui-plan.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
-import { UserQuestionEntries } from './ui-user-questions.tsx';
+import { AsyncQuestionCard, UserQuestionEntries } from './ui-user-questions.tsx';
 import { extractClaudeTurnTokens } from './lib-claude-spinner.ts';
 import { ClaudeLiveSpinner } from './ui-claude-spinner.tsx';
 import { extractAntigravityTurnTokens } from './lib-antigravity-spinner.ts';
@@ -86,7 +86,7 @@ function Thinking({ text, active }: { text: string; active?: boolean }) {
 }
 
 export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, hideElapsed },
-  renderInput, onQuestionChanged, memberName, renderCall }: {
+  renderInput, onQuestionChanged, onAsyncQuestionReply, memberName, renderCall }: {
   element: ReplyElement;
   parts: ReplyTimelinePart[];
   projectId: string;
@@ -95,6 +95,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   /** Collaborator calls sent while this reply was being written. */
   renderCall?: (batchId: string) => ReactNode;
   onQuestionChanged: () => void;
+  onAsyncQuestionReply?: (text: string, mode: 'steer' | 'send') => Promise<boolean>;
   memberName?: (memberId: string) => string | undefined;
 }) {
   const locale = useLocale();
@@ -215,21 +216,40 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
             </div> : null} />;
           break;
         }
-        case 'message': node = <div
-          key={'message:' + segment.id}
-          className="timeline-message"
-          data-progress={segment.progress ? '1' : undefined}
-          data-final={!segment.progress && !segment.original ? '1' : undefined}
-        >
-          <AssistantMessagePart
-            message={segment.message}
-            streaming={streamText}
-            original={segment.original}
-            sessionId={live && streamText && segment.message.status === 'streaming' ? sessionId : undefined}
-            snapshots={assistantOutput?.reply_images}
-            imageScopeKey={`${sessionId}:${segment.message.id}`}
-          />
-        </div>; break;
+        case 'message': {
+          if (segment.message.questions?.length) {
+            const answeredAfter = segments.slice(index + 1).some((later) => later.kind === 'input');
+            node = (
+              <AsyncQuestionCard
+                key={'async-question:' + segment.id}
+                id={`${sessionId}:${segment.message.id}`}
+                questions={segment.message.questions}
+                provider={provider}
+                live={live}
+                answered={answeredAfter}
+                onReply={onAsyncQuestionReply}
+              />
+            );
+            break;
+          }
+          node = <div
+            key={'message:' + segment.id}
+            className="timeline-message"
+            data-progress={segment.progress ? '1' : undefined}
+            data-final={!segment.progress && !segment.original ? '1' : undefined}
+          >
+            <AssistantMessagePart
+              message={segment.message}
+              streaming={streamText}
+              original={segment.original}
+              provider={provider}
+              sessionId={live && streamText && segment.message.status === 'streaming' ? sessionId : undefined}
+              snapshots={assistantOutput?.reply_images}
+              imageScopeKey={`${sessionId}:${segment.message.id}`}
+            />
+          </div>;
+          break;
+        }
         case 'text': node = (
           <LegacyTimelineText
             key={'text:' + segment.id}

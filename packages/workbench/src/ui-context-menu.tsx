@@ -321,8 +321,14 @@ export function ContextMenu({ anchor, label, groups, returnFocus, onClose, heade
     const outside = (event: PointerEvent | FocusEvent) => {
       if (!inside(event.target)) dismiss(false);
     };
+    // Only a scroll that moves the source closes the menu. A streaming transcript that keeps
+    // following its bottom edge scrolls constantly and must not close a sidebar row's menu.
     const scroll = (event: Event) => {
-      if (!inside(event.target)) dismiss(false);
+      const target = event.target;
+      if (inside(target)) return;
+      const origin = callbacks.current.returnFocus;
+      if (origin?.isConnected && target instanceof Element && !target.contains(origin)) return;
+      dismiss(false);
     };
     const hide = () => dismiss(false);
     document.addEventListener('pointerdown', outside, true);

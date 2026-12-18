@@ -24,7 +24,7 @@ import {
   LAUNCHER_TEXT_LIMIT,
   MINIMAX_CLI_ENTRY,
   minimaxCmdInvocation,
-  minimaxCurrentScriptForPosixRelease,
+  minimaxCurrentScriptForRelease,
   minimaxLauncherNodeForScript,
   minimaxScriptForPosixShim,
   RELEASE_VERSION_PATTERN,
@@ -445,15 +445,14 @@ export async function resolveMinimaxLaunchExecutable(
     }
   }
 
-  const resolveActivePosixScript = async (scriptPath: string) => {
-    if (process.platform === 'win32') return scriptPath;
-    const currentCli = await minimaxCurrentScriptForPosixRelease(scriptPath);
+  const resolveActiveScript = async (scriptPath: string) => {
+    const currentCli = await minimaxCurrentScriptForRelease(scriptPath);
     return currentCli && (await isExistingFile(currentCli)) ? currentCli : scriptPath;
   };
 
   const directScript = /\.(?:js|mjs|cjs)$/i.test(resolvedPath);
   if (directScript) {
-    const activeScript = await resolveActivePosixScript(resolvedPath);
+    const activeScript = await resolveActiveScript(resolvedPath);
     const bundledNode = await resolveMinimaxBundledNodeForScript(activeScript);
     if (bundledNode) {
       return {
@@ -470,14 +469,14 @@ export async function resolveMinimaxLaunchExecutable(
   }
 
   // When a saved/discovered profile pairs Crossnode's Node runtime with a managed
-  // MiniMax release `cli.js`, follow POSIX `current` updates and prefer the release's
+  // MiniMax release `cli.js`, follow `current` updates and prefer the release's
   // pinned Node binary so native addons (e.g. `better_sqlite3.node`) match ABI.
   if (
     baseArgs.length > 0 &&
     /\.(?:js|mjs|cjs)$/i.test(baseArgs[0]!) &&
     (resolvedPath === process.execPath || /^(?:node|nodejs)(?:\.exe)?$/i.test(path.basename(resolvedPath)))
   ) {
-    const activeScript = await resolveActivePosixScript(baseArgs[0]!);
+    const activeScript = await resolveActiveScript(baseArgs[0]!);
     const bundledNode = await resolveMinimaxBundledNodeForScript(activeScript);
     if (bundledNode) {
       return {
@@ -827,12 +826,15 @@ async function startMinimaxProcess(
 
   const createDashboard = (): MinimaxDashboardCollector | undefined => {
     const dashboardCallback = options.dashboard ?? options.onDashboard;
-    return dashboardCallback
-      ? new MinimaxDashboardCollector((update) => {
-          if (parked) return;
-          (options.dashboard ?? options.onDashboard)?.(update);
-        }, currentModel)
-      : undefined;
+    if (!dashboardCallback) return undefined;
+    const collector = new MinimaxDashboardCollector((update) => {
+      if (parked) return;
+      (options.dashboard ?? options.onDashboard)?.(update);
+    }, currentModel);
+    collector.setDataDir(
+      minimaxDataDirectory(options.nativeConfig ?? initialOptions.nativeConfig, environment),
+    );
+    return collector;
   };
   let dashboard = createDashboard();
 
@@ -1870,6 +1872,7 @@ async function startMinimaxProcess(
 
         lifecycle('session_started');
         dashboard?.beginTurn(sessionId);
+        dashboard?.observeUserPrompt(input.prompt, input.images?.length);
 
         const promptHash =
           'sha256:' + createHash('sha256').update(input.prompt).digest('hex');
@@ -2059,8 +2062,12 @@ async function startMinimaxProcess(
               : response.stopReason === 'cancelled'
                 ? 'cancelled'
                 : 'unverified';
-          if (status === 'completed') dashboard?.finishTurn(response);
-          else dashboard?.abortTurn(response);
+          if (status === 'completed') {
+            dashboard?.onCompacted();
+            dashboard?.finishTurn(response);
+          } else {
+            dashboard?.abortTurn(response);
+          }
           const reusable = status !== 'unverified' && !poisoned && !closed;
           if (!reusable) poisoned = true;
           const usage = record(response.usage) ? response.usage : undefined;

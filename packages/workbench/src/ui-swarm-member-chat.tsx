@@ -67,6 +67,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   minimax: 'MiniMax',
   grok: 'Grok',
   zcode: 'ZCode',
+  pi: 'Pi',
 };
 
 const LIVE_SESSION_STATUSES = new Set([

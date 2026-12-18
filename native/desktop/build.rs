@@ -138,6 +138,9 @@ fn main() {
     generate_sealed_keys();
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "set_browser_view",
+            "release_browser_view",
+            "focus_browser_view",
             "set_browser_dock",
             "get_browser_dock",
             "close_browser_viewer",

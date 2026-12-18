@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -16,6 +17,7 @@ import { outputImageEventSchema } from '../packages/contracts/src/output-image.t
 import { runtimeFailure } from '../packages/agent-host/src/runtime-failure.ts';
 import { projectAssistantOutput } from '../packages/coordinator/src/assistant-output.ts';
 import { providerCapabilities } from '../packages/coordinator/src/provider-capabilities.ts';
+import { validateNativeEmbeddedContexts, MAX_EMBEDDED_BLOB_BYTES } from '../packages/agent-host/src/image-input.ts';
 import { testPng } from './fixtures/png.ts';
 
 const fake = `import fs from 'node:fs';import{createInterface}from'node:readline';
@@ -33,7 +35,7 @@ if(grouped && scenario!=='select-missing')
 const rl=createInterface({input:process.stdin});
 rl.on('close',()=>{if(scenario==='degraded-network-buffered'){const logDir=process.env.ACP_LOG_DIR;if(logDir){fs.mkdirSync(logDir,{recursive:true});fs.writeFileSync(logDir+'/acp-server-test-'+process.pid+'.log','E1122 23:57:23.535 264 errorreport.go:282] Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n');}}});
 rl.on('line',line=>{let f=JSON.parse(line);fs.appendFileSync(process.env.ACP_LOG,JSON.stringify(f)+'\\n');
-if(f.method==='initialize'){send({id:f.id,result:{protocolVersion:scenario==='bad-version'?2:1,agentInfo:{name:scenario==='other-agent'?'Different ACP Agent':'Antigravity ACP Server',version:process.env.ACP_VERSION??(scenario==='unverified-version'?'1.3.2':scenario==='legacy-version'?'1.4.12':scenario==='future-version'?'1.6.0':'1.5.4')},agentCapabilities:{loadSession:scenario!=='no-load',sessionCapabilities:scenario.startsWith('fast-resume')?{resume:{}}:{},promptCapabilities:{image:scenario!=='no-image'}}}});return;}
+if(f.method==='initialize'){send({id:f.id,result:{protocolVersion:scenario==='bad-version'?2:1,agentInfo:{name:scenario==='other-agent'?'Different ACP Agent':'Antigravity ACP Server',version:process.env.ACP_VERSION??(scenario==='unverified-version'?'1.3.2':scenario==='legacy-version'?'1.4.12':scenario==='future-version'?'1.6.0':'1.5.4')},agentCapabilities:{loadSession:scenario!=='no-load',sessionCapabilities:scenario.startsWith('fast-resume')?{resume:{}}:{},promptCapabilities:{image:scenario!=='no-image'&&scenario!=='steer-no-image',...(scenario==='steer-all-caps'?{audio:true,embeddedContext:true}:{})}}}});return;}
 if(f.method==='session/resume'&&scenario==='fast-resume-unavailable'){send({id:f.id,error:{code:-32601,message:'method not found'}});return;}
 if(f.method==='session/resume'&&scenario==='fast-resume-rejected'){send({id:f.id,error:{code:-32602,message:'invalid'}});return;}
 if(f.method==='session/new'||f.method==='session/load'||f.method==='session/resume'){
@@ -48,9 +50,14 @@ if(scenario!=='select-ignored'||f.params.configId!=='agent-mode')configOptions.f
 if(f.params.configId==='model')configOptions[1]=option('thought_level','thought_level',f.params.value==='model-b'?['low','high','xhigh']:['low','high']);send({id:f.id,result:{configOptions}});return;}
 if(f.method==='session/set_mode'){send({id:f.id,result:{}});return;}
 if(f.method==='session/prompt'){const prevId=promptId;turn++;
-if(scenario==='steer'||scenario==='steer-chain'||scenario==='steer-cancel'||scenario==='steer-rpc-unsupported'||scenario==='steer-rpc-rejected'||scenario==='steer-no-yield'){
+if(scenario==='steer'||scenario==='steer-no-image'||scenario==='steer-all-caps'||scenario==='steer-chain'||scenario==='steer-cancel'||scenario==='steer-rpc-unsupported'||scenario==='steer-rpc-rejected'||scenario==='steer-no-yield'||scenario==='steer-offload'||scenario==='steer-offload-ignored'){
   if(turn===1){
     promptId=f.id;
+    if(scenario==='steer-offload'||scenario==='steer-offload-ignored'){
+      for(const u of JSON.parse(process.env.ACP_OFFLOAD_UPDATES||'[]'))update(u);
+      if(scenario==='steer-offload-ignored'){setTimeout(()=>send({id:f.id,result:{stopReason:'end_turn'}}),120);}
+      return;
+    }
     update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'working...'}});
     return;
   }
@@ -60,9 +67,11 @@ if(scenario==='steer'||scenario==='steer-chain'||scenario==='steer-cancel'||scen
   promptId=f.id;
   send({id:prevId,result:{stopReason:'end_turn'}});
   if(scenario==='steer-cancel')return;
-  if(scenario==='steer-chain'&&turn===2){update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:' steered-1:' + f.params.prompt[0].text}});return;}
+  const firstLabel=f.params.prompt[0]?.type==='text'?f.params.prompt[0].text:'[image]';
+  if(scenario==='steer-chain'&&turn===2){update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:' steered-1:' + firstLabel}});return;}
   setTimeout(()=>{
-    update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:' steered:' + f.params.prompt[0].text}});
+    const imgs=f.params.prompt.filter(b=>b.type==='image').length;
+    update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:' steered:' + firstLabel + (imgs?' [images:'+imgs+']':'')}});
     send({id:f.id,result:{stopReason:'end_turn',usage:{inputTokens:200,outputTokens:50,totalTokens:250}}});
   },25);
   return;
@@ -86,12 +95,13 @@ if(scenario==='ask-question'||scenario==='ask-question-multi'){
   const questions=scenario==='ask-question-multi'
     ?[{question:'Which tracks?',options:['(Recommended) A. Tests','B. Syshelper'],is_multi_select:true},{question:'Ship today?',options:['Yes','No'],is_multi_select:false}]
     :[{question:'Next direction?',options:['(Recommended) A. Quality','B. Native helper'],is_multi_select:false}];
-  if(turn===1){
+  if(turn===1 || (turn===2 && process.env.ACP_ASK_AGAIN)){
+    const toolCallId='call-ask-'+turn;
     update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Please pick a direction:'}});
-    update({sessionUpdate:'tool_call',toolCallId:'call-ask-1',name:'ask_question',args:{questions},rawInput:{questions},status:'in_progress',kind:'other',title:'Run ask_question'});
-    update({sessionUpdate:'tool_call_update',toolCallId:'call-ask-1',name:'ask_question',args:{questions},rawInput:{questions},status:'pending',kind:'other',title:'Run ask_question'});
+    update({sessionUpdate:'tool_call',toolCallId,name:'ask_question',args:{questions},rawInput:{questions},status:'in_progress',kind:'other',title:'Run ask_question'});
+    update({sessionUpdate:'tool_call_update',toolCallId,name:'ask_question',args:{questions},rawInput:{questions},status:'pending',kind:'other',title:'Run ask_question'});
     update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'\\n'+questions.map(q=>q.question+'\\n'+q.options.map((o,i)=>'- ['+(i+1)+'] '+o).join('\\n')).join('\\n')+'\\n'}});
-    send({id:f.id,result:{stopReason:'end_turn',usage:{inputTokens:100,outputTokens:40,totalTokens:140}}});
+    send({id:f.id,result:{stopReason:process.env.ACP_ASK_STOP || 'end_turn',usage:{inputTokens:100,outputTokens:40,totalTokens:140}}});
     return;
   }
   update({sessionUpdate:'tool_call_update',toolCallId:'call-ask-1',name:'ask_question',args:{questions},rawInput:{questions},status:'in_progress',kind:'other',title:'Run ask_question'});
@@ -311,7 +321,7 @@ test('Antigravity SemVer respects exact prerelease thresholds and ignores build 
 for (const version of ['1.6.0', '2.0.0', '1.6.0+build.42', '2.0.0-rc.1']) test('ACP accepts newer release ' + version + ' with steering and metadata', async t => {
   const f = version === '1.6.0' ? await fixture(t, 'future-version') : await fixture(t, 'normal', {}, { ACP_VERSION: version });
   const runtime = await f.create(), events: Record<string, any>[] = [];
-  assert.deepEqual(runtime.interjectionCapability, { supported: true });
+  assert.deepEqual(runtime.interjectionCapability, { supported: true, images: true });
   assert.equal((await runtime.prompt(input(frame => events.push(frame)))).status, 'completed');
   assert.equal(events[0].params.version, version);
   assert.equal(events[0].params.version_verified, false);
@@ -774,7 +784,8 @@ test('ACP ask_question supports multi-question/multi-select answers, card cancel
     '1. Which tracks?\nAnswer: (Recommended) A. Tests, B. Syshelper\n\n2. Ship today?\nAnswer: After lunch',
   );
 
-  // Explicit card cancellation ends the turn cleanly while keeping the runtime reusable.
+  // Explicit card cancellation ends the turn cleanly but poisons the runtime so the
+  // next unrelated user message cannot be consumed as an answer to the stale pending ask_question.
   const cancelledCard = await fixture(t, 'ask-question');
   const rCancelCard = await cancelledCard.create();
   const cancelRes = await rCancelCard.prompt({
@@ -782,10 +793,13 @@ test('ACP ask_question supports multi-question/multi-select answers, card cancel
     nativeUserInput: async () => { throw Object.assign(new Error('Cancelled'), { code: 'CANCELLED' }); },
   });
   assert.equal(cancelRes.status, 'completed');
-  assert.equal(cancelRes.reusable, true);
-  assert.equal(rCancelCard.alive, true);
+  assert.equal(cancelRes.reusable, false);
+  assert.equal(rCancelCard.alive, false);
+  assert.ok(cancelRes.sessionId);
+  await assert.rejects(() => rCancelCard.prompt(input()), { code: 'RUNTIME_TRANSPORT_LOST' });
 
-  // Interrupting the turn while the question card is open stops immediately without session/cancel.
+  // Interrupting the turn while the question card is open stops immediately without session/cancel
+  // and poisons the runtime so the next turn must restart cleanly via session/resume.
   const interrupting = await fixture(t, 'ask-question');
   const rInterrupt = await interrupting.create();
   let enteredCard!: () => void;
@@ -801,16 +815,22 @@ test('ACP ask_question supports multi-question/multi-select answers, card cancel
   });
   await cardOpen;
   const stopReceipt = await rInterrupt.interruptCurrent();
+  const interruptedRes = await pendingTurn;
   assert.equal(stopReceipt.status, 'stopped');
-  assert.equal(stopReceipt.reusable, true);
-  assert.equal((await pendingTurn).status, 'cancelled');
+  assert.equal(stopReceipt.reusable, false);
+  assert.equal(interruptedRes.status, 'cancelled');
+  assert.equal(interruptedRes.reusable, false);
+  assert.equal(rInterrupt.alive, false);
+  assert.ok(interruptedRes.sessionId);
   assert.equal((await interrupting.wire()).filter(frame => frame.method === 'session/cancel').length, 0);
+  await assert.rejects(() => rInterrupt.prompt(input()), { code: 'RUNTIME_TRANSPORT_LOST' });
 
   // Without a nativeUserInput handler, ACP fallback text remains intact.
   const fallback = await fixture(t, 'ask-question');
   const rFallback = await fallback.create();
   const fallbackEvents: Record<string, any>[] = [];
-  await rFallback.prompt(input(frame => fallbackEvents.push(frame)));
+  const fallbackResult = await rFallback.prompt(input(frame => fallbackEvents.push(frame)));
+  assert.equal(fallbackResult.reusable, true);
   const fallbackText = fallbackEvents
     .filter(frame => frame.method === 'session/update' && frame.params?.update?.sessionUpdate === 'agent_message_chunk')
     .map(frame => frame.params.update.content.text)
@@ -820,6 +840,34 @@ test('ACP ask_question supports multi-question/multi-select answers, card cancel
   // Unit check for normalizeNativeQuestions + formatAntigravityAnswers.
   const normalized = normalizeNativeQuestions('antigravity', [{ question: 'Pick one?', options: ['A', 'B'], is_multi_select: false }]);
   assert.equal(formatAntigravityAnswers(normalized, [{ id: '0', selected: ['B'] }]), 'B');
+});
+
+test('ACP ask_question does not send question labels as an empty second answer', async t => {
+  const f = await fixture(t, 'ask-question-multi', {}, { ACP_ASK_AGAIN: '1' });
+  const runtime = await f.create();
+  const ids: string[] = [];
+  const result = await runtime.prompt({
+    ...input(),
+    nativeUserInput: async req => {
+      ids.push(req.request_id);
+      return ids.length === 1 ? [{ id: '0', selected: ['B. Syshelper'] }, { id: '1', selected: ['Yes'] }] : [];
+    },
+  });
+  assert.deepEqual(ids, ['isolated-native:call-ask-1', 'isolated-native:call-ask-2']);
+  assert.equal((await f.wire()).filter(frame => frame.method === 'session/prompt').length, 2);
+  assert.equal(result.reusable, false);
+  await assert.rejects(runtime.prompt(input()), { code: 'RUNTIME_TRANSPORT_LOST' });
+});
+
+test('ACP ask_question pending at a rate-limit stop cannot leak into the next prompt', async t => {
+  const f = await fixture(t, 'ask-question', {}, { ACP_ASK_STOP: 'rate_limit' });
+  const runtime = await f.create();
+  let asked = false;
+  const result = await runtime.prompt({ ...input(), nativeUserInput: async () => { asked = true; return []; } });
+  assert.equal(asked, false);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reusable, false);
+  assert.equal(runtime.alive, false);
 });
 
 test('ACP cancelled prompt with usage still reports calibrated speed and token usage', async t => {
@@ -899,7 +947,7 @@ test('ACP 1.5.x supports native mid-turn steering, chained steers, idempotency, 
   // Single steer yields superseded prompt and finishes on the steering prompt.
   const f = await fixture(t, 'steer');
   const runtime = await f.create();
-  assert.deepEqual(runtime.interjectionCapability, { supported: true });
+  assert.deepEqual(runtime.interjectionCapability, { supported: true, images: true });
   const events: Record<string, any>[] = [];
   const turn = runtime.prompt(input(frame => events.push(frame)));
   await until(async () => events.some(frame => frame.method === 'session/update'));
@@ -1079,4 +1127,393 @@ test('createAntigravityRuntime forwards webSearch to PreToolUse hook (disabled b
   await fLive.create();
   assert.equal(probeHook(fLive.directory, 'search_web').decision, 'allow');
   assert.equal(probeHook(fLive.directory, 'run_command').decision, 'deny');
+});
+
+test('Antigravity auto-steers offloaded MCP media images in order and rejects out-of-session or foreign offloads (#38)', async t => {
+  const pngBytes = testPng();
+  // Minimal valid JPEG SOI + APP0 + EOI bytes
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
+
+  // Helper builds an Antigravity fixture with pre-created session brain step files.
+  const buildOffloadFixture = async (scenario: 'steer-offload' | 'steer-offload-ignored', updatesBuilder: (paths: {
+    mediaPng: string;
+    mediaJpg: string;
+    fakePng: string;
+    otherSessionPng: string;
+    outsidePng: string;
+  }) => unknown[]) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-offload-'));
+    const geminiDir = path.join(directory, '.gemini');
+    const stepDir = path.join(geminiDir, 'crossnode', 'brain', 'isolated-native', '.system_generated', 'steps', '2');
+    const otherStepDir = path.join(geminiDir, 'crossnode', 'brain', 'other-session', '.system_generated', 'steps', '2');
+    await fs.mkdir(stepDir, { recursive: true });
+    await fs.mkdir(otherStepDir, { recursive: true });
+    const mediaPng = path.join(stepDir, 'media_0.png');
+    const mediaJpg = path.join(stepDir, 'media_1.jpg');
+    const fakePng = path.join(stepDir, 'media_2.png');
+    const otherSessionPng = path.join(otherStepDir, 'media_0.png');
+    const outsidePng = path.join(directory, 'outside.png');
+    await fs.writeFile(mediaPng, pngBytes);
+    await fs.writeFile(mediaJpg, jpgBytes);
+    await fs.writeFile(fakePng, Buffer.from('not really a png', 'utf8'));
+    await fs.writeFile(otherSessionPng, pngBytes);
+    await fs.writeFile(outsidePng, pngBytes);
+
+    const script = path.join(directory, 'cli.mjs');
+    const log = path.join(directory, 'wire.jsonl');
+    await fs.writeFile(script, fake);
+    const updates = updatesBuilder({ mediaPng, mediaJpg, fakePng, otherSessionPng, outsidePng });
+    const options: AntigravityRuntimeOptions = {
+      executable: process.execPath,
+      executableArgs: [script],
+      cwd: directory,
+      mcpServers: [{ name: 'crossnode', command: process.execPath, args: ['-e', ''], env: [] }],
+      env: {
+        ...process.env,
+        ACP_SCENARIO: scenario,
+        ACP_LOG: log,
+        ACP_OFFLOAD_UPDATES: JSON.stringify(updates),
+      },
+      nativeConfig: { kind: 'antigravity', gemini_dir: geminiDir },
+      stderr: chunk => t.diagnostic(chunk.toString()),
+      requestTimeoutMs: 1000,
+      interruptTimeoutMs: 120,
+    };
+    let runtime: Awaited<ReturnType<typeof createAntigravityRuntime>> | undefined;
+    t.after(async () => {
+      await runtime?.close();
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+    runtime = await createAntigravityRuntime(options);
+    return {
+      runtime,
+      wire: async () => (await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line)),
+    };
+  };
+
+  // 1) Owned call_mcp_tool offloads PNG + JPEG + invalid/out-of-session/duplicate entries:
+  //    only the 2 valid in-session images are steered in exact order, without emitting fake user interjections.
+  const valid = await buildOffloadFixture('steer-offload', ({ mediaPng, mediaJpg, fakePng, otherSessionPng, outsidePng }) => [
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-img-1',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'crossnode', ToolName: 'images_read' },
+      status: 'in_progress',
+    },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-img-1',
+      name: 'call_mcp_tool',
+      status: 'completed',
+      content: [{
+        type: 'content',
+        content: {
+          type: 'text',
+          text: [
+            `[Resource offloaded to ${pathToFileURL(mediaPng).href}]`,
+            `[Resource offloaded to ${pathToFileURL(fakePng).href}]`,
+            `[Resource offloaded to ${pathToFileURL(otherSessionPng).href}]`,
+            `[Resource offloaded to ${pathToFileURL(outsidePng).href}]`,
+            `[Resource offloaded to ${pathToFileURL(mediaPng).href}]`,
+            `[Resource offloaded to ${pathToFileURL(mediaJpg).href}]`,
+          ].join('\n'),
+        },
+      }],
+    },
+  ]);
+  const events: Record<string, any>[] = [];
+  const res = await valid.runtime.prompt(input(frame => events.push(frame)));
+  assert.deepEqual(res, { status: 'completed', sessionId: 'isolated-native', reusable: true });
+  const prompts = (await valid.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  const steerImages = prompts[1].params.prompt.filter((b: any) => b.type === 'image');
+  assert.equal(steerImages.length, 2);
+  assert.equal(steerImages[0].mimeType, 'image/png');
+  assert.equal(steerImages[0].data, pngBytes.toString('base64'));
+  assert.equal(steerImages[1].mimeType, 'image/jpeg');
+  assert.equal(steerImages[1].data, jpgBytes.toString('base64'));
+  assert.ok(events.some(e => e.method === 'crossnode/antigravity' && e.params?.event === 'offloaded_images_steered' && e.params?.count === 2));
+  assert.ok(!events.some(e => e.method === 'crossnode/antigravity' && e.params?.event === 'interjection_accepted'));
+
+  // 2) Foreign call_mcp_tool or native read_file mentioning offload markers must never trigger image steering.
+  const ignored = await buildOffloadFixture('steer-offload-ignored', ({ mediaPng }) => [
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-foreign',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'foreign_server', ToolName: 'images_read' },
+      status: 'in_progress',
+    },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-foreign',
+      name: 'call_mcp_tool',
+      status: 'completed',
+      content: [{ type: 'text', text: `[Resource offloaded to ${pathToFileURL(mediaPng).href}]` }],
+    },
+  ]);
+  const ignoredRes = await ignored.runtime.prompt(input());
+  assert.equal(ignoredRes.status, 'completed');
+  const ignoredPrompts = (await ignored.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.equal(ignoredPrompts.length, 1);
+});
+
+test('Antigravity mid-turn interject supports native image steering, image-only prompts, idempotency, and capability gating', async t => {
+  const pngBytes = testPng();
+  const imgA = {
+    mime_type: 'image/png' as const,
+    image_base64: pngBytes.toString('base64'),
+    bytes: pngBytes.length,
+    sha256: 'sha256:' + createHash('sha256').update(pngBytes).digest('hex'),
+  };
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
+  const imgB = {
+    mime_type: 'image/jpeg' as const,
+    image_base64: jpgBytes.toString('base64'),
+    bytes: jpgBytes.length,
+    sha256: 'sha256:' + createHash('sha256').update(jpgBytes).digest('hex'),
+  };
+  const signal = new AbortController().signal;
+
+  // Text + image interjection steers cleanly and rejects changed-image idempotency conflicts.
+  const f = await fixture(t, 'steer');
+  const runtime = await f.create();
+  assert.deepEqual(runtime.interjectionCapability, { supported: true, images: true });
+  const events: Record<string, any>[] = [];
+  const turn = runtime.prompt(input(frame => events.push(frame)));
+  await until(async () => events.some(frame => frame.method === 'session/update'));
+
+  const accepted = await runtime.interject({ id: 'img-ij-1', text: 'look at this', images: [imgA], signal });
+  assert.equal(accepted.status, 'accepted');
+  assert.deepEqual(await runtime.interject({ id: 'img-ij-1', text: 'look at this', images: [imgA], signal }), accepted);
+  assert.deepEqual(await runtime.interject({ id: 'img-ij-1', text: 'look at this', images: [imgB], signal }), {
+    status: 'rejected',
+    delivery: 'current_turn',
+    reason: 'IDEMPOTENCY_CONFLICT',
+  });
+  assert.equal((await turn).status, 'completed');
+  const promptFrames = (await f.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.equal(promptFrames.length, 2);
+  assert.deepEqual(promptFrames[1].params.prompt, [
+    { type: 'text', text: 'look at this' },
+    { type: 'image', mimeType: 'image/png', data: imgA.image_base64 },
+  ]);
+
+  // Image-only interjection (empty text) is accepted and omits empty text block.
+  const fOnly = await fixture(t, 'steer');
+  const runtimeOnly = await fOnly.create();
+  const eventsOnly: Record<string, any>[] = [];
+  const turnOnly = runtimeOnly.prompt(input(frame => eventsOnly.push(frame)));
+  await until(async () => eventsOnly.some(frame => frame.method === 'session/update'));
+  const acceptedOnly = await runtimeOnly.interject({ id: 'img-only-1', text: '', images: [imgA, imgB], signal });
+  assert.equal(acceptedOnly.status, 'accepted');
+  assert.equal((await turnOnly).status, 'completed');
+  const framesOnly = (await fOnly.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.deepEqual(framesOnly[1].params.prompt, [
+    { type: 'image', mimeType: 'image/png', data: imgA.image_base64 },
+    { type: 'image', mimeType: 'image/jpeg', data: imgB.image_base64 },
+  ]);
+
+  // When promptCapabilities.image is false, capability omits images and image interjection is rejected.
+  const fNoImg = await fixture(t, 'steer-no-image');
+  const runtimeNoImg = await fNoImg.create();
+  assert.deepEqual(runtimeNoImg.interjectionCapability, { supported: true });
+  const eventsNoImg: Record<string, any>[] = [];
+  const turnNoImg = runtimeNoImg.prompt(input(frame => eventsNoImg.push(frame)));
+  await until(async () => eventsNoImg.some(frame => frame.method === 'session/update'));
+  assert.deepEqual(await runtimeNoImg.interject({ id: 'img-no-1', text: 'pic', images: [imgA], signal }), {
+    status: 'rejected',
+    delivery: 'current_turn',
+    reason: 'IMAGE_INPUT_UNSUPPORTED',
+  });
+  const textOk = await runtimeNoImg.interject({ id: 'txt-ok-1', text: 'plain text still steers', signal });
+  assert.equal(textOk.status, 'accepted');
+  assert.equal((await turnNoImg).status, 'completed');
+});
+
+test('Antigravity supports audio and embeddedContext across normal prompts, mid-turn steering, and capability gating', async t => {
+  const wavBytes = Buffer.from('RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00', 'binary');
+  const audioA = {
+    mime_type: 'audio/wav' as const,
+    audio_base64: wavBytes.toString('base64'),
+    bytes: wavBytes.length,
+    sha256: 'sha256:' + createHash('sha256').update(wavBytes).digest('hex'),
+  };
+  const txtA = 'const answer = 42;\n';
+  const ctxA = {
+    uri: 'crossnode://attachment/snippet.ts',
+    mime_type: 'text/plain',
+    text: txtA,
+    bytes: Buffer.byteLength(txtA, 'utf8'),
+    sha256: 'sha256:' + createHash('sha256').update(Buffer.from(txtA, 'utf8')).digest('hex'),
+  };
+  const txtB = 'const answer = 99;\n';
+  const ctxB = {
+    uri: 'crossnode://attachment/snippet.ts',
+    mime_type: 'text/plain',
+    text: txtB,
+    bytes: Buffer.byteLength(txtB, 'utf8'),
+    sha256: 'sha256:' + createHash('sha256').update(Buffer.from(txtB, 'utf8')).digest('hex'),
+  };
+  const signal = new AbortController().signal;
+
+  // Full promptCapabilities (image + audio + embeddedContext) works on both normal turns and mid-turn steering.
+  const fAll = await fixture(t, 'steer-all-caps');
+  const runtimeAll = await fAll.create();
+  assert.deepEqual(runtimeAll.interjectionCapability, {
+    supported: true,
+    images: true,
+    audio: true,
+    embeddedContext: true,
+  });
+  const events: Record<string, any>[] = [];
+  const turn = runtimeAll.prompt({
+    ...input(frame => events.push(frame)),
+    audio: [audioA],
+    embeddedContexts: [ctxA],
+  });
+  await until(async () => events.some(frame => frame.method === 'session/update'));
+
+  const accepted = await runtimeAll.interject({
+    id: 'all-caps-1',
+    text: '',
+    audio: [audioA],
+    embeddedContexts: [ctxA],
+    signal,
+  });
+  assert.equal(accepted.status, 'accepted');
+  assert.deepEqual(await runtimeAll.interject({ id: 'all-caps-1', text: '', audio: [audioA], embeddedContexts: [ctxB], signal }), {
+    status: 'rejected',
+    delivery: 'current_turn',
+    reason: 'IDEMPOTENCY_CONFLICT',
+  });
+  assert.equal((await turn).status, 'completed');
+  const promptFrames = (await fAll.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.equal(promptFrames.length, 2);
+  // First prompt carried text + audio + resource(text)
+  assert.equal(promptFrames[0].params.prompt[1].type, 'audio');
+  assert.equal(promptFrames[0].params.prompt[1].mimeType, 'audio/wav');
+  assert.deepEqual(promptFrames[0].params.prompt[2], {
+    type: 'resource',
+    resource: { uri: ctxA.uri, mimeType: 'text/plain', text: txtA },
+  });
+  // Steering prompt carried audio + resource(text) without empty text block
+  assert.deepEqual(promptFrames[1].params.prompt, [
+    { type: 'audio', mimeType: 'audio/wav', data: audioA.audio_base64 },
+    { type: 'resource', resource: { uri: ctxA.uri, mimeType: 'text/plain', text: txtA } },
+  ]);
+
+  // When audio/embeddedContext are not advertised, interject rejects them cleanly with specific codes.
+  const fImgOnly = await fixture(t, 'steer');
+  const runtimeImgOnly = await fImgOnly.create();
+  assert.deepEqual(runtimeImgOnly.interjectionCapability, { supported: true, images: true });
+  const eventsImgOnly: Record<string, any>[] = [];
+  const turnImgOnly = runtimeImgOnly.prompt(input(frame => eventsImgOnly.push(frame)));
+  await until(async () => eventsImgOnly.some(frame => frame.method === 'session/update'));
+  assert.deepEqual(await runtimeImgOnly.interject({ id: 'no-aud', text: '', audio: [audioA], signal }), {
+    status: 'rejected',
+    delivery: 'current_turn',
+    reason: 'AUDIO_INPUT_UNSUPPORTED',
+  });
+  assert.deepEqual(await runtimeImgOnly.interject({ id: 'no-ctx', text: '', embeddedContexts: [ctxA], signal }), {
+    status: 'rejected',
+    delivery: 'current_turn',
+    reason: 'EMBEDDED_CONTEXT_UNSUPPORTED',
+  });
+  assert.equal((await runtimeImgOnly.interject({ id: 'ok-txt', text: 'finish', signal })).status, 'accepted');
+  assert.equal((await turnImgOnly).status, 'completed');
+});
+
+test('Antigravity supports PDF and video embeddedContext resource.blob across normal turns, steering, and validation', async t => {
+  const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+  const pdfBlob = {
+    uri: 'crossnode://attachment/report.pdf',
+    mime_type: 'application/pdf' as const,
+    blob_base64: pdfBytes.toString('base64'),
+    bytes: pdfBytes.length,
+    sha256: 'sha256:' + createHash('sha256').update(pdfBytes).digest('hex'),
+  };
+  const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  const mp4Blob = {
+    uri: 'crossnode://attachment/demo.mp4',
+    mime_type: 'video/mp4' as const,
+    blob_base64: mp4Bytes.toString('base64'),
+    bytes: mp4Bytes.length,
+    sha256: 'sha256:' + createHash('sha256').update(mp4Bytes).digest('hex'),
+  };
+  const signal = new AbortController().signal;
+
+  // Real-world PDFs with leading BOM/whitespace within the first 1024 bytes are accepted.
+  const bomPdf = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdfBytes]);
+  assert.equal(
+    validateNativeEmbeddedContexts([
+      {
+        uri: 'crossnode://attachment/bom.pdf',
+        mime_type: 'application/pdf',
+        blob_base64: bomPdf.toString('base64'),
+        bytes: bomPdf.length,
+        sha256: 'sha256:' + createHash('sha256').update(bomPdf).digest('hex'),
+      },
+    ]).length,
+    1,
+  );
+  // Invalid PDF header is rejected cleanly by validator.
+  const badPdf = Buffer.from('NOT_A_PDF_HEADER', 'utf8');
+  assert.throws(
+    () =>
+      validateNativeEmbeddedContexts([
+        {
+          uri: 'crossnode://attachment/fake.pdf',
+          mime_type: 'application/pdf',
+          blob_base64: badPdf.toString('base64'),
+          bytes: badPdf.length,
+          sha256: 'sha256:' + createHash('sha256').update(badPdf).digest('hex'),
+        },
+      ]),
+    /%PDF-/,
+  );
+  // Declared size above agy 20 MiB hard cap is rejected.
+  assert.throws(
+    () =>
+      validateNativeEmbeddedContexts([
+        {
+          uri: 'crossnode://attachment/huge.mp4',
+          mime_type: 'video/mp4',
+          blob_base64: mp4Blob.blob_base64,
+          bytes: MAX_EMBEDDED_BLOB_BYTES + 1,
+          sha256: mp4Blob.sha256,
+        },
+      ]),
+    /size validation|size limit|exceeds/i,
+  );
+
+  // Normal prompt and mid-turn steering both emit ACP { type: 'resource', resource: { uri, mimeType, blob } }.
+  const f = await fixture(t, 'steer-all-caps');
+  const runtime = await f.create();
+  const events: Record<string, any>[] = [];
+  const turn = runtime.prompt({
+    ...input(frame => events.push(frame)),
+    embeddedContexts: [pdfBlob],
+  });
+  await until(async () => events.some(frame => frame.method === 'session/update'));
+  const steered = await runtime.interject({
+    id: 'blob-steer-1',
+    text: 'analyze video',
+    embeddedContexts: [mp4Blob],
+    signal,
+  });
+  assert.equal(steered.status, 'accepted');
+  assert.equal((await turn).status, 'completed');
+
+  const promptFrames = (await f.wire()).filter(frame => frame.method === 'session/prompt');
+  assert.equal(promptFrames.length, 2);
+  assert.deepEqual(promptFrames[0].params.prompt[1], {
+    type: 'resource',
+    resource: { uri: pdfBlob.uri, mimeType: 'application/pdf', blob: pdfBlob.blob_base64 },
+  });
+  assert.deepEqual(promptFrames[1].params.prompt, [
+    { type: 'text', text: 'analyze video' },
+    { type: 'resource', resource: { uri: mp4Blob.uri, mimeType: 'video/mp4', blob: mp4Blob.blob_base64 } },
+  ]);
 });

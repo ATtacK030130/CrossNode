@@ -1,133 +1,149 @@
+<h1 align="center">Crossnode</h1>
+
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/"><img src="assets/readme-hero.svg" width="100%" alt="Crossnode 官网 · 六张成员档案卡依次展开" /></a>
+  <strong>两台机器，一个项目。</strong><br />
+  Agent 跑在哪台机器，和代码在哪台机器，从此无关。<br />
+  <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode · Pi</sub>
 </p>
 
 <p align="center">
-  <strong>本机与远端 Agent 的编程工作台</strong><br />
-  <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode</sub>
-</p>
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#tour"><img src="assets/demo-zh.svg" width="118" height="42" alt="体验工作台，打开 42 秒交互演示" /></a>&nbsp;
-  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="assets/download-zh.svg" width="108" height="42" alt="下载 Crossnode 最新版" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#tour"><img src="assets/demo-zh.svg" width="118" height="42" alt="体验 42 秒交互式工作台演示" /></a>&nbsp;
+  <a href="https://github.com/ATtacK030130/CrossNode/releases/latest"><img src="assets/download-zh.svg" width="108" height="42" alt="下载最新版 Crossnode" /></a>
 </p>
 
 <div align="center">
 
-[**English**](../README.md) · [官网](https://attack030130.github.io/CrossNode/) · [快速开始](#快速开始) · [档案卡](https://attack030130.github.io/CrossNode/#cards)
+[**English**](../README.md) · [交互式官网](https://attack030130.github.io/CrossNode/?lang=zh) · [三种跨节点方式](#三种跨节点协作方式) · [成员档案卡](#成员档案卡与-agent-接入) · [快速开始](#快速开始)
 
 </div>
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#tour"><picture>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-zh-dark.webp" />
+    <img src="assets/hero-zh-light.webp" width="100%" alt="Crossnode 首屏：六张 3D 成员档案卡分列本机 win-local 与远端 linux-us 两翼，通过 MCP 汇聚到同一个执行节点工作区。" />
+  </picture></a><br />
+  <sub>柿色 = 本机节点（<code>win-local</code>）· 紫色 = 远端 SSH 节点（<code>linux-us</code>）· 通过 MCP 共同操作同一份项目工作区。</sub>
+</p>
+
+## 在一张工作台里打通本机与远端节点
+
+现有多 Agent 工具大多困在单机里。Crossnode 把 **Agent 运行在哪台机器** 和 **代码、命令、预览服务在哪台机器执行** 彻底解耦——你可以让远端 Linux 服务器上的 Claude Code 和本机 Windows 上的 Codex / Antigravity 并排工作，在同一个窗口里改同一个项目。
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#tour"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/tour-zh-dark.webp" />
-    <img src="assets/tour-zh-light.webp" width="100%" alt="在预览中选中富士山插画，让 Claude 加上湖面倒影，再切换到夜景。点击进入工作台演示。" />
-  </picture></a>
-</p>
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#tour"><strong>打开 42 秒交互演示 ↗</strong></a><br />
-  <sub>在浏览器里试用示例项目，无需安装或登录。</sub>
-</p>
-
-## 一起做一页旅行手记
-
-用任务浏览器选中富士山，插画的引用就会出现在输入框里。给 Claude 补一句「让船动起来」，再在另一个窗格里请 Codex 保存读者的日夜主题偏好。
-
-[打开 Swarm 讨论板](https://attack030130.github.io/CrossNode/?scene=swarm#tour)，点一位成员就能看到它的分支和测试结果。Codex 在 `wt/sunset` 做主题，DeepSeek 在 `wt/layout` 检查窄屏布局。两边共 21 项测试通过后，Claude 把两个分支交给你审阅。
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?scene=swarm#tour"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-zh-dark.webp" />
-    <img src="assets/swarm-zh-light.webp" width="100%" alt="Codex 完成 12 项主题测试，DeepSeek 完成 9 项布局检查，Claude 汇总两个分支。" />
-  </picture></a>
+    <img src="assets/tour-zh-light.webp" width="100%" alt="Crossnode 交互工作台演示：顶部常驻跨节点 MCP 路由条连接 linux-us 上的 Claude 与 win-local 上的 Codex，右侧实时预览富士山旅行手记。" />
+  </picture></a><br />
+  <sub><a href="https://attack030130.github.io/CrossNode/?lang=zh#tour"><strong>打开 42 秒交互式官网演示 ↗</strong></a> · 点击路由条中间的项目芯片，可在 <code>win-local</code> 与 <code>linux-us</code> 之间实时切换项目执行节点。</sub>
 </p>
 
 <details>
-<summary><strong>在分屏里查看上下文、修改排队消息</strong></summary>
+<summary><strong>分屏对话与跨节点 Swarm 并行协作</strong></summary>
 
-[打开示例分屏](https://attack030130.github.io/CrossNode/?scene=split#tour)，对照 Claude 的封面改动与 Codex 的主题测试。工作台最多可以同时显示四个对话窗格。
+在[分屏视图](https://attack030130.github.io/CrossNode/?lang=zh&scene=split#tour)中并排对照不同节点上的 Agent 进度（桌面端最多 4 窗格），或在 [Swarm 讨论板](https://attack030130.github.io/CrossNode/?lang=zh&scene=swarm#tour)里混合调度本机与多台远端节点的异构 Agent，共享目录或分配独立 Git Worktree 各自验证后合入。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?scene=split#tour"><picture>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh&amp;scene=split#tour"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/split-zh-dark.webp" />
-    <img src="assets/split-zh-light.webp" width="100%" alt="左侧 Claude 画封面，右侧 Codex 保存主题选择。展开底栏可查看上下文占用、缓存命中率和输出速度。" />
+    <img src="assets/split-zh-light.webp" width="100%" alt="分屏对话：左侧 linux-us 上的 Claude 与右侧 win-local 上的 Codex 并排协作同一份 field-notes 工作区。" />
   </picture></a>
 </p>
 
-| 想做什么 | 操作 |
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh&amp;scene=swarm#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/swarm-zh-dark.webp" />
+    <img src="assets/swarm-zh-light.webp" width="100%" alt="跨节点 Swarm 讨论板：展示分布在 win-local 与 linux-us 的成员在独立 Git Worktree 中并行开发与测试回执。" />
+  </picture></a>
+</p>
+
+| 想做什么 | 怎么操作 |
 | --- | --- |
-| 让 Claude 先画完，再补一条夜景测试 | 输入要求后按 **Enter** 排队。输入框为空时，按 **↑** 编辑最近一条待发消息。 |
-| 让 Claude 现在就加上倒影 | 按 **Alt+Enter** 插话。当前任务无法接收时，补充要求会排到队首。 |
-| 查看上下文占用 | 看底栏圆环，点开查看缓存命中率、输出速度和可用额度。输入 `/context` 查看消息、工具和记忆各占多少空间。 |
-| 引用项目素材 | 点输入框旁的「＋」选择文件夹。在 Windows 桌面版中也可把文件夹拖进对话。 |
+| 当前轮结束后继续下一条要求 | Agent 运行时按 **Enter** 排队。输入框为空时按 **↑** 可修改末条待发消息。 |
+| 在当前轮中途补充要求或附件 | 按 **Alt+Enter** 发送文本、图片、音频、PDF、视频或任意文件（Agent 支持原生插话时中途送达，否则排到下一轮）。 |
+| 查看剩余上下文与额度 | 状态环实时展示上下文占比，点开看缓存命中、输出速度与额度；输入 `/context` 看拆解。 |
+| 引用文件夹或页面元素 | 直接在任务浏览器拾取页面元素，或点输入框 **+ → 添加文件夹**（Windows 支持拖入）。 |
 
 </details>
 
-## 认识你的搭档
+## 三种跨节点协作方式
 
-点一张卡，直接打开这位成员的档案。在[官网卡册](https://attack030130.github.io/CrossNode/#cards)上下滚动可以换人，点卡面翻到背面，放大后也能用 **←** 和 **→** 浏览。
+在 **设置 → 节点** 填写 SSH 主机信息、核对主机指纹并批准计划，Crossnode 会自动初始化或复用远端组件（CNS），无需手动跑安装命令。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#card-claude"><img width="32%" src="assets/card-claude.webp" alt="Claude · 银杏" /></a>
-  <a href="https://attack030130.github.io/CrossNode/#card-codex"><img width="32%" src="assets/card-codex.webp" alt="Codex · 星盘" /></a>
-  <a href="https://attack030130.github.io/CrossNode/#card-deepseek"><img width="32%" src="assets/card-deepseek.webp" alt="DeepSeek · 声呐" /></a><br />
-  <a href="https://attack030130.github.io/CrossNode/#card-antigravity"><img width="32%" src="assets/card-antigravity.webp" alt="Antigravity · 元素" /></a>
-  <a href="https://attack030130.github.io/CrossNode/#card-minimax"><img width="32%" src="assets/card-minimax.webp" alt="MiniMax · 声纹" /></a>
-  <a href="https://attack030130.github.io/CrossNode/#card-grok"><img width="32%" src="assets/card-grok.webp" alt="Grok · 轨道" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#capabilities"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/topology-zh-dark.webp" />
+    <img src="assets/topology-zh-light.webp" width="100%" alt="Crossnode 三种跨节点拓扑：本机 Agent 操作远端项目、远端 Agent 反向操作本机项目、跨节点 Swarm 并行协作。" />
+  </picture></a>
 </p>
 
-试试 [Antigravity 的元素卡](https://attack030130.github.io/CrossNode/#card-antigravity)。把卡下方的氖换成碳，编号和徽章会跟着变。翻到背面，还能在元素周期表里找到它。
+| 跨节点方式 | Agent 运行位置 | 文件与命令执行位置 | 典型场景 |
+| :--- | :--- | :--- | :--- |
+| **本机 → 远端** | 本机电脑（`win-local`） | 远端 SSH 主机（`linux-us`） | 代码、Linux 依赖、GPU 与开发服务留在服务器，端口自动转发回本机任务浏览器预览 |
+| **远端 → 本机** | 远端 SSH 主机（`linux-us`） | 本机电脑（`win-local`） | 直接调用已登录在远端服务器上的 Claude / Codex，通过 Crossnode MCP 反向编辑你本机项目 |
+| **跨节点 Swarm** | 本机 + 多台远端 SSH 主机混编 | 共享目录或独立 Git Worktree | 多台机器上的异构 Agent 围绕同一仓库分工开发、跑测并统一审阅合入 |
 
 <details>
-<summary><strong>对比七种 Agent 的接入方式和能力</strong></summary>
+<summary><strong>SSH 终端与自动端口转发到本机任务浏览器</strong></summary>
 
-Crossnode 支持七种编程 Agent，六位有专属档案卡，ZCode 使用品牌标志。工作台会根据任务状态播放角色动作，也支持导入自定义动画包。各家的 CLI 和账号需单独配置。
+[打开 SSH 终端演示](https://attack030130.github.io/CrossNode/?lang=zh&scene=ssh#tour)，点击远端输出里的 `http://localhost:5173/`，Crossnode 自动建立端口转发并在本机任务浏览器打开实时预览（`linux-us:5173 → 本机任务浏览器`）。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#cards"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/members-dark.webp" />
-    <img src="assets/members-light.webp" width="100%" alt="六位成员从敲键盘切换到庆祝动作，ZCode 显示品牌标志。" />
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh&amp;scene=ssh#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tunnel-zh-dark.webp" />
+    <img src="assets/tunnel-zh-light.webp" width="100%" alt="从 linux-us:5173 通过 SSH 端口转发到本机任务浏览器的富士山实时预览画面。" />
   </picture></a>
 </p>
-
-| Agent | 原生适配器 | 核心能力 |
-| :--- | :--- | :--- |
-| **Claude Code** | `claude` · Native CLI / SDK | 原生权限模式、推理强度与输出风格控制、会话分叉与中断恢复 |
-| **Codex** | `codex` · App Server | 多档推理深度、并行只读任务、实时额度监控 |
-| **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
-| **Antigravity** | `antigravity` · ACP Bridge | 模型目录与额度同步、原生引导控制与子代理兼容 |
-| **MiniMax Code** | `minimax` · ACP (`mcode`) | 原生插话与 `/compact`、声纹签名账号卡、`~/.minimax` Skill/MCP 导入 |
-| **Grok** | `grok` · ACP | 读取模型与账号、调节推理强度、查看额度和压缩会话 |
-| **ZCode** | `zcode` · App Server | 支持 BigModel 与 Z.AI Coding Plan、自带 API Key、切换模型与思考强度 |
 
 </details>
 
-## 在远端运行，在本机预览
+## 看清每一行改动，一键安全回滚
 
-[打开 SSH 终端示例](https://attack030130.github.io/CrossNode/?scene=ssh#tour)，点输出里的 `http://localhost:5173/`。工作台会转发远端端口，右侧任务浏览器随即打开旅行手记。代码、依赖和开发服务都可以留在服务器上。
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?scene=ssh#tour"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/tunnel-zh-dark.webp" />
-    <img src="assets/tunnel-zh-light.webp" width="100%" alt="点击 SSH 终端里的开发服务地址，在任务浏览器里查看转发后的富士山旅行手记。" />
-  </picture></a>
-</p>
-
-本机 Agent 可以通过 MCP 操作远端项目。多人并行时，可以共享目录，也可以给成员分配独立的 Git 工作树。[对比本机、SSH 与 Swarm 的工作方式](https://attack030130.github.io/CrossNode/#compare)。
-
-## 改一次日落时间，再撤销
-
-[试着改一行代码](https://attack030130.github.io/CrossNode/#safety)，让手记从 18:00 开始显示夜景。先看差异，再应用改动，然后撤销。网页演示只操作示例数据。
-
-在桌面工作台中，可以按操作编号追溯文件改动。撤销前，Crossnode 会核对文件哈希，保护你之后手动编辑的内容。
+每一次文件写入都附带操作编号（operation ID），执行回滚前会先校验文件哈希，避免误覆盖你之后手动修改的内容。[在线体验交互式 diff 与撤销 ↗](https://attack030130.github.io/CrossNode/?lang=zh#safety)
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/#safety"><picture>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#safety"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/undo-zh-dark.webp" />
-    <img src="assets/undo-zh-light.webp" width="100%" alt="应用 src/useSunset.ts 的一行修改，画面变成月夜。撤销后恢复日落。" />
+    <img src="assets/undo-zh-light.webp" width="100%" alt="审阅 src/useSunset.ts 的修改差异，应用后可通过带哈希校验的 changes_restore 一键恢复。" />
   </picture></a>
 </p>
+
+## 成员档案卡与 Agent 接入
+
+点击下方任意卡片即可进入[交互式 3D 卡册](https://attack030130.github.io/CrossNode/?lang=zh#cards)翻看背面档案——角色立绘会随任务阶段实时切换动作，也支持导入自定义动画包。
+
+> **说明**：目前 6 位成员已有原创动态档案卡与角色状态动画；**ZCode** 与 **Pi** 的角色状态暂未制作完成，当前先使用原生品牌标识。
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-claude"><img width="32%" src="assets/card-claude.webp" alt="Claude · 银杏" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-codex"><img width="32%" src="assets/card-codex.webp" alt="Codex · 星盘" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-deepseek"><img width="32%" src="assets/card-deepseek.webp" alt="DeepSeek · 声呐" /></a><br />
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-antigravity"><img width="32%" src="assets/card-antigravity.webp" alt="Antigravity · 元素" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-minimax"><img width="32%" src="assets/card-minimax.webp" alt="MiniMax · 声纹" /></a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#card-grok"><img width="32%" src="assets/card-grok.webp" alt="Grok · 轨道" /></a>
+</p>
+
+<details>
+<summary><strong>对比八种 Agent 的接入方式和能力</strong></summary>
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh#cards"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/members-dark.webp" />
+    <img src="assets/members-light.webp" width="100%" alt="六位成员原创动态立绘与 ZCode 品牌标识展示。" />
+  </picture></a>
+</p>
+
+| Agent | 原生适配器 | 角色状态 | 核心能力 |
+| :--- | :--- | :---: | :--- |
+| **Claude Code** | `claude` · Native CLI / SDK | 原创动态卡 | 原生权限模式、推理强度与输出风格控制、会话分叉与中断恢复 |
+| **Codex** | `codex` · App Server | 原创动态卡 | 多档推理深度、并行只读任务、实时额度监控 |
+| **DeepSeek Harness** | `dsh` · Harness CLI | 原创动态卡 | Off / Low / High / Max 四档思考强度、完整 MCP 与浏览器工作区恢复 |
+| **Antigravity** | `antigravity` · ACP Bridge | 原创动态卡 | 模型目录与额度同步、原生多模态插话（`image` / `audio` / `embeddedContext`）与子代理兼容 |
+| **MiniMax Code** | `minimax` · ACP (`mcode`) | 原创动态卡 | 原生插话与 `/compact`、声纹签名账号卡、`~/.minimax` Skill/MCP 导入 |
+| **Grok** | `grok` · ACP | 原创动态卡 | 读取模型与账号、调节推理强度、查看额度和压缩会话 |
+| **ZCode** | `zcode` · App Server | 原生标识 *（待补）* | 支持 BigModel 与 Z.AI Coding Plan、自带 API Key、切换模型与思考强度 |
+| **Pi** | `pi` · Native CLI | 原生标识 *（待补）* | 原生会话执行、模型目录发现、上下文与面板数据接入 |
+
+</details>
 
 <details>
 <summary><strong>工作台偏好、记忆与工具</strong></summary>
@@ -160,37 +176,37 @@ npm run build:desktop
 .\Start-Crossnode.vbs
 ```
 
-**环境依赖**
+**环境要求**
 
-| 依赖项 | 用途 |
+| 依赖 | 用途 |
 | :--- | :--- |
 | **Windows**、Git、**Node.js 24.x**（`>=24 <25`）与 npm | 源码拉取与应用运行时 |
-| **Rust MSVC 工具链** 与 Cargo（Rust edition 2024） | 原生辅助程序与 Tauri 2 桌面壳 |
-| **Visual Studio Build Tools**（使用 C++ 的桌面开发 + Windows SDK） | Windows 原生编译 |
-| **Microsoft Edge WebView2 Runtime** 与 **Microsoft Edge** | 桌面宿主、实时任务浏览器与浏览器测试 |
-| OpenSSH（可选） | 连接 SSH 远端执行节点 |
+| **Rust MSVC 工具链**与 Cargo（Rust edition 2024） | 原生辅助程序与 Tauri 2 桌面壳 |
+| **Visual Studio Build Tools**（Desktop C++ &amp; Windows SDK） | Windows 原生编译 |
+| **Microsoft Edge WebView2 Runtime** 与 **Microsoft Edge** | 桌面壳、实时任务浏览器与浏览器测试 |
+| OpenSSH（可选） | SSH 远端执行节点 |
 | FFmpeg + FFprobe（可选） | 本地媒体处理与自定义角色动画包 |
 
-**在系统浏览器里打开工作台**
+**在浏览器中打开工作台**
 
 ```powershell
 npm run workbench
 ```
 
-`npm run workbench` 会在 `127.0.0.1` 启动本地工作台并自动打开默认浏览器。
+`npm run workbench` 会在 `127.0.0.1` 启动本地工作台并打开默认浏览器。
 
 </details>
 
-## 配置你的第一个项目
+## 配置第一个项目
 
-1. **打开项目。** 选择本机目录，或在「执行节点」添加 SSH 主机，核对指纹后选择远端目录。
-2. **连接一位成员。** 在运行 Agent 的机器上配置对应的 CLI 和账号，回到工作台选择模型。
-3. **开始对话。** 选择权限模式，试着发一句「我该怎么在本地预览这个项目？」。在同一个窗口里查看回复、文件改动和终端输出。
+1. **打开项目。** 选择本地文件夹或添加 SSH 节点，核对主机指纹后选择远端工作目录。
+2. **连接 Agent。** 在实际运行 Agent 的机器上配好对应 CLI 和账号，然后在 Crossnode 中选择模型。
+3. **开始对话。** 选好权限模式，试试问一句“这个项目如何在本地预览？”，在同一窗口查看回复、文件差异与终端输出。
 
 <details>
-<summary><strong>CLI、SSH 代理和数据存储位置</strong></summary>
+<summary><strong>Agent CLI、SSH 代理与数据存储</strong></summary>
 
-支持的命令有 `claude`、`codex`、`dsh`、`agy`、`mcode`、 `grok` 和 `zcode`。
+支持的 CLI 命令有 `claude`、`codex`、`dsh`、`agy`、`mcode`、`grok`、`zcode` 和 `pi`。
 
 **可选 SSH HTTP 代理路由** — 如需通过代理连接指定 SSH 主机，可在 `.crossnode/ssh-http-proxies.json` 中配置 `"host:port"` 映射（如 `{"203.0.113.20:22":"http://127.0.0.1:8080"}`）。未列出的目标默认直连。已映射的目标保留原始主机指纹，只通过配置的代理连接。
 
@@ -259,6 +275,6 @@ Crossnode 源代码及其内置的原创角色插画、状态动画与人物档�
 第三方依赖沿用其原有开源协议，详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。文中提及的产品与公司名称仅用于标示集成能力，不代表官方背书。
 
 <p align="center">
-  <a href="https://attack030130.github.io/CrossNode/"><img src="assets/logo.svg" width="36" height="36" alt="Crossnode" /></a><br />
-  <a href="https://attack030130.github.io/CrossNode/">访问官网</a> · <a href="https://attack030130.github.io/CrossNode/#faq">常见问题</a> · <a href="https://github.com/ATtacK030130/CrossNode/releases/latest">下载最新版</a>
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh"><img src="assets/logo.svg" width="36" height="36" alt="Crossnode" /></a><br />
+  <a href="https://attack030130.github.io/CrossNode/?lang=zh">访问官网</a> · <a href="https://attack030130.github.io/CrossNode/?lang=zh#faq">常见问题</a> · <a href="https://github.com/ATtacK030130/CrossNode/releases/latest">下载最新版</a>
 </p>

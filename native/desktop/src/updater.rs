@@ -1,12 +1,10 @@
 use crate::HostProcess;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Write},
-    process::ChildStdin,
+    io::Write,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::Duration,
 };
@@ -15,87 +13,11 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 const REPO: &str = "ATtacK030130/CrossNode";
 const ENDPOINT: &str =
     "https://github.com/ATtacK030130/CrossNode/releases/latest/download/latest.json";
-const MAX_FRAME: usize = 8 * 1024 * 1024;
-
-/// The inherited pipe to the owned Host. It carries update control and `shutdown`.
-#[derive(Clone)]
-pub struct HostInput {
-    queue: mpsc::Sender<Vec<u8>>,
-}
-impl HostInput {
-    pub fn new(mut input: ChildStdin) -> Self {
-        // A writer thread keeps a stalled Host from blocking window and command threads.
-        let (queue, receiver) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            while let Ok(bytes) = receiver.recv() {
-                if input.write_all(&bytes).and_then(|_| input.flush()).is_err() {
-                    break;
-                }
-            }
-        });
-        Self { queue }
-    }
-    fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
-        self.queue.send(bytes).map_err(|_| "HOST_PIPE_CLOSED".into())
-    }
-    pub fn write(&self, value: Value) -> Result<(), String> {
-        let mut bytes = value.to_string().into_bytes();
-        bytes.push(b'\n');
-        self.send(bytes)
-    }
-    pub fn shutdown(&self) {
-        let _ = self.send(b"shutdown\n".to_vec());
-    }
-}
-fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
-    let mut frame = Vec::new();
-    loop {
-        let bytes = reader.fill_buf()?;
-        if bytes.is_empty() {
-            return if frame.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "Host output ended inside a frame",
-                ))
-            };
-        }
-        let length = bytes
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|i| i + 1)
-            .unwrap_or(bytes.len());
-        if frame.len() + length > MAX_FRAME {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Host output exceeds frame limit",
-            ));
-        }
-        let finished = bytes[length - 1] == b'\n';
-        frame.extend_from_slice(&bytes[..length]);
-        reader.consume(length);
-        if finished {
-            return Ok(Some(frame));
-        }
-    }
-}
-/// Drains Host output for its whole life so the pipe never fills, and routes
-/// update replies. When the output ends the Host is gone, so the shell exits.
-pub fn watch_host_output(app: tauri::AppHandle, mut reader: impl BufRead + Send + 'static) {
-    std::thread::spawn(move || {
-        while let Ok(Some(frame)) = read_frame(&mut reader) {
-            if let Ok(message) = serde_json::from_slice::<Value>(&frame) {
-                if message["native_update"] == 1 && message["type"] == "response" {
-                    response(&app, message);
-                }
-            }
-        }
-        if !suppress_exit(&app) {
-            app.exit(0);
-        }
-    });
-}
+pub use crate::native_browser_pipe::HostInput;
+#[cfg(test)]
+use crate::native_browser_pipe::{read_frame, MAX_FRAME};
+#[cfg(test)]
+use std::io;
 pub struct Updates {
     origin: String,
     host: Arc<HostProcess>,
@@ -670,8 +592,7 @@ mod tests {
     }
     #[test]
     fn host_input_sends_line_frames_and_reports_a_closed_pipe() {
-        let (queue, receiver) = mpsc::channel();
-        let input = HostInput { queue };
+        let (input, receiver) = HostInput::test_queue();
         input.write(json!({"native_update":1})).unwrap();
         input.shutdown();
         assert_eq!(receiver.recv().unwrap(), b"{\"native_update\":1}\n");

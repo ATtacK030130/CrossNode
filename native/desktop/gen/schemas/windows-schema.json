@@ -189,16 +189,34 @@
           "markdownDescription": "Enables the close_browser_viewer command without any pre-configured scope."
         },
         {
+          "description": "Enables the focus_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-focus-browser-view",
+          "markdownDescription": "Enables the focus_browser_view command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_browser_dock command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-browser-dock",
           "markdownDescription": "Enables the get_browser_dock command without any pre-configured scope."
         },
         {
+          "description": "Enables the release_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-release-browser-view",
+          "markdownDescription": "Enables the release_browser_view command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_browser_dock command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-browser-dock",
           "markdownDescription": "Enables the set_browser_dock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-browser-view",
+          "markdownDescription": "Enables the set_browser_view command without any pre-configured scope."
         },
         {
           "description": "Enables the startup_phase command without any pre-configured scope.",
@@ -255,16 +273,34 @@
           "markdownDescription": "Denies the close_browser_viewer command without any pre-configured scope."
         },
         {
+          "description": "Denies the focus_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-focus-browser-view",
+          "markdownDescription": "Denies the focus_browser_view command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_browser_dock command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-browser-dock",
           "markdownDescription": "Denies the get_browser_dock command without any pre-configured scope."
         },
         {
+          "description": "Denies the release_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-release-browser-view",
+          "markdownDescription": "Denies the release_browser_view command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_browser_dock command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-browser-dock",
           "markdownDescription": "Denies the set_browser_dock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_browser_view command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-browser-view",
+          "markdownDescription": "Denies the set_browser_view command without any pre-configured scope."
         },
         {
           "description": "Denies the startup_phase command without any pre-configured scope.",

@@ -1,4 +1,5 @@
 import { useMemo, useState, type RefObject } from 'react';
+import type { UserInputRecord } from '../../contracts/src/user-input.ts';
 import { opT, t as tr, useLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
 import { clock } from './lib-format.ts';
@@ -79,15 +80,21 @@ function SessionStep({ sessionId, provider }: { sessionId: string; provider: str
   return <span ref={root as unknown as RefObject<HTMLSpanElement>}>{label}</span>;
 }
 
-export function CallEntry({ call, unread, busy, onOpen, onStop }: {
+export function CallEntry({ call, unread, busy, pendingQuestion, pendingApproval, onOpen, onStop }: {
   call: CallRun;
   unread: boolean;
   busy: boolean;
+  pendingQuestion?: UserInputRecord | null;
+  pendingApproval?: boolean;
   onOpen: (call: CallRun) => void;
   onStop: (call: CallRun) => void;
 }) {
   useLocale();
   const running = isActiveCall(call);
+  const waitingInput = Boolean(pendingQuestion || (running && call.session?.runtime?.waiting_for_input));
+  const waitingApproval = Boolean(pendingApproval || (running && call.session?.runtime?.waiting_for_approval));
+  const waiting = waitingInput || waitingApproval;
+  const firstQuestion = pendingQuestion?.questions[0]?.question || pendingQuestion?.questions[0]?.header || pendingQuestion?.elicitation?.message || '';
   const state = running ? 'running' : call.status === 'succeeded' ? 'done' : call.status === 'cancelled' ? 'stopped' : 'failed';
   const outcome = state === 'stopped' ? tr('已停止', 'Stopped')
     : state === 'failed' ? (call.status === 'unknown' ? tr('结果未确认', 'Unconfirmed') : tr('失败', 'Failed'))
@@ -98,11 +105,13 @@ export function CallEntry({ call, unread, busy, onOpen, onStop }: {
         : '';
   const sync = state !== 'done' ? null : call.synced_to_turn_id ? tr('已带入', 'Shared') : call.included ? tr('下一轮带入', 'Next turn') : tr('不带入', 'Not shared');
   return (
-    <div className="call-entry" data-call-id={call.id} data-state={state}>
+    <div className="call-entry" data-call-id={call.id} data-state={state} data-waiting={waiting ? '1' : undefined}>
       <button
         type="button"
         className="call-entry-open"
-        aria-label={tr('查看协作：', 'Open collaborator: ') + call.agent_name + (unread ? tr('（未查看）', ' (unread)') : '')}
+        aria-label={tr('查看协作：', 'Open collaborator: ') + call.agent_name
+          + (waitingInput ? tr('（等待回答）', ' (needs answer)') : waitingApproval ? tr('（等待审批）', ' (needs approval)') : '')
+          + (unread ? tr('（未查看）', ' (unread)') : '')}
         onClick={() => onOpen(call)}
       >
         <Avatar seedId={call.agent_profile_id} provider={call.provider} size={28} surface="board" label={call.agent_name}
@@ -111,15 +120,27 @@ export function CallEntry({ call, unread, busy, onOpen, onStop }: {
           <span className="call-entry-head">
             <b>{call.agent_name}</b>
             <span className="call-entry-meta">
-              {outcome}
-              {outcome && call.timing?.accepted_at ? ' · ' : null}
+              {waitingInput ? tr('等待回答', 'Waiting for answer') : waitingApproval ? tr('等待审批', 'Waiting for approval') : outcome}
+              {(waiting || outcome) && call.timing?.accepted_at ? ' · ' : null}
               {call.timing?.accepted_at ? <ReplyTiming timing={{ ...call.timing, status: call.status }} /> : null}
               {sync ? <span className="call-entry-sync"> · {sync}</span> : null}
             </span>
-            {unread ? <i className="call-entry-dot" data-tone={state === 'done' ? 'ok' : 'bad'} title={tr('未查看', 'Unread')} /> : null}
+            {waiting ? (
+              <i className="call-entry-dot" data-tone="warn" title={waitingInput ? tr('等待回答', 'Waiting for answer') : tr('等待审批', 'Waiting for approval')} />
+            ) : unread ? <i className="call-entry-dot" data-tone={state === 'done' ? 'ok' : 'bad'} title={tr('未查看', 'Unread')} /> : null}
           </span>
           <span className="call-entry-line">
-            {running ? (
+            {waitingInput ? (
+              <>
+                <i className="call-entry-pulse" data-tone="warn" aria-hidden="true" />
+                <span>{firstQuestion ? tr('等待你回答：{0}', 'Waiting for your answer: {0}', { 0: firstQuestion }) : tr('协作者提出问题，点击打开面板回答', 'Waiting for your answer — open to reply')}</span>
+              </>
+            ) : waitingApproval ? (
+              <>
+                <i className="call-entry-pulse" data-tone="warn" aria-hidden="true" />
+                <span>{tr('有外部写入等待审批，点击查看', 'External write approval required — open to review')}</span>
+              </>
+            ) : running ? (
               <>
                 <i className="call-entry-pulse" aria-hidden="true" />
                 {call.session ? <SessionStep sessionId={call.session.id} provider={call.provider} /> : opT('正在启动…', 'Starting…')}
@@ -127,7 +148,9 @@ export function CallEntry({ call, unread, busy, onOpen, onStop }: {
             ) : line}
           </span>
         </span>
-        <span className="call-entry-more" aria-hidden="true">{tr('查看', 'Open')} ›</span>
+        <span className="call-entry-more" aria-hidden="true">
+          {waitingInput ? tr('去回答', 'Answer') : waitingApproval ? tr('去审批', 'Review') : tr('查看', 'Open')} ›
+        </span>
       </button>
       {running ? (
         <button type="button" className="call-entry-stop" disabled={busy || call.status === 'cancelling'} onClick={() => onStop(call)}>

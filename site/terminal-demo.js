@@ -15,7 +15,7 @@ const reset = '\x1b[0m',
   gold = '\x1b[93m';
 const prompt = (remote) =>
   remote
-    ? dim + 'dev@studio ' + cyan + '~/field-notes ' + gold + '$ ' + reset
+    ? dim + 'dev@linux-us ' + cyan + '~/field-notes ' + gold + '$ ' + reset
     : 'PS ' + cyan + 'D:\\field-notes' + reset + '> ';
 
 // ANSI output is a deterministic fixture. xterm never receives an input handler,
@@ -26,7 +26,7 @@ function output({ remote, at, blank }) {
   if (blank) return user;
   if (s < 30.25) return 'PowerShell 7\r\n\r\n' + user;
   const lines = [
-    remote ? dim + 'Connected to studio · bash' + reset : 'PowerShell 7',
+    remote ? dim + 'Connected to linux-us · Ubuntu · bash' + reset : 'PowerShell 7 · win-local',
     '',
     user + 'npm test',
     '',
@@ -254,15 +254,17 @@ export function Terminal({ remote, toggle, preview, at, attach }) {
     >
       <header className="terminal-toolbar">
         <div className="seg" role="group" aria-label={t('终端运行位置', 'Terminal machine')}>
-          <button aria-pressed={!remote} onClick={() => toggle(false)}>
-            {t('本机', 'Local')}
+          <button aria-pressed={!remote} data-node="win-local" onClick={() => toggle(false)}>
+            <span className="node-dot" />
+            win-local
           </button>
-          <button aria-pressed={remote} onClick={() => toggle(true)}>
-            SSH · studio
+          <button aria-pressed={remote} data-node="linux-us" onClick={() => toggle(true)}>
+            <span className="node-dot" />
+            SSH · linux-us
           </button>
         </div>
         <span className="terminal-machine-detail">
-          {remote ? 'dev · bash' : 'dev · PowerShell'}
+          {remote ? 'dev@linux-us · bash' : 'win-local · PowerShell'}
         </span>
       </header>
       <Sessions key={String(remote)} {...{ remote, at, preview, attach }} />

@@ -36,6 +36,7 @@ export class TerminalPreviews {
     terminal_id: string;
     id: string;
     url: string;
+    native_view?: boolean;
   }) {
     if (this.closing) fail('BUSY', 'Terminal preview service is closing.');
     // Register before the first await, so closing a chat cannot miss a pending lookup.
@@ -162,7 +163,7 @@ export class TerminalPreviews {
         return await this.backend.taskBrowsers.open(
           host,
           p.target,
-          { id: p.id, url: target.href },
+          { id: p.id, url: target.href, ...(p.native_view && !provenance.forwarded ? { native_view: true } : {}) },
           () => {
             assertOpen();
             if (activeForward && this.forwards.get(activeForward.key) !== activeForward.entry)

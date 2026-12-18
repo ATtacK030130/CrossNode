@@ -425,6 +425,191 @@ test('Calls and Side Questions skip unprobed MCPs and honor host conversation ex
   assert.equal(sqSession2.extensions?.changes, null, 'host extension_ids respected; unprobed-mcp not selected or skipped');
 });
 
+async function projectExtensions(t: TestContext) {
+  const f = await setup(t);
+  const skill = await f.call('extensions.create', {
+    id: 'apple-design',
+    kind: 'skill',
+    metadata: { name: 'apple-design', description: 'Fixture instructions', version: '1' },
+    files: [{ path: 'SKILL.md', encoding: 'utf8', content: '# apple-design' }],
+  });
+  const mcp = await f.call('extensions.create', {
+    id: 'independent-mcp',
+    kind: 'mcp',
+    name: 'Independent MCP',
+    node_id: 'local',
+    trust: 'owner_trusted',
+    allowed_tools: ['increment'],
+    transport: {
+      type: 'stdio',
+      command: process.execPath,
+      args: [path.resolve('tests/fixtures/extension-mcp-server.mjs')],
+      cwd: f.directory,
+    },
+  });
+  await f.call('extensions.probe', { id: mcp.definition.id });
+  const binding = await f.call('extension_bindings.create', {
+    id: 'project-tools',
+    scope: { type: 'project', target_id: f.fixture.config.workspace.id },
+    allow: [skill.definition.id, mcp.definition.id],
+  });
+
+  return { ...f, skill, mcp, binding };
+}
+
+test('queued MCP revocation survives a second stop and the queue authorization check', async t => {
+  const f = await projectExtensions(t);
+  let ready!: () => void, release!: () => void;
+  const preparing = new Promise<void>(resolve => { ready = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.backend.sessions.prepareNode = async () => {
+    ready();
+    await gate;
+  };
+  try {
+    const { turn } = await f.call('conversations.send', {
+      conversation_id: f.chat.id, id: 'queued-turn', expected_revision: f.chat.revision,
+      text: 'queued', idempotency_key: 'queued-turn', settings: { authorization: { modes: ['read', 'execute'] } },
+    });
+    await preparing;
+    const id = turn.session_id;
+    await f.call('extensions.archive', { id: f.mcp.definition.id, expected_revision: f.mcp.revision });
+    assert.equal(f.backend.sessions.live.get(id)?.stop_reason, 'permission_changed');
+    await f.backend.sessions.cancel(id);
+    assert.equal(f.backend.sessions.live.get(id)?.stop_reason, 'permission_changed');
+    // Leave preparation pending through an authorization check against the revoked grant.
+    await delay(1100);
+    assert.equal(f.backend.sessions.live.get(id)?.stop_reason, 'permission_changed');
+    release();
+    const session = await f.finished(id);
+    assert.equal(session.status, 'cancelled');
+    assert.equal(session.result.stop_reason, 'permission_changed');
+    assert.equal(session.result.error.code, 'EXTENSION_REVOKED');
+    const saved = f.backend.db.prepare('SELECT error_json FROM conversation_turns WHERE id=?').get(id);
+    assert.equal(JSON.parse(String(saved?.error_json)).code, 'EXTENSION_REVOKED');
+    assert.equal(session.native_session_id, null);
+  } finally {
+    release();
+  }
+});
+
+async function startProjectTurn(t: TestContext) {
+  const f = await projectExtensions(t);
+  const { mcp } = f;
+  const gate = path.join(f.directory, 'turn.gate');
+  const conversation_id = f.chat.id;
+  const { turn } = await f.call('conversations.send', {
+    conversation_id,
+    id: 'project-turn',
+    expected_revision: f.chat.revision,
+    text: `hold GATE:${gate}`,
+    idempotency_key: 'project-turn',
+    settings: { authorization: { modes: ['read', 'execute'] } },
+  });
+  const session = await until(
+    () => f.call('sessions.get', { session_id: turn.session_id }),
+    (current) => current.status === 'running' && Boolean(current.native_session_id),
+    'project turn started',
+  );
+  const token = await fs.readFile(path.join(f.fixture.state, 'capabilities', session.grant_id + '.token'), 'utf8');
+  const invoke = async (tool: string, args: Record<string, unknown> = {}) => {
+    const result = await f.host.invoke(token.trim(), { protocol_version: '0.1', tool, arguments: args });
+    return (result as { data: any }).data;
+  };
+  const increment = (key: string) => invoke('mcp_call', {
+    extension_id: mcp.definition.id,
+    tool: 'increment',
+    arguments: {},
+    idempotency_key: key,
+  });
+  const message = async () => (await f.call('conversations.messages', { conversation_id }))[0];
+  assert.equal((await increment('before')).result.result.content[0].text, '1');
+  return { ...f, session, gate, conversation_id, message, invoke, increment };
+}
+
+for (const change of ['disable', 'archive'] as const) {
+  test(`Project Skill ${change} keeps the current turn and its independent MCP running, then refreshes on resume`, async (t) => {
+    const f = await startProjectTurn(t);
+    const { definition, revision } = f.skill;
+    const target = { id: definition.id, expected_revision: revision };
+    if (change === 'archive') await f.call('extensions.archive', target);
+    else await f.call('extensions.update', { ...target, definition: { ...definition, enabled: false } });
+
+    assert.equal((await f.message()).status, 'running');
+    assert.equal(f.host.store.revoked(f.session.grant_id), false);
+    await assert.rejects(f.invoke('skills_read', { extension_id: definition.id }), { code: 'EXTENSION_REVOKED' });
+    assert.equal((await f.increment('after')).result.result.content[0].text, '2', 'the original MCP process survives');
+    await fs.writeFile(f.gate, 'go');
+    assert.equal((await f.finished(f.session.id)).status, 'succeeded');
+    assert.partialDeepStrictEqual(await f.message(), { status: 'succeeded', error: null });
+
+    const chat = await f.call('conversations.get', { conversation_id: f.conversation_id });
+    const next = await f.call('conversations.send', {
+      conversation_id: f.conversation_id,
+      id: 'project-resume',
+      expected_revision: chat.revision,
+      text: 'follow-up',
+      idempotency_key: 'project-resume',
+    });
+    const resumed = await f.finished(next.turn.session_id);
+    assert.equal(resumed.status, 'succeeded');
+    assert.equal(next.turn.context_reset, false);
+    assert.deepEqual(resumed.extensions.extensions.map((entry: { id: string }) => entry.id), [f.mcp.definition.id]);
+    assert.deepEqual(resumed.extensions.changes.removed.map((entry: { id: string }) => entry.id), [definition.id]);
+  });
+}
+
+for (const [action, code] of [
+  ['disable MCP', 'EXTENSION_REVOKED'],
+  ['archive project binding', 'BINDING_REVOKED'],
+  ['manual cancel', null],
+] as const) {
+  test(`Running turn cancellation preserves its cause for ${action}`, async (t) => {
+    const f = await startProjectTurn(t);
+    if (action === 'disable MCP') {
+      const { definition, revision } = f.mcp;
+      await f.call('extensions.update', {
+        id: definition.id,
+        expected_revision: revision,
+        definition: { ...definition, enabled: false },
+      });
+    } else if (action === 'archive project binding') {
+      await f.call('extension_bindings.archive', {
+        id: f.binding.definition.id,
+        expected_revision: f.binding.revision,
+      });
+    } else {
+      await f.call('conversations.cancel', { conversation_id: f.conversation_id });
+    }
+    assert.equal(f.host.store.revoked(f.session.grant_id), true);
+    await assert.rejects(f.increment('after-revocation'), { code: 'GRANT_REVOKED' });
+    assert.equal((await f.finished(f.session.id)).status, 'cancelled');
+    const turn = await f.message();
+    assert.equal(turn.status, 'cancelled');
+    if (code) assert.equal(turn.error?.code, code);
+    else assert.equal(turn.error, null);
+  });
+}
+
+test('an older cancellation recovers its matching extension audit reason on read only', async t => {
+  const f = await startProjectTurn(t);
+  await f.call('conversations.cancel', { conversation_id: f.conversation_id });
+  const session = await f.finished(f.session.id);
+  const db = f.backend.db;
+  const insert = db.prepare("INSERT INTO management_events(kind,payload_json,created_at) VALUES('session.extensions_revoked',?,?)");
+  const audit = { session_id: session.id, error: { code: 'EXTENSION_REVOKED', message: 'legacy details' } };
+  insert.run(JSON.stringify({ ...audit, session_id: 'another' }), session.created_at);
+  insert.run(JSON.stringify(audit), new Date(Date.parse(session.updated_at) + 1000).toISOString());
+  insert.run(JSON.stringify({ ...audit, cancelled_turn: false }), session.created_at);
+  assert.equal((await f.message()).error, null);
+  insert.run(JSON.stringify(audit), session.updated_at);
+  const historical = await f.message();
+  assert.equal(historical.status, 'cancelled');
+  assert.equal(historical.error.code, 'EXTENSION_REVOKED');
+  assert.doesNotMatch(historical.error.message, /legacy details/);
+  assert.equal(db.prepare('SELECT error_json FROM conversation_turns WHERE id=?').get(session.id)?.error_json, null);
+});
+
 test('disabling an MCP in conversation settings immediately disposes its parked idle MCP process', { timeout: 30000 }, async (t) => {
   const f = await setup(t);
   const mcpServer = path.join(f.directory, 'echo-mcp.mjs');
@@ -491,4 +676,27 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     settings: { ...chat.settings, disabled_extension_ids: ['echo-mcp'] },
   });
   assert.deepEqual(f.backend.extensions.retainedMcpSessions(), [], 'parked idle MCP process disposed immediately');
+});
+
+test('a newly bound local MCP enters the first conversation turn without a manual probe', { timeout: 30000 }, async t => {
+  const f = await setup(t);
+  await f.call('extensions.create', {
+    id: 'local-echo-mcp', name: 'Local MCP', kind: 'mcp', node_id: 'local', trust: 'owner_trusted',
+    allowed_tools: ['echo'],
+    transport: { type: 'stdio', command: process.execPath, cwd: process.cwd(),
+      args: [path.resolve('tests/fixtures/extension-mcp-server.mjs'), 'normal'] },
+  });
+  await f.call('extension_bindings.create', {
+    id: 'local-tools', scope: { type: 'project', target_id: f.fixture.config.workspace.id }, allow: ['local-echo-mcp'],
+  });
+  assert.equal(f.backend.extensions.probeCache()['local-echo-mcp'], undefined);
+  const sent = await f.call('conversations.send', {
+    conversation_id: f.chat.id, id: 'new-local-mcp', expected_revision: f.chat.revision,
+    text: 'Use assigned tools', idempotency_key: 'new-local-mcp',
+  });
+  const session = await f.finished(sent.turn.session_id);
+  assert.equal(session.status, 'succeeded');
+  assert.equal(f.backend.extensions.probeCache()['local-echo-mcp']?.ready, true);
+  assert.deepEqual(session.extensions?.changes?.skipped ?? [], []);
+  assert.deepEqual(f.backend.extensions.sessionCatalog(session.id)?.catalogs['local-echo-mcp']?.tools.map(tool => tool.name), ['echo']);
 });

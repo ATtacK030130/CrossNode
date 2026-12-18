@@ -48,6 +48,15 @@ export class Terminals {
   private async scope(value:unknown){const scope=terminalScopeSchema.parse(value);return {scope,resolved:await this.ports.resolveTarget(scope.project_id,scope.target)};}
   async targets(value:unknown):Promise<{default_node_id:'local';targets:TerminalNodeTarget[]}>{const {resolved}=await this.scope(value);return {default_node_id:'local',targets:[{node_id:'local',name:'This computer',kind:'local',connected:true},...resolved.targets.filter(node=>node.node_id!=='local').map(node=>({...node,kind:'remote' as const}))]};}
   async list(value:unknown){const {scope}=await this.scope(value);return {terminals:this.db.prepare('SELECT id,record_json FROM user_terminals WHERE project_id=? AND target_kind=? AND target_id=? ORDER BY rowid').all(scope.project_id,scope.target.kind,scope.target.id).map(row=>copy(this.live.get(String(row.id))?.record??JSON.parse(String(row.record_json))))};}
+  listActive(projectId?:string):TerminalRecord[]{
+    const result:TerminalRecord[]=[];
+    for(const state of this.live.values()){
+      if(!active(state.record))continue;
+      if(projectId!==undefined&&state.record.project_id!==projectId)continue;
+      result.push(copy(state.record));
+    }
+    return result;
+  }
   async get(value:unknown){const input=terminalProcedures['terminals.get'].parse(value);await this.scope({project_id:input.project_id,target:input.target});const record=this.stored(input.terminal_id);if(!sameScope(record,input))fail('SCOPE_DENIED','Terminal belongs to a different conversation.');return copy(record);}
   async create(value:unknown):Promise<TerminalRecord>{
     const input=terminalProcedures['terminals.create'].parse(value);

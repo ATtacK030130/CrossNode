@@ -753,3 +753,38 @@ test('remote non-Claude prewarm sets native_cwd to the runtime directory matchin
     );
   }
 });
+
+test('send while a discarded preparing spare is still closing waits for teardown instead of failing with BUSY', async (t) => {
+  const f = await fixture(t);
+  let releaseClose!: () => void;
+  const closeBlocked = new Promise<void>((resolve) => { releaseClose = resolve; });
+  let closeStarted!: () => void;
+  const closeBegan = new Promise<void>((resolve) => { closeStarted = resolve; });
+  f.omitReady(true);
+  f.stopReceipt(() => {
+    closeStarted();
+    return closeBlocked.then(() => undefined);
+  });
+  const preparing = f.prepare();
+  void preparing.catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.starts[0].preparing, true);
+
+  // Start background discard (as conversations.update now does) without awaiting teardown.
+  const discarding = f.pool.discardFreshPreparation('chat');
+  await closeBegan;
+  assert.equal(f.pool.freshConversationDirectory('chat', f.profile, controls), undefined);
+
+  // Next send arrives while the old preparing spare is still closing; it must join close instead of BUSY.
+  f.omitReady(false);
+  f.stopReceipt(() => undefined);
+  const turn = f.send('turn-after-discard', '/owned/runtime-dev/turn-after-discard');
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseClose();
+  await turn;
+  await discarding;
+  await preparing.catch(() => {});
+  assert.equal(f.commands.length, 1);
+  assert.equal(f.commands[0].id, 'turn-after-discard');
+});

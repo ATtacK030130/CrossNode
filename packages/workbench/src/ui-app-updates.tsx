@@ -4,6 +4,7 @@ import { t, useLocale } from './lib-i18n.ts';
 import { Button, Dialog } from './ui-kit.tsx';
 import { Mark, Icon } from './ui-icons.tsx';
 import { runAppUpdate, scheduleAppUpdateCheck, useAppUpdates, type AppUpdateStatus, type UpdateBlocker } from './lib-app-updates.ts';
+import { AgentUpdatesSection } from './ui-agent-updates.tsx';
 import './styles-app-updates.css';
 
 export function AppUpdateObserver() {
@@ -57,6 +58,7 @@ function blockerText(blocker: UpdateBlocker) {
     SETUP_ACTIVE: t('Agent 测试或节点设置正在运行', 'Agent tests or node setup are active'),
     SKILL_INSTALL_ACTIVE: t('技能安装尚未完成', 'A skill installation has not finished'),
     EXECUTION_QUEUE: t('执行队列尚未完成', 'The execution queue is not empty'),
+    AGENT_UPDATE_ACTIVE: t('Agent 正在更新中，请等待更新完成', 'Agent CLI update is in progress'),
     PROJECT_WORK_ACTIVE: t('项目命令或文件操作仍在运行', 'Project commands or file operations are active'),
     OPERATIONS_PENDING: t('操作或用户问题尚未结束', 'Operations or user questions are unfinished'),
     SHARED_CONNECTIONS: t('共享连接仍有活动', 'Shared connections are still active'),
@@ -121,6 +123,7 @@ export function AppUpdates() {
       </div>}
     </div>
     {!!status?.notes && <section className="app-updates-notes"><h3>{t('版本说明', 'Release notes')}</h3><pre>{status.notes}</pre></section>}
+    <AgentUpdatesSection />
     <Dialog open={confirm && ready} onClose={() => setConfirm(false)} title={t('安装更新并重启 Crossnode', 'Install update and restart Crossnode')}
       footer={<><Button variant="quiet" onClick={() => setConfirm(false)}>{t('继续工作', 'Keep working')}</Button>
         <Button variant="primary" disabled={busy} onClick={() => { setConfirm(false); void runAppUpdate('install'); }}>{t('确认安装并重启', 'Confirm install and restart')}</Button></>}>

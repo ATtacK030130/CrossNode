@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import {verifiedRuntimeCgroup, type RuntimeCgroupBinding} from './runtime-cgroup.ts';
 import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
-import { readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readGrokPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor, runtimeContextReceiptSchema,type RuntimeContextReceipt } from './runtime-context-receipt.ts';
+import { readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readGrokPromptAnchor,readMinimaxPromptAnchor,readPiPromptAnchor,readZcodePromptAnchor, runtimeContextReceiptSchema,type RuntimeContextReceipt } from './runtime-context-receipt.ts';
 import { promptSha256 } from './native-fork.ts';
 import { atomicRenameSync, samePlatformPath, windowsCurrentProcessIdentity } from './windows-control-platform.ts';
 
@@ -15,7 +15,7 @@ export const durableMaxFrameBytes=10*1024*1024;
 export interface DurableCursor {seq:number;offset:number}
 export interface DurableFrame {version:1;lease_sha256:string;seq:number;offset:number;frame:Record<string,unknown>}
 export interface DurableRuntimeJournalOptions {
-  /** Max wait (ms) before flushing buffered rebuildable streaming deltas. 0 disables group commit. Default: 12. */
+  /** Max wait (ms) for a group commit. 0 disables batching. Default: 12 for each stream’s first batch, 48 thereafter. */
   groupCommitMaxWaitMs?: number;
   /** Max buffered bytes before flushing rebuildable streaming deltas immediately. Default: 32768. */
   groupCommitMaxBytes?: number;
@@ -45,11 +45,25 @@ const CODEX_REBUILDABLE_METHODS = new Set([
 const ACP_REBUILDABLE_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk']);
 const DSH_REBUILDABLE_CHUNKS = new Set(['text-delta', 'reasoning-delta', 'tool-call-delta']);
 
-/** Only high-frequency rebuildable streaming deltas may share a short group-commit
- * window. All lifecycle, acceptance, control, tool, completion, error and prompt-anchor
- * frames flush synchronously with fdatasync before returning. */
+/** Rebuildable streaming deltas and display telemetry may share a short group-commit
+ * window. All lifecycle, acceptance, control, tool, usage, completion, error and
+ * prompt-anchor frames flush synchronously with fdatasync before returning. */
 export function isRebuildableDurableFrame(frame: Record<string, unknown>): boolean {
-  if (frame.type === 'crossnode.runtime.stderr') return true;
+  return rebuildableStream(frame) !== false;
+}
+
+// Keep the known stream kind so initial reasoning or telemetry cannot consume
+// the short first-batch window for the first visible text.
+function rebuildableStream(frame: Record<string, unknown>): string | false {
+  if (frame.type === 'crossnode.runtime.stderr') return frame.type;
+  if (frame.type === 'crossnode.runtime.dashboard') {
+    // The runner validates dashboardUpdateSchema before writing. Even a mixed
+    // display/usage update carries idempotent accounting entries needed on replay.
+    const update = frame.update;
+    return !!update && typeof update === 'object' && !Array.isArray(update) &&
+      'version' in update && update.version === 1 && !('usage' in update) &&
+      ('context' in update || 'speed' in update || 'quota' in update) && frame.type;
+  }
   if (frame.type !== 'crossnode.runtime.event') return false;
   const event = frame.event;
   if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
@@ -62,8 +76,8 @@ export function isRebuildableDurableFrame(frame: Record<string, unknown>): boole
       if (innerRec.type === 'content_block_delta') {
         const delta = innerRec.delta;
         if (delta && typeof delta === 'object' && !Array.isArray(delta)) {
-          return typeof (delta as Record<string, unknown>).type === 'string' &&
-            CLAUDE_REBUILDABLE_DELTAS.has((delta as Record<string, unknown>).type as string);
+          const kind = (delta as Record<string, unknown>).type;
+          return typeof kind === 'string' && CLAUDE_REBUILDABLE_DELTAS.has(kind) && kind;
         }
       }
     }
@@ -71,7 +85,7 @@ export function isRebuildableDurableFrame(frame: Record<string, unknown>): boole
   }
   const method = record.method;
   if (typeof method !== 'string') return false;
-  if (CODEX_REBUILDABLE_METHODS.has(method)) return true;
+  if (CODEX_REBUILDABLE_METHODS.has(method)) return method;
   if (method === 'session/update') {
     const crossnode = record.crossnode;
     if (crossnode && typeof crossnode === 'object' && (crossnode as Record<string, unknown>).replay === true) return false;
@@ -79,7 +93,7 @@ export function isRebuildableDurableFrame(frame: Record<string, unknown>): boole
     const update = params && typeof params === 'object' ? (params as Record<string, unknown>).update : undefined;
     if (update && typeof update === 'object' && !Array.isArray(update)) {
       const kind = (update as Record<string, unknown>).sessionUpdate;
-      return typeof kind === 'string' && ACP_REBUILDABLE_UPDATES.has(kind);
+      return typeof kind === 'string' && ACP_REBUILDABLE_UPDATES.has(kind) && kind;
     }
     return false;
   }
@@ -90,7 +104,7 @@ export function isRebuildableDurableFrame(frame: Record<string, unknown>): boole
       const sf = streamFrame as Record<string, unknown>;
       if (sf.type === 'chunk' && sf.chunk && typeof sf.chunk === 'object' && !Array.isArray(sf.chunk)) {
         const chunkType = (sf.chunk as Record<string, unknown>).type;
-        return typeof chunkType === 'string' && DSH_REBUILDABLE_CHUNKS.has(chunkType);
+        return typeof chunkType === 'string' && DSH_REBUILDABLE_CHUNKS.has(chunkType) && chunkType;
       }
     }
     return false;
@@ -133,9 +147,11 @@ export class DurableRuntimeJournal {
   private offset=0;
   private closed=false;
   private owner:Record<string,unknown>;
-  private currentCommand?: {id:string;provider:'claude'|'codex'|'antigravity'|'minimax'|'zcode'|'grok';prompt_sha256:string;native_session_id?:string;goal_id?:string};
+  private currentCommand?: {id:string;provider:'claude'|'codex'|'antigravity'|'minimax'|'zcode'|'grok'|'pi';prompt_sha256:string;native_session_id?:string;goal_id?:string};
   private directory:string;
   private readonly groupCommitMaxWaitMs:number;
+  private readonly firstBatchWaitMs:number;
+  private readonly startedStreams=new Set<string>();
   private readonly groupCommitMaxBytes:number;
   private readonly groupCommitMaxFrames:number;
   private readonly onFlushError?:(error:unknown)=>void;
@@ -153,7 +169,8 @@ export class DurableRuntimeJournal {
     this.directory=directory;
     this.digest=durableLeaseDigest(lease);
     this.leaseJson=JSON.stringify(this.digest);
-    this.groupCommitMaxWaitMs=options.groupCommitMaxWaitMs===undefined?12:Math.max(0,Math.min(250,Math.trunc(options.groupCommitMaxWaitMs)));
+    this.groupCommitMaxWaitMs=options.groupCommitMaxWaitMs===undefined?48:Math.max(0,Math.min(250,Math.trunc(options.groupCommitMaxWaitMs)));
+    this.firstBatchWaitMs=options.groupCommitMaxWaitMs===undefined?12:this.groupCommitMaxWaitMs;
     this.groupCommitMaxBytes=options.groupCommitMaxBytes===undefined?32*1024:Math.max(1,Math.min(durableMaxFrameBytes,Math.trunc(options.groupCommitMaxBytes)));
     this.groupCommitMaxFrames=options.groupCommitMaxFrames===undefined?64:Math.max(1,Math.min(1024,Math.trunc(options.groupCommitMaxFrames)));
     this.onFlushError=options.onFlushError;
@@ -228,23 +245,24 @@ export class DurableRuntimeJournal {
     if(this.flushError!==undefined)throw this.flushError;
     const seq=this.seq+1;
     const {bytes,offset}=this.encodeFrame(seq,frame);
-    const rebuildable=this.groupCommitMaxWaitMs>0&&isRebuildableDurableFrame(frame);
+    const stream=this.groupCommitMaxWaitMs>0&&rebuildableStream(frame);
     this.pendingBuffers.push(bytes);
     this.pendingBytes+=bytes.length;
     this.pendingFrames++;
     this.seq=seq;
     this.offset=offset;
     this.appendedFrames++;
-    if(!rebuildable){
+    if(!stream){
       // Critical frames (and any prompt anchor) flush all prior buffered deltas
       // plus themselves to stable disk before returning or updating owner state.
       this.criticalFrames++;
+      this.startedStreams.clear();
       this.flush();
       // This bounded stop receipt does not declare completion or advance the
       // Host cursor. The matching native anchor has already reached stable disk.
       const current = this.currentCommand;
       if (current && frame.type === 'crossnode.runtime.event' && frame.id === current.id) {
-        const anchor = current.provider==='codex'?readCodexPromptAnchor(frame.event):current.provider==='antigravity'?readAntigravityPromptAnchor(frame.event):current.provider==='minimax'?readMinimaxPromptAnchor(frame.event):current.provider==='zcode'?readZcodePromptAnchor(frame.event):current.provider==='grok'?readGrokPromptAnchor(frame.event):readClaudePromptAnchor(frame.event);
+        const anchor = current.provider==='codex'?readCodexPromptAnchor(frame.event):current.provider==='antigravity'?readAntigravityPromptAnchor(frame.event):current.provider==='minimax'?readMinimaxPromptAnchor(frame.event):current.provider==='zcode'?readZcodePromptAnchor(frame.event):current.provider==='grok'?readGrokPromptAnchor(frame.event):current.provider==='pi'?readPiPromptAnchor(frame.event):readClaudePromptAnchor(frame.event);
         const existing=this.owner.context as RuntimeContextReceipt|undefined;
         const ownedGoal=current.provider==='codex'&&current.goal_id&&
           (frame.event as {params?:{goal_id?:unknown}})?.params?.goal_id===current.goal_id;
@@ -253,21 +271,26 @@ export class DurableRuntimeJournal {
             (!current.native_session_id || anchor.native_session_id === current.native_session_id)&&
             (!existing||ownedGoal&&anchor.native_session_id===existing.native_session_id)) {
           const context = runtimeContextReceiptSchema.parse({version:1,lease_sha256:this.digest,
-            command_id:current.id,...anchor,anchor_seq:this.seq,...(current.provider==='codex'||current.provider==='antigravity'||current.provider==='minimax'||current.provider==='zcode'||current.provider==='grok'?{provider:current.provider}:{})});
+            command_id:current.id,...anchor,anchor_seq:this.seq,...(current.provider==='codex'||current.provider==='antigravity'||current.provider==='minimax'||current.provider==='zcode'||current.provider==='grok'||current.provider==='pi'?{provider:current.provider}:{})});
           this.owner = {...this.owner,context};
           privateRecord(this.directory,durableOwnerFilename,this.owner);
         }
       }
     }else{
       this.rebuildableFrames++;
-      if(this.pendingBytes>=this.groupCommitMaxBytes||this.pendingFrames>=this.groupCommitMaxFrames){
+      // Preserve first-output latency even if telemetry already opened a longer
+      // window. Never restart a pending timer as more deltas arrive.
+      const firstBatch=this.firstBatchWaitMs<this.groupCommitMaxWaitMs&&!this.startedStreams.has(stream);
+      if(firstBatch)this.startedStreams.add(stream);
+      if(this.pendingBytes>=this.groupCommitMaxBytes||this.pendingFrames>=this.groupCommitMaxFrames||
+          (firstBatch&&this.flushTimer!==undefined)){
         this.flush();
       }else if(this.flushTimer===undefined){
         this.flushTimer=setTimeout(()=>{
           this.flushTimer=undefined;
           try{this.flush();}
           catch(error){if(this.onFlushError)this.onFlushError(error);else throw error;}
-        },this.groupCommitMaxWaitMs);
+        },firstBatch?this.firstBatchWaitMs:this.groupCommitMaxWaitMs);
       }
     }
     return {version:1 as const,lease_sha256:this.digest,seq,offset,frame};
@@ -288,12 +311,13 @@ export class DurableRuntimeJournal {
     finally{fs.closeSync(fd);}
     // A duplicate claim never clears the current receipt; a new accepted
     // command cannot inherit a prior command's context before its own anchor.
+    this.startedStreams.clear();
     delete this.owner.context;
     this.currentCommand = undefined;
     const command = input && typeof input === 'object' ? (input as {input?:unknown}).input : undefined;
     if (command && typeof command === 'object') {
       const value = command as {provider?:unknown;prompt?:unknown;resume?:unknown;native_goal?:unknown;native_goal_id?:unknown;control?:unknown};
-      if ((value.provider === 'claude'||value.provider==='codex'||value.provider==='antigravity'||value.provider==='minimax'||value.provider==='zcode'||value.provider==='grok') && !value.control && typeof value.prompt === 'string')
+      if ((value.provider === 'claude'||value.provider==='codex'||value.provider==='antigravity'||value.provider==='minimax'||value.provider==='zcode'||value.provider==='grok'||value.provider==='pi') && !value.control && typeof value.prompt === 'string')
         this.currentCommand = {id:commandId,provider:value.provider,prompt_sha256:promptSha256(typeof value.native_goal === 'string' ? '/goal ' + value.native_goal : value.prompt),
           ...(value.provider==='codex'&&typeof value.native_goal==='string'&&typeof value.native_goal_id==='string'?{goal_id:value.native_goal_id}:{}),
           ...(typeof value.resume === 'string' ? {native_session_id:value.resume} : {})};

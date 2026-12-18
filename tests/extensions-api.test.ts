@@ -664,22 +664,55 @@ test(
   },
 );
 
+for (const change of ['disable', 'archive'] as const) {
+  test(`Skill ${change} revokes only the pinned resource, including after re-enable`, onlyWindows, async (t) => {
+    const f = await setup(t);
+    await f.register([f.skill]);
+    const running = await f.start('revoke-skill');
+    const read = () => running.invoke('skills_read', { extension_id: f.skill.id });
+    assert.equal((await read()).content, f.skill.files[0].content);
+    const revoked = async () => {
+      assert.equal(f.host.store.revoked(running.grant.id), false);
+      assert.deepEqual((await running.invoke('extensions_list')).extensions, []);
+      await assert.rejects(read(), { code: 'EXTENSION_REVOKED' });
+    };
+    if (change === 'archive') {
+      await f.call('extensions.archive', { id: f.skill.id, expected_revision: 1 });
+      await revoked();
+    } else {
+      await f.call('extensions.update', {
+        id: f.skill.id,
+        expected_revision: 1,
+        definition: { ...f.skill, enabled: false },
+      });
+      await revoked();
+      await f.call('extensions.update', {
+        id: f.skill.id,
+        expected_revision: 2,
+        definition: f.skill,
+      });
+      await revoked();
+    }
+  });
+}
+
 test(
-  'Disabling an extension revokes a running grant and cannot be undone by re-enabling it',
+  'Disabling an executable MCP extension revokes a running grant and cannot be undone by re-enabling it',
   onlyWindows,
   async (t) => {
     const f = await setup(t);
-    await f.register([f.skill]);
+    await f.register([f.mcp]);
+    await f.call('extensions.probe', { id: f.mcp.id });
     const running = await f.start('revoke-session');
-    const original = await f.call('extensions.get', { id: f.skill.id });
+    const original = await f.call('extensions.get', { id: f.mcp.id });
     await f.call('extensions.update', {
-      id: f.skill.id,
+      id: f.mcp.id,
       expected_revision: 1,
       definition: { ...original.definition, enabled: false },
     });
     assert.equal(f.host.store.revoked(running.grant.id), true);
     await f.call('extensions.update', {
-      id: f.skill.id,
+      id: f.mcp.id,
       expected_revision: 2,
       definition: original.definition,
     });

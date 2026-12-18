@@ -63,7 +63,7 @@ impl Startup {
 }
 
 #[tauri::command]
-pub fn startup_phase(window: tauri::WebviewWindow, state: tauri::State<'_, Startup>, phase: String) {
+pub fn startup_phase(window: tauri::Webview, state: tauri::State<'_, Startup>, phase: String) {
     if window.label() != "main" { return; }
     let Some(line) = state.record(&phase) else { return; };
     let log = state.log.clone();

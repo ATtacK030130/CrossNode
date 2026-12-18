@@ -4,7 +4,8 @@ import { t as agentT, useLocale } from './lib-i18n.ts';
 import { agentLabels } from './lib-agent-localization.ts';
 import { startTransition, useEffect, useRef, useState } from 'react';
 import { mutate, read, type Params } from './lib-api.ts';
-import { useResource } from './lib-hooks.ts';
+import { href, useResource, useRoute } from './lib-hooks.ts';
+import { findInstallationForProfile, installationStatus, useAgentUpdates, type AgentUpdateInstallationItem } from './lib-agent-updates.ts';
 import { ago, clock, pretty } from './lib-format.ts';
 import { presenceLabel, providerLabel } from './lib-labels.ts';
 import {
@@ -27,6 +28,7 @@ import { ProfileEditor } from './form-profile.tsx';
 import { lazyView } from './ui-lazy-view.tsx';
 import { markMemberCardSeen, memberCardArt, memberCardSeen, memberNumber, preloadMemberCardArt, type MemberCardArt } from './lib-member-card.ts';
 import './styles-agents.css';
+import './styles-app-updates.css';
 
 const loadMemberCard = () => import('./ui-member-card.tsx');
 const MemberCardReveal = lazyView(async () => ({ default: (await loadMemberCard()).MemberCardReveal }));
@@ -334,6 +336,32 @@ export function AgentsView() {
 
 type DetailTab = 'info' | 'diagnose' | 'look' | 'memories' | 'history';
 
+function ProfileUpdateLink({ item, target }: { item: AgentUpdateInstallationItem; target: string }) {
+  const status = installationStatus(item);
+  const labels = {
+    broken: agentT('安装异常 · 去恢复', 'Broken · Repair'),
+    offline: agentT('节点离线', 'Node offline'),
+    error: agentT('检查失败', 'Check failed'),
+    unchecked: agentT('未检查', 'Not checked'),
+    uncertain: agentT('结果待核对 · 复测版本', 'Unconfirmed · Recheck version'),
+    ok: item.update_available && item.latest_version
+      ? agentT('可更新至 ', 'Update to ') + `v${item.latest_version}`
+      : null,
+  };
+  const label = item.updating ? agentT('更新中', 'Updating') : labels[status];
+  if (!item.current_version && !label) return null;
+  return (
+    <>
+      <span className="agents-hero-sep" aria-hidden="true">·</span>
+      <a className="agents-update-link" href={target} data-status={status}
+        title={agentT('设置 → 关于与更新', 'Settings → About & updates')}>
+        {item.current_version && <span className="mono">v{item.current_version}</span>}
+        {label && <span>{label}</span>}
+      </a>
+    </>
+  );
+}
+
 function ProfileDetail({
   profile,
   appearance,
@@ -354,8 +382,11 @@ function ProfileDetail({
   useLocale();
   const [tab, setTab] = useState<DetailTab>('info');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [route] = useRoute();
+  const agentUpdates = useAgentUpdates(true);
   const action = useAction();
   const archived = !!profile.archived_at;
+  const updateInstall = archived ? null : findInstallationForProfile(agentUpdates.inventory, profile.id);
   const local = profile.node_id === 'local';
   const online = local || !!node?.connected;
   const displayName = appearance?.appearance.label?.trim() || profile.name;
@@ -396,6 +427,9 @@ function ProfileDetail({
               <CopyId value={profile.id} />
               <span className="agents-hero-sep" aria-hidden="true">·</span>
               <span className="mono">r{profile.revision}</span>
+              {updateInstall && (
+                <ProfileUpdateLink item={updateInstall} target={href({ ...route, view: 'system', item: 'updates' })} />
+              )}
               <span className="agents-hero-sep" aria-hidden="true">·</span>
               <span>{agentT('更新于 ', 'Updated ')}{clock(profile.updated_at)}</span>
             </div>

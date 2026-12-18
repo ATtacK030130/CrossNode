@@ -2,14 +2,137 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
-import {chromium} from 'playwright-core';
+import {BrowserDaemonPool, type EphemeralPageLease} from '../packages/coordinator/src/browser-daemon.ts';
+import {SharedBrowserProxy} from '../packages/coordinator/src/browser-shared-proxy.ts';
+import type {NativeBrowserRuntime} from '../packages/coordinator/src/native-browser-runtime.ts';
+import {requestErrorOutcome} from '../packages/contracts/src/request-outcome.ts';
 import {Browsers,browserOpenFailureMessage} from '../packages/coordinator/src/browsers.ts';
+import {classifyBrowserFailure} from '../packages/coordinator/src/browser-diagnostics.ts';
 import {BrowserOpenTiming} from '../packages/coordinator/src/browser-open-timing.ts';
 import {PublicBrowserProxy} from '../packages/coordinator/src/browser-network.ts';
 import {Artifacts} from '../packages/coordinator/src/artifacts.ts';
-import {publicError} from '../packages/contracts/src/index.ts';
+import {CrossnodeError,publicError} from '../packages/contracts/src/index.ts';
 import {BROWSER_CLEANUP_UNCONFIRMED} from '../packages/contracts/src/browser-recovery.ts';
 import type {Host} from '../packages/p0-host/src/host.ts';
+
+const direct = {source: 'direct' as const, forTarget: () => null};
+const nativeTarget = {project_id: 'owner', target: {kind: 'conversation' as const, id: 'chat'}};
+const openOptions = {id: 'tab', url: 'https://github/', navigation_mode: 'public_web' as const,
+  channel: 'msedge' as const, width: 400, height: 400};
+const owner = () => ({closed: false, config: {workspace: {id: 'owner'}}, shutdownHooks: new Set()} as unknown as Host);
+
+for (const native of [true, false]) test(`${native ? 'native' : 'stream'}: DNS preflight rejects without navigation or fallback`, async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  t.after(async () => { await browsers.closeAll(); db.close(); });
+  const queries: string[] = [];
+  const resolver = async (host: string) => {
+    queries.push(host);
+    throw Object.assign(new Error('getaddrinfo ENOTFOUND secret URL'), {code: 'ENOTFOUND'});
+  };
+  const openNative = PublicBrowserProxy.open.bind(PublicBrowserProxy);
+  const openShared = SharedBrowserProxy.open.bind(SharedBrowserProxy);
+  const nativeProxy = t.mock.method(PublicBrowserProxy, 'open', () => openNative({resolver, upstream: direct}));
+  const sharedProxy = t.mock.method(SharedBrowserProxy, 'open', () => openShared({resolver, upstream: direct}));
+  const create = t.mock.fn(async () => { throw new Error('must not create a native surface'); });
+  browsers.setNativeRuntime({create} as unknown as NativeBrowserRuntime);
+  const launch = t.mock.method(BrowserDaemonPool.prototype, 'acquireEphemeralPage', async () => { throw new Error('must not launch'); });
+  const beforeNavigate = t.mock.fn(() => {});
+  await assert.rejects(browsers.create(owner(), {...openOptions, native_target: native ? nativeTarget : undefined}, undefined, beforeNavigate), error => {
+    const safe = publicError(error);
+    assert.equal(safe.code, 'BROWSER_DNS_FAILED');
+    assert.equal(requestErrorOutcome(error), 'rejected');
+    assert.match(safe.message, /DNS/);
+    assert.doesNotMatch(safe.message, /secret|github|https:/);
+    return true;
+  });
+  assert.deepEqual(queries, ['github']);
+  assert.equal(nativeProxy.mock.callCount(), Number(native));
+  assert.equal(sharedProxy.mock.callCount(), Number(!native));
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal(launch.mock.callCount(), 0);
+  assert.equal(beforeNavigate.mock.callCount(), 0);
+  assert.equal(browsers.live.size, 0);
+  assert.equal(db.prepare('SELECT status FROM browser_instances WHERE id=?').get('tab')!.status, 'failed');
+  if (native) await assert.rejects((await nativeProxy.mock.calls[0].result!).resolve('github'), {code: 'BROWSER_CLOSED'});
+  else assert.equal(browsers.daemonStats().proxy?.activeContexts, 0);
+});
+
+test('network preflight keeps policy errors and unconfirmed cleanup distinct from DNS rejection', async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  t.after(() => db.close());
+  const host = owner();
+  browsers.setNativeRuntime({} as NativeBrowserRuntime);
+  const open = (id: string) => browsers.create(host, {...openOptions, id, native_target: nativeTarget});
+  let address: string | undefined;
+  t.mock.method(PublicBrowserProxy, 'open', async () => {
+    const proxy = new PublicBrowserProxy(direct, {resolver: async () => {
+      if (!address) throw Object.assign(new Error('secret'), {code: 'EAI_AGAIN'});
+      return [{address, family: 4}];
+    }});
+    if (!address) t.mock.method(proxy, 'close', async () => { throw new Error('secret cleanup error'); });
+    return proxy;
+  });
+  for (const [ip, code] of [['10.0.0.1', 'SCOPE_DENIED'], ['198.18.0.1', 'BROWSER_PROXY_DNS_UNSUPPORTED']]) {
+    address = ip;
+    await assert.rejects(open(ip), error => {
+      assert.equal(publicError(error).code, code);
+      assert.equal(requestErrorOutcome(error), 'rejected');
+      return true;
+    });
+  }
+  address = undefined;
+  await assert.rejects(open('cleanup'), error => {
+    assert.equal(publicError(error).code, 'BROWSER_EFFECT_UNKNOWN');
+    assert.equal(requestErrorOutcome(error), 'unknown');
+    assert.ok(publicError(error).message.endsWith(BROWSER_CLEANUP_UNCONFIRMED));
+    assert.doesNotMatch(publicError(error).message, /secret/);
+    return true;
+  });
+  await assert.rejects(browsers.closeAll(), /Owned browser cleanup failed/);
+});
+
+test('persistent preflight requires a closed page, not just a released profile lease', async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  t.after(() => db.close());
+  const proxy = await SharedBrowserProxy.open({upstream: direct, resolver: async () => { throw new Error('DNS'); }});
+  t.mock.method(SharedBrowserProxy, 'open', async () => proxy);
+  const network = proxy.registerContext({mode: 'public_web'});
+  t.mock.method(browsers.profiles, 'ensureProjectProfile', () => ({id: 'fixture'} as any));
+  for (const closed of [true, false]) {
+    let released = false;
+    const page = Object.assign(new EventEmitter(), {isClosed: () => released && closed});
+    const lease = streamLease(page, async () => { released = true; });
+    const acquire = t.mock.method(BrowserDaemonPool.prototype, 'acquirePersistentPage', async () => ({...lease, profileId: 'fixture', network}));
+    await assert.rejects(browsers.create(owner(), {...openOptions, id: `tab-${closed}`, profile_mode: 'project'}), error => {
+      assert.equal(released, true);
+      assert.equal(browsers.cleanupPending(owner(), `tab-${closed}`), !closed);
+      assert.equal(publicError(error).code, closed ? 'BROWSER_DNS_FAILED' : 'BROWSER_EFFECT_UNKNOWN');
+      assert.equal(requestErrorOutcome(error), closed ? 'rejected' : 'unknown');
+      assert.equal(proxy.stats().activeContexts, 1, 'the registration belongs to the profile');
+      return true;
+    });
+    acquire.mock.restore();
+  }
+  await assert.rejects(browsers.closeAll(), /Owned browser cleanup failed/);
+});
+
+test('a DNS error after goto starts stays unknown without another attempt', async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  t.after(async () => { await browsers.closeAll(); db.close(); });
+  const goto = t.mock.fn(async () => { throw new CrossnodeError('BROWSER_DNS_FAILED', 'secret'); });
+  const page = Object.assign(new EventEmitter(), {setDefaultTimeout(){}, setDefaultNavigationTimeout(){}, title: async () => '', goto});
+  t.mock.method(BrowserDaemonPool.prototype, 'acquireEphemeralPage', async () => streamLease(page));
+  const open = SharedBrowserProxy.open.bind(SharedBrowserProxy);
+  t.mock.method(SharedBrowserProxy, 'open', () => open({upstream: direct, resolver: async () => [{address: '1.1.1.1', family: 4}]}));
+  await assert.rejects(browsers.create(owner(), openOptions), error => {
+    assert.equal(publicError(error).code, 'BROWSER_EFFECT_UNKNOWN');
+    assert.match(publicError(error).message, /Name resolution failed/);
+    assert.equal(requestErrorOutcome(error), 'unknown');
+    assert.doesNotMatch(publicError(error).message, /secret/);
+    return true;
+  });
+  assert.equal(goto.mock.callCount(), 1);
+});
 
 for(const [name,error,expected] of [
   ['navigation timeout',Object.assign(new Error('secret URL https://x.invalid/?token=secret Timeout 5000ms exceeded'),{name:'TimeoutError'}),'Page navigation failed: Timed out'],
@@ -24,8 +147,24 @@ for(const [name,error,expected] of [
   assert.match(message,/external effects remain unconfirmed/);
 });
 
+test('an earlier proxy DNS failure cannot diagnose a later navigation or snapshot', () => {
+  const network = {code: 'BROWSER_DNS_FAILED'};
+  for (const [stage, message, category] of [
+    ['navigation', 'net::ERR_CERT_AUTHORITY_INVALID', 'tls'],
+    ['navigation', 'net::ERR_CONNECTION_TIMED_OUT', 'timeout'],
+    ['navigation', 'net::ERR_TUNNEL_CONNECTION_FAILED', 'proxy'],
+    ['snapshot', 'snapshot error', 'snapshot_failed'],
+  ] as const) {
+    const actual = classifyBrowserFailure(stage, new Error(message), network, 'public_web');
+    assert.equal(actual.category, category);
+    assert.doesNotMatch(actual.message, /DNS|Name resolution/);
+  }
+});
+
 test('safe network diagnosis retains recognised proxy evidence without copying its message',()=>{
   const error=new Error('browser returned secret URL');
+  const current=classifyBrowserFailure('navigation',new CrossnodeError('BROWSER_DNS_FAILED','secret'));
+  assert.equal(current.category,'dns');assert.match(current.message,/Name resolution failed/);assert.doesNotMatch(current.message,/secret/);
   const dns=browserOpenFailureMessage('navigation',error,{code:'BROWSER_PROXY_DNS_UNSUPPORTED',message:'secret'} as any,'public_web');
   assert.match(dns,/synthetic DNS/);assert.doesNotMatch(dns,/secret/);
   assert.match(browserOpenFailureMessage('navigation',error,{code:'SCOPE_DENIED'},'public_web'),/local, private or reserved/);
@@ -33,16 +172,19 @@ test('safe network diagnosis retains recognised proxy evidence without copying i
   assert.doesNotMatch(browserOpenFailureMessage('snapshot',error,{code:'secret-injected'}),/secret/);
 });
 
+// A streamed tab owns a page lease and a proxy registration, not the shared browser process.
+function streamLease(page: EventEmitter, release = async () => {}): EphemeralPageLease {
+  const context = Object.assign(new EventEmitter(), {route: async () => {}, routeWebSocket: async () => {}});
+  return {daemonId: 'fixture', browser: new EventEmitter(), page, context, release} as unknown as EphemeralPageLease;
+}
+
 for(const phase of ['navigation','snapshot'] as const)test('failed '+phase+' retains uncertain effect while releasing browser and interaction',async t=>{
   const db=new DatabaseSync(':memory:'), browsers=new Browsers(new Artifacts(db),db);
   const host={closed:false,config:{workspace:{id:'owner'},node_id:'local'},shutdownHooks:new Set()} as unknown as Host;
-  let closed=0,networkClosed=0,goto=0;
+  let closed=0,goto=0;
   const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},setDefaultNavigationTimeout(){},
     title:async()=>'',goto:async()=>{goto++;if(phase==='navigation')throw Object.assign(new Error('Timeout 5000ms exceeded secret'),{name:'TimeoutError'});}});
-  const context=Object.assign(new EventEmitter(),{route:async()=>{},routeWebSocket:async()=>{},newPage:async()=>page});
-  const browser=Object.assign(new EventEmitter(),{newContext:async()=>context,close:async()=>{closed++;}});
-  t.mock.method(PublicBrowserProxy,'openService',async()=>({resolve:async()=>{},settings:()=>({server:'http://127.0.0.1:9'}),failure:()=>undefined,close:async()=>{networkClosed++;}} as any));
-  t.mock.method(chromium,'launch',async()=>browser as any);
+  t.mock.method(BrowserDaemonPool.prototype,'acquireEphemeralPage',async()=>streamLease(page,async()=>{closed++;}));
   const snapshotMock=phase==='snapshot'?t.mock.method(browsers,'snapshot',async()=>{throw new Error('secret snapshot URL');}):undefined;
   try{
     await assert.rejects(browsers.create(host,{id:'browser',url:'http://127.0.0.1:18080/',channel:'msedge',width:400,height:400}),error=>{
@@ -50,7 +192,7 @@ for(const phase of ['navigation','snapshot'] as const)test('failed '+phase+' ret
       assert.match(p.message,phase==='navigation'?/^Page navigation failed: Timed out/:/^Initial page snapshot failed:/);
       assert.doesNotMatch(p.message,/secret|18080/);return true;
     });
-    assert.equal(goto,1);assert.equal(closed,1);assert.equal(networkClosed,1);assert.equal(browsers.live.size,0);
+    assert.equal(goto,1);assert.equal(closed,1);assert.equal(browsers.daemonStats().proxy?.activeContexts,0);assert.equal(browsers.live.size,0);
     assert.equal(page.listenerCount('domcontentloaded'),0,'owned live interaction listeners are removed');
     assert.equal(page.listenerCount('framenavigated'),1,'only the ordinary catalogue listener remains');
     assert.equal(db.prepare('SELECT status FROM browser_instances WHERE id=?').get('browser')!.status,'failed');
@@ -64,10 +206,7 @@ test('failed browser cleanup cannot turn a navigation with unknown effects into 
   const db=new DatabaseSync(':memory:'),browsers=new Browsers(new Artifacts(db),db);
   const host={closed:false,config:{workspace:{id:'owner'},node_id:'local'},shutdownHooks:new Set()} as unknown as Host;
   const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},setDefaultNavigationTimeout(){},title:async()=>'',goto:async()=>{throw new Error('net::ERR_CONNECTION_RESET secret');}});
-  const context=Object.assign(new EventEmitter(),{route:async()=>{},routeWebSocket:async()=>{},newPage:async()=>page});
-  const browser=Object.assign(new EventEmitter(),{newContext:async()=>context,close:async()=>{throw new Error('private cleanup path');}});
-  t.mock.method(PublicBrowserProxy,'openService',async()=>({resolve:async()=>{},settings:()=>({server:'http://127.0.0.1:9'}),failure:()=>undefined,close:async()=>{}} as any));
-  t.mock.method(chromium,'launch',async()=>browser as any);
+  t.mock.method(BrowserDaemonPool.prototype,'acquireEphemeralPage',async()=>streamLease(page,async()=>{throw new Error('private cleanup path');}));
   try{
     await assert.rejects(browsers.create(host,{id:'browser',url:'http://127.0.0.1:18080/',channel:'msedge',width:400,height:400}),error=>{
       const p=publicError(error);assert.equal(p.code,'BROWSER_EFFECT_UNKNOWN');assert.ok(p.message.endsWith(BROWSER_CLEANUP_UNCONFIRMED));
@@ -84,10 +223,9 @@ test('cancel during navigation closes the existing interaction and browser once,
   const entered=new Promise<void>(resolve=>{atNavigation=resolve;});
   const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},setDefaultNavigationTimeout(){},title:async()=>'',
     goto:()=>{atNavigation();return new Promise((_resolve,reject)=>{rejectNavigation=reject;});}});
-  const context=Object.assign(new EventEmitter(),{route:async()=>{},routeWebSocket:async()=>{},newPage:async()=>page});
-  const browser=Object.assign(new EventEmitter(),{newContext:async()=>context,close:async()=>{closeCount++;rejectNavigation(new Error('Target page, context or browser has been closed'));}});
-  t.mock.method(PublicBrowserProxy,'openService',async()=>({resolve:async()=>{},settings:()=>({server:'http://127.0.0.1:9'}),failure:()=>undefined,close:async()=>{}} as any));
-  t.mock.method(chromium,'launch',async()=>browser as any);
+  t.mock.method(BrowserDaemonPool.prototype,'acquireEphemeralPage',async()=>streamLease(page,async()=>{
+    closeCount++;rejectNavigation(new Error('Target page, context or browser has been closed'));
+  }));
   const abort=new AbortController();
   try{
     const pending=browsers.create(host,{id:'browser',url:'http://127.0.0.1:18080/',channel:'msedge',width:400,height:400},abort.signal);
@@ -111,13 +249,10 @@ test('initial_snapshot=false skips initial snapshot while keeping running status
       title:async()=>'Fast page',
       goto:async()=>{if(failNav)throw Object.assign(new Error('Timeout 5000ms exceeded'),{name:'TimeoutError'});},
     });
-    const context=Object.assign(new EventEmitter(),{route:async()=>{},routeWebSocket:async()=>{},newPage:async()=>page});
-    const browser=Object.assign(new EventEmitter(),{newContext:async()=>context,close:async()=>{}});
-    return browser;
+    return streamLease(page);
   };
   let failNext=false;
-  t.mock.method(PublicBrowserProxy,'openService',async()=>({resolve:async()=>{},settings:()=>({server:'http://127.0.0.1:9'}),failure:()=>undefined,close:async()=>{}} as any));
-  t.mock.method(chromium,'launch',async()=>makeFixture(failNext) as any);
+  t.mock.method(BrowserDaemonPool.prototype,'acquireEphemeralPage',async()=>makeFixture(failNext));
   try{
     const timing=new BrowserOpenTiming();
     const state=await browsers.create(host,{id:'no-snap-ok',url:'http://127.0.0.1:18080/page.html',channel:'msedge',width:400,height:400,initial_snapshot:false,timing});

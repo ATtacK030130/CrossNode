@@ -20,6 +20,8 @@ type ApprovalListItem = Data<'approvals.list'>[number];
 
 type ApprovalListItemWithExternalFields = ApprovalListItem & {
   conversation_id?: string | null;
+  host_conversation_id?: string | null;
+  call_id?: string | null;
   approval_reason?: string | null;
   external_paths?: readonly string[] | null;
   preview_files?: readonly ExternalWritePreviewFile[] | null;
@@ -33,6 +35,8 @@ export interface ExternalWriteApprovalRecord {
   created_at: string;
   session_id: string | null;
   conversation_id: string | null;
+  host_conversation_id: string | null;
+  call_id: string | null;
   approval_reason: 'external_write';
   external_paths: string[];
   preview_files: ExternalWritePreviewFile[];
@@ -69,6 +73,8 @@ function toExternalWriteApproval(item: ApprovalListItem): ExternalWriteApprovalR
     created_at: candidate.created_at,
     session_id: candidate.session_id ?? null,
     conversation_id: candidate.conversation_id ?? null,
+    host_conversation_id: candidate.host_conversation_id ?? null,
+    call_id: candidate.call_id ?? null,
     approval_reason: 'external_write',
     external_paths: externalPaths,
     preview_files: previewFiles,
@@ -104,20 +110,30 @@ function parseDiffLines(diff: string): string[] {
 export function useExternalWriteApprovals({
   projectId,
   conversationId,
+  includeCalls = false,
   active,
   refreshKey,
   onChanged,
 }: {
   projectId: string;
   conversationId?: string;
+  includeCalls?: boolean;
   active: boolean;
   refreshKey?: number;
   onChanged?: () => void;
 }) {
-  const key = `external-write-approvals:${projectId}:${conversationId ?? ''}`;
+  const key = `external-write-approvals:${projectId}:${conversationId ?? ''}${includeCalls ? ':calls' : ''}`;
   const source = useLiveResource(key, (signal) =>
     conversationId
-      ? read('approvals.list', { project_id: projectId, conversation_id: conversationId }, signal)
+      ? read(
+          'approvals.list',
+          {
+            project_id: projectId,
+            conversation_id: conversationId,
+            ...(includeCalls ? { include_calls: true } : {}),
+          },
+          signal,
+        )
       : Promise.resolve(EMPTY_LIST),
   );
 

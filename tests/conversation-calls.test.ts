@@ -701,3 +701,200 @@ test('calls record where they were sent from: on their own, with a message, or m
   await f.finished('host-message-1');
   await f.finished('call-reply');
 });
+
+test(
+  'collaborator questions surface with include_calls, report waiting_calls, respect host archive, and answer cleanly',
+  { timeout: 30000 },
+  async (t) => {
+    const f = await setup(t);
+    const gate = path.join(f.directory, 'call-question.gate');
+    const batch = await f.call('conversations.calls.send', {
+      conversation_id: f.chat.id,
+      batch_id: 'batch-question',
+      calls: [
+        {
+          id: 'call-q1',
+          idempotency_key: 'key-call-q1',
+          agent_profile_id: 'agent-opus',
+          expected_profile_revision: 1,
+          text: `GATE:${gate} TAG:question-call`,
+        },
+      ],
+    });
+    const run = batch.calls.find((c: any) => c.id === 'call-q1');
+    assert.ok(run);
+
+    // Issue a real agent_user_input operation from the collaborator's grant token.
+    const callGrant = await f.grantTokenForSession(run.sidecar_turn_id);
+    const created = await f.host.invoke(callGrant.token, {
+      protocol_version: '0.1',
+      tool: 'agent_user_input',
+      arguments: {
+        idempotency_key: 'collab-q-1',
+        provider: 'claude',
+        native_tool: 'AskUserQuestion',
+        execution_node: 'local',
+        questions: [
+          {
+            id: 'q1',
+            question: 'Which approach should we take?',
+            options: [{ label: 'Option A' }, { label: 'Option B' }],
+            multi_select: false,
+            allow_custom: true,
+            secret: false,
+          },
+        ],
+      },
+    });
+    const questionId = (created as { data: { id: string } }).data.id;
+
+    // Default questions.list scoped to host excludes sidecar questions.
+    const defaultList = await f.call('questions.list', {
+      project_id: f.chat.project_id,
+      conversation_id: f.chat.id,
+      include_resolved: true,
+    });
+    assert.equal(defaultList.length, 0);
+
+    // include_calls: true returns the collaborator question with call_id and host_conversation_id.
+    const withCalls = await f.call('questions.list', {
+      project_id: f.chat.project_id,
+      conversation_id: f.chat.id,
+      include_resolved: true,
+      include_calls: true,
+    });
+    assert.equal(withCalls.length, 1);
+    assert.equal(withCalls[0].id, questionId);
+    assert.equal(withCalls[0].status, 'pending');
+    assert.equal(withCalls[0].call_id, 'call-q1');
+    assert.equal(withCalls[0].host_conversation_id, f.chat.id);
+    assert.equal(withCalls[0].conversation_id, run.sidecar_conversation_id);
+
+    // Host conversation call_activity tracks waiting_calls while the collaborator is waiting for input.
+    const hostSnapshot = await f.call('conversations.get', { conversation_id: f.chat.id });
+    assert.equal(hostSnapshot.call_activity?.working_calls, 1);
+    assert.equal(hostSnapshot.call_activity?.waiting_calls, 1);
+
+    // Archiving the host conversation blocks answering the sidecar question.
+    const archivedHost = await f.call('conversations.archive', {
+      conversation_id: f.chat.id,
+      expected_revision: hostSnapshot.revision,
+      archived: true,
+    });
+    await assert.rejects(
+      f.call('questions.answer', {
+        project_id: f.chat.project_id,
+        question_id: questionId,
+        answers: [{ id: 'q1', selected: ['Option A'] }],
+      }),
+      (err: unknown) => publicError(err).code === 'CONVERSATION_ARCHIVED',
+    );
+    await f.call('conversations.archive', {
+      conversation_id: f.chat.id,
+      expected_revision: archivedHost.revision,
+      archived: false,
+    });
+
+    // Answering unblocks the question and preserves call attribution.
+    const answered = await f.call('questions.answer', {
+      project_id: f.chat.project_id,
+      question_id: questionId,
+      answers: [{ id: 'q1', selected: ['Option A'] }],
+    });
+    assert.equal(answered.status, 'answered');
+    assert.equal(answered.call_id, 'call-q1');
+    assert.equal(answered.host_conversation_id, f.chat.id);
+    assert.deepEqual(answered.answers, [{ id: 'q1', selected: ['Option A'] }]);
+
+    await fs.writeFile(gate, 'go');
+    await f.finished(run.sidecar_turn_id);
+  },
+);
+
+test(
+  'collaborator sidecar queued interjection drains into a visible conversation_call_runs turn and respects host archive',
+  { timeout: 30000 },
+  async (t) => {
+    const f = await setup(t);
+    const gate = path.join(f.directory, 'call-interject.gate');
+    const batch = await f.call('conversations.calls.send', {
+      conversation_id: f.chat.id,
+      batch_id: 'batch-interject',
+      calls: [
+        {
+          id: 'call-i1',
+          idempotency_key: 'key-call-i1',
+          agent_profile_id: 'agent-opus',
+          expected_profile_revision: 1,
+          text: `GATE:${gate} TAG:first-turn`,
+        },
+      ],
+    });
+    const run = batch.calls.find((c: any) => c.id === 'call-i1');
+    const seat = batch.seats.find((s: any) => s.id === run.seat_id);
+    assert.ok(run && seat);
+    assert.ok(typeof seat.sidecar_revision === 'number' && seat.sidecar_revision >= 1);
+
+    // Archiving the host blocks sidecar interjections.
+    const hostBeforeArchive = await f.call('conversations.get', { conversation_id: f.chat.id });
+    const hostArchived = await f.call('conversations.archive', {
+      conversation_id: f.chat.id,
+      expected_revision: hostBeforeArchive.revision,
+      archived: true,
+    });
+    await assert.rejects(
+      f.call('conversations.interject', {
+        conversation_id: seat.sidecar_conversation_id,
+        id: 'input-archived-1',
+        idempotency_key: 'input-archived-1',
+        expected_revision: seat.sidecar_revision,
+        text: 'Blocked while host archived',
+        attachments: [],
+        mode: 'queue',
+      }),
+      (err: unknown) => publicError(err).code === 'CONVERSATION_ARCHIVED',
+    );
+    await f.call('conversations.archive', {
+      conversation_id: f.chat.id,
+      expected_revision: hostArchived.revision,
+      archived: false,
+    });
+
+    // Queue a follow-up interjection on the collaborator's sidecar conversation while call-i1 is active.
+    const queued = await f.call('conversations.interject', {
+      conversation_id: seat.sidecar_conversation_id,
+      id: 'input-collab-1',
+      idempotency_key: 'input-collab-1',
+      expected_revision: seat.sidecar_revision,
+      text: 'TAG:queued-followup Please also check edge cases',
+      attachments: [],
+      mode: 'queue',
+    });
+    assert.equal(queued.status, 'queued');
+
+    // Release call-i1; the queued interjection should drain into a real ConversationCallRun.
+    await fs.writeFile(gate, 'go');
+    await f.finished(run.sidecar_turn_id);
+
+    const deadline = Date.now() + 10000;
+    let settled: any = null;
+    while (Date.now() < deadline) {
+      settled = await f.call('conversations.interjection.get', {
+        conversation_id: seat.sidecar_conversation_id,
+        id: 'input-collab-1',
+      });
+      if (settled.status === 'accepted' && settled.delivered_session_id) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(settled?.status, 'accepted');
+    assert.ok(settled?.delivered_session_id);
+    await f.finished(settled.delivered_session_id);
+
+    const after = await f.call('conversations.calls.list', { conversation_id: f.chat.id });
+    const drainedCall = after.calls.find((c: any) => c.id === settled.delivered_session_id);
+    assert.ok(drainedCall, 'Queued sidecar interjection must appear as a ConversationCallRun');
+    assert.equal(drainedCall.seat_id, seat.id);
+    assert.equal(drainedCall.text, 'TAG:queued-followup Please also check edge cases');
+    assert.equal(drainedCall.status, 'succeeded');
+  },
+);

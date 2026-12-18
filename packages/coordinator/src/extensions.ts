@@ -72,6 +72,10 @@ export class ManagedExtensions {
   private static readonly MAX_SKILL_FILES_CACHE = 512;
   private static readonly MAX_SESSION_CATALOG_CACHE = 256;
   private probing = new Set<string>();
+  private automatic = new Map<string, Promise<void>>();
+  private probeQueue: Array<() => void> = [];
+  private probeShutdown = new AbortController();
+  private runningProbes = 0;
   private activeCalls = new Map<string, Set<Promise<unknown>>>();
   private boundMcpSessions = new Set<string>();
   private skillFilesCache = new Map<
@@ -210,7 +214,65 @@ export class ManagedExtensions {
       this.probing.delete(extensionId);
     }
   }
-  private async probeOnce(extensionId: string) {
+  /** Startup and simultaneous turns share one attempt per definition. A changed
+   * or disabled entry in the queue never launches its replacement by accident. */
+  private autoProbe(record: ExtensionRecord): Promise<void> | undefined {
+    const { definition, definition_hash: hash } = record;
+    if (this.closed || record.archived_at || !definition.enabled || definition.kind !== 'mcp' ||
+        definition.node_id !== 'local' || this.probeRecord(hash)) return;
+    const existing = this.automatic.get(hash);
+    if (existing) return existing;
+    const job = (async () => {
+      if (this.runningProbes >= 4) await new Promise<void>(resolve => this.probeQueue.push(resolve));
+      else this.runningProbes++;
+      try {
+        if (this.closed || this.probing.has(definition.id) || this.probeRecord(hash) ||
+            this.registry.get(definition.id).definition_hash !== hash) return;
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, this.probeShutdown.signal]);
+        const timer = setTimeout(() => controller.abort(), 5000);
+        this.probing.add(definition.id);
+        try {
+          await Promise.race([
+            this.probeOnce(definition.id, signal),
+            new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
+          ]);
+        } finally {
+          clearTimeout(timer);
+          controller.abort();
+          this.probing.delete(definition.id);
+        }
+      } finally {
+        const next = this.probeQueue.shift();
+        if (next) next();
+        else this.runningProbes--;
+      }
+    })().catch(() => { /* Unavailable connectors remain eligible for manual or later probes. */ })
+      .finally(() => this.automatic.delete(hash));
+    this.automatic.set(hash, job);
+    return job;
+  }
+
+  async probeMissingLocal() {
+    if (this.closed) return;
+    await Promise.all(this.registry.list({ kind: 'mcp', include_archived: false }).map(record => this.autoProbe(record)));
+  }
+
+  /** One dispatch budget for the entire assignment, including time in the queue.
+   * Late successes can serve the next turn, never alter an already frozen one. */
+  async probeForTurn(input: ExtensionResolveInput) {
+    // Apply the usual assignment filtering first. One missing dependency
+    // must not suppress discovery of an unrelated granted connector.
+    const selected = this.resolveAssignment(input, false).snapshot.extensions;
+    const jobs = selected.map(record => this.autoProbe(record)).filter(job => job !== undefined);
+    if (!jobs.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([Promise.all(jobs), new Promise<void>(resolve => { timer = setTimeout(resolve, 2000); })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  private async probeOnce(extensionId: string, signal?: AbortSignal) {
     const record = this.registry.get(extensionId);
     if (record.archived_at || !record.definition.enabled)
       fail('EXTENSION_UNAVAILABLE', 'This extension is disabled or archived.');
@@ -219,8 +281,9 @@ export class ManagedExtensions {
     const checkedAt = new Date().toISOString();
     let report: Awaited<ReturnType<ExtensionMcpRuntime['probe']>>;
     try {
-      report = await this.mcp.probe(record.definition);
+      report = await this.mcp.probe(record.definition, signal);
     } catch (error) {
+      if (signal?.aborted || this.closed) throw error;
       this.db
         .prepare('DELETE FROM extension_probes WHERE definition_hash=?')
         .run(record.definition_hash);
@@ -231,6 +294,8 @@ export class ManagedExtensions {
       });
       throw error;
     }
+    signal?.throwIfAborted();
+    if (this.closed) fail('CANCELLED', 'The extension runtime closed during discovery.');
     const current = this.registry.get(extensionId);
     const stale =
       current.definition_hash !== record.definition_hash ||
@@ -588,6 +653,19 @@ export class ManagedExtensions {
       changes: changes && hasExtensionChanges(changes) ? changes : null,
     };
   }
+  changesOnlySummary(
+    changes: ExtensionChanges | null = null,
+  ): ReturnType<ManagedExtensions['summary']> {
+    return {
+      snapshot_hash: '',
+      effective_hash: null,
+      skill_loading: 'crossnode_versioned_resources' as const,
+      extensions: [],
+      bindings: [],
+      denied_ids: [],
+      changes: changes && hasExtensionChanges(changes) ? changes : null,
+    };
+  }
   private describe(record: ExtensionRecord) {
     const definition = record.definition;
     const common = {
@@ -666,14 +744,19 @@ export class ManagedExtensions {
    * Session-wide problems, such as exceeding the extension limits, still fail.
    */
   resolveTurn(input: ExtensionResolveInput): { snapshot: ExtensionSnapshot; skipped: ExtensionChangeEntry[] } {
+    return this.resolveAssignment(input, true);
+  }
+
+  private resolveAssignment(input: ExtensionResolveInput, requireReady: boolean) {
     const skipped = new Set<string>();
     // Each pass may expose a dependant of what it skipped; a bounded number of passes settles it.
     for (let pass = 0; pass < 8; pass++) {
-      const preview = this.previewCore(skipped.size ? {
+      const selection = skipped.size ? {
         ...input,
         ...(input.extension_ids ? { extension_ids: input.extension_ids.filter((id) => !skipped.has(id)) } : {}),
         disabled_extension_ids: [...new Set([...(input.disabled_extension_ids ?? []), ...skipped])],
-      } : input);
+      } : input;
+      const preview = requireReady ? this.previewCore(selection) : this.registry.resolve(selection);
       if (preview.snapshot)
         return { snapshot: preview.snapshot, skipped: [...skipped].sort().map((id) => this.changeEntry(id)) };
       const blocked = preview.blocking_issues.map(
@@ -818,7 +901,7 @@ export class ManagedExtensions {
       .get(sessionId);
     return row?.extension_snapshot_json ? this.registry.readSnapshot(String(row.extension_snapshot_json)) : null;
   }
-  private authorized(grant: Grant, ownerApproved = false): ExtensionSnapshot {
+  private authorized(grant: Grant, ownerApproved = false) {
     const row = this.db
       .prepare(
         'SELECT project_id,grant_id,status,extension_snapshot_json FROM agent_sessions WHERE id=?',
@@ -833,16 +916,17 @@ export class ManagedExtensions {
       fail('SCOPE_DENIED', 'Extensions require their own active Agent session and project grant.');
     if (!row.extension_snapshot_json)
       fail('SCOPE_DENIED', 'This session has no owner-assigned extensions.');
-    const snapshot = this.registry.readSnapshot(String(row.extension_snapshot_json), true);
+    const access = this.registry.readTurnSnapshot(String(row.extension_snapshot_json));
+    const { snapshot } = access;
     if (
       snapshot.context.session_id !== grant.session_id ||
       snapshot.context.project_id !== grant.workspace_id
     )
       fail('SCOPE_DENIED', 'Extension snapshot ownership does not match.');
-    return snapshot;
+    return access;
   }
   policy(grant: Grant, args: Record<string, unknown>, ownerApproved = false) {
-    const snapshot = this.authorized(grant, ownerApproved);
+    const { snapshot } = this.authorized(grant, ownerApproved);
     const catalog = this.sessionCatalog(grant.session_id);
     const record = this.selectedMcp(snapshot, String(args.extension_id), String(args.tool));
     return {
@@ -941,8 +1025,9 @@ export class ManagedExtensions {
     catalog: SessionExtensionCatalog | null,
     offset: number,
     limit: number,
+    revokedSkills: ReadonlyMap<string, string>,
   ) {
-    const records = this.sessionRecords(snapshot);
+    const records = this.sessionRecords(snapshot).filter(record => !revokedSkills.has(record.definition.id));
     const parts = records.flatMap(record => {
       const definition = record.definition;
       const tools = definition.kind === 'mcp' ? catalog?.catalogs[definition.id]?.tools : undefined;
@@ -1007,12 +1092,14 @@ export class ManagedExtensions {
     ownerApproved = false,
     runtimeId = grant.session_id,
   ) {
-    const snapshot = this.authorized(grant, ownerApproved);
+    const { snapshot, revokedSkills } = this.authorized(grant, ownerApproved);
     const catalog = this.sessionCatalog(grant.session_id);
     if (tool === 'extensions_list') {
-      return this.catalogPage(snapshot, catalog, Number(args.offset), Number(args.limit));
+      return this.catalogPage(snapshot, catalog, Number(args.offset), Number(args.limit), revokedSkills);
     }
     if (tool === 'skills_read') {
+      const reason = revokedSkills.get(String(args.extension_id));
+      if (reason) fail(reason, 'This skill is no longer available. Use extensions_list to see the available extensions.');
       const record = this.sessionRecords(snapshot).find(
         (entry) => entry.definition.id === args.extension_id,
       );
@@ -1207,6 +1294,19 @@ export class ManagedExtensions {
       .prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
       .run(kind, JSON.stringify(payload), new Date().toISOString());
   }
+  /** Older Hosts recorded the reason only in the management log. A later
+   * revocation of a parked connection must not relabel a manual stop. */
+  historicalStopReason(sessionId: string, started: string, ended: string) {
+    const row = this.db.prepare(`
+      SELECT json_extract(payload_json, '$.error.code') AS code FROM management_events
+      WHERE kind='session.extensions_revoked' AND created_at BETWEEN ? AND ?
+        AND json_valid(payload_json) AND json_extract(payload_json, '$.session_id')=?
+        AND json_extract(payload_json, '$.cancelled_turn') IS NOT 0
+      ORDER BY created_at DESC LIMIT 1`).get(started, ended, sessionId);
+    if (row?.code === 'EXTENSION_REVOKED' || row?.code === 'BINDING_REVOKED' || row?.code === 'INVALID_EXTENSION_SNAPSHOT')
+      return { code: row.code, message: 'Extension access changed during this turn. Check tool activity and extensions before continuing.' };
+    return undefined;
+  }
   approvedSourceSessions(): string[] {
     return [...new Set([...this.approvedRuntimeOwners.keys(), ...this.sharedApprovedCalls.keys()])];
   }
@@ -1251,6 +1351,7 @@ export class ManagedExtensions {
   }
   async close() {
     this.closed = true;
+    this.probeShutdown.abort();
     await this.mcp.closeAll();
     await Promise.allSettled([...this.activeCalls.values()].flatMap((calls) => [...calls]));
     await Promise.allSettled([...this.closingSessions.values()]);

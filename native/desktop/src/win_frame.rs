@@ -128,7 +128,7 @@ pub fn ensure_owner_focus(app: &tauri::AppHandle, label: &str) {
 /// stops presenting stale frames, and restores visibility + reconciles controller
 /// and `WRY_WEBVIEW` parent bounds when restored.
 pub fn sync_webview_visibility(app: &tauri::AppHandle, label: &str) {
-    let Some(window) = app.get_webview_window(label) else {
+    let Some(window) = crate::browser_dock::shell_window(app, label) else {
         return;
     };
     let Ok(raw_hwnd) = window.hwnd() else {
@@ -193,7 +193,7 @@ pub fn sync_webview_visibility(app: &tauri::AppHandle, label: &str) {
         }
     });
 
-    if let Some(viewer) = app.get_webview_window("browser-dock") {
+    if let Some(viewer) = crate::browser_dock::shell_window(app, "browser-dock") {
         let show_viewer = !iconic && viewer.is_visible().unwrap_or(false);
         if iconic || show_viewer {
             let _ = viewer.with_webview(move |native| unsafe {
@@ -206,7 +206,7 @@ pub fn sync_webview_visibility(app: &tauri::AppHandle, label: &str) {
 /// Restores a minimized or hidden window, synchronizes WebView2 visibility and bounds,
 /// brings it to the foreground, and ensures WebView2 receives keyboard/IME focus.
 pub fn restore_and_focus(app: &tauri::AppHandle, label: &str) {
-    let Some(window) = app.get_webview_window(label) else {
+    let Some(window) = crate::browser_dock::shell_window(app, label) else {
         return;
     };
     let Ok(raw_hwnd) = window.hwnd() else {
@@ -367,7 +367,7 @@ pub fn install_process_failed_recovery(
                     let label_clone = label.clone();
                     let fallback = fallback_url.clone();
                     let _ = app.run_on_main_thread(move || {
-                        if let Some(win) = app_clone.get_webview_window(&label_clone) {
+                        if let Some(win) = crate::browser_dock::shell_window(&app_clone, &label_clone) {
                             let win_for_reload = win.clone();
                             let fallback_for_reload = fallback.clone();
                             if win
@@ -403,7 +403,7 @@ pub fn install_process_failed_recovery(
                     let app_clone = app.clone();
                     let label_clone = label.clone();
                     let _ = app.run_on_main_thread(move || {
-                        if let Some(win) = app_clone.get_webview_window(&label_clone) {
+                        if let Some(win) = crate::browser_dock::shell_window(&app_clone, &label_clone) {
                             if let Ok(raw_hwnd) = win.hwnd() {
                                 let hwnd = HWND(raw_hwnd.0);
                                 if !unsafe { IsIconic(hwnd) }.as_bool() {

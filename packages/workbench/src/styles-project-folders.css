@@ -48,6 +48,319 @@
   outline-offset: -2px;
 }
 
+/* "Projects" section head: replaces the old Open project row and divider at the same height.
+   Its + opens a project; its "..." is the always-reachable list menu (sort, fold, select, archive, trash). */
+.chat-list-section {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  margin: 8px 0 2px;
+  padding: 0 3px 0 8px;
+}
+
+.chat-list-section-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.chat-list-section-act {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.chat-list-section-act:hover,
+.chat-list-section-act[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.chat-list-section-act:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The end of the list leads to older things: Archived and Trash of the current project. */
+.chat-list-shelf {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-2);
+}
+
+.chat-list-shelf a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  text-decoration: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.chat-list-shelf a:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.chat-list-shelf a:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-list-shelf b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Picking conversations ----------
+   Rows morph in place: the 14px provider mark becomes a 14px checkbox, hover actions step aside,
+   and the action bar takes the rail footer's place, so nothing in the list moves. */
+.chat-select-box {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink-3) 70%, transparent);
+  color: var(--on-ink, var(--paper));
+  transition: background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.chat-select-box[data-on] {
+  background: var(--ink);
+  box-shadow: none;
+}
+
+.chat-select-box svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chat-list[data-selecting='1'] :is(.chat-row-more, .chat-row-split-btn, .chat-row-pin) {
+  display: none;
+}
+
+.chat-list[data-selecting='1'] .list > .li {
+  cursor: default;
+}
+
+.chat-list[data-selecting='1'] .list > .li[aria-selected='true']:not([data-picked='1']) {
+  background: transparent;
+}
+
+.chat-list .list > .li[data-picked='1'],
+.chat-list .list > .li[data-picked='1']:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+
+.chat-list-section-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-right: 2px;
+  padding: 0 5px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink-3);
+  font: 500 11px var(--sans);
+}
+
+.chat-list-section-done {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--persimmon-ink, var(--persimmon));
+  font: 500 12px var(--sans);
+  cursor: pointer;
+}
+
+.chat-list-section-done:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
+.chat-list-section[data-selecting='1'] .chat-list-section-label {
+  color: var(--ink-2);
+}
+
+.chat-folder-select {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-inline: 4px -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-folder-select:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
+.chat-folder-select + .chat-folder-toggle {
+  padding-inline-start: 4px;
+}
+
+.rail:has(.chat-select-bar) > .rail-workspace-foot {
+  display: none;
+}
+
+/* The reconnect notice floats at the rail's foot; lift it above the action bar instead of covering it. */
+.rail:has(.chat-select-bar) > .connection-notice {
+  bottom: 112px;
+}
+
+.chat-select-bar {
+  display: grid;
+  flex: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 9px 7px 7px;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+  animation: chat-select-bar-in 180ms var(--ease) both;
+}
+
+.chat-select-bar[data-kind='result'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 7px 7px 12px;
+  background: var(--ink);
+  color: var(--on-ink, var(--paper));
+}
+
+.chat-select-info {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 5px 2px;
+  line-height: 1.3;
+}
+
+.chat-select-info b {
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chat-select-info small {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-select-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--paper-3);
+  color: var(--ink);
+  font: 500 13px var(--sans);
+  cursor: pointer;
+}
+
+.chat-select-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 12%, var(--paper));
+}
+
+.chat-select-btn[data-danger='1'] {
+  background: transparent;
+  color: var(--brick);
+}
+
+.chat-select-btn[data-danger='1']:hover:not(:disabled) {
+  background: var(--brick-tint);
+}
+
+.chat-select-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-select-result {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.chat-select-undo {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--on-ink, var(--paper)) 14%, transparent);
+  color: inherit;
+  font: 600 12.5px var(--sans);
+  cursor: pointer;
+}
+
+.chat-select-titles {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+@keyframes chat-select-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-select-bar {
+    animation: none;
+  }
+}
+
 .chat-list-divider {
   flex: none;
   height: 1px;
@@ -69,6 +382,82 @@
   align-items: center;
   min-height: 28px;
   border-radius: 7px;
+}
+
+/* Reordering folders: drag a folder head; a 2px line shows where it lands. */
+.chat-folder {
+  position: relative;
+}
+
+.chat-folder[data-dragging='1'] {
+  opacity: 0.45;
+}
+
+.chat-folder[data-drop]::before {
+  content: '';
+  position: absolute;
+  inset-inline: 6px;
+  z-index: 2;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--persimmon);
+  pointer-events: none;
+}
+
+.chat-folder[data-drop='before']::before {
+  top: -6px;
+}
+
+.chat-folder[data-drop='after']::before {
+  top: 29px;
+}
+
+.chat-folder[data-drop='after'][data-expanded='1']::before {
+  top: auto;
+  bottom: -6px;
+}
+
+/* While a folder is being dragged: a small label follows the pointer, nothing gets selected. */
+:root[data-project-dragging='1'],
+:root[data-project-dragging='1'] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.chat-folder-ghost {
+  position: fixed;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+  color: var(--ink);
+  font: 500 13px var(--sans);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.chat-folder-ghost span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-folder-ghost svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.chat-folder-move-up {
+  transform: rotate(90deg);
+}
+
+.chat-folder-move-down {
+  transform: rotate(-90deg);
 }
 
 .chat-folder-head:hover,

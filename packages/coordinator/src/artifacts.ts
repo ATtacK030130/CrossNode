@@ -6,8 +6,21 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Host } from '../../p0-host/src/host.ts';
 import { hash } from '../../p0-host/src/hash.ts';
 import { fail } from '../../contracts/src/index.ts';
-import { agentImageLimits, attachmentTransportLimits, isCanonicalBase64, validateImageInputs, validateNativeImageInputs } from '../../agent-host/src/image-input.ts';
-import type { AgentImageLimits } from '../../agent-host/src/image-input.ts';
+import {
+  agentImageLimits,
+  attachmentTransportLimits,
+  audioMediaTypes,
+  embeddedBlobMediaTypes,
+  isCanonicalBase64,
+  MAX_EMBEDDED_BLOB_BYTES,
+  MAX_EMBEDDED_CONTEXT_FILE_BYTES,
+  MAX_NATIVE_AUDIO_BYTES,
+  validateImageInputs,
+  validateNativeAudioInputs,
+  validateNativeEmbeddedContexts,
+  validateNativeImageInputs,
+} from '../../agent-host/src/image-input.ts';
+import type { AgentAudioInput, AgentEmbeddedContextInput, AgentImageLimits } from '../../agent-host/src/image-input.ts';
 export const maxAttachmentBytes = attachmentTransportLimits.fileBytes;
 export const maxRpcAttachmentBytes = attachmentTransportLimits.rpcFileBytes;
 const MIME_TOKEN_PATTERN = /^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/;
@@ -16,7 +29,7 @@ const filenameMime: Record<string, string> = {
   '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.heic': 'image/heic', '.heif': 'image/heif',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.aac': 'audio/aac',
   '.pdf': 'application/pdf',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -41,7 +54,7 @@ export function sanitizeAttachmentMime(claimed?: string) {
   const base = claimed.split(';')[0]?.trim().toLowerCase() ?? '';
   return MIME_TOKEN_PATTERN.test(base) ? base : undefined;
 }
-function isUtf8ReadableMime(mime: string) {
+export function isUtf8ReadableMime(mime: string) {
   return (
     mime.startsWith('text/') ||
     mime === 'application/json' ||
@@ -63,6 +76,7 @@ export function attachmentMetadata(name: string, claimed?: string) {
   };
 }
 const MAX_VERIFIED_FILE_CACHE_ENTRIES = 512;
+const TOOL_IMAGE_ID = /^artifact_tool_[a-zA-Z0-9_-]+$/;
 type VerifiedFileFingerprint = {
   size: bigint;
   mtimeNs: bigint;
@@ -75,6 +89,7 @@ type VerifiedFileFingerprint = {
 export class Artifacts {
   db: DatabaseSync;
   private verifiedFiles = new Map<string, VerifiedFileFingerprint>();
+  private pendingImages = new Map<string, Promise<void>>();
   readonly verifiedFileStats = { hits: 0, misses: 0 };
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -83,6 +98,9 @@ export class Artifacts {
     );
     const columns = new Set(db.prepare('PRAGMA table_info(artifacts)').all().map(row => row.name));
     if (!columns.has('metadata_json')) db.exec('ALTER TABLE artifacts ADD COLUMN metadata_json TEXT');
+    if (!columns.has('storage_id')) db.exec('ALTER TABLE artifacts ADD COLUMN storage_id TEXT');
+    db.exec(`CREATE INDEX IF NOT EXISTS artifacts_tool_images
+      ON artifacts(project_id,hash,bytes) WHERE storage_id IS NOT NULL`);
   }
   async register(host: Host, filename: string, checkoutId?: string) {
     let file: Awaited<ReturnType<Host['files']['read']>>;
@@ -116,8 +134,69 @@ export class Artifacts {
       );
     return this.get(id, host.config.workspace.id);
   }
+  // Only verified tool projections and browser screenshots opt in. Keep separate
+  // grants, labels and receipts. A storage ID names immutable bytes directly, so
+  // losing a different artifact row cannot strand any surviving references.
+  private async storeToolImage(
+    host: Host,
+    label: string,
+    bytes: Buffer,
+    metadata: ReturnType<typeof attachmentMetadata>,
+  ) {
+    const project = host.config.workspace.id;
+    const directory = path.join(host.config.state_dir, 'artifacts');
+    const digest = hash(bytes);
+    const key = JSON.stringify([directory, project, digest, bytes.length, metadata.mime_type]);
+    const id = 'artifact_tool_' + randomUUID();
+    const previous = this.pendingImages.get(key);
+    const write = async () => {
+      // Serialize only concurrent captures of the exact same image. If the
+      // preceding capture failed, this one can still store its own bytes.
+      if (previous) await previous.catch(() => {});
+      const record = (storageId: string) => {
+        this.db.prepare(`INSERT INTO artifacts(id,project_id,path,hash,bytes,created_at,metadata_json,storage_id)
+          VALUES(?,?,?,?,?,?,?,?)`).run(id, project, label, digest, bytes.length,
+          new Date().toISOString(), JSON.stringify(metadata), storageId);
+      };
+      const existing = this.db.prepare(`SELECT id FROM artifacts
+        WHERE project_id=? AND hash=? AND bytes=? AND storage_id IS NOT NULL
+        ORDER BY rowid DESC LIMIT 1`).get(project, digest, bytes.length);
+      if (existing) {
+        const verified = await this.openVerifiedFile(host, String(existing.id)).catch(() => undefined);
+        if (verified && verified.info.mime_type === metadata.mime_type &&
+            verified.info.hash === digest && verified.info.bytes === bytes.length) {
+          record(path.basename(verified.filename));
+          return;
+        }
+      }
+      // Preserve older references on missing/corrupt bytes and on insert errors.
+      // Never unlink a reused file or overwrite the original.
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      const filename = path.join(directory, id);
+      await fs.writeFile(filename, bytes, { mode: 0o600, flag: 'wx' });
+      try {
+        record(id);
+      } catch (error) {
+        await fs.unlink(filename).catch(() => {});
+        throw error;
+      }
+    };
+    const pending = write();
+    this.pendingImages.set(key, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.pendingImages.get(key) === pending) this.pendingImages.delete(key);
+    }
+    return this.get(id, project);
+  }
   async capture(host: Host, label: string, bytes: Buffer) {
     if (bytes.length > 8 * 1024 * 1024) fail('OUTPUT_LIMIT', 'Captured artifact exceeds 8 MiB.');
+    if (label.startsWith('browser/')) {
+      const metadata = attachmentMetadata(label);
+      if (metadata.mime_type === 'image/png' || metadata.mime_type === 'image/jpeg')
+        return this.storeToolImage(host, label, bytes, metadata);
+    }
     const id = 'artifact_' + randomUUID(),
       directory = path.join(host.config.state_dir, 'artifacts');
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -144,8 +223,9 @@ export class Artifacts {
     if (bytes.length <= 0) fail('INVALID_REQUEST', 'Image snapshot cannot be empty.');
     if (bytes.length > 10 * 1024 * 1024) fail('OUTPUT_LIMIT', 'Image snapshot exceeds 10 MiB.');
     const digest = hash(bytes);
+    // A Markdown snapshot must not inherit a tool grant ID or browser label.
     const existing = this.db
-      .prepare('SELECT id FROM artifacts WHERE project_id=? AND hash=? AND bytes=? ORDER BY created_at DESC LIMIT 1')
+      .prepare('SELECT id FROM artifacts WHERE project_id=? AND hash=? AND bytes=? AND storage_id IS NULL ORDER BY created_at DESC LIMIT 1')
       .get(host.config.workspace.id, digest, bytes.length);
     if (existing?.id) {
       const existingId = String(existing.id);
@@ -191,12 +271,18 @@ export class Artifacts {
     return this.get(result.id, host.config.workspace.id);
   }
   /** Owner-only immutable import via base64 JSON RPC. The label never becomes a filesystem path. */
-  async importFile(host: Host, name: string, mime: string, encoded: string) {
+  async importFile(host: Host, name: string, mime: string, encoded: string, source?: 'tool_image') {
     if (encoded.length > Math.ceil(maxRpcAttachmentBytes / 3) * 4 || !isCanonicalBase64(encoded))
       fail('INVALID_REQUEST', 'Attachment must use canonical base64.');
     const bytes = Buffer.from(encoded, 'base64');
     if (bytes.length > maxRpcAttachmentBytes) fail('OUTPUT_LIMIT', `An RPC attachment cannot exceed ${Math.round(maxRpcAttachmentBytes / (1024 * 1024))} MiB.`);
     if (!bytes.length) fail('INVALID_REQUEST', 'Attachment cannot be empty.');
+    if (source === 'tool_image' && (mime === 'image/png' || mime === 'image/jpeg')) {
+      // Returned frames may be transcoded, regardless of the source extension.
+      return this.storeToolImage(host, 'attachment/' + name, bytes, {
+        ...attachmentMetadata(name), kind: 'image', mime_type: mime,
+      });
+    }
     const id = 'artifact_' + randomUUID(), directory = path.join(host.config.state_dir, 'artifacts');
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const filename = path.join(directory, id);
@@ -276,6 +362,61 @@ export class Artifacts {
       { mime_type: info.mime_type, image_base64: value.content, bytes: info.bytes, sha256: info.hash },
     ], limits)[0];
   }
+  /** Internal caller must have checked the session's explicit artifact scope. */
+  async readAudio(host: Host, id: string): Promise<AgentAudioInput> {
+    const info = this.get(id, host.config.workspace.id);
+    if (!info.mime_type || !(audioMediaTypes as readonly string[]).includes(info.mime_type))
+      fail('UNSUPPORTED_MEDIA_TYPE', `Audio format "${info.mime_type ?? 'unknown'}" is not supported.`);
+    if (info.bytes <= 0 || info.bytes > MAX_NATIVE_AUDIO_BYTES)
+      fail('OUTPUT_LIMIT', 'Session audio exceeds the native audio limit.');
+    const value = await this.read(host, id, 0, MAX_NATIVE_AUDIO_BYTES);
+    return validateNativeAudioInputs([
+      { mime_type: info.mime_type as AgentAudioInput['mime_type'], audio_base64: value.content, bytes: info.bytes, sha256: info.hash },
+    ])[0];
+  }
+  /** Reads a UTF-8 text attachment for ACP embeddedContext (never embeds binary blobs). */
+  async readEmbeddedText(host: Host, id: string): Promise<AgentEmbeddedContextInput> {
+    const info = this.get(id, host.config.workspace.id);
+    if (!info.mime_type || !isUtf8ReadableMime(info.mime_type))
+      fail('UNSUPPORTED_MEDIA_TYPE', `Attachment "${info.mime_type ?? 'unknown'}" is not an embeddable UTF-8 text resource.`);
+    if (info.bytes > MAX_EMBEDDED_CONTEXT_FILE_BYTES)
+      fail('OUTPUT_LIMIT', 'Text attachment exceeds the embeddedContext size limit.');
+    const { bytes } = await this.readBytes(host, id);
+    if (bytes.length > MAX_EMBEDDED_CONTEXT_FILE_BYTES)
+      fail('OUTPUT_LIMIT', 'Text attachment exceeds the embeddedContext size limit.');
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      fail('UNSUPPORTED_MEDIA_TYPE', 'Attachment is not valid UTF-8 text.');
+    }
+    if (text.includes('\0')) fail('UNSUPPORTED_MEDIA_TYPE', 'Attachment contains NUL bytes and cannot be embedded as text.');
+    const displayName = info.name ?? info.path.split(/[\\/]/).pop() ?? id;
+    const uri = 'crossnode://attachment/' + encodeURIComponent(displayName);
+    return validateNativeEmbeddedContexts([
+      { uri, mime_type: info.mime_type, text, bytes: bytes.length, sha256: info.hash },
+    ])[0];
+  }
+  /** Reads a Gemini/Antigravity-native PDF or video attachment for ACP embeddedContext resource.blob. */
+  async readEmbeddedBlob(host: Host, id: string): Promise<AgentEmbeddedContextInput> {
+    const info = this.get(id, host.config.workspace.id);
+    if (!info.mime_type || !(embeddedBlobMediaTypes as readonly string[]).includes(info.mime_type))
+      fail('UNSUPPORTED_MEDIA_TYPE', `Attachment "${info.mime_type ?? 'unknown'}" is not a supported embedded media blob.`);
+    if (info.bytes <= 0 || info.bytes > MAX_EMBEDDED_BLOB_BYTES)
+      fail('OUTPUT_LIMIT', 'Media attachment exceeds the 20 MiB native embedded media limit.');
+    const value = await this.read(host, id, 0, MAX_EMBEDDED_BLOB_BYTES);
+    const displayName = info.name ?? info.path.split(/[\\/]/).pop() ?? id;
+    const uri = 'crossnode://attachment/' + encodeURIComponent(displayName);
+    return validateNativeEmbeddedContexts([
+      {
+        uri,
+        mime_type: info.mime_type as (typeof embeddedBlobMediaTypes)[number],
+        blob_base64: value.content,
+        bytes: info.bytes,
+        sha256: info.hash,
+      },
+    ])[0];
+  }
   /** Legacy capture compatibility only; callers still require the explicit artifact grant. */
   async readLegacyPng(host: Host, id: string, limits: AgentImageLimits = agentImageLimits.claude) {
     const info = this.get(id, host.config.workspace.id);
@@ -291,12 +432,12 @@ export class Artifacts {
     return validateImageInputs([{ mime_type: 'image/png', image_base64: bytes.toString('base64'),
       bytes: bytes.length, sha256: info.hash }])[0];
   }
-  get(id: string, projectId: string) {
+  private lookup(id: string, projectId: string) {
     const row = this.db
       .prepare('SELECT * FROM artifacts WHERE id=? AND project_id=?')
       .get(id, projectId);
     if (!row) fail('NOT_FOUND', 'Artifact does not belong to this project.');
-    return {
+    const info = {
       id: String(row.id),
       project_id: String(row.project_id),
       path: String(row.path),
@@ -305,6 +446,10 @@ export class Artifacts {
       created_at: String(row.created_at),
       ...(row.metadata_json ? JSON.parse(String(row.metadata_json)) as ReturnType<typeof attachmentMetadata> : attachmentMetadata(String(row.path))),
     };
+    return { info, storageId: row.storage_id == null ? null : String(row.storage_id) };
+  }
+  get(id: string, projectId: string) {
+    return this.lookup(id, projectId).info;
   }
   list(projectId: string) {
     return this.db
@@ -313,10 +458,11 @@ export class Artifacts {
       .map((r) => this.get(String(r.id), projectId));
   }
   private async documentSourceStat(host: Pick<Host, 'config'>, id: string) {
-    const info = this.get(id, host.config.workspace.id);
+    const { info, storageId } = this.lookup(id, host.config.workspace.id);
     const artifactsRoot = path.resolve(host.config.state_dir, 'artifacts');
-    const filename = path.resolve(artifactsRoot, info.id);
-    if (path.dirname(filename) !== artifactsRoot)
+    const filename = path.resolve(artifactsRoot, storageId ?? id);
+    if (path.dirname(filename) !== artifactsRoot ||
+        (storageId !== null && (!TOOL_IMAGE_ID.test(id) || !TOOL_IMAGE_ID.test(storageId))))
       fail('VERSION_CONFLICT', 'Stored artifact integrity check failed.');
     const stat = await fs.lstat(filename, { bigint: true });
     if (
@@ -330,13 +476,12 @@ export class Artifacts {
     return { info, filename, stat };
   }
   private async verifyFileCached(
-    artifactId: string,
     filename: string,
     expectedHash: string,
     expectedBytes: number,
     stat: BigIntStats,
   ): Promise<Buffer> {
-    const cacheKey = `${artifactId}\0${filename}\0${expectedHash}`;
+    const cacheKey = `${filename}\0${expectedHash}`;
     const cached = this.verifiedFiles.get(cacheKey);
     if (
       cached &&
@@ -431,13 +576,13 @@ export class Artifacts {
   /** Verify integrity in O(1) memory and return path + leading bytes for streaming HTTP delivery. */
   async openVerifiedFile(host: Pick<Host, 'config'>, id: string) {
     const { info, filename, stat } = await this.documentSourceStat(host, id);
-    const header = await this.verifyFileCached(info.id, filename, info.hash, info.bytes, stat);
+    const header = await this.verifyFileCached(filename, info.hash, info.bytes, stat);
     return { info, filename, header };
   }
   async read(host: Host, id: string, offset: number, limit: number, encoding: 'base64' | 'utf8' = 'base64') {
     const { info, filename, stat } = await this.documentSourceStat(host, id);
     if (offset > info.bytes) fail('INVALID_REQUEST', 'Attachment offset is outside this file.');
-    await this.verifyFileCached(info.id, filename, info.hash, info.bytes, stat);
+    await this.verifyFileCached(filename, info.hash, info.bytes, stat);
     let end = Math.min(info.bytes, offset + limit);
     const readExtra = encoding === 'utf8' && end < info.bytes ? 1 : 0;
     const rawSlice = Buffer.alloc(Math.max(0, end - offset + readExtra));

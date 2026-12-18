@@ -4,7 +4,7 @@ import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { randomUUID } from 'node:crypto';
 import { NativeLineBuffer } from './native-line-buffer.ts';
 import { assertClaudeExecutionPermission, claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls, type ClaudeNativePermissionMode } from './claude.ts';
-import { claudeArgsDisableUserSettings, mergeClaudeSettingsSafeEnvFromDisk } from './claude-settings-env.ts';
+import { claudeArgsDisableUserSettings, mergeClaudeSettingsSafeEnvFromDisk, restrictedClaudeEnvironment } from './claude-settings-env.ts';
 import type { NativeControls } from './native-controls.ts';
 import { normalizeNativeQuestions, nativeAnswerValues, type NativeUserInputHandler } from './native-user-input.ts';
 import { normalizeClaudeElicitation, type NativeElicitationHandler } from './native-elicitation.ts';
@@ -254,9 +254,13 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   options.signal?.throwIfAborted();
   if(nativeFork)await assertClaudeNativeForkSource(nativeFork,options.signal);
   const launchArgs = [...(options.executableArgs ?? []), ...spec.args];
-  const effectiveEnvironment = claudeArgsDisableUserSettings(launchArgs)
-    ? await mergeClaudeSettingsSafeEnvFromDisk(environment, { nativeConfig: options.nativeConfig })
-    : environment;
+  let effectiveEnvironment = environment;
+  if (claudeArgsDisableUserSettings(launchArgs)) {
+    // Restore only the route hidden by Crossnode's read-only mode, not a user opt-out.
+    effectiveEnvironment = options.nativeConfig?.kind === 'claude' && !claudeArgsDisableUserSettings(options.executableArgs ?? [])
+      ? await restrictedClaudeEnvironment(environment, options.nativeConfig)
+      : await mergeClaudeSettingsSafeEnvFromDisk(environment, { nativeConfig: options.nativeConfig });
+  }
   options.signal?.throwIfAborted();
   const launchEnvironment = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
     // Both stream-json and SDK prewarm can expose the native background-loop boundary.
@@ -269,7 +273,9 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     // Align direct CLI sessions with @anthropic-ai/claude-agent-sdk (which defaults
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
-    CLAUDE_CODE_ENTRYPOINT: effectiveEnvironment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts' };
+    CLAUDE_CODE_ENTRYPOINT: effectiveEnvironment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts',
+    // Keep Claude CLI version upgrades centrally managed by Crossnode.
+    DISABLE_AUTOUPDATER: effectiveEnvironment.DISABLE_AUTOUPDATER ?? '1' };
   const child:ClaudeRuntimeTransport = transportFactory ? await transportFactory({executable:resolved.executable,
     args:launchArgs,cwd:options.cwd,env:launchEnvironment}) : spawn(resolved.executable, launchArgs, {
     cwd: options.cwd,

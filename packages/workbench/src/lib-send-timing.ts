@@ -32,6 +32,7 @@ export function startupEvidence(event: StartupEvent) {
   if (n.method === 'turn/started' && p?.turn?.id && p.threadId && n.crossnode?.native_started === true)
     return 'started';
   if (n.method === 'crossnode/zcode' && p?.event==='turn_accepted' && p.sessionId && p.nativeInputId) return 'accepted';
+  if (n.method === 'crossnode/pi' && p?.event === 'turn_accepted' && p.sessionId) return 'accepted';
   if (n.method === 'crossnode/nativeTurnStarted' && p?.provider === 'claude') return 'started';
   if (n.method === 'crossnode/promptAnchor' && p?.provider === 'dsh' && p.message_id && Number.isSafeInteger(p.event_sequence))
     return 'started';

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import { fail, id } from '../../contracts/src/index.ts';
 import { connectionSchema } from './contracts.ts';
@@ -7,6 +8,12 @@ import { eventEpoch } from '../../p0-host/src/event-cursor.ts';
 
 export class ConnectionCatalogue {
   db: DatabaseSync;
+  // The supervisor is the sole status writer. All IPC clients read its latest
+  // probe via get/list, while only observation times may lag in SQLite.
+  private readonly probes = new Map<string, {
+    savedAt: number;
+    pending?: { heartbeat_at: string; last_healthy_at: string; updatedAt: string };
+  }>();
   constructor(filename: string) {
     this.db = new DatabaseSync(filename);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;
@@ -40,6 +47,13 @@ export class ConnectionCatalogue {
   get(connectionId: string) {
     const row = this.db.prepare('SELECT * FROM connections WHERE id=?').get(connectionId);
     if (!row) fail('NOT_FOUND', 'Connection not found.');
+    const status = row.status_json ? (JSON.parse(String(row.status_json)) as RuntimeStatus) : null;
+    const pending = this.probes.get(connectionId)?.pending;
+    const updatedAt = String(row.updated_at);
+    if (status && pending) {
+      status.heartbeat_at = pending.heartbeat_at;
+      status.last_healthy_at = pending.last_healthy_at;
+    }
     return {
       id: String(row.id),
       // Old registrations retain the timed policy the user originally selected.
@@ -51,8 +65,8 @@ export class ConnectionCatalogue {
       expires_at: String(row.expires_at),
       revision: Number(row.revision),
       desired: String(row.desired),
-      status: row.status_json ? (JSON.parse(String(row.status_json)) as RuntimeStatus) : null,
-      updated_at: String(row.updated_at),
+      status,
+      updated_at: pending && pending.updatedAt > updatedAt ? pending.updatedAt : updatedAt,
       archived_at: row.archived_at ? String(row.archived_at) : null,
     };
   }
@@ -107,11 +121,30 @@ export class ConnectionCatalogue {
     }
     return this.get(connectionId);
   }
-  status(connectionId: string, value: RuntimeStatus) {
-    const previous = this.get(connectionId).status;
+  private writeStatus(connectionId: string, value: RuntimeStatus, updatedAt: string) {
     this.db
       .prepare('UPDATE connections SET status_json=?,updated_at=? WHERE id=?')
-      .run(JSON.stringify(value), new Date().toISOString(), connectionId);
+      .run(JSON.stringify(value), updatedAt, connectionId);
+  }
+  status(connectionId: string, value: RuntimeStatus) {
+    const previous = this.get(connectionId).status;
+    const now = performance.now();
+    const updatedAt = new Date().toISOString();
+    const probe = this.probes.get(connectionId);
+    const { heartbeat_at, last_healthy_at } = value;
+    // Keep every change to health, grant, retry or operation state durable.
+    // Use elapsed time so a wall clock adjustment cannot stall checkpoints.
+    if (
+      probe && previous && last_healthy_at !== null && now - probe.savedAt < 60_000 &&
+      isDeepStrictEqual({ ...previous, heartbeat_at, last_healthy_at }, value)
+    ) {
+      probe.pending = { heartbeat_at, last_healthy_at, updatedAt };
+      return;
+    }
+    this.writeStatus(connectionId, value, updatedAt);
+    if ((value.state === 'ready' || value.state === 'degraded') && last_healthy_at !== null)
+      this.probes.set(connectionId, { savedAt: now });
+    else this.probes.delete(connectionId);
     if (previous?.state !== value.state || previous.reason !== value.reason)
       this.event(connectionId, 'state.' + value.state, {
         reason: value.reason,
@@ -281,7 +314,15 @@ export class ConnectionCatalogue {
     };
   }
   close() {
-    this.db.close();
+    try {
+      for (const [id, probe] of this.probes) {
+        if (!probe.pending) continue;
+        const record = this.get(id);
+        if (record.status) this.writeStatus(id, record.status, record.updated_at);
+      }
+    } finally {
+      this.db.close();
+    }
   }
 }
 export function hostBinding(config: unknown) {

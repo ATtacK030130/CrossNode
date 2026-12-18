@@ -17,6 +17,8 @@ export interface ConversationTreeNode<T> {
   parentId: string | null;
   children: ConversationTreeNode<T>[];
   latest: string;
+  /** Pin time of this group (the root or any of its forks); pinned groups lead the folder. */
+  pinnedAt: string | null;
 }
 
 /** Sidebar order inside a project folder. */
@@ -31,9 +33,13 @@ const entryStamp = (entry: ConversationTreeEntry, sort: ConversationSort) =>
     : entry.created_at;
 
 /** Claude-style groups: one original conversation and one flat row for each fork. */
-export function conversationTree<T extends ConversationTreeEntry>(entries: T[], sort: ConversationSort = 'created') {
+export function conversationTree<T extends ConversationTreeEntry>(
+  entries: T[],
+  sort: ConversationSort = 'created',
+  pinnedAt?: (entry: T) => string | null,
+) {
   const nodes = new Map(entries.map(entry => [entry.id, {
-    entry, parentId: null, children: [], latest: entryStamp(entry, sort),
+    entry, parentId: null, children: [], latest: entryStamp(entry, sort), pinnedAt: pinnedAt?.(entry) ?? null,
   } as ConversationTreeNode<T>]));
   for (const node of nodes.values()) {
     const root = node.entry.kind === 'agent' && node.entry.value.fork_root_id
@@ -42,15 +48,20 @@ export function conversationTree<T extends ConversationTreeEntry>(entries: T[], 
     node.parentId = root.entry.id;
     root.children.push(node);
     if (node.latest > root.latest) root.latest = node.latest;
+    if (node.pinnedAt && (!root.pinnedAt || node.pinnedAt > root.pinnedAt)) root.pinnedAt = node.pinnedAt;
   }
   const roots = [...nodes.values()].filter(node => !node.parentId);
   // Keep the existing newest-first conversation order inside each group.
   for (const root of roots) root.children.sort((a, b) =>
     b.entry.created_at.localeCompare(a.entry.created_at) || b.entry.id.localeCompare(a.entry.id));
+  // Pinned groups keep a fixed order (newest pin first) so a main thread never moves with activity.
+  const byPin = (a: ConversationTreeNode<T>, b: ConversationTreeNode<T>) =>
+    Number(!!b.pinnedAt) - Number(!!a.pinnedAt) || (a.pinnedAt && b.pinnedAt ? b.pinnedAt.localeCompare(a.pinnedAt) : 0);
   if (sort === 'title')
-    roots.sort((a, b) => entryTitle(a.entry).localeCompare(entryTitle(b.entry), undefined, { numeric: true, sensitivity: 'base' })
+    roots.sort((a, b) => byPin(a, b)
+      || entryTitle(a.entry).localeCompare(entryTitle(b.entry), undefined, { numeric: true, sensitivity: 'base' })
       || b.entry.id.localeCompare(a.entry.id));
-  else roots.sort((a, b) => b.latest.localeCompare(a.latest) || b.entry.id.localeCompare(a.entry.id));
+  else roots.sort((a, b) => byPin(a, b) || b.latest.localeCompare(a.latest) || b.entry.id.localeCompare(a.entry.id));
   return { roots, nodes };
 }
 
@@ -79,17 +90,22 @@ export function foldConversationRoots<T extends ConversationTreeEntry>(
 ): FoldedConversationRoots<T> {
   const limit = options.limit ?? FOLDER_CONVERSATION_LIMIT;
   const totalCount = roots.length;
-  if (limit <= 0 || totalCount <= limit) {
+  // Pinned groups are always shown and never use the compact limit.
+  const pinnedCount = roots.filter((root) => root.pinnedAt).length;
+  if (limit <= 0 || totalCount - pinnedCount <= limit) {
     return { shown: roots, hiddenCount: 0, totalCount, canCollapse: false };
   }
   if (options.expanded) {
     return { shown: roots, hiddenCount: 0, totalCount, canCollapse: true };
   }
   const shown: ConversationTreeNode<T>[] = [];
+  let unpinned = 0;
   for (let index = 0; index < roots.length; index++) {
     const root = roots[index];
+    const position = root.pinnedAt ? -1 : unpinned++;
     if (
-      index < limit ||
+      root.pinnedAt ||
+      position < limit ||
       (options.selectedRootId && root.entry.id === options.selectedRootId) ||
       options.isPriority?.(root)
     ) {

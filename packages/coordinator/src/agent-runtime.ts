@@ -73,8 +73,12 @@ export function previewAgentProfile(
                 ? profile.native_config.data_dir
                 : profile.native_config?.kind === 'grok'
                   ? profile.native_config.grok_home
-                  : undefined;
-  if (nativePath && !absoluteOnNode(nativePath))
+                  : profile.native_config?.kind === 'pi'
+                    ? profile.native_config.agent_dir
+                    : undefined;
+  const secondaryNativePath =
+    profile.native_config?.kind === 'pi' ? profile.native_config.session_dir : undefined;
+  if ((nativePath && !absoluteOnNode(nativePath)) || (secondaryNativePath && !absoluteOnNode(secondaryNativePath)))
     fail(
       'INVALID_CONFIG',
       'Native configuration references must be absolute on their runtime node.',
@@ -185,6 +189,11 @@ export function zcodeLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | u
 
 export function grokLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
   if (snapshot.provider !== 'grok') return undefined;
+  return liveInferenceRuntimeHash(snapshot);
+}
+
+export function piLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
+  if (snapshot.provider !== 'pi') return undefined;
   return liveInferenceRuntimeHash(snapshot);
 }
 
@@ -397,7 +406,17 @@ export async function probeAgentProfile(
                       ? { GROK_HOME: profile.native_config.grok_home }
                       : {}),
                   }
-                : agentEnvironment(profile.environment_keys);
+                : profile.provider === 'pi'
+                  ? {
+                      ...agentEnvironment(profile.environment_keys),
+                      ...(profile.native_config?.kind === 'pi' && profile.native_config.agent_dir
+                        ? { PI_CODING_AGENT_DIR: profile.native_config.agent_dir }
+                        : {}),
+                      ...(profile.native_config?.kind === 'pi' && profile.native_config.session_dir
+                        ? { PI_CODING_AGENT_SESSION_DIR: profile.native_config.session_dir }
+                        : {}),
+                    }
+                  : agentEnvironment(profile.environment_keys);
       nativeResolved = profile.native_config?.kind === 'dsh';
     } catch {
       environment = {};

@@ -618,12 +618,20 @@ async function bootCodexRuntime(
       active||configuring||subagents.running||goalActive||mcpControl.pending?'NATIVE_MCP_RUNTIME_BUSY':undefined,
     onUpdate:(id,result)=>options.mcpOAuthChanged?.(id,result),
   });
+  const codexHome =
+    environment.CODEX_HOME ??
+    path.join(
+      (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) ?? os.homedir(),
+      '.codex',
+    );
   let dashboard = options.dashboard
     ? new CodexDashboardCollector({
         emit: options.dashboard,
         rpc: (method, params) => rpc(method, params, 8000),
       })
     : undefined;
+  dashboard?.setCodexHome(codexHome);
+  dashboard?.setDynamicTools(codexDynamicTools());
   const closedPromise = new Promise<void>((resolve) => {
     child.once('close', () => {
       closed = true;
@@ -1880,6 +1888,8 @@ async function bootCodexRuntime(
             rpc: (method, params) => rpc(method, params, 8000),
           })
         : undefined;
+      dashboard?.setCodexHome(codexHome);
+      dashboard?.setDynamicTools(codexDynamicTools());
     }
     developerInstructions = codexDeveloperInstructions({
       nativeControls: options.nativeControls,
@@ -2082,6 +2092,8 @@ async function bootCodexRuntime(
       if (!effectiveReasoningEffort && typeof thread.reasoningEffort === 'string')
         effectiveReasoningEffort = thread.reasoningEffort;
       inferenceConfirmed=typeof thread.model==='string' && (thread.reasoningEffort===null || typeof thread.reasoningEffort==='string');
+      dashboard?.setCodexHome(codexHome);
+      dashboard?.setDynamicTools(dynamicTools ?? codexDynamicTools());
       dashboard?.start(threadId!, typeof thread.model === 'string' ? thread.model : options.model);
       startupEvents.push({
         method: 'crossnode/sessionConfigured',
@@ -2192,6 +2204,8 @@ async function bootCodexRuntime(
           if (options.dashboard) {
             dashboard?.dispose();
             dashboard=new CodexDashboardCollector({emit:options.dashboard,rpc:(m,p)=>rpc(m,p,8000)});
+            dashboard.setCodexHome(codexHome);
+            dashboard.setDynamicTools(codexDynamicTools());
             dashboard.start(threadId!,effectiveModel);
           }
           next.onResumeConfiguration?.(Promise.resolve(actual));

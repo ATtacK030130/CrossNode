@@ -3,6 +3,7 @@ import { antigravitySubagentPolicyContext } from './antigravity-subagents.ts';
 import {
   grokSwarmPolicyContext,
   minimaxSwarmPolicyContext,
+  piSwarmPolicyContext,
   zcodeSwarmPolicyContext,
   type SwarmRuntimeControls,
 } from './swarm-controls.ts';
@@ -29,10 +30,11 @@ export function providerSubagentPolicyContext(
   if (provider === 'antigravity') {
     return antigravitySubagentPolicyContext(policy, swarm);
   }
-  if (provider === 'minimax' || provider === 'zcode' || provider === 'grok') {
+  if (provider === 'minimax' || provider === 'zcode' || provider === 'grok' || provider === 'pi') {
     if (swarm) {
       if (provider === 'zcode') return zcodeSwarmPolicyContext(swarm, policy);
       if (provider === 'grok') return grokSwarmPolicyContext(swarm, policy);
+      if (provider === 'pi') return piSwarmPolicyContext(swarm, policy);
       return minimaxSwarmPolicyContext(swarm, policy);
     }
     const mode = normalizeSubagentPolicy(policy);

@@ -101,6 +101,7 @@ export interface WorkbenchLiveState {
   /** Memory store change ticks (`memory.*`) across scopes. */
   memoryTick: number;
   systemTick: number;
+  backgroundActivityTick: number;
   lastProjectKind: string | null;
 }
 
@@ -112,6 +113,7 @@ export const workbenchLiveStore = createStore<WorkbenchLiveState>({
   swarmTicks: {},
   memoryTick: 0,
   systemTick: 0,
+  backgroundActivityTick: 0,
   lastProjectKind: null,
 });
 
@@ -146,6 +148,7 @@ export function bumpSubagentSignal(payload: unknown): void {
     subagentItemTicks: subagentId
       ? { ...current.subagentItemTicks, [subagentId]: (current.subagentItemTicks[subagentId] ?? 0) + 1 }
       : current.subagentItemTicks,
+    backgroundActivityTick: current.backgroundActivityTick + 1,
   }));
 }
 
@@ -168,6 +171,7 @@ export function bumpSwarmSignal(payload: unknown): void {
   workbenchLiveStore.update((current) => ({
     ...current,
     swarmTicks: { ...current.swarmTicks, [projectId]: (current.swarmTicks[projectId] ?? 0) + 1 },
+    backgroundActivityTick: current.backgroundActivityTick + 1,
   }));
 }
 
@@ -206,6 +210,30 @@ export function consumeHistoryJump(nonce: number): void {
   if (current && current.nonce === nonce) historyJumpStore.set(null);
 }
 
+export interface DockToolOpenRequest {
+  projectId: string;
+  conversationId: string;
+  tool: 'browser' | 'terminal' | 'swarm' | 'overview';
+  browserId?: string | null;
+  terminalId?: string | null;
+  nodeId?: string | null;
+  swarmId?: string | null;
+  memberName?: string | null;
+  subagentId?: string | null;
+  nonce: number;
+}
+
+export const dockToolOpenStore = createStore<DockToolOpenRequest | null>(null);
+
+export function requestDockToolOpen(target: Omit<DockToolOpenRequest, 'nonce'>): void {
+  dockToolOpenStore.set({ ...target, nonce: Date.now() + Math.random() });
+}
+
+export function consumeDockToolOpen(nonce: number): void {
+  const current = dockToolOpenStore.get();
+  if (current && current.nonce === nonce) dockToolOpenStore.set(null);
+}
+
 export function bumpProjectSignal(projectId: string | null, kind?: string | null): void {
   workbenchLiveStore.update((current) => {
     const nextProjectTicks = projectId
@@ -215,6 +243,7 @@ export function bumpProjectSignal(projectId: string | null, kind?: string | null
       ...current,
       globalProjectTick: current.globalProjectTick + 1,
       projectTicks: nextProjectTicks,
+      backgroundActivityTick: current.backgroundActivityTick + 1,
       lastProjectKind: kind !== undefined ? kind : current.lastProjectKind,
     };
   });
@@ -230,6 +259,14 @@ export function bumpSystemSignal(): void {
   workbenchLiveStore.update((current) => ({
     ...current,
     systemTick: current.systemTick + 1,
+    backgroundActivityTick: current.backgroundActivityTick + 1,
+  }));
+}
+
+export function bumpBackgroundActivitySignal(): void {
+  workbenchLiveStore.update((current) => ({
+    ...current,
+    backgroundActivityTick: current.backgroundActivityTick + 1,
   }));
 }
 
@@ -244,6 +281,10 @@ export function useProjectTick(projectId?: string | null, fallbackTick = 0): num
 export function useSystemTick(fallbackTick = 0): number {
   const liveTick = useStoreSelector(workbenchLiveStore, (state) => state.systemTick);
   return liveTick + (fallbackTick || 0);
+}
+
+export function useBackgroundActivityTick(): number {
+  return useStoreSelector(workbenchLiveStore, (state) => state.backgroundActivityTick);
 }
 
 export function useLastProjectKind(): string | null {

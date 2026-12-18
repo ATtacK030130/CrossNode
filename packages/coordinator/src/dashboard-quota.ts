@@ -111,6 +111,11 @@ function mergeQuota(
   now: number,
   replaceWindows = false,
 ) {
+  // Both live and independent readings can switch accounts on the same source.
+  // Missing identity on a partial response still permits the last confirmed reading.
+  if (current.account_key && previous?.account_key && current.account_key !== previous.account_key) {
+    previous = undefined;
+  }
   let retained = false;
   const hasMeasurement = hasWindowMeasurement;
   const usable = (window: DashboardQuota['windows'][number]) =>
@@ -221,7 +226,7 @@ export class DashboardQuotas {
     // projection compatible with existing cached readings.
     const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
     const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : undefined);
+      : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : profile.provider === 'pi' ? node?.remote_pi : undefined);
     const binding = { ...source, executable, web_search: 'disabled', environment_keys: [...source.environment_keys].sort() };
     // Invalidate a local cached account immediately after native sign-in changes.
     const files: string[] = [];
@@ -294,7 +299,7 @@ export class DashboardQuotas {
       if (!parsed.success) return false;
       const node = profile.node_id === 'local' ? null : this.nodes.config(profile.node_id);
       const executable = resolveAgentExecutable(profile) ?? (profile.provider === 'codex' ? node?.remote_codex
-        : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : undefined);
+        : profile.provider === 'claude' ? node?.remote_claude : profile.provider === 'dsh' ? node?.remote_dsh : profile.provider === 'minimax' ? node?.remote_minimax : profile.provider === 'zcode' ? node?.remote_zcode : profile.provider === 'grok' ? node?.remote_grok : profile.provider === 'pi' ? node?.remote_pi : undefined);
       return canonical(quotaBinding(profile, executable, node ? nodeRuntimeHash(node) : null)) ===
         canonical(quotaBinding(parsed.data, frozen.executable, frozen.node_runtime_hash));
     } catch { return false; }
@@ -630,8 +635,6 @@ export class DashboardQuotas {
             : previous?.update.provider === 'antigravity'
               ? normalizeAntigravityQuota(previous.update.quota)
               : previous?.update.quota;
-        const sameAccount = !quota.account_key || !priorQuota?.account_key ||
-          quota.account_key === priorQuota.account_key;
         // MiniMax M Plan and Antigravity /usage both return the complete
         // bucket list; replace windows authoritatively so legacy IDs or switched
         // accounts cannot leave duplicate ghost rows behind.
@@ -640,7 +643,7 @@ export class DashboardQuotas {
         if(!confirmedUnsupportedCodex(result)) {
           const merged = mergeQuota(
             quota,
-            sameAccount && !(profile.provider === 'minimax' && quota.reason === 'unsupported_provider') ? priorQuota : undefined,
+            profile.provider === 'minimax' && quota.reason === 'unsupported_provider' ? undefined : priorQuota,
             this.now(),
             replaceWindows,
           );

@@ -47,7 +47,9 @@ test('the mounted conversation follows A to background B and C via notifications
       return new Response(JSON.stringify({api_version:'1',ok:true,request_id:request.request_id,data}),{headers:{'Content-Type':'application/json'}});
     };
     function Fixture(){const[systemTick,setSystemTick]=useState(0);window.notify=()=>setSystemTick(n=>n+1);
-      window.appState={projectTick:0,systemTick,go:()=>{},project:{id:'project',name:'Fixture',root:'C:/synthetic',open:true},projects:[],route:{project:'project',view:'sessions',item:'chat'}};
+      const [pending,setPending]=useState({projects:[{project_id:'project',approvals:0}]});
+      window.setPending=setPending;
+      window.appState={pending,projectTick:0,systemTick,go:()=>{},project:{id:'project',name:'Fixture',root:'C:/synthetic',open:true},projects:[],route:{project:'project',view:'sessions',item:'chat'}};
       return <ConversationDetail project={window.appState.project} conversationId='chat' managementTick={0} onChanged={()=>{}} listToggle={null}/>;
     }createRoot(document.getElementById('root')).render(<Fixture/>);
   `},plugins:[{name:'detail-fixture',setup(b){
@@ -100,5 +102,17 @@ test('the mounted conversation follows A to background B and C via notifications
     'finished idle conversations must not keep polling their message history');
   assert.equal(await page.evaluate(()=>(window as any).calls.some((method:string)=>method.startsWith('approvals.'))),false,
     'conversation rendering, notifications, focus and polling do not request a manual approval queue');
+  // Only an explicit project zero permits skipping the history lookup.
+  for (const value of [undefined, {projects:[]}, {projects:[{project_id:'project',approvals:null}]},
+    {projects:[{project_id:'project',approvals:1}]}]) {
+    await page.evaluate((summary) => {
+      const w=window as any;
+      w.calls=[];
+      w.setPending(summary);
+    },value);
+    await page.waitForFunction(() => (window as any).calls.includes('approvals.list'));
+    await page.evaluate(() => (window as any).setPending({projects:[{project_id:'project',approvals:0}]}));
+    await page.waitForFunction(() => (window as any).appState.pending?.projects?.[0]?.approvals === 0);
+  }
   assert.deepEqual(errors,[]);
 });

@@ -41,7 +41,7 @@ export async function captureToolImageReceipt(
   };
   for (const { image, path } of images) {
     const artifact = await artifacts.importFile(host, path.replaceAll('\\', '/').split('/').at(-1) || 'tool-image',
-      image.mimeType, image.data);
+      image.mimeType, image.data, 'tool_image');
     // Both routes independently verify their bytes. Never substitute a new file preview.
     if (artifact.hash.replace(/^sha256:/, '') !== image.sha256.replace(/^sha256:/, '') || artifact.bytes !== image.bytes)
       fail('INVALID_IMAGE_RESULT', 'Stored tool image differs from the model image.');

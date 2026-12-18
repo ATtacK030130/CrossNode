@@ -54,8 +54,10 @@ import type {RemoteControlClient, RemoteControlHello} from './remote-control-cli
 import {RUNTIME_BUNDLE_FILES} from './runtime-bundle-files.ts';
 import { CredentialVault } from '../../connection-service/src/credential-vault.ts';
 import { AgentDiscoveryService } from './agent-discovery-service.ts';
+import { AgentUpdates } from './agent-updates.ts';
+import { createRemoteAgentUpdater } from './remote-agent-updates.ts';
 import { readAgentModels, closeAgentModelCatalogs, observeAgentModelCatalogs,
-  seedAgentModelCatalog, modelCatalogKey, catalogLookupProfile, openAgentLogin,
+  seedAgentModelCatalog, modelCatalogKey, invalidateAgentModelCatalog, catalogLookupProfile, openAgentLogin,
   resolveAntigravityLoginExecutable, antigravityLoginScopeKey, prepareRemoteAntigravityLogin } from './agent-models.ts';
 import { AntigravityLoginSessionManager } from '../../agent-host/src/antigravity-login.ts';
 import {
@@ -65,12 +67,14 @@ import {
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { zcodeDataDirectory } from '../../agent-host/src/zcode-account.ts';
 import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
+import { piAgentDirectory } from '../../agent-host/src/pi-runtime.ts';
 import { readMinimaxSessionTitle } from '../../agent-host/src/minimax-runtime.ts';
 import { readGrokSessionTitle } from '../../agent-host/src/grok-runtime.ts';
 import { ModelCatalogRefreshLoop } from './model-catalog-refresh.ts';
 import { loadAgent } from './agent-loading.ts';
 import { SwarmStore } from '../../swarm/src/index.ts';
 import { SwarmService } from './swarm-service.ts';
+import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 
 const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
 import { refreshDshAgentConfiguration } from './agent-configuration-refresh.ts';
@@ -78,12 +82,17 @@ import { selectLocalFile } from './file-picker.ts';
 import { InferenceOptionsStore } from '../../agent-host/src/inference-options.ts';
 import {
   PROVIDER_DEFAULT_CORE_MCP_TOKENS,
+  buildCrossnodeCoreToolItems,
   estimateTokensForText,
   type ContextBreakdownHints,
   type ContextBreakdownHintsQuery,
   type ContextBreakdownMemoryItem,
   type ContextBreakdownToolItem,
 } from './context-breakdown.ts';
+import {
+  ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES,
+  ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS,
+} from '../../mcp-bridge/src/tool-diagnostics.ts';
 import { AgentConnectionTests } from './agent-connection-tests.ts';
 import { Sessions } from './sessions.ts';
 import { NativeSubagents } from './native-subagents.ts';
@@ -414,6 +423,7 @@ export class Backend {
   private readonly bootstrapHost: Host;
   private readonly startup: Promise<void>;
   nodes: Nodes;
+  mobile?: import('../../workbench/mobile-gateway.ts').MobileGateway;
   nodeConnections: NodeConnections;
   connectionAuthentication: ConnectionAuthentication;
   nodeTelemetry: NodeTelemetry;
@@ -433,6 +443,7 @@ export class Backend {
   agentProfiles: AgentProfiles;
   codexNetwork: CodexNetwork;
   agentDiscovery: AgentDiscoveryService;
+  agentUpdates: AgentUpdates;
   agentTests: AgentConnectionTests;
   extensionRegistry: ExtensionRegistry;
   extensions: ManagedExtensions;
@@ -484,38 +495,88 @@ export class Backend {
     return row != null && row.sidecar_of != null;
   }
   private buildContextBreakdownHints(input: ContextBreakdownHintsQuery): ContextBreakdownHints {
-    const mcpTools: ContextBreakdownToolItem[] = [
-      {
-        server: 'crossnode',
-        name: 'core_tools',
-        tokens: PROVIDER_DEFAULT_CORE_MCP_TOKENS[input.provider],
-      },
-    ];
+    const recorded = input.sessionId
+      ? this.sessions.turnContextHintsForSession(input.sessionId)
+      : undefined;
+    const coreTools = buildCrossnodeCoreToolItems(input.provider);
+    const mcpTools: ContextBreakdownToolItem[] =
+      coreTools.length > 0
+        ? coreTools
+        : [
+            {
+              server: 'crossnode',
+              name: 'core_tools',
+              tokens: PROVIDER_DEFAULT_CORE_MCP_TOKENS[input.provider],
+            },
+          ];
     let skillsTotal = 0;
     let skillsTokens = 0;
     try {
       const snapshot = input.sessionId ? this.extensions.sessionSnapshot(input.sessionId) : null;
+      const catalog = input.sessionId ? this.extensions.sessionCatalog(input.sessionId) : null;
       const extensions = snapshot?.extensions ?? [];
+      const extMcpItems: Array<ContextBreakdownToolItem & { bytes: number }> = [];
       for (const record of extensions) {
         if (record.definition.kind === 'skill') {
           skillsTotal++;
-          const desc = `${record.definition.metadata.name} ${record.definition.metadata.description ?? ''}`;
-          skillsTokens += Math.max(40, estimateTokensForText(desc));
+          const entryText = `${record.definition.id} ${record.definition.metadata.name}`;
+          skillsTokens += Math.max(24, estimateTokensForText(entryText));
         } else if (record.definition.kind === 'mcp') {
-          mcpTools.push({
-            server: record.definition.name,
-            name: record.definition.id,
-            tokens: 450,
-            deferred: true,
-          });
+          const catalogEntry = catalog?.catalogs?.[record.definition.id];
+          if (catalogEntry && Array.isArray(catalogEntry.tools) && catalogEntry.tools.length > 0) {
+            for (const tool of catalogEntry.tools) {
+              const serialized = JSON.stringify({
+                name: tool.name,
+                description: tool.description ?? '',
+                inputSchema: tool.inputSchema ?? {},
+              });
+              extMcpItems.push({
+                server: record.definition.name,
+                name: tool.name,
+                tokens: Math.max(1, estimateTokensForText(serialized)),
+                bytes: Buffer.byteLength(serialized, 'utf8'),
+              });
+            }
+          } else {
+            extMcpItems.push({
+              server: record.definition.name,
+              name: record.definition.id,
+              tokens: 450,
+              deferred: true,
+              bytes: 0,
+            });
+          }
         }
+      }
+      const totalExtBytes = extMcpItems.reduce((sum, item) => sum + item.bytes, 0);
+      const deferAntigravityExt =
+        input.provider === 'antigravity' &&
+        (extMcpItems.length > ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS ||
+          totalExtBytes > ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES);
+      for (const item of extMcpItems) {
+        mcpTools.push({
+          server: item.server,
+          name: item.name,
+          tokens: item.tokens,
+          ...(item.deferred || deferAntigravityExt ? { deferred: true } : {}),
+        });
+      }
+      if (recorded && recorded.extensions_prompt_tokens > 0 && skillsTotal > 0) {
+        skillsTokens = recorded.extensions_prompt_tokens;
       }
     } catch {
       /* Extension metadata is advisory only. */
     }
     const memoryFiles: ContextBreakdownMemoryItem[] = [];
     try {
-      if (this.preferences.get().memory_enabled) {
+      if (recorded) {
+        if (recorded.memory_injected && recorded.memory_tokens > 0) {
+          memoryFiles.push({
+            path: 'Crossnode Memory',
+            tokens: recorded.memory_tokens,
+          });
+        }
+      } else if (this.preferences.get().memory_enabled) {
         const memoryText = this.memoryStore.buildPromptContext({
           project_id: input.projectId,
           agent_profile_id: input.agentProfileId ?? undefined,
@@ -568,6 +629,8 @@ export class Backend {
         while(!this.closing&&!signal.aborted){
           if(this.nodes.poolStatus(nodeId).manually_stopped||
              !this.sessions.pendingDurableTurns(nodeId).some(item=>item.session_id===record.session_id))return;
+          let observing = false;
+          let runnerMissing = false;
           try{
             // Receiving saved output needs only the registered artifact path;
             // opening a project Host or restoring its grants is unnecessary.
@@ -582,7 +645,10 @@ export class Backend {
             let terminal:{frame:Record<string,any>;cursor:{seq:number;offset:number}}|undefined;
             this.durableObservers.set(record.session_id,observer);
             try{
-              await this.sessions.conversationRuntimes.observeDurableTurn(record,{
+              const runtimes = this.sessions.conversationRuntimes;
+              let connected = false, checking = false;
+              observing = true;
+              await runtimes.observeDurableTurn(record,{
                 cursor:this.sessions.durableCursor(record.session_id),signal:AbortSignal.any([signal,observer.signal]),
                 ...(this.sessions.durableTurnDetachedByRestart?.(record.session_id) ? { revokeEndpoint: true } : {}),
                 onFrame:(frame,cursor)=>{
@@ -593,15 +659,31 @@ export class Backend {
                     this.nativeMcp().reconcileOAuthFrame(record,frame);
                   });
                 },
-                onConnection:(connected,synchronized)=>this.sessions.durableConnection(record.session_id,connected,synchronized),
+                onConnection:(online,synchronized)=>{
+                  connected = online;
+                  this.sessions.durableConnection(record.session_id,online,synchronized);
+                  // A missing control bundle can leave the transport retrying internally.
+                  if (online || checking || terminal || !record.runner || this.sessions.durableCancellationPending(record.session_id)) return;
+                  checking = true;
+                  void runtimes.durableRunnerMissing(record, AbortSignal.any([signal, observer.signal])).then(missing=>{
+                    if (missing && !connected && !terminal && !observer.signal.aborted) {
+                      runnerMissing = true;
+                      observer.abort();
+                    }
+                  }).catch(()=>{}).finally(()=>{checking = false;});
+                },
               });
+              observing = false;
               if(terminal){
                 const completion=terminal as {frame:Record<string,any>;cursor:{seq:number;offset:number}};
                 await this.sessions.finishDurableImages(record,['completed','failed','cancelled'].includes(completion.frame.status)?completion.frame.status:'unknown');
                 signal.throwIfAborted();
                 this.sessions.reconcileDurableFrame(record,completion.frame,completion.cursor);
               }
-            }finally{if(this.durableObservers.get(record.session_id)===observer)this.durableObservers.delete(record.session_id);}
+            }finally{
+              observer.abort();
+              if(this.durableObservers.get(record.session_id)===observer)this.durableObservers.delete(record.session_id);
+            }
             if(!this.sessions.pendingDurableTurns(nodeId).some(item=>item.session_id===record.session_id))return;
           }catch(error){
             const code=publicError(error).code;
@@ -611,15 +693,28 @@ export class Backend {
               // drained its saved output before reporting the absent process.
               this.sessions.confirmDurableCancellation(record);return;
             }
-            if(code==='RUNTIME_TRANSPORT_LOST'){
+            const raw = error as NodeJS.ErrnoException | undefined;
+            const failure = raw?.code === 'ENOENT' && (!raw.path || raw.path === record.runner) ? 'ENOENT' : code;
+            const pending = observing && !this.sessions.durableCancellationPending(record.session_id);
+            const terminal = pending && ['ENOENT','NOT_FOUND','RUNTIME_TERMINATED'].includes(failure);
+            if (pending && !terminal && !runnerMissing && record.runner && code !== 'CANCELLED') {
+              runnerMissing = await this.sessions.conversationRuntimes.durableRunnerMissing(record, signal).catch(()=>false);
+            }
+            if(code==='RUNTIME_TRANSPORT_LOST' || terminal || runnerMissing){
               let stopped:{stopped:boolean;reason:string}|undefined;
-              try{stopped=await this.sessions.conversationRuntimes.verifyDurableTurnStopped(record,this.sessions.get(record.session_id).provider);}
+              try{stopped=await this.sessions.conversationRuntimes.verifyDurableTurnStopped(record,this.sessions.get(record.session_id).provider,signal);}
               catch(probeError){
                 if(signal.aborted||['NODE_CONFIG_CHANGED','AUTH_REQUIRED','SCOPE_DENIED','VERSION_CONFLICT'].includes(publicError(probeError).code))return;
               }
+              if(signal.aborted || this.sessions.live.has(record.session_id))return;
               if(stopped?.stopped){
                 if(this.sessions.durableCancellationPending(record.session_id))this.sessions.confirmDurableCancellation(record);
                 else this.sessions.markDurableRuntimeInterrupted(record,stopped.reason);
+                return;
+              }
+              if ((terminal || runnerMissing) && stopped?.reason !== 'RUNTIME_STILL_RUNNING' &&
+                  stopped?.reason !== 'RUNTIME_HOME_IN_USE' && !this.sessions.durableCancellationPending(record.session_id)) {
+                this.sessions.markDurableObservationLost(record, runnerMissing ? 'RUNNER_MISSING' : failure);
                 return;
               }
             }
@@ -651,7 +746,10 @@ export class Backend {
               this.sessions.reconcileCompactJobReceipt(job.session_id,observed.receipt,job.lease_sha256);
               return;
             }
-            if(['failed','cancelled','unknown'].includes(observed.state))return;
+            if(observed.state==='failed'||observed.state==='cancelled'||observed.state==='unknown'){
+              this.sessions.settleCompactJobObservation?.(job.session_id,observed.state);
+              return;
+            }
           }catch(error){
             if(signal.aborted||['NODE_CONFIG_CHANGED','AUTH_REQUIRED','NODE_AUTO_CONNECT_DISABLED','SCOPE_DENIED'].includes(publicError(error).code))return;
           }
@@ -848,6 +946,8 @@ export class Backend {
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,config_json TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_removals(project_id TEXT PRIMARY KEY NOT NULL,removed_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS management_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS management_extension_revocations ON management_events(created_at)
+        WHERE kind='session.extensions_revoked';
       CREATE TABLE IF NOT EXISTS management_requests(request_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,status TEXT NOT NULL,result_json TEXT);`);
     this.db.function(
       '_invalidate_project_config_cache',
@@ -1132,11 +1232,100 @@ export class Backend {
           [...this.sessions.live.keys()].some((id) => {
             const session = this.sessions.get(id);
             return session.node_id === profile.node_id && session.provider === profile.provider;
-          }),
+          }) || (this.agentUpdates?.isRuntimeBusy(profile.node_id, profile.provider, profile.id) ?? false),
       },
     );
     this.sessions.externalRuntimeBusy = (nodeId, provider) =>
-      this.agentTests.isRuntimeBusy(nodeId, provider);
+      this.agentTests.isRuntimeBusy(nodeId, provider) || this.agentUpdates.isRuntimeBusy(nodeId, provider);
+    this.agentUpdates = new AgentUpdates(this.db, this.nodes, {
+      listProfiles: () => this.agentProfiles.list(false),
+      assertAppUpdateAvailable: () => this.updates.assertAvailable(),
+      listActiveBlockers: (nodeId, provider, profileIds) => {
+        const blockers: Array<{ code: 'SESSION_ACTIVE' | 'RUNTIME_BUSY'; message: string; detail?: string }> = [];
+        const profileSet = new Set(profileIds);
+        for (const id of this.sessions.live.keys()) {
+          try {
+            const session = this.sessions.get(id);
+            if (session.node_id === nodeId && (session.provider === provider || (session.agent_profile?.profile_id && profileSet.has(session.agent_profile.profile_id)))) {
+              blockers.push({
+                code: 'SESSION_ACTIVE',
+                message: '有活跃对话正在使用该 Agent，请等当前回复结束后再更新。',
+                detail: session.conversation_id ?? undefined,
+              });
+              break;
+            }
+          } catch {}
+        }
+        if (this.sessions.conversationRuntimes.hasActiveProvider(nodeId, provider)) {
+          if (!blockers.some((b) => b.code === 'SESSION_ACTIVE')) {
+            blockers.push({
+              code: 'SESSION_ACTIVE',
+              message: '该 Agent 仍有对话正在准备或执行中，请稍后再更新。',
+            });
+          }
+        }
+        if (nodeId !== 'local' && !blockers.some((b) => b.code === 'SESSION_ACTIVE')) {
+          try {
+            const pendingTurn = this.sessions
+              .pendingDurableTurns(nodeId)
+              .find((turn) => {
+                try {
+                  const session = this.sessions.get(turn.session_id);
+                  return (
+                    session.provider === provider ||
+                    Boolean(session.agent_profile?.profile_id && profileSet.has(session.agent_profile.profile_id))
+                  );
+                } catch {
+                  return true;
+                }
+              });
+            if (pendingTurn) {
+              blockers.push({
+                code: 'SESSION_ACTIVE',
+                message: '远端节点仍有未结束的持久对话任务，请等任务完成后再更新。',
+                detail: pendingTurn.conversation_id,
+              });
+            }
+          } catch {}
+        }
+        if (this.agentTests.isRuntimeBusy(nodeId, provider)) {
+          blockers.push({
+            code: 'RUNTIME_BUSY',
+            message: '该 Agent 正在执行连接测试，请等待测试结束后再更新。',
+          });
+        }
+        return blockers;
+      },
+      drainLocalProvider: async (provider) => {
+        await this.sessions.conversationRuntimes.drainLocalProvider(provider);
+      },
+      drainProvider: async (nodeId, provider) => {
+        await this.sessions.conversationRuntimes.drainProvider(nodeId, provider);
+      },
+      remoteUpdater: createRemoteAgentUpdater(this.nodes),
+      invalidateCachesAfterUpdate: async (profiles) => {
+        for (const profile of profiles) {
+          try {
+            const scope = agentAccountScope(catalogLookupProfile(profile), this.nodes);
+            if (this.agentAccounts.invalidate(scope, 'AGENT_UPDATED')) {
+              this.accountRefresh?.notify();
+            }
+          } catch {}
+          try {
+            await invalidateAgentModelCatalog(catalogLookupProfile(profile), this.nodes);
+          } catch {}
+        }
+        this.catalogRefresh?.notify();
+      },
+      onEvent: (kind, payload) => {
+        if (this.closing) return;
+        try {
+          this.db
+            .prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
+            .run(kind, JSON.stringify(payload), new Date().toISOString());
+        } catch {}
+      },
+    });
     this.sessions.assertNewSession = () => this.updates.assertAvailable();
     const nodeBusy = this.nodes.isInUse;
     this.nodes.isInUse = (nodeId) => nodeBusy(nodeId) || this.agentTests.isNodeBusy(nodeId);
@@ -1166,7 +1355,7 @@ export class Backend {
     this.extensions.onElicitation = async (grant,request,signal) => {
       const projectHost = this.requireOpen(grant.workspace_id);
       const session = this.db.prepare('SELECT provider,node_id FROM agent_sessions WHERE id=? AND project_id=? AND grant_id=?').get(grant.session_id,grant.workspace_id,grant.id);
-      if (!session || session.provider === 'antigravity' || session.provider === 'minimax' || session.provider === 'zcode' || session.provider === 'grok') return {action:'cancel'};
+      if (!session || session.provider === 'antigravity' || session.provider === 'minimax' || session.provider === 'zcode' || session.provider === 'grok' || session.provider === 'pi') return {action:'cancel'};
       const parent = projectHost.store.lookup(grant.id,request.parent_key);
       if (!parent || parent.tool !== 'mcp_call' || !['accepted','running'].includes(parent.status)) return {action:'cancel'};
       const intent = projectHost.store.operationRequest(parent.id) as {extension_id?:string;tool?:string};
@@ -1191,6 +1380,9 @@ export class Backend {
       return [...ids].flatMap(id => this.skillInstalls.sessionRecords(id, context));
     };
     this.sessions.extensions = this.extensions;
+    setImmediate(() => {
+      if (!this.closing) void this.extensions.probeMissingLocal().catch(() => {});
+    }).unref();
     this.tasks = new Tasks(this.db, this.sessions);
     this.artifacts = new Artifacts(this.db);
     this.services = new Services(this.db);
@@ -1280,6 +1472,8 @@ export class Backend {
         }
       },
       attachCoordinatorMainTurn: (input) => this.conversations.attachSwarmCoordinatorTurn(input),
+      canResumeInterjection: (conversationId, id, session) =>
+        this.conversations.interjections.canResumeSwarm(conversationId, id, session),
       failCoordinatorMainTurn: (sessionId, error) =>
         this.conversations.failSwarmCoordinatorTurn(sessionId, error),
       recoverHostConversationIfInterrupted: (conversationId) =>
@@ -1289,6 +1483,7 @@ export class Backend {
           const conv = this.conversations.get(conversationId);
           return {
             last_session_id: conv.last_session_id,
+            runtime_options: conv.runtime_options,
             ...(conv.settings.extension_ids !== undefined
               ? { extension_ids: conv.settings.extension_ids }
               : {}),
@@ -1309,7 +1504,8 @@ export class Backend {
           provider === 'antigravity' ||
           provider === 'minimax' ||
           provider === 'zcode' ||
-          provider === 'grok'
+          provider === 'grok' ||
+          provider === 'pi'
             ? provider
             : 'claude';
         validateSessionAttachments(infos, imageLimitsForProvider(normalizedProvider));
@@ -1466,7 +1662,8 @@ export class Backend {
         }
       },
       validate: (profile) => this.validateAgentStorage(profile),
-      checkExtensions: ({ expected_extensions_hash, ...input }) => {
+      checkExtensions: async ({ expected_extensions_hash, ...input }) => {
+        await this.extensions.probeForTurn(input);
         if (expected_extensions_hash) this.extensions.prepare(input, expected_extensions_hash);
         else this.extensions.resolveTurn(input);
       },
@@ -1503,11 +1700,20 @@ export class Backend {
         });
       },
     });
-    this.sessions.conversationRuntimes.canHibernateRuntime = input =>
-      this.closing ||
-      this.conversationPermissionChanges.has(input.conversationId) ||
-      this.conversationForksInFlight.has(input.conversationId)
-        ? {allowed:false,reason:'host_or_permission_transition'} : this.conversations.canHibernateRuntime(input);
+    this.sessions.conversationRuntimes.canHibernateRuntime = input => {
+      if (
+        this.closing ||
+        this.conversationPermissionChanges.has(input.conversationId) ||
+        this.conversationForksInFlight.has(input.conversationId)
+      ) {
+        return { allowed: false, reason: 'host_or_permission_transition' };
+      }
+      const decision = this.conversations.canHibernateRuntime(input);
+      if (!decision.allowed && decision.reason === 'conversation_missing') {
+        return this.swarmService.canHibernateWorkerRuntime(input) ?? decision;
+      }
+      return decision;
+    };
     this.sessions.conversationRuntimes.onCnsManifestDiagnostic = event => {
       this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
         .run('cns.installation.warning',JSON.stringify(event),new Date().toISOString());
@@ -1703,6 +1909,9 @@ export class Backend {
       !this.conversationPermissionChanges.has(id) &&
       !this.conversationForksInFlight.has(id);
     this.conversations.routeInterjectionSend = async (input, queueId) => {
+      if (await this.conversationCalls.routeQueuedInterjection(input, queueId)) {
+        return true;
+      }
       const openSwarm = this.swarmService.findOpenSwarmForConversation(input.conversation_id);
       if (!openSwarm) return false;
       const convRow = this.db
@@ -1713,16 +1922,23 @@ export class Backend {
       if (!convRow) fail('NOT_FOUND', 'Conversation not found.');
       if (convRow.deleted_at) fail('CONVERSATION_DELETED', '此会话已删除。');
       if (convRow.archived_at) fail('CONVERSATION_ARCHIVED', '此会话已归档，请取消归档后继续。');
-      await this.swarmService.ownerInvoke('swarm.send', {
+      const idempotencyKey = 'main_interject_' + queueId;
+      const swarmResult = await this.swarmService.ownerInvoke('swarm.send', {
         swarm_id: openSwarm.id,
         text: input.text,
         attachments: input.attachments,
         from_main_chat: true,
         preferred_session_id: input.id,
         await_dispatch: true,
-        idempotency_key: 'main_interject_' + queueId,
+        idempotency_key: idempotencyKey,
+      }, queueId);
+      const hasTurnRow = (id: string) => Boolean(this.db.prepare(
+        'SELECT 1 FROM conversation_turns WHERE id=? AND conversation_id=?',
+      ).get(id, input.conversation_id));
+      return resolveSwarmMainChatDelivery({
+        swarmId: openSwarm.id, idempotencyKey, preferredTurnId: input.id,
+        hasPreferredTurn: hasTurnRow(input.id), swarmResult, hasTurnRow,
       });
-      return true;
     };
     this.conversations.interjections.onChange = (event) => {
       if (!this.closing)
@@ -1863,7 +2079,7 @@ export class Backend {
       if (kind === 'session.succeeded' || kind === 'session.failed') {
         this.historySearch?.enqueueTurn(id);
       }
-      this.conversationCalls.observeSession(id, kind);
+      this.conversationCalls.observeSession(id, kind, payload);
       this.conversationSideQuestions.observeSession(id, kind);
       if (kind === 'native.event') {
         const native = (
@@ -2262,6 +2478,7 @@ export class Backend {
     add('DISCOVERY_ACTIVE', this.agentDiscovery?.activeCount ?? 0, 'Agent 扫描尚未完成。');
     add('MEDIA_IMPORT_ACTIVE', rows('character_animation_imports', "json_extract(record_json,'$.status') IN ('queued','processing')"), '媒体导入尚未完成。');
     add('SETUP_ACTIVE', (this.agentTests?.activeCount ?? 0) + (this.nodeOnboarding?.activeCount ?? 0), 'Agent 测试或节点设置正在运行。');
+    add('AGENT_UPDATE_ACTIVE', this.agentUpdates?.activeCount ?? 0, 'Agent 正在更新中，请等待更新完成后再更新 Crossnode。');
     add('SKILL_INSTALL_ACTIVE', this.skillInstalls?.list().filter(job => ['downloading','authentication_required'].includes(job.state)).length ?? 0, '技能安装尚未完成。');
     const scheduler = this.sessions?.scheduler.status();
     add('EXECUTION_QUEUE', scheduler?.queued.length ?? 0, '执行队列尚未完成。');
@@ -2288,6 +2505,9 @@ export class Backend {
     // Keep normal mutation ordering. Reads and revocations must remain responsive
     // while an approved external tool is awaiting a remote response.
     const readOnly =
+      request.method === 'mobile.status' ||
+      request.method === 'mobile.devices.list' ||
+      request.method === 'mobile.devices.revoke' ||
       request.method.startsWith('dashboard.') ||
       request.method.startsWith('usage.') ||
       request.method.startsWith('subagents.') ||
@@ -2334,6 +2554,8 @@ export class Backend {
         'agent_profiles.codex_network.get',
         'agent_profiles.codex_network.check',
         'agent_profiles.test.get',
+        'agent_updates.inventory',
+        'agent_updates.get',
         'agent_profiles.test.cancel',
         'nodes.credentials.status',
         'nodes.onboarding.host_key',
@@ -2417,6 +2639,7 @@ export class Backend {
         'conversations.list',
         'conversations.list_deleted',
         'conversations.list_archived',
+        'conversations.list_pinned',
         'trash.list',
         'trash.count',
         'conversations.get',
@@ -2453,6 +2676,8 @@ export class Backend {
         'questions.respond',
         'questions.cancel',
         'pending.summary',
+        'background_tasks.list',
+        'background_tasks.stop',
         'operations.lookup',
         'operations.list',
         'operations.get',
@@ -2513,6 +2738,7 @@ export class Backend {
             'task_browsers.open',
             'task_browsers.open_file',
             'task_browsers.configure',
+            'task_browsers.clear_profile',
             'task_browsers.close',
             'terminals.create',
             'terminals.ensure',
@@ -2718,6 +2944,17 @@ export class Backend {
             'conversations.side_questions.send',
             'conversations.resend',
             'conversations.cancel',
+            'agent_profiles.test.start',
+            'agent_profiles.test.cancel',
+            'agent_profiles.discovery.start',
+            'agent_profiles.discovery.cancel',
+            'nodes.onboarding.start',
+            'nodes.onboarding.cancel',
+            'browsers.create',
+            'browsers.close',
+            'background_tasks.stop',
+            'agent_updates.start',
+            'agent_updates.cancel',
           ].includes(request.method)
         )
           this.db
@@ -2793,7 +3030,15 @@ export class Backend {
     return host;
   }
   assertConversationInput(conversationId: string) {
-    const row = this.db.prepare('SELECT deleted_at,archived_at FROM conversations WHERE id=?').get(conversationId);
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(c.deleted_at, host.deleted_at) AS deleted_at,
+                COALESCE(c.archived_at, host.archived_at) AS archived_at
+         FROM conversations c
+         LEFT JOIN conversations host ON host.id = c.sidecar_of
+         WHERE c.id=?`,
+      )
+      .get(conversationId);
     if (!row) fail('NOT_FOUND', 'Conversation not found.');
     if (row.deleted_at) fail('CONVERSATION_DELETED', 'Restore this conversation before sending input.');
     if (row.archived_at) fail('CONVERSATION_ARCHIVED', 'Unarchive this conversation before sending input.');
@@ -2802,8 +3047,11 @@ export class Backend {
     if (!grantIds.length) return [];
     const grants = JSON.stringify(grantIds);
     return this.db.prepare(`
-      SELECT COALESCE(t.grant_id,s.grant_id) AS grant_id,c.archived_at,c.deleted_at
+      SELECT COALESCE(t.grant_id,s.grant_id) AS grant_id,
+             COALESCE(c.archived_at,host.archived_at) AS archived_at,
+             COALESCE(c.deleted_at,host.deleted_at) AS deleted_at
       FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+      LEFT JOIN conversations host ON host.id=c.sidecar_of
       LEFT JOIN agent_sessions s ON s.id=t.id
       WHERE c.project_id=? AND COALESCE(t.grant_id,s.grant_id) IN (SELECT value FROM json_each(?))
       UNION ALL
@@ -2819,6 +3067,7 @@ export class Backend {
       fail('CONVERSATION_DELETED', 'Restore this conversation before continuing its operation.');
     if (states.some(state => state.archived_at))
       fail('CONVERSATION_ARCHIVED', 'Unarchive this conversation before continuing its operation.');
+    return states.length > 0;
   }
   async purgeConversation(input: unknown): Promise<{ id: string; purged: true }> {
     const conversationId =
@@ -3443,6 +3692,8 @@ export class Backend {
       return {
         is_call_sidecar: isCallSidecar,
         has_calls: hasCalls,
+        // Sidecar chats can also receive attachments after tool discovery.
+        has_artifacts: grant.swarm ? grant.swarm.role === 'coordinator' : Boolean(turnRow?.conversation_id),
         has_mcp_extensions: hasMcpExtensions,
         memory_enabled: this.preferences.get().memory_enabled,
         ...(grant.swarm
@@ -3696,8 +3947,7 @@ export class Backend {
         return this.extensions.invoke(grant, tool, args);
       if (tool === 'documents_read') {
         const id = String(args.artifact_id);
-        if (!grant.artifact_ids?.includes(id))
-          fail('SCOPE_DENIED', 'This document attachment is not granted to this Agent session.');
+        host.assertArtifactAccess(grant, id, 'This document attachment is not granted to this Agent session.');
         beforeAction?.();
         const { filename, info } = await this.artifacts.documentSource(host, id);
         if (args.expected_hash && args.expected_hash !== info.hash)
@@ -3705,27 +3955,27 @@ export class Backend {
         const document = await host.documents.read({ filename, name: info.name ?? info.path },
           { ...args, expected_hash: info.hash }, () => {
             beforeAction?.();
-            if (!grant.artifact_ids?.includes(id)) fail('SCOPE_DENIED', 'Document attachment authorization changed.');
+            host.assertArtifactAccess(grant, id, 'Document attachment authorization changed.');
           });
         return { ...document, artifact_id: id };
       }
       if (tool === 'artifacts_read') {
         const id = String(args.artifact_id);
-        if (!grant.artifact_ids?.includes(id))
-          fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
-        return this.artifacts.read(
+        host.assertArtifactAccess(grant, id, 'This artifact is not granted to this Agent session.');
+        const result = await this.artifacts.read(
           host,
           id,
           Number(args.offset),
           Number(args.limit),
           args.encoding as 'base64' | 'utf8',
         );
+        // A rejection may have withdrawn an incremental binding while reading.
+        host.assertArtifactAccess(grant, id);
+        return result;
       }
       if (tool === 'artifacts_save') {
         const id = String(args.artifact_id);
-        if (!grant.artifact_ids?.includes(id))
-          fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
-        beforeAction?.();
+        host.assertArtifactAccess(grant, id);
         return this.artifacts.readBytes(host, id);
       }
       const id = String(args.browser_id);
@@ -4011,18 +4261,23 @@ export class Backend {
       const host = live?.host ?? (row ? this.hosts.get(String(row.project_id)) : undefined);
       const grantId = live?.grant_id ?? (row ? String(row.grant_id) : undefined);
       if (!host || !grantId) continue;
-      const snapshot = this.extensions.sessionSnapshot(sessionId);
-      if (!snapshot) continue;
       try {
-        this.extensionRegistry.validateSnapshot(snapshot);
+        const snapshot = this.extensions.sessionSnapshot(sessionId);
+        if (snapshot) this.extensionRegistry.validateTurnSnapshot(snapshot);
       } catch (error) {
-        await host.revokeGrant(grantId, 'permission_changed');
+        const cause = publicError(error);
+        const cancel = live && !live.cancelled && ['accepted', 'preparing', 'running'].includes(live.status);
         this.extensions.event('session.extensions_revoked', {
           session_id: sessionId,
-          error: publicError(error),
+          error: cause,
+          cancelled_turn: !!cancel,
         });
-        await this.extensions.closeSession(sessionId, true);
-        if (this.sessions.live.has(sessionId)) await this.sessions.cancel(sessionId);
+        if (cancel) {
+          // Revoke, interrupt and close together before waiting for any tool to drain.
+          await this.sessions.cancel(sessionId, 'session_cancelled', { extensionError: cause });
+        } else {
+          await Promise.all([host.revokeGrant(grantId, 'permission_changed'), this.extensions.closeSession(sessionId, true)]);
+        }
       }
     }
   }
@@ -4100,6 +4355,13 @@ export class Backend {
       references.push(zcodeDataDirectory(native?.kind === 'zcode' ? native : { kind: 'zcode' }, process.env));
     if (profile.provider === 'grok')
       references.push(grokHomeDirectory(native?.kind === 'grok' ? native : { kind: 'grok' }, process.env));
+    if (profile.provider === 'pi') {
+      references.push(
+        piAgentDirectory(native?.kind === 'pi' ? native : { kind: 'pi' }, process.env) ??
+          path.join(executionHome().directory, '.pi', 'agent'),
+      );
+      if (native?.kind === 'pi' && native.session_dir) references.push(native.session_dir);
+    }
     return Promise.all(references.map((location) => prospectiveDirectory(location)));
   }
   async dispatchProject(method: keyof typeof procedures, p: any, requestId?: string): Promise<unknown> {
@@ -4130,7 +4392,7 @@ export class Backend {
     this.requireOpen(conversation.project_id);
     const completedCleanup=!!expectedSession&&conversation.active_session_id===expectedSession&&conversation.last_session_id===expectedSession&&this.sessions.get(expectedSession).status==='succeeded';
     const provider = conversation.agent_profile?.provider;
-    if (provider !== 'claude' && !(title && (provider === 'codex' || provider === 'minimax' || provider === 'zcode' || provider === 'grok'))) return null;
+    if (provider !== 'claude' && !(title && (provider === 'codex' || provider === 'minimax' || provider === 'zcode' || provider === 'grok' || provider === 'pi'))) return null;
     if(conversation.deleted||conversation.archived||conversation.active_session_id&&!completedCleanup||!conversation.last_session_id)return null;
     const sessionId=conversation.last_session_id;
     if(expectedSession&&sessionId!==expectedSession)return null;
@@ -4183,15 +4445,75 @@ export class Backend {
     const current=this.conversations.get(id);
     return current.revision===conversation.revision&&this.agentProfiles.get(profile.id).revision===profile.revision&&(!current.active_session_id||completedCleanup&&current.active_session_id===sessionId&&this.sessions.get(sessionId).status==='succeeded')&&current.last_session_id===sessionId&&!current.deleted&&!current.archived?metadata:null;
   }
+  approvalCallContext(sessionId: string | null): { call_id: string | null; host_conversation_id: string | null } {
+    if (!sessionId) return { call_id: null, host_conversation_id: null };
+    try {
+      const row = this.db
+        .prepare('SELECT id, host_conversation_id FROM conversation_call_runs WHERE sidecar_turn_id=?')
+        .get(sessionId);
+      if (row) {
+        return {
+          call_id: String(row.id),
+          host_conversation_id: String(row.host_conversation_id),
+        };
+      }
+    } catch {
+      /* conversation_call_runs may not exist in minimal unit-test DBs. */
+    }
+    return { call_id: null, host_conversation_id: null };
+  }
+  // A silent wake has no conversation_turns row. Only the current interactive
+  // coordinator owns its host chat; an old session must not follow a new wake.
+  private activeCoordinatorQuestion(grant: Grant, projectId: string, sessionId: string) {
+    const meta = grant.swarm;
+    if (!meta || meta.role !== 'coordinator' || meta.unattended ||
+        grant.workspace_id !== projectId || grant.session_id !== sessionId) return null;
+    const row = this.db.prepare(`
+      SELECT c.id, c.archived_at, c.deleted_at FROM swarm_members m
+      JOIN conversations c ON c.id=m.conversation_id
+      WHERE m.swarm_id=? AND m.member_id=? AND m.name=? AND m.role='coordinator'
+        AND m.active_session_id=? AND m.active_grant_id=? AND c.project_id=?
+    `).get(meta.swarm_id, meta.member_id, meta.member_name, sessionId, grant.id, projectId);
+    if (!row) return null;
+    const swarm = this.swarmService.findOpenSwarmForConversation(String(row.id));
+    return swarm?.id === meta.swarm_id && swarm.project_id === projectId ? row : null;
+  }
+  assertUserInputGrant(host: Host, projectId: string, operation: Operation) {
+    if (this.assertConversationGrant(projectId, operation.grant_id)) return;
+    if (!['accepted', 'running'].includes(operation.status)) return;
+    const grant = host.config.grants.find(g => g.id === operation.grant_id);
+    // The Host checks missing/revoked grants again before committing an answer.
+    if (!grant?.swarm) return;
+    const session = this.db.prepare('SELECT id FROM agent_sessions WHERE project_id=? AND grant_id=?')
+      .get(projectId, grant.id);
+    const resolved = this.activeCoordinatorQuestion(grant, projectId, session ? String(session.id) : grant.session_id);
+    if (!resolved) {
+      fail('SCOPE_DENIED', 'This Swarm question is no longer bound to an active interactive coordinator turn.');
+    }
+    if (resolved.deleted_at) {
+      fail('CONVERSATION_DELETED', 'Restore this conversation before continuing its operation.');
+    }
+    if (resolved.archived_at) {
+      fail('CONVERSATION_ARCHIVED', 'Unarchive this conversation before continuing its operation.');
+    }
+  }
   userInputRecord(host: Host, projectId: string, operation: Operation, input?: unknown): UserInputRecord {
     const request = userInputRequestSchema.parse(input ?? host.store.operationRequest(operation.id));
     const session = this.db.prepare('SELECT id FROM agent_sessions WHERE project_id=? AND grant_id=?').get(projectId, operation.grant_id);
-    const sessionId = session ? String(session.id) : host.config.grants.find(g => g.id === operation.grant_id)?.session_id ?? null;
+    const grant = host.config.grants.find(g => g.id === operation.grant_id);
+    const sessionId = session ? String(session.id) : grant?.session_id ?? null;
     const conversation = sessionId ? this.db.prepare('SELECT conversation_id FROM conversation_turns WHERE id=?').get(sessionId) : null;
+    let conversationId = conversation ? String(conversation.conversation_id) : null;
+    if (!conversation && grant?.swarm && sessionId) {
+      const row = this.activeCoordinatorQuestion(grant, projectId, sessionId);
+      if (row && !row.archived_at && !row.deleted_at) conversationId = String(row.id);
+    }
     const team = this.approvalTeamContext(sessionId, projectId);
+    const call = this.approvalCallContext(sessionId);
     return {
       id:operation.id, project_id:projectId, session_id:sessionId,
-      conversation_id:conversation ? String(conversation.conversation_id) : null,
+      conversation_id:conversationId,
+      ...(call.call_id ? {call_id:call.call_id, host_conversation_id:call.host_conversation_id} : {}),
       team_id:team.team_id, member_id:team.member_id, job_id:team.job_id,
       provider:request.provider, native_tool:request.native_tool, execution_node:request.execution_node,
       ...(request.source ? {source:request.source} : {}),
@@ -4287,6 +4609,7 @@ export class Backend {
         this.dashboardQuotas?.close(),
         this.nodeOnboarding.close(),
         this.agentTests.close(),
+        this.agentUpdates.close(),
         this.characterAnimations.close(),
         this.sessions.close(),
         this.terminals.closeAll(),

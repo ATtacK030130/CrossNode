@@ -181,13 +181,13 @@ export function CallSeatMenu({
     : (models.find((m) => matches(m, seat.profile.model ?? catalog?.current_model)) ??
       models.find((m) => m.is_default));
   const efforts = current?.reasoning_efforts ?? [];
-  const defaultModel = seat.profile.model ?? catalog?.current_model ?? null;
-  const modelText = seat.model
-    ? (current?.name ?? seat.model)
-    : (defaultModel ?? tr('跟随 Agent', 'Agent default'));
-  const shownEffort =
-    seat.effort ??
-    (!seat.model ? (seat.profile.reasoning_effort ?? catalog?.current_reasoning_effort ?? null) : null);
+  // With nothing picked the seat runs the profile's / Agent's model and level: show those directly.
+  const inheritedModel = seat.profile.model ?? catalog?.current_model ?? null;
+  const modelText = seat.model ? (current?.name ?? seat.model) : (current?.name ?? inheritedModel);
+  const inheritedEffort = seat.model
+    ? undefined
+    : (seat.profile.reasoning_effort ?? catalog?.current_reasoning_effort);
+  const shownEffort = seat.effort ?? inheritedEffort ?? current?.default_reasoning_effort ?? null;
   const effortText = (id: string) => effortName(id, efforts);
   const summary = [
     modelText,
@@ -249,16 +249,16 @@ export function CallSeatMenu({
       <div className="csm-sep" />
       <div className="csm-label">{tr('模型', 'Model')}</div>
       <div className="csm-models">
-        {option('follow', tr('跟随 Agent', 'Agent default'), defaultModel, !seat.model, () =>
-          onUpdate({ model: null, effort: null, modelProvider: null }),
-        )}
+        {!seat.model && inheritedModel && !current
+          ? option('inherited', inheritedModel, null, true, () => {})
+          : null}
         {customModel ? option('custom', customModel, tr('手动指定', 'Custom'), true, () => {}) : null}
         {models.map((m) =>
           option(
             (m.provider ?? '') + ':' + m.id,
             m.name,
             null,
-            !!seat.model && matches(m, seat.model),
+            seat.model ? matches(m, seat.model) : m === current,
             () =>
               onUpdate({
                 model: m.id,
@@ -284,21 +284,21 @@ export function CallSeatMenu({
       <div className="csm-label">{tr('推理强度', 'Effort')}</div>
       {efforts.length ? (
         <div className="csm-segs" role="radiogroup" aria-label={tr('推理强度', 'Effort')}>
-          {[
-            { id: null as string | null, label: 'Default' },
-            ...efforts.map((e) => ({ id: e.id as string | null, label: effortText(e.id) })),
-          ].map((e) => (
-            <button
-              key={e.id ?? 'default'}
-              type="button"
-              role="radio"
-              aria-checked={seat.effort === e.id}
-              className={seat.effort === e.id ? 'on' : ''}
-              onClick={() => onUpdate({ effort: e.id })}
-            >
-              {e.label}
-            </button>
-          ))}
+          {efforts.map((e) => {
+            const on = shownEffort === e.id;
+            return (
+              <button
+                key={e.id}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                className={on ? 'on' : ''}
+                onClick={() => onUpdate({ effort: e.id })}
+              >
+                {effortText(e.id)}
+              </button>
+            );
+          })}
         </div>
       ) : (
         <div className="csm-note">

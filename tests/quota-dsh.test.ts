@@ -99,6 +99,48 @@ test('DSH identifies OpenCode Go by verified origin and route family, not model/
     assert.equal(dshQuotaTarget(url), undefined);
 });
 
+test('DSH identifies Command Code routes across root, v1, inference/v1, provider and provider/v1', () => {
+  for (const route of [
+    '',
+    '/',
+    '/v1',
+    '/v1/',
+    '/inference/v1',
+    '/inference/v1/',
+    '/provider',
+    '/provider/',
+    '/provider/v1',
+    '/provider/v1/',
+  ]) {
+    const target = dshQuotaTarget('https://api.commandcode.ai' + route);
+    assert.deepEqual(target, {
+      kind: 'command_code',
+      url: 'https://api.commandcode.ai/alpha/billing/credits',
+      label: 'Command Code',
+    });
+  }
+  for (const url of [
+    'https://api.commandcode.ai/provider/v2',
+    'https://api.commandcode.ai/provider/v2/',
+    'https://api.commandcode.ai/provider/v1/chat',
+    'https://api.commandcode.ai/provider//v1',
+    'https://api.commandcode.ai/provider/v1//',
+    'https://api.commandcode.ai/inference',
+    'https://api.commandcode.ai/inference/',
+    'https://api.commandcode.ai/inference/v2',
+    'https://api.commandcode.ai/v2',
+    'https://api.commandcode.ai/foo',
+    'https://api.commandcode.ai//',
+    'https://api.commandcode.ai.evil.test/provider/v1',
+    'http://api.commandcode.ai/provider/v1',
+    'https://api.commandcode.ai/provider/v1?token=x',
+    'https://api.commandcode.ai/provider/v1#frag',
+    'https://api.commandcode.ai:8443/provider/v1',
+  ]) {
+    assert.equal(dshQuotaTarget(url), undefined, `unexpected match for ${url}`);
+  }
+});
+
 test('DSH native Go quota returns the server three windows; no token or private response fields escape', async (t) => {
   const f = await fixture(t);
   const fetcher: typeof fetch = async (url, init) => {

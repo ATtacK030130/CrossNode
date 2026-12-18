@@ -364,6 +364,60 @@ test('createClaudeRuntime injects allowlisted settings.json proxy vars ONLY when
   });
 });
 
+test('restricted Claude uses the bound profile route on fresh Swarm and resumed read-only launches', async () => {
+  await withTempDir(async (dir) => {
+    const endpoint = 'https://gateway.example';
+    const nativeConfig = { kind: 'claude', config_dir: dir } as const;
+    const launch = async (env: NodeJS.ProcessEnv, resume?: string, executableArgs?: string[]) => {
+      const fake = createFakeTransport();
+      let captured: NodeJS.ProcessEnv = {};
+      const runtime = await createClaudeRuntime({
+        executable: 'claude', cwd: dir, mcpConfig: path.join(dir, 'mcp.json'), model: 'opus',
+        nativeConfig, env, resume, executableArgs,
+        ...(resume ? { nativeControls: { provider: 'claude', permission_mode: 'crossnode_read_only' } as const }
+          : { swarm: { role: 'worker', depth: 1, unattended: true, worktree_jailed_writes: false } as const }),
+      }, async ({ args, env }) => {
+        assert.ok(args.includes('--restricted'));
+        assert.ok(claudeArgsDisableUserSettings(args));
+        assert.doesNotMatch(JSON.stringify(args), /private-test|gateway\.example/);
+        captured = env;
+        return fake.transport;
+      });
+      await runtime.close();
+      return captured;
+    };
+    const settings = async (credential: string) => fs.writeFile(path.join(dir, 'settings.json'), JSON.stringify({
+      hooks: { SessionStart: [] }, apiKeyHelper: 'never-run',
+      env: { [credential]: 'private-test', ANTHROPIC_BASE_URL: endpoint, ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-opus',
+        NODE_OPTIONS: '--require never-run', PATH: 'never-load', HTTPS_PROXY: 'http://localhost:8080' },
+    }));
+    await settings('ANTHROPIC_AUTH_TOKEN');
+    const worker = await launch({});
+    assert.equal(worker.ANTHROPIC_AUTH_TOKEN, 'private-test');
+    assert.equal(worker.ANTHROPIC_BASE_URL, endpoint);
+    assert.equal(worker.ANTHROPIC_DEFAULT_OPUS_MODEL, 'gateway-opus');
+    assert.equal(worker.HTTPS_PROXY, 'http://localhost:8080');
+    assert.equal(worker.NODE_OPTIONS, undefined);
+    assert.equal(worker.PATH, undefined);
+    assert.equal(worker.hooks, undefined);
+    assert.equal(worker.apiKeyHelper, undefined);
+    const other = await launch({ ANTHROPIC_BASE_URL: 'https://other.example' });
+    assert.equal(other.ANTHROPIC_BASE_URL, 'https://other.example');
+    assert.equal(other.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(other.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
+    const explicit = await launch({ ANTHROPIC_API_KEY: 'profile-key' });
+    assert.equal(explicit.ANTHROPIC_API_KEY, 'profile-key');
+    assert.equal(explicit.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(explicit.ANTHROPIC_BASE_URL, undefined);
+    assert.equal((await launch({}, undefined, ['--setting-sources='])).ANTHROPIC_AUTH_TOKEN, undefined);
+    await settings('ANTHROPIC_API_KEY');
+    const resumed = await launch({ ANTHROPIC_DEFAULT_OPUS_MODEL: 'explicit' }, 'previous-session');
+    assert.equal(resumed.ANTHROPIC_API_KEY, 'private-test');
+    assert.equal(resumed.ANTHROPIC_BASE_URL, endpoint);
+    assert.equal(resumed.ANTHROPIC_DEFAULT_OPUS_MODEL, 'explicit');
+  });
+});
+
 test('prepareClaudeSdkRuntime injects allowlisted proxy vars when executableArgs disables user settingSources', async () => {
   await withTempDir(async (dir) => {
     const configDir = path.join(dir, 'claude-sdk-config');

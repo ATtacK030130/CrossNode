@@ -112,6 +112,13 @@ rl.on('line', (line) => {
 
     if (f.method === 'session/resume') {
       sessionId = scenario==='wrong-resume' ? 'foreign' : f.params.sessionId;
+      if (scenario === 'resume-yolo-and-model-a') {
+        currentMode = 'yolo';
+        currentModel = { providerId: 'account:zai-individual-coding-plan', modelId: 'GLM-5.4' };
+      } else if (scenario === 'resume-byok-provider') {
+        currentMode = 'build';
+        currentModel = { providerId: 'custom:my-byok', modelId: 'GLM-5.4' };
+      }
       send({ id:f.id,result:snapshotPayload() });
       return;
     }
@@ -195,6 +202,69 @@ rl.on('line', (line) => {
           id: f.id,
           error: { code: -32000, message: 'Token expired' },
         });
+        return;
+      }
+
+      if (scenario === 'empty-ack') {
+        send({ id: f.id, result: {} });
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'success' });
+        return;
+      }
+
+      if (scenario === 'bare-accepted-ack') {
+        send({ id: f.id, result: { accepted: true } });
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'success' });
+        return;
+      }
+
+      if (scenario === 'state-updated-dot') {
+        send({ id: f.id, result: { sessionId, accepted: true, stateRevision: 3 } });
+        // Same-session settings update (dot method)
+        send({
+          method: 'state.updated',
+          params: {
+            sessionId,
+            patch: { mode: { current: 'edit' }, model: { current: currentModel } },
+          },
+        });
+        // Same-session status-only update (must not clobber nativeSession.settings)
+        send({
+          method: 'state.updated',
+          params: { sessionId, patch: { status: 'running' } },
+        });
+        // Foreign session update (must be ignored)
+        send({
+          method: 'state.updated',
+          params: {
+            sessionId: 'foreign-session',
+            patch: { mode: { current: 'yolo' }, model: { current: { providerId: 'foreign', modelId: 'bad' } } },
+          },
+        });
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'success' });
+        return;
+      }
+
+      if (scenario === 'foreign-session-ack') {
+        send({ id: f.id, result: { sessionId: 'foreign-session', accepted: true, stateRevision: 2 } });
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'success' });
+        return;
+      }
+
+      if (scenario === 'early-exit-before-ack') {
+        process.exit(1);
+      }
+
+      if (scenario === 'real-0184-ack') {
+        // Real ZCode 0.18.4 zcodeSessionSendResultSchema omits inputId.
+        send({ id: f.id, result: { sessionId, accepted: true, stateRevision: 3 } });
+        activeTurn = true;
+        sessionEvent('model.streaming', { kind: 'text_delta', delta: 'Real 0.18.4 reply' });
+        activeTurn = false;
+        sessionEvent('turn.completed', { resultType: 'success' });
         return;
       }
 
@@ -824,4 +894,162 @@ test('ZCode error classification maps [1113] / HTTP 429 to ZCODE_RATE_LIMITED an
   // Runtime RPC error on session/create: -32000 -> AUTHENTICATION_REQUIRED
   const authFixture = await setupFixture(t, 'auth-error');
   await assert.rejects(() => authFixture.create(), { code: 'AUTHENTICATION_REQUIRED' });
+});
+
+test('ZCode real 0.18.4 session/send ack without inputId emits turn_accepted and promptAnchor, while rejected/empty/mismatched acks do not', async (t) => {
+  // Positive: real ZCode 0.18.4 returns { sessionId, accepted: true, stateRevision } without inputId.
+  const okFixture = await setupFixture(t, 'real-0184-ack');
+  const okRuntime = await okFixture.create();
+  const okEvents: Record<string, any>[] = [];
+  const okRes = await okRuntime.prompt({
+    prompt: 'hello 0.18.4',
+    signal: new AbortController().signal,
+    emit: (ev) => okEvents.push(ev as Record<string, any>),
+  });
+  assert.equal(okRes.status, 'completed');
+  const acceptedEv = okEvents.find(
+    (e) => e.method === 'crossnode/zcode' && e.params?.event === 'turn_accepted',
+  );
+  const anchorEv = okEvents.find((e) => e.method === 'crossnode/promptAnchor');
+  assert.ok(acceptedEv, 'real 0.18.4 accepted reply must emit turn_accepted');
+  assert.ok(anchorEv, 'real 0.18.4 accepted reply must emit crossnode/promptAnchor');
+  assert.equal(anchorEv.params.message_id, acceptedEv.params.nativeInputId);
+  assert.equal(anchorEv.params.native_session_id, 'zc-sess-1');
+
+  // Negative cases: rejected, empty ack, bare accepted-only ack, foreign sessionId ack, mismatched inputId ack, early exit.
+  for (const badScenario of ['unmatched-ack', 'empty-ack', 'bare-accepted-ack', 'foreign-session-ack'] as const) {
+    const f = await setupFixture(t, badScenario);
+    const rt = await f.create();
+    const evs: Record<string, any>[] = [];
+    await rt.prompt({
+      prompt: 'bad ack test',
+      signal: new AbortController().signal,
+      emit: (ev) => evs.push(ev as Record<string, any>),
+    });
+    assert.ok(
+      !evs.some((e) => e.method === 'crossnode/zcode' && e.params?.event === 'turn_accepted'),
+      `${badScenario} must not emit turn_accepted`,
+    );
+    assert.ok(
+      !evs.some((e) => e.method === 'crossnode/promptAnchor'),
+      `${badScenario} must not emit crossnode/promptAnchor`,
+    );
+  }
+
+  for (const failScenario of ['rate-limited', 'early-exit-before-ack'] as const) {
+    const f = await setupFixture(t, failScenario);
+    const rt = await f.create();
+    const evs: Record<string, any>[] = [];
+    await assert.rejects(() =>
+      rt.prompt({
+        prompt: 'fail before ack',
+        signal: new AbortController().signal,
+        emit: (ev) => evs.push(ev as Record<string, any>),
+      }),
+    );
+    assert.ok(
+      !evs.some((e) => e.method === 'crossnode/zcode' && e.params?.event === 'turn_accepted'),
+      `${failScenario} must not emit turn_accepted`,
+    );
+    assert.ok(
+      !evs.some((e) => e.method === 'crossnode/promptAnchor'),
+      `${failScenario} must not emit crossnode/promptAnchor`,
+    );
+  }
+});
+
+test('ZCode cold resume syncs drifted mode (yolo -> read_only/plan) and model (A -> B), and skips redundant RPCs when unchanged', async (t) => {
+  // Drifted case: persisted session was yolo + GLM-5.4; resume requests read_only (plan) + GLM-5.3.
+  const drifted = await setupFixture(t, 'resume-yolo-and-model-a', {
+    resume: 'sess-yolo-a',
+    nativeControls: { provider: 'zcode', permission_mode: 'read_only' },
+    model: 'account:bigmodel-individual-coding-plan/GLM-5.3',
+    reasoningEffort: 'medium',
+  });
+  const driftedRt = await drifted.create();
+  assert.equal(driftedRt.sessionId, 'sess-yolo-a');
+  const driftedRx = (await drifted.wire()).filter((row) => row.rx).map((row) => row.rx);
+  const setMode = driftedRx.find((frame) => frame.method === 'session/setMode');
+  const setModel = driftedRx.find((frame) => frame.method === 'session/setModel');
+  assert.equal(setMode?.params?.mode, 'plan', 'cold resume must downgrade yolo to plan for read_only');
+  assert.deepEqual(setModel?.params?.model, {
+    providerId: 'account:bigmodel-individual-coding-plan',
+    modelId: 'GLM-5.3',
+    options: { reasoningLevel: 'medium' },
+  });
+
+  // Unchanged case: persisted session already matches build + GLM-5.4 -> zero redundant RPCs.
+  const unchanged = await setupFixture(t, 'stream-and-tools', {
+    resume: 'sess-same',
+    nativeControls: { provider: 'zcode', permission_mode: 'default' },
+    model: 'account:zai-individual-coding-plan/GLM-5.4',
+  });
+  const unchangedRt = await unchanged.create();
+  assert.equal(unchangedRt.sessionId, 'sess-same');
+  const unchangedMethods = (await unchanged.wire())
+    .map((row) => row.rx?.method)
+    .filter(Boolean);
+  assert.deepEqual(unchangedMethods, [
+    'runtime/capabilities',
+    'session/resume',
+    'session/subscribe',
+  ]);
+
+  // Bare model name on BYOK resumed session keeps its BYOK provider instead of rebinding to default account.
+  const byok = await setupFixture(t, 'resume-byok-provider', {
+    resume: 'sess-byok',
+    nativeControls: { provider: 'zcode', permission_mode: 'default' },
+    model: 'GLM-5.4',
+  });
+  await byok.create();
+  const byokMethods = (await byok.wire())
+    .map((row) => row.rx?.method)
+    .filter(Boolean);
+  assert.deepEqual(byokMethods, [
+    'runtime/capabilities',
+    'session/resume',
+    'session/subscribe',
+  ]);
+});
+
+test('ZCode state.updated dot notifications apply same-session settings, preserve settings on status-only patch, and ignore foreign sessions', async (t) => {
+  const f = await setupFixture(t, 'state-updated-dot');
+  const rt = await f.create();
+  await rt.prompt({
+    prompt: 'check state.updated',
+    signal: new AbortController().signal,
+    emit: () => {},
+  });
+  const settings = rt.nativeSession.settings as Record<string, any>;
+  assert.equal(settings?.mode?.current, 'edit');
+  assert.equal(settings?.model?.current?.modelId, 'GLM-5.4');
+});
+
+test('ZCode image attachments use ZCode 0.18.4 protocol schema (kind/mimeType/dataBase64/filename/sizeBytes)', async (t) => {
+  const f = await setupFixture(t, 'real-0184-ack');
+  const rt = await f.create();
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const b64 = pngBytes.toString('base64');
+  const { createHash } = await import('node:crypto');
+  const sha256 = 'sha256:' + createHash('sha256').update(pngBytes).digest('hex');
+
+  await rt.prompt({
+    prompt: 'describe image',
+    images: [{ mime_type: 'image/png', image_base64: b64, bytes: pngBytes.length, sha256 }],
+    signal: new AbortController().signal,
+    emit: () => {},
+  });
+
+  const sendReq = (await f.wire())
+    .map((row) => row.rx)
+    .find((frame) => frame?.method === 'session/send');
+  assert.deepEqual(sendReq?.params?.attachments, [
+    {
+      kind: 'image',
+      filename: 'image-1.png',
+      mimeType: 'image/png',
+      sizeBytes: pngBytes.length,
+      dataBase64: b64,
+    },
+  ]);
 });

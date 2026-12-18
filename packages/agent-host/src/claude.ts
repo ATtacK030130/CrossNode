@@ -335,6 +335,12 @@ export function claudeNativeResultError(value: unknown, candidates: readonly unk
   // protocol may omit its assistant frame; the failed API terminal still owns them.
   if ((!code || code==='authentication_failed') && text==='Failed to authenticate: OAuth session expired and could not be refreshed')
     return {code:'CLAUDE_AUTHENTICATION_FAILED',message:'Claude 的 OAuth 登录已过期且刷新失败，请在该节点执行用户下重新登录；原会话上下文仍保留。'};
+  if (!code || code === 'authentication_failed') {
+    if (result.api_error_status === 401 || assistant?.api_error_status === 401)
+      return {code:'CLAUDE_AUTHENTICATION_FAILED',message:'Claude 模型服务拒绝了凭据（HTTP 401），请核对该 Agent 的服务地址和认证配置；原会话上下文仍保留。'};
+    if (result.api_error === 'no_credential' || assistant?.api_error === 'no_credential')
+      return {code:'CLAUDE_AUTHENTICATION_FAILED',message:'Claude 未找到可用凭据，此次模型请求未发出。请检查该 Agent 的配置目录、环境变量或节点登录状态；原会话上下文仍保留。'};
+  }
   if (result.api_error === 'connection_failed' || assistant?.api_error === 'connection_failed') {
     return (
       claudeResultConnectionFailure(result, text) ?? {
@@ -359,8 +365,6 @@ export function claudeNativeResultError(value: unknown, candidates: readonly unk
     }
     return {...nativeFailures[code]};
   }
-  if (result.api_error_status===401)
-    return {...nativeFailures.authentication_failed};
   if (result.api_error_status===403)
     return {code:'CLAUDE_ORGANIZATION_ACCESS_DENIED',message:'Claude 模型服务拒绝了当前账号的访问请求（HTTP 403），请核对服务访问权限。'};
   if (result.api_error_status===429 || limitFromLine) {

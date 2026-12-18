@@ -38,6 +38,7 @@
 .call-panel-who > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .call-panel-who b { color: var(--ink); font-size: 14px; font-weight: 600; line-height: 19px; }
 .call-panel-who > span { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 17px; }
+.call-panel-who > span[data-waiting='1'] { color: var(--saffron-ink); font-weight: 500; }
 .call-panel-who .msg-time { color: inherit; font: inherit; }
 .call-panel-link {
   flex: none;
@@ -88,6 +89,7 @@
 .call-panel-include[data-disabled] { cursor: default; opacity: 0.75; }
 
 .call-panel-foot { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.call-panel-foot .interjection-queue-wrap { margin: 0; }
 .call-panel-share { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--ink-3); font: 400 12px var(--sans); }
 .call-panel-follow { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
 .call-panel-input {

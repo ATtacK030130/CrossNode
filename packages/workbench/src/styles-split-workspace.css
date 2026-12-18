@@ -923,6 +923,12 @@
   display: none;
 }
 
+/* Hidden, it takes no width, so the branch toggle stays in its own slot beside the pin. */
+.chat-tree-row:not(:hover):not(:has(:focus-visible)) .chat-row-split-btn {
+  width: 0;
+  overflow: hidden;
+}
+
 .chat-tree-row:hover .chat-row-split-btn,
 .chat-tree-row:has(:focus-visible) .chat-row-split-btn {
   opacity: 0.88;

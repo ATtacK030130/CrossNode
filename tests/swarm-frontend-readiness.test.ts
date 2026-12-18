@@ -1683,6 +1683,7 @@ test('queued main-chat interjection routes through open Swarm instead of solo Co
     id: 'ij_swarm_1',
   });
   assert.equal(drainedRecord.status, 'accepted');
+  assert.equal(drainedRecord.delivered_session_id, null, 'board acceptance alone is not a turn');
 
   // Non-swarm conversation falls back to normal Conversations.send (returns false)
   const routedOther = await backend.conversations.routeInterjectionSend?.(
@@ -1696,3 +1697,121 @@ test('queued main-chat interjection routes through open Swarm instead of solo Co
   );
   assert.equal(routedOther, false);
 });
+
+// Reproduce the cleanup → board acceptance → delayed Swarm settlement ordering.
+for (const scenario of ['resume', 'owner stop', 'stop during grant', 'merge', 'two inputs', 'paused', 'pause after settlement', 'late send'] as const) {
+  test(`Swarm interjection between cleanup and cancellation settlement: ${scenario}`, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'swarm-ij-settle-'));
+    const fixture = await createFixture(path.join(dir, 'fixture'));
+    const host = await Host.open(fixture.config);
+    const backend = new Backend(host, {
+      connectionServiceDirectory: path.join(fixture.config.state_dir, 'conn-service'),
+      allowQuotaReads: false,
+    });
+    t.after(async () => {
+      await backend.close();
+      await host.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    const profile = backend.agentProfiles.create({
+      id: 'agent-ij-settle', name: 'Test', provider: 'claude', node_id: 'local',
+      executable: process.execPath, executable_args: [], model: 'claude-opus-4-6', reasoning_effort: 'high',
+    });
+    const chat = backend.conversations;
+    const conv = chat.create({
+      id: 'conv_settle', project_id: fixture.config.workspace.id, agent_profile_id: profile.id,
+      expected_profile_revision: profile.revision, runtime_options: { model: profile.model },
+    });
+    const service = backend.swarmService;
+    const launched: SwarmTurnDispatchContext[] = [];
+    service.ports.issueGrant = async ({ session_id }) => ({ id: 'grant_' + session_id });
+    let onFollowup!: () => void;
+    const followup = new Promise<void>(resolve => { onFollowup = resolve; });
+    service.ports.dispatchTurn = async ctx => {
+      launched.push(ctx);
+      if (launched.length === 2) onFollowup();
+    };
+    const { swarm } = await service.ownerInvoke('swarm.start', {
+      project_id: conv.project_id, host_conversation_id: conv.id, prompt: 'Original task',
+      permission_ceiling: 'read_only', idempotency_key: 'start_settle',
+    }) as SwarmSnapshot;
+    await service.dispatchMemberTurn(swarm.id, SWARM_COORDINATOR_NAME);
+    const old = launched[0]!;
+    assert.ok(old);
+    const text = 'Please continue';
+    const input = { conversation_id: conv.id, id: 'ij_settle', expected_revision: chat.get(conv.id).revision,
+      idempotency_key: 'key_settle', text, mode: 'queue', interrupt_if_unsteerable: true };
+    assert.equal(chat.interjections.submit(input).target_session_id, old.session_id);
+    // Cleanup finishes between submission and drain, while the Swarm watcher is still settling.
+    backend.db.prepare("UPDATE conversation_turns SET status='cancelled' WHERE id=?").run(old.session_id);
+    await chat.interjections.reconcile();
+    const receipt = () => chat.interjections.get({ conversation_id: conv.id, id: input.id });
+    assert.equal(receipt().status, 'accepted');
+    assert.equal(launched.length, 1);
+    const before = receipt().delivered_session_id;
+    const send = { swarm_id: swarm.id, text, from_main_chat: true, await_dispatch: true,
+      preferred_session_id: 'session_followup', idempotency_key: 'main_send_followup' };
+    if (scenario === 'owner stop') chat.cancel(conv.id);
+    if (scenario === 'paused') await service.ownerInvoke('swarm.pause', { swarm_id: swarm.id });
+    if (scenario === 'two inputs') {
+      chat.interjections.submit({ ...input, id: 'ij_other', idempotency_key: 'key_other' });
+      await chat.interjections.reconcile();
+    }
+    if (scenario === 'stop during grant' || scenario === 'late send') {
+      const issue = service.ports.issueGrant;
+      service.ports.issueGrant = async request => {
+        service.ports.issueGrant = issue;
+        if (scenario === 'late send') await service.ownerInvoke('swarm.send', send);
+        else chat.cancel(conv.id);
+        return issue(request);
+      };
+    }
+    if (scenario === 'merge') {
+      await service.ownerInvoke('swarm.send', send);
+      await service.ownerInvoke('swarm.send', send);
+    }
+    await service.settleTurn(swarm.id, SWARM_COORDINATOR_NAME, old.session_id, old.grant_id, null, { outcome: 'cancelled' });
+    const coord = backend.swarmStore.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+    if (scenario === 'owner stop' || scenario === 'stop during grant') {
+      if (scenario === 'stop during grant') {
+        assert.equal(coord.member_state, 'queued');
+        await service.dispatchMemberTurn(swarm.id, SWARM_COORDINATOR_NAME);
+      }
+      assert.equal(backend.swarmStore.getMember(swarm.id, SWARM_COORDINATOR_NAME).member_state, 'stopped');
+      assert.equal(receipt().delivered_session_id, null);
+      assert.equal(launched.length, 1);
+      service.router.routePost(swarm.id, null, {
+        idempotency_key: 'late_worker_report', kind: 'system_fallback', body: 'Worker finished',
+        mentions: [SWARM_COORDINATOR_NAME], priority: 'normal', artifact_ids: [], evidence_op_ids: [],
+      });
+      await service.dispatchMemberTurn(swarm.id, SWARM_COORDINATOR_NAME);
+      assert.equal(launched.length, 1, 'a worker report cannot restart the stopped continuation');
+      assert.equal(receipt().delivered_session_id, null);
+      await service.ownerInvoke('swarm.send', { ...send, text: 'Resume explicitly' });
+      assert.equal(launched.length, 2, 'a fresh owner send is still allowed');
+      assert.ok(launched[1]!.prompt.includes('Resume explicitly'));
+    } else {
+      if (scenario === 'paused' || scenario === 'pause after settlement') {
+        if (scenario === 'pause after settlement') {
+          assert.equal(coord.member_state, 'queued');
+          await service.ownerInvoke('swarm.pause', { swarm_id: swarm.id });
+        } else assert.equal(coord.member_state, 'stopped');
+        await service.dispatchMemberTurn(swarm.id, SWARM_COORDINATOR_NAME);
+        assert.equal(launched.length, 1);
+        await service.ownerInvoke('swarm.resume', { swarm_id: swarm.id });
+      } else assert.equal(coord.member_state, 'queued');
+      await followup;
+      assert.equal(launched.length, 2);
+      const next = launched[1]!;
+      if (scenario === 'merge' || scenario === 'late send') assert.equal(next.session_id, 'session_followup');
+      if (scenario === 'two inputs') {
+        assert.equal(chat.interjections.get({ conversation_id: conv.id, id: 'ij_other' }).delivered_session_id, next.session_id);
+      }
+      assert.equal(receipt().delivered_session_id, next.session_id);
+      const merged = ['merge', 'two inputs', 'late send'].includes(scenario);
+      assert.equal(chat.getTurn(next.session_id).text, merged ? `${text}\n\n${text}` : text);
+      assert.ok(next.prompt.includes(text));
+    }
+    assert.equal(before, null);
+  });
+}

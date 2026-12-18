@@ -42,7 +42,9 @@ try {
             ? await readZcodeAccount(profile)
             : profile.provider === 'grok'
               ? await readGrokAccount(profile)
-              : await readClaudeAccount(profile);
+              : profile.provider === 'claude'
+                ? await readClaudeAccount(profile)
+                : (() => { throw new Error('Account diagnostics unsupported for this provider.'); })();
     process.stdout.write(JSON.stringify(account) + '\n');
   } else if (process.argv.includes('--executable-only')) {
     const result = await checkNativeExecutable(profile);

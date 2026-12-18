@@ -14,7 +14,7 @@ import { BridgeClient } from '../packages/mcp-bridge/src/client.ts';
 import { PROTOCOL_VERSION, toolSchemas, type ToolName } from '../packages/contracts/src/index.ts';
 import { PUBLIC_WEB_SERVICE_ID } from '../packages/contracts/src/browser-target.ts';
 import { taskBrowserProcedures } from '../packages/coordinator/src/task-browser-contracts.ts';
-import { PublicBrowserProxy } from '../packages/coordinator/src/browser-network.ts';
+import { SharedBrowserProxy } from '../packages/coordinator/src/browser-shared-proxy.ts';
 
 async function setup(t: TestContext) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-public-browser-api-'));
@@ -141,8 +141,8 @@ async function publicFixture(t: TestContext) {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as net.AddressInfo).port;
-  const open = PublicBrowserProxy.open.bind(PublicBrowserProxy);
-  t.mock.method(PublicBrowserProxy, 'open', async () =>
+  const open = SharedBrowserProxy.open.bind(SharedBrowserProxy);
+  t.mock.method(SharedBrowserProxy, 'open', async () =>
     open({
       upstream: { source: 'direct', forTarget: () => null },
       resolver: async () => [{ address: '93.184.216.34', family: 4 }],
@@ -223,7 +223,7 @@ test(
     );
     const args = { url: 'http://alpha.example.test/', idempotency_key: 'url-only' };
     const opened = await agent.call('browser_open', args);
-    assert.equal(opened.status, 'succeeded');
+    assert.equal(opened.status, 'succeeded', JSON.stringify(opened.result?.error ?? opened.status));
     assert.equal(opened.result.source, 'web');
     const browserId = opened.result.browser_id;
     assert.equal((await agent.call('browser_open', args)).id, opened.id);
@@ -301,7 +301,7 @@ test(
 );
 
 test(
-  'Ask mode waits for its exact Owner decision and read-only mode cannot open a public tab',
+  'Ask mode opens a granted public tab once without a second prompt and read-only mode cannot open one',
   { skip: process.platform !== 'win32', timeout: 60000 },
   async (t) => {
     const f = await setup(t);
@@ -309,21 +309,13 @@ test(
     const scope = await f.chat('approval-chat');
     const agent = await f.agent(scope.target.id, 'ask');
     const args = { url: 'http://approval.example.test/', idempotency_key: 'approved-open' };
-    const waiting = await agent.raw('browser_open', args);
-    assert.equal(waiting.status, 'awaiting_approval');
-    assert.equal(
-      f.owner.backend.browsers.live.size,
-      0,
-      'approval is requested before browser startup or navigation',
-    );
-    await f.call('approvals.decide', {
-      project_id: f.project,
-      operation_id: waiting.id,
-      approved: true,
-      note: 'Approve the synthetic public browser test.',
-    });
+    // PM-1 keeps legacy ask grants, but no longer queues per-tool approvals.
+    assert.equal(f.owner.backend.browsers.live.size, 0);
+    const opened = await agent.raw('browser_open', args);
+    assert.equal(opened.status, 'succeeded', JSON.stringify(opened.result?.error ?? opened.status));
+    assert.equal(f.owner.backend.browsers.live.size, 1);
     const completed = await agent.raw('browser_open', args);
-    assert.equal(completed.id, waiting.id);
+    assert.equal(completed.id, opened.id);
     assert.equal(completed.status, 'succeeded');
     const readOnly = await f.agent(scope.target.id, 'read_only');
     assert.equal((await readOnly.call('browser_tabs')).public_web.can_open, false);
@@ -358,7 +350,7 @@ test(
     );
     // Simulate a service registered by a version predating the reserved identifier.
     f.owner.backend.db
-      .prepare('INSERT INTO services VALUES(?,?,?,?,?,NULL,?)')
+      .prepare('INSERT INTO services(id,project_id,profile_id,url,max_duration_ms,operation_id,created_at) VALUES(?,?,?,?,?,NULL,?)')
       .run(
         PUBLIC_WEB_SERVICE_ID,
         f.project,

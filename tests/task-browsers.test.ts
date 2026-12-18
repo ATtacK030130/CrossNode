@@ -716,7 +716,7 @@ test(
     await fs.writeFile(tsFile, 'export const x = 1;\n');
 
     // L2: Prewarm creates a standby excluded from task_browsers.list and user 4-tab quota.
-    const pre = await f.call('task_browsers.prewarm', { ...scopeA, width: 900, height: 700 });
+    const pre = await f.call('task_browsers.prewarm', { ...scopeA, width: 900, height: 700, device_scale_factor: 1.5 });
     assert.equal(pre.status, 'ready');
     assert.ok(pre.origin);
     assert.equal((await f.call('task_browsers.list', scopeA)).tabs.length, 0, 'standby must not appear in list');
@@ -731,6 +731,7 @@ test(
       path: 'demo/one.html',
       width: 900,
       height: 700,
+      device_scale_factor: 1.5,
       initial_snapshot: false,
     });
     assert.equal(first.status, 'opened');

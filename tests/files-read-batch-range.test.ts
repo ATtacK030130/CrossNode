@@ -68,5 +68,13 @@ test('batch line ranges keep the aggregate UTF-8 byte budget', async t => {
   const f = await setup(t);
   const names = ['large-a.txt', 'large-b.txt', 'large-c.txt'];
   for (const name of names) await fs.writeFile(path.join(f.root, name), '中'.repeat(65536));
-  await assert.rejects(f.read(names, { max_chars: 65536 }), { code: 'OUTPUT_LIMIT' });
+  // Three ordinary pages are 576 KiB, inside the current 2 MiB aggregate budget.
+  assert.equal((await f.read(names, { max_chars: 65536 })).length, 3);
+  const numbered = Array.from({length: 7}, (_, i) => 'numbered-' + i + '.txt');
+  for (const name of numbered) await fs.writeFile(path.join(f.root, name), '中\n'.repeat(32768));
+  const range = { max_chars: 65536, line_numbers: true };
+  const pages = await f.read(numbered.slice(0, 6), range);
+  const bytes = pages.reduce((n, p) => n + Buffer.byteLength(p.content), 0);
+  assert.ok(bytes <= 2 * 1024 ** 2 && bytes + Buffer.byteLength(pages[0].content) > 2 * 1024 ** 2);
+  await assert.rejects(f.read(numbered, range), { code: 'OUTPUT_LIMIT' });
 });

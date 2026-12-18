@@ -15,7 +15,7 @@ function setup(t:TestContext) {
   db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,project_id TEXT,grant_id TEXT,provider TEXT,node_id TEXT);
     CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT,kind TEXT,payload_json TEXT,created_at TEXT);`);
   const store=new Store(':memory:');
-  const host={closed:false,config:{node_id:'local',workspace:{root:'C:/work'}},store} as unknown as Host;
+  const host={closed:false,config:{node_id:'local',workspace:{root:'C:/work'}},checkouts:{list:()=>[{checkout_id:'primary',code_root:'C:/work'}]},store} as unknown as Host;
   let unavailable=false;
   const getHost=()=>{if(unavailable)throw new CrossnodeError('PROJECT_CLOSED','Closed');return host;};
   const changes=new ConversationChanges(db,getHost);
@@ -26,7 +26,7 @@ function setup(t:TestContext) {
     const normalized=provider==='claude'?normalizeClaudeEvent(native):provider==='dsh'?normalizeDshEvent(native as any):normalizeCodexEvent(native as any);
     db.prepare('INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,?,?,?)').run(id,kind??normalized.kind,JSON.stringify({...normalized,native}),new Date().toISOString());
   };
-  const op=(id:string,sessionId:string,status='succeeded',files:unknown[]=[],tool='changes_apply')=>store.db.prepare('INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?)')
+  const op=(id:string,sessionId:string,status='succeeded',files:unknown[]=[],tool='changes_apply')=>store.db.prepare('INSERT INTO operations(id,grant_id,tool,key,request_hash,status,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(id,'grant-'+sessionId,tool,id,id,status,JSON.stringify({files}),new Date().toISOString(),new Date().toISOString());
   return {db,store,host,changes,session,event,op,close:()=>{unavailable=true;},reopen:()=>new ConversationChanges(db,getHost)};
 }
@@ -68,6 +68,19 @@ test('Host writes are counted once by operation identity, preserve closed-projec
   f.close();
   const closed=f.reopen().detail('project',[{id:'one'}],id);
   assert.ok(closed.changes[0].diff?.includes('+new'));assert.equal(closed.changes[0].restorable,false);assert.equal(closed.changes[0].restored,true);
+});
+
+test('same-content operation receipts are not presented as changes with an Undo action', t => {
+  const f = setup(t);
+  f.session('one');
+  f.op('same','one','succeeded',[{path:'same.ts',before_hash:'same',after_hash:'same',diff:''}]);
+  f.op('mixed','one','succeeded',[
+    {path:'same.ts',before_hash:'same',after_hash:'same',diff:''},
+    {path:'new.ts',before_hash:null,after_hash:'new',diff:diff('new.ts','','x')},
+  ]);
+  const summary=f.changes.summary('project',[{id:'one'}]);
+  assert.deepEqual(summary.files.map(file=>file.path), ['new.ts']);
+  assert.equal(summary.files[0].restorable, true);
 });
 
 test('partial writes include only files confirmed applied with unknown counts and no Undo',t=>{

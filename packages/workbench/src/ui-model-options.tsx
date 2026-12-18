@@ -95,6 +95,10 @@ function catalogError(value: Catalog): string {
   if (reason === 'NATIVE_MODEL_CATALOG_UNAVAILABLE') return tr('Antigravity 未提供独立模型目录；可使用原生默认或手动填写模型 ID。', 'Antigravity has no separate model catalog. Use the native default or enter a model ID manually.');
   if (reason === 'AUTHENTICATION_REQUIRED')
     return tr('Agent 未登录；请在终端运行该 CLI 完成登录后重新读取。', 'The Agent is not signed in. Sign in with the CLI in a terminal, then reload.');
+  if (reason === 'NO_MODELS_AVAILABLE')
+    return tr('当前没有可用模型；请先在终端完成登录（如 /login）或配置对应提供商的 API Key 后重新读取。', 'No models are available. Sign in in a terminal (for example /login) or configure a provider API key, then reload.');
+  if (reason === 'CONFIGURATION_ERROR')
+    return tr('Agent 配置有误或缺少可用模型；请检查配置目录与模型设置。', 'Agent configuration is invalid or has no usable models. Check the config directory and model settings.');
   if (reason === 'NETWORK_UNREACHABLE')
     return tr('无法连接 Google 服务；请开启代理软件的系统代理后重新读取。', 'Cannot reach Google services. Turn on your proxy app\'s system proxy, then reload.');
   if (reason === 'ANTIGRAVITY_VERSION_TOO_OLD' || reason === 'ANTIGRAVITY_AGENT_MISMATCH' || reason === 'ACP_PROTOCOL_UNSUPPORTED')
@@ -376,9 +380,7 @@ export function ModelOptions({
             }}
           >
             <option value="">
-              {catalog?.current_model
-                ? tr("跟随 Agent（", "Agent default (") + catalog.current_model + "）"
-                : tr("跟随 Agent 默认", "Use agent default")}
+              {catalog?.current_model ?? tr("跟随 Agent", "Follow Agent")}
             </option>
             {model && !selected && (
               <option value={optionKey(route, model)}>
@@ -409,13 +411,10 @@ export function ModelOptions({
               {!efforts.length
                 ? tr("Agent 未提供强度选项", "Agent provides no reasoning levels")
                 : !model && catalog?.current_reasoning_effort
-                  ? tr("跟随 Agent（", "Agent default (") +
-                    effortName(catalog.current_reasoning_effort, efforts) +
-                    "）"
+                  ? effortName(catalog.current_reasoning_effort, efforts)
                   : modelDefaultEffort
-                    ? tr("跟随模型默认（", "Model default (") +
-                      effortName(modelDefaultEffort, efforts) + "）"
-                    : tr("跟随模型默认", "Use model default")}
+                    ? effortName(modelDefaultEffort, efforts)
+                    : tr("跟随模型", "Follow model")}
             </option>
             {effort && !efforts.some((e) => e.id === effort) && (
               <option value={effort}>{effort}</option>

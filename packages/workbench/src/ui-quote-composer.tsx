@@ -46,6 +46,11 @@ import { directoryBaseName, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { pixelMascotUrl } from './ui-pixel-mascot.tsx';
 import { providerLabel } from './lib-labels.ts';
 import { parseSentSlashCommand, type SentSlashCommandInfo } from './lib-composer-slash.ts';
+import {
+  hasStrayArrowControlChars,
+  stripStrayArrowControlChars,
+  stripStrayCharsWithOffset,
+} from './lib-composer-keys.ts';
 import { splitTextWithSentMentions, type SentMentionInfo } from './lib-swarm-core.ts';
 import './styles-side-questions.css';
 
@@ -217,7 +222,7 @@ function readSegmentsFromDom(
 ): ComposerSegment[] {
   const out: ComposerSegment[] = [];
   const pushText = (raw: string) => {
-    const text = raw.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+    const text = stripStrayArrowControlChars(raw).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
     if (!text) return;
     const prev = out.at(-1);
     if (prev?.type === 'text') prev.text += text;
@@ -259,6 +264,7 @@ function domPointToModelOffset(
   root: HTMLElement,
   targetNode: Node,
   targetOffset: number,
+  stripStray = false,
 ): number {
   let offset = 0;
   let found = false;
@@ -273,13 +279,15 @@ function domPointToModelOffset(
       if (i === children.length) break;
       const child = children[i]!;
       if (child.nodeType === Node.TEXT_NODE) {
-        const len = (child.nodeValue ?? '').length;
+        const raw = child.nodeValue ?? '';
         if (child === targetNode) {
-          offset += Math.min(targetOffset, len);
+          offset += stripStray
+            ? stripStrayCharsWithOffset(raw, targetOffset).offset
+            : Math.min(targetOffset, raw.length);
           found = true;
           return;
         }
-        offset += len;
+        offset += stripStray ? stripStrayArrowControlChars(raw).length : raw.length;
       } else if (child instanceof HTMLElement) {
         if (child.dataset.quoteId) {
           if (child === targetNode) {
@@ -405,18 +413,57 @@ function modelOffsetToDomPoint(
 
 function readDomSelectionRange(
   root: HTMLElement,
+  stripStray = false,
 ): { start: number; end: number; anchor: number; focus: number } | null {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
   if (!root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return null;
-  const anchor = domPointToModelOffset(root, sel.anchorNode, sel.anchorOffset);
-  const focus = domPointToModelOffset(root, sel.focusNode, sel.focusOffset);
+  const anchor = domPointToModelOffset(root, sel.anchorNode, sel.anchorOffset, stripStray);
+  const focus = domPointToModelOffset(root, sel.focusNode, sel.focusOffset, stripStray);
   return {
     start: Math.min(anchor, focus),
     end: Math.max(anchor, focus),
     anchor,
     focus,
   };
+}
+
+function collectDirtyStrayTextNodes(container: Node, out: Text[]): void {
+  const children = container.childNodes;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!;
+    if (child.nodeType === Node.TEXT_NODE) {
+      if (hasStrayArrowControlChars(child.nodeValue ?? '')) {
+        out.push(child as Text);
+      }
+    } else if (child instanceof HTMLElement) {
+      if (child.dataset.quoteId) continue;
+      collectDirtyStrayTextNodes(child, out);
+    }
+  }
+}
+
+/**
+ * Strips stray macOS arrow-key control/PUA characters from editable Text nodes inside `root`.
+ * Computes the post-strip model selection BEFORE mutating any `Text.nodeValue` so browser
+ * selection resets cannot collapse the caret back to 0.
+ */
+function cleanStrayArrowCharsInDom(
+  root: HTMLElement,
+): { start: number; end: number; anchor: number; focus: number } | null {
+  const dirtyNodes: Text[] = [];
+  collectDirtyStrayTextNodes(root, dirtyNodes);
+  if (dirtyNodes.length === 0) return null;
+  const preservedSelection = readDomSelectionRange(root, true);
+  for (const node of dirtyNodes) {
+    const cleaned = stripStrayArrowControlChars(node.nodeValue ?? '');
+    if (cleaned.length > 0) {
+      node.nodeValue = cleaned;
+    } else {
+      node.remove();
+    }
+  }
+  return preservedSelection;
 }
 
 function applyDomSelection(root: HTMLElement, anchorOffset: number, focusOffset = anchorOffset): void {
@@ -973,8 +1020,12 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       (allowSentinelCleanup: boolean) => {
         const root = editorRef.current;
         if (!root) return;
+        const preservedSelection = cleanStrayArrowCharsInDom(root);
         if (allowSentinelCleanup) {
           maintainTrailingSentinel(root);
+        }
+        if (preservedSelection) {
+          applyDomSelection(root, preservedSelection.anchor, preservedSelection.focus);
         }
         const prevSegments = segmentsRef.current;
         // Model text keeps character positions aligned with caret offsets (atoms count as one).
@@ -1259,6 +1310,28 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
             };
             return;
           }
+        }
+      }
+
+      // On macOS WKWebView, unmodified arrow keys at an editor boundary can leak legacy
+      // AppKit control characters (e.g. U+001D on ArrowRight at end of input).
+      if (
+        isMac &&
+        live &&
+        collapsed &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        if (
+          (event.key === 'ArrowRight' && live.focus >= docLen) ||
+          (event.key === 'ArrowLeft' && live.focus <= 0) ||
+          (event.key === 'ArrowDown' && live.focus >= docLen) ||
+          (event.key === 'ArrowUp' && live.focus <= 0)
+        ) {
+          event.preventDefault();
+          return;
         }
       }
     };
@@ -1706,8 +1779,8 @@ export function UserMentionChip({ mention, tip }: { mention: SentMentionInfo; ti
         { provider: providerName, meta: metaText },
       )
     : tr(
-        '已授权 Agent 槽位 · {provider} · 默认模型',
-        'Authorized Agent slot · {provider} · Default model',
+        '已授权 Agent 槽位 · {provider}',
+        'Authorized Agent slot · {provider}',
         { provider: providerName },
       ));
 

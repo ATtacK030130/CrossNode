@@ -52,7 +52,10 @@ test('dragging the embedded browser keeps its mount and never closes the retired
         width:480,height:600,device_scale_factor:1,title:'Existing native page',url:'https://example.com/',
         streaming:false,watchers:0,closed:false,navigation_mode:'public_web',
         presentation:'native',native_focused:false,owner_lease_expires_at:null,agent_lease_expires_at:null};
+      window.streamAttempts=0;
+      window.WebSocket=class{constructor(){window.streamAttempts++;throw Error('Unexpected frame socket')}};
       window.fetch=async(url,init)=>{
+        if(String(url).includes('browser-stream'))window.streamAttempts++;
         const req=JSON.parse(init.body);
         const data=req.method==='task_browsers.list'?{tabs:[{browser_id:state.browser_id,active:true,
           status:'running',title:state.title,url:state.url,service_id:'',source:'public_web',state}],
@@ -111,6 +114,12 @@ test('dragging the embedded browser keeps its mount and never closes the retired
     await page.locator('[data-tool-layout="split"]').waitFor();
     await page.waitForFunction(() => (window as any).pendingNative === 0);
     await page.getByText('就绪', { exact: true }).waitFor();
+    assert.equal(await page.locator('.task-browser-live canvas').count(), 0);
+    assert.equal(await page.evaluate(() => (window as any).streamAttempts), 0);
+    await page.evaluate(() => document.body.appendChild(document.createElement('dialog')).showModal());
+    await page.waitForFunction(() => (window as any).nativeCalls.at(-1)?.visible === false);
+    await page.evaluate(() => document.querySelector('dialog')!.close());
+    await page.waitForFunction(() => (window as any).nativeCalls.at(-1)?.visible === true);
     const records = await page.evaluate(() => ({ native: (window as any).nativeCalls,
       dock: (window as any).dockCalls, maxPending: (window as any).maxPendingNative }));
     assert.equal(records.dock.length, 0, 'An already-closed legacy dock never receives a destructive close.');

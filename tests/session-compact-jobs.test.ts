@@ -145,3 +145,35 @@ test('unexpected node disconnect revokes tools while retaining owned durable com
   assert.equal(f.sessions.reconcileCompactJobReceipt('compact',f.receipt,f.leaseHash).state,'reconciled');
   assert.equal(stopped,0);assert.equal(state.queueAbort.signal.aborted,false);
 });
+
+for(const [terminalStatus,expectedJobState] of [['succeeded','settled'],['failed','failed'],['cancelled','cancelled']] as const)
+test('normal compact finish('+terminalStatus+') settles session_compact_jobs out of pending',t=>{
+  const f=fixture(t,'running');f.sessions.registerCompactJob(f.record);
+  assert.equal(f.sessions.pendingCompactJobs('remote').length,1);
+  (f.sessions as any).finish('compact',terminalStatus,{exit_code:terminalStatus==='succeeded'?0:1});
+  const job=f.db.prepare('SELECT state FROM session_compact_jobs WHERE session_id=?').get('compact') as {state:string};
+  assert.equal(job.state,expectedJobState);
+  assert.equal(f.sessions.pendingCompactJobs('remote').length,0);
+});
+
+test('finish(unknown) settles unclassified compact failures while keeping recoverable interruptions pending',t=>{
+  const f1=fixture(t,'running');f1.sessions.registerCompactJob(f1.record);
+  (f1.sessions as any).finish('compact','unknown',{error:{code:'COMPACT_JOB_FAILED',message:'Remote worker died'}});
+  assert.equal((f1.db.prepare('SELECT state FROM session_compact_jobs WHERE session_id=?').get('compact') as {state:string}).state,'unknown');
+  assert.equal(f1.sessions.pendingCompactJobs('remote').length,0);
+
+  const f2=fixture(t,'running');f2.sessions.registerCompactJob(f2.record);
+  (f2.sessions as any).finish('compact','unknown',{error:{code:'RUNTIME_TRANSPORT_LOST',message:'Transport lost'}});
+  assert.equal((f2.db.prepare('SELECT state FROM session_compact_jobs WHERE session_id=?').get('compact') as {state:string}).state,'pending');
+  assert.equal(f2.sessions.pendingCompactJobs('remote').length,1);
+});
+
+test('coordinator startup cleans historical stale pending compact jobs for finished sessions',async t=>{
+  const f=fixture(t,'succeeded');f.sessions.registerCompactJob(f.record);
+  assert.equal((f.db.prepare('SELECT state FROM session_compact_jobs WHERE session_id=?').get('compact') as {state:string}).state,'pending');
+  await f.sessions.close();
+  const restarted=new Sessions(f.db,f.nodes);
+  t.after(()=>restarted.close());
+  assert.equal((f.db.prepare('SELECT state FROM session_compact_jobs WHERE session_id=?').get('compact') as {state:string}).state,'settled');
+  assert.equal(restarted.pendingCompactJobs().length,0);
+});

@@ -177,7 +177,7 @@ export type OnboardingRuntimePreparation = {
 const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const psQuote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 export const windowsInspectionCommand = () => windowsPowerShell(`$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $homePath = $HOME.Replace('\\','/');
-$items=@{}; foreach ($name in @('node','claude','codex','dsh','deepseek-harness','mcode','zcode','grok')) { $entry=Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($entry) { $items[$name]=$entry.Source.Replace('\\','/') } }; if (-not $items.ContainsKey('zcode')) { foreach ($cand in @('D:\\zcode\\zcode.cmd', (Join-Path $env:LOCALAPPDATA 'Programs\\ZCode\\resources\\glm\\zcode.cjs'), (Join-Path $HOME '.zcode\\runtime\\bin\\zcode.mjs'))) { if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $items['zcode']=$cand.Replace('\\','/'); break } } }; if (-not $items.ContainsKey('grok')) { foreach ($cand in @('D:\\GrokCLI\\bin\\grok.exe', (Join-Path $HOME '.grok\\bin\\grok.exe'))) { if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $items['grok']=$cand.Replace('\\','/'); break } } }
+$items=@{}; foreach ($name in @('node','claude','codex','dsh','deepseek-harness','mcode','zcode','grok','pi')) { $entry=Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($entry) { $items[$name]=$entry.Source.Replace('\\','/') } }; if (-not $items.ContainsKey('zcode')) { foreach ($cand in @('D:\\zcode\\zcode.cmd', (Join-Path $env:LOCALAPPDATA 'Programs\\ZCode\\resources\\glm\\zcode.cjs'), (Join-Path $HOME '.zcode\\runtime\\bin\\zcode.mjs'))) { if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $items['zcode']=$cand.Replace('\\','/'); break } } }; if (-not $items.ContainsKey('grok')) { foreach ($cand in @('D:\\GrokCLI\\bin\\grok.exe', (Join-Path $HOME '.grok\\bin\\grok.exe'))) { if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $items['grok']=$cand.Replace('\\','/'); break } } }; if (-not $items.ContainsKey('pi')) { foreach ($cand in @('D:\\PiCLI\\node_modules\\.bin\\pi.cmd', 'D:\\PiCLI\\pi.cmd', 'D:\\PiCLI\\pi.exe', (Join-Path $HOME '.pi\\bin\\pi.exe'), (Join-Path $HOME '.pi\\bin\\pi.cmd'))) { if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $items['pi']=$cand.Replace('\\','/'); break } } }
 @{platform='Windows';architecture=$env:PROCESSOR_ARCHITECTURE;user=$env:USERNAME;home=$homePath;executables=$items} | ConvertTo-Json -Compress`);
 export function parseWindowsInspection(output: string): RemoteInspection {
   let data: any;
@@ -186,8 +186,8 @@ export function parseWindowsInspection(output: string): RemoteInspection {
   if (data?.platform !== 'Windows' || typeof data.user !== 'string' || !data.user || !validPath(data.home) || !data.executables || typeof data.executables !== 'object')
     fail('INVALID_REMOTE_INSPECTION', 'Invalid Windows inspection fields.');
   const executables: Record<string, string> = {};
-  for (const name of ['node', 'claude', 'codex', 'dsh', 'deepseek-harness', 'mcode', 'zcode', 'grok']) {
-    const allowedExt = name === 'mcode' ? /\.(?:exe|cmd)$/i : name === 'zcode' ? /\.(?:exe|cmd|cjs|mjs)$/i : /\.exe$/i;
+  for (const name of ['node', 'claude', 'codex', 'dsh', 'deepseek-harness', 'mcode', 'zcode', 'grok', 'pi']) {
+    const allowedExt = name === 'mcode' ? /\.(?:exe|cmd)$/i : name === 'zcode' || name === 'pi' ? /\.(?:exe|cmd|js|cjs|mjs)$/i : /\.exe$/i;
     if (validPath(data.executables[name]) && allowedExt.test(data.executables[name])) executables[name] = data.executables[name];
   }
   return { platform: 'Windows', architecture: String(data.architecture ?? 'unknown'), execution_user: data.user, home: data.home, libc: '', executables };
@@ -333,6 +333,16 @@ export class NodeOnboarding {
     const row = this.db.prepare('SELECT record_json FROM node_onboardings WHERE id=?').get(id);
     if (!row) fail('NOT_FOUND', 'Node onboarding was not found.');
     return JSON.parse(String(row.record_json)) as NodeOnboardingRecord;
+  }
+  listActive(): NodeOnboardingRecord[] {
+    const now = Date.now();
+    const result: NodeOnboardingRecord[] = [];
+    for (const live of this.live.values()) {
+      if (!live.abort.signal.aborted && Date.parse(live.record.expires_at) > now) {
+        result.push(structuredClone(live.record));
+      }
+    }
+    return result;
   }
   private active(id: string) {
     if (this.closed) fail('BUSY', 'Node onboarding is shutting down.');
@@ -867,6 +877,9 @@ export class NodeOnboarding {
         : {}),
       ...((inspection.executables.grok ?? prior?.remote_grok)
         ? { remote_grok: inspection.executables.grok ?? prior?.remote_grok }
+        : {}),
+      ...((inspection.executables.pi ?? prior?.remote_pi)
+        ? { remote_pi: inspection.executables.pi ?? prior?.remote_pi }
         : {}),
     });
     if(plan.action==='reuse')await this.prepareRuntime(live);

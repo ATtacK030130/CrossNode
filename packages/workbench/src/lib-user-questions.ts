@@ -1,3 +1,4 @@
+import type { AsyncUserInputQuestion } from '../../contracts/src/assistant-output.ts';
 import type { UserAnswer, UserInputRecord, UserQuestion } from '../../contracts/src/user-input.ts';
 
 export type QuestionDraft = { selected: string[]; custom: string; customSelected: boolean };
@@ -125,4 +126,37 @@ export function currentQuestionRecord(
   )
     return record;
   return receipt;
+}
+
+/** Convert provider async questions (`request_user_input_async`) into UserQuestion form items. */
+export function asyncQuestionsToUserQuestions(
+  questions: ReadonlyArray<AsyncUserInputQuestion>,
+): UserQuestion[] {
+  return questions.map((item, index) => ({
+    id: String(index),
+    question: item.title,
+    ...(item.options?.length ? { options: item.options.map((label) => ({ label })) } : {}),
+    multi_select: false,
+    allow_custom: true,
+    secret: false,
+  }));
+}
+
+/** Format user selections for an async question card into a steer/follow-up user message. */
+export function formatAsyncQuestionReply(
+  questions: ReadonlyArray<AsyncUserInputQuestion>,
+  drafts: QuestionDrafts,
+): string {
+  const userQuestions = asyncQuestionsToUserQuestions(questions);
+  const answers = questionAnswers(userQuestions, drafts);
+  const entries = userQuestions
+    .map((q, index) => ({
+      index,
+      title: q.question,
+      text: questionAnswerText(q, answers[index]).trim(),
+    }))
+    .filter((entry) => entry.text.length > 0);
+  if (!entries.length) return '';
+  if (userQuestions.length === 1) return entries[0].text;
+  return entries.map((entry) => `${entry.index + 1}. ${entry.title}: ${entry.text}`).join('\n');
 }

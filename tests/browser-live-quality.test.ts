@@ -164,6 +164,90 @@ test('Real viewer renders device pixels sharply and direct input reaches the sam
     }
   });
 
+for (const [scale, compositor] of [[1, 1], [1.5, 1.5], [1, 2]]) test(
+  `HTML preview: a blinking caret changes only caret pixels after input at ${scale}x on ${compositor}x`,
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const browser = await chromium.launch({ channel: 'msedge', headless: true,
+      args: [`--force-device-scale-factor=${compositor}`] });
+    const page = await browser.newPage({ viewport: { width: 779, height: 820 } });
+    await page.setContent(`<!doctype html><meta charset="utf-8"><style>
+      body{margin:0;background:#f3f1ec;font:14px Arial;color:#212121}
+      p{background:#edf8f1;border:1px solid #8bc7b1;border-radius:12px;padding:8px}
+      i{position:absolute;left:450px;top:24px;width:2px;height:16px;background:black}
+      </style><p>Codex · 这是一段很长的内容，测试静态文字 0123456789<i></i></p>`);
+    const live = new BrowserLive(page, 'blink', 'http://127.0.0.1:19001', () => {}, 'service',
+      undefined, undefined, undefined, undefined, { preferLossless: true });
+    const frames: BrowserLiveFrame[] = [];
+    t.after(async () => { await live.close(); await browser.close(); });
+    await live.configureViewport({ viewer_id: 'preview', width: 779, height: 820, device_scale_factor: scale });
+    t.after(await live.subscribe(frame => { frames.push(frame); }));
+    await until(() => frames.some(f => f.quality === 'lossless'));
+    const owner = await live.takeControl('preview', true);
+    await live.input({ owner_id: 'preview', control_epoch: owner.control_epoch, viewport_epoch: owner.viewport_epoch,
+      sequence: 1, input: { type: 'move', x: 600, y: 80 } });
+    for (const visible of [false, true, false, true]) {
+      await page.locator('i').evaluate((el, show) => { el.style.opacity = show ? '1' : '0'; }, visible);
+      await page.waitForTimeout(520);
+    }
+    const samples = await page.evaluate(async ({ sources, scale }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(779 * scale); canvas.height = 64 * scale;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      let reference: Uint8ClampedArray | undefined;
+      const caret: boolean[] = [];
+      let changed = 0;
+      for (const src of sources) {
+        const image = new Image(); image.src = src; await image.decode();
+        ctx.drawImage(image, 0, 0);
+        const text = ctx.getImageData(0, 0, 400 * scale, 64 * scale).data;
+        reference ??= text;
+        if (text.some((v, i) => v !== reference![i])) changed++;
+        const visible = ctx.getImageData(450 * scale, 30 * scale, 1, 1).data[0] < 100;
+        if (caret.at(-1) !== visible) caret.push(visible);
+      }
+      return { caret, changed };
+    }, { scale, sources: frames.map(f => `data:${f.mime_type};base64,${f.data.toString('base64')}`) });
+    t.diagnostic(JSON.stringify({ ...samples, frames: frames.map(f => f.mime_type) }));
+    assert.ok(frames.every(f => f.width === Math.round(779 * scale) && f.height === 820 * scale));
+    assert.deepEqual(samples.caret, [true, false, true, false, true]);
+    assert.equal(samples.changed, 0, 'the static text region must be pixel-identical on every blink');
+  });
+
+test('HTML preview keeps compositor animation live and falls back when lossless frames exceed the budget',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const browser = await chromium.launch({ channel: 'msedge', headless: true });
+    const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await page.setContent(`<style>body{margin:0}</style><canvas width="1100" height="800"></canvas>
+      <script>const c=document.querySelector('canvas').getContext('2d');let n=0;
+      function tick(){c.fillStyle='hsl('+ n++ * 17 +' 90% 50%)';c.fillRect(0,0,160,160);requestAnimationFrame(tick)}tick()</script>`);
+    const live = new BrowserLive(page, 'animated-file', 'http://127.0.0.1:19001', () => {}, 'service',
+      undefined, undefined, undefined, undefined, { preferLossless: true });
+    t.after(async () => { await live.close(); await browser.close(); });
+    const frames: string[] = [];
+    let largest = 0;
+    t.after(await live.subscribe(frame => {
+      frames.push(frame.mime_type);
+      largest = Math.max(largest, frame.data.length);
+    }));
+    await until(() => frames.length > 0);
+    await page.waitForTimeout(800);
+    assert.ok(frames.length >= 15, `only ${frames.length} animation frames in 800ms`);
+    assert.deepEqual([...new Set(frames)], ['image/png']);
+    await page.evaluate(() => {
+      const context = document.querySelector('canvas')!.getContext('2d')!;
+      const image = context.createImageData(1100, 800);
+      for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : Math.random() * 255;
+      context.putImageData(image, 0, 0);
+    });
+    await until(() => frames.filter(mime => mime === 'image/jpeg').length >= 5);
+    assert.ok(largest <= 2 * 1024 * 1024);
+    // A large photo in one document must not downgrade later pages in this tab.
+    await page.goto('data:text/html,<p>Text document</p><script>let n=0;setInterval(()=>document.querySelector("p").textContent=++n,50)</script>');
+    const start = frames.length;
+    await until(() => frames.length >= start + 5);
+    assert.deepEqual(frames.slice(-4), Array(4).fill('image/png'));
+  });
+
 test('DPR1 gestures use high-quality compositor pixels without a second screenshot encoder',
   { skip: process.platform !== 'win32', timeout: 30000 }, async (t) => {
     const browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -462,6 +546,155 @@ test('stopNavigation immediately unblocks a hanging navigation so takeControl an
     assert.equal(hover.page_changed, false, 'hoverElementAt must stay in sync after stopNavigation().');
     assert.ok(hover.hit !== null, 'hoverElementAt must detect #pick-target.');
     assert.deepEqual(unhandled, [], 'Aborting hanging navigation must never emit unhandledRejection.');
+  });
+
+test('Public web wheel scrolling keeps dense 13px text pixel-identical on every live frame',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--force-device-scale-factor=1.5'] });
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const text = '侧栏浏览器 · Fine details 0123456789 AaBbCc #abcdef ';
+    await page.setContent(`<!doctype html><meta charset="utf-8"><style>
+      body{margin:0;background:white;color:#181818;font:13px/20px Arial,sans-serif}
+      header{position:fixed;inset:0 0 auto;height:60px;background:white;overflow:hidden}
+      main{margin-left:32px}
+      i{position:absolute;left:0;top:480px;width:20px;height:8px;background:red}
+      </style><header>${text.repeat(8)}</header><main>${(text.repeat(2) + '<br>').repeat(100)}</main><i></i>`);
+    const live = new BrowserLive(page, 'public-scroll', 'https://example.com', () => {}, 'public_web');
+    t.after(async () => { await live.close(); await browser.close(); });
+    const viewer = 'sidebar-viewer';
+    const viewport = await live.configureViewport({ viewer_id: viewer, width: 640, height: 560, device_scale_factor: 1.5 });
+    const frames: BrowserLiveFrame[] = [];
+    t.after(await live.subscribe(frame => { frames.push(frame); }));
+    const isStill = (f: BrowserLiveFrame) => f.viewport_epoch === viewport.viewport_epoch && f.quality === 'lossless';
+    await until(() => frames.some(isStill));
+    let cursor = frames.findIndex(isStill);
+    const inspect = await page.evaluateHandle(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 960; canvas.height = 840;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      let reference: Uint8ClampedArray | undefined;
+      return async (src: string) => {
+        const image = new Image(); image.src = src; await image.decode();
+        ctx.drawImage(image, 0, 0);
+        const pixels = ctx.getImageData(0, 0, 900, 90).data;
+        reference ??= pixels;
+        const changed = pixels.some((v, i) => v !== reference![i]);
+        // The red marker moves with the document in an otherwise white gutter.
+        const gutter = ctx.getImageData(10, 90, 1, 750).data;
+        const marker = gutter.findIndex((v, i) => i % 4 === 1 && v < 100);
+        return { changed, y: (marker - 1) / 4 };
+      };
+    });
+    const nextFrame = async () => {
+      await until(() => cursor < frames.length);
+      const f = frames[cursor++];
+      const src = `data:${f.mime_type};base64,${f.data.toString('base64')}`;
+      const { changed, y } = await inspect.evaluate((read, source) => read(source), src);
+      assert.equal(changed, false, `Header pixels changed on frame ${f.sequence} (${f.mime_type})`);
+      assert.deepEqual([f.quality, f.mime_type, f.width, f.height], ['lossless', 'image/png', 960, 840]);
+      assert.ok(y >= 0, 'The scroll marker must remain visible.');
+      return y;
+    };
+    let y = await nextFrame();
+    const owner = await live.takeControl(viewer, true);
+    for (let sequence = 1; sequence <= 8; sequence++) {
+      await live.input({ owner_id: viewer, sequence, control_epoch: owner.control_epoch, viewport_epoch: owner.viewport_epoch,
+        input: { type: 'wheel', x: 300, y: 250, delta_x: 0, delta_y: 40 } });
+      // Check every frame, including duplicates, until the stream shows actual motion.
+      const previous = y;
+      do { y = await nextFrame(); } while (y === previous);
+      assert.ok(y < previous, 'The streamed page must advance with each wheel input.');
+    }
+    assert.ok(await page.evaluate(() => scrollY > 0));
+  });
+
+test('Sidebar hover, drag and wheel retain HiDPI detail and CSS input coordinates',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async (t) => {
+    const pool = new BrowserDaemonPool();
+    t.after(async () => { await pool.close(); });
+    const lease = await pool.acquireEphemeralPage({
+      channel: 'msedge', viewport: { width: 800, height: 600 }, displayScale: 1.5,
+      proxy: { server: 'http://127.0.0.1:9', username: 'u', password: 'p' },
+    });
+    t.after(async () => { await lease.release(); });
+    const { page } = lease;
+    await page.setContent(`<!doctype html><style>
+      body{margin:0;height:3000px;font:13px Arial;user-select:none}
+      button{position:fixed;bottom:0;right:0;width:64px;height:64px;background:blue;border:0}
+      </style>标题栏整理 · Fine details 0123456789 <span></span>
+      <button onclick="this.textContent='clicked'"></button>
+      <script>onpointermove=e=>document.querySelector('span').textContent=e.clientX</script>`);
+    const live = new BrowserLive(page, 'sidebar-hidpi', 'http://127.0.0.1:19001', () => {});
+    t.after(async () => { await live.close(); });
+    assert.deepEqual(pngSize(await live.screenshot()), { width: 800, height: 600 }, 'Agent before first viewer');
+    const frames: BrowserLiveFrame[] = [];
+    t.after(await live.subscribe((frame) => { frames.push(frame); }));
+    const viewer = 'sidebar-viewer';
+    const viewport = await live.configureViewport({ viewer_id: viewer, width: 951, height: 821, device_scale_factor: 1.5 });
+    await until(() => frames.some((f) => f.viewport_epoch === viewport.viewport_epoch && f.mime_type === 'image/png'));
+    // Measure gestures, not the initial capture's temporary device metrics.
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const owner = await live.takeControl(viewer, true);
+    let sequence = 0;
+    const send = (input: BrowserOwnerInput['input']) => live.input({ owner_id: viewer, sequence: ++sequence,
+      control_epoch: owner.control_epoch, viewport_epoch: owner.viewport_epoch, input });
+    for (const gesture of ['hover', 'drag', 'wheel']) {
+      if (gesture === 'drag') await send({ type: 'down', x: 120, y: 100, button: 'left' });
+      const start = frames.length;
+      for (let i = 0; i < 12; i++) {
+        await send(gesture === 'wheel'
+          ? { type: 'wheel', x: 120, y: 100, delta_x: 0, delta_y: 24 }
+          : { type: 'move', x: 120 + i * 8, y: 100 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const moving = frames.slice(start).filter((f) => f.mime_type === 'image/jpeg');
+      assert.ok(moving.length >= 2, `${gesture} must produce live frames`);
+      for (const frame of moving) {
+        assert.deepEqual([frame.width, frame.height], [1427, 1232], `${gesture} must not drop to CSS pixels`);
+      }
+      if (gesture === 'hover') {
+        // A downsampled compositor frame can have the right dimensions but softer glyphs.
+        const still = frames.find((f) => f.viewport_epoch === viewport.viewport_epoch && f.mime_type === 'image/png')!;
+        const error = await page.evaluate(async (sources) => {
+          const ctx = document.createElement('canvas').getContext('2d')!;
+          const pixels = [];
+          for (const source of sources) {
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            ctx.drawImage(image, 0, 0);
+            pixels.push(ctx.getImageData(0, 0, 240, 24).data);
+          }
+          // Compare glyph edges in luminance: JPEG subsamples the colored fringes
+          // of Windows subpixel text even when each stroke is correctly aligned.
+          const luma = (data: Uint8ClampedArray, i: number) =>
+            0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const [reference, live] = pixels;
+          let sum = 0;
+          for (let i = 0; i < reference.length; i += 4) sum += (luma(reference, i) - luma(live, i)) ** 2;
+          return Math.sqrt(sum / (reference.length / 4));
+        }, [still, moving.at(-1)!].map((f) => `data:${f.mime_type};base64,${f.data.toString('base64')}`));
+        t.diagnostic(`13px text hover luma RMSE: ${error.toFixed(2)}`);
+        assert.ok(error < 10, `Hover text must remain close to the native PNG, got RMSE ${error}`);
+      }
+      if (gesture === 'drag') await send({ type: 'up', x: 208, y: 100, button: 'left' });
+    }
+    const jpeg = frames.filter((f) => f.mime_type === 'image/jpeg').at(-1)!;
+    const sample = await page.evaluate(async (base64) => {
+      const image = new Image();
+      image.src = 'data:image/jpeg;base64,' + base64;
+      await image.decode();
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.drawImage(image, -Math.round(900 * 1.5), -Math.round(790 * 1.5));
+      return { width: image.width, height: image.height, pixel: [...ctx.getImageData(0, 0, 1, 1).data] };
+    }, jpeg.data.toString('base64'));
+    assert.deepEqual([sample.width, sample.height], [1427, 1232]);
+    assert.ok(sample.pixel[0] < 30 && sample.pixel[2] > 220, 'The bottom-right button must not be cropped.');
+    assert.ok(await page.evaluate(() => scrollY > 0));
+    for (const type of ['down', 'up'] as const) await send({ type, x: 900, y: 790, button: 'left' });
+    assert.equal(await page.locator('button').innerText(), 'clicked');
+    await until(() => frames.at(-1)?.mime_type === 'image/png');
+    assert.deepEqual(pngSize(frames.at(-1)!.data), { width: 1427, height: 1232 });
   });
 
 test('BrowserDaemonPool headless launch renders a visible vertical scrollbar on tall pages',

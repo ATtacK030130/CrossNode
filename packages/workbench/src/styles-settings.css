@@ -1,5 +1,22 @@
 /* Claude-Code-style Settings: 12px outer cards on warm --bg, crisp internal hairlines, generous 24px horizontal breathing room. */
 
+.mobile-settings, .mobile-settings .settings-card, .mobile-status { display:grid; gap:16px; min-width:0; }
+.mobile-settings .settings-card { padding:22px 24px; grid-template-columns: minmax(0,1fr); justify-items:start; }
+.mobile-settings p, .mobile-settings code { font-size:13px; line-height:1.6; color:var(--ink-2); margin:0; overflow-wrap:anywhere; }
+.mobile-settings .mobile-note { color:var(--saffron-ink); }
+.mobile-settings-title,.mobile-buttons,.mobile-pair { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.mobile-settings-title { justify-content:space-between; width:100%; }
+.mobile-settings-title + .mobile-settings-title { border-top:1px solid var(--line); padding-top:12px; }
+.mobile-fields { display:grid; width:100%; gap:14px 20px; grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr)); align-items:start; }
+.mobile-fields .input, .mobile-fields .select { width:100%; }
+.mobile-status { gap:6px; width:100%; background:var(--paper-2); border-radius:var(--r-m); padding:14px; }
+.mobile-status[data-state=running] b { color:var(--moss-ink); }
+.mobile-status[data-state=error] b { color:var(--brick); }
+.mobile-pair { gap:24px; width:100%; }
+.mobile-pair svg { width:min(100%,236px); }
+.mobile-pair div { flex:1 1 230px; min-width:0; display:grid; gap:10px; justify-items:start; }
+.mobile-pair strong { font:600 30px var(--mono); letter-spacing:.1em; }
+.settings-tabs { flex-wrap:wrap; }
 .page.settings-page {
   width: 100%;
   max-width: 944px;

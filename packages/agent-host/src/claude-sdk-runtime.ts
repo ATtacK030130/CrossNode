@@ -1,6 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough, Writable} from 'node:stream';
-import {spawn} from 'node:child_process';
+import {spawn, type ChildProcess} from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -100,10 +100,19 @@ export async function prepareClaudeSdkRuntime(options:ClaudeRuntimeOptions,
         stderr:data=>transport!.stderr.write(data),
         spawnClaudeCodeProcess:input=>{
           const child=spawn(input.command,[...(options.executableArgs??[]),...input.args],{
-            cwd:input.cwd,env:input.env,signal:input.signal,stdio:['pipe','pipe','pipe'],windowsHide:true,shell:false});
-          transport!.nativeExited=new Promise<void>(resolve=>child.once('close',(code,signal)=>{
-            transport!.exitCode=code;transport!.signalCode=signal;resolve();
-          }));
+            cwd:input.cwd,env:input.env,signal:input.signal,stdio:['pipe','pipe','pipe'],windowsHide:true,shell:false,
+            detached:process.platform!=='win32'});
+          transport!.nativeChild=child;
+          transport!.nativeClosed=false;
+          transport!.nativeExited=new Promise<void>(resolve=>{
+            const done=(code:number|null,signal:NodeJS.Signals|null)=>{
+              if(transport!.nativeClosed)return;
+              transport!.nativeClosed=true;transport!.exitCode=code;transport!.signalCode=signal;resolve();
+            };
+            child.once('close',(code,signal)=>done(code,signal));
+            child.once('error',()=>{if(!child.pid)done(null,null);});
+          });
+          if(transport!.controller.signal.aborted)transport!.killNative();
           return child;
         },
       };
@@ -152,6 +161,8 @@ class SdkTransport extends EventEmitter {
   signalCode:NodeJS.Signals|null=null;
   spare?:SpareProcess;
   query?:Query;
+  nativeChild?:ChildProcess;
+  nativeClosed=false;
   nativeExited?:Promise<void>;
   onFinished?:()=>void;
   private closing?:Promise<void>;
@@ -314,6 +325,14 @@ class SdkTransport extends EventEmitter {
       default:throw error('SESSION_CONTROL_UNSUPPORTED','No public SDK method for this control.');
     }
   }
+  killNative(){
+    const child=this.nativeChild;
+    if(!child?.pid||this.nativeClosed)return;
+    try{
+      if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');
+      else if(child.exitCode===null&&child.signalCode===null)child.kill();
+    }catch{}
+  }
   kill(){void this.close();return true;}
   close():Promise<void>{
     if(this.closing)return this.closing;
@@ -325,6 +344,9 @@ class SdkTransport extends EventEmitter {
       // enter the SDK's process cleanup twice for the same native child.
       if(this.spare)this.spare.close();else this.query?.close();
       this.controller.abort();
+      // Bypass the SDK's 2s + 5s shutdown timers and reap the full POSIX process group so
+      // cancelled prewarm spares / idle Claude workers never stall stop verification.
+      this.killNative();
       await (this.nativeExited??this.spare?.exited);
       this.closed=true;this.onFinished?.();
       this.stdout.end();this.stderr.end();this.emit('close',this.exitCode,this.signalCode);

@@ -5,7 +5,17 @@ import { ProviderMark } from '../packages/workbench/src/ui-provider-mark.tsx';
 import { Collection, CardDialog, Portrait } from './cards-3d.js';
 import { FanHero } from './fan-hero.js';
 import { Workbench } from './workbench-demo.js';
-import { docs, download, members, questions, remember, repo, t } from './i18n.js';
+import {
+  crossNodeDemo,
+  docs,
+  download,
+  members,
+  nodes,
+  questions,
+  remember,
+  repo,
+  t,
+} from './i18n.js';
 
 import { version as releaseVersion } from '../release.json';
 
@@ -33,9 +43,9 @@ function Header({ lang, language, dark, theme }) {
   }, []);
   const links = [
     ['tour', t('工作台', 'Workbench')],
-    ['cards', t('成员档案', 'Members')],
+    ['capabilities', t('跨节点', 'Cross-node')],
     ['safety', t('改动回滚', 'Rollback')],
-    ['capabilities', t('执行节点', 'Nodes')],
+    ['cards', t('成员', 'Members')],
     ['install', t('安装', 'Install')],
     ['faq', t('常见问题', 'FAQ')],
   ];
@@ -140,17 +150,13 @@ function Orbit() {
 }
 
 function Hero({ open, covered, settings }) {
+  const copy = crossNodeDemo();
   return (
     <div className="opening">
-      <FanHero open={open}>
+      <FanHero open={open} label="hero-title">
         <div className="headline">
-          <h1>Crossnode</h1>
-          <p className="tagline">
-            {t(
-              '让本地与远端的编程 Agent 在同一张工作台协作。',
-              'One workbench for your coding agents, local or remote.',
-            )}
-          </p>
+          <h1 id="hero-title">{copy.title}</h1>
+          <p>{copy.description}</p>
         </div>
         <div className="download-cluster">
           <div className="actions">
@@ -171,6 +177,7 @@ function Hero({ open, covered, settings }) {
           </div>
         </div>
       </FanHero>
+      <h2 className="tour-title">{copy.tour}</h2>
       <Workbench open={open} covered={covered} settings={settings} />
       <div className="providers wrap">
         {members.map((m, i) => (
@@ -280,109 +287,166 @@ function Safety() {
   );
 }
 
-function Network() {
-  const choices = [
-    [
-      t('本机', 'Local'),
-      t('本地项目', 'Local project'),
-      t(
-        '在电脑上运行 Agent、终端和预览，直接编辑选中的目录。',
-        'Run agents, the terminal and previews on your computer, in the folder you choose.',
+function Machine({ node, stack, children }) {
+  return (
+    <div className="machine" data-node={node} data-stack={stack || undefined}>
+      <div className="machine-head">
+        <span className="node-dot" />
+        <b>{node}</b>
+        <small>{nodes[node].os}</small>
+      </div>
+      <div className="machine-body">{children}</div>
+    </div>
+  );
+}
+
+function Part({ icon, mark, name, note }) {
+  return (
+    <span className="part">
+      {mark ? <ProviderMark provider={mark} size={18} /> : <Icon name={icon} size={17} />}
+      <b>{name}</b>
+      {note && <small>{note}</small>}
+    </span>
+  );
+}
+
+const desk = () => (
+  <Part key="desk" icon="laptop" name={t('Crossnode 工作台', 'Crossnode workbench')} />
+);
+const project = (note) => <Part key="project" icon="folderOpen" name="field-notes" note={note} />;
+
+// Three cross-node setups, drawn with the page's node colours.
+function topologies() {
+  return [
+    {
+      tab: t('本机 → 远端', 'Local → remote'),
+      title: t('本机 Agent → 远端项目', 'Local agent → remote project'),
+      text: t(
+        '代码、依赖和开发服务都留在 linux-us。本机的 Agent 通过 MCP 跨节点读写文件、运行命令，远端端口转发回本机任务浏览器预览。',
+        'Code, dependencies and dev servers stay on linux-us. Your local agent reads, edits and runs commands there through MCP, and the remote port is forwarded to the local task browser.',
       ),
-    ],
-    [
-      'SSH',
-      t('远端项目', 'Remote project'),
-      t(
-        '让本机 Agent 连接远端项目。文件、依赖和开发服务都可以留在服务器上。',
-        'Connect your local agent to a remote project. Keep files, dependencies and development services on the server.',
+      dir: 'out',
+      wire: ['MCP · SSH', t('5173 端口转发回本机', 'port 5173 forwarded back')],
+      local: [desk(), <Part key="a" mark="codex" name="Codex" note="Agent" />],
+      remote: [
+        project(t('代码与依赖', 'code and deps')),
+        <Part key="t" icon="terminal" name="npm run dev" note=":5173" />,
+      ],
+    },
+    {
+      tab: t('远端 → 本机', 'Remote → local'),
+      title: t('远端 Agent → 本机项目', 'Remote agent → local project'),
+      text: t(
+        '项目留在你的电脑上。linux-us 上的 Claude 或 Codex 通过 MCP 反向编辑本机文件、运行本机命令，每处改动仍在本机审阅和回滚。',
+        'The project stays on your PC. Claude or Codex on linux-us edits local files and runs local commands through MCP, and you still review and roll back every change here.',
       ),
-    ],
-    [
-      'Swarm',
-      t('并行开发', 'Parallel work'),
-      t(
-        '让不同成员分别处理主题、布局与测试。可以为它们分配独立工作树，再一起审阅改动。',
-        'Assign theme, layout and tests to different agents. Give them separate worktrees and review their changes together.',
+      dir: 'in',
+      wire: ['MCP', t('反向编辑本机项目', 'edits the local project')],
+      local: [desk(), project(t('本机目录', 'local folder'))],
+      remote: [
+        <Part key="c" mark="claude" name="Claude" note="Agent" />,
+        <Part key="x" mark="codex" name="Codex" note="Agent" />,
+      ],
+    },
+    {
+      tab: t('跨节点 Swarm', 'Cross-node Swarm'),
+      title: t('跨节点 Swarm 并行', 'Parallel Swarm across nodes'),
+      text: t(
+        '本机和多台远端节点上的不同 Agent 编进同一个 Swarm。它们可以共享一个目录，也可以各用一个 Git 工作树，最后在讨论板上一起审阅。',
+        'Mix agents from this PC and several SSH hosts in one Swarm. Share a folder or give each one a Git worktree, then review the results together on the board.',
       ),
-    ],
+      dir: 'both',
+      wire: ['MCP ⇄ Swarm', t('共享目录或独立工作树', 'shared folder or worktrees')],
+      local: [
+        desk(),
+        <Part key="x" mark="codex" name="Codex" note="wt/sunset" />,
+        <Part key="g" mark="antigravity" name="Antigravity" note="main" />,
+      ],
+      remote: [
+        <Part key="c" mark="claude" name="Claude" note={t('协调', 'lead')} />,
+        <Part key="d" mark="dsh" name="DeepSeek" note="wt/layout" />,
+      ],
+      stack: true,
+    },
   ];
-  const [active, choose] = useState(1);
+}
+
+function Network() {
+  const choices = topologies();
+  const [active, choose] = useState(0);
+  const view = choices[active];
   const data = [
     [
-      t('工作目录', 'Folder'),
-      t('本地目录', 'Local folder'),
-      t('远端目录', 'Remote folder'),
-      t('共享目录或独立工作树', 'Shared or separate worktrees'),
+      t('Agent 运行在', 'Agent runs on'),
+      'win-local',
+      'linux-us',
+      t('win-local + 多台远端', 'win-local + SSH hosts'),
     ],
     [
-      t('执行工具', 'Tools'),
-      t('本机终端', 'Local terminal'),
-      t('远端终端与端口转发', 'Remote terminal and forwarding'),
-      t('成员各自的工具', 'Per-member tools'),
+      t('项目文件', 'Project files'),
+      t('linux-us 远端目录', 'Folder on linux-us'),
+      t('win-local 本地目录', 'Folder on win-local'),
+      t('共享目录或独立工作树', 'Shared folder or worktrees'),
+    ],
+    [
+      t('工具调用', 'Tool calls'),
+      t('跨节点 MCP 与远端终端', 'Cross-node MCP and remote terminal'),
+      t('跨节点 MCP 访问本机', 'Cross-node MCP into this PC'),
+      t('各成员经 MCP 访问对应节点', 'Each member reaches its node via MCP'),
     ],
     [
       t('查看结果', 'Review'),
-      t('对话与差异', 'Chat and diff'),
-      t('浏览器预览与日志', 'Previews and logs'),
+      t('端口转发到本机任务浏览器', 'Forwarded to the local task browser'),
+      t('本机对话、差异与回滚', 'Local chat, diff and rollback'),
       t('讨论板、测试和分支', 'Board, tests and branches'),
     ],
   ];
   return (
     <section className="network" id="capabilities">
       <div className="wrap prose">
-        <h2>{t('代码在哪，就在哪运行', 'Run code where it lives')}</h2>
+        <h2>{t('Agent 在哪台机器，代码在哪台机器，你来定', 'You choose where agents run and where code lives')}</h2>
         <p>
           {t(
-            '工作台通过 MCP 连接执行节点。选择一种方式，看看项目和工具在哪里运行。',
-            'Crossnode connects to execution nodes through MCP. Pick a setup to see where the tools run.',
+            '工作台通过 MCP 连接各个执行节点。Agent 可以跑在本机或 SSH 主机上，项目也是，三种组合都在同一个窗口里。',
+            'The workbench reaches every execution node through MCP. Agents can run on this PC or an SSH host, and so can projects. Mix them in one window.',
           )}
         </p>
-        <div className="seg">
-          {choices.map(([label], i) => (
+        <div className="seg" role="group" aria-label={t('跨节点拓扑', 'Cross-node setups')}>
+          {choices.map(({ tab }, i) => (
             <button key={i} aria-pressed={active === i} onClick={() => choose(i)}>
-              {label}
+              {tab}
             </button>
           ))}
         </div>
-        <div className="routes" key={active}>
-          <div>
-            <Mark size={40} />
-            <b>Crossnode</b>
+        <figure className="topology" key={active} data-dir={view.dir}>
+          <Machine node="win-local">{view.local}</Machine>
+          <div className="topo-wire" data-dir={view.dir}>
+            <span className="topo-line">
+              <i />
+              <i />
+            </span>
+            <code>{view.wire[0]}</code>
+            <small>{view.wire[1]}</small>
           </div>
-          <span>MCP</span>
-          <div>
-            {active === 2 ? (
-              <div className="crew">
-                {members.slice(0, 3).map((m) => (
-                  <ProviderMark key={m.id} provider={m.id} size={28} />
-                ))}
-              </div>
-            ) : (
-              <Icon name={active ? 'nodes' : 'laptop'} size={38} />
-            )}
-            <b>{choices[active][0]}</b>
-          </div>
-          <span>{active === 2 ? 'Git' : 'PTY'}</span>
-          <div>
-            <Icon name={active === 2 ? 'branch' : 'folderOpen'} size={38} />
-            <b>{choices[active][1]}</b>
-          </div>
-        </div>
+          <Machine node="linux-us" stack={view.stack}>
+            {view.remote}
+          </Machine>
+        </figure>
         <p className="explain" aria-live="polite">
-          {choices[active][2]}
+          <b>{view.title}</b>
+          {view.text}
         </p>
         <details className="compare" id="compare">
           <summary>
-            {t('对比三种工作方式', 'Compare setups')}
+            {t('对比三种跨节点方式', 'Compare the three setups')}
             <Icon name="chev" />
           </summary>
           <table>
             <thead>
               <tr>
                 <th>{t('对比', 'Compare')}</th>
-                {choices.map(([v]) => (
-                  <th key={v}>{v}</th>
+                {choices.map(({ tab }) => (
+                  <th key={tab}>{tab}</th>
                 ))}
               </tr>
             </thead>
@@ -551,6 +615,11 @@ function Site() {
   function language(next) {
     root.lang = next === 'en' ? 'en' : 'zh-CN';
     remember('lang', next);
+    const url = new URL(location.href);
+    if (url.searchParams.has('lang')) {
+      url.searchParams.set('lang', next);
+      history.replaceState(history.state, '', url);
+    }
     setLang(next);
   }
   function theme(value) {
@@ -583,9 +652,9 @@ function Site() {
       <Header {...{ lang, language, dark, theme }} />
       <main>
         <Hero open={open} covered={card !== null} settings={{ dark, theme, lang, language }} />
-        <Collection open={open} />
-        <Safety />
         <Network />
+        <Safety />
+        <Collection open={open} />
         <GettingStarted />
       </main>
       <Footer open={open} />

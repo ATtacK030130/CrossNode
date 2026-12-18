@@ -310,6 +310,7 @@ const AGENT_KEYS: Array<[keyof typeof providerLabel, string[]]> = [
   ['minimax', ['minimax']],
   ['zcode', ['zcode']],
   ['grok', ['grok']],
+  ['pi', ['pi']],
 ];
 
 export function foundAgents(exes: Record<string, string> | undefined): Array<{ name: string; path: string }> {

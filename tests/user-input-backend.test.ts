@@ -227,3 +227,197 @@ test('the real Host question receipt anchors before answering and remains stable
   assert.deepEqual(final.question_anchors,pending.question_anchors);
   assert.doesNotMatch(String(receipt.payload_json),/Keep the existing public API/);
 });
+
+test('silent Swarm coordinator questions appear in the host conversation and reject stale or unattended grants', async t => {
+  const { host, fixture, backend, call } = await setup(t, true);
+  backend!.prepareFreshClaudeConversation = async () => {};
+  await host.listen();
+  const projectId = fixture.config.workspace.id;
+  const now = new Date().toISOString();
+  await call('agent_profiles.create', {
+    id: 'swarm-q-profile',
+    name: 'Swarm question profile',
+    node_id: 'local',
+    provider: 'antigravity',
+    executable: process.execPath,
+    web_search: 'disabled',
+  });
+  await call('conversations.create', {
+    id: 'swarm-host-chat',
+    project_id: projectId,
+    agent_profile_id: 'swarm-q-profile',
+    expected_profile_revision: 1,
+  });
+  const swarmId = 'swarm_silent_q';
+  const coordMemberId = 'sm_coord_silent';
+  backend!.swarmService.store.createSwarm({
+    swarm_id: swarmId,
+    project_id: projectId,
+    host_conversation_id: 'swarm-host-chat',
+    title: 'Silent Question Swarm',
+    goal: 'Verify silent watchdog wake question visibility',
+    initial_prompt: 'Initial',
+    permission_ceiling: 'workspace_full',
+    write_ceiling_confirmed: true,
+    base_mode: 'head',
+    idempotency_key: 'create-silent-swarm',
+    coordinator: {
+      member_id: coordMemberId,
+      agent_profile_id: 'swarm-q-profile',
+      provider: 'antigravity',
+      node_id: 'local',
+      model: null,
+      reasoning_effort: null,
+      checkout_id: 'primary',
+    },
+  });
+
+  const issueSwarmGrant = async (sessionId: string, role: 'coordinator' | 'worker', memberId: string, memberName: string) => {
+    const issued = await call('grants.issue', {
+      project_id: projectId,
+      session_id: sessionId,
+      permission_mode: 'read_only',
+      modes: ['read'],
+      command_profiles: [],
+      browser_ids: [],
+      visual_origins: [],
+      artifact_ids: [],
+      approval_tools: [],
+      ttl_seconds: 3600,
+      swarm: {
+        swarm_id: swarmId,
+        member_id: memberId,
+        member_name: memberName,
+        role,
+        depth: role === 'coordinator' ? 0 : 1,
+        unattended: role === 'worker',
+      },
+    });
+    const bridgeCfg = JSON.parse(await fs.readFile(issued.bridge_config_file, 'utf8'));
+    const token = (await fs.readFile(bridgeCfg.token_file, 'utf8')).trim();
+    backend!.db
+      .prepare(
+        `INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(sessionId, projectId, 'local', issued.id, 'antigravity', `key_${sessionId}`, 'hash', '{}', 'running', now, now);
+    return { grant: { id: String(issued.id) }, token };
+  };
+
+  // Silent coordinator turn A (no conversation_turns row, mimicking suppressMainTurn).
+  const turnA = await issueSwarmGrant('sws_silent_a', 'coordinator', coordMemberId, 'coordinator');
+  backend!.swarmService.store.updateMemberState(swarmId, 'coordinator', {
+    member_state: 'working',
+    runtime_state: 'active',
+    active_session_id: 'sws_silent_a',
+    active_grant_id: turnA.grant.id,
+  });
+  const opA = ((await host.invoke(turnA.token, request('silent-q-a'))) as any).data;
+
+  // Both include_calls=false and include_calls=true surface the silent question in the host conversation.
+  for (const include_calls of [false, true]) {
+    const listed = await call('questions.list', {
+      project_id: projectId,
+      conversation_id: 'swarm-host-chat',
+      include_calls,
+    });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, opA.id);
+    assert.equal(listed[0].conversation_id, 'swarm-host-chat');
+  }
+  assert.deepEqual(
+    await call('questions.list', { project_id: projectId, conversation_id: 'other-chat' }),
+    [],
+  );
+
+  // Unattended worker question is blocked at Host admission and, even if present in store,
+  // must never appear in host conversation or be answerable.
+  const workerGrant = await issueSwarmGrant('sws_worker_q', 'worker', 'sm_worker_1', 'helper');
+  await assert.rejects(host.invoke(workerGrant.token, request('worker-q')), { code: 'SCOPE_DENIED' });
+  const workerStoredOp = host.store.create(
+    workerGrant.grant.id,
+    'agent_user_input',
+    'worker-q-stored',
+    request('worker-q-stored').arguments,
+  ).operation;
+  host.store.finish(workerStoredOp.id, 'running', { state: 'pending' });
+  const listedWithWorker = await call('questions.list', {
+    project_id: projectId,
+    conversation_id: 'swarm-host-chat',
+  });
+  assert.deepEqual(listedWithWorker.map((q: any) => q.id), [opA.id]);
+  await assert.rejects(
+    call('questions.answer', { project_id: projectId, question_id: workerStoredOp.id, answers }),
+    { code: 'SCOPE_DENIED' },
+  );
+
+  // Archived or deleted host conversation hides the silent card and blocks answering.
+  for (const field of ['archived_at', 'deleted_at'] as const) {
+    backend!.db.prepare(`UPDATE conversations SET ${field}=? WHERE id='swarm-host-chat'`).run(now);
+    assert.deepEqual(
+      await call('questions.list', { project_id: projectId, conversation_id: 'swarm-host-chat' }),
+      [],
+    );
+    await assert.rejects(
+      call('questions.answer', { project_id: projectId, question_id: opA.id, answers }),
+      { code: field === 'archived_at' ? 'CONVERSATION_ARCHIVED' : 'CONVERSATION_DELETED' },
+    );
+    backend!.db.prepare(`UPDATE conversations SET ${field}=NULL WHERE id='swarm-host-chat'`).run();
+  }
+
+  const form = (key: string) => ({
+    ...request(key, []).arguments, native_tool: 'mcp_elicitation',
+    elicitation: { mode: 'form', server_name: 'fixture', message: 'Proceed?',
+      requested_schema: { type: 'object', properties: {} } },
+  });
+  const staleForm = host.store.create(turnA.grant.id, 'agent_user_input', 'old-form', form('old-form')).operation;
+
+  // Coordinator switches to a new active turn B while stale opA remains pending.
+  const turnB = await issueSwarmGrant('sws_silent_b', 'coordinator', coordMemberId, 'coordinator');
+  backend!.swarmService.store.updateMemberState(swarmId, 'coordinator', {
+    member_state: 'working',
+    runtime_state: 'active',
+    active_session_id: 'sws_silent_b',
+    active_grant_id: turnB.grant.id,
+  });
+  const opB = ((await host.invoke(turnB.token, request('silent-q-b'))) as any).data;
+
+  const afterSwitch = await call('questions.list', {
+    project_id: projectId,
+    conversation_id: 'swarm-host-chat',
+  });
+  assert.deepEqual(afterSwitch.map((q: any) => q.id), [opB.id]);
+  await assert.rejects(
+    call('questions.answer', { project_id: projectId, question_id: opA.id, answers }),
+    { code: 'SCOPE_DENIED' },
+  );
+  await assert.rejects(
+    call('questions.respond', { project_id: projectId, question_id: staleForm.id, response: { action: 'decline' } }),
+    { code: 'SCOPE_DENIED' },
+  );
+  // Cancelling stale A leaves active B pending and answerable.
+  assert.equal((await call('questions.cancel', { project_id: projectId, question_id: opA.id })).status, 'cancelled');
+  const answeredB = await call('questions.answer', { project_id: projectId, question_id: opB.id, answers });
+  assert.equal(answeredB.status, 'answered');
+  assert.equal(answeredB.conversation_id, 'swarm-host-chat');
+
+  backend!.swarmStore.setSwarmAttention(swarmId, 'Waiting for input');
+  const currentForm = host.store.create(turnB.grant.id, 'agent_user_input', 'current-form', form('current-form')).operation;
+  const scope = { project_id: projectId, conversation_id: 'swarm-host-chat' };
+  assert.deepEqual((await call('questions.list', scope)).map((q: any) => q.id), [currentForm.id]);
+  const response = await call('questions.respond', {
+    project_id: projectId, question_id: currentForm.id, response: { action: 'decline' },
+  });
+  assert.equal(response.conversation_id, scope.conversation_id);
+  assert.equal(response.elicitation_response.action, 'decline');
+  const resolved = { ...scope, include_resolved: true };
+  assert.deepEqual((await call('questions.list', resolved)).map((q: any) => q.id), [opB.id, currentForm.id]);
+
+  // Visible turns can match both the regular and the active Swarm grant queries.
+  backend!.db.prepare(`INSERT INTO conversation_turns(id,conversation_id,key,request_hash,text,status,grant_id,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run('sws_silent_b', scope.conversation_id, 'visible', 'hash', 'Task', 'running', turnB.grant.id, now, now);
+  for (const include_calls of [false, true]) {
+    const visible = await call('questions.list', { ...resolved, include_calls });
+    assert.deepEqual(visible.map((q: any) => q.id), [opB.id, currentForm.id]);
+  }
+});

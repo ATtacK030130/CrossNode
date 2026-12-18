@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Socket } from 'node:net';
-import { fail } from '../../contracts/src/index.ts';
+import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 
 export type BrowserNavigationMode = 'service' | 'public_web';
 
@@ -109,15 +109,23 @@ export function publicBrowserAddress(address: string): boolean {
   return words[0] !== 0x2002 && words[0] !== 0x3fff;
 }
 
-async function deadline<T>(pending: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  return Promise.race([
-    pending,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
-      timer.unref();
-    }),
-  ]).finally(() => clearTimeout(timer));
+async function resolveBrowserHost(hostname: string, resolver?: BrowserResolver) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      resolver ? resolver(hostname) : lookup(hostname, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new CrossnodeError('BROWSER_DNS_FAILED',
+          'DNS lookup timed out. Check your network and DNS settings.')), 8000);
+        timer.unref();
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof CrossnodeError) throw error;
+    fail('BROWSER_DNS_FAILED', 'Name resolution failed. Check the website address and DNS settings.');
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function proxyAddress(value: string, defaultProtocol = 'http:'): ProxyAddress {
@@ -468,7 +476,8 @@ export class PublicBrowserProxy {
       };
     else
       this.lastFailure = {
-        code: 'BROWSER_NETWORK_UNAVAILABLE',
+        // The last proxy failure is not tied to a specific navigation.
+        code: candidate.code === 'BROWSER_DNS_FAILED' ? candidate.code : 'BROWSER_NETWORK_UNAVAILABLE',
         message:
           this.serviceOrigin ? 'The development preview could not reach its selected service.' :
           'The public browser could not reach its destination through the current network route.',
@@ -509,13 +518,7 @@ export class PublicBrowserProxy {
     if (cached && cached.until > Date.now()) return cached.addresses;
     const addresses = net.isIP(hostname)
       ? [{ address: hostname, family: net.isIP(hostname) }]
-      : await deadline(
-          (this.options.resolver ?? ((host) => lookup(host, { all: true, verbatim: true })))(
-            hostname,
-          ),
-          8000,
-          'Public browser DNS timed out.',
-        );
+      : await resolveBrowserHost(hostname, this.options.resolver);
     this.checkOpen();
     if (!this.serviceOrigin && addresses.some(({ address }) => /^198\.(18|19)\./.test(address)))
       fail('BROWSER_PROXY_DNS_UNSUPPORTED', 'The VPN returned synthetic private DNS addresses.');

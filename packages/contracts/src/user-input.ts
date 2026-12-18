@@ -24,7 +24,7 @@ export const userAnswersSchema = z.array(userAnswerSchema);
 export const userInputRequestSchema = z
   .object({
     idempotency_key: z.string().min(1).max(200),
-    provider: z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok']),
+    provider: z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi']),
     native_tool: z.string().min(1),
     execution_node: z.string().min(1),
     source: nativeAgentSourceSchema.optional(),
@@ -41,6 +41,8 @@ export interface UserInputRecord {
   project_id: string;
   session_id: string | null;
   conversation_id: string | null;
+  host_conversation_id?: string | null;
+  call_id?: string | null;
   team_id: string | null;
   member_id: string | null;
   job_id: string | null;

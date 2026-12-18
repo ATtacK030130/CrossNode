@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { CrossnodeError, id } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { publicBrowserTarget } from './browser-network.ts';
+import type { NativeBrowserChange, NativeBrowserControl } from './native-browser-runtime.ts';
 import type { BrowserNavigationMode } from './browser-network.ts';
 import {
   classifyBrowserFailure,
@@ -71,6 +72,7 @@ export interface BrowserLiveState {
   navigation_mode: BrowserNavigationMode;
   presentation?: 'native' | 'stream';
   native_focused?: boolean;
+  native_emulated?: boolean;
   can_go_back?: boolean;
   can_go_forward?: boolean;
   loading?: boolean;
@@ -156,11 +158,14 @@ export type BrowserViewport = z.infer<typeof browserViewportSchema>;
 type Input = z.infer<typeof browserOwnerInputSchema>;
 type Listener = (frame: BrowserLiveFrame) => void | Promise<void>;
 type Viewer = { listener: Listener; busy: boolean; pending?: BrowserLiveFrame; active: boolean };
-type CompositorFrame = { data: Buffer; timestamp: number; viewportWidth: number; viewportHeight: number };
+type CompositorFrame = { data: Buffer; mime?: BrowserLiveFrame['mime_type']; timestamp: number; viewportWidth: number; viewportHeight: number };
 
 const FRAME_INTERVAL = 1000 / 20;
 const DIRECT_FRAME_INTERVAL = 1000 / 60;
 const DIRECT_FRAME_FALLBACK_MS = 120;
+// Cold Edge composition can take ~500ms. Do not race it with a screenshot
+// that temporarily changes DPR; still cover pages that never emit a paint.
+const PREVIEW_FIRST_PAINT_FALLBACK_MS = 1000;
 const SHARP_FRAME_IDLE_MS = 450;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const OWNER_LEASE_MS = 30000;
@@ -175,6 +180,12 @@ const MAX_QUEUE = 64;
  */
 export class BrowserLive {
   private readonly page: Page;
+  private readonly preferLossless: boolean;
+  private oversizedPng = false;
+  private readonly native?: NativeBrowserControl;
+  private offNative?: () => void;
+  private nativeViewport?: { width: number; height: number; device_scale_factor: number };
+  private emulatedViewport?: { width: number; height: number; device_scale_factor: number };
   private readonly browserId: string;
   private readonly origin: string;
   private readonly displayOrigin?: string;
@@ -297,10 +308,12 @@ export class BrowserLive {
     record: (kind: string, data: unknown) => void,
     navigationMode: BrowserNavigationMode = 'service',
     networkFailure?: () => string | { code?: string; message?: string } | null | undefined,
-    _legacyNative?: unknown,
+    native?: NativeBrowserControl,
     onNewWindow?: (request: NewWindowRequest) => unknown,
     displayOrigin?: string,
+    options?: { preferLossless?: boolean },
   ) {
+    this.preferLossless = options?.preferLossless ?? navigationMode === 'public_web';
     this.page = page;
     this.browserId = browserId;
     this.origin = origin;
@@ -309,6 +322,12 @@ export class BrowserLive {
     this.networkFailure = networkFailure;
     this.onNewWindow = onNewWindow;
     this.record = record;
+    this.native = native;
+    if (native) {
+      this.nativeViewport = native.state();
+      this.offNative = native.subscribe((event) => this.nativeChanged(event));
+      if (native.state().focused) this.nativeChanged({ kind: 'focus', state: native.state() });
+    }
     page.on('framenavigated', this.navigation);
     page.on('domcontentloaded', this.documentCommitted);
     page.on('load', this.loaded);
@@ -316,10 +335,57 @@ export class BrowserLive {
     page.on('close', this.pageClosed);
     this.leaseTimer = setInterval(() => {
       this.expireOwner();
-      if (this.viewers.size && Date.now() - this.lastTitleReadAt >= 1000) void this.refreshTitle();
+      if ((this.viewers.size || this.stateListeners.size) && Date.now() - this.lastTitleReadAt >= 1000) void this.refreshTitle();
     }, 500);
     this.leaseTimer.unref();
     void this.refreshTitle();
+  }
+
+  private nativeChanged(event: NativeBrowserChange) {
+    if (this.closed) return;
+    if (event.kind === 'title') {
+      this.title = event.title.slice(0, 500);
+      this.emitState();
+      return;
+    }
+    if (event.kind === 'request.blocked') {
+      this.record('request.blocked', { origin: event.origin });
+      return;
+    }
+    if (event.kind === 'closed') { this.pageClosed(); return; }
+    if (event.kind === 'bounds') {
+      const { width, height, device_scale_factor } = event.state;
+      const previous = this.nativeViewport;
+      this.nativeViewport = { width, height, device_scale_factor };
+      if (this.emulatedViewport || (previous?.width === width && previous.height === height &&
+          previous.device_scale_factor === device_scale_factor)) return;
+      this.viewportEpoch++;
+      this.viewportChangedAt = Date.now();
+      this.latestFrame = undefined;
+      this.directFrame = undefined;
+      this.lastDamage = undefined;
+      this.requestFrame();
+      void this.restartCdpScreencast();
+    } else {
+      if (event.state.focused) {
+        this.mode = 'owner';
+        this.ownerId = 'native-user';
+        this.automaticOwner = true;
+      } else if (this.ownerId === 'native-user') {
+        this.mode = 'agent';
+        this.ownerId = null;
+        this.automaticOwner = false;
+      } else return;
+      this.controlEpoch++;
+      this.ownerExpires = 0;
+      this.agentId = null;
+      this.agentExpires = 0;
+      this.inputs.clear();
+      this.lastInput = 0;
+      this.record('control.native_focus', { focused: event.state.focused, control_epoch: this.controlEpoch });
+    }
+    this.pageRevision++;
+    this.emitState();
   }
 
   private isRealPage(): boolean {
@@ -423,6 +489,14 @@ export class BrowserLive {
       });
       cdp.on('Page.windowOpen', (params: { url?: string; windowName?: string; windowFeatures?: string[]; userGesture?: boolean }) => {
         if (typeof params.url !== 'string') return;
+        if (this.native) {
+          // WebView2 denies unmanaged windows. Without a verified HTTP method
+          // a popup must not be replayed as a GET in a different tab.
+          void Promise.resolve(this.onNewWindow?.({ url: params.url, userGesture: !!params.userGesture,
+            background: false, hasOpener: !!params.windowName && params.windowName !== '_blank',
+            hasWindowFeatures: !!params.windowFeatures?.length })).catch(() => {});
+          return;
+        }
         this.recentWindowOpen.push({
           url: params.url,
           windowName: typeof params.windowName === 'string' ? params.windowName : '',
@@ -540,6 +614,11 @@ export class BrowserLive {
   };
   private documentCommitted = () => {
     this.docEpoch++;
+    // A photo-heavy document must not force the next page to stream JPEG.
+    if (this.oversizedPng) {
+      this.oversizedPng = false;
+      void this.restartCdpScreencast();
+    }
     this.lastNavigationAt = Date.now();
     this.onNavigationHook?.();
     this.loaded();
@@ -612,7 +691,8 @@ export class BrowserLive {
   }
 
   state(): BrowserLiveState {
-    const viewport = this.page.viewportSize() ?? { width: 1280, height: 800 };
+    const nativeViewport = this.emulatedViewport ?? this.nativeViewport;
+    const viewport = nativeViewport ?? this.page.viewportSize() ?? { width: 1280, height: 800 };
     const agentActive = this.mode === 'agent' && this.agentExpires > Date.now();
     return {
       browser_id: this.browserId,
@@ -626,7 +706,7 @@ export class BrowserLive {
       viewport_epoch: this.viewportEpoch,
       width: viewport.width,
       height: viewport.height,
-      device_scale_factor: this.deviceScaleFactor,
+      device_scale_factor: nativeViewport?.device_scale_factor ?? this.deviceScaleFactor,
       title: this.title,
       url: this.page.url(),
       ...(this.displayOrigin
@@ -637,8 +717,9 @@ export class BrowserLive {
       watchers: this.viewers.size,
       closed: this.closed,
       navigation_mode: this.navigationMode,
-      presentation: 'stream',
-      native_focused: false,
+      presentation: this.native ? 'native' : 'stream',
+      native_focused: this.native?.state().focused ?? false,
+      ...(this.native ? { native_emulated: !!this.emulatedViewport } : {}),
       can_go_back: this.canGoBack,
       can_go_forward: this.canGoForward,
       loading: this.loading,
@@ -658,7 +739,7 @@ export class BrowserLive {
         navigation_state: this.hasHistoryState || this.isRealPage(),
         element_picker: this.isRealPage(),
       },
-      owner_lease_expires_at: this.ownerId ? new Date(this.ownerExpires).toISOString() : null,
+      owner_lease_expires_at: this.ownerId && this.ownerExpires ? new Date(this.ownerExpires).toISOString() : null,
       agent_lease_expires_at: agentActive ? new Date(this.agentExpires).toISOString() : null,
     };
   }
@@ -1027,7 +1108,7 @@ export class BrowserLive {
   }
 
   private assertAgent(actor: BrowserActor | undefined, epoch: number) {
-    if (this.mode !== 'agent' || epoch !== this.controlEpoch)
+    if (this.native?.state().focused || this.mode !== 'agent' || epoch !== this.controlEpoch)
       fail(
         'BROWSER_OWNER_CONTROLLED',
         this.automaticOwner
@@ -1057,13 +1138,16 @@ export class BrowserLive {
 
   async runUrgentAction<T>(actor: BrowserActor | undefined, work: () => Promise<T>): Promise<T> {
     const epoch = this.assertAgentControl(actor);
+    const release = actor && this.native ? await this.native.beginAgent(true) : undefined;
     try {
+      if (release) this.assertAgentControl(actor, epoch);
       this.pageRevision++;
       this.lastMouseX = undefined;
       this.lastMouseY = undefined;
       this.interacting();
       return await work();
     } finally {
+      release?.();
       if (actor && this.mode === 'agent') this.agentExpires = Date.now() + AGENT_LEASE_MS;
       void this.refreshTitle();
       this.requestFrame(true);
@@ -1076,7 +1160,14 @@ export class BrowserLive {
     this.assertAgent(actor, epoch);
     return this.enqueue(async () => {
       this.assertAgent(actor, epoch);
-      try { actor?.before_action?.(); } catch(error) { markRequestRejected(error); throw error; }
+      let release: (() => void) | undefined;
+      try {
+        actor?.before_action?.();
+        if (this.native) {
+          release = actor ? await this.native.beginAgent() : this.native.beginOwner();
+          this.assertAgentControl(actor, epoch);
+        }
+      } catch (error) { release?.(); markRequestRejected(error); throw error; }
       try {
         this.pageRevision++;
         this.lastMouseX = undefined;
@@ -1084,6 +1175,7 @@ export class BrowserLive {
         this.interacting();
         return await work(epoch);
       } finally {
+        release?.();
         if (actor && this.mode === 'agent') this.agentExpires = Date.now() + AGENT_LEASE_MS;
         // Never block action completion on page.title(), which Chromium pauses while
         // a JS modal dialog (alert/confirm/prompt) is open.
@@ -1185,6 +1277,7 @@ export class BrowserLive {
   }
 
   private expireOwner() {
+    if (this.ownerId === 'native-user' && this.native?.state().focused) return;
     if (this.closed || this.mode !== 'owner' || !this.ownerId || Date.now() < this.ownerExpires) return;
     // Do not let an idle timer invalidate accepted input that is still in flight.
     if (this.automaticOwner && this.queued > 0) return;
@@ -1219,7 +1312,8 @@ export class BrowserLive {
         );
       this.ownerExpires = Date.now() + OWNER_LEASE_MS;
       this.interacting();
-      await this.executeInput(p);
+      const finishOwner = this.native?.beginOwner();
+      try { await this.executeInput(p); } finally { finishOwner?.(); }
       this.lastInputDoneAt = Date.now();
       this.renewOwner();
       if (p.input.type !== 'release' && p.input.type !== 'move') this.pageRevision++;
@@ -1255,6 +1349,7 @@ export class BrowserLive {
   configureViewport(value: BrowserViewport): Promise<BrowserLiveState> {
     const p = browserViewportSchema.parse(value);
     this.requireOpen();
+    if (this.native) return Promise.resolve(this.state());
     const assertReady = () => {
       if (this.keys.size || this.buttons.size || this.mode === 'taking_over' ||
           (this.ownerId && this.ownerId !== p.viewer_id && this.ownerExpires > Date.now()))
@@ -1271,6 +1366,32 @@ export class BrowserLive {
     });
   }
 
+  async setNativePreset(preset: 'fit' | 'desktop' | 'laptop' | 'tablet' | 'mobile', viewport: BrowserViewport) {
+    if (!this.native) return this.configureViewport(viewport);
+    if (preset !== 'fit') return this.emulate({ width: viewport.width, height: viewport.height,
+      device_scale_factor: viewport.device_scale_factor, is_mobile: preset === 'mobile' });
+    if (!this.emulatedViewport) return this.state();
+    return this.enqueue(async () => {
+      await this.serializeCapture(async () => {
+        const cdp = await this.connection();
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await cdp.send('Emulation.clearDeviceMetricsOverride');
+        this.emulatedViewport = undefined;
+        this.isMobileEmulated = false;
+        this.viewportEpoch++;
+        this.pageRevision++;
+        this.viewportChangedAt = Date.now();
+        this.latestFrame = undefined;
+        this.lastDamage = undefined;
+        this.directFrame = undefined;
+      });
+      await this.restartCdpScreencast();
+      this.requestFrame(true);
+      this.emitState();
+      return this.state();
+    });
+  }
+
   async emulate(input: {
     width?: number;
     height?: number;
@@ -1280,15 +1401,16 @@ export class BrowserLive {
   }): Promise<BrowserLiveState> {
     this.requireOpen();
     return this.enqueue(async () => {
-      const current = this.page.viewportSize() ?? { width: 1280, height: 800 };
+      const current = this.state();
       const width = input.width ?? current.width;
       const height = input.height ?? current.height;
-      const scale = input.device_scale_factor ?? this.deviceScaleFactor;
+      const scale = input.device_scale_factor ?? current.device_scale_factor;
       const mobile = input.is_mobile ?? this.isMobileEmulated;
       const viewportChanged =
+        (!!this.native && !this.emulatedViewport && (input.width !== undefined || input.height !== undefined)) ||
         width !== current.width ||
         height !== current.height ||
-        scale !== this.deviceScaleFactor ||
+        scale !== current.device_scale_factor ||
         mobile !== this.isMobileEmulated;
       if (viewportChanged) {
         this.viewportChanging = true;
@@ -1301,10 +1423,11 @@ export class BrowserLive {
         this.latestFrame = undefined;
         this.lastDamage = undefined;
         this.lastDamageMeta = undefined;
+        this.oversizedPng = false;
         this.directFrame = undefined;
         try {
           await this.serializeCapture(async () => {
-            await this.page.setViewportSize({ width, height });
+            if (!this.native) await this.page.setViewportSize({ width, height });
             const connection = await this.connection();
             await connection.send('Emulation.setDeviceMetricsOverride', {
               width,
@@ -1319,6 +1442,7 @@ export class BrowserLive {
               })
               .catch(() => {});
             this.deviceScaleFactor = scale;
+            if (this.native) this.emulatedViewport = { width, height, device_scale_factor: scale };
             this.isMobileEmulated = mobile;
             this.viewportChangedAt = Date.now();
           });
@@ -1341,7 +1465,17 @@ export class BrowserLive {
   private connection(): Promise<CDPSession> {
     this.requireOpen();
     if (!this.devtools) {
-      this.devtools = this.page.context().newCDPSession(this.page).catch((error) => {
+      this.devtools = this.page.context().newCDPSession(this.page).then(async (cdp) => {
+        // Screenshot metrics are CDP-session specific. Without an explicit DPR the
+        // first capture inherits the compositor scale even when the page reports 1x.
+        const viewport = this.page.viewportSize();
+        if (!this.native && viewport && this.isRealPage()) {
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            ...viewport, deviceScaleFactor: this.deviceScaleFactor, mobile: this.isMobileEmulated,
+          });
+        }
+        return cdp;
+      }).catch((error) => {
         this.devtools = undefined;
         throw error;
       });
@@ -1361,6 +1495,7 @@ export class BrowserLive {
     this.latestFrame = undefined;
     this.lastDamage = undefined;
     this.lastDamageMeta = undefined;
+    this.oversizedPng = false;
     this.directFrame = undefined;
     try {
       // Chromium capture temporarily applies and restores metrics. A resize must
@@ -1525,6 +1660,7 @@ export class BrowserLive {
           );
           break;
         case 'resize':
+          if (this.native) fail('SCOPE_DENIED', 'Resize the native browser through its desktop layout.');
           await this.releaseHeld();
           await this.applyViewport(input.width, input.height, this.deviceScaleFactor);
           break;
@@ -1682,6 +1818,13 @@ export class BrowserLive {
     return this.serializeScreencast(() => this.stopCdpScreencastUnlocked());
   }
 
+  // Wheel input must not change the rasterization of the whole page. Native
+  // picker/device streams still cross the bounded WebView2 JSONL pipe before
+  // we can check frame size; normal native rendering never subscribes here.
+  private losslessPreview() {
+    return this.preferLossless && !this.native && !this.oversizedPng;
+  }
+
   private startCdpScreencast(generation: number): Promise<void> {
     return this.serializeScreencast(async () => {
       const cdp = await this.connection();
@@ -1691,6 +1834,7 @@ export class BrowserLive {
       const dpr = Math.max(1, Math.min(3, state.device_scale_factor));
       const maxWidth = Math.max(1, Math.round(state.width * dpr));
       const maxHeight = Math.max(1, Math.round(state.height * dpr));
+      const lossless = this.losslessPreview();
       const handler = (params: {
         data: string;
         sessionId: number;
@@ -1706,9 +1850,22 @@ export class BrowserLive {
         void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
         if (generation !== this.streamGeneration || this.closed || !this.streamRunning) return;
         const now = Date.now();
+        // While a DPR override takes effect Chromium can emit a frame for the
+        // old CSS surface, even with the requested output pixel dimensions.
+        if (lossless && this.viewportChanging) return;
+        if (lossless && !this.isMobileEmulated &&
+            (Math.abs((params.metadata?.deviceWidth ?? state.width) - state.width) > 1 ||
+             Math.abs((params.metadata?.deviceHeight ?? state.height) - state.height) > 1)) {
+          this.requestFrame();
+          return;
+        }
         const bytes = Buffer.from(params.data, 'base64');
         if (bytes.length === 0) return;
         if (bytes.length > MAX_FRAME_BYTES) {
+          if (lossless && this.losslessPreview()) {
+            this.oversizedPng = true;
+            void this.restartCdpScreencast();
+          }
           this.requestFrame();
           return;
         }
@@ -1726,7 +1883,7 @@ export class BrowserLive {
         // - Never suppress while loading, before first frame, when lastDamage is unset (first paint after
         //   nav/resize), or when scroll/viewport metadata changed.
         const isDprSharpEcho =
-          withinSharpEchoWindow &&
+          !lossless && withinSharpEchoWindow &&
           (this.sharpCaptureInFlight || cur.device_scale_factor > 1) &&
           this.sharpEchoSuppressed < 1 &&
           !this.loading &&
@@ -1743,6 +1900,7 @@ export class BrowserLive {
         this.lastDamageMeta = params.metadata;
         const rawFrame: CompositorFrame = {
           data: bytes,
+          mime: lossless ? 'image/png' : 'image/jpeg',
           timestamp: now,
           viewportWidth: cur.width,
           viewportHeight: cur.height,
@@ -1764,8 +1922,7 @@ export class BrowserLive {
       this.cdpScreencastHandler = handler;
       cdp.on('Page.screencastFrame', handler);
       await cdp.send('Page.startScreencast', {
-        format: 'jpeg',
-        quality: 82,
+        ...(lossless ? { format: 'png' as const } : { format: 'jpeg' as const, quality: this.preferLossless ? 94 : 82 }),
         maxWidth,
         maxHeight,
         everyNthFrame: 1,
@@ -1817,6 +1974,7 @@ export class BrowserLive {
         }
         const generation = ++this.streamGeneration;
         this.streamRunning = true;
+        this.oversizedPng = false;
         this.lastFrameAt = 0;
         try {
           if (this.isRealPage()) {
@@ -1836,8 +1994,7 @@ export class BrowserLive {
               },
             });
           }
-          // Static pages need an initial sharp frame even without a compositor update.
-          this.requestFrame();
+          if (!this.latestFrame && !this.directFrame) this.requestFrame();
         } catch (error) {
           this.streamRunning = false;
           this.streamGeneration++;
@@ -1851,6 +2008,7 @@ export class BrowserLive {
   }
 
   private scheduleSharpFrame() {
+    if (this.losslessPreview()) return;
     if (this.sharpFrameTimer) clearTimeout(this.sharpFrameTimer);
     this.sharpFrameTimer = setTimeout(() => {
       this.sharpFrameTimer = undefined;
@@ -1875,19 +2033,15 @@ export class BrowserLive {
   }
 
   private directFramesAllowed() {
-    // Keep initial / post-navigation / post-viewport frame as lossless HiDPI PNG first.
-    if (!this.latestFrame) return false;
-    // Direct CDP Page.startScreencast streams compositor frames at up to 60 FPS across ALL DPRs (1x-3x),
-    // including during continuous CSS/canvas animations without starving capture serialization.
-    if (this.cdpScreencastSession) {
-      return true;
-    }
-    return this.state().device_scale_factor === 1 && Date.now() - this.lastInteractionAt < SHARP_FRAME_IDLE_MS;
+    // Lossless compositor frames can supply the first paint directly. Avoid a
+    // second capture with different rasterization while the caret is blinking.
+    if (this.cdpScreencastSession) return this.losslessPreview() || !!this.latestFrame;
+    return !!this.latestFrame && this.state().device_scale_factor === 1 && Date.now() - this.lastInteractionAt < SHARP_FRAME_IDLE_MS;
   }
 
   private queueDirectFrame(raw: CompositorFrame): boolean {
     const state = this.state();
-    const size = imageDimensions(raw.data, 'image/jpeg');
+    const size = imageDimensions(raw.data, raw.mime ?? 'image/jpeg');
     const minCssWidth = Math.round(state.width * 0.98);
     const minCssHeight = Math.round(state.height * 0.98);
     const maxPhysicalWidth = Math.ceil(state.width * Math.max(1, state.device_scale_factor) * 1.02);
@@ -1930,7 +2084,8 @@ export class BrowserLive {
           : pending.state.page_revision;
       const frame: BrowserLiveFrame = {
         type: 'frame', browser_id: this.browserId, sequence: ++this.frameSequence,
-        data: pending.raw.data, mime_type: 'image/jpeg', quality: 'compressed',
+        data: pending.raw.data, mime_type: pending.raw.mime ?? 'image/jpeg',
+        quality: pending.raw.mime === 'image/png' ? 'lossless' : 'compressed',
         width: pending.size.width, height: pending.size.height,
         viewport_width: current.width, viewport_height: current.height,
         viewport_epoch: current.viewport_epoch, page_revision: pageRevision,
@@ -1952,8 +2107,9 @@ export class BrowserLive {
     // interaction twice. A no-damage input still gets a bounded fallback frame.
     const directAllowed = this.directFramesAllowed();
     const interval = directAllowed ? DIRECT_FRAME_FALLBACK_MS : FRAME_INTERVAL;
-    const delay =
-      deferForDirect && directAllowed
+    const delay = directAllowed && this.losslessPreview() && !this.latestFrame
+      ? PREVIEW_FIRST_PAINT_FALLBACK_MS
+      : deferForDirect && directAllowed
         ? DIRECT_FRAME_FALLBACK_MS
         : Math.max(0, interval - (Date.now() - this.lastFrameAt));
     this.frameTimer = setTimeout(() => {
@@ -2041,7 +2197,7 @@ export class BrowserLive {
           generation !== this.streamGeneration) return;
       const observed = this.state();
       const startedAt = Date.now();
-      const moving = Date.now() - this.lastInteractionAt < SHARP_FRAME_IDLE_MS;
+      const moving = !this.losslessPreview() && Date.now() - this.lastInteractionAt < SHARP_FRAME_IDLE_MS;
       let mime: BrowserLiveFrame['mime_type'] = moving ? 'image/jpeg' : 'image/png';
       if (!moving) {
         this.lastSharpCaptureStartAt = startedAt;
@@ -2146,6 +2302,7 @@ export class BrowserLive {
     const abort = this.activeNavigationAbort;
     this.activeNavigationAbort = undefined;
     abort?.();
+    this.offNative?.();
     clearInterval(this.leaseTimer);
     this.clearFrameTimers();
     this.page.off('framenavigated', this.navigation);

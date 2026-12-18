@@ -8,9 +8,10 @@ import { minimaxDataDirectory } from './minimax-account.ts';
 import { zcodeDataDirectory } from './zcode-account.ts';
 import { zcodeV2Dir, resolveZcodeBuiltinConfigPath } from './zcode-credentials.ts';
 import { grokHomeDirectory } from './grok-account.ts';
+import { piAgentDirectory } from './pi-launch.ts';
 
 type RuntimeConfigurationInput = {
-  provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
+  provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
   executable: string;
   executable_args?: string[];
   model?: string;
@@ -144,6 +145,15 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
       files.add(process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE);
     if (process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE && path.isAbsolute(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE))
       files.add(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE);
+  } else if (input.provider === 'pi') {
+    const directory =
+      piAgentDirectory(native?.kind === 'pi' ? native : { kind: 'pi' }, process.env) ??
+      path.join(home, '.pi', 'agent');
+    for (const name of ['auth.json', 'models.json', 'mcp.json', 'settings.json']) {
+      const file = path.join(directory, name);
+      files.add(file);
+      if (name === 'auth.json') omitCtime.add(file);
+    }
   } else if (native?.kind === 'dsh') {
     if (native.provider_file) files.add(native.provider_file);
     if (native.home) {
@@ -189,6 +199,14 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
             : null,
       }
     : undefined;
+  const piScope = input.provider === 'pi'
+    ? {
+        agent_dir: piAgentDirectory(native?.kind === 'pi' ? native : { kind: 'pi' }, process.env),
+        session_dir: native?.kind === 'pi' ? (native.session_dir ?? null) : null,
+        permission_mode: input.native_controls?.permission_mode ?? 'default',
+        unattended: Boolean(input.runtime?.swarm?.unattended),
+      }
+    : undefined;
   const stamp = (metadata: string[][], inferenceInvariant = false) => createHash('sha256')
     .update(
       JSON.stringify({
@@ -218,6 +236,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
         ...(zcodeEnv ? { zcode_env: zcodeEnv } : {}),
         ...(minimaxScope ? { minimax_scope: minimaxScope } : {}),
         ...(grokScope ? { grok_scope: grokScope } : {}),
+        ...(piScope ? { pi_scope: piScope } : {}),
         ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: 3 } : {}),
       }),
     )
@@ -226,7 +245,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
   return {
     stamp: full,
     ...(claudeScope ? { claudeScope } : {}),
-    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok'].includes(input.provider)
+    inferenceInvariantStamp: ['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok', 'pi'].includes(input.provider)
       ? stamp(metadata, true)
       : full,
     startupInvariantStamp: claudeCredentials

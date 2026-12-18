@@ -248,3 +248,31 @@ test('media identity changes are rejected and Host shutdown closes active decodi
   await queued;
   assert.equal(media.children.size, 0);
 });
+
+test('images_read decodes static VP8X WebP files cleanly', async (t) => {
+  const f = await setup(t);
+  const dstWebp = path.join(f.root, 'static-vp8x.webp');
+  await ffmpeg(['-f', 'lavfi', '-i', 'color=c=red@0.5:s=160x120,format=rgba', '-frames:v', '1', '-c:v', 'libwebp', dstWebp]);
+  const head = await fs.readFile(dstWebp);
+  assert.equal(head.toString('ascii', 12, 16), 'VP8X');
+  const result = await f.call('images_read', { paths: ['static-vp8x.webp'], detail: 'auto' });
+  assert.equal(result.data.frames.length, 1);
+  assert.equal(result.data.frames[0].width, 160);
+  assert.equal(result.data.frames[0].height, 120);
+  assert.ok(result.data.frames[0].mime_type === 'image/png' || result.data.frames[0].mime_type === 'image/jpeg');
+});
+
+test('images_read decodes animated VP8X WebP files when FFmpeg supports webp_anim', async (t) => {
+  const demuxers = (await ffmpeg(['-demuxers'])).toString('utf8');
+  if (!/\bwebp_anim\b/.test(demuxers)) {
+    t.skip('Current FFmpeg build lacks webp_anim demuxer');
+    return;
+  }
+  const f = await setup(t);
+  const srcWebp = path.resolve('docs/assets/card-claude.webp');
+  await fs.copyFile(srcWebp, path.join(f.root, 'card-claude.webp'));
+  const result = await f.call('images_read', { paths: ['card-claude.webp'], detail: 'auto' });
+  assert.equal(result.data.frames.length, 1);
+  assert.ok(result.data.frames[0].width > 100 && result.data.frames[0].height > 100);
+  assert.ok(result.data.frames[0].mime_type === 'image/png' || result.data.frames[0].mime_type === 'image/jpeg');
+});

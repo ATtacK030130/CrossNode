@@ -16,6 +16,7 @@ import type {
 } from '../../contracts/src/dashboard.ts';
 import {
   computeContextBreakdown,
+  reconcileContextBreakdown,
   type ContextBreakdownHints,
   type ContextBreakdownHintsQuery,
 } from './context-breakdown.ts';
@@ -30,6 +31,12 @@ import { CodexSpeedHistory } from './dashboard-codex-history.ts';
 import { SPEED_SAMPLE_LIMIT } from '../../agent-host/src/dashboard-speed-samples.ts';
 
 type Sample<T> = { value: T; observed_at: string; received_at: string; updated_at?: string; stale?: boolean };
+// A project's revision must stay on its own event cursor, even after the replay
+// journal has been trimmed. Older shared samples rely on the session revision.
+type SharedQuota = Sample<DashboardQuota> & { project_revisions?: Record<string, number> };
+// Index existing bindings in place. A malformed legacy row must not prevent startup.
+const quotaScopeSql = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.quota_key') END";
+
 interface Stored {
   model?: string;
   native_session_id?: string;
@@ -154,6 +161,8 @@ export class Dashboard {
     db.exec(`CREATE TABLE IF NOT EXISTS dashboard_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dashboard_sessions(session_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,
         revision INTEGER NOT NULL,payload_json TEXT NOT NULL,updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS dashboard_sessions_quota_project
+        ON dashboard_sessions(${quotaScopeSql},project_id) WHERE ${quotaScopeSql} IS NOT NULL;
       CREATE TABLE IF NOT EXISTS dashboard_quotas(scope_key TEXT PRIMARY KEY,payload_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dashboard_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id TEXT NOT NULL,session_id TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -178,7 +187,7 @@ export class Dashboard {
   capabilities() {
     return {
       schema_version: 1 as const,
-      providers: ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'],
+      providers: ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'],
       context_scope: 'native_conversation',
       quota_scope: 'provider_account',
       speed_scope: 'selected_agent',
@@ -856,7 +865,6 @@ export class Dashboard {
     });
     const newer = (prior?: Sample<unknown>) =>
       !prior || Date.parse(receivedAt) >= Date.parse(prior.updated_at ?? prior.received_at);
-    let sharedQuotaChanged = false;
     if (update.context && newer(state.context)) {
       const previous = state.context;
       const usable = update.context.quality !== 'unavailable' &&
@@ -872,13 +880,18 @@ export class Dashboard {
         const inheritedWindow = update.context.window_tokens === null && update.context.reason !== 'model_changed'
           ? previous?.value.window_tokens ?? null : null;
         const window = update.context.window_tokens ?? inheritedWindow;
+        const prevBreakdown = previous?.value.breakdown;
+        const canPreservePreviousBreakdown =
+          usable &&
+          update.context.reason !== 'model_changed' &&
+          !compactedContext(update.context.reason) &&
+          prevBreakdown !== undefined &&
+          (prevBreakdown.basis === 'native' ||
+            (prevBreakdown.basis === 'parsed' &&
+              update.context.used_tokens === previous?.value.used_tokens));
         const preservedBreakdown =
           update.context.breakdown ??
-          (usable &&
-          update.context.reason !== 'model_changed' &&
-          !compactedContext(update.context.reason)
-            ? previous?.value.breakdown
-            : undefined);
+          (canPreservePreviousBreakdown ? prevBreakdown : undefined);
         state.context = sample({ ...update.context, window_tokens: window,
           ...(preservedBreakdown ? { breakdown: preservedBreakdown } : {}),
           ...(!usable && update.context.reason !== 'model_changed' && !compactedContext(update.context.reason) &&
@@ -905,6 +918,7 @@ export class Dashboard {
           ...(samples ? { value: { ...previous.value, samples } } : {}) }
         : sample(samples ? { ...update.speed, samples } : update.speed);
     }
+    let sharedUpdate: Sample<DashboardQuota> | undefined;
     if (update.quota && newer(state.quota)) {
       // Only a provider-confirmed opaque account identity allows cross-profile sharing.
       const emptyFailure = update.quota.status !== 'available' && !update.quota.windows.length;
@@ -935,56 +949,46 @@ export class Dashboard {
         state.quota.received_at = previous.received_at;
         state.quota.stale = true;
       }
-      if (state.quota_key) {
-        if (newer(shared)) {
-          this.db
-            .prepare(
-              'INSERT INTO dashboard_quotas VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET payload_json=excluded.payload_json',
-            )
-            .run(state.quota_key, JSON.stringify(state.quota));
-          sharedQuotaChanged = true;
-        }
-      }
+      if (state.quota_key && newer(shared)) sharedUpdate = state.quota;
     }
-    if (before === JSON.stringify(state)) return false;
-    const result = this.db
-      .prepare('INSERT INTO dashboard_events(project_id,session_id,created_at) VALUES(?,?,?)')
-      .run(session.project_id, sessionId, receivedAt);
-    this.db
-      .prepare(
-        `INSERT INTO dashboard_sessions VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET
-      revision=excluded.revision,payload_json=excluded.payload_json,updated_at=excluded.updated_at`,
-      )
-      .run(
-        sessionId,
-        session.project_id,
-        Number(result.lastInsertRowid),
-        JSON.stringify(state),
-        receivedAt,
+    const payload = JSON.stringify(state);
+    if (before === payload) return false;
+    // This can run inside a durable frame's savepoint. Publish the source,
+    // its account reading and all affected project cursors in a single commit.
+    this.db.exec('SAVEPOINT dashboard_observe');
+    try {
+      const event = this.db.prepare(
+        'INSERT INTO dashboard_events(project_id,session_id,created_at) VALUES(?,?,?)',
       );
-    if (sharedQuotaChanged && state.quota_key) {
-      // One account invalidation per affected project, not one per historical turn.
-      const projects = this.db
+      const result = event.run(session.project_id, sessionId, receivedAt);
+      this.db
         .prepare(
-          "SELECT DISTINCT project_id FROM dashboard_sessions WHERE json_extract(payload_json,'$.quota_key')=?",
+          `INSERT INTO dashboard_sessions VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET
+          revision=excluded.revision,payload_json=excluded.payload_json,updated_at=excluded.updated_at`,
         )
-        .all(state.quota_key);
-      for (const project of projects) {
-        const notice = this.db
-          .prepare('INSERT INTO dashboard_events(project_id,session_id,created_at) VALUES(?,?,?)')
-          .run(project.project_id, '*', receivedAt);
+        .run(sessionId, session.project_id, Number(result.lastInsertRowid), payload, receivedAt);
+      if (sharedUpdate && state.quota_key) {
+        // Query after writing the source so a new binding or account switch is
+        // reflected immediately. Historical session rows never need a rewrite.
+        const projects = this.db
+          .prepare(`SELECT DISTINCT project_id FROM dashboard_sessions WHERE ${quotaScopeSql}=?`)
+          .all(state.quota_key);
+        const project_revisions = Object.fromEntries(projects.map(({ project_id }) => [
+          String(project_id),
+          Number(event.run(project_id, '*', receivedAt).lastInsertRowid),
+        ]));
         this.db
           .prepare(
-            "UPDATE dashboard_sessions SET revision=? WHERE project_id=? AND json_extract(payload_json,'$.quota_key')=?",
+            'INSERT INTO dashboard_quotas VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET payload_json=excluded.payload_json',
           )
-          .run(Number(notice.lastInsertRowid), project.project_id, state.quota_key);
+          .run(state.quota_key, JSON.stringify({ ...sharedUpdate, project_revisions }));
       }
+      this.trimEvents();
+      this.db.exec('RELEASE dashboard_observe');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK TO dashboard_observe; RELEASE dashboard_observe');
+      throw error;
     }
-    // Bounded replay journal. Durable per-session snapshots remain available.
-    if (++this.observations % 100 === 0)
-      this.db.exec(
-        'DELETE FROM dashboard_events WHERE seq < (SELECT MAX(seq)-10000 FROM dashboard_events)',
-      );
     return true;
   }
   /** Publish an account-scoped invalidation so other views in the project refresh immediately. */
@@ -993,6 +997,10 @@ export class Dashboard {
     this.db
       .prepare('INSERT INTO dashboard_events(project_id,session_id,created_at) VALUES(?,?,?)')
       .run(projectId, '*', receivedAt);
+    this.trimEvents();
+  }
+  private trimEvents() {
+    // Bounded replay journal. Durable per-session snapshots remain available.
     if (++this.observations % 100 === 0)
       this.db.exec(
         'DELETE FROM dashboard_events WHERE seq < (SELECT MAX(seq)-10000 FROM dashboard_events)',
@@ -1095,7 +1103,7 @@ export class Dashboard {
     const profile = profileId ? this.ports.profile(profileId) : null;
     const rawProvider = swarmTarget?.provider ?? session?.provider ?? profile?.provider;
     const provider =
-      rawProvider === 'codex' || rawProvider === 'claude' || rawProvider === 'dsh' || rawProvider === 'antigravity' || rawProvider === 'minimax' || rawProvider === 'zcode' || rawProvider === 'grok'
+      rawProvider === 'codex' || rawProvider === 'claude' || rawProvider === 'dsh' || rawProvider === 'antigravity' || rawProvider === 'minimax' || rawProvider === 'zcode' || rawProvider === 'grok' || rawProvider === 'pi'
         ? rawProvider
         : null;
     const row = sessionId
@@ -1235,7 +1243,12 @@ export class Dashboard {
       const shared = this.db
         .prepare('SELECT payload_json FROM dashboard_quotas WHERE scope_key=?')
         .get(stored.quota_key);
-      if (shared) quota = JSON.parse(String(shared.payload_json));
+      if (shared) {
+        const sample: SharedQuota = JSON.parse(String(shared.payload_json));
+        quota = sample;
+        const revision = sample.project_revisions?.[input.project_id];
+        if (typeof revision === 'number') snapshot.revision = Math.max(snapshot.revision, revision);
+      }
     }
     if (quota) {
       const { account_key: _account, ...value } = provider==='claude'
@@ -1254,33 +1267,51 @@ export class Dashboard {
     if (
       provider &&
       snapshot.context.used_tokens !== null &&
-      snapshot.context.quality !== 'unavailable' &&
-      !snapshot.context.breakdown
+      snapshot.context.quality !== 'unavailable'
     ) {
-      let hints: ContextBreakdownHints | undefined;
-      try {
-        hints =
-          this.ports.contextBreakdownHints?.({
-            projectId: input.project_id,
-            conversationId: swarmTarget
-              ? swarmTarget.conversationId || input.conversation_id || null
-              : (input.conversation_id ?? null),
-            sessionId,
-            agentProfileId: profileId,
+      const existingBreakdown = snapshot.context.breakdown;
+      if (existingBreakdown?.basis === 'native') {
+        snapshot.context = {
+          ...snapshot.context,
+          breakdown: reconcileContextBreakdown(existingBreakdown, {
             provider,
-          }) ?? undefined;
-      } catch {
-        hints = undefined;
+            used_tokens: snapshot.context.used_tokens,
+            window_tokens: snapshot.context.window_tokens,
+          }),
+        };
+      } else {
+        let hints: ContextBreakdownHints | undefined;
+        try {
+          hints =
+            this.ports.contextBreakdownHints?.({
+              projectId: input.project_id,
+              conversationId: swarmTarget
+                ? swarmTarget.conversationId || input.conversation_id || null
+                : (input.conversation_id ?? null),
+              sessionId,
+              agentProfileId: profileId,
+              provider,
+            }) ?? undefined;
+        } catch {
+          hints = undefined;
+        }
+        snapshot.context = {
+          ...snapshot.context,
+          breakdown: existingBreakdown
+            ? reconcileContextBreakdown(existingBreakdown, {
+                provider,
+                used_tokens: snapshot.context.used_tokens,
+                window_tokens: snapshot.context.window_tokens,
+                hints,
+              })
+            : computeContextBreakdown({
+                provider,
+                used_tokens: snapshot.context.used_tokens,
+                window_tokens: snapshot.context.window_tokens,
+                ...(hints ?? {}),
+              }),
+        };
       }
-      snapshot.context = {
-        ...snapshot.context,
-        breakdown: computeContextBreakdown({
-          provider,
-          used_tokens: snapshot.context.used_tokens,
-          window_tokens: snapshot.context.window_tokens,
-          ...(hints ?? {}),
-        }),
-      };
     }
     this.snapshotContext.set(snapshot, {
       ...(conversation ? { conversation } : {}),

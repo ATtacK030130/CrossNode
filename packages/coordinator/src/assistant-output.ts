@@ -2,6 +2,7 @@ import type {
   AssistantOutput,
   AssistantOutputImage,
   AssistantOutputMessage,
+  AsyncUserInputQuestion,
   ReplyImageSnapshot,
 } from '../../contracts/src/assistant-output.ts';
 import type { Plan } from '../../contracts/src/plan.ts';
@@ -10,7 +11,7 @@ import { z } from 'zod';
 import {nativeAgentSourceSchema} from '../../contracts/src/native-subagents.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../contracts/src/codex-native-goal.ts';
 
-type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
+type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
 type ObjectValue = Record<string, any>;
 type Phase = 'commentary' | 'partial_answer' | 'final_answer';
 
@@ -19,6 +20,28 @@ export const MAX_ASSISTANT_HISTORY_CHARACTERS = 50_000;
 export const MAX_ASSISTANT_OUTPUT_MESSAGES = 256;
 const MAX_ID_LENGTH = 512;
 const MAX_ASSISTANT_OUTPUT_IMAGES = 256;
+const MAX_ASYNC_QUESTIONS = 16;
+const MAX_ASYNC_QUESTION_OPTIONS = 32;
+const MAX_ASYNC_QUESTION_TEXT = 2000;
+
+function sanitizeAsyncQuestions(value: unknown): AsyncUserInputQuestion[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: AsyncUserInputQuestion[] = [];
+  for (const entry of value.slice(0, MAX_ASYNC_QUESTIONS)) {
+    if (!record(entry) || typeof entry.title !== 'string') continue;
+    const title = bounded(entry.title.trim(), MAX_ASYNC_QUESTION_TEXT).text;
+    if (!title) continue;
+    const options = Array.isArray(entry.options)
+      ? entry.options
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => bounded(item.trim(), MAX_ASYNC_QUESTION_TEXT).text)
+          .filter(Boolean)
+          .slice(0, MAX_ASYNC_QUESTION_OPTIONS)
+      : [];
+    result.push({ title, ...(options.length ? { options } : {}) });
+  }
+  return result.length ? result : undefined;
+}
 
 // This projection also reads historical/cached data. Never trust an event's URL,
 // MIME type, byte count or extra provider fields just because it was persisted.
@@ -152,6 +175,8 @@ export interface AssistantOutputProjection extends AssistantOutput {
   zcode_tool_ids?: string[];
   grok_session_id?: string;
   grok_tool_ids?: string[];
+  pi_session_id?: string;
+  pi_tool_ids?: string[];
 }
 
 const record = (value: unknown): value is ObjectValue =>
@@ -244,6 +269,10 @@ function initial(provider: Provider, current: unknown): AssistantOutputProjectio
         basis: ['protocol', 'sequence', 'legacy'].includes(value.basis) ? value.basis : 'legacy',
         ...(integer(value.step) ? { step: value.step } : {}),
         ...(integer(value.event_sequence) ? { event_sequence: value.event_sequence } : {}),
+        ...(value.delivery === 'async' ? { delivery: 'async' as const } : {}),
+        ...(sanitizeAsyncQuestions(value.questions)
+          ? { questions: sanitizeAsyncQuestions(value.questions) }
+          : {}),
         ...(integer(value.native_turn) ? { native_turn: value.native_turn } : {}),
         ...(id(value.native_id) ? { native_id: value.native_id } : {}),
         ...(Array.isArray(value.native_uuids) ? {
@@ -304,6 +333,9 @@ function initial(provider: Provider, current: unknown): AssistantOutputProjectio
   if (id(old.grok_session_id)) state.grok_session_id = old.grok_session_id;
   if (Array.isArray(old.grok_tool_ids))
     state.grok_tool_ids = old.grok_tool_ids.filter((value: unknown) => id(value)).slice(-512);
+  if (id(old.pi_session_id)) state.pi_session_id = old.pi_session_id;
+  if (Array.isArray(old.pi_tool_ids))
+    state.pi_tool_ids = old.pi_tool_ids.filter((value: unknown) => id(value)).slice(-512);
   if (record(old.dsh)) {
     state.dsh = {
       session_id: id(old.dsh.session_id),
@@ -955,13 +987,21 @@ function projectCodex(state: AssistantOutputProjection, payload: ObjectValue, na
     if (!target) return;
     target.native_id = item.id;
     codexPhase(target, item.phase);
+    if (item.delivery === 'async') target.delivery = 'async';
+    const questions = sanitizeAsyncQuestions(item.questions);
+    if (questions) target.questions = questions;
     if (typeof item.text === 'string' && (native.method === 'item/completed' || !target.text))
       write(state, target, item.text);
+    if (target.event_sequence === undefined && questions && state.event_seq !== null)
+      target.event_sequence = state.event_seq;
     if (native.method === 'item/completed') {
       target.status = 'complete';
       target.settled = true;
       target.candidate =
-        !target.has_tools && target.phase !== 'commentary' && target.phase !== 'partial_answer';
+        !target.has_tools &&
+        target.phase !== 'commentary' &&
+        target.phase !== 'partial_answer' &&
+        !(target.delivery === 'async' && target.questions?.length);
     }
     return;
   }
@@ -1472,6 +1512,56 @@ function projectGrok(state: AssistantOutputProjection, payload: ObjectValue, nat
   if (target) write(state, target, payload.text, true);
 }
 
+function projectPi(state: AssistantOutputProjection, payload: ObjectValue, native: ObjectValue) {
+  if (native.crossnode?.replay === true) return;
+  const params = record(native.params) ? native.params : {};
+  const sessionId = id(params.sessionId);
+  if (!sessionId || (state.pi_session_id && state.pi_session_id !== sessionId)) return;
+  if (native.method === 'crossnode/pi') {
+    if (params.event === 'session_started' || params.event === 'turn_started') state.pi_session_id = sessionId;
+    if (!state.pi_session_id) return;
+    if (params.event === 'interjection_accepted') {
+      anchorInput(state, params.nativeInputId);
+      return;
+    }
+    if (params.event === 'turn_finished') {
+      if (payload.kind !== 'turn.finished' || payload.status !== 'completed' ||
+          params.status !== 'completed' || params.stopReason !== 'end_turn') {
+        interrupted(state, payload.status === 'unverified');
+        return;
+      }
+      const active = find(state, state.active_id);
+      if (active && !active.has_tools) {
+        active.settled = true;
+        active.candidate = true;
+        active.status = 'complete';
+      }
+      complete(state, active);
+    }
+    return;
+  }
+  if (!state.pi_session_id || native.method !== 'session/update') return;
+  const update = params.update;
+  if (!record(update)) return;
+  if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+    const toolId = id(update.toolCallId);
+    if (!toolId) return;
+    const seen = state.pi_tool_ids ??= [];
+    if (!seen.includes(toolId)) {
+      if (seen.length >= 512) { state.truncated = true; return; }
+      seen.push(toolId);
+      toolsAfter(state);
+    }
+    return;
+  }
+  if (update.sessionUpdate !== 'agent_message_chunk' || update.content?.type !== 'text' ||
+      typeof update.content.text !== 'string' || payload.kind !== 'message.delta' ||
+      payload.text !== update.content.text) return;
+  let target = find(state, state.active_id);
+  if (!target || target.has_tools) target = message(state, generatedId(state, 'pi'), 'protocol');
+  if (target) write(state, target, payload.text, true);
+}
+
 /** Incremental, immutable projection of already-sanitized native events. */
 export function projectAssistantOutput(
   provider: Provider,
@@ -1524,6 +1614,7 @@ export function projectAssistantOutput(
       else if (provider === 'minimax') projectMinimax(state, payload, payload.native);
       else if (provider === 'zcode') projectZcode(state, payload, payload.native);
       else if (provider === 'grok') projectGrok(state, payload, payload.native);
+      else if (provider === 'pi') projectPi(state, payload, payload.native);
       else if (provider === 'dsh') projectDsh(state, payload, payload.native);
       else if (provider === 'codex') projectCodex(state, payload, payload.native);
       else projectClaude(state, payload, payload.native);
@@ -1546,8 +1637,8 @@ export function assistantOutputView(current: AssistantOutputProjection): Assista
   return {
     version: 1,
     messages: current.messages
-      .filter((entry) => !!entry.text)
-      .map(({ id, text, channel, status, basis, step, event_sequence }) => ({
+      .filter((entry) => !!entry.text || !!entry.questions?.length)
+      .map(({ id, text, channel, status, basis, step, event_sequence, delivery, questions }) => ({
         id,
         text,
         channel,
@@ -1555,6 +1646,8 @@ export function assistantOutputView(current: AssistantOutputProjection): Assista
         basis,
         ...(step !== undefined ? { step } : {}),
         ...(event_sequence !== undefined ? { event_sequence } : {}),
+        ...(delivery === 'async' ? { delivery } : {}),
+        ...(questions?.length ? { questions } : {}),
       })),
     final_message_id: current.final_message_id,
     status: current.status,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-release-browser-view"
+description = "Enables the release_browser_view command without any pre-configured scope."
+commands.allow = ["release_browser_view"]
+
+[[permission]]
+identifier = "deny-release-browser-view"
+description = "Denies the release_browser_view command without any pre-configured scope."
+commands.deny = ["release_browser_view"]

@@ -73,25 +73,39 @@ test('Mixed attachments honor relaxed Crossnode limits across all providers and 
       ),
     { code: 'OUTPUT_LIMIT' },
   );
-  // Antigravity and all other providers accept PNG, JPEG, WebP, GIF and multi-MiB images.
+  // Antigravity (20 MiB agy hard cap) and other providers accept PNG, JPEG, WebP, GIF and multi-MiB images.
   for (const provider of ['antigravity', 'claude', 'codex', 'dsh'] as const) {
     const limits = imageLimitsForProvider(provider);
     const effective = effectiveAttachmentLimits(provider);
     assert.deepEqual(effective.mediaTypes, ['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     assert.equal(effective.imageCount, null);
+    const maxSample = Math.min(50 * 1024 * 1024, limits.maxImageBytes);
     assert.equal(
       validateSessionAttachments(
         [
           file('a.jpg', { kind: 'image', mime_type: 'image/jpeg', bytes: 184 * 1024 }),
-          file('b.webp', { kind: 'image', mime_type: 'image/webp', bytes: 25 * 1024 * 1024 }),
+          file('b.webp', { kind: 'image', mime_type: 'image/webp', bytes: Math.min(25 * 1024 * 1024, limits.maxImageBytes) }),
           file('c.gif', { kind: 'image', mime_type: 'image/gif', bytes: 5 * 1024 * 1024 }),
-          file('d.png', { kind: 'image', mime_type: 'image/png', bytes: 50 * 1024 * 1024 }),
+          file('d.png', { kind: 'image', mime_type: 'image/png', bytes: maxSample }),
         ],
         limits,
       ).length,
       4,
     );
   }
+  assert.throws(
+    () =>
+      validateSessionAttachments(
+        [file('agy-over.png', { name: 'agy-over.png', kind: 'image', mime_type: 'image/png', bytes: agentImageLimits.antigravity.maxImageBytes + 1 })],
+        agentImageLimits.antigravity,
+      ),
+    (error: unknown) => {
+      const err = publicError(error);
+      assert.equal(err.code, 'OUTPUT_LIMIT');
+      assert.match(err.message, /20 MiB/);
+      return true;
+    },
+  );
   // SVG is treated as a scoped text/XML file, never rejected as an unsupported raster image.
   assert.equal(
     validateSessionAttachments([file('diagram.svg', { kind: 'file', mime_type: 'image/svg+xml', bytes: 4096 })]).length,

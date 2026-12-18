@@ -67,7 +67,7 @@ const descriptions: Record<string, string> = {
   swarm_cancel_turn:
     'Interrupt an active or queued turn (or clear a failed/rate-limited state) of a managed Swarm member so it stops and does not re-run the cancelled wake. Preserve idempotency_key.',
   swarm_kill:
-    'Terminate an idle, stopped, or failed managed member (does not cascade to helpers). Worktrees with unlanded changes require worktree_action: keep_branch or force_discard. Preserve idempotency_key.',
+    'Terminate an idle, stopped, or failed managed member (does not cascade to helpers), or (Coordinator only) batch-retire obsolete workers via target_names[] (mutually exclusive with target_name; defaults to safe retirement and never auto force_discard). Worktrees with unlanded changes require worktree_action: keep_branch or force_discard (single-target only). Preserve idempotency_key.',
   swarm_overview_update:
     'Coordinator only: update the Swarm title, goal, structured workstreams, or recorded decisions on the shared Overview card. Preserve idempotency_key.',
   swarm_land_plan:

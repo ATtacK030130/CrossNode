@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useRef, useState, type ReactElement, type HTMLAttributes } from 'react';
+import { cloneElement, Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type HTMLAttributes } from 'react';
 import {
   conversationAncestors,
   conversationTree,
@@ -24,6 +24,7 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   menuOpenId,
   onOpenMenu,
   onOpenInSplit,
+  pinnedAt,
   children,
 }: {
   entries: T[];
@@ -37,10 +38,12 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   menuOpenId?: string | null;
   onOpenMenu?: (entry: T, origin: HTMLButtonElement) => void;
   onOpenInSplit?: (entry: T) => void;
+  /** Pin time of a conversation; pinned groups lead the folder and skip the compact limit. */
+  pinnedAt?: (entry: T) => string | null;
   children: (entry: T) => ReactElement<HTMLAttributes<HTMLElement>>;
 }) {
   useLocale();
-  const tree = conversationTree(entries, sort);
+  const tree = conversationTree(entries, sort, pinnedAt);
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const [localExpanded, setLocalExpanded] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -83,6 +86,34 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   const tabStop = rows.find(row => row.node.entry.id === selectedId)?.node.entry.id
     ?? rows.find(row => ancestors.includes(row.node.entry.id))?.node.entry.id
     ?? rows[0]?.node.entry.id;
+  const groupPinned = (node: (typeof rows)[number]['node']) =>
+    !!(node.parentId ? tree.nodes.get(node.parentId)?.pinnedAt : node.pinnedAt);
+  const ownPinned = (entry: T) => !!pinnedAt?.(entry);
+  // FLIP: when a pin moves a group, every row glides to its new place instead of jumping.
+  const previousTops = useRef(new Map<string, number>());
+  const previousPins = useRef(new Map<string, boolean>());
+  useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const tops = new Map<string, number>();
+    const items = [...element.querySelectorAll<HTMLElement>(':scope > .chat-tree-row')];
+    for (const item of items) tops.set(item.dataset.rowId ?? '', item.getBoundingClientRect().top);
+    const pins = new Map(rows.map(({ node }) => [node.entry.id, ownPinned(node.entry)]));
+    const moved = [...pins].some(([id, pinned]) => previousPins.current.has(id) && previousPins.current.get(id) !== pinned);
+    if (moved && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for (const item of items) {
+        const before = previousTops.current.get(item.dataset.rowId ?? '');
+        const after = tops.get(item.dataset.rowId ?? '');
+        if (before === undefined || after === undefined || Math.abs(before - after) < 1) continue;
+        item.animate([{ transform: `translateY(${before - after}px)` }, { transform: 'none' }], {
+          duration: 220,
+          easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+        });
+      }
+    }
+    previousTops.current = tops;
+    previousPins.current = pins;
+  });
   const focus = (id: string) => {
     const item = [...(container.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
       .find(element => element.dataset.conversationId === id);
@@ -109,8 +140,14 @@ export function ConversationTree<T extends ConversationTreeEntry>({
         else if (node.parentId) focus(node.parentId);
       }
     }}>
-    {rows.map(({ node, depth, last }) => <div key={node.entry.id}
+    {rows.map(({ node, depth, last }, index) => <Fragment key={node.entry.id}>
+      {index > 0 && groupPinned(rows[index - 1].node) && !groupPinned(node)
+        ? <div className="chat-tree-pin-sep" role="separator" aria-label={tr('以上为置顶会话', 'Pinned conversations above')} />
+        : null}
+      <div
       className="chat-tree-row"
+      data-row-id={node.entry.id}
+      data-pinned={ownPinned(node.entry) ? '1' : undefined}
       data-has-children={node.children.length ? '1' : undefined}
       data-has-menu={onOpenMenu ? '1' : undefined}
       data-has-split={onOpenInSplit ? '1' : undefined}
@@ -126,9 +163,17 @@ export function ConversationTree<T extends ConversationTreeEntry>({
           'aria-selected': selectedId === node.entry.id,
           'aria-expanded': node.children.length ? !collapsed.has(node.entry.id) : undefined,
           tabIndex: tabStop === node.entry.id ? 0 : -1,
-          ...{ 'data-conversation-id': node.entry.id },
+          ...{
+            'data-conversation-id': node.entry.id,
+            'aria-description': ownPinned(node.entry) ? tr('已置顶', 'Pinned') : undefined,
+          },
         })}
       </div>
+      {ownPinned(node.entry) ? (
+        <span className="chat-row-pin" aria-hidden="true" title={tr('已置顶', 'Pinned')}>
+          <Icon name="pin" size={12} />
+        </span>
+      ) : null}
       {node.children.length || onOpenMenu || onOpenInSplit ? (
         <div className="chat-row-actions">
           {node.children.length ? <button type="button" className="chat-tree-toggle"
@@ -160,7 +205,8 @@ export function ConversationTree<T extends ConversationTreeEntry>({
           </button> : null}
         </div>
       ) : null}
-    </div>)}
+    </div>
+    </Fragment>)}
     {showFoldControl ? (
       <button
         ref={foldButtonRef}

@@ -100,6 +100,8 @@
 
 | 现象 | 原写法 | 修复 | 出处 |
 |---|---|---|---|
+| 侧栏打开前 DNS 失败却提示页面可能已加载（2026-12-17） | 地址栏把 `github` 当主机，解析异常丢失原因，已分发的 RPC 被归入 unknown | 手动关键词走搜索；导航前网络准备失败且清理完成时保留错误原因并标记拒绝，前端可重试。保留同源和内网限制，真正结果未知时不自动重放 | `docs/TASK_BROWSER_PANEL.md`、`tests/workbench-local-preview-browser.test.ts` |
+| 扩展撤权后只显示“已停止”（2026-12-14） | 只在管理日志记录撤权原因 | 将原因传递给被取消的轮次，保留已有正文。旧记录只按同一轮次和时间范围回查，不改历史，不自动重试 | `tests/extension-stop-ui.test.ts`、`tests/extension-turn-fixes.test.ts` |
 | 认证过期时只显示通用失败 | 压成 `SESSION_FAILED` | 按类别展示；旧数据在读取时补全（ER-2、ER-7） | `docs/ERROR_PRESENTATION_20261111.md` |
 | 前端靠错误码白名单判断是否执行过 | 错误码白名单 | 改用 `outcome` 字段（ER-1） | `docs/FRONTEND_CONTRACT_FIXES_20261025.md` |
 | 读取一个已失败的操作，被当成本次读取失败 | 见 [05](05-files-paths-tool-results.md) FS-5 | — | `docs/TOOL_RESULT_ERRORS_20261110.md` |

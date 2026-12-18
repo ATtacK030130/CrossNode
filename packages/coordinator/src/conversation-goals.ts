@@ -139,7 +139,7 @@ export class ConversationGoals {
     return Number.isFinite(endedAt) && Number.isFinite(lastAt) && lastAt > endedAt ? null : goal;
   }
   private last(conversationId: string): ConversationTurn | undefined {
-    return this.conversations.messages({ conversation_id: conversationId, limit: 1 }).at(-1);
+    return this.conversations.messages({ conversation_id: conversationId, limit: 1 }, { includeChanges: false }).at(-1);
   }
   private binding(chat: Conversation) {
     return hash(
@@ -263,6 +263,21 @@ export class ConversationGoals {
       )
       .get(turn);
   }
+  private activeBackgroundContinuations(conversationId: string): Row[] {
+    if (
+      !this.db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_background_continuations'",
+        )
+        .get()
+    )
+      return [];
+    return this.db
+      .prepare(
+        "SELECT * FROM conversation_background_continuations WHERE conversation_id=? AND state IN ('waiting','preparing') ORDER BY created_at DESC",
+      )
+      .all(conversationId);
+  }
   /** Only durable server-continuation links establish ownership. */
   private owner(turnId: string | null | undefined): Row | undefined {
     const seen = new Set<string>();
@@ -292,13 +307,9 @@ export class ConversationGoals {
   }
   private cancelOwned(goal: Row) {
     const chat = this.conversations.get(String(goal.conversation_id));
-    const latest = this.last(chat.id),
-      background = latest && this.backgroundContinuation(latest.id);
-    const ownsPendingBackground =
-      latest &&
-      this.owner(latest.id)?.id === goal.id &&
-      background &&
-      ['waiting', 'preparing'].includes(String(background.state));
+    const ownsPendingBackground = this.activeBackgroundContinuations(chat.id).some(
+      (row) => this.owner(String(row.source_session_id))?.id === goal.id,
+    );
     if (
       !chat.deleted &&
       ((chat.active_session_id && this.owner(chat.active_session_id)?.id === goal.id) ||
@@ -335,10 +346,9 @@ export class ConversationGoals {
         const receipts = last?.session?.grant_id
           ? this.ports.host(chat.project_id).store.approvalOutcomes(last.session.grant_id)
           : [];
-        const background = last && this.backgroundContinuation(last.id);
         const waiting =
           this.unsettled(receipts) ||
-          !!(background && ['waiting', 'preparing'].includes(String(background.state)));
+          this.activeBackgroundContinuations(chat.id).length > 0;
         this.db
           .prepare(
             `UPDATE conversation_goals SET status='active',reason=NULL,revision=revision+1,updated_at=?,binding_hash=?,
@@ -698,12 +708,16 @@ export class ConversationGoals {
       this.change(id, 'paused', 'conversation_changed');
       return;
     }
+    // Live Codex state is already mirrored by observeNativeState. Re-read the
+    // authoritative log at settlement/recovery, not every second during generation.
+    if (chat.active_session_id && last?.session?.provider === 'codex') return;
     const nativeState = row.engine === 'native' && owned ? this.nativeState(row, last) : undefined;
     if (chat.active_session_id) return;
     const host = this.ports.host(chat.project_id);
     if (host.closed || host.maintenance) return;
     if (chat.status === 'unknown') {
-      this.change(id, 'blocked', 'result_unknown');
+      this.change(id, 'blocked', chat.context_recovery?.reason === 'operation_outcome_unconfirmed'
+        ? 'unresolved_operations' : 'result_unknown');
       return;
     }
     let receiptContext = '';
@@ -741,6 +755,7 @@ export class ConversationGoals {
             this.change(id, 'blocked', 'background_resume_cancelled');
           return; // The background controller owns this successor, including its bounded failure state.
         }
+        if (this.activeBackgroundContinuations(chat.id).length > 0) return;
         const continuation = this.db
           .prepare(
             'SELECT state FROM conversation_approval_continuations WHERE source_session_id=?',

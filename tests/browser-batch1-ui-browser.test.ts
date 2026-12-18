@@ -146,6 +146,7 @@ test(
             source="local"
             initialState={(window as any).mockState}
             onOpenTerminal={() => { (window as any).terminalClicks++; }}
+            onOpenPublicTab={(url: string) => { (window as any).publicTab = url; }}
           />
         </div>
       );
@@ -192,6 +193,14 @@ test(
     await address.fill('https://typed-but-cancelled.example');
     await address.press('Escape');
     assert.equal(await address.inputValue(), 'https://docs.example/ime');
+
+    // Searching from a local preview must not navigate its same-origin page.
+    await address.fill('github 项目');
+    await address.press('Enter');
+    const opened = new URL(await page.evaluate(() => (window as any).publicTab));
+    assert.equal(opened.hostname, 'www.bing.com');
+    assert.equal(opened.searchParams.get('q'), 'github 项目');
+    assert.equal(await page.evaluate(() => (window as any).rpcs.filter((r: any) => r.method === 'task_browsers.input').length), 1);
 
     // A2: Stop button appears during slow navigate and executes out-of-band without waiting for input RPC
     await page.evaluate(() => { (window as any).holdNav = true; });
@@ -438,5 +447,15 @@ test(
     const opens = await page.evaluate(() => (window as any).streamOpens as string[]);
     assert.equal(opens.length, 2);
     assert.ok(opens.every((href) => href.includes('browser_id=stream-1')));
+
+    await address.fill('github');
+    await address.press('Enter');
+    // The local loading state appears before control acquisition and input dispatch.
+    await page.waitForFunction(() => (window as any).rpcs
+      .filter((r: any) => r.method === 'task_browsers.input' && r.params.input.type === 'navigate').length >= 2);
+    assert.deepEqual(await page.evaluate(() => (window as any).rpcs
+      .filter((r: any) => r.method === 'task_browsers.input' && r.params.input.type === 'navigate')
+      .map((r: any) => r.params.input.url)), ['https://stream.example/slow', 'https://www.bing.com/search?q=github']);
+    await stopBtn.click();
   },
 );

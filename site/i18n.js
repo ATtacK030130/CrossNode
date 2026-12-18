@@ -22,6 +22,34 @@ export const repo = 'https://github.com/ATtacK030130/CrossNode';
 export const download = repo + '/releases/latest';
 export const docs = () => repo + '/blob/main/' + t('docs/README.zh-CN.md', 'README.md');
 
+export const crossNodeDemo = () => ({
+  title: t('两台机器，一个项目', 'Two machines, one project'),
+  description: t(
+    'Agent 跑在哪台机器，和代码在哪台机器，从此无关。',
+    'Where an agent runs no longer decides where your code lives.',
+  ),
+  tour: t(
+    '交互示意：两台机器上的两个 Agent，一起做一页旅行手记',
+    'Interactive example: two agents on two machines build one travel journal',
+  ),
+});
+
+// One pair of nodes across the page: persimmon is this PC, plum is the SSH host.
+export const nodes = {
+  'win-local': { side: 'local', os: 'Windows' },
+  'linux-us': { side: 'remote', os: 'Ubuntu (SSH)' },
+};
+const homes = {
+  claude: 'linux-us',
+  codex: 'win-local',
+  dsh: 'linux-us',
+  antigravity: 'win-local',
+  minimax: 'linux-us',
+  grok: 'win-local',
+  zcode: 'win-local',
+};
+export const nodeOf = (id) => homes[id] ?? 'win-local';
+
 export const members = [
   {
     id: 'claude',
@@ -104,6 +132,13 @@ export function questions() {
       t(
         '在「节点」中添加 SSH 主机，核对主机指纹，再选择远端项目目录。可让本机的 Agent 操作远端项目，也可以在远端运行 Agent。',
         'Add an SSH host in Nodes, verify its fingerprint and select a remote project folder. You can work with a local agent or run the agent remotely.',
+      ),
+    ],
+    [
+      t('跨节点需要准备什么环境？', 'What do I need for cross-node work?'),
+      t(
+        '一台能用 SSH 登录的主机就够了。在「设置 → 节点」里填写连接信息、核对主机指纹，确认后 Crossnode 会自动初始化或复用远端组件 CNS，不用登录服务器手动安装。想让 Agent 直接跑在那台主机上，再为它登记一份档案即可。',
+        'An SSH host you can sign in to. Add it in Settings → Nodes and verify its fingerprint. Crossnode then sets up or reuses its remote component, CNS, so you never install anything by hand. To run an agent on that host, register a profile for it there.',
       ),
     ],
     [

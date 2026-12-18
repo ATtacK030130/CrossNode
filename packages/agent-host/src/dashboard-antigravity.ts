@@ -1,11 +1,16 @@
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
   DashboardSpeed,
   DashboardUpdate,
   DashboardUsageEntry,
 } from '../../contracts/src/dashboard.ts';
 import { performance } from 'node:perf_hooks';
 import { SpeedSamples } from './dashboard-speed-samples.ts';
+import {
+  AntigravityTranscriptBreakdownTracker,
+  TurnMessageAccumulator,
+} from './context-breakdown-parsers.ts';
 
 const object = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -146,6 +151,29 @@ const chunkText = (update: Record<string, any>): string => {
 
 const roundTokens = (value: number): number => Math.max(1, Math.round(value));
 
+const hasNonEmptyPayload = (value: unknown): boolean => {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (object(value)) return Object.keys(value).length > 0;
+  return true;
+};
+
+function breakdownMessageTokens(breakdown: DashboardContextBreakdown | undefined): number {
+  if (!breakdown) return 0;
+  const msgCat = breakdown.categories.find(c => c.id === 'messages');
+  return msgCat ? msgCat.tokens : 0;
+}
+
+function pickRicherBreakdown(
+  a: DashboardContextBreakdown | undefined,
+  b: DashboardContextBreakdown | undefined,
+): DashboardContextBreakdown | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return breakdownMessageTokens(a) >= breakdownMessageTokens(b) ? a : b;
+}
+
 /**
  * agy reports official output tokens once per prompt (PromptResponse.usage), not per model call.
  * During an active turn we estimate per-segment output from streamed thought/message chunks and
@@ -192,7 +220,18 @@ export class AntigravityDashboardCollector {
   private fallbackToolDuration = 0;
   private inTurn = false;
   private closed = false;
-  private lastContext?: string;
+  private logsDirResolver?: (sessionId: string) => string | undefined;
+  private transcriptTracker = new AntigravityTranscriptBreakdownTracker();
+  private messageAcc = new TurnMessageAccumulator();
+  private latestTranscriptBreakdown?: DashboardContextBreakdown;
+  private lastContext?: DashboardContext;
+  private lastContextKey?: string;
+  private lastBreakdownKey?: string;
+  private seenToolCallPayloadIds = new Set<string>();
+  private seenToolResultPayloadIds = new Set<string>();
+  private refreshInFlight = false;
+  private refreshPending = false;
+  private refreshGeneration = 0;
   private speedPhase?: DashboardSpeed['phase'];
   private lastStreamingPublishAt = -Infinity;
   private lastLivePublishMono = -Infinity;
@@ -355,7 +394,118 @@ export class AntigravityDashboardCollector {
     }
     this.samples.add(output, totalDuration, this.now());
   }
-  setSession(sessionId: string | undefined) { if (sessionId) this.sessionId = sessionId; }
+  setLogsDirResolver(resolver: ((sessionId: string) => string | undefined) | undefined) {
+    this.logsDirResolver = resolver;
+  }
+  observeUserPrompt(text: string, attachmentCount?: number) {
+    if (this.closed) return;
+    this.messageAcc.addUserText(text);
+    this.messageAcc.addAttachmentCount(attachmentCount ?? 0);
+  }
+  onCompacted() {
+    this.refreshGeneration++;
+    this.transcriptTracker.onCompacted();
+    this.messageAcc.reset();
+    this.latestTranscriptBreakdown = undefined;
+    this.lastBreakdownKey = undefined;
+    this.lastContextKey = undefined;
+    this.seenToolCallPayloadIds.clear();
+    this.seenToolResultPayloadIds.clear();
+  }
+  setSession(sessionId: string | undefined) {
+    if (!sessionId) return;
+    if (this.sessionId && this.sessionId !== sessionId) {
+      this.refreshGeneration++;
+      this.transcriptTracker.reset(sessionId);
+      this.messageAcc.reset();
+      this.latestTranscriptBreakdown = undefined;
+      this.lastContext = undefined;
+      this.lastContextKey = undefined;
+      this.lastBreakdownKey = undefined;
+      this.seenToolCallPayloadIds.clear();
+      this.seenToolResultPayloadIds.clear();
+    }
+    this.sessionId = sessionId;
+  }
+  private recordToolCallPayload(update: Record<string, any>, toolCallId: string | undefined) {
+    const payload = hasNonEmptyPayload(update.rawInput)
+      ? update.rawInput
+      : hasNonEmptyPayload(update.args)
+        ? update.args
+        : undefined;
+    if (payload === undefined) return;
+    if (toolCallId) {
+      if (this.seenToolCallPayloadIds.has(toolCallId)) return;
+      this.seenToolCallPayloadIds.add(toolCallId);
+    }
+    const name = typeof update.name === 'string' && update.name
+      ? update.name
+      : typeof update.title === 'string' && update.title
+        ? update.title
+        : '';
+    this.messageAcc.addToolCallPayload(name ? { name, input: payload } : payload);
+  }
+  private recordToolResultPayload(update: Record<string, any>, toolCallId: string | undefined) {
+    const output = hasNonEmptyPayload(update.rawOutput)
+      ? update.rawOutput
+      : hasNonEmptyPayload(update.content)
+        ? update.content
+        : undefined;
+    if (output === undefined) return;
+    if (toolCallId) {
+      if (this.seenToolResultPayloadIds.has(toolCallId)) return;
+      this.seenToolResultPayloadIds.add(toolCallId);
+    }
+    this.messageAcc.addToolResultPayload(output);
+  }
+  private scheduleTranscriptRefresh() {
+    if (this.closed || !this.logsDirResolver || !this.sessionId) return;
+    const sessionId = this.sessionId;
+    let logsDir: string | undefined;
+    try {
+      logsDir = this.logsDirResolver(sessionId);
+    } catch {
+      return;
+    }
+    if (!logsDir) return;
+    if (this.refreshInFlight) {
+      this.refreshPending = true;
+      return;
+    }
+    this.refreshInFlight = true;
+    const gen = this.refreshGeneration;
+    void this.transcriptTracker
+      .refresh(logsDir, sessionId)
+      .then((refreshed) => {
+        if (this.closed || this.sessionId !== sessionId || this.refreshGeneration !== gen) return;
+        if (refreshed) {
+          this.latestTranscriptBreakdown = refreshed;
+          const best = pickRicherBreakdown(this.latestTranscriptBreakdown, this.messageAcc.toBreakdown());
+          if (best && this.lastContext && this.lastContext.used_tokens !== null) {
+            const nextBreakdownKey = JSON.stringify(best);
+            if (nextBreakdownKey !== this.lastBreakdownKey) {
+              const nextContext: DashboardContext = {
+                ...this.lastContext,
+                breakdown: best,
+              };
+              this.lastBreakdownKey = nextBreakdownKey;
+              this.lastContextKey = JSON.stringify(nextContext);
+              this.publish({ context: nextContext });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        /* Context breakdown parsing must never fail a runtime turn. */
+      })
+      .finally(() => {
+        this.refreshInFlight = false;
+        if (this.refreshPending && !this.closed) {
+          this.refreshPending = false;
+          this.scheduleTranscriptRefresh();
+        }
+      });
+  }
   beginTurn(sessionId: string | undefined) {
     this.setSession(sessionId);
     const model = this.model();
@@ -370,6 +520,8 @@ export class AntigravityDashboardCollector {
     this.estimatedOutput = 0;
     this.activeTools.clear();
     this.seenToolTokens.clear();
+    this.seenToolCallPayloadIds.clear();
+    this.seenToolResultPayloadIds.clear();
     this.idleSinceMono = this.monotonicNow();
     this.fallbackToolDuration = 0;
     this.inTurn = true;
@@ -383,18 +535,31 @@ export class AntigravityDashboardCollector {
     if (this.closed || !object(update)) return;
     const kind = update.sessionUpdate;
     if (kind === 'usage_update') {
-      const context = antigravityContextSnapshot(update);
-      if (!context) return;
+      const baseContext = antigravityContextSnapshot(update);
+      if (!baseContext) return;
+      this.lastContext = baseContext;
+      const breakdown =
+        baseContext.used_tokens !== null
+          ? pickRicherBreakdown(this.latestTranscriptBreakdown, this.messageAcc.toBreakdown())
+          : undefined;
+      const context: DashboardContext = breakdown ? { ...baseContext, breakdown } : baseContext;
       const key = JSON.stringify(context);
-      if (key === this.lastContext) return;
-      this.lastContext = key;
-      this.publish({ context });
+      if (key !== this.lastContextKey) {
+        this.lastContextKey = key;
+        this.lastBreakdownKey = breakdown ? JSON.stringify(breakdown) : undefined;
+        this.publish({ context });
+      }
+      if (baseContext.used_tokens !== null) {
+        this.scheduleTranscriptRefresh();
+      }
       return;
     }
     if (!this.inTurn) return;
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
       const mono = this.monotonicNow();
-      const rawDelta = estimateAntigravityTextTokens(chunkText(update));
+      const text = chunkText(update);
+      if (text) this.messageAcc.addAssistantText(text);
+      const rawDelta = estimateAntigravityTextTokens(text);
       if (!this.activeSegment) {
         this.activeSegment = { startMono: mono, lastChunkMono: mono, chunkCount: 1, rawTokens: rawDelta };
       } else {
@@ -423,6 +588,10 @@ export class AntigravityDashboardCollector {
       const mono = this.monotonicNow();
       const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
       const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled';
+      this.recordToolCallPayload(update, toolCallId);
+      if (terminal) {
+        this.recordToolResultPayload(update, toolCallId);
+      }
       const wasToolsIdle = this.activeTools.size === 0;
       const toolRawDelta = this.measureToolCallDelta(update);
       let sampleUpdated = false;
@@ -466,6 +635,11 @@ export class AntigravityDashboardCollector {
     } else if (kind === 'tool_call_update') {
       const mono = this.monotonicNow();
       const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
+      const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled';
+      this.recordToolCallPayload(update, toolCallId);
+      if (terminal) {
+        this.recordToolResultPayload(update, toolCallId);
+      }
       const toolRawDelta = this.measureToolCallDelta(update);
       let sampleUpdated = false;
       if (toolRawDelta > 0) {
@@ -475,7 +649,7 @@ export class AntigravityDashboardCollector {
           sampleUpdated = this.foldIntoLatestSegment(toolRawDelta);
         }
       }
-      if (toolCallId && (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')) {
+      if (toolCallId && terminal) {
         this.activeTools.delete(toolCallId);
         if (this.activeTools.size === 0) this.idleSinceMono = mono;
       }
@@ -508,9 +682,7 @@ export class AntigravityDashboardCollector {
         },
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
-      return;
-    }
-    if (this.estimatedOutput > 0 && totalDuration > 0) {
+    } else if (this.estimatedOutput > 0 && totalDuration > 0) {
       if (!this.turnSegments.some(seg => seg.sampleAt !== undefined)) {
         this.samples.add(roundTokens(this.estimatedOutput), totalDuration, this.now());
       }
@@ -518,12 +690,13 @@ export class AntigravityDashboardCollector {
         speed: this.currentProgressSpeed(phase),
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
-      return;
+    } else {
+      this.publish({
+        speed: idle(phase),
+        ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
+      });
     }
-    this.publish({
-      speed: idle(phase),
-      ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
-    });
+    this.scheduleTranscriptRefresh();
   }
   finishTurn(result: unknown) {
     this.settleTurn(result, 'complete');

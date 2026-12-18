@@ -586,29 +586,54 @@ export async function dispatchProjectProcedure(
     }
     case 'questions.list': {
       const scopedGrants = p.conversation_id
-        ? backend.db.prepare(`SELECT COALESCE(t.grant_id,s.grant_id) grant_id FROM conversation_turns t
-            LEFT JOIN agent_sessions s ON s.id=t.id WHERE t.conversation_id=?`).all(p.conversation_id)
+        ? backend.db.prepare(`SELECT COALESCE(t.grant_id,s.grant_id) grant_id
+            FROM conversation_turns t LEFT JOIN agent_sessions s ON s.id=t.id
+            WHERE t.conversation_id=? OR t.conversation_id IN (SELECT id FROM conversations WHERE sidecar_of=?)
+            UNION ALL
+            SELECT active_grant_id FROM swarm_members WHERE conversation_id=? AND role='coordinator'`)
+            .all(p.conversation_id, p.include_calls ? p.conversation_id : null, p.conversation_id)
         : p.team_id ? backend.db.prepare('SELECT grant_id FROM team_jobs WHERE team_id=?').all(p.team_id) : undefined;
+      // These are candidates only (userInputs uses IN). userInputRecord checks the live
+      // session/grant binding for silent coordinator turns before the conversation filter.
       return host.store.userInputs(p.include_resolved, scopedGrants?.filter(row => row.grant_id).map(row => String(row.grant_id)))
         .map(entry => backend.userInputRecord(host, p.project_id, entry.operation, entry.request))
-        .filter(entry => (!p.conversation_id || entry.conversation_id === p.conversation_id) && (!p.team_id || entry.team_id === p.team_id));
+        .filter(
+          entry =>
+            (!p.conversation_id ||
+              entry.conversation_id === p.conversation_id ||
+              (p.include_calls && entry.host_conversation_id === p.conversation_id)) &&
+            (!p.team_id || entry.team_id === p.team_id),
+        );
     }
     case 'questions.answer': {
       try {
         const operation = host.store.localGet(p.question_id);
-        backend.assertConversationGrant(p.project_id, operation.grant_id);
+        backend.assertUserInputGrant(host, p.project_id, operation);
       } catch (error) { markRequestRejected(error); throw error; }
-      return backend.userInputRecord(host, p.project_id, host.answerUserInput(p.question_id, p.answers));
+      const record = backend.userInputRecord(host, p.project_id, host.answerUserInput(p.question_id, p.answers));
+      if (record.host_conversation_id && record.call_id) {
+        backend.conversationCalls.notifyCallUpdated(p.project_id, record.host_conversation_id, record.call_id);
+      }
+      return record;
     }
     case 'questions.respond': {
       try {
         const operation = host.store.localGet(p.question_id);
-        backend.assertConversationGrant(p.project_id,operation.grant_id);
+        backend.assertUserInputGrant(host, p.project_id, operation);
       } catch(error) { markRequestRejected(error); throw error; }
-      return backend.userInputRecord(host,p.project_id,await host.respondElicitation(p.question_id,p.response));
+      const record = backend.userInputRecord(host,p.project_id,await host.respondElicitation(p.question_id,p.response));
+      if (record.host_conversation_id && record.call_id) {
+        backend.conversationCalls.notifyCallUpdated(p.project_id, record.host_conversation_id, record.call_id);
+      }
+      return record;
     }
-    case 'questions.cancel':
-      return backend.userInputRecord(host, p.project_id, host.cancelUserInput(p.question_id));
+    case 'questions.cancel': {
+      const record = backend.userInputRecord(host, p.project_id, host.cancelUserInput(p.question_id));
+      if (record.host_conversation_id && record.call_id) {
+        backend.conversationCalls.notifyCallUpdated(p.project_id, record.host_conversation_id, record.call_id);
+      }
+      return record;
+    }
     case 'subagents.list':
       return backend.subagents.list(p);
     case 'subagents.get':
@@ -638,6 +663,7 @@ export async function dispatchProjectProcedure(
                 .get(approval.session_id)?.conversation_id as string | undefined) ?? null)
             : null,
           ...backend.approvalTeamContext(approval.session_id, p.project_id),
+          ...backend.approvalCallContext(approval.session_id),
           execution_node_id:
             approval.tool === 'agent_native_approval'
               ? String(
@@ -652,7 +678,12 @@ export async function dispatchProjectProcedure(
                 .get(approval.session_id)?.node_id ?? null)
             : null,
         };
-      }).filter((entry) => !p.conversation_id || entry.conversation_id === p.conversation_id);
+      }).filter(
+        (entry) =>
+          !p.conversation_id ||
+          entry.conversation_id === p.conversation_id ||
+          (p.include_calls && entry.host_conversation_id === p.conversation_id),
+      );
     case 'approvals.get': {
       const entry = control.approval(p.operation_id, p.reveal_content);
       const approval = {
@@ -672,6 +703,7 @@ export async function dispatchProjectProcedure(
               .get(approval.session_id)?.conversation_id as string | undefined) ?? null)
           : null,
         ...backend.approvalTeamContext(approval.session_id, p.project_id),
+        ...backend.approvalCallContext(approval.session_id),
         execution_node_id:
           approval.tool === 'agent_native_approval'
             ? String(
@@ -683,8 +715,16 @@ export async function dispatchProjectProcedure(
       };
     }
     case 'approvals.decide': {
-      if (p.approved) backend.assertConversationGrant(p.project_id, host.store.localGet(p.operation_id).grant_id);
+      const operation = host.store.localGet(p.operation_id);
+      if (p.approved) backend.assertConversationGrant(p.project_id, operation.grant_id);
       const result = await host.decideApproval(p.operation_id, p.approved, p.note);
+      const session = backend.db
+        .prepare('SELECT id FROM agent_sessions WHERE project_id=? AND grant_id=?')
+        .get(p.project_id, operation.grant_id);
+      const call = backend.approvalCallContext(session ? String(session.id) : null);
+      if (call.host_conversation_id && call.call_id) {
+        backend.conversationCalls.notifyCallUpdated(p.project_id, call.host_conversation_id, call.call_id);
+      }
       void backend.conversations.reconcileApprovals().catch(() => {});
       return result;
     }

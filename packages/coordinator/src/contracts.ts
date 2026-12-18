@@ -8,6 +8,7 @@ import { usageProcedures } from './usage-contracts.ts';
 import { trashProcedures } from './trash-contracts.ts';
 import { historyOwnerProcedures } from './history-search.ts';
 import { memoryOwnerProcedures } from './memory-store.ts';
+import { backgroundTaskProcedures } from './background-tasks.ts';
 import {
   LOCAL_FONT_FAMILY_MAX_CHARS,
   LOCAL_FONT_FAMILY_UNSAFE_RE,
@@ -88,6 +89,23 @@ const optionalFontFamilySchema = z
   .nullable()
   .optional();
 export const procedures = {
+  'mobile.status': z.object({}).strict(),
+  'mobile.configure': z.object({
+    mode: z.enum(['relay_http','relay_https','relay_reverse_proxy','local_only']),
+    node_id: z.string().trim(),
+    listen_port: z.number().int().min(1).max(65535),
+    prefix: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+    tls_cert_path: z.string().trim(),
+    tls_key_path: z.string().trim(),
+    public_host: z.string().trim(),
+  }).partial().strict(),
+  'mobile.enable': z.object({}).strict(),
+  'mobile.disable': z.object({}).strict(),
+  'mobile.pair.create': z.object({
+    name: z.string().trim().default(''), scope: z.enum(['operate','read_only']).default('operate'),
+  }).strict(),
+  'mobile.devices.list': z.object({}).strict(),
+  'mobile.devices.revoke': z.object({ id }).strict(),
   ...dashboardProcedures,
   ...usageProcedures,
   ...trashProcedures,
@@ -210,6 +228,23 @@ export const procedures = {
   'agent_profiles.probe': z.object({ id }).strict(),
   'agent_profiles.diagnose': z.object({ id }).strict(),
   'agent_profiles.account': z.object({ id, refresh: z.boolean().optional() }).strict(),
+  'agent_updates.inventory': z.object({ node_id: id.optional() }).strict(),
+  'agent_updates.check': z
+    .object({
+      installation_key: z.string().min(1).max(200).optional(),
+      node_id: id.optional(),
+      force: z.boolean().default(false),
+    })
+    .strict(),
+  'agent_updates.start': z
+    .object({
+      installation_keys: z.array(z.string().min(1).max(200)).min(1),
+      skip_busy: z.boolean().default(true),
+      reinstall: z.boolean().default(false),
+    })
+    .strict(),
+  'agent_updates.get': z.object({ id }).strict(),
+  'agent_updates.cancel': z.object({ id }).strict(),
   'system.capabilities': z.object({}).strict(),
   'projections.thread_shells': z
     .object({
@@ -577,8 +612,13 @@ export const procedures = {
     swarm: swarmGrantSchema.optional(),
   }),
   'grants.revoke': project.extend({ grant_id: id }),
-  'approvals.list': project.extend({ conversation_id: id.optional() }),
-  'questions.list': project.extend({ conversation_id: id.optional(), team_id: id.optional(), include_resolved: z.boolean().default(false) }),
+  'approvals.list': project.extend({ conversation_id: id.optional(), include_calls: z.boolean().default(false) }),
+  'questions.list': project.extend({
+    conversation_id: id.optional(),
+    team_id: id.optional(),
+    include_resolved: z.boolean().default(false),
+    include_calls: z.boolean().default(false),
+  }),
   'questions.answer': project.extend({ question_id: id, answers: userAnswersSchema }),
   'questions.respond': project.extend({ question_id: id, response: elicitationResponseSchema }),
   'questions.cancel': project.extend({ question_id: id }),
@@ -696,6 +736,7 @@ export const procedures = {
   }),
   ...historyOwnerProcedures,
   ...memoryOwnerProcedures,
+  ...backgroundTaskProcedures,
 } as const;
 export type Procedure = keyof typeof procedures;
 const publicProcedures = Object.entries(procedures).filter(

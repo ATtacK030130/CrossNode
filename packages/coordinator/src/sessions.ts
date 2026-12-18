@@ -34,8 +34,9 @@ import { normalizeAntigravityEvent } from '../../agent-host/src/antigravity-even
 import { normalizeMinimaxEvent } from '../../agent-host/src/minimax-events.ts';
 import { normalizeZcodeEvent } from '../../agent-host/src/zcode-events.ts';
 import { normalizeGrokEvent } from '../../agent-host/src/grok-events.ts';
+import { normalizePiEvent } from '../../agent-host/src/pi-events.ts';
 import { nativeTitleEvent } from '../../agent-host/src/native-title.ts';
-import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor,readGrokPromptAnchor,retainedRuntimeContext,runtimeContextReceiptSchema} from '../../agent-host/src/runtime-context-receipt.ts';
+import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor,readGrokPromptAnchor,readPiPromptAnchor,retainedRuntimeContext,runtimeContextReceiptSchema} from '../../agent-host/src/runtime-context-receipt.ts';
 import { normalizeCodexEvent } from '../../agent-host/src/codex.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../contracts/src/codex-native-goal.ts';
 import { sessionTimeoutSchema } from '../../agent-host/src/session-time-limit.ts';
@@ -65,6 +66,7 @@ import { SessionImageOutputs } from './session-image-output.ts';
 import type {AssistantOutputImage} from '../../contracts/src/assistant-output.ts';
 import {
   nativeSessionImage,
+  readSessionPreviews,
   sessionAttachmentContext,
   validateSessionAttachments,
 } from './session-attachments.ts';
@@ -98,7 +100,17 @@ import { conversationForkSourceAllowed, sessionForkAnchor } from './session-fork
 import { isOriginalBranchMaterialization } from './conversation-branches.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 import { compactReceiptSchema, compactReceiptDashboardUpdate } from '../../agent-host/src/compact-receipt.ts';
+import { estimateTokensForText } from './context-breakdown.ts';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+export interface RecordedTurnContextHints {
+  memory_injected: boolean;
+  memory_tokens: number;
+  extensions_prompt_tokens: number;
+  preamble_tokens: number;
+  attachment_tokens: number;
+  permission_mode: string;
+}
 
 const compactJobSchema = z.object({
   session_id:id,node_id:id,node_runtime_hash:z.string().regex(/^sha256:[a-f0-9]{64}$/),
@@ -316,6 +328,7 @@ interface Live {
   responseEnded: boolean;
   queueAbort: AbortController;
   cancelled: boolean;
+  authorizationError?: ReturnType<typeof publicError>;
   stop?: () => void;
   done: Promise<void>;
   resolve: () => void;
@@ -395,6 +408,8 @@ export class Sessions {
     conversation:string; receivedAt:number; started:number; ready:number; admitted:number;
   }>();
   private readonly eventListeners = new Map<string, Set<() => void>>();
+  private selectSessionFullStmt?: StatementSync;
+  private selectSessionChangesStmt?: StatementSync;
   /** Wake live readers only after the event and conversation projection are durable. */
   subscribe(id: string, listener: () => void): () => void {
     let listeners = this.eventListeners.get(id);
@@ -440,7 +455,21 @@ export class Sessions {
   private recoveredActivities = new Map<string, NativeActivityState>();
   private recoveredImages=new Map<string,{record:string;host:Pick<Host,'config'>;root:string;receiver:SessionImageOutputs;signal:AbortSignal}>();
   private recoveredSlots = new Map<string, () => void>();
+  private turnContextHints = new Map<string, RecordedTurnContextHints>();
   private insertEventStmt?: StatementSync;
+
+  turnContextHintsForSession(sessionId: string): RecordedTurnContextHints | undefined {
+    return this.turnContextHints.get(sessionId);
+  }
+
+  private recordTurnContextHints(sessionId: string, hints: RecordedTurnContextHints) {
+    this.turnContextHints.delete(sessionId);
+    this.turnContextHints.set(sessionId, hints);
+    if (this.turnContextHints.size > 256) {
+      const oldest = this.turnContextHints.keys().next().value;
+      if (oldest !== undefined) this.turnContextHints.delete(oldest);
+    }
+  }
   private releaseRecoveredSlot(sessionId: string) {
     const release = this.recoveredSlots.get(sessionId);
     if (!release) return;
@@ -453,7 +482,9 @@ export class Sessions {
     this.db = db;
     this.nodes = nodes;
     this.conversationRuntimes = new ConversationRuntimes(nodes);
+    this.conversationRuntimes.collectOutput = (id, bytes, consume) => this.collectOutput(id, bytes, consume);
     this.conversationRuntimes.onDashboard = (id, value) => {
+      if (this.localOutput) this.commitOutput(this.localOutput);
       try {
         this.onDashboard?.(id, value);
       } catch {
@@ -607,6 +638,58 @@ export class Sessions {
           message: 'Coordinator restarted. No automatic model replay was attempted.',
         },
       });
+    }
+    db.prepare(
+      `UPDATE session_durable_turns
+       SET state='interrupted', updated_at=?
+       WHERE state IN ('pending','cancel_requested')
+         AND EXISTS (
+           SELECT 1 FROM agent_sessions s
+           WHERE s.id = session_durable_turns.session_id
+             AND s.status NOT IN ('accepted','preparing','running','cancelling')
+         )`,
+    ).run(new Date().toISOString());
+    db.prepare(
+      `UPDATE session_compact_jobs
+       SET state = COALESCE(
+         (SELECT CASE s.status
+            WHEN 'succeeded' THEN 'settled'
+            WHEN 'cancelled' THEN 'cancelled'
+            WHEN 'failed' THEN 'failed'
+            ELSE NULL
+          END
+          FROM agent_sessions s
+          WHERE s.id = session_compact_jobs.session_id),
+         'unknown'
+       )
+       WHERE state = 'pending'
+         AND (
+           NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.id = session_compact_jobs.session_id)
+           OR EXISTS (
+             SELECT 1 FROM agent_sessions s
+             WHERE s.id = session_compact_jobs.session_id
+               AND s.status IN ('succeeded', 'failed', 'cancelled')
+           )
+         )`,
+    ).run();
+    for (const row of db
+      .prepare(
+        `SELECT j.session_id, s.result_json
+         FROM session_compact_jobs j
+         JOIN agent_sessions s ON s.id = j.session_id
+         WHERE j.state = 'pending' AND s.status = 'unknown' AND s.result_json IS NOT NULL`,
+      )
+      .all() as Array<{ session_id: unknown; result_json: unknown }>) {
+      try {
+        const parsed = JSON.parse(String(row.result_json)) as { interrupted_by_restart?: unknown } | null;
+        if (parsed && classifySessionInterruption(parsed, parsed.interrupted_by_restart === true) === 'unclassified') {
+          db.prepare("UPDATE session_compact_jobs SET state='unknown' WHERE session_id=? AND state='pending'").run(
+            String(row.session_id),
+          );
+        }
+      } catch {
+        /* Keep unparseable evidence conservative. */
+      }
     }
     nodes.onDisconnect = (nodeId) => {
       const preserveDurableCompacts=!this.nodes.poolStatus(nodeId).manually_stopped;
@@ -1005,6 +1088,10 @@ export class Sessions {
     if (connection?.connected === false) return activityHint('recovering_runtime', 'lifecycle');
     if (connection?.synchronized === false) return activityHint('syncing_runtime', 'lifecycle');
   }
+  connectionPhase(sessionId: string): 'recovering_runtime' | 'syncing_runtime' | null {
+    const phase = this.durableConnectionActivity(sessionId)?.phase;
+    return phase === 'recovering_runtime' || phase === 'syncing_runtime' ? phase : null;
+  }
   private persistedActivity(sessionId: string): SessionActivity | undefined {
     const row = this.db.prepare("SELECT payload_json,created_at FROM session_events WHERE session_id=? AND kind='session.activity' ORDER BY seq DESC LIMIT 1").get(sessionId);
     if (!row) return;
@@ -1147,7 +1234,7 @@ export class Sessions {
 
   private recordLateNativeTitle(sessionId: string, payload: { title: string; native_session_id: string; native_title_source?: 'provider' }): void {
     const row = this.db.prepare('SELECT provider,native_session_id FROM agent_sessions WHERE id=?').get(sessionId);
-    if (!row || (row.provider !== 'antigravity' && row.provider !== 'codex' && row.provider !== 'minimax' && row.provider !== 'zcode' && row.provider !== 'grok') || !row.native_session_id || row.native_session_id !== payload.native_session_id) return;
+    if (!row || (row.provider !== 'antigravity' && row.provider !== 'codex' && row.provider !== 'minimax' && row.provider !== 'zcode' && row.provider !== 'grok' && row.provider !== 'pi') || !row.native_session_id || row.native_session_id !== payload.native_session_id) return;
     const event = nativeTitleEvent(payload.title, payload.native_session_id, payload.native_title_source ?? 'provider');
     if (!event) return;
     this.event(sessionId, 'title', event);
@@ -1256,15 +1343,15 @@ export class Sessions {
           if(accepted&&'turn_id'in accepted&&(native.params?.threadId!==accepted.native_session_id||native.params?.turn?.id!==accepted.turn_id))
             fail('NATIVE_SESSION_MISMATCH','The recovered Codex result belongs to another accepted turn.');
         }
-        const anchor=row.provider==='claude'?readClaudePromptAnchor(native):row.provider==='codex'?readCodexPromptAnchor(native):row.provider==='antigravity'?readAntigravityPromptAnchor(native):row.provider==='minimax'?readMinimaxPromptAnchor(native):row.provider==='zcode'?readZcodePromptAnchor(native):row.provider==='grok'?readGrokPromptAnchor(native):undefined;
-        const retained=['claude','codex','antigravity','minimax','zcode','grok'].includes(String(row.provider))?retainedRuntimeContext(native,row.provider as 'claude'|'codex'|'antigravity'|'minimax'|'zcode'|'grok'):undefined;
+        const anchor=row.provider==='claude'?readClaudePromptAnchor(native):row.provider==='codex'?readCodexPromptAnchor(native):row.provider==='antigravity'?readAntigravityPromptAnchor(native):row.provider==='minimax'?readMinimaxPromptAnchor(native):row.provider==='zcode'?readZcodePromptAnchor(native):row.provider==='grok'?readGrokPromptAnchor(native):row.provider==='pi'?readPiPromptAnchor(native):undefined;
+        const retained=['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(String(row.provider))?retainedRuntimeContext(native,row.provider as 'claude'|'codex'|'antigravity'|'minimax'|'zcode'|'grok'|'pi'):undefined;
         if(retained&&(retained.command_id!==record.session_id||retained.lease_sha256!==record.lease_sha256))
           fail('NATIVE_SESSION_MISMATCH','The retained native context belongs to another runtime.');
         const context=anchor??retained;
         if(context&&record.expected_prompt_sha256&&context.prompt_sha256!==record.expected_prompt_sha256)
           fail('NATIVE_SESSION_MISMATCH','The native context anchor belongs to another input.');
         const event=context?{kind:'session.context_confirmed',native_session_id:context.native_session_id}:
-          row.provider==='codex'?this.codexSessionEvent(JSON.parse(String(row.request_json)),native):row.provider==='dsh'?normalizeDshEvent(native):row.provider==='antigravity'?normalizeAntigravityEvent(native):row.provider==='minimax'?normalizeMinimaxEvent(native):row.provider==='zcode'?normalizeZcodeEvent(native):row.provider==='grok'?normalizeGrokEvent(native):this.normalizeOwnedClaudeEvent(record.session_id,native);
+          row.provider==='codex'?this.codexSessionEvent(JSON.parse(String(row.request_json)),native):row.provider==='dsh'?normalizeDshEvent(native):row.provider==='antigravity'?normalizeAntigravityEvent(native):row.provider==='minimax'?normalizeMinimaxEvent(native):row.provider==='zcode'?normalizeZcodeEvent(native):row.provider==='grok'?normalizeGrokEvent(native):row.provider==='pi'?normalizePiEvent(native):this.normalizeOwnedClaudeEvent(record.session_id,native);
         if(event.kind!=='title'&&'native_session_id'in event&&event.native_session_id){
           if((record.native_session_id&&record.native_session_id!==event.native_session_id)||
              (row.native_session_id&&row.native_session_id!==event.native_session_id))fail('NATIVE_SESSION_MISMATCH','Durable runtime returned another native context.');
@@ -1279,7 +1366,7 @@ export class Sessions {
           if(!last||!sameActivity(last,projected))this.event(record.session_id,'session.activity',{...projected,updated_at:new Date().toISOString()});
         }
       }else if(frame.type==='crossnode.runtime.native_title'){
-        if((row.provider==='antigravity'||row.provider==='codex'||row.provider==='minimax'||row.provider==='zcode'||row.provider==='grok')&&typeof frame.native_session_id==='string'&&typeof frame.title==='string'&&
+        if((row.provider==='antigravity'||row.provider==='codex'||row.provider==='minimax'||row.provider==='zcode'||row.provider==='grok'||row.provider==='pi')&&typeof frame.native_session_id==='string'&&typeof frame.title==='string'&&
            (!row.native_session_id||row.native_session_id===frame.native_session_id)){
           const title=nativeTitleEvent(frame.title,frame.native_session_id,'provider');
           if(title)this.event(record.session_id,'title',title);
@@ -1334,7 +1421,7 @@ export class Sessions {
     const request=JSON.parse(String(row.request_json));
     const prior=request.resume_from?this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(request.resume_from)?.native_session_id:undefined;
     const source=request.fork_from?this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(request.fork_from.session_id)?.native_session_id:undefined;
-    if(!['claude','codex','antigravity','minimax','zcode','grok'].includes(String(row.provider))||('provider'in receipt?receipt.provider:'claude')!==row.provider||receipt.command_id!==record.session_id||receipt.lease_sha256!==record.lease_sha256||
+    if(!['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(String(row.provider))||('provider'in receipt?receipt.provider:'claude')!==row.provider||receipt.command_id!==record.session_id||receipt.lease_sha256!==record.lease_sha256||
         receipt.prompt_sha256!==record.expected_prompt_sha256||
         row.native_session_id&&row.native_session_id!==receipt.native_session_id||
         record.native_session_id&&record.native_session_id!==receipt.native_session_id||
@@ -1390,7 +1477,20 @@ export class Sessions {
    * existing recovery policy still checks effects before allowing continuation. */
   markDurableRuntimeInterrupted(recordInput:unknown,stoppedReason:string):void {
     if(stoppedReason!=='OWNED_RUNTIME_STOPPED')fail('RUNTIME_RECOVERY_PENDING','The saved runtime stop is not confirmed.');
+    this.interruptDurableTurn(recordInput, stoppedReason, true);
+  }
+
+  /** Stop reconnecting to a missing target without claiming process termination.
+   * A later explicit continuation still has to verify ownership and effects. */
+  markDurableObservationLost(recordInput:unknown,reason:string):void {
+    if (!['RUNNER_MISSING','ENOENT','NOT_FOUND','RUNTIME_TERMINATED'].includes(reason))
+      fail('RUNTIME_RECOVERY_PENDING','The saved runtime may still be reachable.');
+    this.interruptDurableTurn(recordInput, reason, false);
+  }
+
+  private interruptDurableTurn(recordInput:unknown,reason:string,confirmed:boolean):void {
     const record=durableTurnSchema.parse(recordInput);
+    if (this.live.has(record.session_id)) fail('BUSY','A live session owns this runtime.');
     const stored=this.db.prepare('SELECT * FROM session_durable_turns WHERE session_id=?').get(record.session_id);
     if(!stored||stored.record_json!==canonical(record)||stored.state!=='pending')
       fail('SESSION_NOT_RECOVERABLE','This saved runtime is no longer pending.');
@@ -1402,16 +1502,21 @@ export class Sessions {
     try{
       const original=facts.row.result_json?JSON.parse(String(facts.row.result_json)):null;
       this.finish(record.session_id,'unknown',{
-        error:{code:'RUNTIME_TRANSPORT_LOST',message:'The owned Agent stopped before a complete turn result was confirmed. Its original context is preserved.'},
-        interrupted_by_restart:Number(stored.detached_by_restart)===1,runtime_stop_confirmed:true,stopped_reason:stoppedReason,
+        error:{code:'RUNTIME_TRANSPORT_LOST',message:confirmed
+          ? 'The owned Agent stopped before a complete turn result was confirmed. Its original context is preserved.'
+          : 'The saved runtime is unavailable. Check the original node before continuing. The turn outcome is unknown.'},
+        interrupted_by_restart:Number(stored.detached_by_restart)===1,runtime_stop_confirmed:confirmed,
+        ...(confirmed ? {stopped_reason:reason} : {observation_failure:reason}),
         model_completion_confirmed:false,replay_previous_prompt:false,tool_authorization_restored:false,
-        durable_recovery:{version:1,source:'owned_runtime_journal',original_result:original,worker_stop_confirmed:true},
+        durable_recovery:{version:1,source:'owned_runtime_journal',original_result:original,worker_stop_confirmed:confirmed},
       });
       this.db.prepare("UPDATE session_durable_turns SET state='interrupted',binding_json=?,updated_at=? WHERE session_id=?")
         .run(facts.binding,new Date().toISOString(),record.session_id);
       this.db.exec('RELEASE durable_interruption');
     }catch(error){this.db.exec('ROLLBACK TO durable_interruption');this.db.exec('RELEASE durable_interruption');throw error;}
     finally{this.durableNotifications=undefined;}
+    this.recoveredActivities.delete(record.session_id);
+    this.durableConnections.delete(record.session_id);
     this.releaseRecoveredSlot(record.session_id);
     for(const notice of notifications)for(const listener of this.eventListeners.get(notice.id)??[])try{listener();}catch{/* Incomplete task evidence and projections are already committed. */}
   }
@@ -1477,9 +1582,12 @@ export class Sessions {
     return record;
   }
   pendingCompactJobs(nodeId?:string):SessionCompactJob[] {
-    const rows=nodeId?this.db.prepare("SELECT j.* FROM session_compact_jobs j JOIN agent_sessions s ON s.id=j.session_id WHERE j.state='pending' AND s.status NOT IN ('succeeded','cancelled') AND j.node_id=? ORDER BY j.created_at").all(nodeId)
-      :this.db.prepare("SELECT j.* FROM session_compact_jobs j JOIN agent_sessions s ON s.id=j.session_id WHERE j.state='pending' AND s.status NOT IN ('succeeded','cancelled') ORDER BY j.created_at").all();
+    const rows=nodeId?this.db.prepare("SELECT j.* FROM session_compact_jobs j JOIN agent_sessions s ON s.id=j.session_id WHERE j.state='pending' AND s.status IN ('accepted','preparing','running','unknown') AND j.node_id=? ORDER BY j.created_at").all(nodeId)
+      :this.db.prepare("SELECT j.* FROM session_compact_jobs j JOIN agent_sessions s ON s.id=j.session_id WHERE j.state='pending' AND s.status IN ('accepted','preparing','running','unknown') ORDER BY j.created_at").all();
     return rows.map(row=>compactJobSchema.parse(Object.fromEntries(Object.keys(compactJobSchema.shape).map(key=>[key,row[key]]))));
+  }
+  settleCompactJobObservation(sessionId:string,state:'failed'|'cancelled'|'unknown'):void {
+    this.db.prepare("UPDATE session_compact_jobs SET state=? WHERE session_id=? AND state='pending'").run(state,sessionId);
   }
   reconcileCompactJobReceipt(sessionId:string,input:unknown,expectedLeaseSha256:string):{
     state:'reconciled'|'already_reconciled'|'blocked';reason?:string;
@@ -1641,12 +1749,17 @@ export class Sessions {
     if (!this.db.prepare('SELECT 1 FROM agent_sessions WHERE id=?').get(id))
       fail('NOT_FOUND', 'Session not found.');
   }
-  get(id: string) {
-    const row = this.db
-      .prepare(
-        'SELECT id,project_id,node_id,grant_id,provider,status,native_session_id,result_json,created_at,updated_at,node_snapshot_json,agent_profile_json,extension_snapshot_json,extension_changes_json,request_json,last_activity_at FROM agent_sessions WHERE id=?',
-      )
-      .get(id);
+  get(id: string, options?: { extensionView?: 'full' | 'changes' }) {
+    const extensionView = options?.extensionView ?? 'full';
+    const row = (
+      extensionView === 'changes'
+        ? (this.selectSessionChangesStmt ??= this.db.prepare(
+            "SELECT id,project_id,node_id,grant_id,provider,status,native_session_id,result_json,created_at,updated_at,node_snapshot_json,agent_profile_json,CASE WHEN extension_snapshot_json IS NOT NULL AND extension_snapshot_json <> '' THEN 1 ELSE 0 END AS has_extension_snapshot,extension_changes_json,request_json,last_activity_at FROM agent_sessions WHERE id=?",
+          ))
+        : (this.selectSessionFullStmt ??= this.db.prepare(
+            'SELECT id,project_id,node_id,grant_id,provider,status,native_session_id,result_json,created_at,updated_at,node_snapshot_json,agent_profile_json,extension_snapshot_json,extension_changes_json,request_json,last_activity_at FROM agent_sessions WHERE id=?',
+          ))
+    ).get(id);
     if (!row) fail('NOT_FOUND', 'Session not found.');
     const request = JSON.parse(String(row.request_json)) as Partial<SessionInput>;
     const live = this.live.get(id);
@@ -1709,14 +1822,22 @@ export class Sessions {
         ? (JSON.parse(String(row.agent_profile_json)) as AgentRuntimeSnapshot)
         : null,
       extensions:
-        row.extension_snapshot_json && this.extensions
-          ? this.extensions.summary(
-              this.extensions.registry.readSnapshot(String(row.extension_snapshot_json)),
-              row.extension_changes_json
-                ? (JSON.parse(String(row.extension_changes_json)) as ExtensionChanges)
-                : null,
-            )
-          : null,
+        extensionView === 'changes'
+          ? row.has_extension_snapshot && this.extensions
+            ? this.extensions.changesOnlySummary(
+                row.extension_changes_json
+                  ? (JSON.parse(String(row.extension_changes_json)) as ExtensionChanges)
+                  : null,
+              )
+            : null
+          : row.extension_snapshot_json && this.extensions
+            ? this.extensions.summary(
+                this.extensions.registry.readSnapshot(String(row.extension_snapshot_json)),
+                row.extension_changes_json
+                  ? (JSON.parse(String(row.extension_changes_json)) as ExtensionChanges)
+                  : null,
+              )
+            : null,
       attachments: request.attachments ?? [],
       status,
       scheduling: this.schedulingView(id),
@@ -1830,7 +1951,7 @@ export class Sessions {
    * this does not establish that compaction or any model work completed.
    */
   private interruptedCompactParent(row: Record<string, unknown>) {
-    if (row.native_session_id || !['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(String(row.provider))) return null;
+    if (row.native_session_id || !['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(String(row.provider))) return null;
     try {
       const request = JSON.parse(String(row.request_json));
       if (request.control !== 'compact' || typeof request.resume_from !== 'string' || request.fork_from)
@@ -1994,10 +2115,64 @@ export class Sessions {
     });
     return this.get(id);
   }
-  private event(id: string, kind: string, payload: unknown) {
+  // Only coalesce consecutive deltas already in this synchronous pipe read. A
+  // single frame is still delivered immediately. No timer, pending async work,
+  // or transaction around provider callbacks or the remote journal cursor.
+  private localOutput?: {
+    id: string;
+    entries: Array<{ kind: string; payload: unknown; created: string }>;
+  };
+  private collectOutput(id: string, bytes: Buffer, consume: () => void) {
+    const first = bytes.indexOf(10);
+    if (this.localOutput || this.durableNotifications || this.db.isTransaction ||
+        first < 0 || bytes.indexOf(10, first + 1) < 0) return consume();
+    this.localOutput = { id, entries: [] };
+    try {
+      consume();
+    } finally {
+      const batch = this.localOutput;
+      this.localOutput = undefined;
+      this.commitOutput(batch);
+    }
+  }
+  private commitOutput(batch: NonNullable<Sessions['localOutput']>) {
+    const { id, entries } = batch;
+    if (!entries.length) return;
+    batch.entries = [];
+    if (entries.length === 1) {
+      const entry = entries[0]!;
+      this.appendEvent(id, entry.kind, entry.payload, entry.created);
+      this.notifyEvent(id, entry.kind, entry.payload);
+      return;
+    }
+    this.db.exec('SAVEPOINT stream_output');
+    try {
+      for (const entry of entries) this.appendEvent(id, entry.kind, entry.payload, entry.created);
+      this.db.exec('RELEASE stream_output');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK TO stream_output; RELEASE stream_output');
+      throw error;
+    }
+    // In-memory projections must never run against rolled-back events. Readers
+    // wake once the entire committed sequence has been projected, in order.
+    for (const entry of entries) this.onEvent?.(id, entry.kind, entry.payload);
+    for (const listener of this.eventListeners.get(id) ?? []) listener();
+  }
+  private appendEvent(id: string, kind: string, payload: unknown, created: string) {
     (this.insertEventStmt ??= this.db.prepare(
       'INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,?,?,?)',
-    )).run(id, kind, JSON.stringify(payload), new Date().toISOString());
+    )).run(id, kind, JSON.stringify(payload), created);
+  }
+  private event(id: string, kind: string, payload: unknown) {
+    if (this.localOutput) {
+      if (id === this.localOutput.id &&
+          (kind === 'message.delta' || kind === 'reasoning.delta' || kind === 'stream.event')) {
+        this.localOutput.entries.push({ kind, payload, created: new Date().toISOString() });
+        return;
+      }
+      this.commitOutput(this.localOutput);
+    }
+    this.appendEvent(id, kind, payload, new Date().toISOString());
     if(this.durableNotifications){
       // Conversation/subagent projections share the journal cursor transaction.
       // Only external readers are awakened after the output and cursor commit.
@@ -2108,6 +2283,13 @@ export class Sessions {
         runtime_stop_confirmed:false,replay_previous_prompt:false};
     }
     const state = this.live.get(id);
+    if (state?.authorizationError && (status === 'failed' || status === 'cancelled')) {
+      result = {
+        ...(result && typeof result === 'object' ? result : {}),
+        error: state.authorizationError,
+        stop_reason: state.stop_reason,
+      };
+    }
     if (state) {
       state.status = status;
       this.refreshActivity(id, state);
@@ -2118,7 +2300,15 @@ export class Sessions {
     this.db
       .prepare('UPDATE agent_sessions SET status=?,result_json=?,updated_at=? WHERE id=?')
       .run(status, JSON.stringify(result), new Date().toISOString(), id);
-    if(['succeeded','failed','cancelled'].includes(status))this.db.prepare("UPDATE session_durable_turns SET state='settled',updated_at=? WHERE session_id=?").run(new Date().toISOString(),id);
+    if(['succeeded','failed','cancelled'].includes(status)){
+      this.db.prepare("UPDATE session_durable_turns SET state='settled',updated_at=? WHERE session_id=?").run(new Date().toISOString(),id);
+      this.db.prepare("UPDATE session_compact_jobs SET state=? WHERE session_id=? AND state='pending'").run(status==='succeeded'?'settled':status,id);
+    }else if(status==='unknown'){
+      this.db.prepare("UPDATE session_durable_turns SET state='interrupted',updated_at=? WHERE session_id=? AND state IN ('pending','cancel_requested')").run(new Date().toISOString(),id);
+      const original=result&&typeof result==='object'&&!Array.isArray(result)?(result as {interrupted_by_restart?:unknown}):null;
+      if(original&&classifySessionInterruption(original,original.interrupted_by_restart===true)==='unclassified')
+        this.db.prepare("UPDATE session_compact_jobs SET state='unknown' WHERE session_id=? AND state='pending'").run(id);
+    }
     this.event(id, 'session.' + status, result);
     if(['succeeded','failed','cancelled'].includes(status)&&!this.durableNotifications){
       this.recoveredActivities.delete(id);this.durableConnections.delete(id);
@@ -2227,6 +2417,8 @@ export class Sessions {
       fail('NATIVE_FORK_UNSUPPORTED', 'MiniMax 暂不支持原生会话分支。');
     if (source.provider === 'zcode')
       fail('NATIVE_FORK_UNSUPPORTED', 'ZCode 暂不支持原生会话分支。');
+    if (source.provider === 'pi')
+      fail('NATIVE_FORK_UNSUPPORTED', 'Pi 暂不支持原生会话分支。');
     if ((source.provider === 'antigravity' || source.provider === 'grok') && boundary !== 'after')
       fail(
         'CONVERSATION_FORK_UNAVAILABLE',
@@ -2262,7 +2454,7 @@ export class Sessions {
     const anchor = sessionForkAnchor(
       this.db,
       sessionId,
-      source.provider as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok',
+      source.provider as 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi',
       source.native_session_id,
       prompt,
       boundary,
@@ -2389,7 +2581,7 @@ export class Sessions {
       });
     } else {
       args = requested;
-      if (args.provider === 'dsh' || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok')
+      if (args.provider === 'dsh' || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok' || args.provider === 'pi')
         fail('INVALID_CONFIG', 'This Agent requires a controlled Agent profile.');
     }
     if (requestThreadTitle && args.provider === 'codex') args.request_thread_title = true;
@@ -2411,7 +2603,9 @@ export class Sessions {
                   ? config.remote_zcode
                   : args.provider === 'grok'
                     ? config.remote_grok
-                    : undefined)
+                    : args.provider === 'pi'
+                      ? config.remote_pi
+                      : undefined)
       )
         fail('INVALID_CONFIG', 'This node has no executable configured for the selected Agent.');
     }
@@ -2427,7 +2621,7 @@ export class Sessions {
         fail('QUEUE_FULL', 'Agent execution queue is full.');
     }
     if (this.externalRuntimeBusy(args.node_id, args.provider))
-      fail('BUSY', 'An Agent connection test is using this runtime.');
+      fail('BUSY', 'An Agent connection test or CLI update is using this runtime.');
     if (host.config.workspace.id !== args.project_id)
       fail('SCOPE_DENIED', 'Workspace binding mismatch.');
     if (host.closed || host.maintenance) fail('BUSY', 'Project is closed or being backed up.');
@@ -2881,7 +3075,8 @@ export class Sessions {
             fail('GRANT_REVOKED', 'Queued session authorization ended.');
           host.assertSessionAuthority(args.grant_id, args.id);
         } catch (error) {
-          state.stop_reason = publicError(error).code.toLowerCase();
+          // A deliberate stop already revoked this grant. Keep its original cause.
+          state.stop_reason ??= publicError(error).code.toLowerCase();
           state.queueAbort.abort();
         }
       }, 1000);
@@ -3034,7 +3229,7 @@ export class Sessions {
       clearInterval(queueMonitor);
       queueMonitor = undefined;
       if (this.externalRuntimeBusy(args.node_id, args.provider))
-        fail('BUSY', 'An Agent connection test acquired this runtime.');
+        fail('BUSY', 'An Agent connection test or CLI update acquired this runtime.');
       if (agentProfile?.provider === 'dsh' && agentProfile.runtime.native_config?.kind === 'dsh') {
         await this.prepareResumeCompatibility(args, state, agentProfile);
         if (
@@ -3265,7 +3460,7 @@ export class Sessions {
     const tick = () => {
       if (state.cancelled || state.stop_reason || host.closed) return;
       try {
-        if (extensionSnapshot) this.extensions!.registry.validateSnapshot(extensionSnapshot);
+        if (extensionSnapshot) this.extensions!.registry.validateTurnSnapshot(extensionSnapshot);
         if (!state.durableCompactDisconnected) host.assertSessionAuthority(args.grant_id, args.id);
         const sequence = Number(
           host.store.db
@@ -3315,17 +3510,18 @@ export class Sessions {
           });
         }
       } catch (error) {
-        state.stop_reason = publicError(error).code.toLowerCase();
+        state.authorizationError = publicError(error);
+        state.stop_reason = state.authorizationError.code.toLowerCase();
         void this.extensions?.closeSession(args.id);
         host.store.revoke(args.grant_id, 'authorization_invalid');
         this.event(args.id, 'session.authorization_stopped', {
-          error: publicError(error),
+          error: state.authorizationError,
           stop_reason: state.stop_reason,
         });
         state.stop?.();
       }
     };
-    const collect = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+    const consumeChunk = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
       activity();
       if (stream === 'stderr') {
         stderr = (stderr + chunk.toString('utf8')).slice(0, 65536);
@@ -3349,6 +3545,7 @@ export class Sessions {
           continue;
         }
         if (native.method === 'crossnode/dashboard') {
+          if (this.localOutput) this.commitOutput(this.localOutput);
           try {
             this.onDashboard?.(args.id, native.params);
           } catch {
@@ -3362,8 +3559,8 @@ export class Sessions {
         }
         if (native.type === 'crossnode.transport_lost' && !transportDiagnostic)
           transportDiagnostic = readRuntimeTransportDiagnostic(native);
-        const anchor=args.provider==='claude'?readClaudePromptAnchor(native):args.provider==='codex'?readCodexPromptAnchor(native):args.provider==='antigravity'?readAntigravityPromptAnchor(native):args.provider==='minimax'?readMinimaxPromptAnchor(native):args.provider==='zcode'?readZcodePromptAnchor(native):args.provider==='grok'?readGrokPromptAnchor(native):undefined;
-        const retained=args.provider==='claude'||args.provider==='codex'||args.provider==='antigravity'||args.provider==='minimax'||args.provider==='zcode'||args.provider==='grok'?retainedRuntimeContext(native,args.provider):undefined;
+        const anchor=args.provider==='claude'?readClaudePromptAnchor(native):args.provider==='codex'?readCodexPromptAnchor(native):args.provider==='antigravity'?readAntigravityPromptAnchor(native):args.provider==='minimax'?readMinimaxPromptAnchor(native):args.provider==='zcode'?readZcodePromptAnchor(native):args.provider==='grok'?readGrokPromptAnchor(native):args.provider==='pi'?readPiPromptAnchor(native):undefined;
+        const retained=args.provider==='claude'||args.provider==='codex'||args.provider==='antigravity'||args.provider==='minimax'||args.provider==='zcode'||args.provider==='grok'||args.provider==='pi'?retainedRuntimeContext(native,args.provider):undefined;
         const context=anchor??retained;
         const event = context?{kind:'session.context_confirmed',native_session_id:context.native_session_id}:
           args.provider === 'codex'
@@ -3378,9 +3575,11 @@ export class Sessions {
                     ? normalizeZcodeEvent(native)
                     : args.provider === 'grok'
                       ? normalizeGrokEvent(native)
-                      : this.normalizeOwnedClaudeEvent(args.id,native);
+                      : args.provider === 'pi'
+                        ? normalizePiEvent(native)
+                        : this.normalizeOwnedClaudeEvent(args.id,native);
         if (event.kind !== 'title' && 'native_session_id' in event && event.native_session_id) {
-          if(args.provider==='claude' || args.provider==='codex' || args.provider==='antigravity' || args.provider==='minimax' || args.provider==='zcode' || args.provider==='grok') {
+          if(args.provider==='claude' || args.provider==='codex' || args.provider==='antigravity' || args.provider==='minimax' || args.provider==='zcode' || args.provider==='grok' || args.provider==='pi') {
             const saved=this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(args.id)?.native_session_id;
             const prior = args.resume_from
               ? this.db.prepare('SELECT native_session_id FROM agent_sessions WHERE id=?').get(args.resume_from)?.native_session_id
@@ -3406,7 +3605,7 @@ export class Sessions {
           state.responseEnded = true;
           const terminal = event as { status?: unknown; error?: { code?: unknown; subcode?: unknown; message?: unknown; usage_limit?: unknown } };
           const nativeError = terminal.error?.code;
-          if (((args.provider==='claude'||args.provider==='antigravity'||args.provider==='minimax'||args.provider==='zcode'||args.provider==='grok')&&terminal.status==='failed'||args.provider==='codex'&&['failed','cancelled'].includes(String(terminal.status))) && !commandError &&
+          if (((args.provider==='claude'||args.provider==='antigravity'||args.provider==='minimax'||args.provider==='zcode'||args.provider==='grok'||args.provider==='pi')&&terminal.status==='failed'||args.provider==='codex'&&['failed','cancelled'].includes(String(terminal.status))) && !commandError &&
               typeof nativeError === 'string' && typeof terminal.error?.message === 'string')
             commandError = {
               code: nativeError,
@@ -3547,6 +3746,10 @@ export class Sessions {
         state.stop?.();
       }
     };
+    const collect = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+      if (stream === 'stderr') return consumeChunk(stream, chunk);
+      this.collectOutput(args.id, chunk, () => consumeChunk(stream, chunk));
+    };
     try {
       host.assertSessionAuthority(args.grant_id, args.id);
       monitor = setInterval(tick, 1000);
@@ -3572,9 +3775,9 @@ export class Sessions {
       );
       const images = [];
       for (const file of attached) {
-        if (nativeSessionImage(file, imageLimits))
+        if (nativeSessionImage(file, imageLimits)) {
           images.push(await artifacts.readImage(host, file.id, imageLimits));
-        else {
+        } else {
           // Historical captures may have no filename extension or MIME metadata.
           // Only a complete validated PNG is promoted; declared PNG failures above
           // remain failures, and integrity errors are never downgraded to files.
@@ -3587,19 +3790,20 @@ export class Sessions {
               const image = await artifacts.readLegacyPng(host, file.id, imageLimits);
               Object.assign(file, { mime_type: 'image/png', kind: 'image' });
               images.push(image);
-              continue;
             } catch (error) {
               if (publicError(error).code === 'VERSION_CONFLICT') throw error;
             }
           }
-          await artifacts.openVerifiedFile(host, file.id); // Recheck immutable bytes before exporting a reference.
         }
       }
       validateSessionAttachments(attached, imageLimits);
-      const attachmentPrompt = sessionAttachmentContext(attached, imageLimits);
+      const { audio, embeddedContexts, deliveryById } = await readSessionPreviews(
+        artifacts, host, attached, args.provider === 'antigravity' ? { audio: true, embeddedContext: true } : {},
+      );
+      const attachmentPrompt = sessionAttachmentContext(attached, imageLimits, { deliveryById });
       const attachmentsReady=performance.now();
       const activeGrant = () => {
-        if (extensionSnapshot) this.extensions!.registry.validateSnapshot(extensionSnapshot);
+        if (extensionSnapshot) this.extensions!.registry.validateTurnSnapshot(extensionSnapshot);
         if (
           state.cancelled ||
           state.stop_reason ||
@@ -3689,6 +3893,7 @@ export class Sessions {
         args.provider !== 'minimax' &&
         args.provider !== 'zcode' &&
         args.provider !== 'grok' &&
+        args.provider !== 'pi' &&
         Boolean(args.native_controls) &&
         args.native_controls?.permission_mode !== 'crossnode_read_only';
       const permissionContext = turnPermissionContext(turnGrant, {
@@ -3739,7 +3944,7 @@ export class Sessions {
               swarm_role: turnGrant.swarm?.role ?? 'none',
             })
           : '';
-      if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok')) {
+      if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok' || args.provider === 'pi')) {
         // Native team jobs need the same owned control channel as ordinary chats.
         // A job-only runtime is closed after this run; it never becomes another conversation.
         const runtimeKey = conversationId ?? 'native-session-' + args.id;
@@ -3754,6 +3959,19 @@ export class Sessions {
           agentProfile.runtime.subagent_policy,
           agentProfile.runtime.swarm,
         );
+        const extensionPrompt = extensionSnapshot
+          ? this.extensions!.prompt(extensionSnapshot, extensionChanges)
+          : '';
+        this.recordTurnContextHints(args.id, {
+          memory_injected: Boolean(memoryContext),
+          memory_tokens: memoryContext ? estimateTokensForText(memoryContext) : 0,
+          extensions_prompt_tokens: extensionPrompt ? estimateTokensForText(extensionPrompt) : 0,
+          preamble_tokens: estimateTokensForText(permissionContext + subagentPolicyContext),
+          attachment_tokens:
+            (attachmentPrompt ? estimateTokensForText(attachmentPrompt) : 0) +
+            (images?.length ? images.length * 1000 : 0),
+          permission_mode: turnGrant.permission_mode ?? 'default',
+        });
         const contextReady=performance.now();
         try { await this.conversationRuntimes.run({
           retainOnDisconnect: !!conversationId,
@@ -3768,9 +3986,11 @@ export class Sessions {
             permissionContext +
             subagentPolicyContext +
             attachmentPrompt +
-            (extensionSnapshot ? this.extensions!.prompt(extensionSnapshot, extensionChanges) : '') +
+            extensionPrompt +
             memoryContext,
           images,
+          ...(audio.length ? { audio } : {}),
+          ...(embeddedContexts.length ? { embeddedContexts } : {}),
           resume,
           fork,
           ...(knownSubagents?.length ? { knownSubagents } : {}),
@@ -4079,7 +4299,7 @@ export class Sessions {
             provider: args.provider,
             executable:
               agentProfile?.executable ??
-              (args.provider === 'codex' ? config.remote_codex : args.provider === 'minimax' ? config.remote_minimax : args.provider === 'zcode' ? config.remote_zcode : args.provider === 'grok' ? config.remote_grok : config.remote_claude),
+              (args.provider === 'codex' ? config.remote_codex : args.provider === 'minimax' ? config.remote_minimax : args.provider === 'zcode' ? config.remote_zcode : args.provider === 'grok' ? config.remote_grok : args.provider === 'pi' ? config.remote_pi : config.remote_claude),
             executable_args: agentProfile?.executable_args ?? [],
             mcp_config: mcpFile,
             native_controls: args.native_controls,
@@ -4248,7 +4468,7 @@ export class Sessions {
     });
   }
   async cancel(id: string, reason: 'session_cancelled' | 'host_closed' = 'session_cancelled',
-    options: { nativeInterrupt?: boolean } = {}) {
+    options: { nativeInterrupt?: boolean; extensionError?: ReturnType<typeof publicError> } = {}) {
     const state = this.live.get(id);
     if (!state) {
       const saved=this.db.prepare("SELECT record_json FROM session_durable_turns WHERE session_id=? AND state IN ('pending','cancel_requested')").get(id);
@@ -4274,11 +4494,14 @@ export class Sessions {
       this.conversationRuntimes.canInterruptSession(id);
     state.cancelled = true;
     if (!nativeInterrupt) state.queueAbort.abort();
-    state.stop_reason = reason === 'host_closed' ? 'host_closed' : 'cancelled';
-    state.host.endSessionAuthority(state.grant_id, id, reason);
+    if (options.extensionError) state.authorizationError = options.extensionError;
+    const revokeReason = options.extensionError || state.stop_reason === 'permission_changed'
+      ? 'permission_changed' : reason;
+    state.stop_reason = revokeReason === 'session_cancelled' ? 'cancelled' : revokeReason;
+    state.host.endSessionAuthority(state.grant_id, id, revokeReason);
     // Revoke local authority synchronously before issuing the independent native
     // stop. Draining local operations must not delay its delivery to Claude.
-    const revoke = state.host.revokeGrant(state.grant_id, reason);
+    const revoke = state.host.revokeGrant(state.grant_id, revokeReason);
     const closeExtensions = this.extensions?.closeSession(id, reason !== 'host_closed', reason === 'host_closed');
     if (!['unknown', 'succeeded', 'failed', 'cancelled'].includes(this.get(id).status))
       this.phase(id, 'cancelling');

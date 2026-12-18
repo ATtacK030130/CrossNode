@@ -1,7 +1,10 @@
 import { ConversationTree } from '../ui-conversation-tree.tsx';
-import { FolderConversations, ProjectFolder, useFolderPreferences, type FolderConversationEntry } from '../ui-project-folders.tsx';
+import { FolderConversations, ProjectFolder, useFolderPreferences, useProjectOrder, type FolderConversationEntry } from '../ui-project-folders.tsx';
+import { moveToSlot, orderProjects, shiftProject } from '../lib-project-order.ts';
+import { useProjectPointerDrag } from './project-drag.ts';
 import { conversationForkTitle, FOLDER_CONVERSATION_LIMIT } from '../lib-conversation-tree.ts';
 import { useConversationAncestors } from '../lib-conversation-ancestors.ts';
+import { effectivePinnedAt, setConversationPinned, usePinnedConversations, usePinVersion } from '../lib-conversation-pins.ts';
 import { t as tr, useLocale as useChatLocale } from '../lib-i18n.ts';
 import { createPortal } from 'react-dom';
 import { ScrollingTitle } from '../ui-scrolling-title.tsx';
@@ -9,7 +12,7 @@ import { ConversationStatus } from '../ui-conversation-status.tsx';
 import { UsageLimitAwareStatus, UsageLimitSidebarHint } from '../ui-usage-limit-continue.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { client, read } from '../lib-api.ts';
-import { href } from '../lib-hooks.ts';
+import { href, useResource } from '../lib-hooks.ts';
 import { useCachedList } from '../lib-list-cache.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { ago } from '../lib-format.ts';
@@ -58,8 +61,10 @@ import { ContextMenu, menuAnchor, useContextMenuState, type ContextMenuItem } fr
 import type { ConversationSort } from '../lib-conversation-tree.ts';
 
 /** The sidebar's own empty space, not a row, folder heading or control. */
-const SIDEBAR_BLANK = '.chat-list, .chat-list-top, .chat-list-body, .chat-folder, .chat-folder-body, .chat-conversation-tree, .chat-list-none, .chat-folder-none, .chat-list-divider';
+const SIDEBAR_BLANK = '.chat-list, .chat-list-top, .chat-list-body, .chat-folder, .chat-folder-body, .chat-conversation-tree, .chat-list-none, .chat-folder-none, .chat-list-divider, .chat-list-section, .chat-list-section-label';
 import { Icon } from '../ui-icons.tsx';
+import { readSidebarWindow } from './sidebar-window.ts';
+import { SelectBox, SelectionBar, useSidebarSelection } from './SidebarSelection.tsx';
 import { PAGE, PENDING_NEW, actionTarget, mergeConversations, type Conversation, type ConversationEntry } from './session-helpers.tsx';
 
 
@@ -77,12 +82,15 @@ type ConversationSwarmActivity = {
 /** Background work that keeps a conversation "working" after its own reply ends: Swarm members and collaborator Calls. */
 function conversationSwarmFlags(item: unknown): { swarmWorking: boolean; swarmAttention: boolean } {
   const record = item && typeof item === 'object'
-    ? (item as { swarm_activity?: ConversationSwarmActivity | null; call_activity?: { working_calls?: number } | null })
+    ? (item as {
+        swarm_activity?: ConversationSwarmActivity | null;
+        call_activity?: { working_calls?: number; waiting_calls?: number } | null;
+      })
     : null;
   const swarmActivity = record?.swarm_activity ?? null;
   return {
     swarmWorking: (swarmActivity?.working_members ?? 0) > 0 || (record?.call_activity?.working_calls ?? 0) > 0,
-    swarmAttention: Boolean(swarmActivity?.needs_attention),
+    swarmAttention: Boolean(swarmActivity?.needs_attention) || (record?.call_activity?.waiting_calls ?? 0) > 0,
   };
 }
 
@@ -124,7 +132,35 @@ export function ConversationsView({
   const folders = useFolderPreferences(project.id);
   const expandFolder = folders.expand;
   useEffect(() => expandFolder(project.id), [project.id, expandFolder]);
-  const folderProjects = projects.some((item) => item.id === project.id) ? projects : [project, ...projects];
+  const [projectOrder, setProjectOrder] = useProjectOrder();
+  const folderProjects = orderProjects(
+    projects.some((item) => item.id === project.id) ? projects : [project, ...projects],
+    projectOrder,
+  );
+  const folderIds = folderProjects.map((item) => item.id);
+  // The whole list is one drop zone: the slot comes from the folder heads' midpoints, so the
+  // section head and the gap above the first folder mean "first". A pointer drag (not native
+  // drag and drop) keeps the mouse wheel working; near the list's edges it also scrolls by itself.
+  const sidebarBodyRef = useRef<HTMLDivElement>(null);
+  const projectDrag = useProjectPointerDrag({
+    body: sidebarBodyRef,
+    ids: folderIds,
+    onDrop: (id, slot) => setProjectOrder(moveToSlot(folderIds, id, slot)),
+  });
+  const projectSlot = projectDrag.drag?.slot ?? null;
+  const dropMark = (id: string) => {
+    const index = folderIds.indexOf(id);
+    if (projectSlot === index) return 'before' as const;
+    if (projectSlot === folderIds.length && index === folderIds.length - 1) return 'after' as const;
+    return null;
+  };
+  const moveFolder = (id: string) => {
+    const index = folderIds.indexOf(id);
+    return {
+      up: index > 0 ? () => setProjectOrder(shiftProject(folderIds, id, -1)) : undefined,
+      down: index < folderIds.length - 1 ? () => setProjectOrder(shiftProject(folderIds, id, 1)) : undefined,
+    };
+  };
   const newIn = async (target: Project) => {
     if (target.id === project.id) return onNew();
     if (ensureProjectOpen && !(await ensureProjectOpen(target))) return;
@@ -173,7 +209,9 @@ export function ConversationsView({
     sidebarMemory.search = value;
     setSearchQueryState(value);
   };
-  const sidebarBody = useRef<HTMLDivElement>(null);
+  const sidebarBody = sidebarBodyRef;
+  const sidebarAside = useRef<HTMLElement>(null);
+  const selection = useSidebarSelection(() => sidebarAside.current);
   useLayoutEffect(() => {
     if (sidebarBody.current) sidebarBody.current.scrollTop = sidebarMemory.scrollTop;
   }, []);
@@ -221,13 +259,6 @@ export function ConversationsView({
   const [visibilityChanges, setVisibilityChanges] = useState(
     () => new Map<string, ConversationLifecycleChange>(),
   );
-  // Cached per project and shared with the sidebar folders, so switching projects shows the list at once.
-  const bootstrapList = useBootstrapSessionList(project.id);
-  const list = useCachedList(
-    'conversations:' + project.id,
-    (signal) => read('conversations.list', { project_id: project.id, limit: PAGE }, signal),
-    bootstrapList,
-  );
   const pagingEpoch = useRef(0);
   const pageScope = useRef('');
   const scope = project.id;
@@ -235,30 +266,6 @@ export function ConversationsView({
     pageScope.current = scope;
     pagingEpoch.current++;
   }
-  const reload = useEventCallback(() => {
-    ancestors.reload();
-    list.reload();
-    const epoch = pagingEpoch.current;
-    if (older.length)
-      void Promise.allSettled(
-        older.map((item) => read('conversations.get', { conversation_id: item.id })),
-      ).then((results) => {
-        if (epoch !== pagingEpoch.current) return;
-        const checked = new Map(
-          results.flatMap((result, index) =>
-            result.status === 'fulfilled' ? [[older[index].id, result.value] as const] : [],
-          ),
-        );
-        setOlder((previous) =>
-          previous.flatMap((item) => {
-            const current = checked.get(item.id);
-            return current ? (current.deleted ? [] : [current]) : [item];
-          }),
-        );
-      });
-  });
-  useOnChange(reload, [projectTick, systemTick, tick]);
-  useVisiblePoll(reload, 12000);
   const [olderPage, setOlderPage] = useState<{ projectId: string; items: Conversation[]; end: boolean }>({
     projectId: project.id,
     items: [],
@@ -266,6 +273,29 @@ export function ConversationsView({
   });
   const older = olderPage.projectId === project.id ? olderPage.items : [];
   const end = olderPage.projectId === project.id ? olderPage.end : false;
+  // Keep the first page in the shared folder cache. Refresh the expanded range with
+  // the same cursor API, so old Hosts need no batch-by-ID endpoint.
+  const bootstrapList = useBootstrapSessionList(project.id);
+  const list = useCachedList(
+    'conversations:' + project.id,
+    async (signal) => {
+      const epoch = pagingEpoch.current;
+      const page = await readSidebarWindow(older, end, (limit, before) =>
+        read('conversations.list', { project_id: project.id, limit, before }, signal),
+      );
+      if (!signal.aborted && epoch === pagingEpoch.current && (older.length || end)) {
+        setOlderPage({ projectId: project.id, items: page.older, end: page.end });
+      }
+      return page.first;
+    },
+    bootstrapList,
+  );
+  const reload = useEventCallback(() => {
+    ancestors.reload();
+    list.reload();
+  });
+  useOnChange(reload, [projectTick, systemTick, tick]);
+  useVisiblePoll(reload, 12000);
   const setOlder = (next: Conversation[] | ((previous: Conversation[]) => Conversation[])) =>
     setOlderPage((current) => {
       const base = current.projectId === project.id ? current.items : [];
@@ -311,7 +341,10 @@ export function ConversationsView({
   const action = useAction();
   const pagedAgents = mergeConversations(list.data ?? [], older);
   const ancestors = useConversationAncestors(project.id, pagedAgents);
-  const conversations = mergeConversations(pagedAgents, ancestors.data ?? [])
+  // Pinned rows are read separately so they show beyond loaded pages; they never become cursors.
+  const pinnedRows = usePinnedConversations(project.id);
+  usePinVersion();
+  const conversations = mergeConversations(mergeConversations(pagedAgents, ancestors.data ?? []), pinnedRows)
     .map((item) => {
       const change = visibilityChanges.get(item.id);
       return change?.kind === 'agent' && change.revision >= item.revision
@@ -368,15 +401,25 @@ export function ConversationsView({
     });
   }, [projects, project.id]);
 
-  const syncRouteToFocused = useCallback(
-    (nextState: SplitWorkspaceState) => {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const syncRouteToFocused = useEventCallback(
+    (nextState: SplitWorkspaceState, knownOpenProjectId?: string) => {
       const focused = getFocusedPane(nextState);
       if (!focused) return;
       const targetProject = projects.find((item) => item.id === focused.projectId);
-      if (targetProject && !targetProject.open && ensureProjectOpen) {
+      const alreadyOpen =
+        !targetProject || targetProject.open || focused.projectId === knownOpenProjectId;
+      if (!alreadyOpen && ensureProjectOpen) {
         const expectedPaneId = focused.id;
         void ensureProjectOpen(targetProject).then((opened) => {
-          if (!opened) return;
+          if (!opened || !mountedRef.current) return;
           // Re-verify focus hasn't moved elsewhere while the project was opening.
           const latestFocused = getFocusedPane(splitStateRef.current);
           if (!latestFocused || latestFocused.id !== expectedPaneId) return;
@@ -388,17 +431,19 @@ export function ConversationsView({
         go({ project: focused.projectId, view: 'sessions', item: focused.conversationId });
       }
     },
-    [projects, ensureProjectOpen, go, project.id, currentId],
   );
 
-  const applySplitState = useCallback(
-    (updater: (prev: SplitWorkspaceState) => SplitWorkspaceState, syncRoute = false) => {
+  const applySplitState = useEventCallback(
+    (
+      updater: (prev: SplitWorkspaceState) => SplitWorkspaceState,
+      syncRoute = false,
+      knownOpenProjectId?: string,
+    ) => {
       const next = updater(splitStateRef.current);
       splitStateRef.current = next;
       setSplitState(next);
-      if (syncRoute) syncRouteToFocused(next);
+      if (syncRoute) syncRouteToFocused(next, knownOpenProjectId);
     },
-    [syncRouteToFocused],
   );
 
   // Synchronize external route changes into split state.
@@ -423,14 +468,11 @@ export function ConversationsView({
     }
   }, [project.id, currentId, focus, creating, syncRouteToFocused]);
 
-  const ensureProjectReady = useCallback(
-    async (projectId: string): Promise<boolean> => {
-      const target = projects.find((item) => item.id === projectId);
-      if (!target || target.open || !ensureProjectOpen) return true;
-      return ensureProjectOpen(target);
-    },
-    [projects, ensureProjectOpen],
-  );
+  const ensureProjectReady = useEventCallback(async (projectId: string): Promise<boolean> => {
+    const target = projects.find((item) => item.id === projectId);
+    if (!target || target.open || !ensureProjectOpen) return true;
+    return ensureProjectOpen(target);
+  });
 
   const refocus = useRef<string | null>(null);
   const closeList = useEventCallback((target = currentId) => {
@@ -438,18 +480,24 @@ export function ConversationsView({
     refocus.current = target ?? null;
   });
 
-  const handleSelectSidebarConversation = useCallback(
+  const selectionSeqRef = useRef(0);
+  const handleSelectSidebarConversation = useEventCallback(
     (targetProject: Project, conversationId: string) => {
+      const seq = ++selectionSeqRef.current;
       void (async () => {
         if (!(await ensureProjectReady(targetProject.id))) return;
-        applySplitState((prev) => selectSidebarConversation(prev, targetProject.id, conversationId), true);
+        if (!mountedRef.current || seq !== selectionSeqRef.current) return;
+        applySplitState(
+          (prev) => selectSidebarConversation(prev, targetProject.id, conversationId),
+          true,
+          targetProject.id,
+        );
         if (listOpen) closeList(conversationId);
       })();
     },
-    [ensureProjectReady, applySplitState, listOpen, closeList],
   );
 
-  const handleOpenInSplit = useCallback(
+  const handleOpenInSplit = useEventCallback(
     (targetProject: Project, conversationId: string) => {
       if (maxSplitPanes <= 1) {
         toast(tr('当前窗口空间不足，请拉宽窗口后再开启分屏', 'Window is too narrow for split panes'), 'bad');
@@ -458,24 +506,29 @@ export function ConversationsView({
       }
       void (async () => {
         if (!(await ensureProjectReady(targetProject.id))) return;
-        applySplitState((prev) => openInSplitPane(prev, targetProject.id, conversationId, maxSplitPanes), true);
+        if (!mountedRef.current) return;
+        applySplitState(
+          (prev) => openInSplitPane(prev, targetProject.id, conversationId, maxSplitPanes),
+          true,
+          targetProject.id,
+        );
         if (listOpen) closeList(conversationId);
       })();
     },
-    [maxSplitPanes, handleSelectSidebarConversation, ensureProjectReady, applySplitState, listOpen, closeList],
   );
 
-  const handleDropConversation = useCallback(
+  const handleDropConversation = useEventCallback(
     (target: SplitDropTarget, projectId: string, conversationId: string) => {
       void (async () => {
         if (!(await ensureProjectReady(projectId))) return;
+        if (!mountedRef.current) return;
         applySplitState(
           (prev) => insertConversationAtDrop(prev, target, projectId, conversationId, maxSplitPanes),
           true,
+          projectId,
         );
       })();
     },
-    [ensureProjectReady, applySplitState, maxSplitPanes],
   );
 
   const handleDragStartConversation = useCallback(
@@ -579,6 +632,8 @@ export function ConversationsView({
       }
     };
     const alreadyInSplit = Boolean(findPaneByConversation(splitState.panes, menuProject.id, menu.entry.id));
+    const pinned = !!effectivePinnedAt({ ...menu.entry.value, project_id: menuProject.id });
+    const pinId = menu.entry.id;
     menuGroups.push([
       {
         id: 'open-split',
@@ -589,6 +644,22 @@ export function ConversationsView({
         onSelect: () => {
           handleOpenInSplit(menuProject, menu.entry.id);
         },
+      },
+      {
+        id: 'pin',
+        label: pinned ? tr('取消置顶', 'Unpin') : tr('置顶会话', 'Pin conversation'),
+        icon: <Icon name="pin" size={16} />,
+        disabled: !pinned && target.archived,
+        onSelect: () =>
+          void setConversationPinned(pinId, !pinned).catch(() =>
+            toast(tr('置顶没有保存，请重试', 'Pin was not saved. Try again.'), 'bad'),
+          ),
+      },
+      {
+        id: 'select',
+        label: selection.isPicked(menu.entry.id) ? tr('取消选择', 'Deselect') : tr('选择…', 'Select…'),
+        icon: <Icon name="check" size={16} />,
+        onSelect: () => selection.toggle(pinId, menuProject.id, target.title),
       },
       {
         id: 'rename',
@@ -694,6 +765,8 @@ export function ConversationsView({
         before: last.id,
       });
       if (epoch !== pagingEpoch.current) return;
+      // Discard an older refresh that started before this explicit expansion.
+      pagingEpoch.current++;
       setOlder((previous) => [...previous, ...page]);
       if (page.length < PAGE) setEnd(true);
     });
@@ -748,6 +821,9 @@ export function ConversationsView({
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (!target || !target.matches(SIDEBAR_BLANK)) return;
     event.preventDefault();
+    showListMenu(menuAnchor(event, target), event.currentTarget);
+  };
+  const showListMenu = (anchor: { x: number; y: number }, origin: HTMLElement) => {
     const sorts: [ConversationSort, string][] = [
       ['updated', tr('最近更新', 'Last updated')],
       ['created', tr('创建时间', 'Created')],
@@ -755,7 +831,7 @@ export function ConversationsView({
     ];
     const open = folderProjects.filter((folder) => folders.expanded(folder.id));
     const collapse = open.length > 0;
-    listMenu.open(menuAnchor(event, target), event.currentTarget, {
+    listMenu.open(anchor, origin, {
       label: tr('会话列表', 'Conversation list'),
       header: {
         title: tr('会话列表', 'Conversation list'),
@@ -774,15 +850,25 @@ export function ConversationsView({
           { id: 'fold', label: collapse ? tr('折叠所有项目', 'Collapse all projects') : tr('展开所有项目', 'Expand all projects'),
             icon: <Icon name="expand" size={16} />,
             onSelect: () => (collapse ? open : folderProjects).forEach((folder) => folders.toggle(folder.id)) },
+          { id: 'select', label: tr('选择会话', 'Select conversations'), icon: <Icon name="check" size={16} />,
+            onSelect: selection.enter },
         ],
         [
-          { id: 'archived', label: tr('查看已归档的会话', 'View archived conversations'), icon: <Icon name="archive" size={16} />,
+          { id: 'archived', label: tr('已归档的会话', 'Archived conversations'), icon: <Icon name="archive" size={16} />,
             onSelect: () => { window.location.hash = href({ project: project.id, view: 'system', item: 'archive' }); } },
+          { id: 'trash', label: tr('回收站', 'Trash'), icon: <Icon name="trash" size={16} />,
+            onSelect: () => { window.location.hash = href({ project: project.id, view: 'system', item: 'trash' }); } },
         ],
       ],
       footer: tr('Shift + 右键：浏览器菜单', 'Shift + right-click: browser menu'),
     });
   };
+  const trashCounts = useResource('trash-count:' + project.id, (signal) =>
+    read('trash.count', { project_id: project.id }, signal),
+  );
+  useOnChange(trashCounts.reload, [managementTick]);
+  const archivedCount = trashCounts.data?.archived ?? 0;
+  const deletedCount = trashCounts.data?.deleted ?? 0;
   return (
     <div className="page chat-page">
       <h1 className="sr">{tr('会话', 'Conversations')}</h1>
@@ -793,7 +879,13 @@ export function ConversationsView({
         data-sidebar={wide ? 'rail' : 'inline'}
       >
         <SidebarPortal enabled={wide}>
-        <aside className="chat-list" aria-label={tr('会话列表', 'Conversation list')} onContextMenu={openListMenu}>
+        <aside
+          ref={sidebarAside}
+          className="chat-list"
+          aria-label={tr('会话列表', 'Conversation list')}
+          data-selecting={selection.active ? '1' : undefined}
+          onContextMenu={openListMenu}
+        >
           <div className="chat-list-top">
             <div className="chat-list-new">
               <Button small variant="quiet" icon="plus" onClick={onNew}>
@@ -835,16 +927,42 @@ export function ConversationsView({
                 <kbd className="chat-list-search-kbd" aria-hidden="true">{shortcutHint}</kbd>
               )}
             </div>
-            <a
-              className="chat-list-open-project"
-              href={href({ project: project.id, view: 'projects', item: 'new' })}
-              title={tr('打开项目文件夹', 'Open project folder')}
-            >
-              <Icon name="folder" size={14} />
-              <span>{tr('打开项目', 'Open project')}</span>
-            </a>
           </div>
-          <div className="chat-list-divider" role="separator" />
+          {selection.active ? (
+            <div className="chat-list-section" data-selecting="1">
+              <span className="chat-list-section-label">{tr('选择会话', 'Select conversations')}</span>
+              <kbd className="chat-list-section-kbd">Esc</kbd>
+              <button type="button" className="chat-list-section-done" onClick={selection.exit}>
+                {tr('完成', 'Done')}
+              </button>
+            </div>
+          ) : (
+          <div className="chat-list-section">
+            <span className="chat-list-section-label">{tr('项目', 'Projects')}</span>
+            <a
+              className="chat-list-section-act"
+              href={href({ project: project.id, view: 'projects', item: 'new' })}
+              title={tr('打开项目…', 'Open project…')}
+              aria-label={tr('打开项目…', 'Open project…')}
+            >
+              <Icon name="plus" size={14} />
+            </a>
+            <button
+              type="button"
+              className="chat-list-section-act"
+              title={tr('列表选项', 'List options')}
+              aria-label={tr('列表选项', 'List options')}
+              aria-haspopup="menu"
+              aria-expanded={listMenu.isOpen}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                showListMenu({ x: rect.left, y: rect.bottom + 4 }, event.currentTarget);
+              }}
+            >
+              <Icon name="more" size={14} />
+            </button>
+          </div>
+          )}
           <div
             ref={sidebarBody}
             className="chat-list-body chat-folders"
@@ -857,6 +975,12 @@ export function ConversationsView({
                 key={folder.id}
                 project={folder}
                 current={false}
+                onHeadPointerDown={(event) => projectDrag.begin(event, folder.id, folder.name)}
+                dragging={projectDrag.drag?.id === folder.id}
+                dropMark={dropMark(folder.id)}
+                onMove={moveFolder(folder.id)}
+                selectState={selection.active && folders.expanded(folder.id) ? selection.folderState(folder.id) : undefined}
+                onSelectAll={(on) => selection.setFolder(folder.id, on)}
                 expanded={folders.expanded(folder.id)}
                 unread={unreadByProject?.[folder.id]}
                 sort={folders.sort}
@@ -871,6 +995,7 @@ export function ConversationsView({
                   profiles={profiles}
                   sort={folders.sort}
                   search={normalizedSearch}
+                  selection={selection}
                   showAll={folders.showingAll(folder.id)}
                   onToggleShowAll={(next) => folders.setShowingAll(folder.id, next)}
                   menuOpenId={menu?.entry.id ?? null}
@@ -904,6 +1029,12 @@ export function ConversationsView({
               key={folder.id}
               project={folder}
               current
+              onHeadPointerDown={(event) => projectDrag.begin(event, folder.id, folder.name)}
+              dragging={projectDrag.drag?.id === folder.id}
+              dropMark={dropMark(folder.id)}
+              onMove={moveFolder(folder.id)}
+              selectState={selection.active && folders.expanded(folder.id) ? selection.folderState(folder.id) : undefined}
+              onSelectAll={(on) => selection.setFolder(folder.id, on)}
               expanded={folders.expanded(folder.id)}
               unread={unreadByProject?.[folder.id]}
               sort={folders.sort}
@@ -928,6 +1059,7 @@ export function ConversationsView({
                 limit={normalizedSearch ? undefined : FOLDER_CONVERSATION_LIMIT}
                 expanded={folders.showingAll(folder.id)}
                 onToggleExpand={(next) => folders.setShowingAll(folder.id, next)}
+                pinnedAt={(entry) => effectivePinnedAt(entry.value)}
                 hasMoreRemote={hasOlderAgents}
                 menuOpenId={menu?.entry.id ?? null}
                 onOpenMenu={(entry, origin) => openMenuAtButton(project, entry, origin)}
@@ -960,10 +1092,13 @@ export function ConversationsView({
                       type="button"
                       role="option"
                       className="li"
-                      draggable
+                      draggable={!selection.active}
                       data-split-open={splitBadge ? '1' : undefined}
+                      data-project-id={project.id}
+                      data-picked={selection.isPicked(item.id) ? '1' : undefined}
                       {...rowMenu(entry)}
                       aria-selected={currentId === item.id}
+                      aria-checked={selection.active ? selection.isPicked(item.id) : undefined}
                       onDragStart={(event) =>
                         handleDragStartConversation(
                           event,
@@ -973,7 +1108,8 @@ export function ConversationsView({
                         )
                       }
                       onDragEnd={clearActiveSplitDrag}
-                      onClick={() => {
+                      onClick={(event) => {
+                        if (selection.click(event, project.id, item.id)) return;
                         handleSelectSidebarConversation(project, item.id);
                       }}
                     >
@@ -985,7 +1121,11 @@ export function ConversationsView({
                           size={35}
                           label={profile?.name ?? item.agent_profile_id}
                         />
-                        <ProviderMark provider={profile?.provider} size={14} />
+                        {selection.active ? (
+                          <SelectBox state={selection.isPicked(item.id)} />
+                        ) : (
+                          <ProviderMark provider={profile?.provider} size={14} />
+                        )}
                         {forkTitle.suffix ? <b className="grow chat-fork-title" title={item.title}>
                           <span className="chat-fork-name">{forkTitle.title}</span>
                           <span className="chat-fork-number">{forkTitle.suffix}</span>
@@ -1049,7 +1189,39 @@ export function ConversationsView({
             ) : null}
             </ProjectFolder>
             ))}
+            <nav className="chat-list-shelf" aria-label={tr('归档与回收站', 'Archive and trash')}>
+              <a
+                href={href({ project: project.id, view: 'system', item: 'archive' })}
+                title={tr('{0} 的已归档会话', 'Archived conversations in {0}', { 0: project.name })}
+              >
+                <Icon name="archive" size={14} />
+                {tr('已归档', 'Archived')}
+                {archivedCount ? <b>{archivedCount}</b> : null}
+              </a>
+              <a
+                href={href({ project: project.id, view: 'system', item: 'trash' })}
+                title={tr('{0} 的回收站', 'Trash in {0}', { 0: project.name })}
+              >
+                <Icon name="trash" size={14} />
+                {tr('回收站', 'Trash')}
+                {deletedCount ? <b>{deletedCount}</b> : null}
+              </a>
+            </nav>
           </div>
+          <SelectionBar selection={selection} onChanged={lifecycleChanged} onSettled={() => trashCounts.reload()} />
+          {projectDrag.drag
+            ? createPortal(
+                <div
+                  className="chat-folder-ghost"
+                  aria-hidden="true"
+                  style={{ left: projectDrag.drag.x + 14, top: projectDrag.drag.y - 14 }}
+                >
+                  <Icon name="folder" size={14} />
+                  <span>{projectDrag.drag.name}</span>
+                </div>,
+                document.body,
+              )
+            : null}
         </aside>
         </SidebarPortal>
         <div className="chat-scrim" aria-hidden="true" onClick={() => closeList()} />

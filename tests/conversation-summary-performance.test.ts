@@ -67,6 +67,54 @@ test('follow-up reads branch metadata once without copying old replies and grant
   for (const sql of queries) assert.doesNotMatch(sql, /t\.\*|assistant_text|projection_json/);
 });
 
+test('follow-up and Swarm grants inherit only confirmed interjections on the retained path, including fork ancestors', async t => {
+  const f = fixture(t);
+  for (const id of ['before', 'reset', 'other', 'tail']) f.seed(id, 'succeeded', id === 'reset');
+  f.db.exec(`UPDATE agent_sessions SET runtime_directory='fixture';
+    UPDATE conversation_turns SET conversation_id='parent' WHERE id IN ('before','reset');`);
+  f.branches.fork('chat', 'other', ['before', 'reset', 'tail'], 'edit', 'Edited');
+  const insert = f.db.prepare(`INSERT INTO conversation_interjections(
+    id,conversation_id,delivered_session_id,key,request_hash,text,attachments_json,snapshot_json,status,delivery,created_at,updated_at
+  ) VALUES(?,?,?,?,'hash','input',?,'{}',?,?,'now','now')`);
+  const add = (chat: string, turn: string, id: string, status = 'accepted', delivery = 'current_turn') =>
+    insert.run(id, chat, turn, id, JSON.stringify([{ artifact_id: id }]), status, delivery);
+  add('parent', 'before', 'expired');
+  add('parent', 'reset', 'inherited');
+  add('chat', 'other', 'off-branch');
+  add('chat', 'tail', 'queued-natively', 'accepted', 'native_queue');
+  add('chat', 'tail', 'not-confirmed', 'unknown');
+  add('chat', 'tail', 'not-delivered', 'rejected');
+  add('chat', 'tail', 'separate-turn', 'accepted', 'next_turn');
+  add('unrelated', 'tail', 'wrong-owner');
+  const expected = ['inherited', 'queued-natively'];
+  assert.deepEqual(f.chat.listActiveContextArtifactIds('chat'), expected);
+  t.mock.method(f.chat.ports, 'host', () => ({ config: { grants: [] } }) as any);
+  const grant = t.mock.method(f.chat.ports, 'issueGrant', async (_input: Record<string, unknown>) => ({ id: 'grant' }));
+  const launch = t.mock.method(f.chat.ports, 'launch', (_input: Record<string, unknown>) => ({ status: 'accepted' }) as any);
+  const send = () => f.chat.send({ conversation_id: 'chat', id: 'next', expected_revision: 1, text: 'continue', idempotency_key: 'next' });
+  await assert.rejects(send(), { code: 'SESSION_RECOVERY_REQUIRES_REVIEW' });
+  assert.equal(grant.mock.callCount(), 0);
+  f.db.exec(`UPDATE conversation_interjections SET status='rejected' WHERE id='not-confirmed'`);
+  await send();
+  assert.deepEqual(grant.mock.calls[0].arguments[0].artifact_ids, expected);
+  assert.deepEqual(launch.mock.calls[0].arguments[0].attachments, []);
+});
+
+test('the context limit counts distinct confirmed attachment IDs and never truncates the Swarm grant', t => {
+  const f = fixture(t);
+  f.seed('turn');
+  const existing = Array.from({ length: 10000 }, (_, i) => ({ artifact_id: `file-${i}` }));
+  f.db.prepare('UPDATE conversation_turns SET attachments_json=? WHERE id=?').run(JSON.stringify(existing), 'turn');
+  f.db.prepare(`INSERT INTO conversation_interjections(
+    id,conversation_id,delivered_session_id,key,request_hash,text,attachments_json,snapshot_json,status,delivery,created_at,updated_at
+  ) VALUES('last','chat','turn','last','hash','input',?,'{}','accepted','current_turn','now','now')`)
+    .run(JSON.stringify([existing[0]]));
+  assert.equal(f.chat.listActiveContextArtifactIds('chat').length, 10000);
+  f.db.prepare('UPDATE conversation_interjections SET attachments_json=? WHERE id=?')
+    .run(JSON.stringify([{ artifact_id: 'extra' }]), 'last');
+  assert.throws(() => f.chat.listActiveContextArtifactIds('chat'), { code: 'ATTACHMENT_CONTEXT_LIMIT' });
+});
+
 test('idle approval reconciliation inspects only the selected last turn instead of every historical reply', async t => {
   const f = fixture(t);
   for (let i = 0; i < 300; i++) f.seed('turn-' + i);

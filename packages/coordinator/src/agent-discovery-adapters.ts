@@ -304,6 +304,56 @@ const grokAdapter: AgentDiscoveryAdapter = {
   },
 };
 
+const piAdapter: AgentDiscoveryAdapter = {
+  provider: 'pi',
+  label: 'Pi',
+  binaries: ['pi'],
+  packages: new Set(['@earendil-works/pi-coding-agent', '@mariozechner/pi-coding-agent']),
+  directScriptEntries: ['dist/bundle/cli.js', 'dist/cli.js'],
+  requiresConfiguration: [],
+  supportsPlatform: () => true,
+  knownSeeds({ platform, environment, home }) {
+    const directories = new Set<string>();
+    const piInstallRoot = environment.PI_INSTALL_ROOT?.trim();
+    if (piInstallRoot) {
+      directories.add(piInstallRoot);
+      directories.add(path.join(piInstallRoot, 'bin'));
+      directories.add(path.join(piInstallRoot, 'node_modules', '.bin'));
+    }
+    if (platform === 'win32') {
+      directories.add('D:\\PiCLI');
+      directories.add('D:\\PiCLI\\node_modules\\.bin');
+      const userProfile = environment.USERPROFILE?.trim() || home;
+      directories.add(path.join(userProfile, '.pi', 'bin'));
+      directories.add(path.join(userProfile, '.local', 'bin'));
+      if (environment.LOCALAPPDATA) {
+        directories.add(path.join(environment.LOCALAPPDATA, 'Pi', 'bin'));
+      }
+    } else {
+      directories.add(path.join(home, '.pi', 'bin'));
+      directories.add(path.join(home, '.local', 'bin'));
+      directories.add('/usr/local/bin');
+      directories.add('/opt/homebrew/bin');
+    }
+    return [...directories].map((directory) => ({ directory, source: 'known_location' as const }));
+  },
+  managedNativeRoot: () => null,
+  versionFromPath: () => null,
+  isExcludedBinary(realPath, siblingEntries) {
+    const normalized = realPath.replace(/\\/g, '/');
+    if (
+      siblingEntries &&
+      /\/pi(?:\.exe)?$/i.test(normalized) &&
+      (siblingEntries.has('chrome_100_percent.pak') ||
+        siblingEntries.has('icudtl.dat') ||
+        siblingEntries.has('v8_context_snapshot.bin'))
+    ) {
+      return true;
+    }
+    return false;
+  },
+};
+
 export const DISCOVERY_ADAPTERS: readonly AgentDiscoveryAdapter[] = [
   claudeAdapter,
   codexAdapter,
@@ -312,6 +362,7 @@ export const DISCOVERY_ADAPTERS: readonly AgentDiscoveryAdapter[] = [
   minimaxAdapter,
   zcodeAdapter,
   grokAdapter,
+  piAdapter,
 ];
 
 export const DISCOVERY_PROVIDERS: readonly AgentProvider[] = DISCOVERY_ADAPTERS.map(

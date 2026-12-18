@@ -6,6 +6,7 @@ import {
   computeToolDenylist,
   evaluateZcodePermissionGate,
 } from '../packages/agent-host/src/zcode-runtime.ts';
+import { evaluatePiPermissionGate } from '../packages/agent-host/src/pi-runtime.ts';
 import {
   SUBAGENT_POLICY_OFF_DENY_REASON,
   providerSubagentPolicyContext,
@@ -81,6 +82,11 @@ const GATE_PROVIDERS: ReadonlyArray<{
     name: 'ZCode',
     bridgeTool: 'mcp__crossnode__files_read',
     evaluate: evaluateZcodePermissionGate,
+  },
+  {
+    name: 'Pi',
+    bridgeTool: 'mcp__crossnode__files_read',
+    evaluate: evaluatePiPermissionGate,
   },
 ];
 
@@ -361,6 +367,9 @@ test('providerSubagentPolicyContext routes grok in Swarm mode to grokSwarmPolicy
   assert.match(minimaxWorker, /Do not use native MiniMax subagents/);
   const zcodeWorker = providerSubagentPolicyContext('zcode', 'balanced', WORKER_SWARM);
   assert.match(zcodeWorker, /Do not use native ZCode subagents/);
+  const piWorker = providerSubagentPolicyContext('pi', 'balanced', WORKER_SWARM);
+  assert.match(piWorker, /Do not use native Pi subagents/);
+  assert.doesNotMatch(piWorker, /MiniMax|ZCode|Grok/i);
 });
 
 test('native-tool-redirects lookup, formatting, embedded map, and Claude cheat sheet contracts', () => {

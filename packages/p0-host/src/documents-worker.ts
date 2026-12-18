@@ -14,7 +14,26 @@ const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.siz
 type Parsed = { format: 'pdf'; pdf: PDFDocumentProxy; loading: PDFDocumentLoadingTask } | { format: 'docx' | 'text'; text: string; imageCount: number };
 const cache = new Map<string, Parsed>();
 
-async function sourceBytes(filename: string) {
+function cacheKey(name: string, digest: string) {
+  return path.extname(name).toLowerCase() + ':' + digest;
+}
+
+// A path and timestamps cannot certify a continuation. Rehash the open file,
+// but do not retain another full copy when its parsed result is already resident.
+async function hashSource(handle: fs.FileHandle, size: number) {
+  const digest = createHash('sha256');
+  const chunk = Buffer.allocUnsafe(Math.min(512 * 1024, size || 64 * 1024));
+  let bytes = 0;
+  for (;;) {
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    if (!bytesRead) break;
+    digest.update(chunk.subarray(0, bytesRead));
+    bytes += bytesRead;
+  }
+  return { digest: 'sha256:' + digest.digest('hex'), bytes };
+}
+
+async function sourceBytes(filename: string, cached?: Parsed) {
   const stat = await fs.lstat(filename).catch(() => error('NOT_FOUND', 'The selected local document does not exist.'));
   if (!stat.isFile() || stat.isSymbolicLink()) error('PATH_UNSUPPORTED', 'Select an ordinary local document file.');
   if (path.relative(path.resolve(filename), await fs.realpath(filename)) !== '')
@@ -22,16 +41,23 @@ async function sourceBytes(filename: string) {
   const handle = await fs.open(filename, 'r');
   try {
     if (!same(stat, await handle.stat())) error('VERSION_CONFLICT', 'The document changed while opening. Read it again.');
-    const bytes = await handle.readFile();
+    const body = cached ?? await handle.readFile();
+    const version = Buffer.isBuffer(body)
+      ? { digest: hash(body), bytes: body.length }
+      : await hashSource(handle, stat.size);
     if (!same(stat, await handle.stat()) || !same(stat, await fs.lstat(filename)) ||
         path.relative(path.resolve(filename), await fs.realpath(filename)) !== '')
       error('VERSION_CONFLICT', 'The document changed during reading. Read it again.');
-    return { bytes, stat, digest: hash(bytes) };
+    return { body, stat, ...version };
   } finally { await handle.close(); }
 }
 
-async function parse(bytes: Buffer, name: string, digest: string): Promise<Parsed> {
-  const ext = path.extname(name).toLowerCase(), key = ext + ':' + digest;
+async function parse(bytes: Buffer | Parsed, name: string, digest: string): Promise<Parsed> {
+  const ext = path.extname(name).toLowerCase(), key = cacheKey(name, digest);
+  if (!Buffer.isBuffer(bytes)) {
+    cache.delete(key); cache.set(key, bytes);
+    return bytes;
+  }
   const saved = cache.get(key);
   if (saved) { cache.delete(key); cache.set(key, saved); return saved; }
   let parsed: Parsed;
@@ -146,10 +172,11 @@ async function read(source: DocumentSource, options: DocumentReadOptions): Promi
     error('INVALID_REQUEST', 'Document offsets must be nonnegative; max_chars must be between 1 and 64000.');
   if (offset > 0 && !options.expected_hash) error('INVALID_REQUEST', 'Continue a document read with its expected_hash and next_offset.');
   if (options.query !== undefined && !options.query.trim()) error('INVALID_REQUEST', 'Document search needs nonempty text.');
-  const { bytes, stat, digest } = await sourceBytes(source.filename);
+  const cached = options.expected_hash ? cache.get(cacheKey(source.name, options.expected_hash)) : undefined;
+  const { body, stat, digest, bytes } = await sourceBytes(source.filename, cached);
   if (options.expected_hash && options.expected_hash !== digest) error('VERSION_CONFLICT', 'The document changed since the earlier read. Start from the current version.');
-  const parsed = await parse(bytes, source.name, digest);
-  const result: DocumentReadResult = { name: source.name, format: parsed.format, bytes: bytes.length, hash: digest,
+  const parsed = await parse(body, source.name, digest);
+  const result: DocumentReadResult = { name: source.name, format: parsed.format, bytes, hash: digest,
     mode, content: '', content_format: parsed.format === 'docx' ? 'html' : 'text', next_offset: null, truncated: false };
   let content = '', queryApplied = false;
   if (parsed.format === 'pdf') {

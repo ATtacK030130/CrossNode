@@ -42,6 +42,18 @@ test('success, refusal and aborted-streaming terminals never inherit preceding A
     assert.equal(claudeNativeResultError(result,[assistant()]),undefined);
 });
 
+test('missing credentials are distinguished from server rejection without exposing native text',()=>{
+  const missing=assistant('authentication_failed',{api_error:'no_credential'});
+  const local=claudeNativeResultError(terminal(),[missing]);
+  assert.equal(local?.code,'CLAUDE_AUTHENTICATION_FAILED');
+  assert.match(local!.message,/未找到.*凭据/);
+  assert.doesNotMatch(local!.message,/PRIVATE_TOKEN|401/);
+  assert.equal(claudeNativeResultError(terminal(),[{...missing,user_message_uuids:['other']}]),undefined);
+  const rejected=claudeNativeResultError(terminal({api_error_status:401}),[assistant()]);
+  assert.equal(rejected?.code,'CLAUDE_AUTHENTICATION_FAILED');
+  assert.match(rejected!.message,/HTTP 401/);
+});
+
 test('fixed older OAuth and HTTP diagnostics work without a preceding assistant frame',()=>{
   assert.equal(claudeNativeResultError(terminal({result:'Failed to authenticate: OAuth session expired and could not be refreshed'}))?.code,'CLAUDE_AUTHENTICATION_FAILED');
   assert.equal(claudeNativeResultError(terminal({api_error_status:403}))?.code,'CLAUDE_ORGANIZATION_ACCESS_DENIED');

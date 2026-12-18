@@ -4,6 +4,7 @@ import type {RuntimeMcpRequest} from './runtime-mcp-inbox.ts';
 import {RuntimeMcpOAuthInbox} from './runtime-mcp-oauth-inbox.ts';
 import type {NativeMcpOAuthResult} from '../../contracts/src/native-mcp-oauth.ts';
 import * as fs from 'node:fs/promises';
+import { watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -15,6 +16,9 @@ import type {
   NativeInterjectionInput,
   NativeInterjectionResult,
 } from './native-interjection.ts';
+import { nativeAudioInputsSchema, nativeEmbeddedContextsSchema, nativeImageInputsSchema } from './image-input.ts';
+
+export const RUNTIME_CONTROL_MAX_FILE_BYTES = 32 * 1024 * 1024;
 
 export const runtimeControlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/);
 export const runtimeControlRequest = z
@@ -23,6 +27,9 @@ export const runtimeControlRequest = z
     session_id: runtimeControlId,
     id: runtimeControlId,
     text: z.string().max(100000),
+    images: nativeImageInputsSchema.optional(),
+    audio: nativeAudioInputsSchema.optional(),
+    embedded_contexts: nativeEmbeddedContextsSchema.optional(),
     action: z.enum(['idle_touch', 'stop_subagent', 'goal_control', 'native_metadata', 'native_metadata_title', 'model_catalog','account_info','quota_read','mcp_status','mcp_reconnect','mcp_reconnect_result','mcp_reload','mcp_reload_result','mcp_oauth_login','mcp_oauth_result']).optional(),
     goal_action: z.enum(['pause','clear']).optional(),
     goal_interrupt:z.boolean().optional(),
@@ -37,7 +44,8 @@ export const runtimeControlRequest = z
   .refine(value => value.action === 'stop_subagent' || value.attempt_id === undefined)
   .refine(value => value.action === 'goal_control' ? !!value.goal_action : value.goal_action === undefined)
   .refine(value=>value.action==='goal_control'||value.goal_interrupt===undefined)
-  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0)
+  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0 || (value.action === undefined && ((value.images?.length ?? 0) > 0 || (value.audio?.length ?? 0) > 0 || (value.embedded_contexts?.length ?? 0) > 0)))
+  .refine(value => value.action === undefined || (value.images === undefined && value.audio === undefined && value.embedded_contexts === undefined))
   .refine(value => value.action === 'idle_touch' || value.action?.startsWith('mcp_') || value.action?.startsWith('native_metadata') ? !!value.expected_native_session_id : value.expected_native_session_id===undefined)
   .refine(value => value.action==='mcp_reconnect'||value.action==='mcp_reconnect_result'||value.action?.startsWith('mcp_oauth_') ? !!value.server_name : value.server_name===undefined);
 export const runtimeControlResult = z
@@ -54,6 +62,9 @@ export const runtimeControlResult = z
 export const runtimeControlCapability = z
   .object({
     supported: z.boolean(),
+    images: z.boolean().optional(),
+    audio: z.boolean().optional(),
+    embeddedContext: z.boolean().optional(),
     reason: z
       .string()
       .regex(/^[A-Z0-9_]{1,100}$/)
@@ -241,7 +252,18 @@ export class RuntimeControlInbox {
       return;
     }
     const digest = createHash('sha256')
-      .update(JSON.stringify([request.session_id, request.text, request.action, request.native_id, request.attempt_id, request.goal_action,...(request.goal_interrupt===false?[false]:[])]))
+      .update(JSON.stringify([
+        request.session_id,
+        request.text,
+        request.action,
+        request.native_id,
+        request.attempt_id,
+        request.goal_action,
+        ...(request.goal_interrupt===false?[false]:[]),
+        ...(request.images?.length ? [request.images.map(image => [image.mime_type, image.bytes, image.sha256])] : []),
+        ...(request.audio?.length ? [request.audio.map(item => ['audio', item.mime_type, item.bytes, item.sha256])] : []),
+        ...(request.embedded_contexts?.length ? [request.embedded_contexts.map(item => ['ctx', item.uri, item.mime_type ?? '', item.bytes, item.sha256])] : []),
+      ]))
       .digest('hex');
     const previous = this.receipts.get(request.id);
     if (previous) {
@@ -262,6 +284,12 @@ export class RuntimeControlInbox {
       result = controlResult('rejected', 'NO_ACTIVE_TURN');
     else if (request.action === 'goal_control' ? !target.controlGoal : request.action === 'stop_subagent' ? !target.stopSubagent : !target.capability.supported)
       result = controlResult('rejected', target.capability.reason ?? 'UNSUPPORTED');
+    else if (request.action === undefined && request.images?.length && target.capability.images !== true)
+      result = controlResult('rejected', 'IMAGE_INPUT_UNSUPPORTED');
+    else if (request.action === undefined && request.audio?.length && target.capability.audio !== true)
+      result = controlResult('rejected', 'AUDIO_INPUT_UNSUPPORTED');
+    else if (request.action === undefined && request.embedded_contexts?.length && target.capability.embeddedContext !== true)
+      result = controlResult('rejected', 'EMBEDDED_CONTEXT_UNSUPPORTED');
     else {
       const abort = new AbortController();
       const remaining = Math.max(
@@ -311,7 +339,14 @@ export class RuntimeControlInbox {
               if (!current.controlGoal) return controlResult('rejected', 'UNSUPPORTED');
               return current.controlGoal(request.goal_action!,abort.signal,request.goal_interrupt!==false).then(()=>({status:'accepted' as const,delivery:'current_turn' as const}));
             }
-            return current.interject({ id: request.id, text: request.text, signal: abort.signal });
+            return current.interject({
+              id: request.id,
+              text: request.text,
+              ...(request.images?.length ? { images: request.images } : {}),
+              ...(request.audio?.length ? { audio: request.audio } : {}),
+              ...(request.embedded_contexts?.length ? { embeddedContexts: request.embedded_contexts } : {}),
+              signal: abort.signal,
+            });
           })
           .then(
             (value) => {
@@ -353,62 +388,109 @@ export class RuntimeControlInbox {
     this.receipts.set(request.id, { hash: digest, result });
     this.receipt(request, result);
   }
+  private async drain(matches: (name: string) => boolean) {
+    const names = (await fs.readdir(this.options.directory).catch(() => [] as string[])).filter(matches);
+    const batch = names.slice(0, 64);
+    const requests: Array<{ file: string; request: z.infer<typeof runtimeControlRequest> }> = [];
+    for (const name of batch) {
+      if (this.stopped.signal.aborted) break;
+      const file = path.join(this.options.directory, name);
+      try {
+        const stat = await fs.lstat(file);
+        if (
+          !stat.isFile() ||
+          stat.isSymbolicLink() ||
+          stat.size > RUNTIME_CONTROL_MAX_FILE_BYTES ||
+          stat.nlink !== 1
+        )
+          continue;
+        const request = runtimeControlRequest.parse(JSON.parse(await fs.readFile(file, 'utf8')));
+        if (
+          request.lease !== this.options.lease ||
+          controlFilename(request.lease, request.id) !== name
+        )
+          continue;
+        requests.push({ file, request });
+      } catch {
+        /* Never echo malformed input or a file path into model-visible output. */
+      } finally {
+        if (!requests.some((item) => item.file === file)) await fs.unlink(file).catch(() => {});
+      }
+    }
+    for (const { file, request } of requests.sort(
+      (a, b) => a.request.sequence - b.request.sequence,
+    )) {
+      if (this.stopped.signal.aborted) break;
+      try {
+        await this.deliver(request);
+      } finally {
+        await fs.unlink(file).catch(() => {});
+      }
+    }
+    return names.length > batch.length;
+  }
   private async loop() {
     const prefix = 'runtime-control-' + this.options.lease + '-';
-    while (!this.stopped.signal.aborted) {
-      this.capability();
-      const names = await fs.readdir(this.options.directory).catch(() => [] as string[]);
-      const requests: Array<{ file: string; request: z.infer<typeof runtimeControlRequest> }> = [];
-      for (const name of names
-        .filter(
-          (name) =>
-            name.startsWith(prefix) && /^[a-f0-9]{64}\.json$/.test(name.slice(prefix.length)),
-        )
-        .slice(0, 64)) {
-        if (this.stopped.signal.aborted) break;
-        const file = path.join(this.options.directory, name);
-        try {
-          const stat = await fs.lstat(file);
-          if (
-            !stat.isFile() ||
-            stat.isSymbolicLink() ||
-            stat.size > 1024 * 1024 ||
-            stat.nlink !== 1
-          )
-            continue;
-          const request = runtimeControlRequest.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-          if (
-            request.lease !== this.options.lease ||
-            controlFilename(request.lease, request.id) !== name
-          )
-            continue;
-          requests.push({ file, request });
-        } catch {
-          /* Never echo malformed input or a file path into model-visible output. */
-        } finally {
-          if (!requests.some((item) => item.file === file)) await fs.unlink(file).catch(() => {});
+    const matches = (name: string) =>
+      name.startsWith(prefix) && /^[a-f0-9]{64}\.json$/.test(name.slice(prefix.length));
+    const signal = this.stopped.signal;
+    let watcher: FSWatcher | undefined;
+    const detach = () => {
+      const current = watcher;
+      watcher = undefined;
+      current?.close();
+    };
+    signal.addEventListener('abort', detach, { once: true });
+    try {
+      let pending = true;
+      let nextSweep = 0;
+      while (!signal.aborted) {
+        // Turn capability can change without a file event. Keep its fast in-memory
+        // check and coalesce directory changes until the next control tick.
+        this.capability();
+        const now = performance.now();
+        if (now >= nextSweep) {
+          nextSweep = now + 1000;
+          pending = true;
+          if (!watcher) {
+            try {
+              const current = watch(this.options.directory, { persistent: false }, (_event, name) => {
+                if (name == null || matches(name)) pending = true;
+              });
+              watcher = current;
+              // Native watcher errors can close the handle without emitting 'close'.
+              const lost = () => {
+                if (watcher !== current) return;
+                watcher = undefined;
+                current.close();
+              };
+              current.on('error', lost);
+              current.once('close', lost);
+            } catch {
+              // Unsupported watch or temporarily missing directory. Keep the
+              // original polling cadence and retry on the next safety sweep.
+            }
+          }
         }
-      }
-      for (const { file, request } of requests.sort(
-        (a, b) => a.request.sequence - b.request.sequence,
-      )) {
-        if (this.stopped.signal.aborted) break;
-        try {
-          await this.deliver(request);
-        } finally {
-          await fs.unlink(file).catch(() => {});
+        if (pending || !watcher) {
+          // Reset before awaiting I/O so new publications during delivery survive.
+          pending = false;
+          if (await this.drain(matches)) pending = true;
         }
+        if (!this.stopped.signal.aborted)
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              this.stopped.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const timer = setTimeout(done, this.options.intervalMs ?? 40);
+            this.stopped.signal.addEventListener('abort', done, { once: true });
+          });
       }
-      if (!this.stopped.signal.aborted)
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            this.stopped.signal.removeEventListener('abort', done);
-            resolve();
-          };
-          const timer = setTimeout(done, this.options.intervalMs ?? 40);
-          this.stopped.signal.addEventListener('abort', done, { once: true });
-        });
+    } finally {
+      signal.removeEventListener('abort', detach);
+      detach();
     }
   }
 }

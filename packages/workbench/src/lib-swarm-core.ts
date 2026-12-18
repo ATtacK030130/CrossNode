@@ -2,7 +2,7 @@
 
 export interface SwarmSlotInput {
   agent_profile_id: string;
-  provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok';
+  provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok' | 'pi';
   node_id: string;
   model: string | null;
   model_provider?: string | null;
@@ -13,7 +13,7 @@ export interface SwarmSlotInput {
 
 const OPEN_STATUSES = new Set(['active', 'paused', 'needs_attention']);
 const MAIN_CHAT_ACTIVE_STATUSES = new Set(['active', 'needs_attention']);
-const SWARM_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok']);
+const SWARM_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok', 'pi']);
 
 export const isSwarmOpen = (swarm?: { status: string } | null) => !!swarm && OPEN_STATUSES.has(swarm.status);
 
@@ -23,6 +23,29 @@ export const isSwarmOpen = (swarm?: { status: string } | null) => !!swarm && OPE
  */
 export function isSwarmActiveForMainChat(swarm?: { status: string } | null): boolean {
   return !!swarm && MAIN_CHAT_ACTIVE_STATUSES.has(swarm.status);
+}
+
+/** A coordinator can finish dispatching while its workers still own the current plan. */
+export function conversationPlanLive(
+  active: boolean,
+  host: { id: string; status: string } | null | undefined,
+  snapshot: { swarm: { id: string; status: string }; members: readonly { member_state: string }[] } | null | undefined,
+  activity?: { swarm_id: string; status: string; working_members: number } | null,
+): boolean {
+  if (active) return true;
+  const id = host?.id ?? activity?.swarm_id;
+  if (!id || !isSwarmActiveForMainChat(host ?? activity)) return false;
+  if (snapshot?.swarm.id === id)
+    return (
+      isSwarmActiveForMainChat(snapshot.swarm) &&
+      snapshot.members.some(
+        (member) =>
+          member.member_state === 'working' ||
+          member.member_state === 'queued' ||
+          member.member_state === 'spawning',
+      )
+    );
+  return activity?.swarm_id === id && isSwarmActiveForMainChat(activity) && activity.working_members > 0;
 }
 
 /** The conversation's current Swarm: the open one if any, otherwise the most recent one. */
@@ -842,5 +865,88 @@ export function parseSwarmBoardBodyPrefix(body: string): { done: boolean; body: 
     done: true,
     body: body.slice(match[0].length),
   };
+}
+
+export interface SwarmMemberTierLike {
+  name: string;
+  role: string;
+  depth: number;
+  spawned_by?: string | null;
+  member_state: string;
+  checkout_id?: string | null;
+}
+
+export interface SwarmWorkstreamTierRef {
+  owner?: string | null;
+  checkout_id?: string | null;
+}
+
+export interface PartitionedSwarmMembers<T extends SwarmMemberTierLike = SwarmMemberTierLike> {
+  current: T[];
+  standby: T[];
+  retired: T[];
+}
+
+const CURRENT_ROUND_BUSY_OR_ISSUE_STATES = new Set([
+  'working',
+  'queued',
+  'spawning',
+  'killing',
+  'failed',
+  'unknown',
+]);
+
+/**
+ * Partitions Swarm members into three UI tiers (`current`, `standby`, `retired`) using only
+ * live member state and active workstream references (never guessing from `epoch`).
+ * Preserves each member's original order within its tier.
+ */
+export function partitionSwarmMembers<T extends SwarmMemberTierLike>(
+  members: readonly T[],
+  workstreams: readonly SwarmWorkstreamTierRef[],
+): PartitionedSwarmMembers<T> {
+  const referencedOwners = new Set<string>();
+  const referencedCheckouts = new Set<string>();
+  for (const ws of workstreams) {
+    if (ws.owner) referencedOwners.add(ws.owner);
+    if (ws.checkout_id && ws.checkout_id !== 'primary') {
+      referencedCheckouts.add(ws.checkout_id);
+    }
+  }
+
+  const noWorkstreams = workstreams.length === 0;
+  const currentNames = new Set<string>();
+  for (const member of members) {
+    if (member.member_state === 'killed') continue;
+    const isCoordinator = member.role === 'coordinator' || member.depth === 0;
+    const isBusyOrIssue = CURRENT_ROUND_BUSY_OR_ISSUE_STATES.has(member.member_state);
+    const isReferenced =
+      referencedOwners.has(member.name) ||
+      (Boolean(member.checkout_id) &&
+        member.checkout_id !== 'primary' &&
+        referencedCheckouts.has(member.checkout_id!));
+    if (isCoordinator || isBusyOrIssue || noWorkstreams || isReferenced) {
+      currentNames.add(member.name);
+    }
+  }
+
+  const current: T[] = [];
+  const standby: T[] = [];
+  const retired: T[] = [];
+  for (const member of members) {
+    if (member.member_state === 'killed') {
+      retired.push(member);
+      continue;
+    }
+    const helperUnderCurrent =
+      member.depth === 2 && Boolean(member.spawned_by) && currentNames.has(member.spawned_by!);
+    if (currentNames.has(member.name) || helperUnderCurrent) {
+      current.push(member);
+    } else {
+      standby.push(member);
+    }
+  }
+
+  return { current, standby, retired };
 }
 

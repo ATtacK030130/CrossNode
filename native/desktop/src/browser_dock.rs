@@ -34,7 +34,10 @@ pub fn shell_window(app:&tauri::AppHandle,label:&str)->Option<WebviewWindow>{
 fn destroy_viewer(app:&tauri::AppHandle){
     // A detached window is only a presentation host. Its Page must survive closing it.
     let viewer=app.try_state::<ShellWindows>().and_then(|registry|registry.0.lock().ok().and_then(|mut all|all.remove(VIEWER)));
-    if let Some(viewer)=viewer{let _=viewer.destroy();}
+    if let Some(viewer)=viewer{
+        crate::native_browser::park_window(app, VIEWER);
+        let _=viewer.destroy();
+    }
 }
 fn owner_shell(app:&tauri::AppHandle,webview:&tauri::Webview,label:&str)->Result<WebviewWindow,String>{
     let dock=app.state::<BrowserDock>();

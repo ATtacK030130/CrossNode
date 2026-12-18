@@ -21,7 +21,7 @@ function fixture(t:TestContext) {
   const terminals = new Map<string,Scope & {node_id:string}>();
   const connections:{nodeId:string;signal:AbortSignal}[] = [];
   const forwards:Forward[] = [];
-  const browsers:{scope:Scope;id:string;url:string;ownerPreview:boolean}[] = [];
+  const browsers:{scope:Scope;id:string;url:string;ownerPreview:boolean;native_view?:boolean}[] = [];
   const hooks:{lookup?:()=>Promise<void>;connect?:()=>Promise<void>;forward?:()=>Promise<void>;browser?:()=>Promise<void>;browserError?:Error;hostError?:Error} = {};
   const backend = {
     terminals:{async get(input:Scope & {terminal_id:string}) {
@@ -80,6 +80,16 @@ test('terminal previews open local development URLs directly and normalize wildc
   }
   assert.equal(f.connections.length,0);
   assert.equal(f.forwards.length,0);
+});
+
+test('only opted-in local terminal previews request native presentation',async t=>{
+  const f=fixture(t);
+  const local=f.add(request(),'local');
+  await f.service.open(local);
+  await f.service.open({...local,id:'direct',native_view:true});
+  const remote=f.add(request({terminal_id:'ssh',id:'forwarded'}),'server');
+  await f.service.open({...remote,native_view:true});
+  assert.deepEqual(f.browsers.map(tab=>tab.native_view),[undefined,true,undefined]);
 });
 
 test('remote preview forwards to the terminal execution node and preserves URL components',async t=>{

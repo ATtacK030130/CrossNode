@@ -50,6 +50,8 @@ interface Draft {
   minimax_profile: string;
   zcode_data_dir: string;
   grok_home: string;
+  pi_agent_dir: string;
+  pi_session_dir: string;
   dsh_source: "home" | "file";
   dsh_provider_file: string;
   dsh_native_home: string;
@@ -117,6 +119,8 @@ function fromProfile(p: Profile | InitialProfile | null): Draft {
     minimax_profile: native?.kind === "minimax" ? (native.profile ?? "") : "",
     zcode_data_dir: native?.kind === "zcode" ? (native.data_dir ?? "") : "",
     grok_home: native?.kind === "grok" ? (native.grok_home ?? "") : "",
+    pi_agent_dir: native?.kind === "pi" ? (native.agent_dir ?? "") : "",
+    pi_session_dir: native?.kind === "pi" ? (native.session_dir ?? "") : "",
     dsh_source: native?.kind === "dsh" && native.provider_file ? "file" : "home",
     dsh_provider_file:
       native?.kind === "dsh" ? (native.provider_file ?? "") : "",
@@ -208,6 +212,12 @@ function configProblems(d: Draft): string[] {
       if (d.grok_home && !isAbsolutePath(d.grok_home))
         out.push(agentT('GROK_HOME 目录须为绝对路径', 'GROK_HOME directory must be an absolute path'));
     }
+    if (d.provider === 'pi') {
+      if (d.pi_agent_dir && !isAbsolutePath(d.pi_agent_dir))
+        out.push(agentT('Pi 配置目录须为绝对路径', 'Pi agent directory must be an absolute path'));
+      if (d.pi_session_dir && !isAbsolutePath(d.pi_session_dir))
+        out.push(agentT('Pi 会话目录须为绝对路径', 'Pi session directory must be an absolute path'));
+    }
     if (d.provider === "codex") {
       if (!d.codex_home && !d.codex_profile)
         out.push(agentT("Codex 原生配置至少指定目录或配置名", "Specify a Codex configuration directory or profile name"));
@@ -247,6 +257,8 @@ function configProblems(d: Draft): string[] {
     out.push(agentT("MiniMax 不支持联网搜索", "MiniMax does not support web search"));
   if (d.provider === "zcode" && d.web_search !== "disabled")
     out.push(agentT("ZCode 不支持联网搜索", "ZCode does not support web search"));
+  if (d.provider === "pi" && d.web_search !== "disabled")
+    out.push(agentT("Pi 不支持联网搜索", "Pi does not support web search"));
   return out;
 }
 
@@ -292,6 +304,10 @@ function toProfile(d: Draft): Params<"agent_profiles.create"> {
           } : d.provider === 'grok' ? {
             kind: 'grok' as const,
             ...(d.grok_home.trim() ? { grok_home: d.grok_home.trim() } : {}),
+          } : d.provider === 'pi' ? {
+            kind: 'pi' as const,
+            ...(d.pi_agent_dir.trim() ? { agent_dir: d.pi_agent_dir.trim() } : {}),
+            ...(d.pi_session_dir.trim() ? { session_dir: d.pi_session_dir.trim() } : {}),
           } : {
             kind: "dsh" as const,
             ...(d.dsh_source === "home"
@@ -453,7 +469,7 @@ function AdvancedProfileEditor({
     ...base,
     provider,
     web_search:
-      provider === "dsh" || provider === 'minimax' || provider === 'zcode'
+      provider === "dsh" || provider === 'minimax' || provider === 'zcode' || provider === 'pi'
         ? "disabled"
         : (provider === "claude" || provider === 'antigravity' || provider === 'grok') && base.web_search === "cached"
           ? "disabled"
@@ -665,7 +681,7 @@ function AdvancedProfileEditor({
           <Select
             className="select"
             value={draft.web_search}
-            disabled={draft.provider === "dsh" || draft.provider === 'minimax' || draft.provider === 'zcode'}
+            disabled={draft.provider === "dsh" || draft.provider === 'minimax' || draft.provider === 'zcode' || draft.provider === 'pi'}
             onChange={(e) => set("web_search", e.target.value as WebSearch)}
           >
             <option value="disabled">{agentT("关闭", "Off")}</option>
@@ -780,6 +796,15 @@ function AdvancedProfileEditor({
               <Field label={agentT('GROK_HOME 目录（可选）', 'GROK_HOME directory (optional)')} hint={agentT('留空沿用系统的 GROK_HOME 或 ~/.grok', 'Leave blank to use GROK_HOME or ~/.grok')}>
                 <input className="input mono" {...text('grok_home')} />
               </Field>
+            ) : draft.provider === 'pi' ? (
+              <>
+                <Field label={agentT('Pi 配置目录（可选）', 'Pi agent directory (optional)')} hint={agentT('留空沿用 PI_CODING_AGENT_DIR 或 ~/.pi/agent', 'Leave blank to use PI_CODING_AGENT_DIR or ~/.pi/agent')}>
+                  <input className="input mono" {...text('pi_agent_dir')} />
+                </Field>
+                <Field label={agentT('Pi 会话目录（可选）', 'Pi session directory (optional)')} hint={agentT('留空沿用 Pi 默认会话目录', 'Leave blank to use Pi default session directory')}>
+                  <input className="input mono" {...text('pi_session_dir')} />
+                </Field>
+              </>
             ) : (
               <>
                 <Field label={agentT("DSH 配置来源", "DSH configuration source")}>

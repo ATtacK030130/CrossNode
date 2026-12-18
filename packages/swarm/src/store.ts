@@ -9,6 +9,8 @@ import {
   SWARM_MAX_BODY_CHARS,
   SWARM_NON_WAKING_KINDS,
   authorizedSlotInputSchema,
+  isSwarmBroadcastDeliveredTo,
+  partitionSwarmMembersByScope,
   swarmAttestedEvidenceSchema,
   swarmBaseModeSchema,
   swarmBoardKindSchema,
@@ -1004,29 +1006,40 @@ export class SwarmStore {
     const landings = this.listLandings(swarmId);
     const watchdog = this.getWatchdogState(swarmId);
 
-    const briefRows = this.db
+    const assignmentRows = this.db
       .prepare(
-        `SELECT mentions_json, body FROM swarm_board_messages
-         WHERE swarm_id = ? AND kind = 'brief'
+        `SELECT kind, mentions_json, body, delivery_receipts_json FROM swarm_board_messages
+         WHERE swarm_id = ? AND kind IN ('brief', 'directive', 'review_request')
          ORDER BY seq ASC`,
       )
       .all(swarmId);
-    const earliestBriefByMember = new Map<string, string>();
-    for (const row of briefRows) {
+    let coordinatorEarliestBrief: string | null = null;
+    const latestAssignmentByMember = new Map<string, string>();
+    for (const row of assignmentRows) {
+      const kind = asString(row.kind);
       const mentions = z.array(z.string()).parse(JSON.parse(asString(row.mentions_json)));
       const body = asString(row.body);
+      const receiptsRaw = asNullableString(row.delivery_receipts_json);
+      const receipts = receiptsRaw
+        ? z.array(swarmDeliveryReceiptSchema).parse(JSON.parse(receiptsRaw))
+        : null;
       for (const target of mentions) {
-        if (!earliestBriefByMember.has(target)) {
-          earliestBriefByMember.set(target, body);
+        if (target === 'all') continue;
+        if (receipts) {
+          const r = receipts.find((entry) => entry.target_name === target);
+          if (r && r.status !== 'queued' && r.status !== 'deferred_working') continue;
         }
+        if (kind === 'brief' && target === SWARM_COORDINATOR_NAME && coordinatorEarliestBrief === null) {
+          coordinatorEarliestBrief = body;
+        }
+        latestAssignmentByMember.set(target, body);
       }
     }
 
     let coordinatorBrief: string | null = excerptText(swarm.goal, 200);
     if (!coordinatorBrief) {
-      const explicitCoordinatorBrief = earliestBriefByMember.get(SWARM_COORDINATOR_NAME);
-      if (explicitCoordinatorBrief) {
-        coordinatorBrief = excerptText(explicitCoordinatorBrief, 200);
+      if (coordinatorEarliestBrief) {
+        coordinatorBrief = excerptText(coordinatorEarliestBrief, 200);
       } else {
         const firstMsg = this.db
           .prepare(
@@ -1054,7 +1067,10 @@ export class SwarmStore {
         brief_excerpt:
           member.role === 'coordinator'
             ? coordinatorBrief
-            : excerptText(earliestBriefByMember.get(member.name), 200),
+            : excerptText(
+                activeWorkstream?.summary?.trim() || latestAssignmentByMember.get(member.name),
+                200,
+              ),
         active_workstream_id: activeWorkstream?.id ?? null,
         active_workstream_title: activeWorkstream?.title ?? null,
         last_activity_at: member.updated_at,
@@ -1697,7 +1713,8 @@ export class SwarmStore {
       messages = messages.filter(
         (msg) =>
           msg.sender_name !== viewer &&
-          (msg.mentions.includes(viewer) || msg.mentions.includes('all')),
+          (msg.mentions.includes(viewer) ||
+            (msg.mentions.includes('all') && isSwarmBroadcastDeliveredTo(msg, viewer))),
       );
     }
 
@@ -2776,9 +2793,14 @@ export class SwarmStore {
         resolvedTargetNames.push(name);
       };
 
+      const currentRoundMembers = partitionSwarmMembersByScope(
+        Array.from(membersByName.values()),
+        swarm.overview.workstreams,
+      ).current;
+
       for (const target of nonSelfMentions) {
         if (target === 'all') {
-          for (const member of membersByName.values()) {
+          for (const member of currentRoundMembers) {
             if (member.name === senderName) continue;
             if (member.member_state === 'killed' || member.member_state === 'killing') continue;
             pushTarget(member.name);

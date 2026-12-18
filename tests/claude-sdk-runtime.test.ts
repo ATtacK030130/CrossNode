@@ -257,3 +257,35 @@ test('SDK interrupt with surviving native input cannot report a reusable stop',a
     await f.runtime.close();await assert.rejects(pending);assert.equal(f.sdk.sent.length,1);
   }finally{await f.cleanup();}
 });
+
+test('SDK close terminates spawned native child immediately without waiting for delayed SDK shutdown timers',async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-sdk-kill-'));
+  const mcpConfig=path.join(dir,'mcp.json');await fs.writeFile(mcpConfig,JSON.stringify({mcpServers:{}}));
+  const prewarm:ClaudeSdkPrewarm=async({options:opts}={})=>{
+    assert(opts?.spawnClaudeCodeProcess);
+    const child=opts.spawnClaudeCodeProcess({
+      command:process.execPath,
+      args:['-e','setInterval(()=>{}, 60000)'],
+      cwd:opts.cwd??dir,
+      env:opts.env??process.env,
+      signal:new AbortController().signal,
+    }) as any;
+    const exited=new Promise<void>(resolve=>child.once('close',()=>resolve()));
+    return {
+      claimed:new Promise(()=>{}),
+      exited,
+      claim(){throw new Error('unexpected claim');},
+      // Deliberately emulate SDK's delayed SIGTERM/SIGKILL timer by not killing child here.
+      close(){},
+    } as unknown as SpareProcess;
+  };
+  try{
+    const runtime=await prepareClaudeSdkRuntime({executable:process.execPath,cwd:dir,mcpConfig,nativeControls:controls} as ClaudeRuntimeOptions,{prewarm});
+    const started=performance.now();
+    await Promise.race([
+      runtime.close(),
+      new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('runtime.close() stalled waiting for child exit')),2000)),
+    ]);
+    assert(performance.now()-started<2000);
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

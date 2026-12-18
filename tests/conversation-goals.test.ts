@@ -174,6 +174,10 @@ function fixture(t: TestContext) {
     },
     unresolved: (value: boolean) => {
       unresolved = value;
+      // The live backend reports unconfirmed effects through this conversation's
+      // recovery evidence. Another project's operations must not block it.
+      chat.status = value ? 'unknown' : 'empty';
+      chat.context_recovery = value ? {available:false, reason:'operation_outcome_unconfirmed'} : undefined;
     },
     invisiblePreparation: () => {
       invisiblePreparation = true;
@@ -532,6 +536,20 @@ test('Failed send is durably blocked and never automatically retried with a new 
   await f.goals.tick();
   assert.equal(f.goals.get(f.chat.id)!.status, 'blocked');
   assert.equal(f.sends.length, 1);
+});
+
+test('unrelated pending work does not block a goal and ambiguous states stay unconfirmed', async t => {
+  const f = fixture(t);
+  f.set();
+  Object.assign(f.host.store, { hasUnresolvedMutations: () => true });
+  await f.goals.tick();
+  assert.equal(f.sends.length, 1);
+  const g = fixture(t);
+  g.set();
+  g.chat.status = 'unknown';
+  await g.goals.tick();
+  assert.equal(g.goals.get(g.chat.id)!.reason, 'result_unknown');
+  assert.equal(g.sends.length, 0);
 });
 
 test('Host unavailability and unresolved operations prevent automatic sends', async (t) => {

@@ -18,12 +18,14 @@ test(
           import React, { useEffect, useState } from 'react';
           import { createRoot } from 'react-dom/client';
           import { AppTitlebar, TitlebarCenterPortal, TitlebarProvider } from ${JSON.stringify(src + '/ui-titlebar.tsx')};
+          import { BackgroundTasksIndicator } from ${JSON.stringify(src + '/ui-background-tasks.tsx')};
           import { TaskBrowserWorkspace, TaskBrowserHeaderTools, useTaskBrowserTools } from ${JSON.stringify(src + '/ui-task-browser.tsx')};
           import { ChangesSummary } from ${JSON.stringify(src + '/ui-changes-summary.tsx')};
           import ${JSON.stringify(src + '/styles.css')};
           import ${JSON.stringify(src + '/styles-theme.css')};
           import ${JSON.stringify(src + '/styles-chat.css')};
           import ${JSON.stringify(src + '/styles-redesign.css')};
+          import ${JSON.stringify(src + '/styles-background-tasks.css')};
 
           const mockProject = {
             id: 'proj-work',
@@ -98,7 +100,11 @@ test(
             return (
               <TitlebarProvider>
                 <div className="app" data-rail-collapsed={!railOpen ? 'true' : undefined}>
-                  <AppTitlebar railOpen={railOpen} onToggleRail={() => setRailOpen((v) => !v)} />
+                  <AppTitlebar
+                    railOpen={railOpen}
+                    onToggleRail={() => setRailOpen((v) => !v)}
+                    rightStatus={<BackgroundTasksIndicator projectId="proj-work" placement="bottom" />}
+                  />
                   <aside className="rail">
                     <div style={{ padding: 12, color: 'var(--ink-2)', fontSize: 13 }}>工作区会话列表</div>
                   </aside>
@@ -184,6 +190,34 @@ test(
             break;
           case 'conversations.mcp.status':
             data = { status: 'available', observed_at: now, native_session_id: 'n1', reconnect_allowed: false, servers: [], conversation_id: 'conv-titlebar-1', conversation_revision: 1, session_id: 's1' };
+            break;
+          case 'background_tasks.list':
+            data = {
+              tasks: [
+                {
+                  id: 'bg-turn-1',
+                  kind: 'model_turn',
+                  tier: 'running',
+                  status: 'running',
+                  title: '正在构建工作台',
+                  project_id: 'proj-work',
+                  project_name: 'work',
+                  started_at: now,
+                  can_stop: true,
+                },
+                {
+                  id: 'bg-cmd-2',
+                  kind: 'command',
+                  tier: 'running',
+                  status: 'running',
+                  title: 'npm run verify',
+                  project_id: 'proj-work',
+                  project_name: 'work',
+                  started_at: now,
+                  can_stop: true,
+                },
+              ],
+            };
             break;
           case 'extensions.preview':
             data = { blocking_issues: [], effective_hash: 'sha256:1', snapshot: { extensions: [] } };
@@ -302,6 +336,21 @@ test(
     assert.equal(await page.locator('.win-controls').getAttribute('data-focused'), 'false');
     assert.equal(await page.locator('.app-titlebar-resize-n').count(), 0, 'Top resize edge hidden when maximized');
 
+    // BackgroundTasksIndicator sits in AppTitlebar right zone (left of dock tools) and opens downward without triggering window drag
+    const bgPill = page.locator('.app-titlebar-right .app-titlebar-status .bg-tasks-pill');
+    await bgPill.waitFor();
+    const bgPillBox = (await bgPill.boundingBox())!;
+    const overviewBeforeBgBox = (await page.locator('.app-titlebar-right .chat-header-tool[data-tool="overview"]').boundingBox())!;
+    assert.ok(bgPillBox.x + bgPillBox.width <= overviewBeforeBgBox.x + 1, 'Background tasks pill must sit to the left of dock tools');
+    await bgPill.click();
+    const bgPopover = page.locator('.bg-tasks-popover[data-placement="bottom"]');
+    await bgPopover.waitFor();
+    const bgPopoverBox = (await bgPopover.boundingBox())!;
+    assert.ok(bgPopoverBox.y >= titlebarBox!.y + titlebarBox!.height, `Titlebar popover must open downward below titlebar (got y=${bgPopoverBox.y})`);
+    assert.ok(bgPopoverBox.x >= 8 && bgPopoverBox.x + bgPopoverBox.width <= 1360 - 8, 'Titlebar popover must stay within viewport horizontally');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.bg-tasks-popover').count(), 0, 'Escape must close background tasks popover');
+
     // Light & Dark zero overflow check
     const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(desktopOverflow <= 1, `Desktop should not horizontally overflow (got ${desktopOverflow}px)`);
@@ -316,6 +365,10 @@ test(
     await webPage.goto(baseUrl);
     await webPage.locator('.app-titlebar').waitFor();
     assert.equal(await webPage.locator('.win-controls').count(), 0, 'Web mode must not render desktop window controls');
+    const mobileBgPill = webPage.locator('.app-titlebar-right .app-titlebar-status .bg-tasks-pill');
+    await mobileBgPill.waitFor();
+    assert.equal(await mobileBgPill.locator('.bg-tasks-pill-short').isVisible(), true, 'Narrow titlebar must compact pill to count');
+    assert.equal(await mobileBgPill.locator('.bg-tasks-pill-full').isVisible(), false, 'Narrow titlebar must hide full pill label');
     const mobileOverflow = await webPage.evaluate(() => document.body.scrollWidth - window.innerWidth);
     assert.ok(mobileOverflow <= 1, `390px mobile viewport must not overflow (got ${mobileOverflow}px)`);
     assert.deepEqual(webErrors, [], `Expected zero page errors in Web/mobile mode: ${webErrors.join('; ')}`);

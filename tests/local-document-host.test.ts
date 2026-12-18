@@ -99,6 +99,25 @@ test('local PDF reads preserve project scope while existing full access can read
   assert.equal(f.host.store.db.prepare('SELECT COUNT(*) n FROM operations').get()!.n, 0, 'read-only decoding creates no command operation');
 });
 
+test('read-only documents_read follows live interjection owners even for a cached PDF', async t => {
+  const f = await setup(t);
+  const grant = f.host.config.grants[0];
+  const attachment = await f.backend.artifacts.importFile(f.host, 'late.pdf', 'application/pdf', pdf('Late PDF marker').toString('base64'));
+  const read = () => f.call({ artifact_id: attachment.id, mode: 'text', pages: '1' });
+  f.host.startSessionAuthority(grant.id, grant.session_id);
+  await assert.rejects(read(), { code: 'SCOPE_DENIED' });
+  f.host.attachSessionArtifacts(grant.id, grant.session_id, 'first', [attachment.id]);
+  f.host.attachSessionArtifacts(grant.id, grant.session_id, 'second', [attachment.id]);
+  f.host.detachSessionArtifacts(grant.id, grant.session_id, 'first', [attachment.id]);
+  assert.match((await read()).data.content, /Late PDF marker/);
+  f.host.detachSessionArtifacts(grant.id, grant.session_id, 'second', [attachment.id]);
+  await assert.rejects(read(), { code: 'SCOPE_DENIED' });
+  f.host.attachSessionArtifacts(grant.id, grant.session_id, 'last', [attachment.id]);
+  await f.host.revokeGrant(grant.id);
+  assert.equal(f.host.hasArtifactAccess(grant, attachment.id), false);
+  await assert.rejects(read(), { code: 'GRANT_REVOKED' });
+});
+
 test('attached DOCX is parsed locally only for its granted project and immutable content version', async t => {
   const f = await setup(t), bytes = docx();
   const attachment = await f.backend.artifacts.importFile(f.host, 'report.docx',

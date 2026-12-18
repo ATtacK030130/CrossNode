@@ -19,7 +19,10 @@ export function mobileShowsChat(s) {
 }
 function caption(s) {
   if (s < 3.5)
-    return t('Claude 正在为旅行手记绘制封面', 'Claude builds the cover for a travel journal');
+    return t(
+      'linux-us 上的 Claude 跨节点为 win-local 的手记绘制封面',
+      'Claude on linux-us draws the cover in a project on win-local',
+    );
   if (s < 5)
     return t('点选插画，把页面元素引用到对话', 'Pick the illustration to reference it in chat');
   if (s < 8.5)
@@ -36,21 +39,30 @@ function caption(s) {
     );
   if (s < 19)
     return t(
-      '分屏协作，Codex 接手主题偏好逻辑',
-      'Codex handles theme preferences in the second pane',
+      '分屏协作，win-local 上的 Codex 接手主题偏好逻辑',
+      'Codex on win-local takes theme preferences in the second pane',
     );
   if (s < 22) return t('运行测试，查看当前会话的上下文占用', 'Run tests and inspect context usage');
   if (s < 25.8)
     return t(
-      'DeepSeek 在独立工作树核对窄屏布局',
-      'DeepSeek checks mobile layouts in a separate worktree',
+      'linux-us 上的 DeepSeek 在独立工作树核对窄屏布局',
+      'DeepSeek on linux-us checks mobile layouts in a separate worktree',
     );
   if (s < 29) return t('两位成员的结果汇入讨论板', 'Both members report back to the Swarm board');
   if (s < 35)
-    return t('切到 SSH 节点，启动远端开发服务', 'Switch to SSH and start a remote dev server');
+    return t(
+      '项目切到 linux-us，在远端启动开发服务',
+      'Move to linux-us and start the dev server there',
+    );
   if (s < 37.5)
-    return t('打开终端里的链接，转发远端端口', 'Open the terminal link to forward the remote port');
-  return t('就在工作台里检查远端页面', 'Review the forwarded site inside the workbench');
+    return t(
+      '打开终端里的链接，把 linux-us:5173 转发到本机',
+      'Open the terminal link to forward linux-us:5173 to this PC',
+    );
+  return t(
+    '在本机任务浏览器里检查 linux-us 上的页面',
+    'Review the linux-us site in the local task browser',
+  );
 }
 
 // DOM updates follow the typing cadence. The moving pointer and the canvas draw

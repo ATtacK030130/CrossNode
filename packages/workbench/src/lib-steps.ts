@@ -452,6 +452,19 @@ export function describeTool(rawName: string, input: unknown): Shape {
         target: str(a.description) || str(a.subagent_type) || str(a.prompt),
         files: [],
       };
+    case 'AskUserQuestion':
+    case 'request_user_input':
+    case 'ask_question':
+    case 'ask_user_question': {
+      const list = Array.isArray(a.questions) ? a.questions : [];
+      const first = isRec(list[0]) ? str(list[0].question) || str(list[0].header) : '';
+      return {
+        kind: 'tool',
+        verb: tr('向你提问', 'Asked a question'),
+        target: first || (list.length ? tr('{0} 个问题', '{0} questions', { 0: list.length }) : ''),
+        files: [],
+      };
+    }
     case 'mcp_call':
       return {
         kind: 'tool',
@@ -890,7 +903,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     const payload = isRec(event.payload) ? event.payload : {};
     const native: Rec = isRec(payload.native) ? payload.native : {};
     const id = 'e' + event.sequence;
-    if ((provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok') && native.method === 'session/update') {
+    if ((provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok' || provider === 'pi') && native.method === 'session/update') {
       const params = isRec(native.params) ? native.params : {};
       const update = isRec(params.update) ? params.update : {};
       if (native.crossnode?.replay === true) continue;
@@ -926,7 +939,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       const input = payload.input;
       const result = payload.result;
       const imageReceipt = tool === 'images_read' ? toolReceiptImages(payload.projection) : undefined;
-      if (imageReceipt && (provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok')) {
+      if (imageReceipt && (provider === 'antigravity' || provider === 'minimax' || provider === 'zcode' || provider === 'grok' || provider === 'pi')) {
         // ACP does not expose MCP image blocks or this transport's request ID.
         // Display only the Host's actual returned bytes; never guess a native call by path.
         const step = addTool('host:' + imageReceipt.receiptId, tool, input);
@@ -976,8 +989,9 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const messageId = str(native.message?.id);
         content.forEach((block: unknown, index: number) => {
           if (!isRec(block)) return;
-          // TodoWrite is the agent's checklist, shown as its plan (lib-plan.ts), not an operation.
-          if (block.type === 'tool_use' && block.name !== 'TodoWrite')
+          // TodoWrite is shown as the agent's plan (lib-plan.ts); AskUserQuestion is surfaced
+          // through Crossnode's interactive UserQuestionCard rather than as a raw JSON tool step.
+          if (block.type === 'tool_use' && block.name !== 'TodoWrite' && block.name !== 'AskUserQuestion')
             addTool(str(block.id) || id + '-' + index, str(block.name), block.input);
           if (block.type === 'thinking' && str(block.thinking).trim()) {
             const text = clip(str(block.thinking).trim());

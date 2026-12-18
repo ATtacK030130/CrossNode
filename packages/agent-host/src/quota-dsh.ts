@@ -58,7 +58,10 @@ export function dshQuotaTarget(baseURL: string): QuotaTarget | undefined {
       label: 'DeepSeek API',
     };
   }
-  if (url.hostname === 'api.commandcode.ai' && /^\/(?:inference\/v1\/?|v1\/?)?$/.test(url.pathname)) {
+  if (
+    url.hostname === 'api.commandcode.ai' &&
+    /^\/(?:(?:inference\/v1|provider(?:\/v1)?|v1)\/?)?$/.test(url.pathname)
+  ) {
     return {
       kind: 'command_code',
       url: 'https://api.commandcode.ai/alpha/billing/credits',

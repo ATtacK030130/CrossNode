@@ -1,10 +1,21 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../packages/workbench/src/ui-icons.tsx';
 import { ProviderMark } from '../packages/workbench/src/ui-provider-mark.tsx';
 import { memberCardArt } from '../packages/workbench/src/lib-member-card.ts';
-import { cast, t } from './i18n.js';
+import { cast, nodes, t } from './i18n.js';
 
-export const deckOrder = [5, 4, 0, 1, 3, 2];
+// Left wing stands on win-local, right wing on linux-us (Codex left, Claude right).
+export const deckOrder = [5, 4, 1, 0, 3, 2];
+const wings = ['win-local', 'linux-us'];
+// A representative Crossnode tool call for each card's live route readout.
+const calls = {
+  codex: 'files_read',
+  claude: 'changes_apply',
+  grok: 'files_search',
+  minimax: 'commands_exec',
+  antigravity: 'browser_snapshot',
+  dsh: 'git_diff',
+};
 const clamp = (x) => Math.min(1, Math.max(0, x));
 const ease = (t) => t * t * (3 - 2 * t);
 const mix = (a, b, t) => a + (b - a) * t;
@@ -83,6 +94,11 @@ function useFan(root) {
     const copy = stage.querySelector('.headline');
     const links = stage.querySelector('.download-cluster');
     const art = stage.querySelector('.meridians');
+    const bases = [...stage.querySelectorAll('.node-base')];
+    const hub = stage.querySelector('.hub');
+    const chip = hub.querySelector('.hub-chip');
+    const wires = stage.querySelector('.wires');
+    const routes = [...wires.querySelectorAll('[data-wire]')];
     const paths = [...art.querySelectorAll('[data-path]')].map((node) => {
       const path = art.querySelector('#' + node.dataset.path);
       return { node, path, length: path.getTotalLength() };
@@ -91,7 +107,8 @@ function useFan(root) {
     const started = performance.now();
     let intro = !reduced.matches && scrollY < 5 && !location.hash;
     let frame = 0,
-      geometry;
+      geometry,
+      sizes;
     function measure() {
       const w = stage.clientWidth,
         h = stage.clientHeight;
@@ -120,7 +137,17 @@ function useFan(root) {
         width * 1.73,
       );
       const headLift = Math.min(top - 12, h * 0.022);
+      wires.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+      // Read once per resize, so scrolling only writes styles.
+      sizes = {
+        hubW: chip.offsetWidth,
+        hubH: chip.offsetHeight,
+        reading: hub.querySelector('.hub-readout').offsetHeight + 8,
+        bases: bases.map((base) => [base.offsetWidth, base.offsetHeight]),
+      };
       geometry = {
+        w,
+        linksY,
         h,
         portrait,
         small,
@@ -142,6 +169,8 @@ function useFan(root) {
     function draw(now) {
       if (!geometry) return;
       const {
+        w,
+        linksY,
         h,
         portrait,
         small,
@@ -155,6 +184,7 @@ function useFan(root) {
         run,
         offset,
       } = geometry;
+      const feet = [];
       const box = wrap.getBoundingClientRect();
       const scroll = reduced.matches ? 0.66 : ease(clamp((offset - box.top) / Math.max(1, run)));
       if (reduced.matches || scroll > 0.012 || now - started >= 1100) intro = false;
@@ -198,6 +228,11 @@ function useFan(root) {
           'px) rotate(' +
           tilt.toFixed(2) +
           'deg)';
+        // Lowest point of the rotated card, for the node bases and the hub below.
+        feet.push([
+          x,
+          cy + Math.abs(Math.sin(a)) * width * 0.5 + Math.cos(a) * width * 0.7,
+        ]);
         if (!intro) card.removeAttribute('data-aimed');
         card.style.setProperty('--counter', -tilt * 0.74 + 'deg');
         if (i === 1 || i === 4) card.style.setProperty('--crop', overlap);
@@ -206,7 +241,54 @@ function useFan(root) {
         card.style.setProperty('--glint', -135 + clamp(shine) * 285 + '%');
       });
       stage.style.setProperty('--spread', p);
+      ground(feet, w, h, portrait ? linksY - 6 : h - (small ? 52 : 66), reveal);
       if (intro) schedule();
+    }
+    // Two node bases under the wings, one hub under the centre, and a wire from
+    // each base into the hub. Everything sits behind the cards, on whole pixels.
+    function ground(feet, w, h, floor, reveal) {
+      const mid = w / 2;
+      const { hubW, hubH, reading } = sizes;
+      // Reserve a dedicated row below the node bases for .hub-readout so the
+      // hover readout never collides with win-local or linux-us labels.
+      const bandFloor = floor - reading - 8;
+      const centre = Math.max(feet[2][1], feet[3][1]);
+      const hubTop = Math.round(
+        Math.max(0, Math.min(centre + Math.min(22, h * 0.022), bandFloor - hubH)),
+      );
+      hub.style.top = hubTop + 'px';
+      hub.style.opacity = reveal;
+      const joinY = hubTop + hubH / 2;
+      let maxBaseBottom = hubTop + hubH;
+      bases.forEach((base, side) => {
+        const wing = side ? feet.slice(3) : feet.slice(0, 3);
+        const bx = mid + (wing[0][0] + wing[1][0] + wing[2][0]) / 3;
+        const [bw, bh] = sizes.bases[side];
+        const minGap = hubW / 2 + 18;
+        const rawLeft = bx - bw / 2;
+        const clampedLeft = side
+          ? Math.max(mid + minGap, Math.min(w - bw - 8, rawLeft))
+          : Math.max(8, Math.min(mid - minGap - bw, rawLeft));
+        const left = Math.round(clampedLeft);
+        const top = Math.round(
+          Math.max(0, Math.min(Math.max(...wing.map((f) => f[1])) + 12, bandFloor - bh)),
+        );
+        base.style.left = left + 'px';
+        base.style.top = top + 'px';
+        base.style.opacity = reveal;
+        maxBaseBottom = Math.max(maxBaseBottom, top + bh);
+        const sx = side ? left : left + bw,
+          sy = top + bh / 2,
+          ex = mid + (side ? 1 : -1) * (hubW / 2 + 3);
+        const cx = (sx + ex) / 2;
+        const d =
+          'M' + sx + ' ' + sy + 'C' + cx + ' ' + sy + ' ' + cx + ' ' + joinY + ' ' + ex + ' ' + joinY;
+        routes.forEach((route) => {
+          if (route.dataset.wire === String(side)) route.setAttribute('d', d);
+        });
+      });
+      hub.style.setProperty('--readout-gap', Math.max(10, maxBaseBottom - (hubTop + hubH) + 10) + 'px');
+      wires.style.opacity = reveal;
     }
     function schedule() {
       if (!frame)
@@ -224,6 +306,8 @@ function useFan(root) {
     observer.observe(copy);
     observer.observe(links);
     observer.observe(wrap);
+    observer.observe(hub);
+    bases.forEach((base) => observer.observe(base));
     measure();
     addEventListener('scroll', onScroll, { passive: true });
     reduced.addEventListener('change', measure);
@@ -236,8 +320,41 @@ function useFan(root) {
   }, [root]);
 }
 
-export function FanHero({ children, open }) {
+function Hub({ member }) {
+  const node = member && wings[deckOrder.indexOf(cast.indexOf(member)) < 3 ? 0 : 1];
+  return (
+    <div className="hub" data-node={node}>
+      <div className="hub-chip">
+        <span className="hub-mark" aria-hidden="true">
+          <i />
+          <i />
+        </span>
+        <span>
+          <b>field-notes</b>
+          <small>{t('执行节点工作区', 'Execution-node workspace')}</small>
+        </span>
+      </div>
+      <p className="hub-readout" aria-live="polite" data-shown={!!member}>
+        {member ? (
+          <>
+            <span className="node-dot" />
+            {member.label} @ {node}
+            <span className="hub-arrow"> ─MCP→ </span>
+            <code>{calls[member.id]}</code>
+            <span className="hub-arrow"> → </span>
+            field-notes
+          </>
+        ) : (
+          t('悬停一张卡，看它从哪台机器连进来', 'Hover a card to trace its route')
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function FanHero({ children, open, label }) {
   const root = useRef(null);
+  const [aim, setAim] = useState(null);
   useFan(root);
   function shine(e) {
     if (e.pointerType === 'touch') return;
@@ -248,9 +365,25 @@ export function FanHero({ children, open }) {
     el.style.setProperty('--py', (e.clientY - r.top) / r.height);
   }
   return (
-    <section ref={root} className="hero" id="hero" aria-label="Crossnode">
-      <div className="hero-stage">
+    <section ref={root} id="hero" className="hero" aria-labelledby={label}>
+      <div className="hero-stage" data-route={aim === null ? undefined : aim < 3 ? 'local' : 'remote'}>
         <Meridians />
+        <svg className="wires" aria-hidden="true">
+          {[0, 1].map((side) => (
+            <g key={side} data-side={side ? 'remote' : 'local'}>
+              <path data-wire={side} className="wire" />
+              <path data-wire={side} className="wire-pulse" pathLength="100" />
+            </g>
+          ))}
+        </svg>
+        {wings.map((name) => (
+          <div key={name} className="node-base" data-node={name}>
+            <span className="node-dot" />
+            <b>{name}</b>
+            <small>{nodes[name].os}</small>
+          </div>
+        ))}
+        <Hub member={aim === null ? null : cast[deckOrder[aim]]} />
         {children}
         <div className="fan" role="group" aria-label={t('成员档案卡', 'Member cards')}>
           {deckOrder.map((index, i) => {
@@ -264,7 +397,13 @@ export function FanHero({ children, open }) {
                 data-layer={Math.min(i, 5 - i)}
                 aria-label={t('查看 {0} 档案卡', 'Open {0} card', [m.label])}
                 onPointerMove={shine}
-                onPointerLeave={(e) => e.currentTarget.removeAttribute('data-aimed')}
+                onPointerEnter={() => setAim(i)}
+                onPointerLeave={(e) => {
+                  e.currentTarget.removeAttribute('data-aimed');
+                  setAim(null);
+                }}
+                onFocus={() => setAim(i)}
+                onBlur={() => setAim(null)}
                 onClick={() => open(index)}
               >
                 <span className="stock">
@@ -272,7 +411,7 @@ export function FanHero({ children, open }) {
                     draggable="false"
                     src={memberCardArt(m.id).src}
                     alt=""
-                    fetchPriority={i === 2 || i === 3 ? 'high' : 'auto'}
+                    loading="lazy"
                   />
                   <span className="print-brand">
                     <ProviderMark provider={m.id} size={21} />

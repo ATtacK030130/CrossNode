@@ -17,10 +17,28 @@ export interface BackgroundContinuationState {
   continuation_count: number;
   max_continuations: number | null;
 }
+export interface ActiveBackgroundContinuation {
+  source_session_id: string;
+  conversation_id: string;
+  task_turn_id: string;
+  target_turn_id: string;
+  operation_ids: string[];
+  state: 'waiting' | 'preparing';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CancelledBackgroundContinuation {
+  source_session_id: string;
+  conversation_id: string;
+  target_turn_id: string;
+}
 interface Ports {
   get(id: string): Conversation;
   session(id: string): Session | null;
-  path(id: string): Row[];
+  latest(id: string): Row | undefined;
+  path?(id: string): Row[];
+  hasNativeContext?(id: string): boolean;
   host(project: string): Host;
   send(input: unknown): Promise<{ conversation: Conversation; turn: ConversationTurn }>;
   allowed(id: string): boolean;
@@ -33,6 +51,15 @@ const terminal = new Set(['succeeded', 'failed', 'cancelled']);
 const commands = new Set(['commands_start', 'commands_exec']);
 const parse = <T>(value: SQLOutputValue | undefined, fallback: T): T =>
   value ? JSON.parse(String(value)) : fallback;
+const parseOperationIds = (value: SQLOutputValue | undefined): string[] => {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(String(value));
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+};
 const ownerStops = new Set([
   'owner_revoked',
   'session_cancelled',
@@ -146,6 +173,24 @@ export class ConversationBackground {
     };
   }
   state(chat: string): BackgroundContinuationState | null {
+    const active = this.db
+      .prepare(
+        `SELECT b.* FROM conversation_background_continuations b
+         JOIN conversation_turns t ON t.id=b.source_session_id
+         WHERE b.conversation_id=? AND b.state IN ('preparing','waiting')
+         ORDER BY CASE b.state WHEN 'preparing' THEN 0 ELSE 1 END, t.sequence DESC`,
+      )
+      .all(chat);
+    if (active.length) {
+      const primary = active[0];
+      const operation_ids = [
+        ...new Set(active.flatMap((row) => parseOperationIds(row.operation_ids_json))),
+      ];
+      return {
+        ...this.dto(primary),
+        operation_ids,
+      };
+    }
     const row = this.db
       .prepare(
         'SELECT b.* FROM conversation_background_continuations b JOIN conversation_turns t ON t.id=b.source_session_id WHERE b.conversation_id=? ORDER BY t.sequence DESC LIMIT 1',
@@ -165,11 +210,11 @@ export class ConversationBackground {
       background_task_turn_id: row ? String(row.task_turn_id) : null,
     };
   }
-  private change(row: Row, state: State, reason: string | null = null, error?: unknown) {
-    if (row.state === state && row.reason === reason && !error) return;
-    this.db
+  private change(row: Row, state: State, reason: string | null = null, error?: unknown): boolean {
+    if (row.state === state && row.reason === reason && !error) return true;
+    const result = this.db
       .prepare(
-        'UPDATE conversation_background_continuations SET state=?,reason=?,error_json=?,updated_at=? WHERE source_session_id=?',
+        "UPDATE conversation_background_continuations SET state=?,reason=?,error_json=?,updated_at=? WHERE source_session_id=? AND state IN ('waiting','preparing')",
       )
       .run(
         state,
@@ -178,10 +223,13 @@ export class ConversationBackground {
         new Date().toISOString(),
         row.source_session_id,
       );
+    if (Number(result.changes ?? 0) === 0) return false;
     row.state = state;
     row.reason = reason;
     this.lastDiscoverySignature = undefined;
-    this.ports.emit(String(row.conversation_id), this.dto(row));
+    const chatId = String(row.conversation_id);
+    this.ports.emit(chatId, this.state(chatId) ?? this.dto(row));
+    return true;
   }
   ownsSource(id: string): boolean {
     const row = this.db
@@ -196,6 +244,67 @@ export class ConversationBackground {
       )
       .all(chat))
       if (row.target_turn_id !== exceptTarget) this.change(row, 'cancelled', reason);
+  }
+  listActive(): ActiveBackgroundContinuation[] {
+    return this.db
+      .prepare(
+        "SELECT source_session_id,conversation_id,task_turn_id,target_turn_id,operation_ids_json,state,created_at,updated_at FROM conversation_background_continuations WHERE state IN ('waiting','preparing') ORDER BY created_at DESC",
+      )
+      .all()
+      .map((row) => ({
+        source_session_id: String(row.source_session_id),
+        conversation_id: String(row.conversation_id),
+        task_turn_id: String(row.task_turn_id),
+        target_turn_id: String(row.target_turn_id),
+        operation_ids: parseOperationIds(row.operation_ids_json),
+        state: String(row.state) as 'waiting' | 'preparing',
+        created_at: String(row.created_at),
+        updated_at: String(row.updated_at),
+      }));
+  }
+  isTargetActive(targetTurnId: string): boolean {
+    const row = this.db
+      .prepare('SELECT state FROM conversation_background_continuations WHERE target_turn_id=?')
+      .get(targetTurnId);
+    return !!row && (row.state === 'waiting' || row.state === 'preparing');
+  }
+  cancelByOperation(
+    projectId: string,
+    operationId: string,
+    reason: string,
+  ): CancelledBackgroundContinuation[] {
+    const cancelled: CancelledBackgroundContinuation[] = [];
+    for (const row of this.db
+      .prepare(
+        `SELECT b.*
+         FROM conversation_background_continuations b
+         JOIN conversations c ON c.id = b.conversation_id
+         WHERE c.project_id = ? AND b.state IN ('waiting','preparing')`,
+      )
+      .all(projectId)) {
+      if (parseOperationIds(row.operation_ids_json).includes(operationId)) {
+        if (this.change(row, 'cancelled', reason)) {
+          cancelled.push({
+            source_session_id: String(row.source_session_id),
+            conversation_id: String(row.conversation_id),
+            target_turn_id: String(row.target_turn_id),
+          });
+        }
+      }
+    }
+    return cancelled;
+  }
+  cancelSource(sourceSessionId: string, reason: string): CancelledBackgroundContinuation | null {
+    const row = this.db
+      .prepare('SELECT * FROM conversation_background_continuations WHERE source_session_id=?')
+      .get(sourceSessionId);
+    if (!row || (row.state !== 'waiting' && row.state !== 'preparing')) return null;
+    if (!this.change(row, 'cancelled', reason)) return null;
+    return {
+      source_session_id: String(row.source_session_id),
+      conversation_id: String(row.conversation_id),
+      target_turn_id: String(row.target_turn_id),
+    };
   }
   isObserved(id: string): boolean {
     return Boolean(
@@ -242,7 +351,7 @@ export class ConversationBackground {
     const turn = this.db.prepare('SELECT * FROM conversation_turns WHERE id=?').get(id);
     if (!turn || turn.kind === 'compact') return;
     const chat = this.ports.get(String(turn.conversation_id));
-    if (chat.deleted || chat.archived || this.ports.path(chat.id).at(-1)?.id !== id) return;
+    if (chat.deleted || chat.archived || this.ports.latest(chat.id)?.id !== id) return;
     const boundary = this.db
       .prepare(
         'SELECT through_sequence FROM conversation_auto_resume_boundaries WHERE conversation_id=?',
@@ -343,6 +452,11 @@ export class ConversationBackground {
       .all();
     for (const row of rows) {
       if (this.closed) return;
+      const fresh = this.db
+        .prepare('SELECT state FROM conversation_background_continuations WHERE source_session_id=?')
+        .get(row.source_session_id);
+      if (!fresh || (fresh.state !== 'waiting' && fresh.state !== 'preparing')) continue;
+      row.state = fresh.state;
       const chat = this.ports.get(String(row.conversation_id));
       const target = this.db
         .prepare('SELECT 1 FROM conversation_turns WHERE id=?')
@@ -352,24 +466,41 @@ export class ConversationBackground {
         continue;
       }
       const source = this.ports.session(String(row.source_session_id));
-      const path = this.ports.path(chat.id),
-        latest = path.at(-1);
+      const path = this.ports.path
+        ? this.ports.path(chat.id)
+        : (() => {
+            const latest = this.ports.latest(chat.id);
+            return latest ? [latest] : [];
+          })();
+      const sourceIndex = path.findIndex((turn) => String(turn.id) === String(row.source_session_id));
+      const sourceTurn = sourceIndex >= 0 ? path[sourceIndex] : undefined;
+      const latestTurn = path.at(-1);
       const boundary = this.db
         .prepare(
           'SELECT through_sequence FROM conversation_auto_resume_boundaries WHERE conversation_id=?',
         )
         .get(chat.id);
-      const sourceTurn = path.find((turn) => turn.id === row.source_session_id);
+      const resetAfterSource =
+        sourceIndex >= 0 &&
+        path.slice(sourceIndex + 1).some((turn) => Number(turn.context_reset) === 1);
       if (
-        chat.deleted || chat.archived ||
+        chat.deleted ||
+        chat.archived ||
         !sourceTurn ||
-        latest?.id !== row.source_session_id ||
+        !latestTurn ||
+        resetAfterSource ||
         Number(sourceTurn.sequence) <= Number(boundary?.through_sequence ?? 0)
       ) {
         this.change(
           row,
           'cancelled',
-          chat.deleted ? 'conversation_deleted' : chat.archived ? 'conversation_archived' : 'conversation_superseded',
+          chat.deleted
+            ? 'conversation_deleted'
+            : chat.archived
+              ? 'conversation_archived'
+              : resetAfterSource
+                ? 'context_reset'
+                : 'conversation_superseded',
         );
         continue;
       }
@@ -391,16 +522,43 @@ export class ConversationBackground {
         continue;
       }
       if (
-        !source.native_session_id ||
-        typeof this.db
-          .prepare('SELECT runtime_directory FROM agent_sessions WHERE id=?')
-          .get(source.id)?.runtime_directory !== 'string'
-      ) {
+        chat.active_session_id ||
+        this.ports.live(source.id) ||
+        this.ports.live(String(latestTurn.id))
+      )
+        continue;
+      const latestSession =
+        String(latestTurn.id) === String(row.source_session_id)
+          ? source
+          : this.ports.session(String(latestTurn.id));
+      if (!latestSession) {
+        const latestTurnStatus = String(latestTurn.status ?? '');
+        if (['cancelled', 'unknown'].includes(latestTurnStatus)) {
+          this.change(row, 'cancelled', 'conversation_superseded');
+          continue;
+        }
+        if (latestTurnStatus !== 'failed') continue;
+      } else {
+        if (['cancelled', 'unknown'].includes(latestSession.status)) {
+          this.change(row, 'cancelled', 'conversation_superseded');
+          continue;
+        }
+        if (!['succeeded', 'failed'].includes(latestSession.status)) continue;
+      }
+      const contextSession = latestSession ?? source;
+      const hasNativeContext = this.ports.hasNativeContext
+        ? this.ports.hasNativeContext(chat.id)
+        : Boolean(
+            contextSession.native_session_id &&
+              typeof this.db
+                .prepare('SELECT runtime_directory FROM agent_sessions WHERE id=?')
+                .get(contextSession.id)?.runtime_directory === 'string',
+          );
+      if (!hasNativeContext) {
         this.change(row, 'not_started', 'native_context_unavailable');
         continue;
       }
-      if (!this.ports.allowed(chat.id) || chat.active_session_id || this.ports.live(source.id))
-        continue;
+      if (!this.ports.allowed(chat.id)) continue;
       let host: Host;
       try {
         host = this.ports.host(chat.project_id);
@@ -471,7 +629,7 @@ export class ConversationBackground {
         .prepare('SELECT text FROM conversation_turns WHERE id=?')
         .get(row.task_turn_id);
       const request = row.request_json
-        ? JSON.parse(String(row.request_json))
+        ? { ...JSON.parse(String(row.request_json)), expected_revision: chat.revision }
         : {
             conversation_id: chat.id,
             id: String(row.target_turn_id),
@@ -480,45 +638,32 @@ export class ConversationBackground {
             new_context: false,
             attachments: [],
             text:
-              'Server-managed background command continuation for the existing task. Continue from the confirmed command outcomes in the existing native context without resubmitting the same command. Read retained command details with commands_status and commands_output using operation_id and the output cursor below (operations_get is also available). If no further work remains, report the result directly.\n\nOriginal task:\n' +
+              'Server-managed background command continuation for the existing task. Continue from the confirmed command outcomes in the existing native context. Do not submit the same command again. Read retained command details with commands_status and commands_output using operation_id and the output cursor below (operations_get is also available). If no further work remains, report the result directly.\n\nOriginal task:\n' +
               String(original?.text ?? '').slice(0, 20000) +
               '\n\nConfirmed command receipts:\n' +
               JSON.stringify(receipts),
           };
-      this.db
+      const prepared = this.db
         .prepare(
-          'UPDATE conversation_background_continuations SET request_json=?,receipts_json=? WHERE source_session_id=?',
+          "UPDATE conversation_background_continuations SET request_json=?,receipts_json=? WHERE source_session_id=? AND state IN ('waiting','preparing')",
         )
         .run(JSON.stringify(request), JSON.stringify(receipts), row.source_session_id);
+      if (Number(prepared.changes ?? 0) === 0) continue;
       this.change(row, 'preparing');
       try {
         await this.ports.send(request);
-        if (
-          this.db
-            .prepare(
-              'SELECT state FROM conversation_background_continuations WHERE source_session_id=?',
-            )
-            .get(row.source_session_id)?.state !== 'cancelled'
-        )
-          this.change(row, 'recorded');
+        this.change(row, 'recorded');
       } catch (error) {
         const safe = publicError(error);
         const recorded = this.db
           .prepare('SELECT 1 FROM conversation_turns WHERE id=?')
           .get(row.target_turn_id);
-        if (
-          this.db
-            .prepare(
-              'SELECT state FROM conversation_background_continuations WHERE source_session_id=?',
-            )
-            .get(row.source_session_id)?.state !== 'cancelled'
-        )
-          this.change(
-            row,
-            recorded ? 'recorded' : safe.code === 'BUSY' ? 'waiting' : 'not_started',
-            recorded ? null : safe.code,
-            safe,
-          );
+        this.change(
+          row,
+          recorded ? 'recorded' : safe.code === 'BUSY' ? 'waiting' : 'not_started',
+          recorded ? null : safe.code,
+          safe,
+        );
       }
     }
   }

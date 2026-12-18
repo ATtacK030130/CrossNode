@@ -77,7 +77,7 @@ test(
       path.join(root, 'demo', 'bike.css'),
       `html,body{margin:0;padding:0;width:100%;height:100%;font:18px sans-serif;background:#fff}
        @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-       #wheel{position:fixed;right:20px;top:20px;width:40px;height:40px;border:4px solid #e34c26;border-radius:50%;animation:spin 2s linear infinite}
+       #wheel{position:fixed;right:20px;top:20px;width:40px;height:40px;border:4px solid #e34c26;border-top-color:#172554;border-radius:50%;pointer-events:none;z-index:1;animation:spin 2s linear infinite}
        #inc{position:fixed;inset:0;width:100%;height:100%;font-size:32px;cursor:pointer;border:0;background:#f8fafc}`,
     );
     await fs.writeFile(
@@ -152,6 +152,8 @@ test(
     });
 
     const absBikePath = path.join(root, 'demo', 'pelican-bike.html').replaceAll('\\', '/');
+    const reportPath = path.join(root, 'demo', '测试 报告_1.pptx').replaceAll('\\', '/');
+    await fs.writeFile(reportPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
     const replyMarkdown = [
       'Deliverables:',
       '- [pelican-bike.html](demo/pelican-bike.html)',
@@ -165,6 +167,7 @@ test(
       '- [extra-8.html](demo/extra-8.html)',
       '- [extra-9.html](demo/extra-9.html)',
       '- [app.tsx:12](src/app.tsx:12)',
+      `- :codex-file-citation{path="${reportPath}" purpose="output"}`,
     ].join('\n');
 
     const bundle = await buildBundle(`
@@ -211,7 +214,7 @@ test(
           <TaskBrowserWorkspace projectId=${JSON.stringify(fixture.config.workspace.id)} target={{ kind: 'conversation', id: 'r6-chat' }}>
             <div style={{ padding: 12 }}>
               <TaskBrowserHeaderTools />
-              <Markdown text=${JSON.stringify(replyMarkdown)} />
+              <Markdown text={${JSON.stringify(replyMarkdown)}} />
             </div>
           </TaskBrowserWorkspace>
         </div>,
@@ -288,7 +291,7 @@ test(
     });
     if (!browser) return;
 
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1.5 });
     page.setDefaultTimeout(15000);
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -333,11 +336,21 @@ test(
 
     const firstBrowserId = [...workbench.backend.browsers.live.keys()][0]!;
     const backendPage = workbench.backend.browsers.live.get(firstBrowserId)!.page;
+    const cdp = await backendPage.context().newCDPSession(backendPage);
+    const { screenInfos } = await cdp.send('Emulation.getScreenInfos');
+    await cdp.detach();
+    assert.equal(screenInfos.find((s) => s.isPrimary)?.devicePixelRatio, 1.5,
+      'The sidebar must rasterize at the viewing display scale.');
     // Verify CSS animation & script loaded via relative URLs and click directly on the streamed canvas!
     const animName = await backendPage.locator('#wheel').evaluate((el) => getComputedStyle(el).animationName);
     assert.equal(animName, 'spin');
     const canvas = page.locator('.task-browser-viewport canvas');
     await canvas.waitFor();
+    // The animated project file is streamed here (no desktop bridge). Inspect
+    // multiple paints, not just the initial sharp screenshot.
+    const firstFrame = await canvas.getAttribute('data-frame-sequence');
+    await page.waitForFunction(seq => Number(document.querySelector<HTMLCanvasElement>('.task-browser-viewport canvas')?.dataset.frameSequence) > Number(seq) + 2, firstFrame);
+    assert.equal(await canvas.getAttribute('data-frame-type'), 'image/png');
     // Wait for initial viewport fit to settle so frame.viewport_epoch matches state.viewport_epoch.
     await page.waitForTimeout(350);
     const canvasBox = await canvas.boundingBox();
@@ -420,6 +433,16 @@ test(
     const markedRow = page.locator('.file-code-row[data-marked="true"][data-line="12"]');
     await markedRow.waitFor();
     assert.match(await markedRow.innerText(), /line_12/);
+
+    // A Codex deliverable follows the same file action as a Markdown link, including spaces and CJK.
+    const report = chip('测试 报告_1.pptx');
+    assert.equal((await report.getAttribute('title'))?.split('\n')[0], reportPath);
+    await report.click();
+    await page.locator('.file-pane-note-actions').getByRole('button', { name: '用默认应用打开' }).waitFor();
+    assert.equal(
+      await page.evaluate(() => (window as any).rpcLog.filter((r: any) => r.method === 'files.preview').at(-1).params.path),
+      reportPath,
+    );
 
     // 10. Closing a streamed tab keeps Host alive (no unhandled rejection) and reopening creates a fresh tab.
     await page.locator('button.chat-header-tool[data-tool="browser"]').click();

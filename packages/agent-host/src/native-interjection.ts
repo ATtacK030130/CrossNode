@@ -1,7 +1,12 @@
+import type { AgentAudioInput, AgentEmbeddedContextInput, AgentImageInput } from './image-input.ts';
+
 /** Owner-authored additional input for the exact currently executing native turn. */
 export interface NativeInterjectionInput {
   id: string;
   text: string;
+  images?: AgentImageInput[];
+  audio?: AgentAudioInput[];
+  embeddedContexts?: AgentEmbeddedContextInput[];
   signal: AbortSignal;
 }
 
@@ -15,6 +20,9 @@ export interface NativeInterjectionResult {
 
 export interface NativeInterjectionCapability {
   supported: boolean;
+  images?: boolean;
+  audio?: boolean;
+  embeddedContext?: boolean;
   reason?: string;
 }
 

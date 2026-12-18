@@ -1,4 +1,4 @@
-import { useCallback, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useApp } from './view-shell.tsx';
 import { read } from './lib-api.ts';
 import { href, useCoalesced, useLocal } from './lib-hooks.ts';
@@ -18,6 +18,9 @@ import type { Profile, Project } from './lib-types.ts';
 import { ContextMenu, type ContextMenuItem } from './ui-context-menu.tsx';
 import type { ConversationLifecycleChange } from './ui-conversation-actions.tsx';
 import { ConversationTree } from './ui-conversation-tree.tsx';
+import { effectivePinnedAt, usePinnedConversations, usePinVersion } from './lib-conversation-pins.ts';
+import type { DropPosition } from './lib-project-order.ts';
+import { SelectBox, type FolderSelectState, type SidebarSelection } from './sessions/SidebarSelection.tsx';
 import { ConversationStatus } from './ui-conversation-status.tsx';
 import { Icon } from './ui-icons.tsx';
 import { ErrorNote, Loading } from './ui-kit.tsx';
@@ -61,14 +64,30 @@ export function useFolderPreferences(currentProjectId: string) {
   return { sort, setSort, expanded, toggle, expand, showingAll, setShowingAll };
 }
 
+/** Saved folder order (ids only). Kept on this device, like the other sidebar preferences. */
+export function useProjectOrder() {
+  return useLocal<string[]>('crossnode.sidebar.projectOrder', []);
+}
+
 function SortGlyph() {
   return <Icon name="sort" size={14} />;
 }
 
 /** One project folder row: name, hover actions (sort, new conversation, project menu) and its conversations. */
-export function ProjectFolder({ project, current, expanded, unread, sort, onToggle, onSort, onNew, onProjectAction, actionsBusy, children }: {
+export function ProjectFolder({ project, current, expanded, unread, sort, onToggle, onSort, onNew, onProjectAction, actionsBusy, selectState, onSelectAll, onHeadPointerDown, dragging = false, dropMark, onMove, children }: {
   project: Project;
   current: boolean;
+  /** Starts a pointer drag of this folder (the sidebar owns the drag, the wheel keeps working). */
+  onHeadPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
+  /** This folder is the one being dragged. */
+  dragging?: boolean;
+  /** Where the insertion line shows while another folder is dragged over the list. */
+  dropMark?: DropPosition | null;
+  /** Menu path for the same order: one step up or down; omitted at the ends. */
+  onMove?: { up?: () => void; down?: () => void };
+  /** Set while the sidebar is picking conversations: a three-state box picks every row shown here. */
+  selectState?: FolderSelectState;
+  onSelectAll?: (on: boolean) => void;
   expanded: boolean;
   unread?: number;
   sort: ConversationSort;
@@ -82,6 +101,10 @@ export function ProjectFolder({ project, current, expanded, unread, sort, onTogg
   useLocale();
   const [menu, setMenu] = useState<{ anchor: { x: number; y: number }; origin: HTMLElement } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const moveItems: ContextMenuItem[] = [
+    ...(onMove?.up ? [{ id: 'move-up', label: tr('上移项目', 'Move project up'), icon: <Icon name="back" size={15} className="chat-folder-move-up" />, onSelect: onMove.up }] : []),
+    ...(onMove?.down ? [{ id: 'move-down', label: tr('下移项目', 'Move project down'), icon: <Icon name="back" size={15} className="chat-folder-move-down" />, onSelect: onMove.down }] : []),
+  ];
   const groups: ContextMenuItem[][] = [
     SORTS.map((value) => ({
       id: 'sort-' + value,
@@ -95,11 +118,23 @@ export function ProjectFolder({ project, current, expanded, unread, sort, onTogg
       icon: <Icon name="plus" size={15} />,
       onSelect: onNew,
     }],
+    ...(moveItems.length ? [moveItems] : []),
   ];
   const bodyId = 'chat-folder-' + project.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return <section className="chat-folder" data-current={current ? '1' : undefined}
-    data-expanded={expanded ? '1' : '0'} data-menu-open={menu || menuOpen ? '1' : undefined}>
-    <div className="chat-folder-head" onPointerEnter={() => { if (!current) prefetchFolder(project); }}>
+  return <section className="chat-folder" data-current={current ? '1' : undefined} data-project-id={project.id}
+    data-expanded={expanded ? '1' : '0'} data-menu-open={menu || menuOpen ? '1' : undefined}
+    data-drop={dropMark ?? undefined} data-dragging={dragging ? '1' : undefined}>
+    <div className="chat-folder-head" onPointerEnter={() => { if (!current) prefetchFolder(project); }}
+      title={onHeadPointerDown ? tr('拖动可调整项目顺序', 'Drag to reorder projects') : undefined}
+      onPointerDown={selectState ? undefined : onHeadPointerDown}>
+      {selectState ? (
+        <button type="button" className="chat-folder-select" role="checkbox"
+          aria-checked={selectState === 'all' ? true : selectState === 'some' ? 'mixed' : false}
+          aria-label={tr('选择 {0} 中显示的会话', 'Select shown conversations in {0}', { 0: project.name })}
+          onClick={() => onSelectAll?.(selectState !== 'all')}>
+          <SelectBox state={selectState} />
+        </button>
+      ) : null}
       <button type="button" className="chat-folder-toggle" aria-expanded={expanded} aria-controls={bodyId}
         title={project.name + ' · ' + project.root} onClick={onToggle}>
         <span className="chat-folder-name">{project.name}</span>
@@ -145,6 +180,7 @@ type FolderConversation = {
   attention?: string;
   deleted?: boolean;
   archived?: boolean;
+  pinned_at?: string | null;
   fork_root_id?: string | null;
   fork_parent_id?: string | null;
   swarm_activity?: {
@@ -170,6 +206,7 @@ export function FolderConversations({
   profiles,
   sort,
   search,
+  selection,
   showAll = false,
   onToggleShowAll,
   menuOpenId,
@@ -186,6 +223,7 @@ export function FolderConversations({
   profiles: Profile[] | undefined;
   sort: ConversationSort;
   search: string;
+  selection?: SidebarSelection;
   showAll?: boolean;
   onToggleShowAll?: (expanded: boolean) => void;
   menuOpenId?: string | null;
@@ -211,6 +249,9 @@ export function FolderConversations({
   const { go, ensureProjectOpen } = useApp();
   const agentSource = agentList(project.id);
   const agents = useCachedList(agentSource.key, agentSource.load);
+  // Pinned rows come from their own list so they show even beyond the first page.
+  const pinned = usePinnedConversations(project.id) as unknown as FolderConversation[];
+  usePinVersion();
   const swarmTick = useSwarmTick(project.id);
   const reload = () => agents.reload();
   const reloadForSwarm = useCoalesced(reload, 300);
@@ -218,6 +259,7 @@ export function FolderConversations({
   useOnChange(reloadForSwarm, [swarmTick]);
   useVisiblePoll(reload, 30000);
   const enter = (id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button === 0 && selection?.click(event, project.id, id)) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
     if (onSelectConversation) {
       event.preventDefault();
@@ -251,7 +293,9 @@ export function FolderConversations({
           },
         }
       : {};
-  const rows: FolderConversationEntry[] = ((agents.data ?? []) as unknown as FolderConversation[])
+  const loaded = (agents.data ?? []) as unknown as FolderConversation[];
+  const loadedIds = new Set(loaded.map((item) => item.id));
+  const rows: FolderConversationEntry[] = [...loaded, ...pinned.filter((item) => !loadedIds.has(item.id))]
       .map((item) => {
         const change = visibilityChanges?.get(item.id);
         return change?.kind === 'agent' && change.revision >= item.revision
@@ -271,6 +315,7 @@ export function FolderConversations({
         limit={search ? undefined : FOLDER_CONVERSATION_LIMIT}
         expanded={showAll}
         onToggleExpand={onToggleShowAll}
+        pinnedAt={(entry) => effectivePinnedAt({ ...entry.value, project_id: project.id })}
         menuOpenId={menuOpenId}
         onOpenMenu={
           onOpenMenu
@@ -310,15 +355,18 @@ export function FolderConversations({
             key={entry.id}
             className="li"
             href={target}
-            draggable={Boolean(onDragStartConversation)}
+            draggable={Boolean(onDragStartConversation) && !selection?.active}
             data-split-open={badge ? '1' : undefined}
+            data-project-id={project.id}
+            data-picked={selection?.isPicked(entry.id) ? '1' : undefined}
+            aria-checked={selection?.active ? selection.isPicked(entry.id) : undefined}
             {...rowMenuProps(entry)}
             onClick={enter(entry.id)}
             onDragStart={onDragStartConversation ? (event) => onDragStartConversation(event, project, entry) : undefined}
             onDragEnd={onDragEndConversation}
           >
             <span className="top">
-              <ProviderMark provider={provider} size={14} />
+              {selection?.active ? <SelectBox state={selection.isPicked(entry.id)} /> : <ProviderMark provider={provider} size={14} />}
               <ScrollingTitle text={item.title || tr('新会话', 'New conversation')}>
                 {fork.title}{fork.suffix ? ' ' + fork.suffix : ''}
               </ScrollingTitle>

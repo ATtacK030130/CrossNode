@@ -20,6 +20,7 @@ function fixture(t:TestContext){
   backend.closing=false;backend.shutdownAbort=new AbortController();backend.compactReconciliations=new Map();
   let pending=true,manual=false,reads=0,launches=0,cancellations=0;
   const reconciled:Array<{id:string;receipt:unknown;hash:string}>=[];
+  const settledObservations:Array<{id:string;state:string}>=[];
   let observe:(job:RemoteCompactJobRecord,signal:AbortSignal)=>Promise<RemoteCompactObservation>=async()=>({state:'pending'});
   backend.nodes={poolStatus:()=>({manually_stopped:manual})};
   backend.sessions={
@@ -36,10 +37,13 @@ function fixture(t:TestContext){
     reconcileCompactJobReceipt:(id:string,value:unknown,hash:string)=>{
       reconciled.push({id,receipt:value,hash});pending=false;return {state:'reconciled'};
     },
+    settleCompactJobObservation:(id:string,state:'failed'|'cancelled'|'unknown')=>{
+      settledObservations.push({id,state});pending=false;
+    },
   };
   const drain=async()=>{await Promise.all([...backend.compactReconciliations.values()]);await nextTurn();};
   t.after(async()=>{backend.closing=true;backend.shutdownAbort.abort();await drain();assert.equal(launches,0);assert.equal(cancellations,0);});
-  return {backend,record,receipt,reconciled,drain,
+  return {backend,record,receipt,reconciled,settledObservations,drain,
     read:()=>reads,observe:(fn:typeof observe)=>{observe=fn;},
     manual:(value=true)=>{manual=value;},pending:(value:boolean)=>{pending=value;},
     start:(node=record.node_id)=>backend.reconcilePendingCompacts(node),
@@ -96,9 +100,12 @@ test('shutdown aborts the pending observer wait without a second probe or job ca
 });
 
 for(const state of ['failed','cancelled','unknown'] as const)
-test('terminal '+state+' observation never manufactures a completed receipt',async t=>{
+test('terminal '+state+' observation never manufactures a completed receipt and settles pending job',async t=>{
   const f=fixture(t);f.observe(async()=>({state}));f.start();await f.drain();
   assert.equal(f.read(),1);assert.equal(f.reconciled.length,0);
+  assert.deepEqual(f.settledObservations,[{id:f.record.session_id,state}]);
+  f.start();await f.drain();
+  assert.equal(f.read(),1,'a settled terminal observation is no longer polled');
 });
 
 test('manual node disconnect awaits owned runtime cancellation before disabling the SSH connection',async()=>{

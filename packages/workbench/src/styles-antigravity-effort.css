@@ -655,30 +655,6 @@
   color: var(--ge-ink-3);
   font: 500 12px/17px var(--ge-font);
 }
-.ge-follow {
-  padding: 2px 11px;
-  border: 1px dashed var(--ge-line-2);
-  border-radius: 999px;
-  white-space: nowrap;
-}
-.ge-reset {
-  min-height: 26px;
-  padding: 3px 12px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--ge-tonal);
-  color: var(--ge-accent);
-  font: 500 12px/17px var(--ge-font);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.ge-reset:hover {
-  background: var(--ge-soft);
-}
-.ge-reset:focus-visible {
-  outline: 2px solid var(--ge-accent);
-  outline-offset: 2px;
-}
 .ge-title {
   display: flex;
   align-items: center;
@@ -829,7 +805,7 @@
   outline: 2px solid var(--ge-accent);
   outline-offset: 2px;
 }
-.ge-level > :not(.ge-level-default) {
+.ge-level > * {
   transition:
     translate calc(260ms * var(--ge-tempo, 1)) cubic-bezier(0.3, 1.3, 0.5, 1),
     color calc(160ms * var(--ge-tempo, 1));
@@ -853,16 +829,7 @@
   color: var(--ge-ink-3);
   font: 500 9px/11px var(--ge-mono);
 }
-.ge-level-default {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  translate: -50% 0;
-  color: var(--ge-ink-3);
-  font: 500 10px/13px var(--ge-font);
-  white-space: nowrap;
-}
-.ge-levels:not([data-following]) .ge-level[data-on] > :not(.ge-level-default) {
+.ge-levels .ge-level[data-on] > * {
   translate: 0 -5px;
   color: #fff;
 }
@@ -895,16 +862,6 @@
   border-radius: 50%;
   background: var(--ge-glow);
   filter: blur(3.5px);
-}
-/* Following the default, it rests: an outline, not yet picked. */
-.ge-levels[data-following] .ge-thumb {
-  border: 1.5px dashed var(--ge-accent);
-  background: transparent;
-  box-shadow: none;
-  translate: calc(var(--i) * (100% + var(--ge-gap))) 0;
-}
-.ge-levels[data-following] .ge-thumb::after {
-  display: none;
 }
 .ge-levels[data-dragging] {
   cursor: grabbing;
@@ -1064,20 +1021,6 @@
 }
 .ge-chip[aria-expanded='true'] .ge-chip-chev {
   rotate: 180deg;
-}
-/* Following the default, the orbital is only sketched. */
-.ge-chip[data-default] .ge-chip-orbital {
-  color: var(--ge-ink-3);
-}
-.ge-chip[data-default] .ge-chip-orbital .ge-glyph :is(path, circle) {
-  fill: none;
-  opacity: 1;
-  stroke: currentColor;
-  stroke-dasharray: 2.2 1.7;
-  stroke-width: 1.3;
-}
-.ge-chip[data-default] .ge-chip-name {
-  color: var(--ge-ink-3);
 }
 
 /* ---------- in the app's composer ---------- */

@@ -1,5 +1,7 @@
 # Claude Code 原生接口档案
 
+2026-12-16 只读会话（含 Swarm）：[CLI 参数](https://code.claude.com/docs/en/cli-reference) 的 `--setting-sources` 只能选择整类设置，不能仅加载认证。继续使用 `--restricted --setting-sources ""`，只从 Agent 绑定的用户目录为 Claude 子进程提供[模型路由环境变量](https://code.claude.com/docs/en/env-vars)，不启用用户 Hooks、插件或项目设置。显式禁用用户设置及独立探针不变。锁定 SDK 0.3.312 的 `Options.env`、`settingSources` 无变化，受限会话仍使用直启 CLI。验证见[覆盖报告](claude-native-reference/COVERAGE.md)。
+
 2026-12-12 首发计时。现有 `command_lifecycle` 的 `started` 事件匹配当前用户输入后，记录原生开工。先收到回执时单独保留接收时间。[第四轮](AGENT_STARTUP_ROUND_4.md)进一步在原目录预备 Worker、配置和未激活的工具桥。没有新增 SDK 方法或提前提交历史查询，跨 Host 活进程写权交接尚未实现。见[首发优化](AGENT_STARTUP_ROUNDS_1_2.md)。
 
 后台子代理回合结算（2026-12-12）：

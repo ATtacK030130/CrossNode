@@ -99,3 +99,36 @@ test('a seat joining the audience after its first success counts as finished', (
     { seatId: 's-n', callId: 'c1' },
   ]);
 });
+
+test('audience surfaces waitingInput and waitingApproval states from attention sets and runtime flags', () => {
+  const seats = [
+    seat('s-q', 'agent-q', { in_audience: false, succeeded_calls: 0 }),
+    seat('s-a', 'agent-a', { in_audience: false, succeeded_calls: 0 }),
+    seat('s-r', 'agent-r'),
+  ];
+  const calls = [
+    run('c-q', 's-q', 'running'),
+    run('c-a', 's-a', 'running'),
+    {
+      ...run('c-r', 's-r', 'running'),
+      session: { runtime: { waiting_for_input: true, waiting_for_approval: false } },
+    } as AudienceCallRun,
+  ];
+  const profiles = [
+    { id: 'agent-q', name: 'Q', provider: 'claude' as const },
+    { id: 'agent-a', name: 'A', provider: 'codex' as const },
+    { id: 'agent-r', name: 'R', provider: 'dsh' as const },
+  ];
+  const members = audienceMembers(seats, calls, profiles, new Set(), null, {
+    questionCallIds: new Set(['c-q']),
+    approvalCallIds: new Set(['c-a']),
+  });
+  assert.deepEqual(
+    members.map((m) => [m.seat.id, m.waitingInput, m.waitingApproval]),
+    [
+      ['s-q', true, false],
+      ['s-a', false, true],
+      ['s-r', true, false],
+    ],
+  );
+});

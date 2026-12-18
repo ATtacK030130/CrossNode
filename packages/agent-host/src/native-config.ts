@@ -17,6 +17,7 @@ import type { RuntimeSettings } from './runtime-settings.ts';
 import { minimaxDataDirectory } from './minimax-account.ts';
 import { zcodeDataDirectory } from './zcode-account.ts';
 import { grokHomeDirectory } from './grok-account.ts';
+import { piAgentDirectory } from './pi-launch.ts';
 import { codexConfigBinding } from './codex-config-binding.ts';
 
 export const nativeContentHash = (bytes: string | Buffer) =>
@@ -473,6 +474,19 @@ export async function inspectNativeConfiguration(
       reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
     };
   }
+  if (native.kind === 'pi') {
+    if (native.agent_dir) await existingDirectory(native.agent_dir);
+    if (native.session_dir) await existingDirectory(native.session_dir);
+    const directory = piAgentDirectory(native, source);
+    return {
+      ...base,
+      reference: directory,
+      profile: null,
+      status: 'valid',
+      binding_status: 'not_applicable',
+      reason: 'NATIVE_CONFIG_DIRECTORY_REFERENCE',
+    };
+  }
   if (native.kind === 'dsh') {
     const { provider: selected, contentHash } = await readDshProviderReference(
       native,
@@ -623,6 +637,13 @@ export async function nativeAgentEnvironment(
   }
   if (provider === 'grok') {
     if (native?.kind === 'grok' && native.grok_home) environment.GROK_HOME = native.grok_home;
+  }
+  if (provider === 'pi') {
+    const resolvedAgentDir = piAgentDirectory(
+      native?.kind === 'pi' ? native : { kind: 'pi' },
+      source,
+    );
+    if (resolvedAgentDir) environment.PI_CODING_AGENT_DIR = resolvedAgentDir;
   }
   for (const name of inspected.environment_keys)
     if (!runtime.environment_keys.includes(name) || !environment[name])

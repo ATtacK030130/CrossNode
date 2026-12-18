@@ -113,6 +113,7 @@ interface Running {
   done: Promise<void>;
   stop: () => Promise<void>;
   cancelled: boolean;
+  stopReason?: string;
   timedOut: boolean;
   readonly lastOutputMs?: number;
   output: () => { stdout: string; stderr: string; truncated: boolean };
@@ -309,6 +310,7 @@ export class Commands {
           truncated,
           timed_out: state.timedOut,
           cancelled: state.cancelled,
+          ...(state.stopReason ? { stop_reason: state.stopReason } : {}),
           error:
             native?.error ??
             (spawnError
@@ -327,10 +329,11 @@ export class Commands {
     });
     return { operation_id: operationId, status: 'running', execution_node_id: this.nodeId };
   }
-  async cancel(id: string) {
+  async cancel(id: string, stopReason?: string) {
     const state = this.running.get(id);
     if (!state) fail('STATE_UNKNOWN', 'No live owned process handle; do not kill a saved PID.');
     state.cancelled = true;
+    if (stopReason) state.stopReason = stopReason;
     await state.stop();
     await state.done;
   }

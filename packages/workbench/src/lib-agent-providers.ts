@@ -16,8 +16,9 @@ export const agentProviderOptions: readonly AgentProviderOption[] = [
   { id: 'codex', label: 'Codex', vendor: 'OpenAI', aliases: ['codex', 'openai', 'gpt'], badge: 'CX' },
   { id: 'dsh', label: 'DeepSeek Harness', vendor: 'DeepSeek', aliases: ['dsh', 'ds', 'deepseek', 'deepseekharness'], badge: 'DS' },
   { id: 'minimax', label: 'MiniMax', vendor: 'MiniMax', aliases: ['minimax', 'mcode', 'mm', 'minimax-code'], badge: 'MM' },
-  { id: 'zcode', label: 'ZCode', vendor: 'Z.AI / 智谱', aliases: ['zcode', 'z.ai', 'glm', 'zhipu'], badge: 'ZCode' },
-  { id: 'grok', label: 'Grok', vendor: 'xAI', aliases: ['grok', 'grok-build', 'xai', 'x.ai', 'spacexai'], badge: 'Grok' },
+  { id: 'zcode', label: 'ZCode', vendor: 'Z.AI / 智谱', aliases: ['zcode', 'z.ai', 'glm', 'zhipu'], badge: 'Z' },
+  { id: 'grok', label: 'Grok', vendor: 'xAI', aliases: ['grok', 'grok-build', 'xai', 'x.ai', 'spacexai'], badge: 'G' },
+  { id: 'pi', label: 'Pi', vendor: 'Earendil Works / Pi', aliases: ['pi', 'pi-coding-agent', 'earendil'], badge: 'Pi' },
 ];
 
 const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase().replace(/[\s_-]+/g, '');

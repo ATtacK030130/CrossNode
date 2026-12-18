@@ -16,6 +16,8 @@ import {
   SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TEXT_ONLY_HARD_PAUSE_HOP,
   SWARM_TEXT_ONLY_SOFT_WARN_HOP,
+  isSwarmBroadcastDeliveredTo,
+  partitionSwarmMembersByScope,
   swarmBoardPostInputSchema,
 } from './contracts.ts';
 import type {
@@ -284,9 +286,18 @@ export class SwarmBoardRouter {
         options.had_external_evidence,
       );
 
+      const currentRoundNames = new Set(
+        partitionSwarmMembersByScope(members, swarm.overview.workstreams).current.map((m) => m.name),
+      );
       const candidateTargets = isNonWaking
         ? []
-        : this.resolveWakeTargets(parsed.mentions, senderName, membersByName, isPrivileged);
+        : this.resolveWakeTargets(
+            parsed.mentions,
+            senderName,
+            membersByName,
+            isPrivileged,
+            currentRoundNames,
+          );
 
       const suppressTargets = new Map<
         string,
@@ -727,6 +738,9 @@ export class SwarmBoardRouter {
 
       this.store.advanceDeliveredSeq(swarmId, memberName, swarm.board_head_seq);
       this.store.markMemberWakeCounted(swarmId, memberName, swarm.board_head_seq);
+      if (envelope.messages.length === 0 || envelope.messages.every((msg) => msg.sender_name === memberName)) {
+        return null;
+      }
       return {
         ...envelope,
         previous_delivered_seq: previousDelivered,
@@ -813,12 +827,13 @@ export class SwarmBoardRouter {
         continue;
       }
 
+      const isSameEpoch = msg.epoch === swarm.epoch;
       const isDirectMention =
-        msg.mentions.includes(memberName) || msg.mentions.includes('all');
+        msg.mentions.includes(memberName) ||
+        (msg.mentions.includes('all') && isSwarmBroadcastDeliveredTo(msg, memberName));
       const isSelf = msg.sender_name === memberName;
       const isReplyToViewer =
         msg.reply_to_seq !== null && replyToSender(msg.reply_to_seq) === memberName;
-      const isSameEpoch = msg.epoch === swarm.epoch;
       const isSystemOrAlert =
         msg.sender_name === null ||
         msg.kind === 'system_notice' ||
@@ -855,15 +870,20 @@ export class SwarmBoardRouter {
       }
     }
 
-    const activeMembers = members.filter((m) => m.member_state !== 'killed');
-    const killedCount = members.length - activeMembers.length;
+    const partitioned = partitionSwarmMembersByScope(members, swarm.overview.workstreams);
+    const activeMembers = partitioned.current;
+    const standbyMembers = partitioned.standby;
+    const killedCount = partitioned.retired.length;
     const enrolledWorkers = this.store.countEnrolledWorkers(swarmId);
     const capacityLine = `    <capacity enrolled_workers="${enrolledWorkers}" max_concurrent_workers="${swarm.max_active_workers}" soft_roster_limit="${SWARM_SOFT_ROSTER_WORKER_LIMIT}" />`;
     const workspaceLine = options.workspace
       ? `    <workspace checkout_id="${escapeXmlAttr(options.workspace.checkout_id)}" is_git="${options.workspace.is_git ? 'true' : 'false'}" dirty="${options.workspace.dirty ? 'true' : 'false'}" worktree_available="${options.workspace.worktree_available ? 'true' : 'false'}" />`
       : '';
+    const rosterAttrs: string[] = [];
+    if (standbyMembers.length > 0) rosterAttrs.push(`standby_count="${standbyMembers.length}"`);
+    if (killedCount > 0) rosterAttrs.push(`killed_count="${killedCount}"`);
     const rosterOpenTag =
-      killedCount > 0 ? `    <roster killed_count="${killedCount}">` : `    <roster>`;
+      rosterAttrs.length > 0 ? `    <roster ${rosterAttrs.join(' ')}>` : `    <roster>`;
     const rosterLines = activeMembers
       .map((m) => {
         // Only failed/unknown members carry an error summary so healthy roster lines stay byte-identical.
@@ -875,6 +895,17 @@ export class SwarmBoardRouter {
         return `    <member name="${escapeXmlAttr(m.name)}" role="${escapeXmlAttr(m.role)}" depth="${m.depth}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" checkout_id="${escapeXmlAttr(m.checkout_id)}"${errorAttr} />`;
       })
       .join('\n');
+    const standbyBlock =
+      memberName === SWARM_COORDINATOR_NAME && standbyMembers.length > 0
+        ? [
+            `    <standby_workers count="${standbyMembers.length}">`,
+            ...standbyMembers.map(
+              (m) =>
+                `    <worker name="${escapeXmlAttr(m.name)}" provider="${escapeXmlAttr(m.provider)}" permission="${escapeXmlAttr(m.permission)}" state="${escapeXmlAttr(m.member_state)}" runtime="${escapeXmlAttr(m.runtime_state)}" workspace="${escapeXmlAttr(m.workspace_mode)}" checkout_id="${escapeXmlAttr(m.checkout_id)}" />`,
+            ),
+            `    </standby_workers>`,
+          ].join('\n')
+        : '';
 
     const warningLines =
       warnings.length > 0
@@ -932,6 +963,7 @@ export class SwarmBoardRouter {
       rosterOpenTag,
       rosterLines,
       `    </roster>`,
+      standbyBlock,
       `  </control>`,
       warningLines.trimEnd(),
       `  <messages>`,
@@ -1055,6 +1087,7 @@ export class SwarmBoardRouter {
     senderName: string | null,
     membersByName: Map<string, SwarmMemberRecord>,
     isPrivileged: boolean,
+    currentRoundNames: ReadonlySet<string>,
   ): string[] {
     const resolved: string[] = [];
     const seen = new Set<string>();
@@ -1069,6 +1102,7 @@ export class SwarmBoardRouter {
         if (!isPrivileged) continue;
         for (const member of membersByName.values()) {
           if (member.name === senderName) continue;
+          if (!currentRoundNames.has(member.name)) continue;
           if (member.member_state === 'killed' || member.member_state === 'killing') continue;
           add(member.name);
         }

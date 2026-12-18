@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
     db.close();
     store.db.close();
   });
-  db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,key TEXT,grant_id TEXT,status TEXT,native_session_id TEXT,
+  db.exec(`CREATE TABLE agent_sessions(id TEXT PRIMARY KEY,project_id TEXT DEFAULT 'project',node_id TEXT DEFAULT 'local',key TEXT,grant_id TEXT,status TEXT,native_session_id TEXT,
     runtime_directory TEXT,provider TEXT,request_json TEXT,result_json TEXT,updated_at TEXT);
     CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT,kind TEXT,payload_json TEXT,created_at TEXT);`);
   const live = new Map<string, unknown>(),
@@ -54,7 +54,8 @@ async function fixture(t: TestContext) {
   const host = {
     closed: false,
     maintenance: false,
-    config: { grants, command_profiles: [] },
+    config: { grants, command_profiles: [], node_id: 'local', workspace: { root: '/fixture' } },
+    checkouts: { list: () => [{ checkout_id: 'primary', code_root: '/fixture' }] },
     store,
     revokeGrant: async (id: string, reason: any) => {
       store.revoke(id, reason);
@@ -169,6 +170,25 @@ async function fixture(t: TestContext) {
   };
 }
 
+test('active reads overlay the live reply without rewriting the turn, and settlement persists the tail', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE agent_sessions SET provider='codex' WHERE id='original'").run();
+  const stored = () => f.db.prepare("SELECT assistant_text FROM conversation_turns WHERE id='original'").get()!.assistant_text;
+  const delta = (text: string) => f.chat.observe('original','message.delta',{ text, native:{
+    method:'item/agentMessage/delta', params:{delta:text},
+  } });
+  delta('开');
+  assert.equal(stored(), '开', 'first visible output is checkpointed');
+  delta('始');
+  for (let i=0; i<5; i++) {
+    assert.equal(f.chat.getTurn('original').assistant_text, '开始');
+    assert.equal(f.chat.messages({conversation_id:'chat',limit:1})[0].assistant_text, '开始');
+  }
+  assert.equal(stored(), '开', 'reading visible output is not a forced checkpoint');
+  f.finish();
+  assert.equal(stored(), '开始');
+});
+
 test('two background commands wait for all terminals, then resume once in the same native context without replaying commands', async (t) => {
   const f = await fixture(t),
     a = f.command(),
@@ -231,20 +251,88 @@ test('assistant prose promising to continue cannot trigger a model call without 
   assert.equal(f.pending().length, 0);
 });
 
-test('a newer owner message wins before command completion and permanently cancels the older pending continuation', async (t) => {
+test('a same-branch follow-up message defers and preserves pending background continuation until idle and settled', async (t) => {
   const f = await fixture(t),
     op = f.command();
   f.finish();
-  await f.send('new-owner-message', 'A different task');
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'waiting');
+  await f.send('new-owner-message', 'Check progress');
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'waiting');
+  // While the follow-up turn is active, settling the command must defer continuation.
   f.settle(op);
   await f.chat.reconcileBackgroundCommands();
   assert.equal(f.launches.length, 2);
-  assert.equal(f.pending()[0].state, 'cancelled');
-  assert.equal(f.pending()[0].reason, 'new_message');
+  assert.equal(f.pending()[0].state, 'waiting');
+  // Once the follow-up turn completes cleanly on the same branch, the continuation resumes from it.
   f.finish('new-owner-message');
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'waiting');
+  await f.chat.reconcileBackgroundCommands();
+  assert.equal(f.launches.length, 3);
+  assert.equal(f.launches[2].resume_from, 'new-owner-message');
+  assert.equal(f.pending()[0].state, 'recorded');
+  f.finish(f.launches[2].id);
   f.reopen();
   await f.chat.reconcileBackgroundCommands();
-  assert.equal(f.launches.length, 2);
+  assert.equal(f.launches.length, 3);
+});
+
+test('multi-turn concurrent background commands stay independent and aggregate active waiting state', async (t) => {
+  const f = await fixture(t),
+    op1 = f.command('original');
+  f.finish('original');
+  assert.deepEqual(f.chat.get('chat').background_resume_state?.operation_ids, [op1]);
+
+  await f.send('turn-2', 'Start second job');
+  const op2 = f.command('turn-2');
+  f.finish('turn-2');
+  const waitingBoth = f.chat.get('chat').background_resume_state;
+  assert.equal(waitingBoth?.state, 'waiting');
+  assert.deepEqual(new Set(waitingBoth?.operation_ids), new Set([op1, op2]));
+
+  // Finishing turn-2's command wakes the conversation without cancelling turn-1's still-running command.
+  f.settle(op2);
+  await f.chat.reconcileBackgroundCommands();
+  assert.equal(f.launches.length, 3);
+  assert.match(f.launches[2].prompt, new RegExp(op2));
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'waiting');
+  assert.deepEqual(f.chat.get('chat').background_resume_state?.operation_ids, [op1]);
+
+  const turn3 = f.launches[2].id;
+  f.finish(turn3);
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'waiting');
+  assert.deepEqual(f.chat.get('chat').background_resume_state?.operation_ids, [op1]);
+
+  // Once turn-1's command finishes, it resumes cleanly from turn-3's native context.
+  f.settle(op1);
+  await f.chat.reconcileBackgroundCommands();
+  assert.equal(f.launches.length, 4);
+  assert.equal(f.launches[3].resume_from, turn3);
+  assert.match(f.launches[3].prompt, new RegExp(op1));
+  assert.equal(f.chat.get('chat').background_resume_state?.state, 'recorded');
+});
+
+test('compact is blocked while a waiting background continuation has not yet settled or been cancelled', async (t) => {
+  const f = await fixture(t),
+    op = f.command();
+  f.finish();
+  f.settle(op);
+  await assert.rejects(
+    f.chat.compact({
+      conversation_id: 'chat',
+      id: 'compact-blocked',
+      idempotency_key: 'compact-blocked',
+      expected_revision: f.chat.get('chat').revision,
+    }),
+    { code: 'CONVERSATION_BUSY' },
+  );
+  f.chat.background.cancelSource('original', 'owner_stopped');
+  const compacted = await f.chat.compact({
+    conversation_id: 'chat',
+    id: 'compact-allowed',
+    idempotency_key: 'compact-allowed',
+    expected_revision: f.chat.get('chat').revision,
+  });
+  assert.equal(compacted.turn.kind, 'compact');
 });
 
 test('manual send before the first recovery scan prevents discovery of an old end-of-turn snapshot', async (t) => {

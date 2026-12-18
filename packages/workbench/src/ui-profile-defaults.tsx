@@ -82,7 +82,7 @@ function permissionShortLabel(provider: string, option: NativePermissionOption):
       case 'dontAsk': return agentT('不询问', "Don't ask");
     }
   }
-  if (provider === 'minimax' || provider === 'zcode' || provider === 'grok') {
+  if (provider === 'minimax' || provider === 'zcode' || provider === 'grok' || provider === 'pi') {
     switch (option.id) {
       case 'read-only': case 'read_only': return agentT('只读', 'Read-only');
       case 'default': return agentT('默认', 'Default');
@@ -411,7 +411,9 @@ export function ProfileSessionDefaults({
   const modelText =
     (activeModel?.name ?? formatDisplayModel(effectiveModel, profile.provider)) ||
     (loading ? agentT('读取中…', 'Loading…') : agentT('未读到模型', 'Unknown'));
-  const effortValue = effectiveEffort ? effortText(effectiveEffort) : agentT('默认', 'Default');
+  const effortValue = effectiveEffort
+    ? effortText(effectiveEffort)
+    : loading ? agentT('读取中…', 'Loading…') : agentT('未读到', 'Unknown');
   const storedCodexChoice = isCodex && storedPermission
     ? codexProfileDefaultChoices(storedPermission).find((option) => option.id === storedPermission)
     : undefined;

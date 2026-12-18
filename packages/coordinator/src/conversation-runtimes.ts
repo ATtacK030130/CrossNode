@@ -28,8 +28,9 @@ import { releaseDshLease } from '../../agent-host/src/dsh.ts';
 import { runtimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
-import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash } from './agent-runtime.ts';
+import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash, piLiveRuntimeHash } from './agent-runtime.ts';
 import type { SessionInput } from './sessions.ts';
+import { onboardingCommand } from './onboarding-remote.ts';
 import { Nodes, durableNodeRuntimeMatches, nodeControlBinding, nodeRuntimeHash, remoteCommand, sameRemoteExecutionUser, shellQuote, windowsFramedNodeStdinCommand } from './nodes.ts';
 import { isClientInstanceId } from './client-instance.ts';
 import { RemoteRuntimeBundles, RUNTIME_BUNDLE_FILES } from './remote-runtime-bundles.ts';
@@ -58,7 +59,7 @@ import type { PrewarmProvider, RuntimePrewarm } from '../../agent-host/src/runti
 import type { NativeControls } from '../../agent-host/src/native-controls.ts';
 import { z } from 'zod';
 import { dashboardContextSchema, type DashboardContext } from '../../contracts/src/dashboard.ts';
-import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor,readGrokPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
+import {readAntigravityPromptAnchor,readClaudePromptAnchor,readCodexPromptAnchor,readMinimaxPromptAnchor,readZcodePromptAnchor,readGrokPromptAnchor,readPiPromptAnchor,runtimeContextReceiptSchema,type ClaudePromptAnchor,type RuntimeContextReceipt} from '../../agent-host/src/runtime-context-receipt.ts';
 import { runtimeTransportLoss } from './runtime-transport-loss.ts';
 import type { RuntimeTransportClose } from './runtime-transport-loss.ts';
 import { writeRemoteRuntimeFile, writeRemoteRuntimeBatch, RemoteRuntimeFileError } from './remote-runtime-files.ts';
@@ -67,7 +68,7 @@ import { buildWindowsAclCommand } from './windows-acl.ts';
 import { RemoteCompactJobs } from './remote-compact-jobs.ts';
 import type { RemoteCompactJobRecord } from './remote-compact-jobs.ts';
 import { packTurnImages, readImageManifest, type ImageManifest } from '../../agent-host/src/turn-image-cache.ts';
-import type { AgentImageInput } from '../../agent-host/src/image-input.ts';
+import type { AgentAudioInput, AgentEmbeddedContextInput, AgentImageInput } from '../../agent-host/src/image-input.ts';
 import { openRemoteDurableRuntime, retireRemoteDurableRuntime } from './remote-durable-runtime.ts';
 import type { RemoteDurableRuntimeRecord } from './remote-durable-runtime.ts';
 import {closeRemoteControlClients,listRemoteControlClients,remoteControlClientFor,remoteControlClientKey,remoteControlIdentity,retireUnusedRemoteControlClients,supportsRemoteControl,verifyAvailableRemoteBundle,type RemoteControlClientSnapshot,type RetiredControlClientSummary} from './remote-controlled-runtime.ts';
@@ -80,6 +81,7 @@ import {executionRuntimeRoot} from '../../agent-host/src/runtime-layout.ts';
 import {
   controlFilename,
   controlResult,
+  RUNTIME_CONTROL_MAX_FILE_BYTES,
   runtimeControlId,
   runtimeControlCapability,
   runtimeControlResult,
@@ -96,17 +98,17 @@ const ownerFilename = 'runtime-owner.json';
 /** Model choices do not identify the catalogue; all launch/configuration references do. */
 function residentCatalogKey(input: unknown): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(parsed.data.provider)) return undefined;
   const { id: _id, name: _name, model: _model, reasoning_effort: _effort, subagent_policy: _subagentPolicy, ...profile } = parsed.data;
   return hash(canonical({ ...profile, environment_keys: [...profile.environment_keys].sort() }));
 }
 /** Billing-source binding for resident quota reuse; mirrors DashboardQuotas key rules. */
 function residentQuotaKey(
   input: unknown,
-  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string; remote_minimax?: string; remote_zcode?: string; remote_grok?: string } | null,
+  node?: { remote_codex?: string; remote_claude?: string; remote_dsh?: string; remote_minimax?: string; remote_zcode?: string; remote_grok?: string; remote_pi?: string } | null,
 ): string | undefined {
   const parsed = catalogProfileSchema.safeParse(input);
-  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(parsed.data.provider)) return undefined;
+  if (!parsed.success || !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(parsed.data.provider)) return undefined;
   const {
     id: _id,
     name: _name,
@@ -131,7 +133,9 @@ function residentQuotaKey(
               ? node?.remote_zcode
               : parsed.data.provider === 'grok'
                 ? node?.remote_grok
-                : undefined);
+                : parsed.data.provider === 'pi'
+                  ? node?.remote_pi
+                  : undefined);
   return hash(
     canonical({
       ...source,
@@ -389,6 +393,8 @@ interface ConversationRun {
   directory: string;
   prompt: string;
   images: AgentImageInput[];
+  audio?: AgentAudioInput[];
+  embeddedContexts?: AgentEmbeddedContextInput[];
   catalogHint?: () => {scope: unknown; key: string} | undefined;
   resume?: string;
   fork?: NativeForkSpec;
@@ -459,6 +465,8 @@ async function runtimeCommandJson(
     if ((index + 1) % 2 === 0) await yieldToEventLoop();
   }
   fields.push(JSON.stringify('images') + ':[' + images.join(',') + ']');
+  if (options.audio?.length) add('audio', options.audio);
+  if (options.embeddedContexts?.length) add('embedded_contexts', options.embeddedContexts);
   // Derive display scope after the potentially yielding attachment work.
   if (current.catalogHintSupported && args.provider !== 'codex' && !args.control)
     add('catalog_hint', options.catalogHint?.());
@@ -498,6 +506,7 @@ interface ActiveTurn {
   compactResultUuid?: string;
   signal?: AbortSignal;
   validateInterjection?: () => void;
+  bindAttachments: (interjectionId: string, artifactIds: readonly string[]) => () => void;
   forkReuse?: { binding: string; source: string; nativeId?: string; completed: boolean; conflicting: boolean };
 }
 interface Transport {
@@ -609,6 +618,7 @@ interface Entry {
       sessionId: string;
       promise: Promise<NativeInterjectionResult>;
       finish: (result: NativeInterjectionResult) => void;
+      published: boolean;
       pending: boolean;
     }
   >;
@@ -628,6 +638,7 @@ async function waitForWorkerReady(entry: Entry) {
 
 type ClaudeHistoryTarget = {source:string; native:string; directory:string};
 interface FreshPreparation {
+  provider: string;
   reservedBy?: string;
   codexThread?: 'new' | ClaudeHistoryTarget;
   codexRevision?: number;
@@ -703,6 +714,7 @@ export class ConversationRuntimes {
   /** Lower score is evicted first on warm-pool capacity overflow; 0 is default for ordinary chats. */
   warmPoolEvictionScore?: (conversationId: string) => number;
   onDurableTurnRegistered?: (record: DurableTurnRecord, cursor: DurableCursor) => DurableCursor;
+  collectOutput?: (sessionId: string, bytes: Buffer, consume: () => void) => void;
   onDurableFrame?: (sessionId: string, cursor: DurableCursor, apply: () => void) => void;
   onDurableConnection?: (sessionId: string, connected: boolean, synchronized?: boolean) => void;
   onCompactJobRegistered?: (record:RemoteCompactJobRecord)=>void;
@@ -1001,6 +1013,20 @@ export class ConversationRuntimes {
         provider, runtime_directory: record.runtime_directory }, probeSignal),
     });
     try { return await transport.close(); } finally { observer.abort(); this.retireSupersededControlClients(record.node_id); }
+  }
+
+  /** Probe only after a failed attach. A different current bundle, a clock
+   * jump or an unreachable node says nothing about the recorded runner. */
+  async durableRunnerMissing(record: DurableTurnRecord, signal: AbortSignal): Promise<boolean> {
+    const config = this.nodes.config(record.node_id);
+    if (!durableNodeRuntimeMatches(this.nodes, record.node_id, record.node_runtime_hash, config))
+      fail('NODE_CONFIG_CHANGED', 'The original runtime node changed.');
+    if (!record.runner.startsWith(config.remote_root + '/') || record.runner.split(/[\\/]/).includes('..'))
+      return false;
+    const script = "try{require('node:fs').statSync(process.argv[1])}catch(e){if(e.code==='ENOENT')process.stdout.write('missing')}";
+    const result = await onboardingCommand(this.nodes, record.node_id,
+      remoteCommand(config, ['-e', script, record.runner]), signal, 5000, 1024);
+    return result === 'missing' && durableNodeRuntimeMatches(this.nodes, record.node_id, record.node_runtime_hash);
   }
 
   verifyDurableTurnStopped(record: DurableTurnRecord, provider: string, signal?: AbortSignal) {
@@ -1968,7 +1994,7 @@ export class ConversationRuntimes {
     this.freshSelectionSequence.set(profile.node_id,selection);
     if (existing) await this.discardFreshPreparation(conversationId);
     // A → B → A can reselect A after its slot was removed but before close completed.
-    else if (spare?.prewarm && !spare.lastSessionId && spare.closing) await spare.closing;
+    else if (spare?.prewarm && !spare.lastSessionId && spare.closing) await spare.closing.catch(() => {});
     if(this.freshSelectionSequence.get(profile.node_id)!==selection){observe('selection_changed');return;}
     if (this.entries.has(conversationId)) { observe('existing_runtime'); return; }
     // Only explicit create/select may replace an idle chat. Dashboard
@@ -1997,7 +2023,7 @@ export class ConversationRuntimes {
             '/session-prewarm-' + randomBytes(18).toString('hex');
     const candidate: FreshPreparation = { codexRoute, history, codexThread, codexRevision:profile.profile_revision,
       codexProfileId: profile.provider === 'codex' ? profile.profile_id : undefined,
-      node: profile.node_id, mode, directory, profile: profile.runtime_hash,
+      node: profile.node_id, provider: profile.provider, mode, directory, profile: profile.runtime_hash,
       controls, claimed: false, expiresAt: Date.now() + 300_000, abort: new AbortController(), done: Promise.resolve(),valid:options.valid };
     this.freshPreparations.set(conversationId, candidate);
     observe('started');
@@ -2014,7 +2040,8 @@ export class ConversationRuntimes {
           ? await nativeAgentEnvironment(profile.provider, profile.runtime, process.env)
           : undefined;
         candidate.abort.signal.throwIfAborted();
-        if (this.closed || !options.valid() || this.entries.has(conversationId)) return;
+        if (this.closed || !options.valid() || this.entries.has(conversationId) ||
+            (this.admissions.has(conversationId) && !candidate.claimed)) return;
         const currentRemoteConfig = isLocal ? null : this.nodes.config(profile.node_id);
         const nodeBinding = currentRemoteConfig ? nodeRuntimeHash(currentRemoteConfig) : null;
         if (codexThread && (profile.node_runtime_hash??null)!==nodeBinding) return;
@@ -2237,7 +2264,7 @@ export class ConversationRuntimes {
 
   async readNativeMetadata(conversationId:string,sessionId:string,nativeId:string,title=false,signal=AbortSignal.timeout(5000)):Promise<NativeMetadata|null>{
     const entry=this.nativeMcpEntry(conversationId,sessionId,nativeId);
-    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&(entry.provider==='codex'||entry.provider==='minimax'||entry.provider==='zcode'||entry.provider==='grok')))return null;
+    if(!entry?.transport||!entry.metadataSupported||entry.active||entry.mcpMaintenance||entry.completedNativeId!==nativeId||(!title&&(entry.provider==='codex'||entry.provider==='minimax'||entry.provider==='zcode'||entry.provider==='grok'||entry.provider==='pi')))return null;
     const transport=entry.transport;
     const id = 'catalog-' + randomBytes(16).toString('hex');
     const filename = controlFilename(entry.lease, id), expires = Date.now() + 5000;
@@ -2542,14 +2569,41 @@ export class ConversationRuntimes {
   async interject(
     conversationId: string,
     sessionId: string,
-    input: { id: string; text: string; subagent_id?: string; subagent_attempt_id?: string; goal_action?:'pause'|'clear';goal_interrupt?:boolean },
+    input: {
+      id: string;
+      text: string;
+      artifact_ids?: string[];
+      images?: AgentImageInput[];
+      audio?: AgentAudioInput[];
+      embeddedContexts?: AgentEmbeddedContextInput[];
+      subagent_id?: string;
+      subagent_attempt_id?: string;
+      goal_action?:'pause'|'clear';
+      goal_interrupt?:boolean;
+    },
   ): Promise<NativeInterjectionResult> {
     runtimeControlId.parse(input.id);
-    if (typeof input.text !== 'string' || !input.text.length || input.text.length > 100000)
+    const artifactIds = input.artifact_ids?.length
+      ? [...new Set(input.artifact_ids.filter((value) => typeof value === 'string' && value.length > 0))]
+      : [];
+    const hasImages = (input.images?.length ?? 0) > 0;
+    const hasAudio = (input.audio?.length ?? 0) > 0;
+    const hasContexts = (input.embeddedContexts?.length ?? 0) > 0;
+    const hasInline = hasImages || hasAudio || hasContexts;
+    if (typeof input.text !== 'string' || (!input.text.length && !hasInline) || input.text.length > 100000)
       fail('INVALID_REQUEST', 'An interjection must contain at most 100000 characters.');
     const entry = this.entries.get(conversationId);
     if (entry) this.retainTurnControls(entry);
-    const digest = hash(canonical({ sessionId, text: input.text, ...(input.subagent_id ? {subagent_id:input.subagent_id,...(input.subagent_attempt_id ? {subagent_attempt_id:input.subagent_attempt_id} : {})} : {}),...(input.goal_action?{goal_action:input.goal_action,...(input.goal_interrupt===false?{goal_interrupt:false}:{})}:{}) }));
+    const digest = hash(canonical({
+      sessionId,
+      text: input.text,
+      ...(artifactIds.length ? { artifact_ids: artifactIds } : {}),
+      ...(hasImages ? { images: input.images!.map(image => ({ mime_type: image.mime_type, bytes: image.bytes, sha256: image.sha256 })) } : {}),
+      ...(hasAudio ? { audio: input.audio!.map(item => ({ mime_type: item.mime_type, bytes: item.bytes, sha256: item.sha256 })) } : {}),
+      ...(hasContexts ? { embeddedContexts: input.embeddedContexts!.map(item => ({ uri: item.uri, mime_type: item.mime_type ?? null, bytes: item.bytes, sha256: item.sha256 })) } : {}),
+      ...(input.subagent_id ? {subagent_id:input.subagent_id,...(input.subagent_attempt_id ? {subagent_attempt_id:input.subagent_attempt_id} : {})} : {}),
+      ...(input.goal_action?{goal_action:input.goal_action,...(input.goal_interrupt===false?{goal_interrupt:false}:{})}:{}),
+    }));
     const previous = entry?.controls?.get(input.id);
     if (previous) {
       if (previous.digest !== digest)
@@ -2560,6 +2614,12 @@ export class ConversationRuntimes {
       ? {supported:true} : this.interjectionCapability(conversationId, sessionId);
     if (!entry?.transport || !capability.supported)
       return controlResult('rejected', capability.reason ?? 'UNSUPPORTED');
+    if (hasImages && capability.images !== true)
+      return controlResult('rejected', 'IMAGE_INPUT_UNSUPPORTED');
+    if (hasAudio && capability.audio !== true)
+      return controlResult('rejected', 'AUDIO_INPUT_UNSUPPORTED');
+    if (hasContexts && capability.embeddedContext !== true)
+      return controlResult('rejected', 'EMBEDDED_CONTEXT_UNSUPPORTED');
     try {
       entry.active?.validateInterjection?.();
     } catch (error) {
@@ -2571,7 +2631,7 @@ export class ConversationRuntimes {
     const transport = entry.transport;
     const filename = controlFilename(entry.lease, input.id);
     const expires = Date.now() + 15000;
-    let published = false;
+    let unbindArtifacts: (() => void) | undefined;
     let authorityChanged: string | undefined;
     let resolve!: (result: NativeInterjectionResult) => void;
     const promise = new Promise<NativeInterjectionResult>((done) => {
@@ -2582,16 +2642,19 @@ export class ConversationRuntimes {
       sessionId,
       promise,
       pending: true,
+      published: false,
       finish: (result: NativeInterjectionResult) => {
         if (!record.pending) return;
         record.pending = false;
         clearTimeout(timer);
+        if (result.status === 'rejected') unbindArtifacts?.();
+        unbindArtifacts = undefined;
         resolve(result);
         void transport.remove(filename).catch(() => {});
       },
     };
     const timer = setTimeout(
-      () => record.finish(controlResult(published ? 'unknown' : 'rejected', 'CONTROL_TIMEOUT')),
+      () => record.finish(controlResult(record.published ? 'unknown' : 'rejected', 'CONTROL_TIMEOUT')),
       15000,
     );
     controls.set(input.id, record);
@@ -2599,18 +2662,26 @@ export class ConversationRuntimes {
     const publication = (entry.controlPublication ?? Promise.resolve())
       .then(async () => {
         if (!record.pending) return;
+        const payload = JSON.stringify({
+          lease: entry.lease,
+          session_id: sessionId,
+          id: input.id,
+          text: input.text,
+          ...(hasImages ? { images: input.images } : {}),
+          ...(hasAudio ? { audio: input.audio } : {}),
+          ...(hasContexts ? { embedded_contexts: input.embeddedContexts } : {}),
+          ...(input.subagent_id ? {action:'stop_subagent',native_id:input.subagent_id,...(input.subagent_attempt_id ? {attempt_id:input.subagent_attempt_id} : {})} : {}),
+          ...(input.goal_action ? {action:'goal_control',goal_action:input.goal_action,...(input.goal_interrupt===false?{goal_interrupt:false}:{})} : {}),
+          expires_at: expires,
+          sequence,
+        });
+        if (Buffer.byteLength(payload, 'utf8') > RUNTIME_CONTROL_MAX_FILE_BYTES) {
+          record.finish(controlResult('rejected', 'OUTPUT_LIMIT'));
+          return;
+        }
         await transport.write(
           filename,
-          JSON.stringify({
-            lease: entry.lease,
-            session_id: sessionId,
-            id: input.id,
-            text: input.text,
-            ...(input.subagent_id ? {action:'stop_subagent',native_id:input.subagent_id,...(input.subagent_attempt_id ? {attempt_id:input.subagent_attempt_id} : {})} : {}),
-            ...(input.goal_action ? {action:'goal_control',goal_action:input.goal_action,...(input.goal_interrupt===false?{goal_interrupt:false}:{})} : {}),
-            expires_at: expires,
-            sequence,
-          }),
+          payload,
           true,
           () => {
             if (
@@ -2624,19 +2695,20 @@ export class ConversationRuntimes {
               fail('CANCELLED', 'The active turn closed before interjection publication.');
             try {
               entry.active.validateInterjection?.();
+              if (artifactIds.length) unbindArtifacts = entry.active.bindAttachments(input.id, artifactIds);
             } catch (error) {
               authorityChanged = authorityReason(error);
               throw error;
             }
-            published = true;
+            record.published = true;
           },
         );
       })
       .catch(() =>
         record.finish(
           controlResult(
-            published ? 'unknown' : 'rejected',
-            published
+            record.published ? 'unknown' : 'rejected',
+            record.published
               ? 'CONTROL_PUBLICATION_UNCONFIRMED'
               : (authorityChanged ?? 'CONTROL_NOT_PUBLISHED'),
           ),
@@ -2651,7 +2723,9 @@ export class ConversationRuntimes {
   private settleControls(entry: Entry, sessionId?: string) {
     for (const record of entry.controls?.values() ?? [])
       if (!sessionId || record.sessionId === sessionId)
-        record.finish(controlResult('unknown', 'CONTROL_INTERRUPTED'));
+        record.finish(record.published
+          ? controlResult('unknown', 'CONTROL_INTERRUPTED')
+          : controlResult('rejected', 'NO_ACTIVE_TURN'));
   }
 
   private retainTurnControls(entry: Entry) {
@@ -2665,7 +2739,7 @@ export class ConversationRuntimes {
   }
 
   canInterruptSession(sessionId: string): boolean {
-    return [...this.entries.values()].some(entry => ['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && entry.alive &&
+    return [...this.entries.values()].some(entry => ['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(entry.provider) && entry.alive &&
       !entry.closing && !entry.preparing && entry.interruptSupported && entry.controlVersion === 3 &&
       entry.active?.id === sessionId && !entry.active.controlAction && !!entry.active.nativeInputId &&
       !entry.active.signal?.aborted && !!entry.transport);
@@ -2858,7 +2932,7 @@ export class ConversationRuntimes {
         ...checkoutBinding,
     };
     const binding = hash(canonical({ ...runtimeBinding, ...(options.fork ? { fork: options.fork } : {}) }));
-    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile) ?? zcodeLiveRuntimeHash(profile) ?? grokLiveRuntimeHash(profile);
+    const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile) ?? zcodeLiveRuntimeHash(profile) ?? grokLiveRuntimeHash(profile) ?? piLiveRuntimeHash(profile);
     const liveSettingsBinding = inferenceIndependent
       ? hash(canonical({ ...runtimeBinding, runtime: inferenceIndependent })) : undefined;
     const effectiveDshHome =
@@ -2874,13 +2948,15 @@ export class ConversationRuntimes {
     }
     if(this.closed||options.signal.aborted)fail('CANCELLED','Runtime launch was cancelled.');
     let targetRuntimeStopped = false;
+    const unclaimedPrewarm = !!entry && !!entry.prewarm && !entry.lastSessionId && !entry.active;
     // Version changes may replace only an idle runtime, never interrupt a live turn.
-    if (entry?.active || entry?.preparing)
+    // A dying/closing entry or unclaimed speculative prewarm must never block a user turn with BUSY.
+    if (entry?.active || (entry?.preparing && entry.alive && !entry.closing && !unclaimedPrewarm))
       fail('BUSY', 'This conversation runtime is still executing.');
     const liveSettingsReuse = entry?.liveSettingsSupported && !!liveSettingsBinding &&
       entry.liveSettingsBinding === liveSettingsBinding && !options.fork &&
       !!options.resume && entry.completedNativeId === options.resume;
-    if (entry && (!entry.alive || entry.mcpUncertain || (entry.binding !== binding && !liveSettingsReuse) ||
+    if (entry && (!entry.alive || !!entry.closing || (unclaimedPrewarm && entry.preparing) || entry.mcpUncertain || (entry.binding !== binding && !liveSettingsReuse) ||
         (entry.forkedNativeSessionId !== undefined && options.resume !== entry.forkedNativeSessionId))) {
       const cleanupStarted = performance.now();
       options.onPreparation?.('checking_previous_runtime', 0);
@@ -3011,7 +3087,7 @@ export class ConversationRuntimes {
     current.lastRuntimePhase = 'preparing_bridge';
     current.lastFrameAt = undefined;
     current.active = {
-      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) ? {
+      ...(['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(args.provider) ? {
         ...(!args.control ? { expectedPromptHash: hash(args.native_goal === undefined ? options.prompt : '/goal ' + args.native_goal) } : {}),
         ...(options.resume ? {expectedNativeId:options.resume} : {})} : {}),
       id: args.id,
@@ -3021,15 +3097,19 @@ export class ConversationRuntimes {
       reject,
       signal: options.signal,
       validateInterjection: options.validateInterjection,
+      bindAttachments: (interjectionId, artifactIds) => {
+        host.attachSessionArtifacts(args.grant_id, args.id, interjectionId, artifactIds);
+        return () => host.detachSessionArtifacts(args.grant_id, args.id, interjectionId, artifactIds);
+      },
       controlAction: args.control,
-      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) ? { nativeIdentity: {
+      ...(['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(args.provider) ? { nativeIdentity: {
         ...(!options.resume&&!options.fork&&current.initialContext
           ? {id:current.initialContext.native_session_id} : {}),
         conflict: false, completed: false } } : {}),
       ...(liveSettingsBinding ? { liveSettingsBinding: {
         exact: hash(canonical(runtimeBinding)), reusable: liveSettingsBinding,
       } } : {}),
-      ...(['claude','codex','antigravity','minimax','zcode','grok'].includes(args.provider) && options.fork ? { forkReuse: {
+      ...(['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(args.provider) && options.fork ? { forkReuse: {
         binding: hash(canonical(runtimeBinding)), source: options.fork.source_native_session_id,
         completed: false, conflicting: false,
       } } : {}),
@@ -3174,7 +3254,7 @@ export class ConversationRuntimes {
   private receiver(entry: Entry) {
     const decoder = new StringDecoder('utf8');
     let buffer = '';
-    return (stream: 'stdout' | 'stderr', bytes: Buffer) => {
+    const consume = (stream: 'stdout' | 'stderr', bytes: Buffer) => {
       if (stream === 'stderr') {
         entry.active?.collect(stream, bytes);
         return;
@@ -3215,7 +3295,8 @@ export class ConversationRuntimes {
               : entry.provider==='antigravity' ? frame.antigravity_live_settings===true
               : entry.provider==='minimax' ? frame.minimax_live_settings===true
               : entry.provider==='zcode' ? frame.zcode_live_settings===true
-              : entry.provider==='grok' && frame.grok_live_settings===true);
+              : entry.provider==='grok' ? frame.grok_live_settings===true
+              : entry.provider==='pi' && frame.pi_live_settings===true);
           entry.interruptSupported = entry.controlVersion === 3 && frame.native_interrupt === true;
           entry.nativeMcpSupported = entry.controlVersion === 3 && frame.native_mcp === true;
           entry.metadataSupported=entry.controlVersion===3&&frame.native_metadata===true;
@@ -3531,14 +3612,15 @@ export class ConversationRuntimes {
             if(parsed.data.goal)turn.nativeGoalCreatedAt=parsed.data.goal.createdAt;
             turn.nativeGoalState=parsed.data;
           }
-          if (['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
+          if (['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(entry.provider) && frame.event?.method === 'crossnode/promptAnchor') {
             const codex=entry.provider==='codex'?readCodexPromptAnchor(frame.event):undefined;
             const antigravity=entry.provider==='antigravity'?readAntigravityPromptAnchor(frame.event):undefined;
             const minimax=entry.provider==='minimax'?readMinimaxPromptAnchor(frame.event):undefined;
             const zcode=entry.provider==='zcode'?readZcodePromptAnchor(frame.event):undefined;
             const grok=entry.provider==='grok'?readGrokPromptAnchor(frame.event):undefined;
+            const pi=entry.provider==='pi'?readPiPromptAnchor(frame.event):undefined;
             const anchor=entry.provider==='claude'?readClaudePromptAnchor(frame.event):codex?{
-              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity??minimax??zcode??grok;
+              native_session_id:codex.native_session_id,message_id:codex.turn_id,prompt_sha256:codex.prompt_sha256}:antigravity??minimax??zcode??grok??pi;
             try {
               if(!anchor)throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The native input anchor is invalid.');
               this.acceptContextAnchor(turn,anchor,entry.provider==='codex'?frame.event.params?.goal_id:undefined);
@@ -3577,7 +3659,7 @@ export class ConversationRuntimes {
               if(fork)fork.completed=native.completed && !fork.conflicting && fork.nativeId===native.id;
             }
           }
-          if(((entry.provider==='antigravity' && event?.method==='crossnode/antigravity') || (entry.provider==='minimax' && event?.method==='crossnode/minimax') || (entry.provider==='zcode' && event?.method==='crossnode/zcode') || (entry.provider==='grok' && event?.method==='crossnode/grok')) && native && event.params && typeof event.params==='object') {
+          if(((entry.provider==='antigravity' && event?.method==='crossnode/antigravity') || (entry.provider==='minimax' && event?.method==='crossnode/minimax') || (entry.provider==='zcode' && event?.method==='crossnode/zcode') || (entry.provider==='grok' && event?.method==='crossnode/grok') || (entry.provider==='pi' && event?.method==='crossnode/pi')) && native && event.params && typeof event.params==='object') {
             const agyEvent=event.params.event;
             if(agyEvent==='session_started' || agyEvent==='turn_started' || agyEvent==='turn_finished') {
               const id=event.params.sessionId;
@@ -3638,7 +3720,7 @@ export class ConversationRuntimes {
             codexInterrupt.data.request_id===turn.interruptRequestId && codexInterrupt.data.native_turn_id===turn.nativeInputId &&
             codexInterrupt.data.native_session_id===turn.nativeIdentity?.id;
           const cancelledReusable = frame.status === 'cancelled' && frame.reusable === true &&
-            entry.interruptSupported && (codexStopped || ['claude','antigravity','minimax','zcode','grok'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
+            entry.interruptSupported && (codexStopped || ['claude','antigravity','minimax','zcode','grok','pi'].includes(entry.provider) && frame.codex_interrupt_receipt===undefined && interrupt.success &&
             interrupt.data.request_id === turn.interruptRequestId &&
             interrupt.data.native_input_id === turn.nativeInputId &&
             interrupt.data.native_session_id === turn.nativeIdentity?.id) &&
@@ -3697,6 +3779,11 @@ export class ConversationRuntimes {
           return;
         }
       }
+    };
+    return (stream: 'stdout' | 'stderr', bytes: Buffer) => {
+      if (stream === 'stdout' && entry.active && !entry.durableTurn && this.collectOutput)
+        this.collectOutput(entry.active.id, bytes, () => consume(stream, bytes));
+      else consume(stream, bytes);
     };
   }
 
@@ -3807,8 +3894,10 @@ export class ConversationRuntimes {
       const closed = new Promise<void>((resolve) => execution.child.once('close', () => resolve()));
       try {
         const boot = await runtimeBootIdentity();
+        if (!boot)
+          fail('RUNTIME_BOOT_IDENTITY_UNAVAILABLE', 'Could not observe local host boot identity to record the owned runtime process.');
         const supervisor = execution.child.pid ? await startedSupervisor(recoveryInput, execution.child.pid) : null;
-        if (!boot || !supervisor || supervisor.pid !== execution.child.pid ||
+        if (!supervisor || supervisor.pid !== execution.child.pid ||
             !samePath(supervisor.executable, localAgentSupervisorPath()) || execution.child.exitCode !== null)
           throw new Error('Could not record the owned runtime process.');
         const owner: LocalRuntimeOwner = { version: 1, directory: entry.directory, provider: entry.provider,
@@ -4337,6 +4426,7 @@ export class ConversationRuntimes {
       preparation.abort.abort();
     }
     entry.alive = false;
+    entry.preparing = false;
     entry.interrupt?.finish(false);
     for(const request of entry.metadataRequests?.values()??[])request.finish(null);
     for (const request of entry.catalogRequests?.values() ?? []) request.finish(null);
@@ -4371,7 +4461,7 @@ export class ConversationRuntimes {
             record.lease_sha256 === createHash('sha256').update(entry.lease).digest('hex'))
           this.onOwnedDurableRuntimeStopped?.(record);
         if (turn && entry.active === turn) {
-          if(['claude','codex','antigravity','minimax','zcode','grok'].includes(entry.provider) && stopped?.context){
+          if(['claude','codex','antigravity','minimax','zcode','grok','pi'].includes(entry.provider) && stopped?.context){
             const receipt=runtimeContextReceiptSchema.parse(stopped.context);
             if(('provider'in receipt?receipt.provider:'claude')!==entry.provider||receipt.command_id!==turn.id || receipt.lease_sha256!==createHash('sha256').update(entry.lease).digest('hex'))
               throw new CrossnodeError('NATIVE_SESSION_MISMATCH','The stopped runtime context belongs to another input.');
@@ -4479,6 +4569,65 @@ export class ConversationRuntimes {
     // still fall through to the ordinary recovery probe, never claim a stop.
     if (entry.node!=='local' && entry.transport?.verifiesStop!==true) return undefined;
     try { await this.drop(entry); return entry.stopConfirmed === true; } catch { return false; }
+  }
+  hasActiveProvider(nodeId: string, provider: string): boolean {
+    if (nodeId === 'local') return this.hasActiveLocalProvider(provider);
+    for (const entry of this.entries.values()) {
+      if (entry.node !== nodeId || entry.provider !== provider) continue;
+      if (entry.active || entry.preparing || entry.mcpMaintenance || this.admissions.has(entry.key)) return true;
+    }
+    for (const item of this.freshPreparations.values()) {
+      if (item.node === nodeId && item.provider === provider && item.claimed) return true;
+    }
+    return false;
+  }
+  async drainProvider(nodeId: string, provider: string): Promise<void> {
+    if (nodeId === 'local') return this.drainLocalProvider(provider);
+    // discardFreshPreparation force-closes an existing worker. Once it has an
+    // entry, only retireIdle may release it and its spare, after proof of exit.
+    const draining: Promise<unknown>[] = [];
+    for (const [key, item] of this.freshPreparations) {
+      if (item.node === nodeId && item.provider === provider && !item.claimed && !this.entries.has(key))
+        draining.push(this.discardFreshPreparation(key));
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.node === nodeId && entry.provider === provider && this.idleRetirementEligible(entry))
+        draining.push(this.retireIdle(entry));
+    }
+    await Promise.allSettled(draining);
+  }
+  /** Check whether any local runtime for this provider is currently executing or preparing. */
+  hasActiveLocalProvider(provider: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.node !== 'local' || entry.provider !== provider) continue;
+      if (entry.active || entry.preparing || entry.mcpMaintenance || this.admissions.has(entry.key)) return true;
+    }
+    for (const [key, item] of this.freshPreparations) {
+      if (item.node === 'local' && item.claimed && this.entries.get(key)?.provider === provider) return true;
+    }
+    return false;
+  }
+  /** Retire idle resident runtimes and unclaimed prewarm workers for a local provider before CLI update. */
+  async drainLocalProvider(provider: string): Promise<void> {
+    await Promise.allSettled(
+      [...this.freshPreparations]
+        .filter(([key, item]) => {
+          if (item.node !== 'local' || item.claimed) return false;
+          const entry = this.entries.get(key);
+          return !entry || entry.provider === provider;
+        })
+        .map(([key]) => this.discardFreshPreparation(key)),
+    );
+    const idleEntries = [...this.entries.values()].filter(
+      (entry) =>
+        entry.node === 'local' &&
+        entry.provider === provider &&
+        !entry.active &&
+        !entry.preparing &&
+        !entry.mcpMaintenance &&
+        !this.admissions.has(entry.key),
+    );
+    await Promise.allSettled(idleEntries.map((entry) => this.drop(entry, true)));
   }
   /** A deleted, idle chat no longer needs a resident CLI. Never stop an active turn. */
   async closeConversation(conversationId: string) {

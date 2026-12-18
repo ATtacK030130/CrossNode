@@ -1,6 +1,12 @@
 import type {NativeAgentSource} from './native-subagents.ts';
 import type {Plan} from './plan.ts';
 
+/** Structured non-blocking question emitted on a provider async agentMessage (e.g. Codex `request_user_input_async`). */
+export interface AsyncUserInputQuestion {
+  title: string;
+  options?: string[];
+}
+
 /** Owner-visible assistant text. Tool receipts and private reasoning are not message bodies. */
 export interface AssistantOutputMessage {
   id: string;
@@ -11,6 +17,10 @@ export interface AssistantOutputMessage {
   step?: number;
   /** Session event sequence at which this text began; absent on replies recorded before it existed. */
   event_sequence?: number;
+  /** Non-blocking delivery mode emitted by providers such as Codex (`request_user_input_async` / `send_message_to_user_async`). */
+  delivery?: 'async';
+  /** Structured async questions attached to an async agentMessage; answered via steer/follow-up user message. */
+  questions?: AsyncUserInputQuestion[];
 }
 
 /** Stored image bytes are fetched separately; event streams contain metadata only. */

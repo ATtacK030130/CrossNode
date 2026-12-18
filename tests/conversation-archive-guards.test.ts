@@ -152,7 +152,7 @@ function background(t: TestContext) {
   const session = { id: turn.id, status: 'succeeded', result: { project_operations: [{ id: 'command', tool: 'commands_start', status: 'running' }] },
     native_session_id: 'native', grant_id: 'grant' };
   const controller = new ConversationBackground(db, {
-    get: () => c, session: () => session as any, path: () => [turn],
+    get: () => c, session: () => session as any, latest: () => turn,
     host: () => { throw new Error('Archived continuations must stop before touching runtime operations'); },
     send: async args => { sent.push(args); return { conversation: c, turn: { id: 'new' } as ConversationTurn }; },
     allowed: () => true, live: () => false, emit: () => {}, profileRevisionCompatible: () => true,

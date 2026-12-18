@@ -11,6 +11,7 @@ import { SmoothHeight } from './ui-smooth-height.tsx';
 import { ClaudeLiveSpinner } from './ui-claude-spinner.tsx';
 import { AntigravityLiveSpinner } from './ui-antigravity-spinner.tsx';
 import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner } from './ui-provider-spinner.tsx';
+import { AsyncQuestionCard } from './ui-user-questions.tsx';
 import { englishPendingLabel, type SpinnerActivityLike } from './lib-agent-activity.ts';
 
 const ReplyMarkdown = memo(Markdown);
@@ -33,24 +34,25 @@ const OutputText = memo(function OutputText({
 
 /** Classification comes from the backend. The UI never guesses from prose or discards unknown text. */
 export function assistantOutputGroups(output: AssistantOutput) {
-  const messages = output.messages.filter((message) => message.text.trim().length > 0);
+  const messages = output.messages.filter((message) => message.text.trim().length > 0 || !!message.questions?.length);
   const final = messages.find((message) => message.id === output.final_message_id);
   const process = messages.filter((message) =>
-    message.id !== final?.id && (message.channel === 'progress' || (!!final && message.channel === 'answer')),
+    message.id !== final?.id && !message.questions?.length && (message.channel === 'progress' || (!!final && message.channel === 'answer')),
   );
   const replies = messages.filter((message) =>
-    message.id === final?.id || message.channel === 'unclassified' || (!final && message.channel === 'answer'),
+    message.id === final?.id || !!message.questions?.length || message.channel === 'unclassified' || (!final && message.channel === 'answer'),
   );
   return { process, replies, final };
 }
 
-export const AssistantMessagePart = memo(function AssistantMessagePart({ message, streaming, original = false, sessionId, snapshots, imageScopeKey }: {
+export const AssistantMessagePart = memo(function AssistantMessagePart({ message, streaming, original = false, sessionId, snapshots, imageScopeKey, provider }: {
   message: AssistantOutputMessage;
   streaming: boolean;
   original?: boolean;
   sessionId?: string;
   snapshots?: ReadonlyArray<ReplyImageSnapshot>;
   imageScopeKey?: string;
+  provider?: string;
 }) {
   useChatLocale();
   const messageStreaming = streaming && message.status === 'streaming';
@@ -58,6 +60,16 @@ export const AssistantMessagePart = memo(function AssistantMessagePart({ message
     () => (snapshots?.length || imageScopeKey ? { snapshots, scopeKey: imageScopeKey } : null),
     [snapshots, imageScopeKey],
   );
+  if (message.questions?.length) {
+    return (
+      <AsyncQuestionCard
+        id={imageScopeKey ? `${imageScopeKey}:${message.id}` : message.id}
+        questions={message.questions}
+        provider={provider}
+        live={streaming}
+      />
+    );
+  }
   const body = (
     <OutputText
       text={message.text}
@@ -72,7 +84,7 @@ export const AssistantMessagePart = memo(function AssistantMessagePart({ message
   </div>;
 });
 
-export function AssistantOutputBody({ output, streaming, pending, pendingLabel, pendingStartedAt, pendingActivity, textInTimeline, provider, pendingSeed, sessionId, imageScopeKey }: {
+export function AssistantOutputBody({ output, streaming, pending, pendingLabel, pendingStartedAt, pendingActivity, textInTimeline, interruptionExplained, provider, pendingSeed, sessionId, imageScopeKey }: {
   output: AssistantOutput;
   streaming: boolean;
   pending?: boolean;
@@ -80,6 +92,7 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
   pendingStartedAt?: string | null;
   pendingActivity?: SpinnerActivityLike | null;
   textInTimeline?: boolean;
+  interruptionExplained?: boolean;
   provider?: string;
   pendingSeed?: string;
   sessionId?: string;
@@ -92,7 +105,7 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
   const latestProgress = process.at(-1);
   const hasImages = !!output.images?.length;
   const imageOnly = hasImages && replies.length === 0 && process.length === 0;
-  const interrupted = !imageOnly && !output.rebuilding && !final && output.status === 'interrupted';
+  const interrupted = !interruptionExplained && !imageOnly && !output.rebuilding && !final && output.status === 'interrupted';
   const unknown = !imageOnly && !output.rebuilding && !final && output.status === 'unknown';
   const noBody = replies.length === 0 && !hasImages;
   const showPending = noBody && process.length === 0 && pending && !interrupted && !unknown;
@@ -127,6 +140,7 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
     </p> : unknown ? <p className="assistant-output-note">{tr("最终答复尚未确认。", "Final answer not yet confirmed.")}</p> : null}
     {!textInTimeline && replies.length > 0 ? <div className="assistant-output-replies">
       {replies.map((message) => <AssistantMessagePart key={message.id} message={message} streaming={live} sessionId={sessionId}
+        provider={provider}
         snapshots={output.reply_images}
         imageScopeKey={imageScopeKey ? `${imageScopeKey}:${message.id}` : message.id}
         original={message.channel === 'unclassified' && message.id !== final?.id} />)}

@@ -28,6 +28,7 @@ import './styles-paper-sheet.css';
 import './styles-context-breakdown.css';
 import './styles-swarm-member-telemetry.css';
 import './styles-swarm-member-chat.css';
+import './styles-background-tasks.css';
 import { AppUpdateObserver } from './ui-app-updates.tsx';
 import { BetaWatermark } from './ui-beta-watermark.tsx';
 import {
@@ -35,6 +36,7 @@ import {
   applyTypographyToDocument,
   readStoredTypography,
 } from './lib-typography.ts';
+import { isStrayArrowControlInsert } from './lib-composer-keys.ts';
 
 // Set the saved theme before the first paint so the page and the desktop shell (which
 // observes <html data-theme>) never start in a different mode than the stored choice.
@@ -68,15 +70,22 @@ function EntryPoint() {
       if (event.key !== TYPOGRAPHY_STORAGE_KEY && event.key !== null) return;
       applyTypographyToDocument(readStoredTypography());
     };
+    const blockStrayArrowControlInsert = (event: InputEvent) => {
+      if (isStrayArrowControlInsert(event.inputType, event.data)) {
+        event.preventDefault();
+      }
+    };
     window.addEventListener('hashchange', changed);
     window.addEventListener('storage', syncTheme);
     window.addEventListener('storage', syncPalette);
     window.addEventListener('storage', syncTypography);
+    document.addEventListener('beforeinput', blockStrayArrowControlInsert, { capture: true });
     return () => {
       window.removeEventListener('hashchange', changed);
       window.removeEventListener('storage', syncTheme);
       window.removeEventListener('storage', syncPalette);
       window.removeEventListener('storage', syncTypography);
+      document.removeEventListener('beforeinput', blockStrayArrowControlInsert, { capture: true });
     };
   }, []);
   const target = parseBrowserDockRoute(hash);

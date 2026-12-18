@@ -105,6 +105,7 @@
 
 | 现象 | 原写法 | 修复 | 来源 |
 |---|---|---|---|
+| 运行中禁用项目 Skill 导致 MiniMax 整轮被停（2026-12-14） | `revokeInvalidExtensions`、运行检查和工具调用把整份快照失效当作执行权限丢失 | 只拒绝撤下的资源，下一轮刷新。继续验证快照完整性和拒绝规则，撤销已选 MCP 权限仍停止受影响轮次 | [扩展后端 §9](../EXTENSION_BACKEND.md)、`tests/extension-turn-fixes.test.ts` |
 | 已选 ask/auto/full_access，每次操作仍要点批准 | 人工审批，外加 `full_access_confirmed` | 在授权范围内直接执行（PM-1） | `docs/EXECUTION_APPROVAL_REMOVAL_20261113.md` |
 | 完全访问的团队执行命令时仍产生审批 | `narrowTeamScope` 把 full_access 降成 auto | 保留原审批模式，并清理历史错误授权（PM-5、PM-8） | `docs/TEAM_PERMISSION_EXECUTION.md` |
 | `Read /docs/workflow.md` 被当成启动工作流而拦下 | 正则把空白当分隔符，匹配整个标题 | 只匹配标识符（PM-2） | 提交 `82c76e9`，`tests/step1-minimax-grok-zcode-gates.test.ts` |

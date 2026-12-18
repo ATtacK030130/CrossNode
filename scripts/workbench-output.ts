@@ -128,11 +128,11 @@ export async function publishWorkbench(
   result: BuildResult,
   output: string,
   html: Uint8Array,
-  options: { maxRetained?: number } = {},
+  options: { maxRetained?: number; extraFiles?: { path: string; contents: Uint8Array }[] } = {},
 ) {
   const maxRetained = options.maxRetained ?? maxRetainedGenerations;
   const previous = await readExistingManifest(output);
-  const files = workbenchFiles(result, output).map((file) => ({
+  const files = [...workbenchFiles(result, output), ...(options.extraFiles ?? [])].map((file) => ({
     relative: path.relative(output, file.path).replaceAll('\\', '/'),
     contents: file.contents,
     sha256: hash(file.contents),

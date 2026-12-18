@@ -1,11 +1,16 @@
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
   DashboardSpeed,
   DashboardUpdate,
   DashboardUsageEntry,
 } from '../../contracts/src/dashboard.ts';
 import { performance } from 'node:perf_hooks';
 import { SpeedSamples } from './dashboard-speed-samples.ts';
+import {
+  MinimaxSessionBreakdownTracker,
+  TurnMessageAccumulator,
+} from './context-breakdown-parsers.ts';
 
 const object = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -148,6 +153,14 @@ const chunkText = (update: Record<string, any>): string => {
 
 const roundTokens = (value: number): number => Math.max(1, Math.round(value));
 
+const hasNonEmptyPayload = (value: unknown): boolean => {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (object(value)) return Object.keys(value).length > 0;
+  return true;
+};
+
 const STREAMING_KEEPALIVE_MS = 10_000;
 const LIVE_PUBLISH_INTERVAL_MS = 1_500;
 const LIVE_MIN_DURATION_MS = 400;
@@ -188,7 +201,18 @@ export class MinimaxDashboardCollector {
   private fallbackToolDuration = 0;
   private inTurn = false;
   private closed = false;
-  private lastContext?: string;
+  private dataDir?: string;
+  private sessionTracker = new MinimaxSessionBreakdownTracker();
+  private messageAcc = new TurnMessageAccumulator();
+  private latestFileBreakdown?: DashboardContextBreakdown;
+  private lastContext?: DashboardContext;
+  private lastContextKey?: string;
+  private lastBreakdownKey?: string;
+  private seenToolCallPayloadIds = new Set<string>();
+  private seenToolResultPayloadIds = new Set<string>();
+  private refreshInFlight = false;
+  private refreshPending = false;
+  private refreshGeneration = 0;
   private speedPhase?: DashboardSpeed['phase'];
   private lastStreamingPublishAt = -Infinity;
   private lastLivePublishMono = -Infinity;
@@ -382,8 +406,119 @@ export class MinimaxDashboardCollector {
     this.samples.add(output, totalDuration, this.now());
   }
 
+  setDataDir(dir: string | undefined) {
+    this.dataDir = dir;
+  }
+
+  observeUserPrompt(text: string, attachmentCount?: number) {
+    if (this.closed) return;
+    this.messageAcc.addUserText(text);
+    this.messageAcc.addAttachmentCount(attachmentCount ?? 0);
+  }
+
+  onCompacted() {
+    this.refreshGeneration++;
+    this.sessionTracker.onCompacted();
+    this.messageAcc.reset();
+    this.latestFileBreakdown = undefined;
+    this.lastBreakdownKey = undefined;
+    this.lastContextKey = undefined;
+    this.seenToolCallPayloadIds.clear();
+    this.seenToolResultPayloadIds.clear();
+  }
+
   setSession(sessionId: string | undefined) {
-    if (sessionId) this.sessionId = sessionId;
+    if (!sessionId) return;
+    if (this.sessionId && this.sessionId !== sessionId) {
+      this.refreshGeneration++;
+      this.sessionTracker.reset(sessionId);
+      this.messageAcc.reset();
+      this.latestFileBreakdown = undefined;
+      this.lastContext = undefined;
+      this.lastContextKey = undefined;
+      this.lastBreakdownKey = undefined;
+      this.seenToolCallPayloadIds.clear();
+      this.seenToolResultPayloadIds.clear();
+    }
+    this.sessionId = sessionId;
+  }
+
+  private recordToolCallPayload(update: Record<string, any>, toolCallId: string | undefined) {
+    const payload = hasNonEmptyPayload(update.rawInput)
+      ? update.rawInput
+      : hasNonEmptyPayload(update.args)
+        ? update.args
+        : undefined;
+    if (payload === undefined) return;
+    if (toolCallId) {
+      if (this.seenToolCallPayloadIds.has(toolCallId)) return;
+      this.seenToolCallPayloadIds.add(toolCallId);
+    }
+    const name =
+      typeof update.name === 'string' && update.name
+        ? update.name
+        : typeof update.title === 'string' && update.title
+          ? update.title
+          : '';
+    this.messageAcc.addToolCallPayload(name ? { name, input: payload } : payload);
+  }
+
+  private recordToolResultPayload(update: Record<string, any>, toolCallId: string | undefined) {
+    const output = hasNonEmptyPayload(update.rawOutput)
+      ? update.rawOutput
+      : hasNonEmptyPayload(update.content)
+        ? update.content
+        : undefined;
+    if (output === undefined) return;
+    if (toolCallId) {
+      if (this.seenToolResultPayloadIds.has(toolCallId)) return;
+      this.seenToolResultPayloadIds.add(toolCallId);
+    }
+    this.messageAcc.addToolResultPayload(output);
+  }
+
+  private scheduleBreakdownRefresh() {
+    if (this.closed || !this.dataDir || !this.sessionId) return;
+    if (this.refreshInFlight) {
+      this.refreshPending = true;
+      return;
+    }
+    this.refreshInFlight = true;
+    const dataDir = this.dataDir;
+    const sessionId = this.sessionId;
+    const gen = this.refreshGeneration;
+    void this.sessionTracker
+      .refresh(dataDir, sessionId)
+      .then((refreshed) => {
+        if (this.closed || this.sessionId !== sessionId || this.refreshGeneration !== gen) return;
+        if (refreshed) {
+          this.latestFileBreakdown = refreshed;
+          const nextBreakdownKey = JSON.stringify(refreshed);
+          if (
+            this.lastContext &&
+            this.lastContext.used_tokens !== null &&
+            nextBreakdownKey !== this.lastBreakdownKey
+          ) {
+            const nextContext: DashboardContext = {
+              ...this.lastContext,
+              breakdown: refreshed,
+            };
+            this.lastBreakdownKey = nextBreakdownKey;
+            this.lastContextKey = JSON.stringify(nextContext);
+            this.publish({ context: nextContext });
+          }
+        }
+      })
+      .catch(() => {
+        /* Context breakdown parsing must never fail a runtime turn. */
+      })
+      .finally(() => {
+        this.refreshInFlight = false;
+        if (this.refreshPending && !this.closed) {
+          this.refreshPending = false;
+          this.scheduleBreakdownRefresh();
+        }
+      });
   }
 
   beginTurn(sessionId: string | undefined) {
@@ -400,6 +535,8 @@ export class MinimaxDashboardCollector {
     this.estimatedOutput = 0;
     this.activeTools.clear();
     this.seenToolTokens.clear();
+    this.seenToolCallPayloadIds.clear();
+    this.seenToolResultPayloadIds.clear();
     this.idleSinceMono = this.monotonicNow();
     this.fallbackToolDuration = 0;
     this.inTurn = true;
@@ -414,18 +551,31 @@ export class MinimaxDashboardCollector {
     if (this.closed || !object(update)) return;
     const kind = update.sessionUpdate;
     if (kind === 'usage_update') {
-      const context = minimaxContextSnapshot(update);
-      if (!context) return;
+      const baseContext = minimaxContextSnapshot(update);
+      if (!baseContext) return;
+      this.lastContext = baseContext;
+      const breakdown =
+        baseContext.used_tokens !== null
+          ? (this.latestFileBreakdown ?? this.messageAcc.toBreakdown())
+          : undefined;
+      const context: DashboardContext = breakdown ? { ...baseContext, breakdown } : baseContext;
       const key = JSON.stringify(context);
-      if (key === this.lastContext) return;
-      this.lastContext = key;
-      this.publish({ context });
+      if (key !== this.lastContextKey) {
+        this.lastContextKey = key;
+        this.lastBreakdownKey = breakdown ? JSON.stringify(breakdown) : undefined;
+        this.publish({ context });
+      }
+      if (baseContext.used_tokens !== null) {
+        this.scheduleBreakdownRefresh();
+      }
       return;
     }
     if (!this.inTurn) return;
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
       const mono = this.monotonicNow();
-      const rawDelta = estimateMinimaxTextTokens(chunkText(update));
+      const text = chunkText(update);
+      if (text) this.messageAcc.addAssistantText(text);
+      const rawDelta = estimateMinimaxTextTokens(text);
       if (!this.activeSegment) {
         this.activeSegment = {
           startMono: mono,
@@ -468,6 +618,10 @@ export class MinimaxDashboardCollector {
         update.status === 'completed' ||
         update.status === 'failed' ||
         update.status === 'cancelled';
+      this.recordToolCallPayload(update, toolCallId);
+      if (terminal) {
+        this.recordToolResultPayload(update, toolCallId);
+      }
       const wasToolsIdle = this.activeTools.size === 0;
       const toolRawDelta = this.measureToolCallDelta(update);
       let sampleUpdated = false;
@@ -513,6 +667,14 @@ export class MinimaxDashboardCollector {
       const mono = this.monotonicNow();
       const toolCallId =
         typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
+      const terminal =
+        update.status === 'completed' ||
+        update.status === 'failed' ||
+        update.status === 'cancelled';
+      this.recordToolCallPayload(update, toolCallId);
+      if (terminal) {
+        this.recordToolResultPayload(update, toolCallId);
+      }
       const toolRawDelta = this.measureToolCallDelta(update);
       let sampleUpdated = false;
       if (toolRawDelta > 0) {
@@ -526,12 +688,7 @@ export class MinimaxDashboardCollector {
           sampleUpdated = this.foldIntoLatestSegment(toolRawDelta);
         }
       }
-      if (
-        toolCallId &&
-        (update.status === 'completed' ||
-          update.status === 'failed' ||
-          update.status === 'cancelled')
-      ) {
+      if (toolCallId && terminal) {
         this.activeTools.delete(toolCallId);
         if (this.activeTools.size === 0) this.idleSinceMono = mono;
       }
@@ -565,9 +722,7 @@ export class MinimaxDashboardCollector {
         },
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
-      return;
-    }
-    if (this.estimatedOutput > 0 && totalDuration > 0) {
+    } else if (this.estimatedOutput > 0 && totalDuration > 0) {
       if (!this.turnSegments.some((seg) => seg.sampleAt !== undefined)) {
         this.samples.add(roundTokens(this.estimatedOutput), totalDuration, this.now());
       }
@@ -575,12 +730,13 @@ export class MinimaxDashboardCollector {
         speed: this.currentProgressSpeed(phase),
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
-      return;
+    } else {
+      this.publish({
+        speed: idle(phase),
+        ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
+      });
     }
-    this.publish({
-      speed: idle(phase),
-      ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
-    });
+    this.scheduleBreakdownRefresh();
   }
 
   finishTurn(result: unknown) {

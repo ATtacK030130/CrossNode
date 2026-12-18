@@ -115,6 +115,53 @@ const rgb = (hex: string): string => {
   return Number.isFinite(v) ? `${(v >> 16) & 255},${(v >> 8) & 255},${v & 255}` : '128,128,128';
 };
 
+export type OrbitalAngles = { spin: number; tiltBy: number };
+
+export type OrbitalProjectionFrame = {
+  cx: number;
+  cy: number;
+  R: number;
+  spin: number;
+  tiltBy: number;
+};
+
+/** Apply pointer drag delta (in CSS pixels) to the orbital's spin and clamped tilt offset. */
+export function applyOrbitalDrag(angles: OrbitalAngles, dx: number, dy: number): OrbitalAngles {
+  return {
+    spin: angles.spin + dx * 0.012,
+    tiltBy: clamp(angles.tiltBy - dy * 0.008, -0.75, 0.55),
+  };
+}
+
+function createOrbitalProjector({ cx, cy, R, spin, tiltBy }: OrbitalProjectionFrame) {
+  const tilt = TILT + tiltBy;
+  const ct = Math.cos(tilt);
+  const st = Math.sin(tilt);
+  const ca = Math.cos(spin);
+  const sa = Math.sin(spin);
+  return {
+    ct,
+    project(x: number, y: number, z: number) {
+      const rx = x * ca - y * sa;
+      const ry = x * sa + y * ca;
+      const up = ry * ct + z * st;
+      const toward = z * ct - ry * st;
+      const s = FOCAL / (FOCAL - toward);
+      return { x: cx + rx * R * s, y: cy - up * R * s, s, toward, rx, ry };
+    },
+  };
+}
+
+/** Project a 3D orbital point to canvas CSS coordinates for a given camera frame. */
+export function projectOrbitalPoint(
+  x: number,
+  y: number,
+  z: number,
+  frame: OrbitalProjectionFrame,
+) {
+  return createOrbitalProjector(frame).project(x, y, z);
+}
+
 export type OrbitalCloudOptions = {
   count?: number;
   /** No animation at all (reduced motion). */
@@ -334,19 +381,7 @@ export function createOrbitalCloud(canvas: HTMLCanvasElement, options: OrbitalCl
       breathe = 1 - Math.sin(Math.PI * k) * 0.13;
     }
     const R = Math.min(W * 0.252, H * 0.475) * zoom * size * breathe;
-    const tilt = TILT + tiltBy;
-    const ct = Math.cos(tilt);
-    const st = Math.sin(tilt);
-    const ca = Math.cos(spin);
-    const sa = Math.sin(spin);
-    const project = (x: number, y: number, z: number) => {
-      const rx = x * ca - y * sa;
-      const ry = x * sa + y * ca;
-      const up = ry * ct + z * st;
-      const toward = z * ct - ry * st;
-      const s = FOCAL / (FOCAL - toward);
-      return { x: cx + rx * R * s, y: cy - up * R * s, s, toward, rx, ry };
-    };
+    const { ct, project } = createOrbitalProjector({ cx, cy, R, spin, tiltBy });
     const inks = [rgb(ink.a), rgb(ink.b)];
     const core = rgb(ink.core);
     ctx.globalCompositeOperation = ink.additive ? 'lighter' : 'source-over';
@@ -633,8 +668,7 @@ export function createOrbitalCloud(canvas: HTMLCanvasElement, options: OrbitalCl
     /** Turn the cloud by hand to look at it from another side. */
     drag(dx: number, dy: number) {
       held = true;
-      spin += dx * 0.012;
-      tiltBy = clamp(tiltBy + dy * 0.008, -0.75, 0.55);
+      ({ spin, tiltBy } = applyOrbitalDrag({ spin, tiltBy }, dx, dy));
       if (still) paint(performance.now());
       else wake();
     },

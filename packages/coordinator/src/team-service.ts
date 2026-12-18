@@ -38,6 +38,20 @@ import { legacyResponsibilityRole } from '../../teams/src/responsibilities.ts';
 import type { TeamLaunchContext, TeamLaunchResult } from './team-scheduler.ts';
 
 const activeSessions = new Set(['accepted', 'preparing', 'running', 'cancelling']);
+const TEAM_SUPPORTED_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex', 'dsh']);
+const TEAM_PROVIDER_LABELS: Partial<Record<AgentProfileRecord['provider'], string>> = {
+  antigravity: 'Antigravity',
+  minimax: 'MiniMax',
+  zcode: 'ZCode',
+  grok: 'Grok',
+  pi: 'Pi',
+};
+export function assertTeamSupportedProvider(provider: AgentProfileRecord['provider']) {
+  if (!TEAM_SUPPORTED_PROVIDERS.has(provider)) {
+    const label = TEAM_PROVIDER_LABELS[provider] ?? provider;
+    fail('AGENT_PLATFORM_UNSUPPORTED', `${label} team execution has not been validated.`);
+  }
+}
 const activeJobs = new Set(['starting', 'running']);
 const owner: TeamActor = { type: 'owner' };
 type MemberRuntime = {
@@ -375,27 +389,22 @@ export class TeamService {
     const snapshots: Record<string, MemberRuntime> = {};
     for (const member of definition.members) {
       const profile = this.ports.profiles.get(member.agent_profile_id);
-      if (profile.provider === 'antigravity')
-        fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity team execution has not been validated.');
-      if (profile.provider === 'minimax')
-        fail('AGENT_PLATFORM_UNSUPPORTED', 'MiniMax team execution has not been validated.');
-      if (profile.provider === 'zcode')
-        fail('AGENT_PLATFORM_UNSUPPORTED', 'ZCode team execution has not been validated.');
-      if (profile.provider === 'grok')
-        fail('AGENT_PLATFORM_UNSUPPORTED', 'Grok team execution has not been validated.');
+      assertTeamSupportedProvider(profile.provider);
       if (profile.revision !== member.expected_profile_revision)
         fail('VERSION_CONFLICT', 'An Agent profile changed after team selection.');
       const preview = previewAgentProfile(profile, this.ports.nodes);
       await this.ports.validateAgentStorage(profile.id);
       this.checkScope(host, member.scope);
-      const extensions = this.ports.extensions.prepare({
+      const extensionInput = {
         project_id: definition.project_id,
         agent_profile_id: profile.id,
         session_id: 'team-preview-' + hash(definition.id + ':' + member.id).slice(7, 47),
         provider: profile.provider,
         extension_ids: member.extension_ids,
         disabled_extension_ids: member.disabled_extension_ids,
-      });
+      };
+      await this.ports.extensions.probeForTurn(extensionInput);
+      const extensions = this.ports.extensions.prepare(extensionInput);
       snapshots[member.id] = {
         profile_id: profile.id,
         profile_revision: profile.revision,
@@ -648,14 +657,7 @@ export class TeamService {
       fail('TEAM_NOT_RUNNING', 'The team is not dispatching new work.');
     const snapshot = this.runtime(current, context.member.id);
     const profile = this.ports.profiles.get(context.member.agent_profile_id);
-    if (profile.provider === 'antigravity')
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Antigravity team execution has not been validated.');
-    if (profile.provider === 'minimax')
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'MiniMax team execution has not been validated.');
-    if (profile.provider === 'zcode')
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'ZCode team execution has not been validated.');
-    if (profile.provider === 'grok')
-      fail('AGENT_PLATFORM_UNSUPPORTED', 'Grok team execution has not been validated.');
+    assertTeamSupportedProvider(profile.provider);
     if (!this.matchesRuntime(current, context.member.id, profile))
       fail(
         'TEAM_PROFILE_CHANGED',
@@ -1504,7 +1506,7 @@ export class TeamService {
             modes: scope.modes,
             command_profiles: scope.command_profiles,
             permission_mode: scope.permission_mode ?? 'custom',
-            native_controls: scope.permission_mode && ['claude','codex','dsh'].includes(runtime.provider) && !(runtime.provider === 'claude' && scope.permission_mode === 'read_only')
+            native_controls: scope.permission_mode && TEAM_SUPPORTED_PROVIDERS.has(runtime.provider) && !(runtime.provider === 'claude' && scope.permission_mode === 'read_only')
               ? defaultNativeControls(runtime.provider as 'claude'|'codex'|'dsh',scope.permission_mode) : null,
             supported_job_access: [
               'read',

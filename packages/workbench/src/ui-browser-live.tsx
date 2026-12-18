@@ -1,10 +1,12 @@
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { client, newId, read, toApiError, type Data } from './lib-api.ts';
+import { nativeBrowserBridge } from './lib-browser-native.ts';
+import { useNativeBrowserView } from './use-native-browser-view.ts';
 import { Button } from './ui-kit.tsx';
 import { providerLabel } from './lib-labels.ts';
 import {
-  appendBrowserInput, browserAddress, browserButton, browserKey, browserPoint, browserRectToCanvas, browserWheel,
+  appendBrowserInput, resolveBrowserAddress, browserButton, browserKey, browserPoint, browserRectToCanvas, browserWheel,
   type BrowserInput, type BrowserImageGeometry, type CapturedBrowserInput,
 } from './lib-browser-input.ts';
 import type { BrowserPopupNotice, BrowserPreviewProvenance } from './lib-browser-diagnostics.ts';
@@ -76,7 +78,8 @@ function sameLiveState(a: LiveState, b: LiveState): boolean {
     a.url !== b.url ||
     a.display_url !== b.display_url ||
     a.forward_disconnected !== b.forward_disconnected ||
-    a.streaming !== b.streaming ||
+    a.presentation !== b.presentation || a.native_focused !== b.native_focused ||
+    a.native_emulated !== b.native_emulated || a.streaming !== b.streaming ||
     a.watchers !== b.watchers ||
     a.closed !== b.closed ||
     a.can_go_back !== b.can_go_back ||
@@ -119,12 +122,13 @@ function message(error: unknown) {
   return friendly[value.code] ?? value.message;
 }
 
-/** A live view of the exact Page used by Agent tools. No target page executes in the owner document. */
+/** A live view of the tab. No target page executes in the owner document. */
 export function LiveBrowser({
   base,
   browserId,
   initialState,
   agentEnabled = true,
+  ownerProfile,
   opening = false,
   active = true,
   source = 'web',
@@ -139,6 +143,7 @@ export function LiveBrowser({
   browserId: string;
   initialState: LiveState | null;
   agentEnabled?: boolean;
+  ownerProfile?: 'project' | 'temporary';
   active?: boolean;
   opening?: boolean;
   source?: 'web' | 'service' | 'local';
@@ -206,9 +211,24 @@ export function LiveBrowser({
   const wsRequests = useRef<BrowserStreamRequests | null>(null);
   if (!wsRequests.current) wsRequests.current = new BrowserStreamRequests();
   const [viewportMode, setViewportMode] = useState<BrowserViewportPresetId>(
-    () => matchBrowserViewportPreset(initialState?.width, initialState?.height) ?? 'fit',
+    () => initialState?.presentation === 'native' && !initialState.native_emulated ? 'fit'
+      : matchBrowserViewportPreset(initialState?.width, initialState?.height) ?? 'fit',
   );
   const viewportModeRef = useRef(viewportMode);
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const bridge = state?.presentation === 'native' ? nativeBrowserBridge() : null;
+  // Picker overlays and fixed-size devices use the same page's image stream temporarily.
+  const direct = !!bridge && !nativeFailed && !picking && !state?.native_emulated;
+  const nativeReady = useCallback(() => {
+    blocked.current = false;
+    setPhase('live');
+  }, []);
+  const nativeFailure = useCallback((failure: unknown) => {
+    setError(message(failure));
+    setNativeFailed(true);
+  }, []);
+  useNativeBrowserView(viewport, direct && active && pageVisible && !state?.closed ? bridge : null,
+    base, browserId, nativeReady, nativeFailure);
   viewportModeRef.current = viewportMode;
   const renderedBrowserIdRef = useRef<string | null>(null);
   const inFlightViewportRef = useRef<string | null>(null);
@@ -250,8 +270,8 @@ export function LiveBrowser({
 
   useEffect(() => {
     alive.current = true;
-    const onBlur = () => { void disconnect(); };
-    const onFocus = () => { if (lastFrame.current) blocked.current = false; };
+    const onBlur = () => { if (!direct) void disconnect(); };
+    const onFocus = () => { if (direct || lastFrame.current) blocked.current = false; };
     const onVisibility = () => {
       const visible = document.visibilityState === 'visible';
       setPageVisible(visible);
@@ -268,7 +288,7 @@ export function LiveBrowser({
       document.removeEventListener('visibilitychange', onVisibility);
       void disconnect();
     };
-  }, [disconnect, invalidateFrameSession]);
+  }, [disconnect, invalidateFrameSession, direct]);
 
   const shownUrl = state?.display_url || state?.url || '';
   useEffect(() => {
@@ -295,6 +315,27 @@ export function LiveBrowser({
 
   useEffect(() => {
     if (!pageVisible || !active) return;
+    if (direct) {
+      // WebView2 owns input and compositing. Only read metadata; no frame subscription.
+      lastFrame.current = null;
+      blocked.current = false;
+      const controller = new AbortController();
+      let pending = false;
+      const sync = async () => {
+        if (pending) return;
+        pending = true;
+        try {
+          const next = await read('task_browsers.state', paramsRef.current, controller.signal);
+          if (!controller.signal.aborted) acceptState(next);
+        } catch (failure) {
+          if (!controller.signal.aborted && toApiError(failure).code === 'BROWSER_CLOSED') setPhase('disconnected');
+        } finally { pending = false; }
+      };
+      void sync();
+      const timer = setInterval(sync, 750);
+      window.addEventListener('focus', sync);
+      return () => { controller.abort(); clearInterval(timer); window.removeEventListener('focus', sync); };
+    }
     const currentSession = ++frameSession.current;
     const controller = new AbortController();
     let disposed = false;
@@ -657,7 +698,7 @@ export function LiveBrowser({
       controller.abort();
       void disconnect();
     };
-  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, active, acceptState, disconnect]);
+  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, active, direct, acceptState, disconnect]);
 
   const refreshState = useCallback(async () => {
     try {
@@ -709,8 +750,8 @@ export function LiveBrowser({
     setError(message(failure));
     await disconnect();
     try { acceptState(await read('task_browsers.state', paramsRef.current)); } catch {}
-    if (alive.current && lastFrame.current) blocked.current = false;
-  }, [disconnect, acceptState]);
+    if (alive.current && (direct || lastFrame.current)) blocked.current = false;
+  }, [disconnect, acceptState, direct]);
   const pump = useCallback(async () => {
     if (pumping.current) return;
     pumping.current = true;
@@ -781,15 +822,15 @@ export function LiveBrowser({
   }, [ownerId, acceptState, inputFault, disconnect, callControl]);
   const send = useCallback((input: BrowserInput) => {
     const current = stateRef.current;
-    if (blocked.current || !current || !lastFrame.current) return;
+    if (blocked.current || !current || (!direct && !lastFrame.current)) return;
     if (queue.current.length >= 96) { void inputFault(new Error(tr("输入尚未完成，请稍后重试", "Input is not complete. Try again shortly."))); return; }
     setError('');
     appendBrowserInput(queue.current, {
       input, control_epoch: current.control_epoch, viewport_epoch: current.viewport_epoch,
-      page_revision: lastFrame.current.page_revision,
+      page_revision: lastFrame.current?.page_revision ?? current.page_revision,
     });
     void pump();
-  }, [pump, inputFault]);
+  }, [pump, inputFault, direct]);
   const sendRef = useRef(send);
   sendRef.current = send;
 
@@ -835,6 +876,17 @@ export function LiveBrowser({
     }
   }, [acceptState, ownerId]);
   const selectViewportMode = (id: BrowserViewportPresetId) => {
+    if (bridge) {
+      const target = browserViewportTarget(id, viewport.current?.getBoundingClientRect() ?? null, browserDeviceScale());
+      if (!target) return;
+      void client.call('task_browsers.viewport', { ...paramsRef.current, viewer_id: ownerId,
+        ...target, native_preset: id }).then((next) => {
+        acceptState(next);
+        setViewportMode(id);
+        if (id === 'fit') setNativeFailed(false);
+      }).catch((failure) => setError(message(failure)));
+      return;
+    }
     viewportModeRef.current = id;
     setViewportMode(id);
     setError('');
@@ -842,7 +894,7 @@ export function LiveBrowser({
   };
   useEffect(() => {
     const element = viewport.current;
-    if (!element || !pageVisible || !active) return;
+    if (!element || !pageVisible || !active || state?.presentation === 'native') return;
     let disposed = false, working = false, pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Moving the window between screens changes devicePixelRatio without resizing the panel.
@@ -879,15 +931,19 @@ export function LiveBrowser({
       disposed = true; clearTimeout(timer); observer.disconnect(); window.removeEventListener('resize', fit);
       ratioQuery?.removeEventListener('change', onRatio);
     };
-  }, [fitViewport, pageVisible, active, retry, viewportMode]);
+  }, [fitViewport, pageVisible, active, retry, viewportMode, state?.presentation]);
 
   const point = (event: { clientX: number; clientY: number }, clamp = false) => {
     const frame = lastFrame.current, element = canvas.current;
     if (!frame || !element || frame.viewport_epoch !== stateRef.current?.viewport_epoch) return null;
     return browserPoint(event.clientX, event.clientY, element.getBoundingClientRect(), frame, clamp);
   };
-  const owned = state?.mode === 'owner' && state.owner_id === ownerId && !blocked.current && phase === 'live';
+  const owned = state?.mode === 'owner' && (direct ? state.native_focused || state.owner_id === ownerId : state.owner_id === ownerId)
+    && !blocked.current && phase === 'live';
   const interactive = phase === 'live' && !opening;
+  const accessLabel = ownerProfile === 'project' ? tr('项目登录 · 仅自己可用', 'Project sign-in · Only you')
+    : ownerProfile === 'temporary' ? agentEnabled ? tr('临时协作', 'Temporary collaboration') : tr('临时 · Agent 访问已关闭', 'Temporary · Agent access off')
+    : !agentEnabled && !owned ? tr('Agent 访问已关闭', 'Agent access off') : '';
   const controlMode: BrowserControlMode = state?.mode === 'taking_over'
     ? 'taking_over'
     : owned
@@ -898,7 +954,7 @@ export function LiveBrowser({
 
   useEffect(() => {
     const element = viewport.current;
-    if (!element) return;
+    if (!element || direct) return;
     const wheel = (event: WheelEvent) => {
       const current = stateRef.current;
       if (!current || blocked.current || opening) return;
@@ -913,7 +969,7 @@ export function LiveBrowser({
     };
     element.addEventListener('wheel', wheel, { passive: false });
     return () => element.removeEventListener('wheel', wheel);
-  }, [ownerId, opening]);
+  }, [ownerId, opening, direct]);
 
   const release = () => {
     const current = stateRef.current;
@@ -1000,6 +1056,7 @@ export function LiveBrowser({
     };
   }, [currentPickScope]);
 
+  const isLocalOrService = source === 'local' || source === 'service' || state?.navigation_mode === 'service';
   const effectivePreview: BrowserPreviewProvenance | undefined = preview
     ? state?.forward_disconnected && preview.forwarded
       ? { ...preview, forward_status: 'disconnected' }
@@ -1044,7 +1101,7 @@ export function LiveBrowser({
   }, [picked, insertingPick, base.project_id, base.target, includeScreenshot, pickScreenshot]);
 
   const pointer = (event: ReactPointerEvent<HTMLDivElement>, type: 'down' | 'move' | 'up') => {
-    if (!interactive || (event.pointerType !== 'mouse' && event.pointerType !== 'pen')) return;
+    if (direct || !interactive || (event.pointerType !== 'mouse' && event.pointerType !== 'pen')) return;
     if (!picking && type === 'up' && pickGestureDownRef.current) {
       pickGestureDownRef.current = false;
       event.preventDefault();
@@ -1191,7 +1248,7 @@ export function LiveBrowser({
             ? tr('已停止', 'Stopped')
             : loadPhase === 'error'
               ? tr('加载失败', 'Load failed')
-              : tr('实时', 'Live');
+              : direct ? tr('就绪', 'Ready') : tr('实时', 'Live');
 
   const canPick = state?.capabilities?.element_picker !== false;
   const hoverOverlayRect =
@@ -1203,7 +1260,7 @@ export function LiveBrowser({
         )
       : null;
 
-  return <div className="task-browser-live" data-presentation="stream"
+  return <div className="task-browser-live" data-presentation={direct ? 'native' : 'stream'}
     onKeyDown={(event) => {
       if (event.key === 'Escape' && (picking || picked)) {
         event.preventDefault();
@@ -1237,9 +1294,13 @@ export function LiveBrowser({
       onSubmit={(raw) => {
         if (!interactive || !raw.trim()) return;
         try {
-          const url = browserAddress(raw, stateRef.current?.display_url || stateRef.current?.url);
+          const { url, search } = resolveBrowserAddress(raw, stateRef.current?.display_url || stateRef.current?.url);
           setAddressEditing(false);
           setError('');
+          if (search && isLocalOrService && onOpenPublicTab) {
+            onOpenPublicTab(url);
+            return;
+          }
           setDismissedFailureAt('');
           if (isLoading && canStop) {
             void stopNavigation(stateRef.current?.navigation_id).finally(() => send({ type: 'navigate', url }));
@@ -1255,10 +1316,9 @@ export function LiveBrowser({
       <span className="task-browser-stream-state" data-live={phase === 'live'} data-load-phase={loadPhase} aria-live="polite">
         <i />{statusText}
       </span>
+      {nativeFailed && <Button small variant="quiet" onClick={() => { setError(''); setNativeFailed(false); }}>{tr('恢复原生视图', 'Restore native view')}</Button>}
       <BrowserModeBadge mode={controlMode} controllerName={controllerName} />
-      <span className="task-browser-controller">
-        {!agentEnabled && controlMode !== 'owner' ? tr("Agent 访问已关闭", "Agent access off") : ''}
-      </span>
+      <span className="task-browser-controller" title={accessLabel}>{accessLabel}</span>
       {phase === 'disconnected' ? <Button small variant="quiet" onClick={() => { setError(''); setRetry((value) => value + 1); }}>{tr("重新连接画面", "Reconnect view")}</Button> : null}
     </div>
     <BrowserPopupBanner
@@ -1270,10 +1330,11 @@ export function LiveBrowser({
     {activeFailure ? (
       <BrowserFailureBanner
         failure={activeFailure}
-        isLocalOrService={source === 'local' || source === 'service'}
+        isLocalOrService={isLocalOrService}
         preview={effectivePreview}
         onOpenTerminal={onOpenTerminal}
         onCheckStatus={() => void refreshState()}
+        onSearch={(url) => send({ type: 'navigate', url })}
         onReload={() => send({ type: 'history', direction: 'reload' })}
         onDismiss={() => setDismissedFailureAt(activeFailure.at)}
       />
@@ -1309,14 +1370,14 @@ export function LiveBrowser({
       onRepick={() => void startPicker()}
       onCancel={() => void cancelPicker()}
     />
-    <div className="task-browser-viewport" ref={viewport} data-control={owned ? 'owner' : 'agent'} data-picking={picking ? 'true' : 'false'}
+    <div className="task-browser-viewport" ref={viewport} data-native-surface={direct || undefined} data-control={owned ? 'owner' : 'agent'} data-picking={picking ? 'true' : 'false'}
       onPointerDown={(event) => pointer(event, 'down')}
       onPointerMove={(event) => pointer(event, 'move')}
       onPointerUp={(event) => pointer(event, 'up')}
       onPointerLeave={() => { if (picking) setHoverHit(null); }}
       onPointerCancel={() => { release(); void disconnect(); }}
       onContextMenu={(event) => { if (interactive) event.preventDefault(); }}>
-      <canvas ref={canvas} aria-label={tr("当前任务浏览器实时画面", "Live task browser display")} />
+      {!direct && <canvas ref={canvas} aria-label={tr("当前任务浏览器实时画面", "Live task browser display")} />}
       {hoverOverlayRect && hoverHit ? (
         <div className="task-browser-pick-overlay" aria-hidden="true">
           <div
@@ -1337,7 +1398,7 @@ export function LiveBrowser({
       ) : null}
       {phase === 'connecting' ? <div className="task-browser-screen-note">{tr("正在加载页面…", "Loading page…")}</div> : null}
       {phase === 'disconnected' ? <div className="task-browser-screen-note" data-stream-disconnected="true">{tr("画面连接已断开，后台页面和输入内容仍保留", "Display disconnected. The page and form state are preserved.")}</div> : null}
-      <textarea ref={keyboard} className="task-browser-keyboard" aria-label={tr("浏览器键盘输入，Escape 返回工具栏", "Browser keyboard input. Escape returns to the toolbar.")}
+      {!direct && <textarea ref={keyboard} className="task-browser-keyboard" aria-label={tr("浏览器键盘输入，Escape 返回工具栏", "Browser keyboard input. Escape returns to the toolbar.")}
         tabIndex={interactive ? 0 : -1} disabled={!interactive} spellCheck={false} autoComplete="off" autoCapitalize="off"
         onBlur={release}
         onKeyDown={(event) => {
@@ -1383,7 +1444,7 @@ export function LiveBrowser({
           event.preventDefault(); event.stopPropagation();
           const text = event.clipboardData.getData('text/plain');
           sendText(text);
-        }} />
+        }} />}
     </div>
     <div className="task-browser-footer">
       <span className="task-browser-stream-size" data-stream-size="true"
@@ -1391,7 +1452,7 @@ export function LiveBrowser({
         {formatBrowserStreamSize(state?.width, state?.height, state?.device_scale_factor)}
       </span>
       <BrowserViewportPresets value={viewportMode} disabled={!interactive} onSelect={selectViewportMode} />
-      <span className="task-browser-footer-hint">{tr("点击页面后输入", "Click the page to type")}</span>
+      <span className="task-browser-footer-hint">{direct ? tr('原生视图', 'Native view') : tr("点击页面后输入", "Click the page to type")}</span>
     </div>
   </div>;
 }

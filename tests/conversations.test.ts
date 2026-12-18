@@ -1585,5 +1585,30 @@ test('conversations.update marks pre-commit rejections as rejected and keeps com
   });
   assert.equal(saved.runtime_options.reasoning_effort, 'high');
   assert.equal((await f.get(chat.id)).runtime_options.reasoning_effort, 'high');
+
+  // Switching model or effort must not block on slow remote prewarm teardown.
+  let releaseDiscard!: () => void;
+  const discardGate = new Promise<void>((resolve) => {
+    releaseDiscard = resolve;
+  });
+  let discardStarted = false;
+  t.mock.method(f.backend.sessions.conversationRuntimes, 'discardFreshPreparation', async () => {
+    discardStarted = true;
+    await discardGate;
+  });
+  const fastUpdate = await Promise.race([
+    f.call('conversations.update', {
+      conversation_id: chat.id,
+      expected_revision: saved.revision,
+      runtime_options: { ...saved.runtime_options, model: 'sonnet', reasoning_effort: 'max' },
+    }),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('conversations.update blocked on prewarm discard')), 1000),
+    ),
+  ]);
+  assert.equal(discardStarted, true);
+  assert.equal(fastUpdate.runtime_options.model, 'sonnet');
+  assert.equal(fastUpdate.runtime_options.reasoning_effort, 'max');
+  releaseDiscard();
 });
 

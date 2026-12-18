@@ -75,6 +75,14 @@ function mergeReports(first: AgentDiscoveryReport, next: AgentDiscoveryReport): 
       metadata_errors: first.scan.metadata_errors + next.scan.metadata_errors } };
 }
 
+export function agentDiscoveryBinding(nodes: Nodes, nodeId: string): string {
+  if (nodeId === 'local') return digest({ nodeId, platform: process.platform, home: os.homedir() });
+  const node = nodes.config(nodeId);
+  // Credentials are never copied to discovery storage. A different server/user cannot inherit it.
+  return digest({ nodeId, host: node.host.toLowerCase(), port: node.port,
+    fingerprint: node.host_key_sha256, user: node.execution_user ?? node.username });
+}
+
 /** Owned background discovery. User locations and complete snapshots survive desktop restarts. */
 export class AgentDiscoveryService {
   private jobs = new Map<string, AgentDiscoveryJob>();
@@ -101,11 +109,7 @@ export class AgentDiscoveryService {
   }
 
   private binding(nodeId: string) {
-    if (nodeId === 'local') return digest({ nodeId, platform: process.platform, home: os.homedir() });
-    const node = this.nodes.config(nodeId);
-    // Credentials are never copied to discovery storage. A different server/user cannot inherit it.
-    return digest({ nodeId, host: node.host.toLowerCase(), port: node.port,
-      fingerprint: node.host_key_sha256, user: node.execution_user ?? node.username });
+    return agentDiscoveryBinding(this.nodes, nodeId);
   }
 
   private transaction(action: () => void) {
@@ -155,7 +159,7 @@ export class AgentDiscoveryService {
       const node = this.nodes.config(nodeId);
       // Local workspace paths do not describe the server filesystem.
       projects = [node.remote_root];
-      for (const provider of ['claude', 'codex', 'dsh', 'minimax', 'zcode', 'grok'] as const) {
+      for (const provider of ['claude', 'codex', 'dsh', 'minimax', 'zcode', 'grok', 'pi'] as const) {
         const executable = node[`remote_${provider}`];
         if (executable) locations.push({ provider, executable, executable_args: [] });
       }
@@ -165,10 +169,10 @@ export class AgentDiscoveryService {
       .map(candidate => candidate.installation_root)
       .filter(Boolean);
     const args = { ...input, node_id: nodeId, additional_directories: [...new Set([...roots, ...rememberedInstallations])] };
-    const key = digest({ cache_version: DISCOVERY_CACHE_VERSION, binding, providers: [...(args.providers ?? ['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'])].sort(),
+    const key = digest({ cache_version: DISCOVERY_CACHE_VERSION, binding, providers: [...(args.providers ?? ['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'])].sort(),
       roots, search: args.search ?? 'standard', projects, profiles,
-      remote_locations: nodeId === 'local' ? null : ['claude', 'codex', 'dsh', 'minimax', 'zcode', 'grok'].map(provider =>
-        this.nodes.config(nodeId)[`remote_${provider}` as 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok']) });
+      remote_locations: nodeId === 'local' ? null : ['claude', 'codex', 'dsh', 'minimax', 'zcode', 'grok', 'pi'].map(provider =>
+        this.nodes.config(nodeId)[`remote_${provider}` as 'remote_claude' | 'remote_codex' | 'remote_dsh' | 'remote_minimax' | 'remote_zcode' | 'remote_grok' | 'remote_pi']) });
     const saved = this.db.prepare('SELECT report_json, updated_at FROM agent_discovery_cache WHERE cache_key=?').get(key);
     let cached: AgentDiscoveryReport | null = null;
     try { if (saved) cached = JSON.parse(String(saved.report_json)); } catch {}
@@ -313,6 +317,14 @@ export class AgentDiscoveryService {
       job.error = { code: 'NODE_CHANGED', message: 'The server configuration changed. Scan again.' };
     }
     return { ...job };
+  }
+  listActive(): AgentDiscoveryJob[] {
+    this.pruneJobs();
+    const result: AgentDiscoveryJob[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.state === 'running') result.push({ ...job });
+    }
+    return result;
   }
   cancel(scanId: string): AgentDiscoveryJob {
     const job = this.jobs.get(scanId);

@@ -23,8 +23,10 @@ import {
   isSwarmRoundStandby,
   mergeSwarmBoardMessages,
   parseSwarmBoardBodyPrefix,
+  partitionSwarmMembers,
   sortSwarmBoardMessagesNewestFirst,
   summarizeSwarmWorkstreams,
+  type PartitionedSwarmMembers,
 } from './lib-swarm-core.ts';
 import {
   boardKindLabel,
@@ -41,7 +43,16 @@ import {
   type SwarmMember,
   type SwarmSnapshot,
 } from './lib-swarm.ts';
-import { bumpMemorySignal, consumeHistoryJump, historyJumpStore, toast, useEventCallback, useStore } from './lib-store.ts';
+import {
+  bumpMemorySignal,
+  consumeDockToolOpen,
+  consumeHistoryJump,
+  dockToolOpenStore,
+  historyJumpStore,
+  toast,
+  useEventCallback,
+  useStore,
+} from './lib-store.ts';
 import type { PresenceState } from './lib-types.ts';
 import { Avatar } from './ui-avatar.tsx';
 import { Icon } from './ui-icons.tsx';
@@ -407,7 +418,17 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const [chatMemberName, setChatMemberName] = useState<string | null>(null);
   const [telemetryTarget, setTelemetryTarget] = useState<{ memberName: string; anchorEl: HTMLElement } | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
+  const pendingDockOpen = useStore(dockToolOpenStore);
   const data = snapshot.data;
+  const memberTiers = useMemo(
+    () => (data ? partitionSwarmMembers(data.members, data.swarm.overview.workstreams) : null),
+    [data],
+  );
+
+  const openMemberChat = useEventCallback((memberName: string) => {
+    setTelemetryTarget(null);
+    setChatMemberName(memberName);
+  });
 
   useEffect(() => {
     setChatMemberName(null);
@@ -421,7 +442,20 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     setTab('board');
   }, [data, pendingHistoryJump]);
 
-  if (!data) {
+  useEffect(() => {
+    if (
+      !pendingDockOpen ||
+      pendingDockOpen.tool !== 'swarm' ||
+      !pendingDockOpen.memberName ||
+      (pendingDockOpen.swarmId && pendingDockOpen.swarmId !== host.swarmId)
+    ) {
+      return;
+    }
+    openMemberChat(pendingDockOpen.memberName);
+    consumeDockToolOpen(pendingDockOpen.nonce);
+  }, [pendingDockOpen, host.swarmId, openMemberChat]);
+
+  if (!data || !memberTiers) {
     return (
       <div className="swarm-pane">
         {snapshot.error ? <ErrorNote error={snapshot.error} onRetry={snapshot.reload} /> : <Loading label={tr('读取协作编队', 'Loading swarm')} />}
@@ -445,10 +479,6 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     setBoardMemberFilter(memberName);
     setTab('board');
   };
-  const openMemberChat = (memberName: string) => {
-    setTelemetryTarget(null);
-    setChatMemberName(memberName);
-  };
   const openMemberTelemetry = (memberName: string, anchorEl: HTMLElement) => {
     setTelemetryTarget((prev) =>
       prev && prev.memberName === memberName && prev.anchorEl === anchorEl
@@ -459,8 +489,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
 
   const title = swarm.title || excerpt(swarm.overview.goal || swarm.goal, 60) || 'Swarm';
   const budget = data.budget;
-  const activeMembers = data.members.filter((m) => m.member_state !== 'killed');
-  const live = activeMembers.filter((m) => memberTone(m) === 'live').length;
+  const live = memberTiers.current.filter((m) => memberTone(m) === 'live').length;
   const attentionCount = countAttentionItems(data);
   const standby = !attentionCount && isSwarmRoundStandby(data);
   const wsProgress = countWorkstreamProgress(swarm.overview.workstreams);
@@ -514,11 +543,19 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
               <span className="swarm-head-progress" title={budgetTooltip}>
                 {tr(`${wsProgress.done}/${wsProgress.total} 已完成`, `${wsProgress.done}/${wsProgress.total} done`)}
               </span>
-            ) : (
+            ) : null}
+            {memberTiers.standby.length > 0 ? (
               <span className="swarm-head-progress" title={budgetTooltip}>
-                {tr(`${activeMembers.length} 位成员`, `${activeMembers.length} members`)}
+                {tr(
+                  `本轮 ${memberTiers.current.length} · 往期 ${memberTiers.standby.length}`,
+                  `Round ${memberTiers.current.length} · Standby ${memberTiers.standby.length}`,
+                )}
               </span>
-            )}
+            ) : wsProgress.total === 0 ? (
+              <span className="swarm-head-progress" title={budgetTooltip}>
+                {tr(`${memberTiers.current.length} 位成员`, `${memberTiers.current.length} members`)}
+              </span>
+            ) : null}
             {showBudgetWarn ? (
               <span
                 className="swarm-budget-warn"
@@ -549,7 +586,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>
             {name === 'overview' ? tr('概览', 'Overview') : name === 'board' ? tr('看板', 'Board') : name === 'members' ? tr('成员', 'Members') : tr('协作图', 'Graph')}
             {name === 'board' && visibleBoardCount > 0 ? <small>{visibleBoardCount}</small> : null}
-            {name === 'members' ? <small>{activeMembers.length}</small> : null}
+            {name === 'members' ? <small>{memberTiers.current.length}</small> : null}
           </button>
         ))}
       </nav>
@@ -558,6 +595,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         {tab === 'overview' ? (
           <OverviewTab
             data={data}
+            tiers={memberTiers}
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
@@ -576,6 +614,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         {tab === 'members' ? (
           <MembersTab
             data={data}
+            tiers={memberTiers}
             host={host}
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
@@ -585,7 +624,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           />
         ) : null}
         {tab === 'graph' ? (
-          <GraphTab data={data} onOpenBoard={openBoard} />
+          <GraphTab data={data} tiers={memberTiers} onOpenBoard={openBoard} />
         ) : null}
       </div>
       {shutdownOpen ? (
@@ -706,6 +745,7 @@ function GoalCard({ title, goal }: { title: string; goal: string }) {
 
 function OverviewTab({
   data,
+  tiers,
   host,
   onChanged,
   onOpenBoard,
@@ -714,6 +754,7 @@ function OverviewTab({
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
+  tiers: PartitionedSwarmMembers<SwarmMember>;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName?: string | null) => void;
@@ -726,6 +767,12 @@ function OverviewTab({
   // null = follow progress (open while work is in flight, collapsed once every task is done).
   const [workstreamsOpenOverride, setWorkstreamsOpenOverride] = useState<boolean | null>(null);
   const [selectedMemberName, setSelectedMemberName] = useState<string | null>(null);
+  const [standbyOpen, setStandbyOpen] = useState(false);
+
+  useEffect(() => {
+    setStandbyOpen(false);
+    setSelectedMemberName(null);
+  }, [swarm.id]);
 
   const scope = { project_id: host.projectId };
   const run = async (key: string, work: () => Promise<unknown>, done?: string) => {
@@ -733,7 +780,8 @@ function OverviewTab({
     onChanged();
   };
 
-  const team = data.members.filter((m) => m.member_state !== 'killed');
+  const currentTeam = tiers.current;
+  const standbyTeam = tiers.standby;
   const failed = data.members.filter((m) => m.member_state === 'failed');
   const unknown = data.members.filter((m) => m.member_state === 'unknown');
   const held = data.landings.filter((l) => l.status === 'held_for_user');
@@ -753,11 +801,17 @@ function OverviewTab({
     !!s && ((!!goalText && sameText(s, goalText)) || (!!goalTitle && sameText(s, goalTitle)));
 
   const defaultSpotlight =
-    team.find((m) => memberTone(m) === 'live' || m.runtime_state === 'reconnecting') ??
-    team.find((m) => m.role === 'coordinator') ??
-    team[0] ??
+    currentTeam.find((m) => memberTone(m) === 'live' || m.runtime_state === 'reconnecting') ??
+    currentTeam.find((m) => m.role === 'coordinator') ??
+    currentTeam[0] ??
     null;
-  const focusedMember = (selectedMemberName ? team.find((m) => m.name === selectedMemberName) : undefined) ?? defaultSpotlight;
+  const selectableTeam = standbyOpen ? [...currentTeam, ...standbyTeam] : currentTeam;
+  const focusedMember =
+    (selectedMemberName ? selectableTeam.find((m) => m.name === selectedMemberName) : undefined) ??
+    defaultSpotlight;
+  const isFocusedStandby = Boolean(
+    focusedMember && standbyTeam.some((m) => m.name === focusedMember.name),
+  );
   const focusedSummary = focusedMember ? data.member_summaries[focusedMember.name] : undefined;
   const focusedError = focusedMember && (focusedMember.member_state === 'failed' || focusedMember.member_state === 'unknown')
     ? memberErrorText(focusedMember)
@@ -1002,15 +1056,34 @@ function OverviewTab({
       ) : null}
 
       {/* 5. Team Spotlight + Compact Horizontal Avatar Switcher */}
-      {team.length ? (
+      {currentTeam.length || standbyTeam.length ? (
         <section className="swarm-section">
-          <h3>{tr('团队', 'The team')}<small>{team.length}</small></h3>
+          <div className="swarm-section-head">
+            <h3>{tr('团队', 'The team')}<small>{currentTeam.length}</small></h3>
+            {standbyTeam.length > 0 ? (
+              <button
+                type="button"
+                className="swarm-tier-chip"
+                aria-expanded={standbyOpen}
+                onClick={() => {
+                  const next = !standbyOpen;
+                  setStandbyOpen(next);
+                  if (!next && selectedMemberName && !currentTeam.some((m) => m.name === selectedMemberName)) {
+                    setSelectedMemberName(null);
+                  }
+                }}
+              >
+                <span>{tr(`往期 ${standbyTeam.length}`, `Standby ${standbyTeam.length}`)}</span>
+                <Icon name="chev" size={12} className="swarm-tier-chev" data-open={standbyOpen ? 'true' : undefined} />
+              </button>
+            ) : null}
+          </div>
 
           {focusedMember ? (() => {
             const focusedCalmStandby = isCoordinatorCalmStandby(focusedMember, data);
             const focusedModelEffort = formatMemberModelEffort(focusedMember.model, focusedMember.reasoning_effort);
             const focusedPendingLabel = formatPendingSwitchLabel(focusedMember.pending_model_switch, focusedMember.model);
-            const canSwitchFocused = isSwarmOpen(swarm) && focusedMember.member_state !== 'killed';
+            const canSwitchFocused = isSwarmOpen(swarm);
             return (
             <div
               className="swarm-spotlight"
@@ -1028,6 +1101,9 @@ function OverviewTab({
                   <div className="swarm-spotlight-name">
                     <b>@{focusedMember.name}</b>
                     <span className="swarm-role-badge">{memberRoleLabel(focusedMember)}</span>
+                    {isFocusedStandby ? (
+                      <span className="swarm-tier-badge">{tr('往期', 'Standby')}</span>
+                    ) : null}
                     {focusedModelEffort ? (
                       <span className="swarm-model-badge" title={focusedModelEffort}>{focusedModelEffort}</span>
                     ) : null}
@@ -1090,17 +1166,8 @@ function OverviewTab({
             );
           })() : null}
 
-          <div className="swarm-roster-strip" role="group" aria-label={tr('切换成员', 'Switch member')}>
-            <button
-              type="button"
-              className="swarm-roster-all"
-              title={tr('查看全部团队看板消息', 'View all team board messages')}
-              onClick={() => onOpenBoard(null)}
-            >
-              <span className="swarm-roster-all-icon"><Icon name="squads" size={20} /></span>
-              <span className="swarm-roster-name">{tr('全部', 'All')}</span>
-            </button>
-            {team.map((member) => {
+          {(() => {
+            const renderRosterTile = (member: SwarmMember, tier?: 'standby') => {
               const selected = focusedMember?.name === member.name;
               const calmStandby = isCoordinatorCalmStandby(member, data);
               const tone = memberTone(member, { calmStandby });
@@ -1109,6 +1176,7 @@ function OverviewTab({
                   key={member.name}
                   type="button"
                   className="swarm-roster-tile"
+                  data-tier={tier}
                   aria-pressed={selected}
                   title={memberErrorText(member) ?? data.member_summaries[member.name]?.brief_excerpt ?? `@${member.name}`}
                   onClick={() => setSelectedMemberName(member.name)}
@@ -1137,8 +1205,38 @@ function OverviewTab({
                   <span className="swarm-roster-name">@{member.name}</span>
                 </button>
               );
-            })}
-          </div>
+            };
+            return (
+              <>
+                <div className="swarm-roster-strip" role="group" aria-label={tr('切换成员', 'Switch member')}>
+                  <button
+                    type="button"
+                    className="swarm-roster-all"
+                    title={tr('查看全部团队看板消息', 'View all team board messages')}
+                    onClick={() => onOpenBoard(null)}
+                  >
+                    <span className="swarm-roster-all-icon"><Icon name="squads" size={20} /></span>
+                    <span className="swarm-roster-name">{tr('全部', 'All')}</span>
+                  </button>
+                  {currentTeam.map((member) => renderRosterTile(member))}
+                </div>
+                {standbyOpen && standbyTeam.length > 0 ? (
+                  <div className="swarm-standby-strip-wrap">
+                    <span className="swarm-standby-label">
+                      {tr(`往期可复用 (${standbyTeam.length})`, `Standby (${standbyTeam.length})`)}
+                    </span>
+                    <div
+                      className="swarm-roster-strip"
+                      role="group"
+                      aria-label={tr('往期成员', 'Standby members')}
+                    >
+                      {standbyTeam.map((member) => renderRosterTile(member, 'standby'))}
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            );
+          })()}
         </section>
       ) : null}
 
@@ -1750,6 +1848,7 @@ function BoardTab({
 
 function MembersTab({
   data,
+  tiers,
   host,
   onChanged,
   onOpenBoard,
@@ -1758,6 +1857,7 @@ function MembersTab({
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
+  tiers: PartitionedSwarmMembers<SwarmMember>;
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName: string) => void;
@@ -1767,10 +1867,107 @@ function MembersTab({
 }) {
   const action = useAction();
   const [removing, setRemoving] = useState<SwarmMember | null>(null);
+  const [standbyOpen, setStandbyOpen] = useState(false);
+  const [retiredOpen, setRetiredOpen] = useState(false);
+
+  useEffect(() => {
+    setStandbyOpen(false);
+    setRetiredOpen(false);
+  }, [data.swarm.id]);
+
   const open = isSwarmOpen(data.swarm);
   const scope = { project_id: host.projectId };
-  const members = [...data.members].sort((a, b) => a.depth - b.depth || Number(a.member_state === 'killed') - Number(b.member_state === 'killed'));
+  const currentMembers = [...tiers.current].sort((a, b) => a.depth - b.depth);
+  const standbyMembers = [...tiers.standby].sort((a, b) => a.depth - b.depth);
+  const retiredMembers = [...tiers.retired].sort((a, b) => a.depth - b.depth);
   const budget = data.budget;
+
+  const renderMemberCard = (member: SwarmMember) => {
+    const summary = data.member_summaries[member.name];
+    const busy = member.member_state === 'working' || member.member_state === 'queued';
+    const isFailed = member.member_state === 'failed';
+    const calmStandby = isCoordinatorCalmStandby(member, data);
+    const modelEffort = formatMemberModelEffort(member.model, member.reasoning_effort);
+    const pendingLabel = formatPendingSwitchLabel(member.pending_model_switch, member.model);
+    return (
+      <div
+        key={member.name}
+        className="swarm-member"
+        onContextMenu={(e) => {
+          const figure = (e.target as Element).closest('.swarm-figure');
+          if (!(figure instanceof HTMLElement)) return;
+          e.preventDefault();
+          onOpenTelemetry(member.name, figure);
+        }}
+      >
+        <MemberFigure member={member} swarmStatus={data.swarm.status} size={74} calmStandby={calmStandby} />
+        <div className="swarm-member-copy">
+          <span className="swarm-progress-name">
+            <b>@{member.name}</b>
+            <small>{memberRoleLabel(member)}</small>
+            {modelEffort ? (
+              <small className="swarm-member-model" title={modelEffort}>{modelEffort}</small>
+            ) : null}
+            {pendingLabel ? (
+              <span
+                className="swarm-pending-model-pill"
+                title={member.pending_model_switch?.reason || pendingLabel}
+              >
+                {tr('下轮 → ', 'Next → ')}
+                {pendingLabel}
+              </span>
+            ) : null}
+          </span>
+          <StateLine member={member} calmStandby={calmStandby} />
+          {(member.member_state === 'failed' || member.member_state === 'unknown') && memberErrorText(member) ? (
+            <span className="swarm-member-error">{memberErrorText(member)}</span>
+          ) : null}
+          {summary?.active_workstream_title ? <span className="swarm-progress-task">{summary.active_workstream_title}</span> : null}
+          {summary?.brief_excerpt ? <span className="swarm-progress-brief">{summary.brief_excerpt}</span> : null}
+          <span className="swarm-member-facts">
+            <span title={member.workspace_mode}>{member.workspace_mode === 'worktree' ? tr('独立工作树', 'Own worktree') : member.workspace_mode === 'target_checkout' ? tr('指定工作区', 'Target checkout') : tr('共用工作区', 'Shared workspace')}</span>
+            <span title={member.permission}>{member.permission === 'read_only' ? tr('只读', 'Read-only') : tr('可写', 'Can write')}</span>
+            {member.spawned_by ? <span>{tr('由', 'by')} @{member.spawned_by}</span> : null}
+          </span>
+        </div>
+        <div className="swarm-member-actions">
+          <Button small variant="quiet" onClick={() => onOpenChat(member.name)}>
+            {tr('对话', 'Chat')}
+          </Button>
+          <Button small variant="quiet" onClick={(e) => onOpenTelemetry(member.name, e.currentTarget)}>
+            {tr('状态', 'Status')}
+          </Button>
+          <Button small variant="quiet" onClick={() => onOpenBoard(member.name)}>
+            {tr('查看看板消息', 'Board')}
+          </Button>
+          {open ? (
+            <Button small variant="quiet" disabled={!!action.busy} onClick={() => onSwitchModel(member)}>
+              {tr('切换模型', 'Model')}
+            </Button>
+          ) : null}
+          {open && isFailed ? (
+            <Button
+              small
+              busy={action.busy === 'retry:' + member.name}
+              disabled={!!action.busy}
+              onClick={() => void retryMemberAction(action, data.swarm.id, member.name, scope, onChanged)}
+            >
+              {tr('重试', 'Retry')}
+            </Button>
+          ) : null}
+          {open && busy ? (
+            <Button small variant="quiet" busy={action.busy === 'cancel:' + member.name} disabled={!!action.busy}
+              onClick={() => void action.run('cancel:' + member.name, () => mutate('swarm.member_cancel', { swarm_id: data.swarm.id, target_name: member.name, idempotency_key: newId('swcan') }, tr('停止成员本轮', 'Stop member turn'), scope), tr('已停止本轮', 'Turn stopped')).then(onChanged)}>
+              {tr('停止本轮', 'Stop turn')}
+            </Button>
+          ) : null}
+          {open && member.role !== 'coordinator' ? (
+            <Button small variant="quiet" disabled={!!action.busy} onClick={() => setRemoving(member)}>{tr('移除', 'Remove')}</Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="swarm-members">
@@ -1810,93 +2007,85 @@ function MembersTab({
         ) : null}
       </div>
 
-      {members.map((member) => {
-        const summary = data.member_summaries[member.name];
-        const busy = member.member_state === 'working' || member.member_state === 'queued';
-        const isFailed = member.member_state === 'failed';
-        const calmStandby = isCoordinatorCalmStandby(member, data);
-        const modelEffort = formatMemberModelEffort(member.model, member.reasoning_effort);
-        const pendingLabel = formatPendingSwitchLabel(member.pending_model_switch, member.model);
-        return (
-          <div
-            key={member.name}
-            className="swarm-member"
-            data-killed={member.member_state === 'killed' ? 'true' : undefined}
-            onContextMenu={(e) => {
-              const figure = (e.target as Element).closest('.swarm-figure');
-              if (!(figure instanceof HTMLElement)) return;
-              e.preventDefault();
-              onOpenTelemetry(member.name, figure);
-            }}
+      {currentMembers.map(renderMemberCard)}
+
+      {standbyMembers.length > 0 ? (
+        <section className="swarm-tier-drawer">
+          <button
+            type="button"
+            className="swarm-tier-toggle"
+            aria-expanded={standbyOpen}
+            onClick={() => setStandbyOpen((v) => !v)}
           >
-            <MemberFigure member={member} swarmStatus={data.swarm.status} size={74} calmStandby={calmStandby} />
-            <div className="swarm-member-copy">
-              <span className="swarm-progress-name">
-                <b>@{member.name}</b>
-                <small>{memberRoleLabel(member)}</small>
-                {modelEffort ? (
-                  <small className="swarm-member-model" title={modelEffort}>{modelEffort}</small>
-                ) : null}
-                {pendingLabel ? (
-                  <span
-                    className="swarm-pending-model-pill"
-                    title={member.pending_model_switch?.reason || pendingLabel}
-                  >
-                    {tr('下轮 → ', 'Next → ')}
-                    {pendingLabel}
-                  </span>
-                ) : null}
-              </span>
-              <StateLine member={member} calmStandby={calmStandby} />
-              {(member.member_state === 'failed' || member.member_state === 'unknown') && memberErrorText(member) ? (
-                <span className="swarm-member-error">{memberErrorText(member)}</span>
-              ) : null}
-              {summary?.active_workstream_title ? <span className="swarm-progress-task">{summary.active_workstream_title}</span> : null}
-              {summary?.brief_excerpt ? <span className="swarm-progress-brief">{summary.brief_excerpt}</span> : null}
-              <span className="swarm-member-facts">
-                <span title={member.workspace_mode}>{member.workspace_mode === 'worktree' ? tr('独立工作树', 'Own worktree') : member.workspace_mode === 'target_checkout' ? tr('指定工作区', 'Target checkout') : tr('共用工作区', 'Shared workspace')}</span>
-                <span title={member.permission}>{member.permission === 'read_only' ? tr('只读', 'Read-only') : tr('可写', 'Can write')}</span>
-                {member.spawned_by ? <span>{tr('由', 'by')} @{member.spawned_by}</span> : null}
-              </span>
+            <span className="swarm-tier-toggle-label">
+              {tr(`待命可复用 (${standbyMembers.length})`, `Standby (${standbyMembers.length})`)}
+            </span>
+            <Icon name="chev" size={14} className="swarm-tier-chev" data-open={standbyOpen ? 'true' : undefined} />
+          </button>
+          {standbyOpen ? (
+            <div className="swarm-tier-list">
+              {standbyMembers.map(renderMemberCard)}
             </div>
-            <div className="swarm-member-actions">
-              <Button small variant="quiet" onClick={() => onOpenChat(member.name)}>
-                {tr('对话', 'Chat')}
-              </Button>
-              <Button small variant="quiet" onClick={(e) => onOpenTelemetry(member.name, e.currentTarget)}>
-                {tr('状态', 'Status')}
-              </Button>
-              <Button small variant="quiet" onClick={() => onOpenBoard(member.name)}>
-                {tr('查看看板消息', 'Board')}
-              </Button>
-              {open && member.member_state !== 'killed' ? (
-                <Button small variant="quiet" disabled={!!action.busy} onClick={() => onSwitchModel(member)}>
-                  {tr('切换模型', 'Model')}
-                </Button>
-              ) : null}
-              {open && isFailed ? (
-                <Button
-                  small
-                  busy={action.busy === 'retry:' + member.name}
-                  disabled={!!action.busy}
-                  onClick={() => void retryMemberAction(action, data.swarm.id, member.name, scope, onChanged)}
-                >
-                  {tr('重试', 'Retry')}
-                </Button>
-              ) : null}
-              {open && member.member_state !== 'killed' && busy ? (
-                <Button small variant="quiet" busy={action.busy === 'cancel:' + member.name} disabled={!!action.busy}
-                  onClick={() => void action.run('cancel:' + member.name, () => mutate('swarm.member_cancel', { swarm_id: data.swarm.id, target_name: member.name, idempotency_key: newId('swcan') }, tr('停止成员本轮', 'Stop member turn'), scope), tr('已停止本轮', 'Turn stopped')).then(onChanged)}>
-                  {tr('停止本轮', 'Stop turn')}
-                </Button>
-              ) : null}
-              {open && member.member_state !== 'killed' && member.role !== 'coordinator' ? (
-                <Button small variant="quiet" disabled={!!action.busy} onClick={() => setRemoving(member)}>{tr('移除', 'Remove')}</Button>
-              ) : null}
+          ) : null}
+        </section>
+      ) : null}
+
+      {retiredMembers.length > 0 ? (
+        <section className="swarm-tier-drawer" data-tier="retired">
+          <button
+            type="button"
+            className="swarm-tier-toggle"
+            aria-expanded={retiredOpen}
+            onClick={() => setRetiredOpen((v) => !v)}
+          >
+            <span className="swarm-tier-toggle-label">
+              {tr(`历史已退役 (${retiredMembers.length})`, `Retired (${retiredMembers.length})`)}
+            </span>
+            <Icon name="chev" size={14} className="swarm-tier-chev" data-open={retiredOpen ? 'true' : undefined} />
+          </button>
+          {retiredOpen ? (
+            <div className="swarm-tier-list">
+              {retiredMembers.map((member) => {
+                const summary = data.member_summaries[member.name];
+                const modelEffort = formatMemberModelEffort(member.model, member.reasoning_effort);
+                return (
+                  <div key={member.name} className="swarm-member swarm-member-retired">
+                    <MemberFigure member={member} swarmStatus={data.swarm.status} size={52} />
+                    <div className="swarm-member-copy">
+                      <span className="swarm-progress-name">
+                        <b>@{member.name}</b>
+                        <small>{memberRoleLabel(member)}</small>
+                        {modelEffort ? (
+                          <small className="swarm-member-model" title={modelEffort}>{modelEffort}</small>
+                        ) : null}
+                      </span>
+                      <span className="swarm-state" data-tone="off">
+                        <i aria-hidden="true" />
+                        {tr('已退役', 'Retired')}
+                      </span>
+                      {summary?.active_workstream_title ? (
+                        <span className="swarm-progress-task">{summary.active_workstream_title}</span>
+                      ) : null}
+                      {summary?.brief_excerpt ? (
+                        <span className="swarm-progress-brief">{summary.brief_excerpt}</span>
+                      ) : null}
+                    </div>
+                    <div className="swarm-member-actions">
+                      <Button small variant="quiet" onClick={() => onOpenChat(member.name)}>
+                        {tr('对话', 'Chat')}
+                      </Button>
+                      <Button small variant="quiet" onClick={() => onOpenBoard(member.name)}>
+                        {tr('查看消息', 'Messages')}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          </div>
-        );
-      })}
+          ) : null}
+        </section>
+      ) : null}
+
       {removing ? (
         <RemoveMemberDialog member={removing} swarmId={data.swarm.id} scope={scope} hasChildren={data.members.some((m) => m.spawned_by === removing.name && m.member_state !== 'killed')}
           onClose={() => setRemoving(null)} onDone={() => { setRemoving(null); onChanged(); }} />
@@ -2065,9 +2254,7 @@ function SwitchMemberModelDialog({
             >
               {!initialTarget.model ? (
                 <option value="">
-                  {profile?.model
-                    ? tr(`跟随档案默认（${profile.model}）`, `Use profile default (${profile.model})`)
-                    : tr('跟随档案默认', 'Use profile default')}
+                  {profile?.model ?? tr('跟随档案', 'Use profile')}
                 </option>
               ) : null}
               {trimmedModel && !modelInCatalog ? (
@@ -2075,7 +2262,7 @@ function SwitchMemberModelDialog({
               ) : null}
               {choices.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {catalogModelOptionText(m, tr(' · 默认', ' · Default'))}
+                  {catalogModelOptionText(m, '')}
                 </option>
               ))}
               <option value="__custom">{tr('自定义模型 ID…', 'Custom model ID…')}</option>
@@ -2145,23 +2332,12 @@ function SwitchMemberModelDialog({
 
         <Field label={tr('推理强度', 'Reasoning effort')} group>
           <div className="swarm-effort-pills" role="group" aria-label={tr('推理强度', 'Reasoning effort')}>
-            <button
-              type="button"
-              className="swarm-effort-pill"
-              aria-pressed={selectedEffort === null}
-              disabled={!!action.busy}
-              onClick={() => setSelectedEffort(null)}
-            >
-              {effortInfo.defaultEffort
-                ? tr(`默认（${effortName(effortInfo.defaultEffort, effortInfo.options)}）`, `Default (${effortName(effortInfo.defaultEffort, effortInfo.options)})`)
-                : tr('默认', 'Default')}
-            </button>
             {effortInfo.options.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 className="swarm-effort-pill"
-                aria-pressed={selectedEffort === opt.id}
+                aria-pressed={(selectedEffort ?? effortInfo.defaultEffort) === opt.id}
                 disabled={!!action.busy}
                 onClick={() => setSelectedEffort(opt.id)}
               >
@@ -2172,8 +2348,8 @@ function SwitchMemberModelDialog({
           {!effortInfo.fromCatalog ? (
             <span className="hint">
               {tr(
-                '模型目录未提供该模型的推理强度列表，可使用默认或选择常用档位。',
-                'Catalog lists no reasoning levels for this model; use Default or pick a standard preset.',
+                '模型目录未提供该模型的推理强度列表，可选择常用档位。',
+                'Catalog lists no reasoning levels for this model; pick a standard preset.',
               )}
             </span>
           ) : null}
@@ -2322,8 +2498,24 @@ function ShutdownDialog({ data, host, onClose, onDone }: { data: SwarmSnapshot; 
 }
 
 /** Who spawned whom: coordinator on top, workers below, helpers under their worker. */
-function GraphTab({ data, onOpenBoard }: { data: SwarmSnapshot; onOpenBoard: (memberName: string) => void }) {
-  const members = data.members.filter((m) => m.member_state !== 'killed');
+function GraphTab({
+  data,
+  tiers,
+  onOpenBoard,
+}: {
+  data: SwarmSnapshot;
+  tiers: PartitionedSwarmMembers<SwarmMember>;
+  onOpenBoard: (memberName: string) => void;
+}) {
+  const [showStandby, setShowStandby] = useState(false);
+
+  useEffect(() => {
+    setShowStandby(false);
+  }, [data.swarm.id]);
+
+  const standbyNames = useMemo(() => new Set(tiers.standby.map((m) => m.name)), [tiers.standby]);
+  const members =
+    showStandby && tiers.standby.length > 0 ? [...tiers.current, ...tiers.standby] : tiers.current;
   const levels = [0, 1, 2].map((depth) => members.filter((m) => m.depth === depth));
   const maxLevelCount = Math.max(1, ...levels.map((row) => row.length));
   const hasHelpers = levels[2]!.length > 0;
@@ -2346,41 +2538,59 @@ function GraphTab({ data, onOpenBoard }: { data: SwarmSnapshot; onOpenBoard: (me
   const sizes = [58, 48, 38];
 
   return (
-    <div className="swarm-graph-wrap">
-      <div className="swarm-graph" style={{ minWidth: minWidth + 'px', minHeight: minHeight + 'px' }}>
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    <div className="swarm-graph-pane">
+      {tiers.standby.length > 0 ? (
+        <div className="swarm-graph-toolbar">
+          <button
+            type="button"
+            className="swarm-tier-chip"
+            aria-pressed={showStandby}
+            onClick={() => setShowStandby((v) => !v)}
+          >
+            {showStandby
+              ? tr(`隐藏往期 (${tiers.standby.length})`, `Hide standby (${tiers.standby.length})`)
+              : tr(`显示往期 (${tiers.standby.length})`, `Show standby (${tiers.standby.length})`)}
+          </button>
+        </div>
+      ) : null}
+      <div className="swarm-graph-wrap">
+        <div className="swarm-graph" style={{ minWidth: minWidth + 'px', minHeight: minHeight + 'px' }}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {members.map((member) => {
+              const from = member.spawned_by ? pos.get(member.spawned_by) : undefined;
+              const to = pos.get(member.name);
+              if (!from || !to) return null;
+              return (
+                <path
+                  key={member.name}
+                  d={`M ${from.x} ${from.y + 7} C ${from.x} ${(from.y + to.y) / 2}, ${to.x} ${(from.y + to.y) / 2}, ${to.x} ${to.y - 7}`}
+                  data-tone={memberTone(member, { calmStandby: isCoordinatorCalmStandby(member, data) })}
+                  data-tier={standbyNames.has(member.name) ? 'standby' : undefined}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+          </svg>
           {members.map((member) => {
-            const from = member.spawned_by ? pos.get(member.spawned_by) : undefined;
-            const to = pos.get(member.name);
-            if (!from || !to) return null;
+            const p = pos.get(member.name)!;
+            const calmStandby = isCoordinatorCalmStandby(member, data);
             return (
-              <path
+              <button
                 key={member.name}
-                d={`M ${from.x} ${from.y + 7} C ${from.x} ${(from.y + to.y) / 2}, ${to.x} ${(from.y + to.y) / 2}, ${to.x} ${to.y - 7}`}
-                data-tone={memberTone(member, { calmStandby: isCoordinatorCalmStandby(member, data) })}
-                vectorEffect="non-scaling-stroke"
-              />
+                type="button"
+                className="swarm-node"
+                data-tier={standbyNames.has(member.name) ? 'standby' : undefined}
+                style={{ left: p.x + '%', top: p.y + '%' }}
+                title={tr(`点击查看 @${member.name} 的看板消息`, `Click to view @${member.name}'s board messages`)}
+                onClick={() => onOpenBoard(member.name)}
+              >
+                <MemberFigure member={member} swarmStatus={data.swarm.status} size={sizes[member.depth] ?? 38} calmStandby={calmStandby} />
+                <b>@{member.name}</b>
+                <StateLine member={member} calmStandby={calmStandby} />
+              </button>
             );
           })}
-        </svg>
-        {members.map((member) => {
-          const p = pos.get(member.name)!;
-          const calmStandby = isCoordinatorCalmStandby(member, data);
-          return (
-            <button
-              key={member.name}
-              type="button"
-              className="swarm-node"
-              style={{ left: p.x + '%', top: p.y + '%' }}
-              title={tr(`点击查看 @${member.name} 的看板消息`, `Click to view @${member.name}'s board messages`)}
-              onClick={() => onOpenBoard(member.name)}
-            >
-              <MemberFigure member={member} swarmStatus={data.swarm.status} size={sizes[member.depth] ?? 38} calmStandby={calmStandby} />
-              <b>@{member.name}</b>
-              <StateLine member={member} calmStandby={calmStandby} />
-            </button>
-          );
-        })}
+        </div>
       </div>
     </div>
   );

@@ -30,6 +30,7 @@ export type DiscoverySourceApp =
   | 'minimax'
   | 'zcode'
   | 'grok'
+  | 'pi'
   | 'cursor'
   | 'project'
   | 'json';

@@ -2,6 +2,7 @@ import { claudeStartupCauses } from './claude-startup.ts';
 import { dshFailureDiagnostic } from './dsh-errors.ts';
 import { classifyZcodeRpcError, classifyZcodeText } from './zcode-diagnostics.ts';
 import { classifyGrokRpcError, classifyGrokText } from './grok-diagnostics.ts';
+import { classifyPiRpcError, classifyPiText } from './pi-diagnostics.ts';
 
 /** Public runtime diagnostics are fixed descriptions, never provider error text or stacks. */
 export type RuntimeFailurePhase =
@@ -18,7 +19,7 @@ export type RuntimeFailurePhase =
   | 'waiting_model'
   | 'running';
 
-export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
+export type RuntimeFailureProvider = 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
 const phases = new Set<RuntimeFailurePhase>([
   'preparing_bridge', 'forking_session', 'checking_configuration', 'preparing_agent', 'starting_cli',
   'initializing_agent', 'restoring_session', 'validating_message', 'configuring_permissions', 'submitting_message', 'waiting_model', 'running',
@@ -131,8 +132,21 @@ const zcodeCauses: Record<string, {reason: string; message: string}> = {
   REQUEST_TIMEOUT: {reason:'runtime_timeout',message:'等待 ZCode app-server 响应超时。'},
   RUNTIME_TRANSPORT_LOST: {reason:'runtime_transport_lost',message:'ZCode app-server 进程在完成当前步骤前意外退出或断开连接。'},
 };
+const piCauses: Record<string, {reason: string; message: string}> = {
+  AUTHENTICATION_REQUIRED: {reason:'native_authentication_required',message:'请先在该执行用户下登录 Pi CLI（pi /login）或配置模型供应商 API Key，再重试。本轮消息未发送。'},
+  NETWORK_UNREACHABLE: {reason:'network_unreachable',message:'无法连接到 Pi 模型服务，请检查执行节点的网络或代理设置后重试。本轮消息未发送。'},
+  PI_RATE_LIMITED: {reason:'rate_limited',message:'Pi 所选模型触发额度或频率限制，请稍后重试。'},
+  CONFIGURATION_ERROR: {reason:'configuration_invalid',message:'Pi 模型或供应商配置无效，请检查 Pi 本地配置与所选模型后重试。'},
+  PI_PROTOCOL_ERROR: {reason:'pi_protocol_invalid',message:'Pi RPC 返回了无效的协议消息，本轮交付状态需要核实；不会自动重发。'},
+  PI_FRAME_LIMIT: {reason:'pi_frame_limit',message:'Pi RPC 返回的单条消息体积超出传输上限，连接已中断。'},
+  PI_RPC_ERROR: {reason:'pi_rpc_error',message:'Pi RPC 执行请求时返回错误。'},
+  SESSION_UNAVAILABLE: {reason:'native_session_unavailable',message:'Pi 原生会话文件不可用，请重新开始会话。'},
+  CONVERSATION_BUSY: {reason:'conversation_busy',message:'Pi 会话当前正在处理另一条消息，请稍后重试。'},
+  REQUEST_TIMEOUT: {reason:'runtime_timeout',message:'等待 Pi RPC 响应超时。'},
+  RUNTIME_TRANSPORT_LOST: {reason:'runtime_transport_lost',message:'Pi RPC 进程在完成当前步骤前意外退出或断开连接。'},
+};
 const unavailable = new Set([
-  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.', 'MiniMax executable unavailable.', 'ZCode executable unavailable.',
+  'DSH executable unavailable.', 'Codex executable unavailable.', 'Claude executable unavailable.', 'MiniMax executable unavailable.', 'ZCode executable unavailable.', 'Pi executable unavailable.',
 ]);
 const busyReasons: Record<string, {reason: string; message: string}> = {
   lease_in_use: {reason: 'lease_in_use', message: 'DSH 运行目录仍被占用，暂时无法启动。'},
@@ -178,9 +192,12 @@ export function runtimeFailure(error: unknown, context: {
   const grokClassified = context.provider === 'grok'
     ? (classifyGrokRpcError(error) ?? (typeof record.message === 'string' ? classifyGrokText(record.message) : null))
     : null;
+  const piClassified = context.provider === 'pi'
+    ? (classifyPiRpcError(error) ?? (typeof record.message === 'string' ? classifyPiText(record.message) : null))
+    : null;
   // Native adapters intentionally replace spawn exceptions with these exact fixed strings.
-  const code = typeof record.code === 'string' && (Object.hasOwn(causes, record.code) || (context.provider === 'zcode' && Object.hasOwn(zcodeCauses, record.code)) || (context.provider === 'grok' && Object.hasOwn(grokCauses, record.code))) ? record.code
-    : zcodeClassified ?? grokClassified ?? (typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined);
+  const code = typeof record.code === 'string' && (Object.hasOwn(causes, record.code) || (context.provider === 'zcode' && Object.hasOwn(zcodeCauses, record.code)) || (context.provider === 'grok' && Object.hasOwn(grokCauses, record.code)) || (context.provider === 'pi' && Object.hasOwn(piCauses, record.code))) ? record.code
+    : zcodeClassified ?? grokClassified ?? piClassified ?? (typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined);
   const fork = code === 'NATIVE_FORK_UNAVAILABLE' || code === 'NATIVE_FORK_TIMEOUT';
   const forkReason = fork && typeof record.reason === 'string' && Object.hasOwn(forkReasons, record.reason) ? record.reason : undefined;
   return {
@@ -193,7 +210,7 @@ export function runtimeFailure(error: unknown, context: {
     ...(fork && typeof record.stage === 'string' && forkStages.has(record.stage) ? {fork_stage: record.stage} : {}),
     ...(context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
       && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
-      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : context.provider === 'zcode' && code && Object.hasOwn(zcodeCauses, code) ? zcodeCauses[code] : context.provider === 'grok' && code && Object.hasOwn(grokCauses, code) ? grokCauses[code] : code ? causes[code] : fallback[context.phase]),
+      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : context.provider === 'zcode' && code && Object.hasOwn(zcodeCauses, code) ? zcodeCauses[code] : context.provider === 'grok' && code && Object.hasOwn(grokCauses, code) ? grokCauses[code] : context.provider === 'pi' && code && Object.hasOwn(piCauses, code) ? piCauses[code] : code ? causes[code] : fallback[context.phase]),
     ...(error instanceof AntigravityToolPolicyError ? { message: error.message } : {}),
     ...dsh,
   };

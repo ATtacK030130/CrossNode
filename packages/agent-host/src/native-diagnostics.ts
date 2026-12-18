@@ -20,6 +20,7 @@ import { dshNativeResolutionOptions } from './dsh-native.ts';
 
 const reasonSchema = z.enum([
   'EXECUTABLE_CHECK_FAILED',
+  'EXECUTABLE_CHECK_TIMEOUT',
   'VERSION_UNRECOGNIZED',
   'ENVIRONMENT_UNAVAILABLE',
   'NATIVE_CONFIG_UNAVAILABLE',
@@ -106,7 +107,7 @@ export const nativeDiagnosticResultSchema = z
       .max(128),
     native_configuration: z
       .object({
-        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'implicit']),
+        kind: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi', 'implicit']),
         reference: z.string().max(4096).nullable(),
         profile: z.string().max(100).nullable(),
         status: z.enum(['valid', 'unavailable', 'invalid', 'unknown']),
@@ -496,6 +497,8 @@ export async function checkNativeExecutable(
   const env =
     profile.provider === 'antigravity'
       ? disableAntigravityAutoUpdate(baseEnv)
+      : profile.provider === 'claude'
+        ? { ...baseEnv, DISABLE_AUTOUPDATER: baseEnv.DISABLE_AUTOUPDATER ?? '1' }
       : profile.provider === 'minimax'
         ? { ...baseEnv, MCODE_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' }
         : baseEnv;
@@ -512,6 +515,13 @@ export async function checkNativeExecutable(
     try {
       const { resolveZcodeLaunchExecutable } = await import('./zcode-credentials.ts');
       const resolved = await resolveZcodeLaunchExecutable(launchExecutable, launchArgs, env);
+      launchExecutable = resolved.executable;
+      launchArgs = resolved.executableArgs;
+    } catch {}
+  } else if (profile.provider === 'pi' && /\.(?:cmd|bat|cjs|js|mjs)$/i.test(launchExecutable)) {
+    try {
+      const { resolvePiLaunchExecutable } = await import('./pi-launch.ts');
+      const resolved = await resolvePiLaunchExecutable(launchExecutable, launchArgs, env);
       launchExecutable = resolved.executable;
       launchArgs = resolved.executableArgs;
     } catch {}
@@ -532,10 +542,24 @@ export async function checkNativeExecutable(
         const version =
           stdout?.match(/\bv?(\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,60})?)\b/)?.[1] ??
           null;
+        const errCode = (error as { code?: unknown } | null)?.code;
+        const errName = (error as { name?: unknown } | null)?.name;
+        const reason =
+          options.signal?.aborted || errName === 'AbortError'
+            ? 'CANCELLED'
+            : error?.killed || errCode === 'ETIMEDOUT'
+              ? 'EXECUTABLE_CHECK_TIMEOUT'
+              : errCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+                ? 'VERSION_UNRECOGNIZED'
+                : error
+                  ? 'EXECUTABLE_CHECK_FAILED'
+                  : version
+                    ? null
+                    : 'VERSION_UNRECOGNIZED';
         resolve({
           available: !error && !!version,
           version,
-          reason: error ? 'EXECUTABLE_CHECK_FAILED' : version ? null : 'VERSION_UNRECOGNIZED',
+          reason,
         });
       },
     );

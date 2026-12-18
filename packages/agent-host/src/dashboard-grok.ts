@@ -4,6 +4,7 @@ import type {
   DashboardUpdate,
   DashboardUsageEntry,
 } from '../../contracts/src/dashboard.ts';
+import { TurnMessageAccumulator } from './context-breakdown-parsers.ts';
 
 type ObjectValue = Record<string, unknown>;
 const record = (value: unknown): value is ObjectValue =>
@@ -136,6 +137,10 @@ export class GrokDashboardCollector {
   private readonly sessionId: () => string | undefined;
   private readonly model: () => string | undefined;
   private readonly contextWindows = new Map<string, number>();
+  private readonly messageAcc = new TurnMessageAccumulator();
+  private readonly seenToolCallIds = new Set<string>();
+  private readonly seenToolResultIds = new Set<string>();
+  private lastSessionId?: string;
   private turnCount = 0;
   private turnStartedAt = 0;
   private firstOutputAt = 0;
@@ -174,7 +179,46 @@ export class GrokDashboardCollector {
     return this.contextWindows.get(id) ?? MODEL_CONTEXT_FALLBACK[id] ?? 256_000;
   }
 
+  private resetAccumulators(): void {
+    this.messageAcc.reset();
+    this.seenToolCallIds.clear();
+    this.seenToolResultIds.clear();
+  }
+
+  private syncSession(): void {
+    const sid = this.sessionId();
+    if (sid && this.lastSessionId && sid !== this.lastSessionId) {
+      this.resetAccumulators();
+    }
+    if (sid) this.lastSessionId = sid;
+  }
+
+  observeUserPrompt(text: string, attachmentCount?: number): void {
+    this.syncSession();
+    if (text) this.messageAcc.addUserText(text);
+    if (attachmentCount && attachmentCount > 0) this.messageAcc.addAttachmentCount(attachmentCount);
+  }
+
+  observeToolCall(id: string | undefined, payload: unknown): void {
+    this.syncSession();
+    if (id) {
+      if (this.seenToolCallIds.has(id)) return;
+      this.seenToolCallIds.add(id);
+    }
+    this.messageAcc.addToolCallPayload(payload);
+  }
+
+  observeToolResult(id: string | undefined, payload: unknown): void {
+    this.syncSession();
+    if (id) {
+      if (this.seenToolResultIds.has(id)) return;
+      this.seenToolResultIds.add(id);
+    }
+    this.messageAcc.addToolResultPayload(payload);
+  }
+
   onTurnStart(): void {
+    this.syncSession();
     this.turnCount += 1;
     this.turnStartedAt = Date.now();
     this.firstOutputAt = 0;
@@ -184,6 +228,8 @@ export class GrokDashboardCollector {
 
   onTextDelta(text: string): void {
     if (!text) return;
+    this.syncSession();
+    this.messageAcc.addAssistantText(text);
     const now = Date.now();
     if (!this.firstOutputAt) this.firstOutputAt = now;
     this.streamedChars += text.length;
@@ -206,12 +252,14 @@ export class GrokDashboardCollector {
   }
 
   onCompacting(): void {
+    this.resetAccumulators();
     this.publish({
       context: grokContextSnapshot(undefined, this.resolveWindow(), 'compacting'),
     });
   }
 
   onCompacted(tokensAfter?: number, contextWindow?: number): void {
+    this.resetAccumulators();
     const context = grokContextSnapshot(
       count(tokensAfter),
       positive(contextWindow) ?? this.resolveWindow(),
@@ -221,6 +269,7 @@ export class GrokDashboardCollector {
   }
 
   onTurnEnd(result: unknown): GrokNormalizedUsage | undefined {
+    this.syncSession();
     const now = Date.now();
     const usage = extractGrokUsage(result);
     const modelId = usage?.model ?? this.model();
@@ -244,7 +293,10 @@ export class GrokDashboardCollector {
     const contextUsed = usage
       ? usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
       : undefined;
-    const context = grokContextSnapshot(contextUsed, this.resolveWindow(modelId));
+    const baseContext = grokContextSnapshot(contextUsed, this.resolveWindow(modelId));
+    const breakdown =
+      contextUsed !== undefined && contextUsed > 0 ? this.messageAcc.toBreakdown() : undefined;
+    const context = baseContext && breakdown ? { ...baseContext, breakdown } : baseContext;
     const entry = grokUsageEntry(usage, `grok:turn:${this.turnCount}:${now}`, modelId);
     this.publish({
       ...(modelId ? { model: modelId } : {}),

@@ -9,6 +9,8 @@
  * autolinks, bare URLs and images.
  */
 
+import { fileName, fileRefFromHref, lineSuffix } from "./lib-file-refs.ts";
+
 export type Inline =
   | { t: "text"; v: string }
   | { t: "code"; v: string }
@@ -609,6 +611,43 @@ function destination(text: string, at: number) {
   return null;
 }
 
+const FILE_CITATION = ":codex-file-citation{";
+
+/** Read a complete, single-line directive. Its path and label are literal, not nested Markdown. */
+function fileCitation(text: string, at: number): { node: Inline; end: number } | null {
+  const attribute =
+    /([\w-]+)[ \t]*=[ \t]*("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s"'{}]+)(?=[ \t}])/y;
+  let cursor = at + FILE_CITATION.length;
+  let path = "";
+  while (true) {
+    while (text[cursor] === " " || text[cursor] === "\t") cursor++;
+    if (text[cursor] === "}") break;
+    attribute.lastIndex = cursor;
+    const match = attribute.exec(text);
+    if (!match) return null;
+    if (match[1] === "path") {
+      const value = match[2];
+      const quote = value[0];
+      path = quote === '"' || quote === "'"
+        ? value.slice(1, -1).replaceAll("\\" + quote, quote)
+        : value;
+      // Accept both raw and doubled Windows separators. Preserve a raw UNC prefix.
+      if (!/^\\\\[^\\]/.test(path)) path = path.replaceAll("\\\\", "\\");
+    }
+    cursor = attribute.lastIndex;
+  }
+
+  const end = cursor + 1;
+  // The shared file-link resolver decodes URLs. Keep literal % and # in filesystem paths.
+  const href = /^file:\/\//i.test(path)
+    ? path
+    : path.replaceAll("%", "%25").replace(/#(?!L\d+(?:-L?\d+)?$)/g, "%23");
+  const ref = fileRefFromHref(href);
+  if (!ref) return { node: { t: "text", v: text.slice(at, end) }, end };
+  const label = fileName(ref.path) + lineSuffix(ref);
+  return { node: { t: "link", href, c: [{ t: "text", v: label }] }, end };
+}
+
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = [];
   let buffer = "";
@@ -660,6 +699,15 @@ export function parseInline(text: string): Inline[] {
       buffer += run;
       i += run.length;
       continue;
+    }
+    if (ch === ":" && text.startsWith(FILE_CITATION, i)) {
+      const citation = fileCitation(text, i);
+      if (citation) {
+        flush();
+        out.push(citation.node);
+        i = citation.end;
+        continue;
+      }
     }
     if (ch === "!" && text[i + 1] === "[") {
       const end = bracketEnd(text, i + 1);

@@ -65,13 +65,14 @@ export function timelineSegments(parts: ReplyTimelinePart[], steps: Step[],
       continue;
     }
     const output = part.render_output ?? part.output;
-    const messages = output?.messages.filter(message => message.text.trim()) ?? [];
+    const messages = output?.messages.filter(message => message.text.trim() || message.questions?.length) ?? [];
     const next = parts[index + 1];
     const lastPosition = messages.findLast(message => message.event_sequence !== undefined)?.event_sequence;
     const limit = !next ? Infinity : next.kind !== 'reply' ? next.sequence ?? lastPosition ?? -Infinity : -Infinity;
     for (const message of messages) {
       const final = message.id === finalMessageId;
-      const progress = !final && (message.channel === 'progress' || !!finalMessageId && message.channel === 'answer');
+      const isAsyncQuestion = !!message.questions?.length;
+      const progress = !final && !isAsyncQuestion && (message.channel === 'progress' || !!finalMessageId && message.channel === 'answer');
       // Older records don't contain text positions. Keep the progress before the operations
       // and the answer after them, using recorded input boundaries wherever available.
       if (message.event_sequence !== undefined) {

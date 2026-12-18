@@ -9,7 +9,7 @@ import type { NativeConfig } from './profile.ts';
  * ONLY when Claude is launched with user setting sources disabled
  * (e.g. `--setting-sources ""` in read-only / restricted sessions).
  *
- * Security invariant: NEVER include auth tokens, API keys, custom endpoints
+ * Shared with probes: NEVER add auth tokens, API keys, custom endpoints
  * (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL,
  * CLAUDE_CODE_OAUTH_TOKEN), execution/injection variables (NODE_OPTIONS, PATH,
  * LD_PRELOAD, DYLD_*), hooks, or plugins.
@@ -154,14 +154,12 @@ export function extractSafeClaudeSettingsEnv(parsed: unknown): Record<string, st
 }
 
 /**
- * Fail-safe reader for allowlisted env vars from Claude's `settings.json`.
- * Missing, unreadable, oversized, non-file, or malformed files return `{}`
- * with zero throws.
+ * Read one snapshot so the endpoint and its credential always come from the same file.
  */
-export async function readClaudeSettingsSafeEnv(
-  env: NodeJS.ProcessEnv = process.env,
+async function readClaudeSettings(
+  env: NodeJS.ProcessEnv,
   options?: { nativeConfig?: NativeConfig },
-): Promise<Record<string, string>> {
+): Promise<unknown> {
   try {
     const file = resolveClaudeSettingsPath(env, options);
     if (!file) return {};
@@ -174,13 +172,20 @@ export async function readClaudeSettingsSafeEnv(
       if (bytesRead <= 0 || bytesRead > MAX_SETTINGS_BYTES) return {};
       let text = bytes.subarray(0, bytesRead).toString('utf8');
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-      return extractSafeClaudeSettingsEnv(JSON.parse(text));
+      return JSON.parse(text);
     } finally {
       await handle.close();
     }
   } catch {
     return {};
   }
+}
+
+export async function readClaudeSettingsSafeEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { nativeConfig?: NativeConfig },
+): Promise<Record<string, string>> {
+  return extractSafeClaudeSettingsEnv(await readClaudeSettings(env, options));
 }
 
 /**
@@ -225,4 +230,35 @@ export async function mergeClaudeSettingsSafeEnvFromDisk(
 ): Promise<NodeJS.ProcessEnv> {
   const safeEnv = await readClaudeSettingsSafeEnv(targetEnv, options);
   return mergeClaudeSettingsSafeEnv(targetEnv, safeEnv);
+}
+
+const routeCredentials = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
+const routeModels = [
+  'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL',
+];
+
+/** Only for a restricted Claude child with a profile-bound user directory, never a probe. */
+export async function restrictedClaudeEnvironment(env: NodeJS.ProcessEnv, nativeConfig: NativeConfig) {
+  const settings = await readClaudeSettings(env, { nativeConfig });
+  const child = mergeClaudeSettingsSafeEnv(env, extractSafeClaudeSettingsEnv(settings));
+  // An explicit route owns its entire auth/endpoint pair. Never attach a disk token
+  // to a different endpoint, or redirect a profile credential to a disk endpoint.
+  if ([...routeCredentials, 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']
+    .some(key => lookupEnvValue(env, key))) return child;
+
+  const source = (settings as { env?: Record<string, unknown> } | null)?.env;
+  if (!source) return child;
+  const value = (key: string) => {
+    const raw = source[key];
+    return typeof raw === 'string' && !/[\0\r\n]/.test(raw) ? raw.trim() : '';
+  };
+  if (!routeCredentials.some(value)) return child;
+  if (source.ANTHROPIC_BASE_URL !== undefined && !value('ANTHROPIC_BASE_URL')) return child;
+  for (const key of [...routeCredentials, 'ANTHROPIC_BASE_URL', ...routeModels]) {
+    const configured = value(key);
+    if (configured && !lookupEnvValue(env, key)) child[key] = configured;
+  }
+  return child;
 }

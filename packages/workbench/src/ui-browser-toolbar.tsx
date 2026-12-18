@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObj
 import { t as tr } from './lib-i18n.ts';
 import { createComposerKeys } from './lib-composer-keys.ts';
 import { Button } from './ui-kit.tsx';
+import { browserSearchUrl } from './lib-browser-input.ts';
 import {
   describeNavigationFailure,
   formatPreviewOriginBadge,
@@ -172,6 +173,7 @@ export function BrowserToolbar({
         <input
           ref={inputRef}
           aria-label={tr('浏览器地址', 'Browser address')}
+          placeholder={tr('输入网址或用必应搜索', 'Enter a URL or search with Bing')}
           value={address}
           disabled={addressDisabled}
           spellCheck={false}
@@ -345,6 +347,7 @@ export function BrowserFailureBanner({
   preview,
   onOpenTerminal,
   onCheckStatus,
+  onSearch,
   onReload,
   onDismiss,
 }: {
@@ -353,6 +356,7 @@ export function BrowserFailureBanner({
   preview?: BrowserPreviewProvenance;
   onOpenTerminal?: () => void;
   onCheckStatus?: () => void;
+  onSearch?: (url: string) => void;
   onReload?: () => void;
   onDismiss?: () => void;
 }) {
@@ -382,6 +386,11 @@ export function BrowserFailureBanner({
         {view.canCheckStatus && onCheckStatus ? (
           <Button small variant="quiet" onClick={onCheckStatus}>
             {tr('核对状态', 'Check status')}
+          </Button>
+        ) : null}
+        {view.searchHost && onSearch ? (
+          <Button small variant="quiet" onClick={() => onSearch(browserSearchUrl(view.searchHost!))}>
+            {tr('用必应搜索域名', 'Search domain with Bing')}
           </Button>
         ) : null}
         {onReload ? (

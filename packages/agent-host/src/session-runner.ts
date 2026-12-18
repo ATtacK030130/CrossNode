@@ -79,7 +79,7 @@ const input = z
       model:input.model,resume:input.resume,reasoningEffort:input.runtime?.reasoning_effort,
       webSearch:input.runtime?.web_search==='disabled'?'disabled':'live',
       env:input.runtime?await nativeAgentEnvironment('claude',input.runtime):nodeChildEnvironment(),
-      nativeControls:input.native_controls,signal:abort.signal,
+      nativeConfig:input.runtime?.native_config,nativeControls:input.native_controls,signal:abort.signal,
       nativeUserDialogSupported: !!bridge && input.native_controls?.permission_mode !== 'crossnode_read_only',
       progress:phase=>emit({method:'crossnode/runtimeProgress',params:{phase}}),
       stderr:chunk=>process.stderr.write(chunk),

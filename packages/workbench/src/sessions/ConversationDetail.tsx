@@ -55,7 +55,9 @@ import { audienceMember, audienceMembers, type AudienceMember } from '../lib-cal
 import { AgentActivityPill } from '../ui-agent-activity.tsx';
 import { clock, field } from '../lib-format.ts';
 import {
+  consumeDockToolOpen,
   consumeHistoryJump,
+  dockToolOpenStore,
   historyJumpStore,
   toast,
   useEventCallback,
@@ -87,6 +89,7 @@ import {
 } from '../lib-swarm.ts';
 import {
   countWorkstreamProgress,
+  conversationPlanLive,
   isCoordinatorCalmStandby,
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
@@ -107,7 +110,7 @@ import {
 } from './WorktreeControl.tsx';
 import { WorktreeDialog } from './WorktreeDialog.tsx';
 import { useAgentProfiles } from '../lib-catalog-resources.ts';
-import { AssistantActions, ChatComposer, ChatMessage, ConversationTitle, CopyAction, readComposerDraft, seedComposerDraft } from '../ui-conversation.tsx';
+import { AssistantActions, ChatComposer, ChatMessage, ConversationTitle, CopyAction, extensionStopNotice, readComposerDraft, seedComposerDraft } from '../ui-conversation.tsx';
 import {
   composerQuoteDraftKey,
   normalizeQuoteText,
@@ -345,7 +348,7 @@ export function ConversationDetail({
   onHeaderDoubleClick?: () => void;
 }) {
   const chatLocale = useChatLocale();
-  const { go, projectTick: appProjectTick, systemTick: appSystemTick } = useApp();
+  const { go, pending: pendingSummary, projectTick: appProjectTick, systemTick: appSystemTick } = useApp();
   const browserTools = useTaskBrowserTools();
   const titlebarSlots = useTitlebarSlots();
   const isSplit = paneMode === 'split';
@@ -1690,14 +1693,84 @@ export function ConversationDetail({
   useVisiblePoll(() => {
     if (activeCallRuns.length) calls.reload();
   }, 2000);
-  const questions = useUserQuestions({projectId: project.id, conversationId, refreshKey: managementTick, onChanged: refresh});
-  const externalApprovals = useExternalWriteApprovals({
+  const approvalActive =
+    !!currentConversation?.active_session_id || !!optimisticActive || activeCallRuns.length > 0;
+  const questions = useUserQuestions({
     projectId: project.id,
     conversationId,
-    active: !!currentConversation?.active_session_id || !!optimisticActive,
+    includeCalls: true,
+    active: approvalActive,
     refreshKey: managementTick,
     onChanged: refresh,
   });
+  const projectPending = pendingSummary?.projects?.find((item) => item.project_id === project.id);
+  // Avoid reading the whole approval list for an idle read-only conversation.
+  // A pending project count, an unavailable summary, or an active turn takes
+  // precedence over the current settings (older turns may have different grants).
+  const checkApprovals = approvalActive || projectPending?.approvals !== 0 || (currentConversation && (
+    currentConversation.status !== 'idle' ||
+    permissionModeOf(currentConversation.settings?.authorization) !== 'read_only'
+  ));
+  const externalApprovals = useExternalWriteApprovals({
+    projectId: project.id,
+    conversationId: checkApprovals ? conversationId : undefined,
+    includeCalls: true,
+    active: approvalActive,
+    refreshKey: managementTick,
+    onChanged: refresh,
+  });
+  const questionRecords = questions.records;
+  const {
+    mainQuestions,
+    callQuestions,
+    pendingQuestionByCallId,
+    pendingQuestionCallIds,
+  } = useMemo(() => {
+    const main: typeof questionRecords = [];
+    const call: typeof questionRecords = [];
+    const byCallId = new Map<string, (typeof questionRecords)[number]>();
+    const pendingCallIds = new Set<string>();
+    for (const record of questionRecords) {
+      if (record.call_id) {
+        call.push(record);
+        if (record.status === 'pending') {
+          pendingCallIds.add(record.call_id);
+          if (!byCallId.has(record.call_id)) byCallId.set(record.call_id, record);
+        }
+      } else {
+        main.push(record);
+      }
+    }
+    return {
+      mainQuestions: main,
+      callQuestions: call,
+      pendingQuestionByCallId: byCallId,
+      pendingQuestionCallIds: pendingCallIds,
+    };
+  }, [questionRecords]);
+  const approvalRecords = externalApprovals.records;
+  const {
+    mainExternalApprovals,
+    callExternalApprovals,
+    pendingApprovalCallIds,
+  } = useMemo(() => {
+    const main: typeof approvalRecords = [];
+    const call: typeof approvalRecords = [];
+    const pendingCallIds = new Set<string>();
+    for (const record of approvalRecords) {
+      if (record.call_id) {
+        call.push(record);
+        if (record.approval_state === 'pending') pendingCallIds.add(record.call_id);
+      } else {
+        main.push(record);
+      }
+    }
+    return {
+      mainExternalApprovals: main,
+      callExternalApprovals: call,
+      pendingApprovalCallIds: pendingCallIds,
+    };
+  }, [approvalRecords]);
   const jumpToBottom = () => {
     const log = messageLog.current;
     if (!log) return;
@@ -2279,6 +2352,34 @@ export function ConversationDetail({
       consumeHistoryJump(pendingHistoryJump.nonce);
     }
   }, [pendingHistoryJump, conversationId, openSwarmPanel, messages.data, fillingPreview, turns, end, more.busy, loadMoreStable]);
+  const pendingDockOpen = useStore(dockToolOpenStore);
+  useEffect(() => {
+    if (!pendingDockOpen || pendingDockOpen.conversationId !== conversationId) return;
+    if (pendingDockOpen.tool === 'browser') {
+      browserTools?.openBrowser?.(pendingDockOpen.browserId ?? undefined);
+      consumeDockToolOpen(pendingDockOpen.nonce);
+      return;
+    }
+    if (pendingDockOpen.tool === 'terminal') {
+      browserTools?.openTerminal?.({
+        node_id: pendingDockOpen.nodeId ?? undefined,
+        terminal_id: pendingDockOpen.terminalId ?? undefined,
+      });
+      consumeDockToolOpen(pendingDockOpen.nonce);
+      return;
+    }
+    if (pendingDockOpen.tool === 'overview') {
+      browserTools?.openOverview?.();
+      consumeDockToolOpen(pendingDockOpen.nonce);
+      return;
+    }
+    if (pendingDockOpen.tool === 'swarm') {
+      if (openSwarmPanel) {
+        openSwarmPanel();
+        if (!pendingDockOpen.memberName) consumeDockToolOpen(pendingDockOpen.nonce);
+      }
+    }
+  }, [pendingDockOpen, conversationId, browserTools, openSwarmPanel]);
   // Placeholder states keep the pane's frame so the narrow-screen list toggle stays reachable.
   const placeholder = (body: ReactNode) => (
     <section
@@ -2331,7 +2432,7 @@ export function ConversationDetail({
   const { replyParts, queuedInterjections, settledTranscriptInterjections } = useMemo(() => {
     const replyParts = new Map(turns.map(turn => {
       const cached = replyPartsCache.get(turn);
-      if (cached && cached.items === visibleInterjections && cached.questions === questions.records && cached.calls === replyCalls)
+      if (cached && cached.items === visibleInterjections && cached.questions === mainQuestions && cached.calls === replyCalls)
         return [turn.id, cached.value] as const;
       const goal = turn.goal;
       const running = ACTIVE.has(turn.status);
@@ -2342,10 +2443,10 @@ export function ConversationDetail({
         anchors: turn.output_truncated ? [] : turn.input_anchors,
         items: turn.goal ? [] : visibleInterjections,
         sessionId: turn.id,
-        questions: questions.records,
+        questions: mainQuestions,
         calls: replyCalls,
       });
-      replyPartsCache.set(turn, { items: visibleInterjections, questions: questions.records, calls: replyCalls, value });
+      replyPartsCache.set(turn, { items: visibleInterjections, questions: mainQuestions, calls: replyCalls, value });
       return [turn.id, value] as const;
     }));
     const inlinedIds = renderedInterjectionIds(replyParts.values());
@@ -2358,7 +2459,7 @@ export function ConversationDetail({
       queuedInterjections: remaining.filter(item => queuedStatuses.has(item.status)),
       settledTranscriptInterjections: remaining.filter(item => !queuedStatuses.has(item.status)),
     };
-  }, [turns, visibleInterjections, questions.records, replyCalls]);
+  }, [turns, visibleInterjections, mainQuestions, replyCalls]);
   const boundCheckoutId =
     currentConversation?.checkout_id && currentConversation.checkout_id !== 'primary'
       ? currentConversation.checkout_id
@@ -2465,6 +2566,9 @@ export function ConversationDetail({
       ),
   );
   const overviewActive = active || swarmWorking;
+  const planLive = conversationPlanLive(
+    active, conversationSwarm.swarm, swarmStatusSnapshot.data, currentConversation?.swarm_activity,
+  );
   const swarmChangesStamp = swarmHostId
     ? `${swarmHostId}:${swarmHostStatus ?? ''}:${swarmTick}:${swarmStatusSnapshot.data?.swarm.board_head_seq ?? 0}:${swarmWorking ? 1 : 0}`
     : '';
@@ -2940,10 +3044,29 @@ export function ConversationDetail({
     />
   );
   const callList = calls.data?.calls ?? [];
-  const audience = audienceMembers(calls.data?.seats ?? [], callList, availableProfiles, readCalls, openCall?.seatId);
+  const callAttention = {
+    questionCallIds: pendingQuestionCallIds,
+    approvalCallIds: pendingApprovalCallIds,
+  };
+  const audience = audienceMembers(calls.data?.seats ?? [], callList, availableProfiles, readCalls, openCall?.seatId, callAttention);
   const openSeat = openCall ? calls.data?.seats.find((seat) => seat.id === openCall.seatId) : undefined;
-  const panelMember = openSeat ? audienceMember(openSeat, callList, availableProfiles, readCalls) : null;
+  const panelMember = openSeat ? audienceMember(openSeat, callList, availableProfiles, readCalls, callAttention) : null;
   const panelCalls = panelMember ? callList.filter((run) => run.seat_id === panelMember.seat.id) : [];
+  const panelCallIds = new Set(panelCalls.map((run) => run.id));
+  const panelQuestions = panelMember
+    ? callQuestions.filter(
+        (record) =>
+          (record.call_id && panelCallIds.has(record.call_id)) ||
+          record.conversation_id === panelMember.seat.sidecar_conversation_id,
+      )
+    : [];
+  const panelApprovals = panelMember
+    ? callExternalApprovals.filter(
+        (record) =>
+          (record.call_id && panelCallIds.has(record.call_id)) ||
+          record.conversation_id === panelMember.seat.sidecar_conversation_id,
+      )
+    : [];
   const panelLast = panelCalls.at(-1);
   const callProfile = (seat: AudienceMember['seat']) =>
     availableProfiles.find((item) => item.id === seat.agent_profile_id && !item.archived_at);
@@ -2985,10 +3108,18 @@ export function ConversationDetail({
       showCallPanel(null);
       return;
     }
+    const waitingCall = callList.find(
+      (run) =>
+        run.seat_id === member.seat.id &&
+        (pendingQuestionCallIds.has(run.id) ||
+          pendingApprovalCallIds.has(run.id) ||
+          run.session?.runtime?.waiting_for_input ||
+          run.session?.runtime?.waiting_for_approval),
+    );
     const unread = readCalls
       ? callList.find((run) => run.seat_id === member.seat.id && hasCallResult(run) && !readCalls.has(run.id))
       : undefined;
-    showCallPanel(member.seat.id, (unread ?? member.activeCall)?.id);
+    showCallPanel(member.seat.id, (waitingCall ?? unread ?? member.activeCall)?.id);
   };
   const dismissFromAudience = (member: AudienceMember) => {
     if (openCall?.seatId === member.seat.id) showCallPanel(null);
@@ -3552,13 +3683,30 @@ export function ConversationDetail({
       footer: tr('Shift + 右键：浏览器菜单', 'Shift + right-click: browser menu'),
     });
   };
-  const dockedPlanSessionId =
-    active &&
-    latestVisibleTurn &&
-    ACTIVE.has(latestVisibleTurn.status) &&
-    latestVisibleTurn.session
-      ? latestVisibleTurn.session.id
-      : null;
+  // A report may arrive while the dispatch plan is still running. Never
+  // revive a historical plan from an unrelated turn or another Swarm.
+  const dockedPlanTurn = (() => {
+    if (!planLive || editing || !latestVisibleTurn) return null;
+    if (active) return ACTIVE.has(latestVisibleTurn.status) ? latestVisibleTurn : null;
+    const swarmId = swarmHostId ?? c.swarm_activity?.swarm_id;
+    if (!swarmId) return null;
+    for (let i = visibleTurns.length - 1; i >= 0; i--) {
+      const turn = visibleTurns[i]!;
+      const meta = turnSwarmMeta(turn);
+      if (!meta || meta.swarm_id !== swarmId) break;
+      if (
+        turn.session &&
+        (turn.assistant_output?.plan ||
+          getCachedPlan(turn.session.id) ||
+          (dockedPlan?.sessionId === turn.session.id && dockedPlan.plan))
+      ) {
+        return turn;
+      }
+      if (meta.phase === 'dispatch') break;
+    }
+    return null;
+  })();
+  const dockedPlanSessionId = dockedPlanTurn?.session?.id ?? null;
   const showPendingSend =
     !!pendingSend &&
     pendingSend.conversationId === c.id &&
@@ -3598,6 +3746,8 @@ export function ConversationDetail({
           call={call}
           unread={!!readCalls && hasCallResult(call) && !readCalls.has(call.id)}
           busy={!!callAction.busy || action.busy === 'send'}
+          pendingQuestion={pendingQuestionByCallId.get(call.id) ?? null}
+          pendingApproval={pendingApprovalCallIds.has(call.id)}
           onOpen={(item) => showCallPanel(item.seat_id, item.id)}
           onStop={stopCall}
         />
@@ -3730,8 +3880,8 @@ export function ConversationDetail({
             busy={!!callAction.busy || !!followAction.busy || action.busy === 'send'}
             unavailable={callProfile(panelMember.seat) ? undefined : tr('该 Agent 档案不可用', 'This agent profile is unavailable')}
             settings={panelLast
-              ? [callSettingsLabel(panelLast) || tr('默认模型', 'Default model'),
-                permissionText(panelLast.permission_mode as CallSeatDraft['permissionMode'])].join(' · ')
+              ? [callSettingsLabel(panelLast) || callProfile(panelMember.seat)?.model,
+                permissionText(panelLast.permission_mode as CallSeatDraft['permissionMode'])].filter(Boolean).join(' · ')
               : ''}
             draftKey={conversationId + ':' + panelMember.seat.id}
             followError={followAction.error}
@@ -3756,6 +3906,18 @@ export function ConversationDetail({
             onContinue={() => void continueInMainChat()}
             onFollowUp={(text) => followUpCall(panelMember, text)}
             onConfigure={() => inviteFromAudience(panelMember)}
+            questions={panelQuestions}
+            approvals={panelApprovals}
+            refreshKey={managementTick}
+            onQuestionChanged={() => {
+              questions.changed();
+              calls.reload(true);
+            }}
+            onApprovalChanged={() => {
+              externalApprovals.changed();
+              calls.reload(true);
+            }}
+            onCallsReload={() => calls.reload(true)}
           />
         </aside>
       ) : null}
@@ -3778,7 +3940,7 @@ export function ConversationDetail({
 
   const splitHeaderActions = isSplit ? (
     <>
-      {!isFocused && active ? (
+      {!isFocused && (active || swarmWorking) ? (
         <button
           type="button"
           className="split-pane-action-btn split-pane-stop-btn"
@@ -3894,7 +4056,7 @@ export function ConversationDetail({
           name={agentName}
           model={c.runtime_options.model}
           state={stripPresence}
-          waitingForUser={questions.records.some((question) => question.status === 'pending')}
+          waitingForUser={mainQuestions.some((question) => question.status === 'pending')}
           idleSince={
             !active && (!stripMirrorsSwarm || ('calmStandby' in observedActivity && observedActivity.calmStandby))
               ? (latestTurn?.timing?.response_completed_at ?? latestTurn?.updated_at ?? c.updated_at ?? null)
@@ -4016,6 +4178,7 @@ export function ConversationDetail({
                       {renderCallBatches(placedCalls.after.get(turn.id))}
                     </Fragment>
                   );
+                const stopNotice = extensionStopNotice(turn, project.id);
                 const running = ACTIVE.has(turn.status);
                 const queued = turn.session?.scheduling?.state === 'queued';
                 const queueLabel = queueWaitLabel(
@@ -4200,6 +4363,7 @@ export function ConversationDetail({
                     <ChatMessage
                       role="assistant"
                       imageScopeKey={turn.id}
+                      interruptionExplained={!!stopNotice}
                       text={
                         turn.goal
                           ? goalReplyText(turn.assistant_text, turn.goal.report_tag, running)
@@ -4278,7 +4442,7 @@ export function ConversationDetail({
                           currentConversationId={c.id}
                         />
                       ) : null}
-                      {turn.error && turn.status === 'failed' && isUsageLimitTurnError(turn.error) ? (
+                      {stopNotice ?? (turn.error && turn.status === 'failed' && isUsageLimitTurnError(turn.error) ? (
                         <UsageLimitTurnNotice
                           error={turn.error}
                           provider={
@@ -4299,7 +4463,7 @@ export function ConversationDetail({
                             </Button>
                           ) : undefined}
                         />
-                      ) : null}
+                      ) : null)}
                       {turn.output_truncated && !turn.assistant_output?.truncated ? (
                         <Notice title={tr('回复内容已截断', 'Reply content truncated')} />
                       ) : null}
@@ -4357,6 +4521,60 @@ export function ConversationDetail({
                         return batch ? renderCallBatches([batch]) : null;
                       }}
                       onQuestionChanged={questions.changed}
+                      onAsyncQuestionReply={
+                        project.open &&
+                        !c.deleted &&
+                        !c.archived &&
+                        !unavailable &&
+                        !editing &&
+                        index === visibleTurns.length - 1 &&
+                        (running || (!active && (!needsNewContext || newContext)))
+                          ? async (replyText, replyMode) => {
+                              if (replyMode === 'steer') {
+                                const scope = messageScope;
+                                const id = newId('interjection');
+                                pendingInterjection.current = { id, text: replyText, attachmentIds: [], scope };
+                                const sent = await interjectionAction.run('interject', async () => {
+                                  try {
+                                    return await mutate(
+                                      'conversations.interject',
+                                      {
+                                        conversation_id: c.id,
+                                        id,
+                                        expected_revision: c.revision,
+                                        text: replyText,
+                                        idempotency_key: newId('interjection-intent'),
+                                        mode: 'steer',
+                                        interrupt_if_unsteerable: false,
+                                      },
+                                      tr('插话回复', 'Steer reply'),
+                                      { project_id: project.id },
+                                    );
+                                  } catch (error) {
+                                    if (messageScopeRef.current !== scope) return undefined;
+                                    throw error;
+                                  }
+                                });
+                                if (receiptScopeRef.current !== receiptScope) return false;
+                                if (
+                                  messageScopeRef.current !== scope &&
+                                  (c.branch_id ||
+                                    !sent?.branch_id ||
+                                    messageScopeRef.current !== conversationId + ':' + sent.branch_id + ':' + messageEpoch)
+                                )
+                                  return false;
+                                refresh();
+                                if (!sent) return false;
+                                rememberInterjection(sent);
+                                if (sent.status === 'rejected') return false;
+                                pendingInterjection.current = null;
+                                stayAtBottom.current = true;
+                                return true;
+                              }
+                              return await sendNewMainTurn(replyText, []);
+                            }
+                          : undefined
+                      }
                     />
                     {renderCallBatches(unplacedReplyCalls)}
                     {renderInterjections(
@@ -4503,8 +4721,8 @@ export function ConversationDetail({
               tailOrphanInterjections(settledTranscriptInterjections, tailOrphanWindow),
             )}
             {renderCallBatches(tailOrphanCallBatches(placedCalls.orphans, tailOrphanWindow))}
-            <UserQuestionEntries records={questions.records.filter(question => question.status === 'pending' && !turns.some(turn => turn.id === question.session_id))} onChanged={questions.changed} />
-            <ExternalWriteApprovalEntries projectId={project.id} records={externalApprovals.records} onChanged={externalApprovals.changed} />
+            <UserQuestionEntries records={mainQuestions.filter(question => question.status === 'pending' && !turns.some(turn => turn.id === question.session_id))} onChanged={questions.changed} />
+            <ExternalWriteApprovalEntries projectId={project.id} records={mainExternalApprovals} onChanged={externalApprovals.changed} />
             <ErrorNote error={questions.error} onRetry={questions.reload} />
           </div>
         </div>
@@ -4561,11 +4779,11 @@ export function ConversationDetail({
             const resolvedPlan =
               dockedPlan?.sessionId === dockedPlanSessionId
                 ? dockedPlan.plan
-                : (latestVisibleTurn?.assistant_output?.plan ?? cached ?? null);
+                : (dockedPlanTurn?.assistant_output?.plan ?? cached ?? null);
             if (!resolvedPlan) return null;
             return (
               <div className="chat-plan-dock">
-                <PlanCard key={dockedPlanSessionId} plan={resolvedPlan} live docked />
+                <PlanCard key={dockedPlanSessionId} plan={resolvedPlan} live={planLive} docked />
               </div>
             );
           })()}
@@ -4867,11 +5085,22 @@ export function ConversationDetail({
                   {c.background_resume_state?.state === 'waiting' && (
                     <Notice
                       tone="wait"
-                      title={tr('等待后台命令完成', 'Waiting for background commands')}
-                      detail={tr(
-                        '完成后会自动接着处理，无需再次发送“继续”。',
-                        'Processing resumes automatically when they finish.',
-                      )}
+                      title={
+                        active
+                          ? tr('后台命令仍在运行', 'Background commands still running')
+                          : tr('等待后台命令完成', 'Waiting for background commands')
+                      }
+                      detail={
+                        active
+                          ? tr(
+                              '当前回复结束后会继续等待，完成后自动接着处理。',
+                              'Will keep waiting after this reply and resume automatically when they finish.',
+                            )
+                          : tr(
+                              '完成后会自动接着处理，无需再次发送“继续”。',
+                              'Processing resumes automatically when they finish.',
+                            )
+                      }
                     />
                   )}
                   {c.background_resume_state?.state === 'preparing' && (
@@ -5231,6 +5460,7 @@ export function ConversationDetail({
                       : tr('描述任务或提出问题…', 'Describe a task or ask a question…')
                 }
                 active={active}
+                canStop={active || swarmWorking}
                 allowWhileActive
                 activeSendBehavior="queue"
                 onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}

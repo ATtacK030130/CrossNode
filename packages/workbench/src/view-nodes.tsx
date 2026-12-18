@@ -45,6 +45,12 @@ export function NodesView() {
   const unfinished = useStore(activeOnboarding);
   const guidedReady = guided.flag === true;
   const shareReady = shareFeature.flag === true;
+  useEffect(() => {
+    if (route.item === 'add-ssh') {
+      setEditing('new');
+      go({view:'nodes'});
+    }
+  },[route.item,go]);
   const previewRoute = route.item === 'onboarding-preview';
   useEffect(() => {
     if (previewRoute) setWizard('preview');

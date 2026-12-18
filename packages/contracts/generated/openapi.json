@@ -263,6 +263,27 @@
               "schema": {
                 "oneOf": [
                   {
+                    "$ref": "#/components/schemas/mobile.status"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.configure"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.enable"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.disable"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.pair.create"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.devices.list"
+                  },
+                  {
+                    "$ref": "#/components/schemas/mobile.devices.revoke"
+                  },
+                  {
                     "$ref": "#/components/schemas/dashboard.get"
                   },
                   {
@@ -417,6 +438,12 @@
                   },
                   {
                     "$ref": "#/components/schemas/conversations.mark_read"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.pin"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.list_pinned"
                   },
                   {
                     "$ref": "#/components/schemas/conversations.changes_summary"
@@ -905,6 +932,21 @@
                     "$ref": "#/components/schemas/agent_profiles.account"
                   },
                   {
+                    "$ref": "#/components/schemas/agent_updates.inventory"
+                  },
+                  {
+                    "$ref": "#/components/schemas/agent_updates.check"
+                  },
+                  {
+                    "$ref": "#/components/schemas/agent_updates.start"
+                  },
+                  {
+                    "$ref": "#/components/schemas/agent_updates.get"
+                  },
+                  {
+                    "$ref": "#/components/schemas/agent_updates.cancel"
+                  },
+                  {
                     "$ref": "#/components/schemas/system.capabilities"
                   },
                   {
@@ -1320,6 +1362,12 @@
                   },
                   {
                     "$ref": "#/components/schemas/memory.promote_swarm_decisions"
+                  },
+                  {
+                    "$ref": "#/components/schemas/background_tasks.list"
+                  },
+                  {
+                    "$ref": "#/components/schemas/background_tasks.stop"
                   }
                 ]
               }
@@ -1458,6 +1506,258 @@
   },
   "components": {
     "schemas": {
+      "mobile.status": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.status"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.configure": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.configure"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "relay_http",
+                  "relay_https",
+                  "relay_reverse_proxy",
+                  "local_only"
+                ]
+              },
+              "node_id": {
+                "type": "string"
+              },
+              "listen_port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "prefix": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]+$"
+              },
+              "tls_cert_path": {
+                "type": "string"
+              },
+              "tls_key_path": {
+                "type": "string"
+              },
+              "public_host": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.enable": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.enable"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.disable": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.disable"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.pair.create": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.pair.create"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "name": {
+                "default": "",
+                "type": "string"
+              },
+              "scope": {
+                "default": "operate",
+                "type": "string",
+                "enum": [
+                  "operate",
+                  "read_only"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "scope"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.devices.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.devices.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "mobile.devices.revoke": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "mobile.devices.revoke"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
       "dashboard.get": {
         "type": "object",
         "required": [
@@ -1773,7 +2073,8 @@
                   "antigravity",
                   "minimax",
                   "zcode",
-                  "grok"
+                  "grok",
+                  "pi"
                 ]
               },
               "model": {
@@ -4423,7 +4724,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -5338,7 +5640,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -5790,6 +6093,79 @@
           }
         }
       },
+      "conversations.pin": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.pin"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "pinned"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.list_pinned": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.list_pinned"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
       "conversations.changes_summary": {
         "type": "object",
         "required": [
@@ -6234,7 +6610,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -7021,7 +7398,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -7484,7 +7862,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -8026,7 +8405,8 @@
                             "antigravity",
                             "minimax",
                             "zcode",
-                            "grok"
+                            "grok",
+                            "pi"
                           ]
                         },
                         "permission_mode": {
@@ -8918,7 +9298,8 @@
                         "dsh",
                         "minimax",
                         "zcode",
-                        "grok"
+                        "grok",
+                        "pi"
                       ]
                     },
                     "node_id": {
@@ -9090,7 +9471,8 @@
                         "dsh",
                         "minimax",
                         "zcode",
-                        "grok"
+                        "grok",
+                        "pi"
                       ]
                     },
                     "node_id": {
@@ -9673,6 +10055,10 @@
               "target_name": {
                 "type": "string",
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "expected_session_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               },
               "reason": {
                 "default": "Cancelled by owner.",
@@ -10959,6 +11345,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1024
+                  },
+                  "remote_pi": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
                   }
                 },
                 "required": [
@@ -11231,6 +11622,11 @@
                         "maxLength": 1024
                       },
                       "remote_grok": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      "remote_pi": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 1024
@@ -11895,7 +12291,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       }
                     },
@@ -11929,7 +12326,7 @@
                 ]
               },
               "providers": {
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -11940,7 +12337,8 @@
                     "antigravity",
                     "minimax",
                     "zcode",
-                    "grok"
+                    "grok",
+                    "pi"
                   ]
                 }
               }
@@ -12154,10 +12552,11 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ],
                         "minItems": 1,
-                        "maxItems": 7,
+                        "maxItems": 8,
                         "type": "array",
                         "items": {
                           "type": "string",
@@ -12168,7 +12567,8 @@
                             "antigravity",
                             "minimax",
                             "zcode",
-                            "grok"
+                            "grok",
+                            "pi"
                           ]
                         }
                       },
@@ -12539,10 +12939,11 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ],
                             "minItems": 1,
-                            "maxItems": 7,
+                            "maxItems": 8,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -12553,7 +12954,8 @@
                                 "antigravity",
                                 "minimax",
                                 "zcode",
-                                "grok"
+                                "grok",
+                                "pi"
                               ]
                             }
                           },
@@ -12905,7 +13307,8 @@
                   "antigravity",
                   "minimax",
                   "zcode",
-                  "grok"
+                  "grok",
+                  "pi"
                 ]
               },
               "extension_ids": {
@@ -13041,7 +13444,7 @@
                   },
                   "providers": {
                     "default": [],
-                    "maxItems": 7,
+                    "maxItems": 8,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -13052,7 +13455,8 @@
                         "antigravity",
                         "minimax",
                         "zcode",
-                        "grok"
+                        "grok",
+                        "pi"
                       ]
                     }
                   }
@@ -13201,7 +13605,7 @@
                   },
                   "providers": {
                     "default": [],
-                    "maxItems": 7,
+                    "maxItems": 8,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -13212,7 +13616,8 @@
                         "antigravity",
                         "minimax",
                         "zcode",
-                        "grok"
+                        "grok",
+                        "pi"
                       ]
                     }
                   },
@@ -13262,7 +13667,7 @@
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               },
               "providers": {
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -13273,7 +13678,8 @@
                     "antigravity",
                     "minimax",
                     "zcode",
-                    "grok"
+                    "grok",
+                    "pi"
                   ]
                 }
               }
@@ -13566,7 +13972,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       }
                     },
@@ -13807,7 +14214,8 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ]
                           }
                         },
@@ -14526,6 +14934,7 @@
                           "minimax",
                           "zcode",
                           "grok",
+                          "pi",
                           "default"
                         ]
                       },
@@ -15334,7 +15743,8 @@
                   "antigravity",
                   "minimax",
                   "zcode",
-                  "grok"
+                  "grok",
+                  "pi"
                 ]
               },
               "executable": {
@@ -15541,6 +15951,31 @@
                     "properties": {
                       "kind": {
                         "type": "string",
+                        "const": "pi"
+                      },
+                      "agent_dir": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                      },
+                      "session_dir": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
                         "const": "dsh"
                       },
                       "provider_file": {
@@ -15676,7 +16111,7 @@
             "properties": {
               "providers": {
                 "minItems": 1,
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -15687,7 +16122,8 @@
                     "antigravity",
                     "minimax",
                     "zcode",
-                    "grok"
+                    "grok",
+                    "pi"
                   ]
                 }
               },
@@ -15745,7 +16181,7 @@
             "properties": {
               "providers": {
                 "minItems": 1,
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -15756,7 +16192,8 @@
                     "antigravity",
                     "minimax",
                     "zcode",
-                    "grok"
+                    "grok",
+                    "pi"
                   ]
                 }
               },
@@ -15910,7 +16347,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -16101,6 +16539,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -16271,7 +16734,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -16462,6 +16926,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -16622,7 +17111,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -16813,6 +17303,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -16978,7 +17493,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -17169,6 +17685,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -17406,7 +17947,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -17597,6 +18139,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -17814,7 +18381,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -18005,6 +18573,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -18571,7 +19164,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "executable": {
@@ -18762,6 +19356,31 @@
                             "const": "grok"
                           },
                           "grok_home": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pi"
+                          },
+                          "agent_dir": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                          },
+                          "session_dir": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
@@ -19141,6 +19760,208 @@
               },
               "refresh": {
                 "type": "boolean"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "agent_updates.inventory": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "agent_updates.inventory"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "node_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "agent_updates.check": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "agent_updates.check"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "installation_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "node_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "force": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "force"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "agent_updates.start": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "agent_updates.start"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "installation_keys": {
+                "minItems": 1,
+                "maxItems": 32,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "skip_busy": {
+                "default": true,
+                "type": "boolean"
+              },
+              "reinstall": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "installation_keys",
+              "skip_busy",
+              "reinstall"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "agent_updates.get": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "agent_updates.get"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "agent_updates.cancel": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "agent_updates.cancel"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
               }
             },
             "required": [
@@ -22505,6 +23326,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 1024
+              },
+              "remote_pi": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
               }
             },
             "required": [
@@ -22619,6 +23445,11 @@
                 "maxLength": 1024
               },
               "remote_grok": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "remote_pi": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 1024
@@ -23198,7 +24029,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -23302,7 +24134,8 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ]
                           },
                           "permission_mode": {
@@ -23415,7 +24248,8 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ]
                           },
                           "permission_mode": {
@@ -23815,7 +24649,8 @@
                       "antigravity",
                       "minimax",
                       "zcode",
-                      "grok"
+                      "grok",
+                      "pi"
                     ]
                   },
                   "prompt": {
@@ -23845,7 +24680,8 @@
                           "antigravity",
                           "minimax",
                           "zcode",
-                          "grok"
+                          "grok",
+                          "pi"
                         ]
                       },
                       "permission_mode": {
@@ -23949,7 +24785,8 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ]
                           },
                           "permission_mode": {
@@ -24062,7 +24899,8 @@
                               "antigravity",
                               "minimax",
                               "zcode",
-                              "grok"
+                              "grok",
+                              "pi"
                             ]
                           },
                           "permission_mode": {
@@ -25502,10 +26340,15 @@
               "conversation_id": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "include_calls": {
+                "default": false,
+                "type": "boolean"
               }
             },
             "required": [
-              "project_id"
+              "project_id",
+              "include_calls"
             ],
             "additionalProperties": false
           }
@@ -25550,11 +26393,16 @@
               "include_resolved": {
                 "default": false,
                 "type": "boolean"
+              },
+              "include_calls": {
+                "default": false,
+                "type": "boolean"
               }
             },
             "required": [
               "project_id",
-              "include_resolved"
+              "include_resolved",
+              "include_calls"
             ],
             "additionalProperties": false
           }
@@ -27932,10 +28780,113 @@
             "additionalProperties": false
           }
         }
+      },
+      "background_tasks.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "background_tasks.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "background_tasks.stop": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "background_tasks.stop"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "task_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "action": {
+                "default": "stop",
+                "type": "string",
+                "enum": [
+                  "stop"
+                ]
+              },
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "expected_session_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "attempt_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "attempt_seq": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "task_id",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        }
       }
     }
   },
   "x-crossnode-procedures": [
+    "mobile.status",
+    "mobile.configure",
+    "mobile.enable",
+    "mobile.disable",
+    "mobile.pair.create",
+    "mobile.devices.list",
+    "mobile.devices.revoke",
     "dashboard.get",
     "dashboard.quota.refresh",
     "dashboard.profile_quota",
@@ -27988,6 +28939,8 @@
     "conversations.get",
     "conversations.prepare",
     "conversations.mark_read",
+    "conversations.pin",
+    "conversations.list_pinned",
     "conversations.changes_summary",
     "conversations.changes_detail",
     "conversations.edit_preview",
@@ -28150,6 +29103,11 @@
     "agent_profiles.probe",
     "agent_profiles.diagnose",
     "agent_profiles.account",
+    "agent_updates.inventory",
+    "agent_updates.check",
+    "agent_updates.start",
+    "agent_updates.get",
+    "agent_updates.cancel",
     "system.capabilities",
     "projections.thread_shells",
     "projections.unread_summary",
@@ -28288,6 +29246,8 @@
     "memory.restore",
     "memory.revert",
     "memory.delete",
-    "memory.promote_swarm_decisions"
+    "memory.promote_swarm_decisions",
+    "background_tasks.list",
+    "background_tasks.stop"
   ]
 }

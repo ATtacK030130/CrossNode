@@ -32,6 +32,7 @@ const entries = [
   ],
   ['packages/agent-host/src/runtime-recovery-runner.ts', 'crossnode-runtime-recovery.mjs'],
   ['packages/coordinator/src/agent-discovery-runner.ts', 'crossnode-agent-discovery.mjs'],
+  ['packages/coordinator/src/agent-update-runner.ts', 'crossnode-agent-update.mjs'],
   ['packages/agent-host/src/node-telemetry-runner.ts', 'crossnode-node-telemetry.mjs'],
 ] as const;
 const artifacts = [];

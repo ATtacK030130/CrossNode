@@ -612,10 +612,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
   let configuring = false;
   let closing: Promise<void> | undefined;
   let sessionId: string | undefined;
-  let currentMode: 'plan' | 'build' | 'edit' | 'yolo' = mapZcodeSessionMode(
-    options.initialMode,
-    options.nativeControls?.permission_mode,
-  );
+  let currentMode: string | undefined;
   let currentSubagentPolicy = options.subagentPolicy;
   let observedSessionTitle: string | null = null;
   let stderrTail = '';
@@ -631,6 +628,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
     kind: 'prompt' | 'compact';
     cancelling: boolean;
     nativeInputId: string;
+    promptSha256?: string;
     sendRequestId?: number;
     blockedTools: string[];
     toolNames: Map<string, string>;
@@ -648,15 +646,17 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
   >();
   const activeInteractionCancels = new Map<string | number, () => void>();
 
-  const currentModelId = (): string | undefined => {
+  const reportedSessionModelId = (): string | undefined => {
     const settings = record(nativeSession.settings) ? nativeSession.settings : {};
     const modelState = record(settings.model) ? settings.model : {};
     const cur = record(modelState.current) ? modelState.current : undefined;
     if (cur && typeof cur.providerId === 'string' && typeof cur.modelId === 'string') {
       return formatZcodeModelId(cur.providerId, cur.modelId);
     }
-    return options.model;
+    return undefined;
   };
+
+  const currentModelId = (): string | undefined => reportedSessionModelId() ?? options.model;
 
   const defaultProviderId = (): string => {
     const settings = record(nativeSession.settings) ? nativeSession.settings : {};
@@ -710,8 +710,8 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
     if (record(snapshot.settings)) {
       nativeSession.settings = snapshot.settings;
       if (record(snapshot.settings.mode) && typeof snapshot.settings.mode.current === 'string') {
-        const m = snapshot.settings.mode.current;
-        if (m === 'plan' || m === 'build' || m === 'edit' || m === 'yolo') {
+        const m = snapshot.settings.mode.current.trim();
+        if (m) {
           currentMode = m;
         }
       }
@@ -777,8 +777,8 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
       throw makeError('RUNTIME_TRANSPORT_LOST', 'ZCode transport is closed.');
     }
     const serialized = JSON.stringify(frame) + '\n';
-    onWrite?.();
     child.stdin.write(serialized);
+    onWrite?.();
   };
 
   const request = (
@@ -1372,8 +1372,10 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
       const stopReason =
         status === 'completed' ? 'end_turn' : status === 'cancelled' ? 'cancelled' : 'error';
 
-      if (status === 'completed') dashboard?.finishTurn(payload);
-      else dashboard?.abortTurn(payload);
+      if (status === 'completed') {
+        if (turn.kind === 'compact') dashboard?.onCompacted();
+        dashboard?.finishTurn(payload);
+      } else dashboard?.abortTurn(payload);
 
       const reusable = !poisoned && !closed;
       const usage = record(payload.usage) ? payload.usage : undefined;
@@ -1452,8 +1454,22 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
       if (value.method === 'session/event') {
         const eventObj = record(params.event) ? params.event : params;
         handleSessionEvent(eventObj);
-      } else if (value.method === 'state/updated' && record(params.patch)) {
-        updateNativeSessionFromSnapshot(params.patch);
+      } else if (
+        (value.method === 'state/updated' || value.method === 'state.updated') &&
+        record(params.patch) &&
+        (params.sessionId === undefined || params.sessionId === sessionId)
+      ) {
+        const patch = params.patch;
+        if (record(patch.session) || record(patch.settings)) {
+          updateNativeSessionFromSnapshot(patch);
+        } else if (
+          record(patch.mode) ||
+          record(patch.model) ||
+          record(patch.permission) ||
+          record(patch.thoughtLevel)
+        ) {
+          updateNativeSessionFromSnapshot({ settings: patch });
+        }
       }
       return;
     }
@@ -1477,15 +1493,41 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
         }),
       );
     } else {
-      // Correlate both the RPC and the echoed input, before processing the
-      // next notification in the same stdout chunk. The write itself is only
-      // a submission attempt and an empty reply carries no acceptance proof.
-      const turn=active;
-      if (turn && turn.kind==='prompt' && !turn.settled && !turn.cancelling &&
-          turn.sendRequestId===value.id && record(value.result) && value.result.accepted===true &&
-          value.result.inputId===turn.nativeInputId &&
-          (value.result.sessionId===undefined || value.result.sessionId===sessionId)) {
-        lifecycle('turn_accepted',{nativeInputId:turn.nativeInputId});
+      // Correlate the pending session/send RPC with ZCode's acceptance reply before
+      // processing subsequent notifications in the same stdout chunk. Real ZCode
+      // 0.18.4 `zcodeSessionSendResultSchema` returns `{ sessionId, accepted: true,
+      // stateRevision }` without echoing `inputId`, while legacy/test servers may echo
+      // `inputId`. Require at least one identity to match and all provided identities
+      // to agree so a bare `{ accepted: true }` never produces a durable anchor.
+      const turn = active;
+      const resultObj = record(value.result) ? value.result : undefined;
+      const hasInputId = resultObj !== undefined && resultObj.inputId !== undefined;
+      const hasSessionId = resultObj !== undefined && resultObj.sessionId !== undefined;
+      const inputIdMatches = !hasInputId || resultObj.inputId === turn?.nativeInputId;
+      const sessionIdMatches = !hasSessionId || resultObj.sessionId === sessionId;
+      if (
+        turn &&
+        turn.kind === 'prompt' &&
+        !turn.settled &&
+        !turn.cancelling &&
+        turn.sendRequestId === value.id &&
+        resultObj?.accepted === true &&
+        (hasInputId || hasSessionId) &&
+        inputIdMatches &&
+        sessionIdMatches
+      ) {
+        lifecycle('turn_accepted', { nativeInputId: turn.nativeInputId });
+        if (turn.promptSha256 && sessionId) {
+          emit({
+            method: 'crossnode/promptAnchor',
+            params: {
+              provider: 'zcode',
+              native_session_id: sessionId,
+              message_id: turn.nativeInputId,
+              prompt_sha256: turn.promptSha256,
+            },
+          });
+        }
       }
       entry.resolve(value.result);
     }
@@ -1668,7 +1710,10 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
       bridgePrefixes=buildBridgePrefixes(mcpServers);
       currentSubagentPolicy=options.subagentPolicy;
       const emitDashboard=options.dashboard ?? options.onDashboard;
-      if (emitDashboard) dashboard=new ZcodeDashboardCollector(emitDashboard,currentModelId);
+      if (emitDashboard) {
+        dashboard=new ZcodeDashboardCollector(emitDashboard,currentModelId);
+        dashboard.setDataBaseDir(zcodeDataBaseDir(baseEnv, options.nativeConfig?.data_dir));
+      }
       activated=true;
       const accountOverlay = buildZcodeAccountConfigOverlay(cachedCreds, builtinConfig);
       if (accountOverlay) {
@@ -1682,13 +1727,13 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
 
       const initialPermission = options.nativeControls?.permission_mode ?? 'default';
       const initialSessionMode = mapZcodeSessionMode(options.initialMode, initialPermission);
-      const initialModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
       const initialThoughtLevel = normalizeZcodeReasoningLevel(options.reasoningEffort);
       const initialToolDenylist = computeToolDenylist(initialPermission, options.disableTools, {
         subagentPolicy: currentSubagentPolicy,
         swarm: options.swarm,
       });
       const workspace = { workspacePath: options.cwd, workspaceKey: options.cwd };
+      currentMode = undefined;
 
       let snapshot: unknown;
       if (options.fork) {
@@ -1711,10 +1756,11 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
           ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
         });
       } else {
+        const createModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
         snapshot = await request('session/create', {
           workspace,
           mode: initialSessionMode,
-          ...(initialModelSelection ? { model: initialModelSelection } : {}),
+          ...(createModelSelection ? { model: createModelSelection } : {}),
           ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
           ...(initialToolDenylist ? { toolDenylist: initialToolDenylist } : {}),
@@ -1736,7 +1782,35 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
         includeSnapshot: false,
       });
 
-      currentMode = initialSessionMode;
+      if (options.resume || options.fork) {
+        if (currentMode !== initialSessionMode) {
+          const modeRes = await request('session/setMode', {
+            sessionId,
+            mode: initialSessionMode,
+          });
+          updateNativeSessionFromSnapshot(modeRes);
+          currentMode = initialSessionMode;
+        }
+        // Resolve bare model IDs after reading the restored snapshot so BYOK
+        // sessions keep their active provider unless an explicit provider/model is requested.
+        const resumedModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
+        if (resumedModelSelection) {
+          const desiredModelId = formatZcodeModelId(
+            resumedModelSelection.providerId,
+            resumedModelSelection.modelId,
+          );
+          if (reportedSessionModelId() !== desiredModelId) {
+            const modelRes = await request('session/setModel', {
+              sessionId,
+              model: resumedModelSelection,
+              persistAsWorkspaceLastUsed: false,
+            });
+            updateNativeSessionFromSnapshot(modelRes);
+          }
+        }
+      } else {
+        currentMode ??= initialSessionMode;
+      }
       dashboard?.setSession(sessionId);
       initializing = false;
       options.signal?.throwIfAborted();
@@ -1884,10 +1958,13 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
                 'ZCode image failed byte, hash, or transport validation.',
               );
             }
+            const ext = image.mime_type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
             attachments.push({
-              type: 'image',
-              mime: image.mime_type,
-              url: `data:${image.mime_type};base64,${image.image_base64}`,
+              kind: 'image',
+              filename: `image-${attachments.length + 1}.${ext}`,
+              mimeType: image.mime_type,
+              sizeBytes: bytes.length,
+              dataBase64: image.image_base64,
             });
           }
         }
@@ -1900,6 +1977,8 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
         });
         void done.catch(() => {});
 
+        const promptHash =
+          'sha256:' + createHash('sha256').update(input.prompt).digest('hex');
         const inputId = `zcode-prompt:${randomUUID()}`;
         const turn: Turn = {
           options: input,
@@ -1911,6 +1990,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
           kind: 'prompt',
           cancelling: false,
           nativeInputId: inputId,
+          promptSha256: promptHash,
           blockedTools: [],
           toolNames: new Map(),
           startedAt: Date.now(),
@@ -1933,13 +2013,12 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
 
         lifecycle('session_started');
         dashboard?.beginTurn(sessionId);
+        dashboard?.observeUserPrompt(input.prompt, input.images?.length);
 
         const toolDenylist = computeToolDenylist(selectedPermission, options.disableTools, {
           subagentPolicy: input.subagentPolicy ?? currentSubagentPolicy,
           swarm: options.swarm,
         });
-        const promptHash =
-          'sha256:' + createHash('sha256').update(input.prompt).digest('hex');
 
         try {
           await request(
@@ -1953,18 +2032,9 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
             },
             defaultRequestTimeoutMs,
             (requestId) => {
-              turn.sendRequestId=requestId;
+              turn.sendRequestId = requestId;
               input.onSubmissionStarted?.();
               lifecycle('turn_started', { nativeInputId: inputId });
-              emit({
-                method: 'crossnode/promptAnchor',
-                params: {
-                  provider: 'zcode',
-                  native_session_id: sessionId,
-                  message_id: inputId,
-                  prompt_sha256: promptHash,
-                },
-              });
             },
           );
           return await done;
@@ -2078,6 +2148,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
             if (compactState === 'accepted') {
               return await done;
             }
+            dashboard?.onCompacted();
             dashboard?.finishTurn(response);
             lifecycle('turn_finished', {
               status: 'completed',

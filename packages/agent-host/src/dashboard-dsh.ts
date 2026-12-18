@@ -4,6 +4,10 @@ import type {
   DashboardUpdate,
   DashboardUsageEntry,
 } from '../../contracts/src/dashboard.ts';
+import {
+  TurnMessageAccumulator,
+  estimateContextPayloadTokens,
+} from './context-breakdown-parsers.ts';
 import { SpeedSamples } from './dashboard-speed-samples.ts';
 
 const object = (value: unknown): value is Record<string, any> =>
@@ -124,6 +128,8 @@ export class DshDashboardCollector {
   private lastContextAt = 0;
   private speedPhase?: string;
   private samples = new SpeedSamples();
+  private messageAcc = new TurnMessageAccumulator();
+  private seenToolCallIds = new Set<string>();
   private turnUsage: DashboardUsageEntry[] = [];
   private usageSeq = 0;
   private emit: (update: DashboardUpdate) => void;
@@ -178,9 +184,111 @@ export class DshDashboardCollector {
       /* Metrics must never fail a model turn. */
     }
   }
+  private resetBreakdown() {
+    this.messageAcc.reset();
+    this.seenToolCallIds.clear();
+  }
+  private recordToolCall(id: unknown, payload: unknown) {
+    const callId = typeof id === 'string' && id ? id : undefined;
+    if (callId) {
+      if (this.seenToolCallIds.has(callId)) return;
+      this.seenToolCallIds.add(callId);
+    }
+    this.messageAcc.addToolCallPayload(payload);
+  }
+  private accumulateUserMessage(data: Record<string, any>) {
+    const raw =
+      data.content ??
+      data.text ??
+      (object(data.message) && data.message.content !== undefined
+        ? data.message.content
+        : data.message);
+    if (typeof raw === 'string') {
+      this.messageAcc.addUserText(raw);
+    } else if (raw !== undefined && raw !== null) {
+      const est = estimateContextPayloadTokens(raw);
+      this.messageAcc.addTokens('user_tokens', est.textTokens);
+      this.messageAcc.addTokens('attachment_tokens', est.attachmentTokens);
+    }
+    if (Array.isArray(data.attachments) && data.attachments.length > 0) {
+      this.messageAcc.addAttachmentCount(data.attachments.length);
+    }
+  }
+  private accumulateAssistantMessage(data: Record<string, any>) {
+    const content = data.content ?? (object(data.message) ? data.message.content : undefined);
+    if (typeof content === 'string') {
+      this.messageAcc.addAssistantText(content);
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (typeof block === 'string') {
+          this.messageAcc.addAssistantText(block);
+          continue;
+        }
+        if (!object(block)) continue;
+        const blockType = typeof block.type === 'string' ? block.type : '';
+        if (
+          blockType === 'tool-call' ||
+          blockType === 'tool_call' ||
+          blockType === 'tool_use' ||
+          blockType === 'toolCall' ||
+          blockType === 'function_call'
+        ) {
+          const callId = block.id ?? block.toolCallId ?? block.callId ?? block.tool_call_id;
+          this.recordToolCall(callId, {
+            name: block.name ?? block.toolName,
+            arguments: block.arguments ?? block.input ?? block.args,
+          });
+        } else if (blockType === 'reasoning' || blockType === 'thinking') {
+          const text =
+            typeof block.text === 'string'
+              ? block.text
+              : typeof block.thinking === 'string'
+                ? block.thinking
+                : typeof block.reasoning === 'string'
+                  ? block.reasoning
+                  : '';
+          if (text) this.messageAcc.addAssistantText(text);
+        } else if (typeof block.text === 'string') {
+          this.messageAcc.addAssistantText(block.text);
+        } else {
+          const est = estimateContextPayloadTokens(block);
+          this.messageAcc.addTokens('assistant_tokens', est.textTokens);
+          this.messageAcc.addTokens('attachment_tokens', est.attachmentTokens);
+        }
+      }
+    } else if (object(content)) {
+      const est = estimateContextPayloadTokens(content);
+      this.messageAcc.addTokens('assistant_tokens', est.textTokens);
+      this.messageAcc.addTokens('attachment_tokens', est.attachmentTokens);
+    } else if (typeof data.text === 'string') {
+      this.messageAcc.addAssistantText(data.text);
+    }
+    if (typeof data.reasoning === 'string') this.messageAcc.addAssistantText(data.reasoning);
+    if (typeof data.thinking === 'string') this.messageAcc.addAssistantText(data.thinking);
+    const toolCalls = Array.isArray(data.toolCalls)
+      ? data.toolCalls
+      : Array.isArray(data.tool_calls)
+        ? data.tool_calls
+        : object(data.message) && Array.isArray(data.message.toolCalls)
+          ? data.message.toolCalls
+          : object(data.message) && Array.isArray(data.message.tool_calls)
+            ? data.message.tool_calls
+            : undefined;
+    if (toolCalls) {
+      for (const tc of toolCalls) {
+        if (object(tc)) {
+          const callId = tc.id ?? tc.toolCallId ?? tc.callId ?? tc.tool_call_id;
+          this.recordToolCall(callId, tc.arguments ?? tc.input ?? tc.args ?? tc);
+        } else {
+          this.messageAcc.addToolCallPayload(tc);
+        }
+      }
+    }
+  }
   beginTurn(sessionId: string) {
     clearTimeout(this.contextTimer);
     this.pendingContext = undefined;
+    if (this.sessionId && this.sessionId !== sessionId) this.resetBreakdown();
     this.sessionId = sessionId;
     this.nativeTurn = undefined;
     this.output = 0;
@@ -206,9 +314,11 @@ export class DshDashboardCollector {
   observe(message: Record<string, any>) {
     if (this.closed || message.params?.sessionId !== this.sessionId) return;
     if (message.method === 'crossnode/dashboardContext') {
-      const context = dshContextSnapshot(message.params.context);
-      if (!context) return;
-      this.hasProjection = context.used_tokens !== null;
+      const snapshot = dshContextSnapshot(message.params.context);
+      if (!snapshot) return;
+      this.hasProjection = snapshot.used_tokens !== null;
+      const breakdown = snapshot.used_tokens !== null ? this.messageAcc.toBreakdown() : undefined;
+      const context = breakdown ? { ...snapshot, breakdown } : snapshot;
       this.publish({ context });
       return;
     }
@@ -224,6 +334,14 @@ export class DshDashboardCollector {
       this.nativeTurn = data.turn;
       return;
     }
+    if (event.type === 'user/message') {
+      this.accumulateUserMessage(data);
+      return;
+    }
+    if (event.type === 'tool/result') {
+      this.messageAcc.addToolResultPayload(data.output ?? data.result ?? data.content ?? data);
+      return;
+    }
     if (
       ['assistant/message', 'assistant/attempt', 'turn/end', 'step/start', 'tool/call'].includes(
         event.type,
@@ -231,6 +349,10 @@ export class DshDashboardCollector {
       (this.nativeTurn === undefined || data.turn !== this.nativeTurn)
     )
       return;
+    if (event.type === 'tool/call') {
+      const callId = data.id ?? data.toolCallId ?? data.callId ?? data.tool_call_id;
+      this.recordToolCall(callId, data.arguments ?? data.input ?? data.args ?? data);
+    }
     if (event.type === 'tool/call' || event.type === 'step/start') {
       this.publish({
         speed: {
@@ -250,6 +372,7 @@ export class DshDashboardCollector {
       this.window = positive(data.contextWindow) ? data.contextWindow : null;
       if (changed) {
         this.hasProjection = false;
+        this.resetBreakdown();
         this.publish({
           context: {
             used_tokens: null,
@@ -263,6 +386,7 @@ export class DshDashboardCollector {
     }
     if (event.type === 'compaction/start' || event.type === 'compaction/end') {
       this.hasProjection = false;
+      this.resetBreakdown();
       this.publish({
         context: {
           used_tokens: null,
@@ -274,6 +398,7 @@ export class DshDashboardCollector {
       });
     }
     if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
+      if (event.type === 'assistant/message') this.accumulateAssistantMessage(data);
       const reading = dshAttemptReading(event);
       if (reading) {
         this.output += reading.output;
@@ -296,6 +421,7 @@ export class DshDashboardCollector {
           : count(usage.totalTokens)
             ? usage.totalTokens
             : null;
+        const breakdown = used !== null ? this.messageAcc.toBreakdown() : undefined;
         this.publish({
           context: {
             used_tokens: used,
@@ -306,6 +432,7 @@ export class DshDashboardCollector {
                 : null,
             quality: used === null ? 'unavailable' : 'estimated',
             ...(used === null ? { reason: 'not_reported' } : {}),
+            ...(breakdown ? { breakdown } : {}),
           },
         });
       }

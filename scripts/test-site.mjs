@@ -51,6 +51,15 @@ async function layout(page) {
       const warnings = [...nodes]
         .filter((e) => e.scrollWidth > e.clientWidth + 1)
         .map((e) => e.className || e.tagName);
+      const recording = document.querySelector('#hero video');
+      const frame = recording.getBoundingClientRect();
+      const copy = document.querySelector('.node-intro').getBoundingClientRect();
+      if (!frame.width || frame.left < 0 || frame.right > innerWidth ||
+          (frame.top < copy.bottom && frame.left < copy.right)) warnings.push('recording overlap');
+      const lang = document.documentElement.lang === 'en' ? 'en' : 'zh';
+      if (!recording.src.endsWith(`crossnode-nodes-${lang}.mp4`) ||
+          !recording.poster.endsWith(`pulse-${lang}.webp`) || !recording.controls ||
+          !recording.paused || recording.error) warnings.push('reduced-motion recording');
       // Check all six transformed corners against both text and actions in
       // either composition, including the narrow title / fan / CTA layout.
       const cards = Array.from(document.querySelectorAll('.fan .print'));
@@ -315,27 +324,31 @@ async function checkScrollExperience() {
         return [el.style.transform, Math.round(r.x), center?.closest('.print')?.dataset.art];
       }),
     );
-  const arc = await page.evaluate(
-    () =>
-      document.querySelector('.hero').offsetHeight -
-      document.querySelector('.hero-stage').offsetHeight,
-  );
-  await jump(arc * 0.25);
+  await page.waitForFunction(() => document.querySelector('#hero video').currentTime > 0);
+  const { startY, arc } = await page.evaluate(() => {
+    const deck = document.querySelector('.hero');
+    const stage = deck.querySelector('.hero-stage');
+    return {
+      startY: Math.round(deck.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(stage).top)),
+      arc: deck.offsetHeight - stage.offsetHeight,
+    };
+  });
+  await jump(startY + arc * 0.25);
   const near = await fan();
-  await jump(arc);
+  await jump(startY + arc);
   const far = await fan();
   assert.equal(new Set(far.map((r) => r[2])).size, 6);
   assert.ok(far[0][1] < near[0][1] - 60);
-  await jump(arc * 0.25);
+  await jump(startY + arc * 0.25);
   assert.deepEqual(await fan(), near);
-  await jump(arc);
+  await jump(startY + arc);
   const card = page.locator('.print[data-art=claude]');
   await card.click();
   await page.waitForSelector('dialog [data-member=claude]');
   await page.keyboard.press('ArrowRight');
   await page.waitForSelector('dialog [data-member=codex]');
   await page.keyboard.press('Escape');
-  assert.equal(await pos(), arc);
+  assert.equal(await pos(), startY + arc);
   await align();
   await page.waitForFunction(
     () => document.querySelector('.desktop .member-portrait video')?.readyState >= 3,
@@ -658,9 +671,17 @@ try {
   assert.equal(await visitor.locator('html').getAttribute('lang'), 'en');
   assert.ok(await visitor.locator('#tour').evaluate((el) => el.getBoundingClientRect().top < 120));
   await visitor.locator('.lang').click();
+  assert.equal(visitor.url(), start + '?lang=zh#tour');
+  assert.equal(await visitor.locator('#hero video').getAttribute('src'), 'assets/crossnode-nodes-zh.mp4');
   await visitor.reload();
   await visitor.waitForSelector('#tour');
   assert.equal(await visitor.locator('html').getAttribute('lang'), 'zh-CN');
+  await visitor.locator('#hero video').evaluate(async (video) => {
+    await video.play();
+    await new Promise((resolve) => video.requestVideoFrameCallback(resolve));
+    video.pause();
+  });
+  assert.equal(await visitor.locator('#hero video').evaluate((video) => video.videoWidth), 1440);
   await visitor.close();
 
   const phone = await open(390, 844, true);

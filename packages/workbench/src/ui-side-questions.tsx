@@ -27,7 +27,7 @@ import {
   type ComposerSegment,
 } from './lib-quote.ts';
 import { toast, useEventCallback, useProjectTick } from './lib-store.ts';
-import { ChatMessage, CopyAction } from './ui-conversation.tsx';
+import { ChatMessage, CopyAction, extensionStopNotice } from './ui-conversation.tsx';
 import { Icon } from './ui-icons.tsx';
 import { InterleavedReply } from './ui-interleaved-reply.tsx';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
@@ -663,6 +663,7 @@ export function SideQuestionsPane({
               index === 0 && activePersisted.quoted_text && !turnHasQuote
                 ? formatQuotedMessage([{ text: activePersisted.quoted_text }], turn.text)
                 : turn.text;
+            const stopNotice = extensionStopNotice(turn, host.projectId);
             const output =
               turn.assistant_output?.version === 1 ? turn.assistant_output : undefined;
             return (
@@ -695,6 +696,7 @@ export function SideQuestionsPane({
                       hideHeader
                       text={turn.assistant_text}
                       assistantOutput={output}
+                      interruptionExplained={!!stopNotice}
                       streaming={streaming}
                       pending={streaming && !turn.assistant_text}
                       pendingLabel="Thinking on the side"
@@ -704,13 +706,13 @@ export function SideQuestionsPane({
                         ) : undefined
                       }
                     >
-                      {turn.error ? (
+                      {stopNotice ?? (turn.error ? (
                         <Notice
                           tone={turn.status === 'unknown' ? 'unknown' : 'bad'}
                           title={turn.error.message}
                           detail={turn.error.code}
                         />
-                      ) : null}
+                      ) : null)}
                     </ChatMessage>
                   }
                 />

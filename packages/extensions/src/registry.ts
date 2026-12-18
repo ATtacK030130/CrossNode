@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import { fail, id } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
@@ -32,6 +33,7 @@ import type {
 type Table = 'extensions' | 'extension_bindings';
 type AnyRecord = ExtensionRecord | ExtensionBindingRecord;
 type RevisionRow = Record<string, unknown>;
+type TurnRevocations = Map<string, 'EXTENSION_REVOKED' | 'BINDING_REVOKED'>;
 const revisionRef = z.object({ id, revision: z.number().int().positive() }).strict();
 const storedSnapshot = extensionSnapshotSchema.extend({
   storage: z.literal('revision_refs_v1'),
@@ -39,10 +41,14 @@ const storedSnapshot = extensionSnapshotSchema.extend({
   bindings: z.array(revisionRef),
 });
 
-function sameRows(previous: RevisionRow[], current: RevisionRow[]) {
-  return previous.length === current.length && current.every((row, i) =>
-    Object.keys(row).every(key => row[key] === previous[i]![key]));
-}
+type CachedRevisionEntry = { record: AnyRecord; canonicalJson: string; bytes: number };
+type CachedSnapshotBundle = {
+  extensions: readonly ExtensionRecord[];
+  bindings: readonly ExtensionBindingRecord[];
+  canonicalExtensions: Buffer;
+  canonicalBindings: Buffer;
+  bytes: number;
+};
 
 function freezeTree(value: unknown) {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
@@ -151,6 +157,8 @@ export class ExtensionRegistry {
 
   resolve(input: unknown): ExtensionResolution {
     const context = extensionResolveSchema.parse(input);
+    // JSON drops absent optional fields. Hash the same shape that goes to disk.
+    if (context.agent_profile_id === undefined) delete context.agent_profile_id;
     const bindings = this.listBindings().filter(
       (record) => record.definition.enabled && this.applies(record.definition, context),
     );
@@ -292,62 +300,308 @@ export class ExtensionRegistry {
     });
   }
 
-  // A single immutable working set accelerates consecutive catalog pages. Re-read all rows
-  // on every use, including current definitions. Never cache a grant or a deny decision.
-  private lastRead?: { raw: string; rows: RevisionRow[]; snapshot: ExtensionSnapshot };
-  private pinnedRows(table: Table, refs: z.infer<typeof revisionRef>[]) {
+  // Bounded caches for immutable revision rows, session-independent snapshot bundles,
+  // and verified snapshot wrappers. Every load still checks SQLite revision metadata,
+  // and active uses (`forUse = true`) always re-check current rows, epochs, and denials.
+  private static readonly MAX_REVISION_CACHE = 512;
+  private static readonly MAX_REVISION_CACHE_BYTES = 32 * 1024 * 1024;
+  private static readonly MAX_BUNDLE_CACHE = 64;
+  private static readonly MAX_BUNDLE_CACHE_BYTES = 32 * 1024 * 1024;
+  private static readonly MAX_SNAPSHOT_CACHE = 256;
+  private revisionCache = new Map<string, CachedRevisionEntry>();
+  private revisionCacheBytes = 0;
+  private bundleCache = new Map<string, CachedSnapshotBundle>();
+  private bundleCacheBytes = 0;
+  private snapshotCache = new Map<string, { bundleKey: string; snapshot: ExtensionSnapshot }>();
+  private pinnedMetaStmts = new Map<string, StatementSync>();
+  private fetchRevisionStmts = new Map<Table, StatementSync>();
+
+  private pinnedMetadataStmt(table: Table, includeCurrent: boolean): StatementSync {
+    const key = `${table}:${includeCurrent ? '1' : '0'}`;
+    let stmt = this.pinnedMetaStmts.get(key);
+    if (!stmt) {
+      stmt = this.db.prepare(
+        includeCurrent
+          ? `SELECT r.id, r.revision, r.definition_hash, r.revocation_epoch, r.created_at, r.updated_at, r.archived_at,
+                    c.revocation_epoch AS current_epoch, c.archived_at AS current_archived,
+                    c.definition_hash AS current_hash,
+                    c.definition_json = r.definition_json AS same_definition
+             FROM json_each(?) AS requested
+             JOIN ${table}_revisions r ON r.id=json_extract(requested.value,'$.id')
+                                     AND r.revision=json_extract(requested.value,'$.revision')
+             LEFT JOIN ${table} c ON c.id=r.id
+             ORDER BY requested.key`
+          : `SELECT r.id, r.revision, r.definition_hash, r.revocation_epoch, r.created_at, r.updated_at, r.archived_at
+             FROM json_each(?) AS requested
+             JOIN ${table}_revisions r ON r.id=json_extract(requested.value,'$.id')
+                                     AND r.revision=json_extract(requested.value,'$.revision')
+             ORDER BY requested.key`,
+      );
+      this.pinnedMetaStmts.set(key, stmt);
+    }
+    return stmt;
+  }
+
+  private fetchRevisionRowsStmt(table: Table): StatementSync {
+    let stmt = this.fetchRevisionStmts.get(table);
+    if (!stmt) {
+      stmt = this.db.prepare(`
+        SELECT r.*
+        FROM json_each(?) AS requested
+        JOIN ${table}_revisions r ON r.id=json_extract(requested.value,'$.id')
+                                AND r.revision=json_extract(requested.value,'$.revision')`);
+      this.fetchRevisionStmts.set(table, stmt);
+    }
+    return stmt;
+  }
+
+  private pinnedMetadata(table: Table, refs: z.infer<typeof revisionRef>[], includeCurrent: boolean): RevisionRow[] {
     if (!refs.length) return [];
-    const rows = this.db.prepare(`
-      SELECT r.*, c.revocation_epoch AS current_epoch, c.archived_at AS current_archived,
-             c.definition_hash AS current_hash,
-             c.definition_json = r.definition_json AS same_definition
-      FROM json_each(?) AS requested
-      JOIN ${table}_revisions r ON r.id=json_extract(requested.value,'$.id')
-                              AND r.revision=json_extract(requested.value,'$.revision')
-      LEFT JOIN ${table} c ON c.id=r.id
-      ORDER BY requested.key`).all(JSON.stringify(refs));
+    const rows = this.pinnedMetadataStmt(table, includeCurrent).all(JSON.stringify(refs)) as RevisionRow[];
     if (rows.length !== refs.length)
       fail('INVALID_EXTENSION_SNAPSHOT', 'A pinned extension or binding revision is missing.');
     return rows;
   }
 
+  private revisionCacheKey(table: Table, row: RevisionRow): string {
+    return `${table}\0${row.id}\0${row.revision}\0${row.definition_hash}\0${row.revocation_epoch}\0${row.created_at}\0${row.updated_at}\0${row.archived_at ?? ''}`;
+  }
+
+  private getCachedRevision(key: string): CachedRevisionEntry | undefined {
+    const entry = this.revisionCache.get(key);
+    if (!entry) return undefined;
+    this.revisionCache.delete(key);
+    this.revisionCache.set(key, entry);
+    return entry;
+  }
+
+  private setCachedRevision(key: string, entry: CachedRevisionEntry) {
+    if (entry.bytes > ExtensionRegistry.MAX_REVISION_CACHE_BYTES) return;
+    const existing = this.revisionCache.get(key);
+    if (existing) {
+      this.revisionCacheBytes -= existing.bytes;
+      this.revisionCache.delete(key);
+    }
+    while (
+      this.revisionCache.size >= ExtensionRegistry.MAX_REVISION_CACHE ||
+      (this.revisionCache.size > 0 &&
+        this.revisionCacheBytes + entry.bytes > ExtensionRegistry.MAX_REVISION_CACHE_BYTES)
+    ) {
+      const oldestKey = this.revisionCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.revisionCache.get(oldestKey)!;
+      this.revisionCacheBytes -= oldest.bytes;
+      this.revisionCache.delete(oldestKey);
+    }
+    this.revisionCache.set(key, entry);
+    this.revisionCacheBytes += entry.bytes;
+  }
+
+  private resolveRevisionEntries(
+    table: Table,
+    metaRows: RevisionRow[],
+    keys: string[],
+  ): CachedRevisionEntry[] {
+    if (!metaRows.length) return [];
+    const entries: Array<CachedRevisionEntry | undefined> = new Array(metaRows.length);
+    const missingByKey = new Map<string, { id: string; revision: number }>();
+    for (let i = 0; i < metaRows.length; i++) {
+      const key = keys[i]!;
+      const cached = this.getCachedRevision(key);
+      if (cached) {
+        entries[i] = cached;
+      } else if (!missingByKey.has(key)) {
+        const row = metaRows[i]!;
+        missingByKey.set(key, { id: String(row.id), revision: Number(row.revision) });
+      }
+    }
+    if (missingByKey.size > 0) {
+      const fetchedRows = this.fetchRevisionRowsStmt(table).all(
+        JSON.stringify([...missingByKey.values()]),
+      ) as RevisionRow[];
+      const fetchedByKey = new Map<string, CachedRevisionEntry>();
+      for (const fullRow of fetchedRows) {
+        const key = this.revisionCacheKey(table, fullRow);
+        const record = this.readRow(table, fullRow);
+        freezeTree(record);
+        const canonicalJson = canonical(record);
+        const entry: CachedRevisionEntry = {
+          record,
+          canonicalJson,
+          bytes: Buffer.byteLength(canonicalJson, 'utf8'),
+        };
+        this.setCachedRevision(key, entry);
+        fetchedByKey.set(key, entry);
+      }
+      for (let i = 0; i < metaRows.length; i++) {
+        if (entries[i]) continue;
+        const entry = fetchedByKey.get(keys[i]!);
+        if (!entry)
+          fail('INVALID_EXTENSION_SNAPSHOT', 'A pinned extension or binding revision is missing.');
+        entries[i] = entry;
+      }
+    }
+    return entries as CachedRevisionEntry[];
+  }
+
+  private getSnapshotBundle(
+    bundleKey: string,
+    definitions: RevisionRow[],
+    extKeys: string[],
+    rules: RevisionRow[],
+    bindingKeys: string[],
+  ): CachedSnapshotBundle {
+    const cached = this.bundleCache.get(bundleKey);
+    if (cached) {
+      this.bundleCache.delete(bundleKey);
+      this.bundleCache.set(bundleKey, cached);
+      return cached;
+    }
+    const extEntries = this.resolveRevisionEntries('extensions', definitions, extKeys);
+    const bindingEntries = this.resolveRevisionEntries('extension_bindings', rules, bindingKeys);
+    const extensions = Object.freeze(extEntries.map((entry) => entry.record as ExtensionRecord));
+    const bindings = Object.freeze(bindingEntries.map((entry) => entry.record as ExtensionBindingRecord));
+    const canonicalExtensions = Buffer.from(
+      '[' + extEntries.map((entry) => entry.canonicalJson).join(',') + ']',
+      'utf8',
+    );
+    const canonicalBindings = Buffer.from(
+      '[' + bindingEntries.map((entry) => entry.canonicalJson).join(',') + ']',
+      'utf8',
+    );
+    const bundle: CachedSnapshotBundle = {
+      extensions,
+      bindings,
+      canonicalExtensions,
+      canonicalBindings,
+      bytes: canonicalExtensions.byteLength + canonicalBindings.byteLength,
+    };
+    if (bundle.bytes <= ExtensionRegistry.MAX_BUNDLE_CACHE_BYTES) {
+      while (
+        this.bundleCache.size >= ExtensionRegistry.MAX_BUNDLE_CACHE ||
+        (this.bundleCache.size > 0 &&
+          this.bundleCacheBytes + bundle.bytes > ExtensionRegistry.MAX_BUNDLE_CACHE_BYTES)
+      ) {
+        const oldestKey = this.bundleCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = this.bundleCache.get(oldestKey)!;
+        this.bundleCacheBytes -= oldest.bytes;
+        this.bundleCache.delete(oldestKey);
+      }
+      this.bundleCache.set(bundleKey, bundle);
+      this.bundleCacheBytes += bundle.bytes;
+    }
+    return bundle;
+  }
+
+  private hashStoredSnapshotContent(
+    schemaVersion: number,
+    context: ExtensionResolveContext,
+    deniedIds: string[],
+    canonicalBindings: Buffer,
+    canonicalExtensions: Buffer,
+  ): string {
+    const hasher = createHash('sha256');
+    hasher.update('{"bindings":');
+    hasher.update(canonicalBindings);
+    hasher.update(',"context":');
+    hasher.update(canonical(context));
+    hasher.update(',"denied_ids":');
+    hasher.update(canonical(deniedIds));
+    hasher.update(',"extensions":');
+    hasher.update(canonicalExtensions);
+    hasher.update(',"schema_version":');
+    hasher.update(canonical(schemaVersion));
+    hasher.update('}');
+    return 'sha256:' + hasher.digest('hex');
+  }
+
   readSnapshot(raw: string, forUse = false): ExtensionSnapshot {
+    return this.loadSnapshot(raw, forUse);
+  }
+
+  /** A skill is a readable resource, not authority to run a command. Keep the frozen
+   * selection intact for integrity checks, and report unavailable resources separately. */
+  readTurnSnapshot(raw: string) {
+    const revokedSkills: TurnRevocations = new Map();
+    const snapshot = this.loadSnapshot(raw, true, revokedSkills);
+    return { snapshot, revokedSkills };
+  }
+
+  private loadSnapshot(raw: string, forUse: boolean, revoked?: TurnRevocations): ExtensionSnapshot {
     const value = JSON.parse(raw);
     if (value?.storage === undefined)
-      return forUse ? this.validateSnapshot(value) : value;
+      return forUse ? this.validateAssignments(this.parseSnapshot(value), false, revoked) : value;
     const { storage, extensions, bindings, ...base } = storedSnapshot.parse(value);
-    const definitions = this.pinnedRows('extensions', extensions);
-    const rules = this.pinnedRows('extension_bindings', bindings);
-    const rows = [...definitions, ...rules];
+    const definitions = this.pinnedMetadata('extensions', extensions, forUse);
+    const rules = this.pinnedMetadata('extension_bindings', bindings, forUse);
+    const extKeys = definitions.map((row) => this.revisionCacheKey('extensions', row));
+    const bindingKeys = rules.map((row) => this.revisionCacheKey('extension_bindings', row));
+    const bundleKey = extKeys.join('\x1e') + '\x1f' + bindingKeys.join('\x1e');
     let snapshot: ExtensionSnapshot;
-    if (this.lastRead?.raw === raw && sameRows(this.lastRead.rows, rows)) {
-      snapshot = this.lastRead.snapshot;
+    const cachedSnapshot = this.snapshotCache.get(raw);
+    if (cachedSnapshot && cachedSnapshot.bundleKey === bundleKey) {
+      this.snapshotCache.delete(raw);
+      this.snapshotCache.set(raw, cachedSnapshot);
+      snapshot = cachedSnapshot.snapshot;
     } else {
-      snapshot = this.parseSnapshot({
-        ...base,
-        extensions: definitions.map(row => this.readRow('extensions', row)),
-        bindings: rules.map(row => this.readRow('extension_bindings', row)),
-      });
+      const bundle = this.getSnapshotBundle(bundleKey, definitions, extKeys, rules, bindingKeys);
+      const digest = this.hashStoredSnapshotContent(
+        base.schema_version,
+        base.context,
+        base.denied_ids,
+        bundle.canonicalBindings,
+        bundle.canonicalExtensions,
+      );
+      if (digest !== base.snapshot_hash) {
+        if (
+          base.context.agent_profile_id !== undefined ||
+          this.hashStoredSnapshotContent(
+            base.schema_version,
+            { ...base.context, agent_profile_id: undefined },
+            base.denied_ids,
+            bundle.canonicalBindings,
+            bundle.canonicalExtensions,
+          ) !== base.snapshot_hash
+        )
+          fail(
+            'INVALID_EXTENSION_SNAPSHOT',
+            'The extension snapshot hash does not match its contents.',
+          );
+      }
+      snapshot = {
+        schema_version: base.schema_version,
+        context: base.context,
+        denied_ids: base.denied_ids,
+        snapshot_hash: base.snapshot_hash,
+        extensions: bundle.extensions as ExtensionRecord[],
+        bindings: bundle.bindings as ExtensionBindingRecord[],
+      };
       freezeTree(snapshot);
-      this.lastRead = { raw, rows, snapshot };
+      if (this.snapshotCache.size >= ExtensionRegistry.MAX_SNAPSHOT_CACHE) {
+        const oldest = this.snapshotCache.keys().next().value;
+        if (oldest !== undefined) this.snapshotCache.delete(oldest);
+      }
+      this.snapshotCache.set(raw, { bundleKey, snapshot });
     }
     // History may be viewed after an archive. Only active use needs today's authority.
     if (!forUse) return snapshot;
-    this.checkCurrent('extensions', snapshot.extensions, definitions);
-    this.checkCurrent('extension_bindings', snapshot.bindings, rules);
-    return this.validateAssignments(snapshot, true);
+    this.checkCurrent('extensions', snapshot.extensions, definitions, snapshot.context, revoked);
+    this.checkCurrent('extension_bindings', snapshot.bindings, rules, snapshot.context, revoked);
+    return this.validateAssignments(snapshot, true, revoked);
   }
 
-  private checkCurrent(table: Table, records: AnyRecord[], rows: RevisionRow[]) {
+  private checkCurrent(
+    table: Table, records: AnyRecord[], rows: RevisionRow[],
+    context: ExtensionResolveContext, revoked?: TurnRevocations,
+  ) {
     for (const [i, record] of records.entries()) {
       const row = rows[i]!;
-      if (row.current_archived !== null || row.current_epoch !== record.revocation_epoch ||
-          record.archived_at || !record.definition.enabled)
-        fail(table === 'extensions' ? 'EXTENSION_REVOKED' : 'BINDING_REVOKED',
-          'The frozen capability has been disabled, archived, or revoked.');
       // The common case already matched the exact revision bytes in SQLite.
-      if (row.same_definition !== 1 || row.current_hash !== record.definition_hash)
-        this.validatePinnedRecord(table, record);
+      if (row.current_archived !== null || row.current_epoch !== record.revocation_epoch ||
+          record.archived_at || !record.definition.enabled ||
+          row.same_definition !== 1 || row.current_hash !== record.definition_hash)
+        this.validatePinnedRecord(table, record, context, revoked);
     }
   }
 
@@ -355,17 +609,27 @@ export class ExtensionRegistry {
   validateSnapshot(input: unknown): ExtensionSnapshot {
     return this.validateAssignments(this.parseSnapshot(input), false);
   }
+  /** Session lifecycle checks must still examine every executable capability,
+   * even if an earlier skill has already been withdrawn. */
+  validateTurnSnapshot(input: unknown): void {
+    this.validateAssignments(this.parseSnapshot(input), false, new Map());
+  }
   private parseSnapshot(input: unknown) {
     const snapshot = extensionSnapshotSchema.parse(input);
     const { snapshot_hash, ...content } = snapshot;
-    if (hash(canonical(content)) !== snapshot_hash)
-      fail(
-        'INVALID_EXTENSION_SNAPSHOT',
-        'The extension snapshot hash does not match its contents.',
-      );
+    if (hash(canonical(content)) !== snapshot_hash) {
+      // Older profile-less sessions hashed an own undefined field before
+      // JSON serialization. Reconstruct only that precise legacy encoding.
+      if (content.context.agent_profile_id !== undefined ||
+          hash(canonical({ ...content, context: { ...content.context, agent_profile_id: undefined } })) !== snapshot_hash)
+        fail(
+          'INVALID_EXTENSION_SNAPSHOT',
+          'The extension snapshot hash does not match its contents.',
+        );
+    }
     return snapshot;
   }
-  private validateAssignments(snapshot: ExtensionSnapshot, pinsChecked: boolean) {
+  private validateAssignments(snapshot: ExtensionSnapshot, pinsChecked: boolean, revoked?: TurnRevocations) {
     const selected = new Map(snapshot.extensions.map((record) => [record.definition.id, record]));
     if (
       selected.size !== snapshot.extensions.length ||
@@ -376,7 +640,7 @@ export class ExtensionRegistry {
     const allowed = new Set<string>();
     const denied = new Set(snapshot.context.disabled_extension_ids);
     for (const binding of snapshot.bindings) {
-      if (!pinsChecked) this.validatePinnedRecord('extension_bindings', binding);
+      if (!pinsChecked) this.validatePinnedRecord('extension_bindings', binding, snapshot.context, revoked);
       if (!this.applies(binding.definition, snapshot.context))
         fail(
           'INVALID_EXTENSION_SNAPSHOT',
@@ -391,14 +655,13 @@ export class ExtensionRegistry {
     for (const binding of this.listBindings())
       if (binding.definition.enabled && this.applies(binding.definition, snapshot.context)) {
         for (const extensionId of binding.definition.deny)
-          if (selected.has(extensionId))
-            fail(
-              'BINDING_REVOKED',
-              'A current extension binding denies a frozen session capability.',
-            );
+          if (selected.has(extensionId)) {
+            if (!revoked) fail('BINDING_REVOKED', 'A current extension binding denies a frozen session capability.');
+            revoked.set(extensionId, 'BINDING_REVOKED');
+          }
       }
     for (const record of snapshot.extensions) {
-      if (!pinsChecked) this.validatePinnedRecord('extensions', record);
+      if (!pinsChecked) this.validatePinnedRecord('extensions', record, snapshot.context, revoked);
       if (!allowed.has(record.definition.id) || denied.has(record.definition.id))
         fail('INVALID_EXTENSION_SNAPSHOT', 'The extension is not allowed by the frozen bindings.');
       if (record.definition.kind === 'skill') {
@@ -428,25 +691,32 @@ export class ExtensionRegistry {
         'INVALID_EXTENSION_SNAPSHOT',
         'The snapshot contains an extension outside the frozen selection.',
       );
+    if (revoked) {
+      for (const [id, code] of revoked) {
+        const target = selected.get(id);
+        if (!target) revoked.delete(id);
+        else if (target.definition.kind === 'mcp')
+          fail(code, 'This turn lost access to an MCP server. Review tool activity and extensions before continuing.');
+      }
+    }
     return snapshot;
   }
 
-  private validatePinnedRecord(table: Table, record: AnyRecord) {
+  private validatePinnedRecord(
+    table: Table, record: AnyRecord, context: ExtensionResolveContext, revoked?: TurnRevocations,
+  ) {
     const code = table === 'extensions' ? 'EXTENSION_REVOKED' : 'BINDING_REVOKED';
     const row = this.db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(record.definition.id);
     if (!row) fail(code, 'The frozen capability definition no longer exists.');
     const current = this.readRow(table, row);
-    if (
-      record.archived_at ||
-      !record.definition.enabled ||
-      current.archived_at ||
-      !current.definition.enabled ||
-      current.revocation_epoch !== record.revocation_epoch
-    )
-      fail(
-        code,
-        'The frozen capability has been disabled, archived, or revoked. Start a newly authorized session.',
-      );
+    if (record.archived_at || !record.definition.enabled)
+      fail(code, 'The frozen capability was not enabled.');
+    if (current.archived_at || !current.definition.enabled || current.revocation_epoch !== record.revocation_epoch) {
+      if (!revoked)
+        fail(code, 'The frozen capability has been disabled, archived, or revoked. Start a newly authorized session.');
+      if ('scope' in record.definition) this.revokedBindingIds(record as ExtensionBindingRecord, current, context, revoked);
+      else revoked.set(record.definition.id, code);
+    }
     const historical = this.db
       .prepare(`SELECT * FROM ${table}_revisions WHERE id=? AND revision=?`)
       .get(record.definition.id, record.revision);
@@ -455,6 +725,28 @@ export class ExtensionRegistry {
         'INVALID_EXTENSION_SNAPSHOT',
         'The frozen definition does not match its immutable revision.',
       );
+  }
+
+  // One binding can cover many unrelated skills and MCPs. Only a change that
+  // removed a pinned allow, or denied a selected ID, affects that capability.
+  // Include intermediate revisions so re-enabling never restores an old grant.
+  private revokedBindingIds(
+    pin: ExtensionBindingRecord, current: AnyRecord, context: ExtensionResolveContext, revoked: TurnRevocations,
+  ) {
+    const rows = this.db.prepare(
+      'SELECT * FROM extension_bindings_revisions WHERE id=? AND revision>? ORDER BY revision',
+    ).all(pin.definition.id, pin.revision);
+    if (!rows.length || rows.length !== current.revision - pin.revision)
+      fail('INVALID_EXTENSION_SNAPSHOT', 'The binding revision history is incomplete.');
+    for (const row of rows) {
+      const next = this.readRow('extension_bindings', row) as ExtensionBindingRecord;
+      const rule = next.definition;
+      const applies = !next.archived_at && rule.enabled && this.applies(rule, context);
+      const allowed = new Set(applies && canonical(rule.scope) === canonical(pin.definition.scope) ? rule.allow : []);
+      for (const id of pin.definition.allow)
+        if (!allowed.has(id)) revoked.set(id, 'BINDING_REVOKED');
+      if (applies) for (const id of rule.deny) revoked.set(id, 'BINDING_REVOKED');
+    }
   }
 
   /**

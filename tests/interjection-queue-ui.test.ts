@@ -9,7 +9,12 @@ import { build } from 'esbuild';
 import {
   alternateDeliveryMode,
   createComposerKeys,
+  hasStrayArrowControlChars,
+  isStrayArrowControlInsert,
   shouldEditLastQueued,
+  stripStrayArrowControlChars,
+  stripStrayCharsWithOffset,
+  stripStrayCharsWithSelection,
 } from '../packages/workbench/src/lib-composer-keys.ts';
 import { getLocale, setLocale } from '../packages/workbench/src/lib-i18n.ts';
 
@@ -30,6 +35,9 @@ const composerSource = readSource('packages/workbench/src/ui-conversation.tsx');
 const queueSource = readSource('packages/workbench/src/ui-conversation-interjections.tsx');
 const queueStyles = readSource('packages/workbench/src/styles-conversation-interjections.css');
 const detailSource = readSource('packages/workbench/src/sessions/ConversationDetail.tsx');
+const appSource = readSource('packages/workbench/src/app.tsx');
+const quoteComposerSource = readSource('packages/workbench/src/ui-quote-composer.tsx');
+const agentCallSource = readSource('packages/workbench/src/ui-agent-call.tsx');
 
 /** Load `ui-conversation-interjections.tsx` in Node by stubbing CSS/media and sharing live React + i18n. */
 let cachedInterjectionsMod: Promise<any> | null = null;
@@ -221,7 +229,8 @@ test('interjection helpers distinguish edit-paused (EDITING) labels in Chinese a
     });
     const queuedItem = makeInterjection({ status: 'queued' });
     const deliveredCurrent = makeInterjection({ status: 'accepted', delivery: 'current_turn' });
-    const deliveredNext = makeInterjection({ status: 'accepted', delivery: 'next_turn' });
+    const onBoard = makeInterjection({ status: 'accepted', delivery: 'next_turn', delivered_session_id: null });
+    const deliveredNext = { ...onBoard, delivered_session_id: 'session-next' };
 
     assert.equal(mod.isEditPausedInterjection(editingItem), true);
     assert.equal(mod.isEditPausedInterjection(pausedItem), false);
@@ -235,6 +244,7 @@ test('interjection helpers distinguish edit-paused (EDITING) labels in Chinese a
     assert.equal(mod.interjectionLabel(pausedItem), '已暂停');
     assert.equal(mod.interjectionLabel(queuedItem), '等待当前回复结束');
     assert.equal(mod.interjectionLabel(deliveredCurrent), '已送入当前回合');
+    assert.equal(mod.interjectionLabel(onBoard), '已排队，等待主控');
     assert.equal(mod.interjectionLabel(deliveredNext), '已开始下一回合');
 
     setLocale('en');
@@ -242,6 +252,7 @@ test('interjection helpers distinguish edit-paused (EDITING) labels in Chinese a
     assert.equal(mod.interjectionLabel(pausedItem), 'Paused');
     assert.equal(mod.interjectionLabel(queuedItem), 'Waiting for current reply');
     assert.equal(mod.interjectionLabel(deliveredCurrent), 'Delivered to current turn');
+    assert.equal(mod.interjectionLabel(onBoard), 'Queued for coordinator');
     assert.equal(mod.interjectionLabel(deliveredNext), 'Next turn started');
 
     assert.equal(mod.isInterjectionEditable(queuedItem), true);
@@ -360,4 +371,151 @@ test('ChatComposer and ConversationDetail wire deliveryMode, ArrowUp edit, and p
   assert.ok(queueStyles.includes(`prefers-reduced-motion: reduce`));
   assert.ok(queueStyles.includes(`@media (hover: none), (max-width: 720px)`));
   assert.ok(queueStyles.includes(`.chat-send-split`));
+});
+
+test('stray macOS arrow control guard intercepts and strips all 8 code points without harming normal input', () => {
+  const strayCodePoints = [
+    '\u001c',
+    '\u001d',
+    '\u001e',
+    '\u001f',
+    '\uf700',
+    '\uf701',
+    '\uf702',
+    '\uf703',
+  ];
+
+  for (const ch of strayCodePoints) {
+    assert.equal(
+      isStrayArrowControlInsert('insertText', ch),
+      true,
+      `expected insertText for U+${ch.charCodeAt(0).toString(16).toUpperCase()} to be blocked`,
+    );
+    assert.equal(hasStrayArrowControlChars(ch), true);
+    assert.equal(hasStrayArrowControlChars(`abc${ch}def`), true);
+    assert.equal(stripStrayArrowControlChars(ch), '');
+    assert.equal(stripStrayArrowControlChars(`abc${ch}def`), 'abcdef');
+  }
+
+  const allCombined = strayCodePoints.join('');
+  assert.equal(isStrayArrowControlInsert('insertText', allCombined), true);
+  assert.equal(stripStrayArrowControlChars(`前${allCombined}后`), '前后');
+
+  // Must NEVER intercept IME composition, paste, or non-insertText input types.
+  for (const inputType of [
+    'insertCompositionText',
+    'insertFromPaste',
+    'insertFromDrop',
+    'deleteContentBackward',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(isStrayArrowControlInsert(inputType, '\u001d'), false);
+    assert.equal(isStrayArrowControlInsert(inputType, '\uf703'), false);
+  }
+
+  // Must NEVER intercept empty/nullish data, mixed normal text, or standard whitespace/Unicode.
+  for (const normal of [
+    '',
+    ' ',
+    '\n',
+    '\r\n',
+    '\t',
+    'a',
+    'Hello, world!',
+    '你好，世界',
+    '🚀😀👩‍💻',
+    'a\u001d',
+    '\u00a0',
+  ]) {
+    assert.equal(isStrayArrowControlInsert('insertText', normal), false);
+  }
+  assert.equal(isStrayArrowControlInsert('insertText', null), false);
+  assert.equal(isStrayArrowControlInsert('insertText', undefined), false);
+
+  // Normal text, Chinese, emoji, newlines, and tabs remain untouched when stripping.
+  const untouched = 'Hello 世界 🚀\n\tsecond line\u00a0end';
+  assert.equal(hasStrayArrowControlChars(untouched), false);
+  assert.equal(stripStrayArrowControlChars(untouched), untouched);
+});
+
+test('stray arrow control stripping preserves caret and selection offsets instead of resetting to 0', () => {
+  // Trailing U+001D at end of input (Issue #25 primary repro): caret stays at end (5), not 0.
+  assert.deepEqual(stripStrayCharsWithOffset('hello\u001d', 6), {
+    text: 'hello',
+    offset: 5,
+  });
+
+  // Leading stray char before caret collapses offset by 1.
+  assert.deepEqual(stripStrayCharsWithOffset('\u001chello', 1), {
+    text: 'hello',
+    offset: 0,
+  });
+
+  // Caret inside multi-byte CJK / emoji text with stray chars before and after caret.
+  assert.deepEqual(stripStrayCharsWithOffset('你好\u001d世界\uf703', 4), {
+    text: '你好世界',
+    offset: 3,
+  });
+  assert.deepEqual(stripStrayCharsWithOffset('你好\u001d世界\uf703', 2), {
+    text: '你好世界',
+    offset: 2,
+  });
+  assert.deepEqual(stripStrayCharsWithOffset('hi 😀\u001d!', 6), {
+    text: 'hi 😀!',
+    offset: 5,
+  });
+
+  // Out-of-bounds offsets are clamped safely.
+  assert.deepEqual(stripStrayCharsWithOffset('ab\u001d', -3), { text: 'ab', offset: 0 });
+  assert.deepEqual(stripStrayCharsWithOffset('ab\u001d', 99), { text: 'ab', offset: 2 });
+
+  // Non-collapsed selection range spanning stray characters remaps both start and end.
+  assert.deepEqual(stripStrayCharsWithSelection('a\u001dbc\uf703d', 1, 5), {
+    text: 'abcd',
+    start: 1,
+    end: 3,
+    changed: true,
+  });
+  assert.deepEqual(stripStrayCharsWithSelection('clean text', 3, 7), {
+    text: 'clean text',
+    start: 3,
+    end: 7,
+    changed: false,
+  });
+});
+
+test('workbench wires capture-phase beforeinput guard, rich composer DOM/boundary guards, and textarea sanitization', () => {
+  // Layer 1: app.tsx global capture-phase beforeinput listener with cleanup.
+  assert.ok(appSource.includes(`isStrayArrowControlInsert(event.inputType, event.data)`));
+  assert.ok(
+    appSource.includes(`document.addEventListener('beforeinput', blockStrayArrowControlInsert, { capture: true })`),
+  );
+  assert.ok(
+    appSource.includes(`document.removeEventListener('beforeinput', blockStrayArrowControlInsert, { capture: true })`),
+  );
+
+  // Layer 2: ui-quote-composer.tsx strips stray chars in readSegmentsFromDom, reads selection
+  // BEFORE mutating Text.nodeValue, restores selection via applyDomSelection, and guards macOS boundaries.
+  assert.ok(quoteComposerSource.includes(`stripStrayArrowControlChars(raw)`));
+  assert.ok(quoteComposerSource.includes(`cleanStrayArrowCharsInDom(root)`));
+  const readBeforeMutateIdx = quoteComposerSource.indexOf(`readDomSelectionRange(root, true)`);
+  const mutateNodeValueIdx = quoteComposerSource.indexOf(`node.nodeValue = cleaned`);
+  assert.ok(readBeforeMutateIdx > 0 && mutateNodeValueIdx > readBeforeMutateIdx);
+  assert.ok(quoteComposerSource.includes(`applyDomSelection(root, preservedSelection.anchor, preservedSelection.focus)`));
+
+  // Boundary arrow key interception runs after onKeyDown parent callback and quote traversal.
+  const parentCallbackIdx = quoteComposerSource.indexOf(`if (handledByParent || event.defaultPrevented || composing) return;`);
+  const boundaryGuardIdx = quoteComposerSource.indexOf(`(event.key === 'ArrowRight' && live.focus >= docLen)`);
+  assert.ok(parentCallbackIdx > 0 && boundaryGuardIdx > parentCallbackIdx);
+  assert.ok(quoteComposerSource.includes(`(event.key === 'ArrowLeft' && live.focus <= 0)`));
+  assert.ok(quoteComposerSource.includes(`(event.key === 'ArrowDown' && live.focus >= docLen)`));
+  assert.ok(quoteComposerSource.includes(`(event.key === 'ArrowUp' && live.focus <= 0)`));
+
+  // Layer 3: fallback sanitization on plain <textarea> composers in ui-conversation.tsx and ui-agent-call.tsx.
+  assert.ok(composerSource.includes(`hasStrayArrowControlChars(raw)`));
+  assert.ok(composerSource.includes(`stripStrayCharsWithSelection(raw, start, end)`));
+  assert.ok(agentCallSource.includes(`hasStrayArrowControlChars(raw)`));
+  assert.ok(agentCallSource.includes(`stripStrayCharsWithSelection(`));
 });

@@ -107,3 +107,85 @@ export function scheduleTextareaScrollToCaretEnd(el: HTMLTextAreaElement | null)
     sync();
   }
 }
+
+/**
+ * Legacy AppKit / WebKit arrow-key control and Private Use Area code points that
+ * macOS WKWebView can insert when an arrow key hits an input boundary (e.g. U+001D
+ * on ArrowRight at end of input).
+ * - U+001C..U+001F: ASCII FS/GS/RS/US (legacy macOS arrow codes)
+ * - U+F700..U+F703: Apple NSUp/Down/Left/RightArrowFunctionKey PUA codes
+ */
+export const STRAY_ARROW_CONTROL_CHAR_REGEX = /[\u001c-\u001f\uf700-\uf703]/;
+const STRAY_ARROW_CONTROL_CHAR_GLOBAL_REGEX = /[\u001c-\u001f\uf700-\uf703]+/g;
+const STRAY_ARROW_CONTROL_ONLY_REGEX = /^[\u001c-\u001f\uf700-\uf703]+$/;
+
+/**
+ * Returns true only for `insertText` events whose entire payload consists of stray
+ * macOS arrow-key control/PUA characters. Never matches IME composition, paste, or
+ * normal text (including whitespace, newlines, or tabs).
+ */
+export function isStrayArrowControlInsert(
+  inputType: string | null | undefined,
+  data: string | null | undefined,
+): boolean {
+  return (
+    inputType === 'insertText' &&
+    typeof data === 'string' &&
+    data.length > 0 &&
+    STRAY_ARROW_CONTROL_ONLY_REGEX.test(data)
+  );
+}
+
+/** Returns true when `text` contains any stray macOS arrow-key control/PUA character. */
+export function hasStrayArrowControlChars(text: string): boolean {
+  return STRAY_ARROW_CONTROL_CHAR_REGEX.test(text);
+}
+
+/** Strips stray macOS arrow-key control/PUA characters from `text`. */
+export function stripStrayArrowControlChars(text: string): string {
+  return STRAY_ARROW_CONTROL_CHAR_REGEX.test(text)
+    ? text.replace(STRAY_ARROW_CONTROL_CHAR_GLOBAL_REGEX, '')
+    : text;
+}
+
+/**
+ * Strips stray macOS arrow-key control/PUA characters from `text` while remapping a
+ * UTF-16 caret/selection `offset` so the caret remains at its logical position instead
+ * of collapsing back to 0.
+ */
+export function stripStrayCharsWithOffset(
+  text: string,
+  offset: number,
+): { text: string; offset: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  if (!STRAY_ARROW_CONTROL_CHAR_REGEX.test(text)) {
+    return { text, offset: clamped };
+  }
+  const before = stripStrayArrowControlChars(text.slice(0, clamped));
+  const after = stripStrayArrowControlChars(text.slice(clamped));
+  return { text: before + after, offset: before.length };
+}
+
+/**
+ * Strips stray macOS arrow-key control/PUA characters from `text` and remaps a
+ * selection range (`start`, `end`) without resetting caret position.
+ */
+export function stripStrayCharsWithSelection(
+  text: string,
+  start: number | null,
+  end: number | null,
+): { text: string; start: number | null; end: number | null; changed: boolean } {
+  if (!STRAY_ARROW_CONTROL_CHAR_REGEX.test(text)) {
+    return { text, start, end, changed: false };
+  }
+  const cleanedStart = typeof start === 'number' ? stripStrayCharsWithOffset(text, start) : null;
+  const cleanedEnd = typeof end === 'number' ? stripStrayCharsWithOffset(text, end) : null;
+  const cleanedText =
+    cleanedStart?.text ?? cleanedEnd?.text ?? stripStrayArrowControlChars(text);
+  return {
+    text: cleanedText,
+    start: cleanedStart ? cleanedStart.offset : start,
+    end: cleanedEnd ? cleanedEnd.offset : end,
+    changed: true,
+  };
+}

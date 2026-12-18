@@ -641,7 +641,7 @@ export function EffortControl({
   const n = stops.length;
   const sliderOn = n > 1;
   const stopsKey = stops.map((stop) => stop.id ?? '').join('|');
-  const text = shown ? labelOf(shown) : 'Default';
+  const text = shown ? labelOf(shown) : tr('未知', 'Unknown');
   const barIndex = shown ? stops.findIndex((stop) => stop.id === shown) : -1;
   // One bar per level the model offers, lit up to the current one (none when the level is unknown
   // or not listed). With nothing to slide, the classic three bars stand in.
@@ -662,7 +662,6 @@ export function EffortControl({
   const title =
     tr('推理强度：', 'Effort: ') +
     text +
-    (!effective && shown ? tr('（默认）', ' (default)') : '') +
     (ultracodeOn ? ' · Ultracode' : '') +
     (fastOn ? ' · ' + tr('快速模式', 'Fast mode') : '') +
     (running ? ' · ' + tr('回复进行中，结束后可更改', 'Reply in progress; wait to finish before changing') : '');
@@ -870,9 +869,7 @@ export function EffortControl({
   const read = stops[readIndex];
   const badge = read
     ? read.id
-      ? read.id === modelDefault
-        ? tr('模型默认', 'Model default')
-        : null
+      ? null
       : defaultEffort
         ? tr('当前 ', 'Now ') + labelOf(defaultEffort)
         : null
@@ -881,7 +878,7 @@ export function EffortControl({
     ? (read.description ??
       (read.id === null
         ? defaultEffort
-          ? tr('跟随模型默认 · 换模型时自动调整', 'Follows the model default · adjusts when you switch models')
+          ? tr('跟随模型 · 换模型时自动调整', 'Follows the model · adjusts when you switch models')
           : tr('由 Agent 自行决定', 'Let the Agent decide')
         : ''))
     : '';
@@ -900,7 +897,6 @@ export function EffortControl({
         ref={chip}
         type="button"
         className="effort-chip"
-        data-default={effective ? '0' : '1'}
         title={title}
         aria-label={title}
         aria-haspopup="dialog"

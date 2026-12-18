@@ -231,6 +231,17 @@ export class AntigravityLoginSessionManager {
     return false;
   }
 
+  listActive(): Array<AntigravityLoginSessionView & { node_id: string }> {
+    this.prune();
+    const result: Array<AntigravityLoginSessionView & { node_id: string }> = [];
+    for (const session of this.sessions.values()) {
+      if (!session.settled) {
+        result.push({ ...session.view, node_id: session.nodeId ?? 'local' });
+      }
+    }
+    return result;
+  }
+
   get(id: string): AntigravityLoginSessionView | null {
     this.prune();
     const session = this.sessions.get(id);

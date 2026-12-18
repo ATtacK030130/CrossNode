@@ -1,10 +1,9 @@
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en"><img src="docs/assets/readme-hero.svg" width="100%" alt="Crossnode website · Six member cards fan out across the workbench" /></a>
-</p>
+<h1 align="center">Crossnode</h1>
 
 <p align="center">
-  <strong>One workbench for local and remote coding agents.</strong><br />
-  <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode</sub>
+  <strong>Two machines, one project.</strong><br />
+  Where an agent runs no longer decides where your code lives.<br />
+  <sub>Claude&nbsp;Code · Codex · DeepSeek&nbsp;Harness · Antigravity · MiniMax&nbsp;Code · Grok · ZCode · Pi</sub>
 </p>
 
 <p align="center">
@@ -14,59 +13,105 @@
 
 <div align="center">
 
-[**简体中文**](docs/README.zh-CN.md) · [Website](https://attack030130.github.io/CrossNode/?lang=en) · [Install](#quick-start) · [Cards](https://attack030130.github.io/CrossNode/?lang=en#cards)
+[**简体中文**](docs/README.zh-CN.md) · [Interactive Website](https://attack030130.github.io/CrossNode/?lang=en) · [Cross-Node Topologies](#three-ways-to-work-across-nodes) · [Member Cards](#member-cards-and-agent-integrations) · [Quick Start](#quick-start)
 
 </div>
 
 <p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-en-dark.webp" />
+    <img src="docs/assets/hero-en-light.webp" width="100%" alt="Crossnode hero: six 3D agent member cards across win-local (Windows) and linux-us (Ubuntu SSH) converging on one shared execution workspace via MCP." />
+  </picture></a><br />
+  <sub>Persimmon = local node (<code>win-local</code>) · Plum = remote SSH node (<code>linux-us</code>) · Both edit the same project workspace over MCP.</sub>
+</p>
+
+## One workbench across local and SSH nodes
+
+Most multi-agent tools keep every agent on one machine. Crossnode decouples **where an agent runs** from **where the project files and tools execute** — run Claude Code on a remote Linux server alongside Codex or Antigravity on your Windows desktop, working on the exact same repository in one window.
+
+<p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tour-en-dark.webp" />
-    <img src="docs/assets/tour-en-light.webp" width="100%" alt="Pick the Mount Fuji cover, ask Claude for reflections, then switch to moonlight. Open the interactive workbench." />
-  </picture></a>
-</p>
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><strong>Open the 42-second tour ↗</strong></a><br />
-  <sub>Explore a sample project in your browser. No installation or sign-in needed.</sub>
-</p>
-
-## Build a travel journal together
-
-Pick Mount Fuji in the task browser to add the illustration to your message. Ask Claude to animate the boat. In the next pane, ask Codex to save the reader’s choice of light or dark mode.
-
-[Open the Swarm board](https://attack030130.github.io/CrossNode/?lang=en&scene=swarm#tour) and select a teammate to see their branch and test results. Codex works on themes in `wt/sunset`. DeepSeek checks narrow screens in `wt/layout`. Once all 21 checks pass, Claude hands both branches back for review.
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=swarm#tour"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-en-dark.webp" />
-    <img src="docs/assets/swarm-en-light.webp" width="100%" alt="Codex reports 12 theme tests, DeepSeek finishes 9 layout checks, and Claude summarizes both branches." />
-  </picture></a>
+    <img src="docs/assets/tour-en-light.webp" width="100%" alt="Interactive Crossnode workbench showing the live cross-node MCP route bar between Claude on linux-us and Codex on win-local, with the Mount Fuji task browser preview." />
+  </picture></a><br />
+  <sub><a href="https://attack030130.github.io/CrossNode/?lang=en#tour"><strong>Open the live 42-second interactive demo ↗</strong></a> · Click the project chip in the route bar to flip the execution workspace between <code>win-local</code> and <code>linux-us</code>.</sub>
 </p>
 
 <details>
-<summary><strong>Split view, context usage and queued messages</strong></summary>
+<summary><strong>Split view &amp; multi-node Swarm collaboration</strong></summary>
 
-[Open the split view](https://attack030130.github.io/CrossNode/?lang=en&scene=split#tour) to compare Claude’s cover changes with Codex’s theme tests. The desktop can show up to four conversations side by side.
+Compare agents side by side in [split view](https://attack030130.github.io/CrossNode/?lang=en&scene=split#tour) (up to four panes on desktop), or coordinate heterogeneous agents across local and remote nodes on the [Swarm board](https://attack030130.github.io/CrossNode/?lang=en&scene=swarm#tour) with shared folders or isolated Git worktrees.
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=split#tour"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/split-en-dark.webp" />
-    <img src="docs/assets/split-en-light.webp" width="100%" alt="Claude illustrates the cover while Codex saves the theme preference. The usage panel shows context, cache hits and output speed." />
+    <img src="docs/assets/split-en-light.webp" width="100%" alt="Split view with Claude running on linux-us and Codex running on win-local side by side, sharing the same field-notes workspace." />
+  </picture></a>
+</p>
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=swarm#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/swarm-en-dark.webp" />
+    <img src="docs/assets/swarm-en-light.webp" width="100%" alt="Cross-node Swarm board showing agents across win-local and linux-us working in isolated Git worktrees with verified test receipts." />
   </picture></a>
 </p>
 
 | What you want to do | How to do it |
 | --- | --- |
-| Add a night mode test after the cover is done | Press **Enter** to queue the request. Press **↑** in an empty composer to edit the last pending message. |
-| Add reflections while Claude is still drawing | Press **Alt+Enter** to steer the current turn. If the agent can’t take it yet, the request goes to the front of the queue. |
-| See how much context is left | The status ring shows how much is in use. Open it for cache hits, output speed and available quota. Type `/context` for the breakdown by messages, tools and memory. |
-| Reference a folder | Use **+ → Add folder** in the composer. On the Windows desktop you can also drag a folder into chat. |
+| Queue a follow-up for the next turn | Press **Enter** while an agent is running. Press **↑** in an empty composer to edit the last pending message. |
+| Steer the active turn mid-flight | Press **Alt+Enter** to send text, images, audio, PDFs, videos or files (delivered mid-turn where the agent supports steering; otherwise queued for the next turn). |
+| Inspect live context &amp; quota | Open the status ring for cache hits, output speed and quota, or type `/context` for a breakdown. |
+| Reference a folder or browser element | Pick elements directly in the task browser, or use **+ → Add folder** (or drag a folder on Windows). |
 
 </details>
 
-## Meet your agents
+## Three ways to work across nodes
 
-Pick a card to open it in the [collection](https://attack030130.github.io/CrossNode/?lang=en#cards). Scroll to change members, click to turn a card over or open the full-screen view and use **←** and **→**.
+Connect an SSH host in **Settings → Nodes**, verify the host fingerprint and approve the setup plan — Crossnode deploys or reuses its remote component (CNS) automatically with no manual install scripts.
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#capabilities"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/topology-en-dark.webp" />
+    <img src="docs/assets/topology-en-light.webp" width="100%" alt="Crossnode cross-node topologies: Local Agent to Remote Project, Remote Agent to Local Project, and Cross-Node Swarm over MCP and SSH." />
+  </picture></a>
+</p>
+
+| Topology | Where agents run | Where files &amp; commands execute | Best for |
+| :--- | :--- | :--- | :--- |
+| **Local → Remote** | Your desktop (`win-local`) | Remote SSH server (`linux-us`) | Keep Linux toolchains, Docker, GPUs and dev servers on the server; auto-forward ports to your local task browser |
+| **Remote → Local** | Remote SSH server (`linux-us`) | Your desktop (`win-local`) | Use a CLI/account signed in on a remote server to edit your local project over Crossnode MCP |
+| **Cross-Node Swarm** | Mixed local + multiple SSH hosts | Shared workspace or isolated Git worktrees | Pair heterogeneous agents across machines on one codebase with a shared board and merge review |
+
+<details>
+<summary><strong>SSH terminal &amp; automatic port forwarding to the local task browser</strong></summary>
+
+[Open the SSH terminal demo](https://attack030130.github.io/CrossNode/?lang=en&scene=ssh#tour) and click `http://localhost:5173/` in the remote output. Crossnode forwards the remote port automatically and renders the live preview inside your local task browser (`linux-us:5173 → local task browser`).
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=ssh#tour"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tunnel-en-dark.webp" />
+    <img src="docs/assets/tunnel-en-light.webp" width="100%" alt="Task browser showing the live Mount Fuji preview forwarded from linux-us:5173 over SSH." />
+  </picture></a>
+</p>
+
+</details>
+
+## Review every line, undo with one click
+
+Every file edit is tracked by operation ID and verified by file hash before restore — so undoing an agent’s change never overwrites manual edits you made afterwards. [Try the interactive diff &amp; rollback demo ↗](https://attack030130.github.io/CrossNode/?lang=en#safety)
+
+<p align="center">
+  <a href="https://attack030130.github.io/CrossNode/?lang=en#safety"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/undo-en-dark.webp" />
+    <img src="docs/assets/undo-en-light.webp" width="100%" alt="Review the diff in src/useSunset.ts before applying changes_apply, with hash-verified changes_restore for one-click undo." />
+  </picture></a>
+</p>
+
+## Member cards and agent integrations
+
+Pick any card below to flip it in the [interactive 3D collection](https://attack030130.github.io/CrossNode/?lang=en#cards) — portraits react live to task progress, and custom animation packs are supported.
+
+> **Note:** Six members currently ship with original animated character states and collectible 3D cards; **ZCode** and **Pi** character states are not finished yet and currently display their native brand marks.
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en#card-claude"><img width="32%" src="docs/assets/card-claude.webp" alt="Claude · Ginkgo" /></a>
@@ -77,57 +122,28 @@ Pick a card to open it in the [collection](https://attack030130.github.io/CrossN
   <a href="https://attack030130.github.io/CrossNode/?lang=en#card-grok"><img width="32%" src="docs/assets/card-grok.webp" alt="Grok · Orbit" /></a>
 </p>
 
-Try [Antigravity’s card](https://attack030130.github.io/CrossNode/?lang=en#card-antigravity). Switch from neon to carbon and watch the number and badge change. Flip the card to see where the element sits in the periodic table.
-
 <details>
-<summary><strong>Compare all seven agent integrations</strong></summary>
-
-Six agents have collectible cards. ZCode uses its logo. The portraits react to task progress. You can also import custom animations. Configure each provider’s CLI and account separately.
+<summary><strong>Compare all eight agent integrations</strong></summary>
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en#cards"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/members-dark.webp" />
-    <img src="docs/assets/members-light.webp" width="100%" alt="Six animated portraits switch from typing to celebrating. ZCode appears with its logo." />
+    <img src="docs/assets/members-light.webp" width="100%" alt="Six animated member portraits with ZCode brand mark." />
   </picture></a>
 </p>
 
-| Agent | Provider Adapter | Highlights |
-| :--- | :--- | :--- |
-| **Claude Code** | `claude` · Native CLI / SDK | Native permission modes, effort & output controls, session fork & interrupt recovery |
-| **Codex** | `codex` · App Server | Reasoning effort tiers, parallel read-only tasks, live quota tracking |
-| **DeepSeek Harness** | `dsh` · Harness CLI | Off / Low / High / Max thinking tiers, full MCP & browser workspace recovery |
-| **Antigravity** | `antigravity` · ACP Bridge | Model catalog & quota sync, native steering & subagent compatibility |
-| **MiniMax Code** | `minimax` · ACP (`mcode`) | Native steering, `/compact`, voiceprint account card, `~/.minimax` Skills/MCP import |
-| **Grok** | `grok` · ACP | Model and account discovery, reasoning effort, quota tracking, and compaction |
-| **ZCode** | `zcode` · App Server | BigModel and Z.AI Coding Plan, bring your own API key, live model and effort changes |
+| Agent | Provider Adapter | Character Card | Highlights |
+| :--- | :--- | :---: | :--- |
+| **Claude Code** | `claude` · Native CLI / SDK | Animated card | Native permission modes, effort &amp; output controls, session fork &amp; interrupt recovery |
+| **Codex** | `codex` · App Server | Animated card | Reasoning effort tiers, parallel read-only tasks, live quota tracking |
+| **DeepSeek Harness** | `dsh` · Harness CLI | Animated card | Off / Low / High / Max thinking tiers, full MCP &amp; browser workspace recovery |
+| **Antigravity** | `antigravity` · ACP Bridge | Animated card | Model catalog &amp; quota sync, native multimodal steering (`image` / `audio` / `embeddedContext`) &amp; subagent compatibility |
+| **MiniMax Code** | `minimax` · ACP (`mcode`) | Animated card | Native steering, `/compact`, voiceprint account card, `~/.minimax` Skills/MCP import |
+| **Grok** | `grok` · ACP | Animated card | Model and account discovery, reasoning effort, quota tracking, and compaction |
+| **ZCode** | `zcode` · App Server | Native mark *(WIP)* | BigModel and Z.AI Coding Plan, bring your own API key, live model and effort changes |
+| **Pi** | `pi` · Native CLI | Native mark *(WIP)* | Native session runner, model catalog discovery, context &amp; dashboard integration |
 
 </details>
-
-## Run remotely, preview locally
-
-[Open the SSH terminal demo](https://attack030130.github.io/CrossNode/?lang=en&scene=ssh#tour) and click `http://localhost:5173/` in the output. Crossnode forwards the remote port and opens the journal in the task browser. Your files, dependencies and dev server can stay on the remote machine.
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=ssh#tour"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tunnel-en-dark.webp" />
-    <img src="docs/assets/tunnel-en-light.webp" width="100%" alt="Follow the development server link from the SSH terminal into the forwarded Mount Fuji preview." />
-  </picture></a>
-</p>
-
-A local agent can work on a remote project over MCP. In Swarm, share a folder or give each member a separate Git worktree. [Compare local, SSH and Swarm setups](https://attack030130.github.io/CrossNode/?lang=en#compare).
-
-## Change the sunset time, then undo it
-
-[Try a one-line edit](https://attack030130.github.io/CrossNode/?lang=en#safety) that switches the journal to night mode at 18:00. Review the diff, apply the change and undo it. The demo changes only the example on the page.
-
-In the desktop app, you can trace a change by its operation ID. Crossnode checks the file hash before restoring an edit to protect any work you’ve done since.
-
-<p align="center">
-  <a href="https://attack030130.github.io/CrossNode/?lang=en#safety"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/undo-en-dark.webp" />
-    <img src="docs/assets/undo-en-light.webp" width="100%" alt="Apply the change in src/useSunset.ts to see moonlight. Undo it to bring back the sunset." />
-  </picture></a>
-</p>
 
 <details>
 <summary><strong>Workbench preferences, memory and tools</strong></summary>
@@ -166,10 +182,10 @@ npm run build:desktop
 | :--- | :--- |
 | **Windows**, Git, **Node.js 24.x** (`>=24 <25`) with npm | Source checkout and application runtime |
 | **Rust MSVC toolchain** and Cargo (Rust edition 2024) | Native helpers and Tauri 2 desktop shell |
-| **Visual Studio Build Tools** (Desktop C++ & Windows SDK) | Native Windows compilation |
-| **Microsoft Edge WebView2 Runtime** & **Microsoft Edge** | Desktop shell, live task browser, and browser tests |
+| **Visual Studio Build Tools** (Desktop C++ &amp; Windows SDK) | Native Windows compilation |
+| **Microsoft Edge WebView2 Runtime** &amp; **Microsoft Edge** | Desktop shell, live task browser, and browser tests |
 | OpenSSH · optional | SSH-connected execution nodes |
-| FFmpeg + FFprobe · optional | Local media processing & custom character animation packs |
+| FFmpeg + FFprobe · optional | Local media processing &amp; custom character animation packs |
 
 **Open the workbench in your browser**
 
@@ -190,7 +206,7 @@ npm run workbench
 <details>
 <summary><strong>Agent CLIs, SSH proxy and data storage</strong></summary>
 
-Supported CLI commands include `claude`, `codex`, `dsh`, `agy`, `mcode`, `grok` and `zcode`.
+Supported CLI commands include `claude`, `codex`, `dsh`, `agy`, `mcode`, `grok`, `zcode` and `pi`.
 
 **Optional SSH proxy routing** — Add a `"host:port"` mapping in `.crossnode/ssh-http-proxies.json` (for example `{"203.0.113.20:22":"http://127.0.0.1:8080"}`). Unlisted destinations connect directly. Mapped destinations retain the original host fingerprint and always use the configured proxy.
 

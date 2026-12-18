@@ -144,6 +144,7 @@ export class BridgeClient {
     // Transport waiting windows are not business deadlines. Keep this same MCP
     // call pending without asking the model to retry or create another intent.
     let delay = tool === 'agent_user_input' ? 250 : 800;
+    let waitStatus = operation.status;
     try {
       while (true) {
         await this.delay(delay, options.signal);
@@ -161,6 +162,8 @@ export class BridgeClient {
                   : 'compact',
             },
             options.signal,
+            undefined,
+            waitStatus,
           );
         } catch (error) {
           if (
@@ -171,6 +174,7 @@ export class BridgeClient {
           throw error;
         }
         const status = (result as { data?: { status?: string } }).data?.status;
+        waitStatus = status;
         const asynchronous = tool === 'commands_start' || tool === 'commands_exec';
         if (
           status &&
@@ -211,7 +215,7 @@ export class BridgeClient {
       signal?.addEventListener('abort', stop, { once: true });
     });
   }
-  private async request(tool: ToolName, args: Record<string, unknown>, signal?: AbortSignal, source?: NativeAgentSource) {
+  private async request(tool: ToolName, args: Record<string, unknown>, signal?: AbortSignal, source?: NativeAgentSource, waitStatus?: string) {
     if (signal?.aborted) throw new CrossnodeError('CANCELLED', 'This tool call was cancelled.');
     const token = (await fs.readFile(this.config.token_file, 'utf8')).trim();
     if (token.length < 32) fail('AUTH_REQUIRED', 'Capability file is missing or invalid.');
@@ -265,6 +269,7 @@ export class BridgeClient {
       try {
         result = await readToolHttpResponse(endpoint + '/v1/invoke', {
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token,
+            ...(waitStatus && !manifest ? { 'X-Crossnode-Wait-While': waitStatus } : {}),
             ...(requestId ? {'X-Crossnode-Request-Id': requestId, 'X-Crossnode-Result-Transport': TOOL_RESULT_TRANSPORT,
               'X-Crossnode-Accept-Receipt-Encoding': TOOL_RESULT_ENCODING, 'Accept-Encoding': 'identity'} : {}),
             ...(manifest ? {'X-Crossnode-Receipt-Offset': String(confirmedBytes),
@@ -307,6 +312,10 @@ export class BridgeClient {
             'No confirmed response. Query the original operation or repeat the exact idempotency key; never invent a fresh key for a possibly executed mutation.');
       }
       const {response, bytes} = result;
+      // Older hosts ignore the conditional wait and return their normal snapshot.
+      // Renew only a confirmed no-change response, with the same request identity.
+      if (waitStatus && !manifest && response.status === 204 &&
+          response.headers.get('x-crossnode-wait-while') === waitStatus) continue;
       if (!response.ok) {
         const rejected = responsePayload(bytes);
         throw new CrossnodeError(rejected.error?.code ?? 'REMOTE_ERROR', rejected.error?.message ?? 'Host rejected the request.');

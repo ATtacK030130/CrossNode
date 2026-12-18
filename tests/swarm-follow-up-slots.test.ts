@@ -289,7 +289,7 @@ test('formatAuthorizedSlotsXml marks newly_authorized slots only on follow-up ep
 
   const xmlEpoch2 = formatAuthorizedSlotsXml(store.listAuthorizedSlots(swarmId), epoch2);
   const expectedNote =
-    '  <note>The user just authorized or updated the slot(s) marked newly_authorized=&quot;true&quot; in this turn (with locked model and reasoning_effort). Call swarm_spawn with their exact authorized_slot_id as requested.</note>';
+    '  <note>The user just authorized or updated the slot(s) marked newly_authorized=&quot;true&quot; in this turn (with locked model and reasoning_effort). Reuse an existing matching worker via swarm_post if its role, permission, model, and checkout already match; otherwise call swarm_spawn with their exact authorized_slot_id.</note>';
   assert.ok(xmlEpoch2.includes(expectedNote), 'follow-up epoch with matching slot must include <note>');
 
   const lines = xmlEpoch2.split('\n');

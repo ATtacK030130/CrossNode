@@ -33,6 +33,7 @@ import {
 } from '../../connection-service/src/control.ts';
 import type { ServiceMethod } from '../../connection-service/src/control.ts';
 import { startService } from '../../connection-service/src/lifecycle.ts';
+import { listBackgroundTasks, stopBackgroundTask } from './background-tasks.ts';
 import { eventState } from '../../p0-host/src/event-cursor.ts';
 import {
   markRequestRejected,
@@ -198,7 +199,11 @@ export async function dispatchManagementProcedure(
   }
   if (method.startsWith('task_browsers.')) {
     const host = backend.requireOpen(p.project_id);
+    if (method === 'task_browsers.list' || method === 'task_browsers.clear_profile' ||
+        (method === 'task_browsers.open' && p.owner_profile === 'project' && p.native_view))
+      await backend.browsers.waitForNativeCapabilities();
     if (method === 'task_browsers.list') return backend.taskBrowsers.list(host, p.target);
+    if (method === 'task_browsers.clear_profile') return backend.taskBrowsers.clearProfile(host, p.target);
     if (method === 'task_browsers.configure')
       return backend.taskBrowsers.configure(host, p.target, p.enabled, p.service_ids, p.web_enabled);
     if (method === 'task_browsers.open') return backend.taskBrowsers.open(host, p.target, p);
@@ -217,7 +222,7 @@ export async function dispatchManagementProcedure(
         width: p.width,
         height: p.height,
         device_scale_factor: p.device_scale_factor,
-      });
+      }, p.native_preset);
     if (method === 'task_browsers.control') {
       if (p.action === 'take')
         return backend.browsers.takeControl(host, p.browser_id, p.owner_id, p.automatic);
@@ -287,7 +292,22 @@ export async function dispatchManagementProcedure(
     return backend.nodes.rejectLegacyPoolConfigure();
   if (method === 'connection_service.start')
     return startService(backend.connectionServiceDirectory, backend.defaultConnectionService);
+  if (method.startsWith('mobile.')) {
+    const mobile = backend.mobile;
+    if (!mobile) fail('NOT_FOUND', '此入口未启动手机访问，请从桌面设置打开。');
+    switch (method) {
+      case 'mobile.status': return mobile.status();
+      case 'mobile.configure': return mobile.configure(p);
+      case 'mobile.enable': return mobile.enable();
+      case 'mobile.disable': return mobile.disable();
+      case 'mobile.pair.create': return mobile.pair(p);
+      case 'mobile.devices.list': return mobile.devices();
+      case 'mobile.devices.revoke': return mobile.revoke(p.id);
+    }
+  }
   if (method === 'pending.summary') return backend.pendingSummary();
+  if (method === 'background_tasks.list') return listBackgroundTasks(backend, p);
+  if (method === 'background_tasks.stop') return stopBackgroundTask(backend, p, requestId);
   if (method.startsWith('connections.') || method.startsWith('connection_service.')) {
     const serviceMethod = method.replace('connection_service.', 'service.') as ServiceMethod;
     try {
@@ -560,6 +580,11 @@ export async function dispatchManagementProcedure(
   if (method === 'agent_profiles.test.start') return backend.agentTests.start(p);
   if (method === 'agent_profiles.test.get') return backend.agentTests.get(p.id);
   if (method === 'agent_profiles.test.cancel') return backend.agentTests.cancel(p.id);
+  if (method === 'agent_updates.inventory') return backend.agentUpdates.inventory(p);
+  if (method === 'agent_updates.check') return backend.agentUpdates.check(p);
+  if (method === 'agent_updates.start') return backend.agentUpdates.start(p);
+  if (method === 'agent_updates.get') return backend.agentUpdates.get(p.id);
+  if (method === 'agent_updates.cancel') return backend.agentUpdates.cancel(p.id);
   if (method === 'agent_profiles.get') return backend.agentProfiles.get(p.id);
   if (method === 'agent_profiles.codex_network.get') return backend.codexNetwork.get(p.id);
   if (method === 'agent_profiles.codex_network.set') return backend.codexNetwork.set(p.id,p.expected_revision,p.network_revision,p.mode);
@@ -908,6 +933,8 @@ export async function dispatchManagementProcedure(
     return backend.conversations.unreadCountsInBatches();
   }
   if (method === 'conversations.mark_read') return backend.conversations.markRead(p);
+  if (method === 'conversations.pin') return backend.conversations.pin(p);
+  if (method === 'conversations.list_pinned') return backend.conversations.listPinned(p);
   if (method === 'conversations.changes_summary') return backend.conversations.changesSummary(p);
   if (method === 'conversations.changes_detail') return backend.conversations.changesDetail(p);
   if (method === 'conversations.restore') {
@@ -984,9 +1011,9 @@ export async function dispatchManagementProcedure(
         (updated.agent_profile?.provider!=='codex' || updated.settings.work_mode===previous.settings.work_mode)
       )
         return updated;
-      // The conversation update is already durable; speculative prewarm teardown must not turn a
-      // committed settings change into an uncertain failure.
-      await backend.sessions.conversationRuntimes
+      // The conversation update is already durable; speculative prewarm teardown must not block
+      // model/effort switches or turn a committed settings change into an uncertain failure.
+      void backend.sessions.conversationRuntimes
         .discardFreshPreparation(p.conversation_id)
         .catch(() => {});
       if (
@@ -1152,6 +1179,10 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     const cancelled = backend.conversations.cancel(p.conversation_id, { nativeInterrupt: true });
     backend.cancelUnpublishedSends(p.conversation_id);
+    backend.swarmService.cancelActiveMembersForConversation(
+      p.conversation_id,
+      'Stopped by owner from main conversation.',
+    );
     return cancelled;
   }
   if (method === 'sessions.list')
@@ -1180,20 +1211,16 @@ export async function dispatchManagementProcedure(
         .get(sourceId, p.project_id);
       if (source?.grant_id) backend.assertConversationGrant(p.project_id, String(source.grant_id));
     }
-    if (
-      !backend.db
-        .prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?')
-        .get(p.id, p.idempotency_key)
-    )
+    if (!backend.db.prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?').get(p.id, p.idempotency_key)) {
       backend.assertSessionGrantProject(p.project_id, p.grant_id);
-    if (
-      p.agent_profile_id &&
-      !backend.db
-        .prepare('SELECT 1 FROM agent_sessions WHERE id=? OR key=?')
-        .get(p.id, p.idempotency_key)
-    )
-      await backend.validateAgentStorage(backend.agentProfiles.get(p.agent_profile_id));
-    // Storage validation yields to other launches. The write ownership gate
+      const profile = p.agent_profile_id ? backend.agentProfiles.get(p.agent_profile_id) : undefined;
+      if (profile) await backend.validateAgentStorage(profile);
+      await backend.extensions.probeForTurn({
+        project_id: p.project_id, session_id: p.id, provider: profile?.provider ?? p.provider,
+        agent_profile_id: profile?.id, extension_ids: p.extension_ids, disabled_extension_ids: p.disabled_extension_ids,
+      });
+    }
+    // Storage validation and MCP discovery yield to other launches. The write ownership gate
     // must also run after it, adjacent to synchronous session acceptance.
     if (
       !backend.db

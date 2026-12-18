@@ -537,15 +537,71 @@ function parseTimestampMs(value: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-async function readJsonFile(filePath: string): Promise<ObjectValue | null> {
-  try {
-    const stat = await fs.lstat(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) return null;
-    const parsed: unknown = JSON.parse(await fs.readFile(filePath, 'utf8'));
-    return record(parsed) ? parsed : null;
-  } catch {
-    return null;
+interface BrainFile<T> {
+  version: string;
+  value: T;
+}
+
+/** Each scan rechecks the files, including on forced settlement. Carry forward
+ * only successful projections of currently present files, never a failed read. */
+function scanBrainFiles<T>(
+  previous: ReadonlyMap<string, BrainFile<T>>,
+  project: (data: ObjectValue, file: string) => T | null,
+) {
+  const current = new Map<string, BrainFile<T>>();
+  async function read(directory: string, file: string): Promise<T | null> {
+    const filename = path.join(directory, file);
+    try {
+      const stat = await fs.lstat(filename, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) return null;
+      const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      const cached = previous.get(filename);
+      if (cached?.version === version) {
+        current.set(filename, cached);
+        return cached.value;
+      }
+      const data: unknown = JSON.parse(await fs.readFile(filename, 'utf8'));
+      const value = record(data) ? project(data, file) : null;
+      if (value !== null) current.set(filename, { version, value });
+      return value;
+    } catch {
+      return null;
+    }
   }
+  return { current, read };
+}
+
+function projectSubagent(data: ObjectValue, file: string) {
+  const descriptor = record(data.subagentDescriptor) ? data.subagentDescriptor : {};
+  return {
+    childId: validId(data.conversationId) ? data.conversationId : file.slice(0, -5),
+    descType: typeof descriptor.typeName === 'string' ? descriptor.typeName.trim() : '',
+    descRole: typeof descriptor.role === 'string' ? descriptor.role.trim() : '',
+    nativeState: typeof data.state === 'string' ? data.state : 'SUBAGENT_STATE_ALIVE',
+  };
+}
+
+interface BrainMessage {
+  id: string;
+  timestamp: string;
+  content?: string;
+  senderConversationId?: string;
+  toolCallId?: string;
+}
+
+function projectMessage(data: ObjectValue, file: string): BrainMessage | null {
+  const sourceMeta = record(data.sourceMetadata) ? data.sourceMetadata : undefined;
+  if (typeof data.timestamp !== 'string') return null;
+  if (typeof data.content !== 'string' && typeof data.sender !== 'string' && !sourceMeta) return null;
+  const toolMeta = sourceMeta && record(sourceMeta.tool) ? sourceMeta.tool : undefined;
+  const toolCall = toolMeta && record(toolMeta.toolCall) ? toolMeta.toolCall : undefined;
+  return {
+    id: file.slice(0, -5),
+    timestamp: data.timestamp,
+    content: cleanText(data.content, 16000),
+    senderConversationId: validId(toolMeta?.conversationId) ? toolMeta.conversationId : undefined,
+    toolCallId: validId(toolCall?.id) ? toolCall.id : undefined,
+  };
 }
 
 async function listJsonFiles(directory: string): Promise<string[]> {
@@ -645,6 +701,8 @@ export class AntigravitySubagentTracker {
   private readonly aliasToChildId = new Map<string, string>();
   private readonly seededByAnyId = new Map<string, SeededSubagent>();
   private readonly unlinkedFirstSeen = new Map<string, number>();
+  private messageFiles = new Map<string, BrainFile<BrainMessage>>();
+  private subagentFiles = new Map<string, BrainFile<ReturnType<typeof projectSubagent>>>();
 
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private syncInFlight: Promise<void> | undefined;
@@ -729,6 +787,8 @@ export class AntigravitySubagentTracker {
 
   close() {
     this.stopPolling();
+    this.messageFiles.clear();
+    this.subagentFiles.clear();
   }
 
   isKnownChildSession(sessionId: unknown): boolean {
@@ -1250,16 +1310,23 @@ export class AntigravitySubagentTracker {
   }
 
   private async scanBrainOnce(options: { forceUnlinked?: boolean; baselineOnly?: boolean }): Promise<void> {
-    const queue: Array<{ ownerId: string; depth: number }> = [{ ownerId: this.rootSessionId, depth: 0 }];
+    const messages = scanBrainFiles(this.messageFiles, projectMessage);
+    const subagents = scanBrainFiles(this.subagentFiles, projectSubagent);
+    this.messageFiles = messages.current;
+    this.subagentFiles = subagents.current;
+    const queue: Array<{ ownerId: string; depth: number; inbound?: BrainMessage[] }> = [
+      { ownerId: this.rootSessionId, depth: 0 },
+    ];
     const visitedOwners = new Set<string>([this.rootSessionId]);
 
     while (queue.length > 0) {
-      const { ownerId, depth } = queue.shift()!;
+      const { ownerId, depth, inbound } = queue.shift()!;
       const ownerSystem = path.join(this.brainBaseDir, ownerId, '.system_generated');
       const subagentDir = path.join(ownerSystem, 'subagents');
       const subagentFiles = await listJsonFiles(subagentDir);
 
-      const ownerMessages = await this.readConversationMessages(ownerId);
+      // A child's inbox is also where its own descendants send replies.
+      const ownerMessages = inbound ?? await this.readConversationMessages(ownerId, messages.read);
       const ownerMessagesBySender = new Map<string, typeof ownerMessages>();
       for (const msg of ownerMessages) {
         if (!msg.senderConversationId) continue;
@@ -1270,17 +1337,12 @@ export class AntigravitySubagentTracker {
 
       for (const file of subagentFiles) {
         if (this.children.size >= MAX_TRACKED_CHILDREN && !this.children.has(file.slice(0, -5))) continue;
-        const meta = await readJsonFile(path.join(subagentDir, file));
+        const meta = await subagents.read(subagentDir, file);
         if (!meta) continue;
-        const childId = validId(meta.conversationId) ? meta.conversationId : file.slice(0, -5);
+        const { childId, descType, descRole, nativeState } = meta;
         if (!validId(childId) || childId === this.rootSessionId || childId === ownerId) continue;
 
-        const descriptor = record(meta.subagentDescriptor) ? meta.subagentDescriptor : {};
-        const descType = typeof descriptor.typeName === 'string' ? descriptor.typeName.trim() : '';
-        const descRole = typeof descriptor.role === 'string' ? descriptor.role.trim() : '';
-        const nativeState = typeof meta.state === 'string' ? meta.state : 'SUBAGENT_STATE_ALIVE';
-
-        const inboundMessages = await this.readConversationMessages(childId);
+        const inboundMessages = await this.readConversationMessages(childId, messages.read);
         let child = this.children.get(childId);
 
         // If a seeded record was stored under a provisional toolCallId (not childId), promote it to childId.
@@ -1442,7 +1504,7 @@ export class AntigravitySubagentTracker {
             if (child.knownOutboundMsgIds.has(msg.id)) continue;
             child.knownOutboundMsgIds.add(msg.id);
             child.replyObservedInAttempt = true;
-            const content = cleanText(msg.content, 16000);
+            const content = msg.content;
             if (content) {
               child.output = content;
               this.publishChild(child);
@@ -1464,63 +1526,41 @@ export class AntigravitySubagentTracker {
 
         if (depth + 1 < MAX_TREE_DEPTH && !visitedOwners.has(childId)) {
           visitedOwners.add(childId);
-          queue.push({ ownerId: childId, depth: depth + 1 });
+          queue.push({ ownerId: childId, depth: depth + 1, inbound: inboundMessages });
         }
       }
 
-      // Record baseline outbound messages when baselineOnly is set.
-      if (options.baselineOnly) {
-        for (const msg of ownerMessages) {
-          if (!msg.senderConversationId) continue;
-          const sender = this.children.get(msg.senderConversationId);
-          if (!sender || sender.parentId !== ownerId) continue;
-          sender.knownOutboundMsgIds.add(msg.id);
+      // Once a task or reply is accounted for, its ID is sufficient on later
+      // scans. Keep unmatched replies until the sender's metadata arrives.
+      const parentId = this.children.get(ownerId)?.parentId;
+      for (const msg of ownerMessages) {
+        if (!options.baselineOnly && !msg.content) continue;
+        if (!msg.senderConversationId || msg.senderConversationId === parentId) {
+          msg.content = undefined;
+          continue;
         }
+        const sender = this.children.get(msg.senderConversationId);
+        if (!sender || sender.parentId !== ownerId) continue;
+        if (options.baselineOnly) sender.knownOutboundMsgIds.add(msg.id);
+        if (sender.knownOutboundMsgIds.has(msg.id)) msg.content = undefined;
       }
     }
   }
 
-  private async readConversationMessages(conversationId: string): Promise<
-    Array<{
-      id: string;
-      timestamp?: string;
-      content?: string;
-      senderConversationId?: string;
-      toolCallId?: string;
-      toolName?: string;
-    }>
-  > {
+  private async readConversationMessages(
+    conversationId: string,
+    readMessage: (directory: string, file: string) => Promise<BrainMessage | null>,
+  ): Promise<BrainMessage[]> {
     const dir = path.join(this.brainBaseDir, conversationId, '.system_generated', 'messages');
     const files = await listJsonFiles(dir);
-    const out: Array<{
-      id: string;
-      timestamp?: string;
-      content?: string;
-      senderConversationId?: string;
-      toolCallId?: string;
-      toolName?: string;
-    }> = [];
+    const out: BrainMessage[] = [];
     for (const file of files) {
-      // agy stores a read-receipt index (`{ "<msgId>": true }`) in `messages/read.json`;
-      // it is not a message and must never trigger a synthetic attempt or shadow initial messages.
+      // The read-receipt index must never trigger an attempt or shadow an initial message.
       if (file === 'read.json') continue;
-      const data = await readJsonFile(path.join(dir, file));
-      if (!data) continue;
-      const sourceMeta = record(data.sourceMetadata) ? data.sourceMetadata : undefined;
-      if (typeof data.timestamp !== 'string') continue;
-      if (typeof data.content !== 'string' && typeof data.sender !== 'string' && !sourceMeta) continue;
-      const toolMeta = sourceMeta && record(sourceMeta.tool) ? sourceMeta.tool : undefined;
-      const toolCall = toolMeta && record(toolMeta.toolCall) ? toolMeta.toolCall : undefined;
-      out.push({
-        id: file.slice(0, -5),
-        timestamp: data.timestamp,
-        content: typeof data.content === 'string' ? data.content : undefined,
-        senderConversationId: validId(toolMeta?.conversationId) ? toolMeta.conversationId : undefined,
-        toolCallId: validId(toolCall?.id) ? toolCall.id : undefined,
-        toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
-      });
+      const message = await readMessage(dir, file);
+      if (message) out.push(message);
     }
-    return out.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? '') || a.id.localeCompare(b.id));
+    return out.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id));
   }
 
   private async currentTranscriptSize(childId: string): Promise<number> {

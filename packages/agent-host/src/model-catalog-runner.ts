@@ -17,7 +17,7 @@ try {
           ? 22000
           : profile.provider === 'minimax' || profile.provider === 'grok'
             ? 25000
-            : profile.provider === 'zcode'
+            : profile.provider === 'zcode' || profile.provider === 'pi'
               ? 20000
               : 15000,
         undefined,

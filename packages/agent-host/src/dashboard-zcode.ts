@@ -1,11 +1,16 @@
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
   DashboardSpeed,
   DashboardUpdate,
   DashboardUsageEntry,
 } from '../../contracts/src/dashboard.ts';
 import { performance } from 'node:perf_hooks';
 import { SpeedSamples } from './dashboard-speed-samples.ts';
+import {
+  TurnMessageAccumulator,
+  ZcodeRolloutBreakdownTracker,
+} from './context-breakdown-parsers.ts';
 
 export type ZcodeDashboardUpdate = Omit<DashboardUpdate, 'provider'> & { provider: 'zcode' };
 
@@ -257,8 +262,17 @@ function toolCallRawTokens(update: Record<string, any>): number {
 
 export class ZcodeDashboardCollector {
   private readonly samples = new SpeedSamples();
+  private readonly rolloutTracker = new ZcodeRolloutBreakdownTracker();
+  private readonly messageAcc = new TurnMessageAccumulator();
+  private dataBaseDir?: string;
   private sessionId?: string;
   private lastContext?: string;
+  private latestRolloutBreakdown?: DashboardContextBreakdown;
+  private lastPublishedContext?: DashboardContext;
+  private lastPublishedContextSessionId?: string;
+  private lastBreakdownKey?: string;
+  private rolloutRefreshing = false;
+  private rolloutRefreshAgain = false;
   private activeSegment?: ActiveSegment;
   private turnSegments: CompletedSegment[] = [];
   private duration = 0;
@@ -446,8 +460,139 @@ export class ZcodeDashboardCollector {
     }
   }
 
+  setDataBaseDir(dir: string | undefined) {
+    this.dataBaseDir = typeof dir === 'string' && dir.trim() ? dir : undefined;
+  }
+
+  observeUserPrompt(text: string, attachmentCount?: number) {
+    if (this.closed) return;
+    if (text) this.messageAcc.addUserText(text);
+    if (attachmentCount && attachmentCount > 0) {
+      this.messageAcc.addAttachmentCount(attachmentCount);
+    }
+  }
+
+  onCompacted() {
+    this.rolloutTracker.reset();
+    this.messageAcc.reset();
+    this.latestRolloutBreakdown = undefined;
+    this.lastPublishedContext = undefined;
+    this.lastPublishedContextSessionId = undefined;
+    this.lastBreakdownKey = undefined;
+    this.lastContext = undefined;
+  }
+
   setSession(sessionId: string | undefined) {
-    if (sessionId) this.sessionId = sessionId;
+    if (!sessionId) return;
+    const changed = this.sessionId !== undefined && this.sessionId !== sessionId;
+    this.sessionId = sessionId;
+    if (changed) {
+      this.rolloutTracker.reset();
+      this.messageAcc.reset();
+      this.latestRolloutBreakdown = undefined;
+      this.lastPublishedContext = undefined;
+      this.lastPublishedContextSessionId = undefined;
+      this.lastBreakdownKey = undefined;
+      this.lastContext = undefined;
+    }
+  }
+
+  private currentBreakdown(): DashboardContextBreakdown | undefined {
+    const rollout = this.latestRolloutBreakdown;
+    const live = this.messageAcc.toBreakdown();
+    if (!rollout) return live;
+    if (!live) return rollout;
+    const rolloutHasMessages = rollout.categories.some((c) => c.id === 'messages' && c.tokens > 0);
+    if (rolloutHasMessages) return rollout;
+    const liveMsg = live.categories.find((c) => c.id === 'messages');
+    if (!liveMsg || liveMsg.tokens <= 0) return rollout;
+    return {
+      basis: 'parsed',
+      categories: [...rollout.categories, liveMsg],
+      details: {
+        ...(rollout.details ?? {}),
+        ...(live.details?.message_breakdown ? { message_breakdown: live.details.message_breakdown } : {}),
+      },
+    };
+  }
+
+  private prepareContextUpdate(context: DashboardContext | undefined): {
+    contextToPublish?: DashboardContext;
+    shouldRefreshRollout: boolean;
+  } {
+    if (!context) return { shouldRefreshRollout: false };
+    if (context.used_tokens !== null) {
+      const breakdown = this.currentBreakdown();
+      const enriched: DashboardContext = breakdown ? { ...context, breakdown } : context;
+      this.lastPublishedContext = context;
+      this.lastPublishedContextSessionId = this.sessionId;
+      const key = JSON.stringify(enriched);
+      if (key !== this.lastContext) {
+        this.lastContext = key;
+        this.lastBreakdownKey = breakdown ? JSON.stringify(breakdown) : undefined;
+        return { contextToPublish: enriched, shouldRefreshRollout: true };
+      }
+      return { shouldRefreshRollout: true };
+    }
+    this.lastPublishedContext = undefined;
+    this.lastPublishedContextSessionId = undefined;
+    this.lastBreakdownKey = undefined;
+    const key = JSON.stringify(context);
+    if (key !== this.lastContext) {
+      this.lastContext = key;
+      return { contextToPublish: context, shouldRefreshRollout: false };
+    }
+    return { shouldRefreshRollout: false };
+  }
+
+  private scheduleRolloutRefresh() {
+    if (this.closed || !this.dataBaseDir || !this.sessionId) return;
+    if (this.rolloutRefreshing) {
+      this.rolloutRefreshAgain = true;
+      return;
+    }
+    this.rolloutRefreshing = true;
+    void (async () => {
+      try {
+        while (!this.closed) {
+          this.rolloutRefreshAgain = false;
+          const dataBaseDir = this.dataBaseDir;
+          const sessionId = this.sessionId;
+          if (!dataBaseDir || !sessionId) break;
+          const breakdown = await this.rolloutTracker.refresh(dataBaseDir, sessionId);
+          if (!this.closed && breakdown && this.sessionId === sessionId) {
+            this.latestRolloutBreakdown = breakdown;
+            const combined = this.currentBreakdown();
+            if (
+              combined &&
+              this.lastPublishedContext &&
+              this.lastPublishedContext.used_tokens !== null &&
+              this.lastPublishedContextSessionId === sessionId
+            ) {
+              const key = JSON.stringify(combined);
+              if (key !== this.lastBreakdownKey) {
+                this.lastBreakdownKey = key;
+                const nextContext: DashboardContext = {
+                  ...this.lastPublishedContext,
+                  breakdown: combined,
+                };
+                this.lastContext = JSON.stringify(nextContext);
+                this.publish({ context: nextContext });
+              }
+            }
+          }
+          if (!this.rolloutRefreshAgain) break;
+        }
+      } catch {
+        /* Rollout parsing is best-effort and must never interrupt the runtime. */
+      } finally {
+        this.rolloutRefreshing = false;
+        if (this.rolloutRefreshAgain && !this.closed) {
+          this.rolloutRefreshAgain = false;
+          this.scheduleRolloutRefresh();
+        }
+      }
+    })();
   }
 
   beginTurn(sessionId: string | undefined) {
@@ -484,14 +629,7 @@ export class ZcodeDashboardCollector {
       this.model(),
     );
     const context = zcodeContextSnapshot(payload);
-    let contextToPublish: DashboardContext | undefined;
-    if (context) {
-      const key = JSON.stringify(context);
-      if (key !== this.lastContext) {
-        this.lastContext = key;
-        contextToPublish = context;
-      }
-    }
+    const { contextToPublish, shouldRefreshRollout } = this.prepareContextUpdate(context);
     const output = zcodeOutputTokens(payload);
     const rawDuration = positive(payload.durationMs)
       ? payload.durationMs
@@ -525,6 +663,9 @@ export class ZcodeDashboardCollector {
         ...(entry ? { usage: { entries: [entry] } } : {}),
       });
     }
+    if (shouldRefreshRollout) {
+      this.scheduleRolloutRefresh();
+    }
   }
 
   /** Observes one translated ACP-shaped session/update payload. */
@@ -533,17 +674,21 @@ export class ZcodeDashboardCollector {
     const kind = update.sessionUpdate;
     if (kind === 'usage_update') {
       const context = zcodeContextSnapshot(update);
-      if (!context) return;
-      const key = JSON.stringify(context);
-      if (key === this.lastContext) return;
-      this.lastContext = key;
-      this.publish({ context });
+      const { contextToPublish, shouldRefreshRollout } = this.prepareContextUpdate(context);
+      if (contextToPublish) {
+        this.publish({ context: contextToPublish });
+      }
+      if (shouldRefreshRollout) {
+        this.scheduleRolloutRefresh();
+      }
       return;
     }
     if (!this.inTurn) return;
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
       const mono = this.monotonicNow();
-      const rawDelta = estimateZcodeTextTokens(chunkText(update));
+      const text = chunkText(update);
+      if (text) this.messageAcc.addAssistantText(text);
+      const rawDelta = estimateZcodeTextTokens(text);
       if (!this.activeSegment) {
         this.activeSegment = {
           startMono: mono,
@@ -588,6 +733,19 @@ export class ZcodeDashboardCollector {
         update.status === 'cancelled';
       const wasToolsIdle = this.activeTools.size === 0;
       const toolRawDelta = this.measureToolCallDelta(update);
+      this.messageAcc.addToolCallPayload({
+        ...(typeof update.name === 'string' && update.name
+          ? { name: update.name }
+          : typeof update.title === 'string' && update.title
+            ? { name: update.title }
+            : {}),
+        ...(update.rawInput !== undefined ? { input: update.rawInput } : {}),
+      });
+      if (update.rawOutput !== undefined) {
+        this.messageAcc.addToolResultPayload(update.rawOutput);
+      } else if (update.output !== undefined) {
+        this.messageAcc.addToolResultPayload(update.output);
+      }
       let sampleUpdated = false;
       if (this.activeSegment) {
         this.activeSegment.rawTokens += toolRawDelta;
@@ -632,6 +790,17 @@ export class ZcodeDashboardCollector {
       const toolCallId =
         typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
       const toolRawDelta = this.measureToolCallDelta(update);
+      if (toolRawDelta > 0) {
+        this.messageAcc.addTokens('tool_call_tokens', toolRawDelta);
+      }
+      const isTerminal =
+        update.status === 'completed' ||
+        update.status === 'failed' ||
+        update.status === 'cancelled';
+      const toolOutput = update.rawOutput !== undefined ? update.rawOutput : update.output;
+      if (toolOutput !== undefined && (isTerminal || update.status === undefined)) {
+        this.messageAcc.addToolResultPayload(toolOutput);
+      }
       let sampleUpdated = false;
       if (toolRawDelta > 0) {
         if (this.activeSegment) {
@@ -682,14 +851,7 @@ export class ZcodeDashboardCollector {
         ? zcodeUsageEntry(result, `zcode:turn:${this.turnCount}`, this.model())
         : undefined;
     const context = zcodeContextSnapshot(result);
-    let contextToPublish: DashboardContext | undefined;
-    if (context) {
-      const key = JSON.stringify(context);
-      if (key !== this.lastContext) {
-        this.lastContext = key;
-        contextToPublish = context;
-      }
-    }
+    const { contextToPublish, shouldRefreshRollout } = this.prepareContextUpdate(context);
 
     if (officialAvailable) {
       this.calibrateWithOfficialOutput(output, totalDuration);
@@ -705,6 +867,9 @@ export class ZcodeDashboardCollector {
         },
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
+      if (shouldRefreshRollout || (this.lastPublishedContext && this.lastPublishedContext.used_tokens !== null)) {
+        this.scheduleRolloutRefresh();
+      }
       return;
     }
     if (this.estimatedOutput > 0 && totalDuration > 0) {
@@ -716,6 +881,9 @@ export class ZcodeDashboardCollector {
         speed: this.currentProgressSpeed(phase),
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
+      if (shouldRefreshRollout || (this.lastPublishedContext && this.lastPublishedContext.used_tokens !== null)) {
+        this.scheduleRolloutRefresh();
+      }
       return;
     }
     this.publish({
@@ -723,6 +891,9 @@ export class ZcodeDashboardCollector {
       speed: idle(phase),
       ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
     });
+    if (shouldRefreshRollout || (this.lastPublishedContext && this.lastPublishedContext.used_tokens !== null)) {
+      this.scheduleRolloutRefresh();
+    }
   }
 
   finishTurn(result: unknown) {
@@ -736,5 +907,8 @@ export class ZcodeDashboardCollector {
   close() {
     this.abortTurn();
     this.closed = true;
+    this.rolloutRefreshAgain = false;
+    this.lastPublishedContext = undefined;
+    this.lastPublishedContextSessionId = undefined;
   }
 }

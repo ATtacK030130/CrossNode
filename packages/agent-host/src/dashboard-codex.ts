@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SpeedSamples } from './dashboard-speed-samples.ts';
+import { CodexRolloutBreakdownTracker } from './context-breakdown-parsers.ts';
 import { dashboardUpdateSchema } from '../../contracts/src/dashboard.ts';
 import type {
   DashboardContext,
@@ -216,11 +217,20 @@ function toolResponseDuration(segment: ResponseSegment): number {
   return Math.max(0, end - start);
 }
 
+export interface CodexDynamicToolDescriptor {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+  deferLoading?: boolean;
+}
+
 export interface CodexDashboardOptions {
   emit: (update: DashboardUpdate) => void;
   rpc?: (method: string, params: unknown) => Promise<unknown>;
   now?: () => number;
   refreshIntervalMs?: number;
+  codexHome?: string;
+  dynamicTools?: ReadonlyArray<CodexDynamicToolDescriptor>;
 }
 
 /** A best-effort numerical side channel; it never sends a prompt or throws into the runtime. */
@@ -228,6 +238,8 @@ export class CodexDashboardCollector {
   private readonly options: CodexDashboardOptions;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
+  private readonly rolloutTracker = new CodexRolloutBreakdownTracker();
+  private codexHome?: string;
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private disposed = false;
@@ -247,11 +259,31 @@ export class CodexDashboardCollector {
   private awaitingTurn = false;
   private seenTurns = new Set<string>();
   private seenUsageKeys = new Set<string>();
+  private lastContext?: DashboardContext;
+  private lastContextThreadId?: string;
+  private lastBreakdownKey?: string;
+  private breakdownRefreshing = false;
+  private breakdownRefreshAgain = false;
 
   constructor(options: CodexDashboardOptions) {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.refreshIntervalMs = Math.max(1000, options.refreshIntervalMs ?? 60_000);
+    this.codexHome =
+      typeof options.codexHome === 'string' && options.codexHome.trim()
+        ? options.codexHome
+        : undefined;
+    if (options.dynamicTools) {
+      this.rolloutTracker.setDynamicTools(options.dynamicTools);
+    }
+  }
+
+  setCodexHome(home: string | undefined): void {
+    this.codexHome = typeof home === 'string' && home.trim() ? home : undefined;
+  }
+
+  setDynamicTools(tools: ReadonlyArray<CodexDynamicToolDescriptor>): void {
+    this.rolloutTracker.setDynamicTools(tools);
   }
 
   start(sessionId: string, model?: string): void {
@@ -259,6 +291,10 @@ export class CodexDashboardCollector {
     this.started = true;
     this.sessionId = text(sessionId);
     this.model = text(model);
+    this.rolloutTracker.reset(this.sessionId);
+    this.lastContext = undefined;
+    this.lastContextThreadId = undefined;
+    this.lastBreakdownKey = undefined;
     this.publish({ context: unavailableContext(), speed: unavailableSpeed('idle') });
     const buffered = this.pendingUsage;
     this.pendingUsage = [];
@@ -279,6 +315,10 @@ export class CodexDashboardCollector {
     this.generation = undefined;
     this.seenTurns.clear();
     this.seenUsageKeys.clear();
+    this.lastContext = undefined;
+    this.lastContextThreadId = undefined;
+    this.lastBreakdownKey = undefined;
+    this.breakdownRefreshAgain = false;
   }
 
   /** Called synchronously before dispatch, while the worker switches command ownership. */
@@ -286,8 +326,54 @@ export class CodexDashboardCollector {
     if (this.disposed) return;
     this.awaitingTurn = true;
     this.generation = undefined;
+    this.lastContext = undefined;
+    this.lastContextThreadId = undefined;
+    this.lastBreakdownKey = undefined;
     this.setModel(model);
     this.publish({ context: unavailableContext(), speed: unavailableSpeed('streaming') });
+  }
+
+  private scheduleBreakdownRefresh(): void {
+    if (this.disposed || !this.codexHome || !this.sessionId) return;
+    if (this.breakdownRefreshing) {
+      this.breakdownRefreshAgain = true;
+      return;
+    }
+    this.breakdownRefreshing = true;
+    void (async () => {
+      try {
+        while (!this.disposed) {
+          this.breakdownRefreshAgain = false;
+          const codexHome = this.codexHome;
+          const threadId = this.sessionId;
+          if (!codexHome || !threadId) break;
+          const breakdown = await this.rolloutTracker.refresh(codexHome, threadId);
+          if (
+            !this.disposed &&
+            breakdown &&
+            this.sessionId === threadId &&
+            this.lastContext &&
+            this.lastContext.used_tokens !== null &&
+            this.lastContextThreadId === threadId
+          ) {
+            const key = JSON.stringify(breakdown);
+            if (key !== this.lastBreakdownKey) {
+              this.lastBreakdownKey = key;
+              this.publish({ context: { ...this.lastContext, breakdown } });
+            }
+          }
+          if (!this.breakdownRefreshAgain) break;
+        }
+      } catch {
+        /* Rollout parsing is best-effort and must never interrupt the runtime. */
+      } finally {
+        this.breakdownRefreshing = false;
+        if (this.breakdownRefreshAgain && !this.disposed) {
+          this.breakdownRefreshAgain = false;
+          this.scheduleBreakdownRefresh();
+        }
+      }
+    })();
   }
 
   private publish(fields: Pick<DashboardUpdate, 'context' | 'speed' | 'quota' | 'usage'>): void {
@@ -483,6 +569,9 @@ export class CodexDashboardCollector {
           this.generation = undefined;
           this.awaitingTurn = true;
         } else if (g && partial) g.segment.disqualified = true;
+        this.lastContext = undefined;
+        this.lastContextThreadId = undefined;
+        this.lastBreakdownKey = undefined;
         this.publish({ context: unavailableContext('model_changed'), speed: this.speed() });
       }
       return;
@@ -524,11 +613,18 @@ export class CodexDashboardCollector {
       const hadItems = !!g?.segment.itemIds.size;
       this.setModel(params.toModel);
       if (g && hadItems) g.segment.disqualified = true;
+      this.lastContext = undefined;
+      this.lastContextThreadId = undefined;
+      this.lastBreakdownKey = undefined;
       this.publish({ context: unavailableContext('model_changed'), speed: this.speed() });
       return;
     }
     if (method === 'thread/compacted' || item?.type === 'contextCompaction') {
       if (g) g.segment.disqualified = true;
+      this.rolloutTracker.onCompacted();
+      this.lastContext = undefined;
+      this.lastContextThreadId = undefined;
+      this.lastBreakdownKey = undefined;
       this.publish({ context: unavailableContext('compacting'), speed: this.speed() });
       return;
     }
@@ -547,7 +643,7 @@ export class CodexDashboardCollector {
       const used = count(last?.totalTokens);
       const window = count(usage?.modelContextWindow);
       const capacity = window !== null && window > 0 ? window : null;
-      const context: DashboardContext = {
+      const baseContext: DashboardContext = {
         used_tokens: used,
         window_tokens: capacity,
         used_percent:
@@ -555,6 +651,22 @@ export class CodexDashboardCollector {
         quality: used === null ? 'unavailable' : 'reported',
         ...(used === null ? { reason: 'not_reported' as const } : {}),
       };
+      let context: DashboardContext = baseContext;
+      if (used !== null) {
+        const cachedBreakdown = this.rolloutTracker.currentBreakdown();
+        this.lastContext = baseContext;
+        this.lastContextThreadId = this.sessionId;
+        if (cachedBreakdown) {
+          context = { ...baseContext, breakdown: cachedBreakdown };
+          this.lastBreakdownKey = JSON.stringify(cachedBreakdown);
+        } else {
+          this.lastBreakdownKey = undefined;
+        }
+      } else {
+        this.lastContext = undefined;
+        this.lastContextThreadId = undefined;
+        this.lastBreakdownKey = undefined;
+      }
       if (g && turnId === g.id && last) {
         const output = count(last.outputTokens);
         const reasoning = count(last.reasoningOutputTokens);
@@ -609,6 +721,9 @@ export class CodexDashboardCollector {
         ...(g ? { speed: this.speed() } : {}),
         ...(usageEntry ? { usage: { entries: [usageEntry] } } : {}),
       });
+      if (used !== null) {
+        this.scheduleBreakdownRefresh();
+      }
       return;
     }
     if (!g) return;
@@ -676,6 +791,7 @@ export class CodexDashboardCollector {
       }
       this.settleResponse(g);
       this.publish({ speed: this.speed() });
+      this.scheduleBreakdownRefresh();
       return;
     }
     if (method === 'item/started' || method === 'item/completed') {

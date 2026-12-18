@@ -47,6 +47,58 @@ const buildOptions: BuildOptions = {
   define: { 'process.env.NODE_ENV': '"production"' },
 };
 
+const mobileSource = path.resolve('packages/workbench/src/mobile');
+// Relative URLs keep the home screen app inside the gateway prefix without a pairing code.
+async function mobileAppFiles(dir: string) {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const icon = createCanvas(180, 180);
+  const ctx = icon.getContext('2d');
+  ctx.fillStyle = '#f0eee6';
+  ctx.fillRect(0, 0, 180, 180);
+  function node(x: number, y: number, radius: number, fill: string) {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  node(56, 112, 35, '#c96442');
+  node(125, 68, 35, '#141413');
+  ctx.beginPath();
+  ctx.moveTo(74, 101);
+  ctx.lineTo(112, 77);
+  ctx.lineWidth = 18;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#141413';
+  ctx.stroke();
+  node(41, 109, 5, '#141413');
+  node(58, 109, 5, '#141413');
+  const manifest = {
+    name: 'Crossnode', short_name: 'Crossnode', start_url: './', scope: './', display: 'standalone',
+    background_color: '#f0eee6', theme_color: '#f0eee6',
+    icons: [{ src: './apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  };
+  return [
+    { path: path.join(dir, 'manifest.webmanifest'), contents: Buffer.from(JSON.stringify(manifest)) },
+    { path: path.join(dir, 'apple-touch-icon.png'), contents: icon.toBuffer('image/png') },
+  ];
+}
+
+async function publish(result: Awaited<ReturnType<typeof build>>) {
+  // Independent bundles share one publication manifest for prune, copy and protected packaging.
+  const outdir = path.join(outputDir, 'mobile');
+  const mobile = await build({
+    ...buildOptions, entryPoints: [path.join(mobileSource,'mobile.tsx')], outdir, splitting: false,
+  });
+  const extraFiles = mobile.outputFiles!.map(file=>({path:file.path,contents:file.contents}));
+  if (protectedBuild) for (const file of extraFiles) {
+    if (file.path.endsWith('.js')) file.contents = Buffer.from(await obfuscateJs(
+      Buffer.from(file.contents).toString('utf8'), {format:'esm',target:'es2022'}));
+  }
+  extraFiles.push({path:path.join(outdir,'mobile.html'),contents:await fs.readFile(path.join(mobileSource,'mobile.html'))});
+  extraFiles.push(...await mobileAppFiles(outdir));
+  await publishWorkbench(result, outputDir, await fs.readFile(htmlSource), { extraFiles });
+}
+
 if (watch) {
   const ctx = await context({
     ...buildOptions,
@@ -54,9 +106,13 @@ if (watch) {
       {
         name: 'publish-workbench',
         setup(builder) {
+          builder.onLoad({filter:/[/\\]app\.tsx$/},async args=>({
+            contents:await fs.readFile(args.path), loader:'tsx',
+            watchFiles:['mobile.tsx','chat.tsx','motion.ts','sheet.tsx','api.ts','mobile.css','mobile.html'].map(name=>path.join(mobileSource,name)),
+          }));
           builder.onEnd(async (result) => {
             if (result.errors.length > 0) return;
-            await publishWorkbench(result, outputDir, await fs.readFile(htmlSource));
+            await publish(result);
             console.log('Built local workbench (' + new Date().toISOString() + ')');
           });
         },
@@ -86,7 +142,7 @@ if (watch) {
       process.env.CROSSNODE_BUILD_METAFILE,
       JSON.stringify(result.metafile, null, 2),
     );
-  await publishWorkbench(result, outputDir, await fs.readFile(htmlSource));
+  await publish(result);
   if (prune) {
     const removed = await pruneWorkbenchOutput(outputDir);
     console.log(

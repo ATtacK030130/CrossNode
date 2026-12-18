@@ -44,7 +44,7 @@ for(const provider of ['claude','zcode'] as const) test(provider+' parked worker
       if(m.method==='runtime/capabilities')send({id:m.id,result:{protocolVersion:4}});
       else if(m.method==='session/resume')send({id:m.id,result:{session:{sessionId:m.params.sessionId}}});
       else if(m.method==='session/send'){
-        send({id:m.id,result:{accepted:true,inputId:m.params.inputId}});
+        send({id:m.id,result:{sessionId,accepted:true,stateRevision:1}});
         send({method:'session/event',params:{sessionId,event:{sessionId,type:'turn.completed',payload:{resultType:'success'}}}});
       }else if(m.method)send({id:m.id,result:{}});
     });
@@ -87,5 +87,14 @@ for(const provider of ['claude','zcode'] as const) test(provider+' parked worker
   const methods=await calls();
   assert.equal(methods.filter(x=>x==='boot').length,1);
   assert.equal(methods.filter(x=>x===(provider==='claude'?'user':'session/send')).length,1);
-  if(provider==='zcode')assert.equal(methods.filter(x=>x==='session/resume').length,1);
+  if(provider==='zcode'){
+    assert.equal(methods.filter(x=>x==='session/resume').length,1);
+    const zcodeEvents=frames.filter(f=>f.type==='crossnode.runtime.event').map(f=>f.event);
+    const acceptedIdx=zcodeEvents.findIndex(e=>e?.method==='crossnode/zcode'&&e.params?.event==='turn_accepted');
+    const anchors=zcodeEvents.filter(e=>e?.method==='crossnode/promptAnchor');
+    const anchorIdx=zcodeEvents.findIndex(e=>e?.method==='crossnode/promptAnchor');
+    assert.ok(acceptedIdx>=0,'ZCode 0.18.4 ack without inputId must emit turn_accepted');
+    assert.equal(anchors.length,1,'ZCode accepted send must emit exactly one crossnode/promptAnchor');
+    assert.ok(anchorIdx>acceptedIdx,'crossnode/promptAnchor must follow turn_accepted');
+  }
 });

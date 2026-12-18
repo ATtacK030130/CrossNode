@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../packages/workbench/src/ui-icons.tsx';
 import { ProviderMark } from '../packages/workbench/src/ui-provider-mark.tsx';
 import { Portrait } from './cards-3d.js';
-import { members, t } from './i18n.js';
+import { members, nodeOf, t } from './i18n.js';
+import { NodeChip, RouteStrip } from './node-route.js';
 import { ClaudeLiveSpinner } from '../packages/workbench/src/ui-claude-spinner.tsx';
 import { AntigravityLiveSpinner } from '../packages/workbench/src/ui-antigravity-spinner.tsx';
 import {
@@ -50,7 +51,11 @@ const spinners = {
 // Only mount the desktop's live indicator while the demo is in view.
 function Activity({ member, paused, phase = 'testing' }) {
   const label =
-    phase === 'reading' ? 'Reading files' : phase === 'editing' ? 'Editing files' : 'Running tests';
+    phase === 'reading'
+      ? t('正在读取文件', 'Reading files')
+      : phase === 'editing'
+        ? t('正在修改文件', 'Editing files')
+        : t('正在运行测试', 'Running tests');
   const ref = useRef(null);
   const [active, setActive] = useState(false);
   const Spinner = spinners[member.id];
@@ -540,7 +545,7 @@ function JournalWindow({
     read(n % 2 === 0);
     pick(null);
   };
-  const origin = forwarded ? t('SSH 已转发', 'SSH forwarded') : t('本机', 'Local');
+  const origin = forwarded ? 'linux-us' : 'win-local';
   return (
     <div className="pane browser task-browser-panel">
       <div className="browser-tabs task-browser-subhead">
@@ -607,6 +612,15 @@ function JournalWindow({
         <i />
         {t('实时', 'Live')}
       </div>
+      {forwarded && tabs.length > 0 && (
+        <div className="forward-note">
+          <NodeChip node="linux-us" />
+          <code>:5173</code>
+          <span aria-hidden="true">→</span>
+          {t('本机任务浏览器', 'Local task browser')}
+          <small>{t('SSH 端口转发', 'SSH port forward')}</small>
+        </div>
+      )}
       <div className="journal-window" ref={view}>
         {tabs.length ? (
           <div
@@ -792,7 +806,10 @@ function Swarm({ at, person, setPerson, frozen }) {
           />
           <span>
             {members[i].label} · {role}
-            <small>{branch}</small>
+            <small>
+              {branch}
+              <NodeChip node={nodeOf(members[i].id)} />
+            </small>
           </span>
           <span className={'worker-state' + (i === 1 || ready ? ' ok' : '')}>
             {i === 0
@@ -849,7 +866,7 @@ export function Workbench({ open, covered, settings }) {
   const [agent, select] = useState(0);
   const [sessions, update] = useState({});
   const [manualNight, setNight] = useState(false);
-  const [ssh, connect] = useState(true);
+  const [ssh, connect] = useState(false);
   const [tunnel, forward] = useState(false);
   const [worker, setPerson] = useState(1);
   const [selection, setSelection] = useState(null);
@@ -862,6 +879,8 @@ export function Workbench({ open, covered, settings }) {
   const night = guided ? s >= 11 && s < 37.5 : manualNight;
   const remote = guided ? s >= 30.25 : ssh;
   const forwarded = guided ? s >= 37.5 : tunnel;
+  // The project follows the terminal: once the dev server runs on linux-us, so does field-notes.
+  const home = remote ? 'linux-us' : 'win-local';
   const person = guided ? (s >= 26.1 ? 0 : s >= 23.78 ? 2 : 1) : worker;
   const tabs = scenes(),
     tasks = stories(),
@@ -893,6 +912,11 @@ export function Workbench({ open, covered, settings }) {
     forward(forwarded);
     setPerson(person);
     clock.set('manual');
+  }
+  // takeover() runs first in the capture phase; these later updates win the batch.
+  function flip() {
+    connect(!remote);
+    forward(!remote);
   }
   function switchTo(n) {
     choose(n);
@@ -1022,6 +1046,13 @@ export function Workbench({ open, covered, settings }) {
         >
           <Titlebar
             {...{ view, rail, setRail, mode, story, tabs, film, switchTo, wide, setWide }}
+          />
+          <RouteStrip
+            main={members[index]}
+            peer={members[peer]}
+            home={home}
+            at={guided ? s : null}
+            flip={flip}
           />
           <div className="mobile-toggle">
             <button

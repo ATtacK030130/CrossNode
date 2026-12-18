@@ -1,5 +1,5 @@
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
-import { useNow, useResource } from './lib-hooks.ts';
+import { href, useNow, useResource } from './lib-hooks.ts';
 import { useToolbarFit } from './lib-toolbar-fit.ts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {useTerminalSelectionDraft,type TerminalSelectionTarget} from './lib-terminal-selection.ts';
@@ -31,8 +31,10 @@ import { SmoothHeight } from './ui-smooth-height.tsx';
 import {
   alternateDeliveryMode,
   createComposerKeys,
+  hasStrayArrowControlChars,
   scheduleTextareaScrollToCaretEnd,
   shouldEditLastQueued,
+  stripStrayCharsWithSelection,
   type ComposerDeliveryMode,
 } from "./lib-composer-keys.ts";
 import {
@@ -776,6 +778,42 @@ function ReplyBody({ text, streaming }: { text: string; streaming: boolean }) {
   );
 }
 
+/** A cancelled turn can already have text and completed steps. Only the turn error explains the stop. */
+export function extensionStopNotice(turn: {
+  status: string;
+  error?: { code: string } | null;
+  session?: { extensions?: { extensions: { id: string }[] } | null } | null;
+}, projectId: string) {
+  if (turn.status !== 'cancelled' || !turn.error) return null;
+  let title: string;
+  switch (turn.error.code) {
+    case 'EXTENSION_REVOKED':
+      title = tr('扩展授权已撤销，本轮已停止。', 'This turn stopped because access to an extension was revoked.');
+      break;
+    case 'BINDING_REVOKED':
+      title = tr('本轮已停止，分配规则不再允许使用相关扩展。', 'This turn stopped because the assignment rules no longer allow an extension.');
+      break;
+    case 'INVALID_EXTENSION_SNAPSHOT':
+      title = tr('无法验证本轮的扩展配置，执行已停止。', 'This turn stopped because its extension settings could not be verified.');
+      break;
+    default:
+      return null;
+  }
+  // Older Hosts did not record which ID was revoked. Only a single pinned
+  // extension is unambiguous; never guess from the project's current list.
+  const pinned = turn.session?.extensions?.extensions;
+  const detail = turn.error.code === 'EXTENSION_REVOKED' && pinned?.length === 1
+    ? pinned[0]!.id + ' · ' + turn.error.code
+    : turn.error.code;
+  return (
+    <Notice tone="wait" title={title} detail={detail}
+      action={<a className="btn sm" href={href({ project: projectId, view: 'extensions', item: null })}>{tr('查看扩展', 'View extensions')}</a>}>
+      {tr('请核对执行记录和当前扩展设置，再发消息继续未完成的工作。',
+        'Review the execution records and current extension settings, then send a message to continue any unfinished work.')}
+    </Notice>
+  );
+}
+
 /** User turns stay plain text (what was typed); agent replies render as Markdown. */
 export function ChatMessage({
   role,
@@ -783,6 +821,7 @@ export function ChatMessage({
   assistantOutput,
   imageScopeKey,
   textInTimeline,
+  interruptionExplained,
   agentName,
   seedId,
   provider,
@@ -811,6 +850,8 @@ export function ChatMessage({
   /** Per-turn/message scope key isolating live `files.preview` image cache entries. */
   imageScopeKey?: string;
   textInTimeline?: boolean;
+  /** A turn-specific notice is already rendered below the reply. */
+  interruptionExplained?: boolean;
   agentName: string;
   /** Avatar seed; the Agent profile id, so the colour matches the list and header. */
   seedId?: string;
@@ -894,7 +935,7 @@ export function ChatMessage({
       {assistantOutput?.version === 1 ? (
         <AssistantOutputBody output={assistantOutput} streaming={!!streaming} pending={pending}
           pendingLabel={pendingLabel} pendingStartedAt={pendingStartedAt} pendingActivity={pendingActivity}
-          textInTimeline={textInTimeline} provider={provider} pendingSeed={seedId ?? agentName}
+          textInTimeline={textInTimeline} interruptionExplained={interruptionExplained} provider={provider} pendingSeed={seedId ?? agentName}
           imageScopeKey={imageScopeKey} />
       ) : text ? (
         legacyImageContext ? (
@@ -1003,6 +1044,7 @@ export function ChatComposer({
   toolbarStart,
   toolbarEnd,
   active,
+  canStop,
   allowWhileActive = false,
   activeSendBehavior = 'queue',
   onEditLastQueued,
@@ -1090,6 +1132,8 @@ export function ChatComposer({
   toolbarEnd?: ReactNode;
   /** A reply is running: the send button becomes a stop button. */
   active?: boolean;
+  /** Shows the stop button even when the main turn is idle (e.g., Swarm workers still executing). */
+  canStop?: boolean;
   /** The parent can persist messages sent while a reply is in progress. */
   allowWhileActive?: boolean;
   /** What plain Enter does while a reply runs; Alt+Enter alternates between queue and steer. */
@@ -2347,30 +2391,45 @@ export function ChatComposer({
               disabled={inputBlocked}
               rows={1}
               onChange={(event) => {
-                const start = event.currentTarget.selectionStart;
-                const end = event.currentTarget.selectionEnd;
+                const target = event.currentTarget;
+                const raw = target.value;
+                let value = raw;
+                let start: number | null = target.selectionStart;
+                let end: number | null = target.selectionEnd;
+                if (hasStrayArrowControlChars(raw)) {
+                  const sanitized = stripStrayCharsWithSelection(raw, start, end);
+                  value = sanitized.text;
+                  start = sanitized.start;
+                  end = sanitized.end;
+                  target.value = value;
+                  if (typeof start === 'number' && typeof end === 'number') {
+                    try {
+                      target.setSelectionRange(start, end);
+                    } catch {}
+                  }
+                }
                 const liveSel = typeof start === 'number' && typeof end === 'number' ? { start, end } : null;
                 if (slashChipActive && slashChipCommand) {
                   const prefix = '/' + slashChipRawName + ' ';
-                  updateText(prefix + event.target.value);
+                  updateText(prefix + value);
                   syncSlashSelection(
                     liveSel ? { start: prefix.length + liveSel.start, end: prefix.length + liveSel.end } : null,
                   );
                   setDismissedSlash(false);
                   setSlashIndex(0);
                   setHoveredSlash(null);
-                  if (chipMentionSource) chipSummon.handleChange(event.currentTarget, slashChipArgs);
+                  if (chipMentionSource) chipSummon.handleChange(target, slashChipArgs);
                   return;
                 }
                 const previous = text;
-                const nextValue = event.target.value;
+                const nextValue = value;
                 updateText(nextValue);
                 syncSlashSelection(hasLeadingSlash(nextValue) ? liveSel : null);
                 setDismissedSlash(false); setSlashIndex(0); setHoveredSlash(null);
                 if (chipMentionSource) {
-                  chipSummon.handleChange(event.currentTarget, previous);
+                  chipSummon.handleChange(target, previous);
                 } else {
-                  summon.handleChange(event.currentTarget, previous);
+                  summon.handleChange(target, previous);
                 }
               }}
               onSelect={(event) => {
@@ -2497,7 +2556,7 @@ export function ChatComposer({
             onSelect: () => { void pickFolder(); } },
         ]]) : null}
         <div className="chat-composer-actions">
-          {active ? (
+          {canStop ?? active ? (
             <Button
               className="chat-send chat-stop"
               variant="quiet"

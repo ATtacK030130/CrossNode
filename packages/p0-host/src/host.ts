@@ -57,6 +57,7 @@ import { encodeReceiptChunk } from '../../contracts/src/tool-result-codec.ts';
 interface SessionAuthority {
   session_id: string;
   scope_hash: string;
+  attached_artifacts?: Map<string, Set<string>>;
 }
 
 interface RunningCommandMeta {
@@ -187,6 +188,7 @@ export class Host {
       | 'is_call_sidecar'
       | 'has_calls'
       | 'has_mcp_extensions'
+      | 'has_artifacts'
       | 'swarm_role'
       | 'swarm_depth'
       | 'memory_enabled'
@@ -451,9 +453,8 @@ export class Host {
     if (this.store.revoked(grantId)) fail('GRANT_REVOKED', 'Session capability was revoked.');
     if (!grant.checkout)
       fail('SCOPE_DENIED', 'Checkout lease epoch requires a checkout-bound grant.');
-    const hasAuthority = this.sessionAuthorities.has(grantId);
-    if (hasAuthority) this.requireSessionAuthority(grant, sessionId);
-    else if (Date.parse(grant.expires_at) <= Date.now())
+    const authority = this.sessionAuthorities.has(grantId) ? this.requireSessionAuthority(grant, sessionId) : undefined;
+    if (!authority && Date.parse(grant.expires_at) <= Date.now())
       fail('GRANT_EXPIRED', 'An expired capability cannot bind a checkout write lease.');
     const existingEpoch =
       this.sessionCheckoutLeaseEpochs.get(grantId) ?? grant.checkout.lease_epoch;
@@ -473,12 +474,49 @@ export class Host {
     }
     if (existingEpoch === leaseEpoch) return;
     this.sessionCheckoutLeaseEpochs.set(grantId, leaseEpoch);
-    if (hasAuthority) {
-      this.sessionAuthorities.set(grantId, {
-        session_id: sessionId,
-        scope_hash: this.leaseScope(grant),
-      });
+    if (authority) authority.scope_hash = this.leaseScope(grant);
+  }
+  /** Bind owner-uploaded immutable artifact IDs to an active session authority without
+   * mutating the frozen grant or its leaseScope fingerprint. */
+  attachSessionArtifacts(grantId: string, sessionId: string, interjectionId: string, artifactIds: readonly string[]): void {
+    if (!artifactIds.length) return;
+    if (this.closed) fail('STATE_UNKNOWN', 'Host is closed.');
+    const grant = this.config.grants.find((g) => g.id === grantId);
+    if (!grant) fail('SCOPE_DENIED', 'Session authority grant was removed.');
+    const authority = this.requireSessionAuthority(grant, sessionId);
+    const attached = (authority.attached_artifacts ??= new Map());
+    for (const artifactId of artifactIds) {
+      if (!artifactId) continue;
+      let owners = attached.get(artifactId);
+      if (!owners) {
+        owners = new Set();
+        attached.set(artifactId, owners);
+      }
+      owners.add(interjectionId);
     }
+  }
+  /** Roll back incremental artifact bindings for one rejected interjection without affecting
+   * concurrent interjections or the original grant. */
+  detachSessionArtifacts(grantId: string, sessionId: string, interjectionId: string, artifactIds: readonly string[]): void {
+    if (!artifactIds.length) return;
+    const authority = this.sessionAuthorities.get(grantId);
+    if (!authority || authority.session_id !== sessionId || !authority.attached_artifacts) return;
+    for (const artifactId of artifactIds) {
+      const owners = authority.attached_artifacts.get(artifactId);
+      if (!owners) continue;
+      owners.delete(interjectionId);
+      if (owners.size === 0) authority.attached_artifacts.delete(artifactId);
+    }
+  }
+  hasArtifactAccess(grant: Grant, artifactId: string): boolean {
+    if (grant.artifact_ids?.includes(artifactId)) return true;
+    if (this.closed || this.store.revoked(grant.id)) return false;
+    const authority = this.sessionAuthorities.get(grant.id);
+    if (!authority || authority.session_id !== grant.session_id) return false;
+    return (authority.attached_artifacts?.get(artifactId)?.size ?? 0) > 0;
+  }
+  assertArtifactAccess(grant: Grant, artifactId: string, message = 'This artifact is not granted to this Agent session.'): void {
+    if (!this.hasArtifactAccess(grant, artifactId)) fail('SCOPE_DENIED', message);
   }
   /** Shared by workspace_info and a turn's immutable tool discovery hint.
    * Informational only. Every call still passes the current grant checks. */
@@ -495,7 +533,7 @@ export class Host {
       has_calls: profile.has_calls ?? false,
       has_mcp_extensions: profile.has_mcp_extensions ?? false,
       has_visual_origins: grant.visual_origins.length > 0,
-      has_artifacts: (grant.artifact_ids?.length ?? 0) > 0,
+      has_artifacts: Boolean(profile.has_artifacts) || (grant.artifact_ids?.length ?? 0) > 0,
       swarm_role: profile.swarm_role ?? grant.swarm?.role ?? ('none' as const),
       swarm_depth:
         profile.swarm_depth !== undefined
@@ -1625,17 +1663,13 @@ export class Host {
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
         const artifactId = String(args.artifact_id);
-        if (!grant.artifact_ids?.includes(artifactId))
-          fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
+        this.assertArtifactAccess(grant, artifactId);
         return this.mutate(
           ctx,
           request.tool,
           args,
           async () => {
-            const loaded = (await this.scopedResourceTool!(grant, request.tool, args, () => {
-              if (!grant.artifact_ids?.includes(artifactId))
-                fail('SCOPE_DENIED', 'This artifact is not granted to this Agent session.');
-            })) as {
+            const loaded = (await this.scopedResourceTool!(grant, request.tool, args)) as {
               info: {
                 id: string;
                 name?: string;
@@ -1646,6 +1680,7 @@ export class Host {
               };
               bytes: Buffer;
             };
+            this.assertArtifactAccess(grant, artifactId);
             const saved = await ctx.files.writeBinary(String(args.path), loaded.bytes, {
               overwrite: args.overwrite === true,
             });
@@ -1743,13 +1778,30 @@ export class Host {
             grant.permission_mode === 'full_access' && !isWorkspaceJailed(grant)
               ? 'execution_node'
               : 'project',
-          node_command: {
-            available: permissionCanUseNodeCommand(grant),
-            requires_approval: false,
-            platform: os.platform(),
-            default_shell: await commandShell(),
-            native_command_guidance: 'For a single native tool such as ffmpeg or ffprobe, pass its absolute executable or bare PATH name and args directly to commands_exec. Names resolve on this execution node; shell scripts require an explicit shell. Normal stderr is not failure. In a PowerShell script, capture and check each native LASTEXITCODE immediately before filtering output; preserve failures of subsequent PowerShell commands too.',
-          },
+          node_command: await (async () => {
+            const effectiveMode = sandboxModeForGrant(
+              grant.permission_mode,
+              this.config.sandbox_mode,
+              isWorkspaceJailed(grant),
+            );
+            const winRestrictedSandbox =
+              process.platform === 'win32' &&
+              ((effectiveMode === 'workspace_sandbox' &&
+                this.sandboxCapabilities.workspace_sandbox_available) ||
+                (effectiveMode === 'strict_offline' &&
+                  this.sandboxCapabilities.strict_offline_available));
+            return {
+              available: permissionCanUseNodeCommand(grant),
+              requires_approval: false,
+              platform: os.platform(),
+              default_shell: await commandShell(),
+              native_command_guidance:
+                'For a single native tool such as ffmpeg or ffprobe, pass its absolute executable or bare PATH name and args directly to commands_exec. Names resolve on this execution node; shell scripts require an explicit shell. Normal stderr is not failure. In a PowerShell script, capture and check each native LASTEXITCODE immediately before filtering output; preserve failures of subsequent PowerShell commands too.' +
+                (winRestrictedSandbox
+                  ? ' Under Windows workspace_sandbox, prefer pwsh/powershell/cmd rather than Git Bash (MSYS2 cannot initialize under a restricted token).'
+                  : ''),
+            };
+          })(),
           command_profiles: grant.command_profiles,
           command_slots: this.commands.maxConcurrent,
           command_slots_available: Math.max(
@@ -2483,6 +2535,62 @@ export class Host {
     }
     return this.evidence(this.store.get(record.operation.id, grant.id));
   }
+  /**
+   * An internal status wait is conditional on a pending operation already seen
+   * by this grant. No result or transport receipt exists until the condition
+   * changes. Explicit queries, errors, replay and terminal results still use
+   * the normal invocation path, including chunking and reauthorization.
+   */
+  private async waitWhilePending(
+    token: string, input: unknown, status: string, requestId: unknown, response: import('node:http').ServerResponse,
+  ): Promise<boolean> {
+    if (!['accepted', 'running', 'awaiting_approval'].includes(status)) return false;
+    const request = invokeSchema.safeParse(input);
+    if (!request.success || request.data.tool !== 'operations_get') return false;
+    const args = toolSchemas.operations_get.safeParse(request.data.arguments);
+    if (!args.success) return false;
+    const grant = this.authenticate(token);
+    if (!grant.modes.includes('read')) return false;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId) ||
+        this.store.db.prepare('SELECT 1 FROM tool_transport_receipts WHERE grant_id=? AND request_id=?').get(grant.id, requestId)))
+      return false;
+
+    const query = this.store.db.prepare(
+      'SELECT tool,status FROM operations WHERE id=? AND grant_id=?',
+    );
+    const pending = () => {
+      const row = query.get(args.data.operation_id, grant.id);
+      return row?.status === status && (status === 'awaiting_approval' || row.tool === 'agent_user_input');
+    };
+    if (!pending()) return false;
+    const scope = this.leaseScope(grant);
+    await this.checkouts.resolveContext(this.grantWithBoundCheckoutLease(grant));
+    if (this.closed || response.destroyed || !pending()) return false;
+
+    let wake!: () => void;
+    const waiting = new Promise<void>((resolve) => { wake = resolve; });
+    const unsubscribe = this.store.subscribeActivity(grant.id, () => {
+      if (this.closed || this.store.revoked(grant.id) || !pending()) wake();
+    });
+    this.waitInterrupts.add(wake);
+    response.once('close', wake);
+    // Refresh the HTTP wait inside the bridge's existing idle timeout. There
+    // is no deadline for the user to answer or maximum number of renewals.
+    const timer = setTimeout(wake, 10_000);
+    try {
+      await waiting;
+    } finally {
+      clearTimeout(timer);
+      this.waitInterrupts.delete(wake);
+      response.off('close', wake);
+      unsubscribe();
+    }
+    if (response.destroyed) return false;
+    const current = this.authenticate(token);
+    if (scope !== this.leaseScope(current))
+      fail('SCOPE_DENIED', 'The original tool receipt scope changed.');
+    return pending();
+  }
   async listen() {
     const server = createServer(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -2549,6 +2657,16 @@ export class Host {
           });
           res.end(encoded.bytes);
           return;
+        }
+        const waitStatus = req.headers['x-crossnode-wait-while'];
+        if (typeof waitStatus === 'string') {
+          const unchanged = await this.waitWhilePending(token, input, waitStatus, requestId, res);
+          if (res.destroyed) return;
+          if (unchanged) {
+            res.writeHead(204, { 'X-Crossnode-Wait-While': waitStatus });
+            res.end();
+            return;
+          }
         }
         if (requestId !== undefined) {
           if (typeof requestId !== 'string') fail('INVALID_REQUEST', 'Tool transport identity must be a single value.');

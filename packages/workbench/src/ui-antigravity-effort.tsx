@@ -551,8 +551,6 @@ function Meter({
 function LevelTiles({
   stops,
   index,
-  defaultIndex,
-  following,
   unknown,
   locked,
   labelledBy,
@@ -562,8 +560,6 @@ function LevelTiles({
 }: {
   stops: EffortStop[];
   index: number;
-  defaultIndex: number;
-  following: boolean;
   unknown: boolean;
   locked: boolean;
   labelledBy: string;
@@ -601,7 +597,6 @@ function LevelTiles({
       className="ge-levels"
       role="radiogroup"
       aria-labelledby={labelledBy}
-      data-following={following ? '' : undefined}
       data-dragging={dragging ? '' : undefined}
       data-dense={n > 4 ? '' : undefined}
       style={{ '--n': n, '--i': index } as CSSProperties}
@@ -631,7 +626,7 @@ function LevelTiles({
             type="button"
             role="radio"
             aria-checked={on}
-            aria-label={name + (i === defaultIndex ? tr('（默认）', ' (default)') : '')}
+            aria-label={name}
             tabIndex={i === index ? 0 : -1}
             className="ge-level"
             data-on={on ? '' : undefined}
@@ -646,11 +641,6 @@ function LevelTiles({
             <span className="ge-level-code" aria-hidden="true">
               {orbital(i).code}
             </span>
-            {i === defaultIndex ? (
-              <span className="ge-level-default" aria-hidden="true">
-                {tr('默认', 'default')}
-              </span>
-            ) : null}
           </button>
         );
       })}
@@ -681,19 +671,18 @@ function EffortPanel({
   const following = choice.following && scrub === null;
   const unknown = !stop || (following && !choice.known);
   const shown = orbital(read);
-  const name = unknown ? tr('默认', 'Default') : level!.name;
-  const defaultName = copy(choice.defaultIndex)?.name;
+  const name = unknown ? UNKNOWN_NAME() : level!.name;
   const quick = scrub !== null;
   const story = unknown
     ? tr(
-        '沿用 Antigravity 的默认级别。选一档即可固定。',
-        'Uses the Antigravity default. Pick a level to pin it.',
+        '还没读到当前级别。选一档即可固定。',
+        'The current level is not known yet. Pick a level to pin it.',
       )
     : level!.story;
   const target: CloudTarget = {
     l: unknown ? 0 : shown.l,
     size: unknown ? 1 : shown.size,
-    observed: !following,
+    observed: !unknown,
     superposed: unknown,
   };
   const replayPath = unknown
@@ -706,11 +695,6 @@ function EffortPanel({
     rowRef.current?.querySelectorAll<HTMLButtonElement>('.ge-level')[i]?.focus({
       preventScroll: true,
     });
-  /** Back to following the default; focus goes where the selection goes. */
-  const follow = () => {
-    choice.pick(null);
-    focusTile(choice.defaultIndex >= 0 ? choice.defaultIndex : choice.index);
-  };
   const hotkeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (locked || !n || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
@@ -726,12 +710,8 @@ function EffortPanel({
     else if (key === 'home') next = 0;
     else if (key === 'end') next = n - 1;
     else if (/^[1-9]$/.test(key) && Number(key) <= n) next = Number(key) - 1;
-    else if (key !== 'd' && key !== '0') return;
+    else return;
     event.preventDefault();
-    if (next === null) {
-      follow();
-      return;
-    }
     commit(next);
     focusTile(next);
   };
@@ -764,17 +744,6 @@ function EffortPanel({
         ) : null}
         <div className="ge-eyebrow">
           <span id={titleId}>{tr('思考级别', 'Thinking level')}</span>
-          {!n ? null : following ? (
-            <span className="ge-follow">{tr('跟随默认', 'Following default')}</span>
-          ) : !locked && scrub === null ? (
-            <button type="button" className="ge-reset" onClick={follow}>
-              {choice.index === choice.defaultIndex
-                ? tr('改为跟随默认', 'Follow default')
-                : defaultName
-                  ? tr('恢复默认 · {name}', 'Reset to {name}', { name: defaultName })
-                  : tr('恢复默认', 'Reset')}
-            </button>
-          ) : null}
         </div>
         {n && level ? (
           <>
@@ -812,8 +781,6 @@ function EffortPanel({
             <LevelTiles
               stops={stops}
               index={read}
-              defaultIndex={choice.defaultIndex}
-              following={following}
               unknown={unknown}
               locked={locked}
               labelledBy={titleId}
@@ -836,10 +803,6 @@ function EffortPanel({
           <span>
             <kbd>1–{n}</kbd>
             {tr('直达', 'jump')}
-          </span>
-          <span>
-            <kbd>D</kbd>
-            {tr('默认', 'default')}
           </span>
           <span className="ge-keys-hint">
             {tr('拖动电子云可旋转', 'Drag the cloud to turn it')}
@@ -868,6 +831,9 @@ export function AntigravityEffortCard(props: AntigravityEffortProps) {
   );
 }
 
+/** Shown only while no level is known yet (the model list has not been read). */
+const UNKNOWN_NAME = () => tr('思考', 'Thinking');
+
 /** Composer chip (the orbital in miniature + level name) and the popover that holds the module. */
 export function AntigravityEffortControl(props: AntigravityEffortProps) {
   useLocale();
@@ -895,18 +861,17 @@ export function AntigravityEffortControl(props: AntigravityEffortProps) {
     lone && loneOrbital
       ? levelCopy(lone, { label: props.labelOf(lone), orbital: loneOrbital }).name
       : unknown
-        ? tr('默认', 'Default')
+        ? UNKNOWN_NAME()
         : copy(choice.index)!.name;
   // Every name the chip can show on any model: it is sized for the longest of them.
   const chipNames = new Set([
     ...allLevelNames(),
     ...stops.map((_, i) => copy(i)!.name),
-    tr('默认', 'Default'),
+    UNKNOWN_NAME(),
     chipName,
   ]);
   const title = [
     tr('思考级别：', 'Thinking level: ') + chipName,
-    choice.following ? tr('跟随默认', 'following default') : '',
     running
       ? tr('回复进行中，可查看，结束后可更改', 'Reply in progress; view only until it finishes')
       : '',
@@ -990,7 +955,6 @@ export function AntigravityEffortControl(props: AntigravityEffortProps) {
         type="button"
         className="ge-scope ge-chip"
         data-element={element.key}
-        data-default={choice.following ? '' : undefined}
         data-unknown={unknown ? '' : undefined}
         title={title}
         aria-label={title}

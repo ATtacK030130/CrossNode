@@ -4,6 +4,7 @@ import { CrossnodeError, type Grant } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { Browsers } from './browsers.ts';
+import type { BrowserViewport } from './browser-live.ts';
 import type { Services } from './services.ts';
 import type { BrowserTaskTarget } from './task-browser-contracts.ts';
 import { PUBLIC_WEB_SERVICE_ID } from '../../contracts/src/browser-target.ts';
@@ -28,6 +29,7 @@ import {
   type RecentBrowserPreview,
 } from './browser-diagnostics.ts';
 export type { BrowserPreviewProvenance, RecentBrowserPreview };
+type LaunchViewport = Partial<Omit<BrowserViewport, 'viewer_id'>>;
 type PreviewProof = NonNullable<Awaited<ReturnType<typeof findOwnedLocalPreview>>>;
 type LocalPreview = { origin: string; authorization: 'owner' | 'project_command' | 'project_file'; file_url?: string; operation_id?: string; profile_id?: string; proof?: PreviewProof };
 export interface TerminalPreviewOrigin {
@@ -97,6 +99,9 @@ export class TaskBrowsers {
     db.exec(`CREATE TABLE IF NOT EXISTS task_browser_settings(
       project_id TEXT NOT NULL,kind TEXT NOT NULL,target_id TEXT NOT NULL,enabled INTEGER NOT NULL,
       service_ids_json TEXT NOT NULL,PRIMARY KEY(project_id,kind,target_id));
+      CREATE TABLE IF NOT EXISTS owner_browser_profiles(
+        slot TEXT PRIMARY KEY, project_id TEXT NOT NULL, retired INTEGER NOT NULL DEFAULT 0);
+      CREATE UNIQUE INDEX IF NOT EXISTS active_owner_browser_profile ON owner_browser_profiles(project_id) WHERE retired=0;
       CREATE TABLE IF NOT EXISTS task_browser_tabs(
       browser_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,kind TEXT NOT NULL,target_id TEXT NOT NULL,
       service_id TEXT NOT NULL,request_hash TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -128,6 +133,8 @@ export class TaskBrowsers {
       db.exec('ALTER TABLE task_browser_tabs ADD COLUMN preview_original_port INTEGER');
     if (!columns.has('preview_forwarded'))
       db.exec('ALTER TABLE task_browser_tabs ADD COLUMN preview_forwarded INTEGER NOT NULL DEFAULT 0');
+    if (!columns.has('owner_only'))
+      db.exec('ALTER TABLE task_browser_tabs ADD COLUMN owner_only INTEGER NOT NULL DEFAULT 0');
     for (const column of ['profile_id', 'owner_session_id'])
       if (!columns.has(column)) db.exec('ALTER TABLE task_browser_tabs ADD COLUMN ' + column + ' TEXT');
     if (
@@ -140,6 +147,45 @@ export class TaskBrowsers {
     this.browsers.onNewWindow = (parentBrowserId, request) =>
       this.handleNewWindow(parentBrowserId, request);
   }
+  private ownerSlot(projectId: string) {
+    const row = this.db.prepare('SELECT slot FROM owner_browser_profiles WHERE project_id=? AND retired=0').get(projectId);
+    if (row) return String(row.slot);
+    const slot = randomUUID().replaceAll('-', '');
+    this.db.prepare('INSERT INTO owner_browser_profiles(slot,project_id) VALUES(?,?)').run(slot, projectId);
+    return slot;
+  }
+
+  // Old WebView2 processes can hold files briefly. Only retry slots explicitly
+  // retired by the Owner, never enumerate or remove other profile directories.
+  async cleanupRetiredProfiles(projectId?: string) {
+    const rows = this.db.prepare('SELECT slot FROM owner_browser_profiles WHERE retired=1 AND (? IS NULL OR project_id=?)')
+      .all(projectId ?? null, projectId ?? null);
+    let pending = false;
+    for (const row of rows) {
+      try {
+        await this.browsers.clearOwnerProfile(String(row.slot));
+        this.db.prepare('DELETE FROM owner_browser_profiles WHERE slot=? AND retired=1').run(row.slot);
+      } catch { pending = true; }
+    }
+    return pending;
+  }
+
+  async clearProfile(host: Host, target: BrowserTaskTarget) {
+    this.assertTarget(host, target);
+    if (!this.browsers.ownerProfilesAvailable) fail('NATIVE_BROWSER_UNAVAILABLE', 'The desktop browser is not connected.');
+    const projectId = host.config.workspace.id;
+    // Retire and detach synchronously before waiting on child views. Opens after
+    // this point use a fresh slot; no other project or temporary tab is closed.
+    const tabs = this.db.prepare(`SELECT t.browser_id FROM task_browser_tabs t
+      JOIN browser_instances b ON b.id=t.browser_id WHERE t.project_id=? AND t.owner_only=1
+      AND (b.status='creating' OR (b.status='running' AND b.owner_persistent=1))`).all(projectId);
+    this.db.prepare('UPDATE owner_browser_profiles SET retired=1 WHERE project_id=? AND retired=0').run(projectId);
+    const closed = await Promise.allSettled(tabs.map(({browser_id}) => this.browsers.close(host, String(browser_id))));
+    const failure = closed.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    return { cleared: true as const, cleanup_pending: await this.cleanupRetiredProfiles(projectId) };
+  }
+
   notifyForwardClosed(projectId: string, browserId: string) {
     this.browsers.markForwardDisconnected(projectId, browserId);
   }
@@ -278,14 +324,14 @@ export class TaskBrowsers {
       }
     }
   }
-  private scheduleReplenish(host: Host, target: BrowserTaskTarget, width: number, height: number) {
+  private scheduleReplenish(host: Host, target: BrowserTaskTarget, viewport: LaunchViewport) {
     if (!this.browsers.prewarmEnabled() || host.closed) return;
     const scopeKey = this.filePreviewScopeKey(host, target);
     this.cancelReplenish(scopeKey);
     const timer = setTimeout(() => {
       this.replenishTimers.delete(scopeKey);
       if (host.closed) return;
-      void this.prewarm(host, target, { width, height }).catch(() => {});
+      void this.prewarm(host, target, viewport).catch(() => {});
     }, 1000);
     timer.unref();
     this.replenishTimers.set(scopeKey, timer);
@@ -362,8 +408,11 @@ export class TaskBrowsers {
       web_enabled: settings?.webEnabled ?? true,
       capabilities: {
         open_file: true,
+        launch_scale: true,
+        native_view: this.browsers.nativeAvailable,
+        persistent_public_web: this.browsers.ownerProfilesAvailable,
         prewarm: this.browsers.prewarmEnabled(),
-      } as { open_file: boolean; prewarm: boolean } | undefined,
+      } as { open_file: boolean; prewarm: boolean; native_view?: boolean; persistent_public_web?: boolean; launch_scale?: boolean } | undefined,
     };
   }
   private buildRecentPreviews(
@@ -387,7 +436,7 @@ export class TaskBrowsers {
           sanitizedUrl,
         ]);
       }
-      return JSON.stringify([tab.source, tab.service_id, sanitizedUrl]);
+      return JSON.stringify([tab.source, tab.service_id, sanitizedUrl, tab.owner_only ? 'personal' : 'shared']);
     };
     const isProjectFileOnOriginalDoc = (tab: ReturnType<TaskBrowsers['tab']>, sanitizedUrl: string) => {
       if (tab.local_preview?.authorization !== 'project_file' || !tab.local_preview.file_url) return true;
@@ -500,6 +549,8 @@ export class TaskBrowsers {
         ...(tab.local_preview?.file_url ? { file_url: tab.local_preview.file_url } : {}),
         title: tab.title,
         source: tab.source,
+        ...(tab.owner_profile ? { owner_profile: tab.owner_profile } : {}),
+        ...(tab.owner_only ? { owner_only: true as const } : {}),
         ...(tab.preview ? { preview: tab.preview } : {}),
         action,
         ...(unavailable_reason ? { unavailable_reason } : {}),
@@ -548,7 +599,7 @@ export class TaskBrowsers {
     const live = this.browsers.live.has(browserId);
     const state = live ? this.browsers.liveState(host, browserId) : null;
     const history = this.db
-      .prepare('SELECT status,last_url,origin,navigation_mode FROM browser_instances WHERE id=?')
+      .prepare('SELECT status,last_url,origin,navigation_mode,owner_persistent,profile_id FROM browser_instances WHERE id=?')
       .get(browserId);
     const active = live && history?.status === 'running';
     let preview: BrowserPreviewProvenance | undefined;
@@ -601,6 +652,9 @@ export class TaskBrowsers {
     const displayUrl = state?.display_url ?? state?.url ?? String(history?.last_url ?? '');
     return {
       browser_id: browserId,
+      ...(row.owner_only ? { owner_only: true as const } : {}),
+      ...(history?.navigation_mode === 'public_web' && !history.profile_id && !row.profile_id
+        ? { owner_profile: history.owner_persistent ? 'project' as const : 'temporary' as const } : {}),
       service_id: String(row.service_id),
       source: row.local_origin || preview?.kind === 'terminal_local' || preview?.kind === 'terminal_remote'
         ? ('local' as const)
@@ -627,7 +681,7 @@ export class TaskBrowsers {
   async prewarm(
     host: Host,
     target: BrowserTaskTarget,
-    p: { width?: number; height?: number } = {},
+    p: LaunchViewport = {},
   ): Promise<{ status: 'ready' | 'reused' | 'disabled' | 'skipped' | 'limit_reached'; origin?: string }> {
     if (!this.browsers.prewarmEnabled()) return { status: 'disabled' };
     this.assertTarget(host, target);
@@ -656,6 +710,7 @@ export class TaskBrowsers {
       channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
       width: p.width ?? 1280,
       height: p.height ?? 800,
+      displayScale: p.device_scale_factor,
       onDiscard: () => this.filePreviews.close(scopeKey, standbyId),
     });
     if (result.status !== 'ready') {
@@ -673,7 +728,7 @@ export class TaskBrowsers {
   async openFile(
     host: Host,
     target: BrowserTaskTarget,
-    p: { id: string; path: string; width?: number; height?: number; initial_snapshot?: boolean },
+    p: LaunchViewport & { native_view?: boolean; id: string; path: string; initial_snapshot?: boolean },
   ) {
     const timing = new BrowserOpenTiming();
     try {
@@ -709,8 +764,10 @@ export class TaskBrowsers {
         {
           id: p.id,
           url: preview.file_url,
+          native_view: p.native_view,
           width: p.width,
           height: p.height,
+          device_scale_factor: p.device_scale_factor,
           initial_snapshot: p.initial_snapshot,
         },
         timing,
@@ -729,12 +786,11 @@ export class TaskBrowsers {
   async open(
     host: Host,
     target: BrowserTaskTarget,
-    p: {
+    p: LaunchViewport & { native_view?: boolean;
+      owner_profile?: 'project' | 'temporary';
       id: string;
       service_id?: string;
       url?: string;
-      width?: number;
-      height?: number;
       initial_snapshot?: boolean;
       profile_id?: string;
       profile_mode?: 'project' | 'ephemeral' | 'named';
@@ -758,12 +814,11 @@ export class TaskBrowsers {
   private async openTimed(
     host: Host,
     target: BrowserTaskTarget,
-    p: {
+    p: LaunchViewport & { native_view?: boolean;
+      owner_profile?: 'project' | 'temporary';
       id: string;
       service_id?: string;
       url?: string;
-      width?: number;
-      height?: number;
       initial_snapshot?: boolean;
       profile_id?: string;
       profile_mode?: 'project' | 'ephemeral' | 'named';
@@ -847,12 +902,14 @@ export class TaskBrowsers {
           ? 'Use an HTTP or HTTPS website URL without credentials.'
           : 'The task browser can only open its registered local service.',
       );
+    const ownerOnly = p.owner_profile === 'project' && publicWeb && !ownerPreview && !localPreview && !p.owner_session_id;
     const digest = createHash('sha256')
       .update(
         JSON.stringify([
           host.config.workspace.id,
           target,
           serviceId,
+          ...(ownerOnly ? ['owner_project'] : []),
           localPreview?.file_url ?? url.href,
           p.width ?? 1280,
           p.height ?? 800,
@@ -919,7 +976,7 @@ export class TaskBrowsers {
       .prepare(`INSERT INTO task_browser_tabs(browser_id,project_id,kind,target_id,service_id,request_hash,created_at,
         local_origin,local_operation_id,local_profile_id,local_owner_authorized,local_file_url,
         preview_kind,preview_node_id,preview_node_label,preview_terminal_id,preview_terminal_name,
-        preview_original_origin,preview_original_port,preview_forwarded,profile_id,owner_session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        preview_original_origin,preview_original_port,preview_forwarded,profile_id,owner_session_id,owner_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(
         p.id,
         host.config.workspace.id,
@@ -941,6 +998,7 @@ export class TaskBrowsers {
         Number(Boolean(resolvedProvenance?.forwarded)),
         p.profile_id ?? null,
         p.owner_session_id ?? null,
+        Number(ownerOnly),
       );
     timing.mark('tab_record');
     const previewScopeKey = localPreview?.authorization === 'project_file'
@@ -956,12 +1014,16 @@ export class TaskBrowsers {
         channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
         width,
         height,
+        displayScale: p.device_scale_factor,
         navigation_mode: publicWeb && !ownerPreview && !localPreview ? 'public_web' : 'service',
         ...(p.profile_id ? { profile_id: p.profile_id } : {}),
         ...(p.profile_mode ? { profile_mode: p.profile_mode } : {}),
         ...(terminalOrigin?.forwarded ? { display_origin: terminalOrigin.original_origin } : {}),
-        native_target: { project_id: host.config.workspace.id, target },
+        ...(p.native_view && !terminalOrigin?.forwarded ? { native_target: { project_id: host.config.workspace.id, target } } : {}),
+        ...(ownerOnly && p.native_view && this.browsers.ownerProfilesAvailable
+          ? { owner_profile: this.ownerSlot(host.config.workspace.id) } : {}),
         ...(p.initial_snapshot === false ? { initial_snapshot: false } : {}),
+        preferLossless: true,
         ...(previewScopeKey && localPreview
           ? {
               prewarm_scope: {
@@ -971,7 +1033,7 @@ export class TaskBrowsers {
                 origin: localPreview.origin,
                 onClaim: (standbyId: string, browserId: string) => {
                   this.filePreviews.transferHolder(previewScopeKey, standbyId, browserId);
-                  this.scheduleReplenish(host, target, width, height);
+                  this.scheduleReplenish(host, target, { width, height, device_scale_factor: p.device_scale_factor });
                 },
               },
             }
@@ -1212,7 +1274,7 @@ export class TaskBrowsers {
       .prepare(`INSERT INTO task_browser_tabs(browser_id,project_id,kind,target_id,service_id,request_hash,created_at,
         local_origin,local_operation_id,local_profile_id,local_owner_authorized,local_file_url,
         preview_kind,preview_node_id,preview_node_label,preview_terminal_id,preview_terminal_name,
-        preview_original_origin,preview_original_port,preview_forwarded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        preview_original_origin,preview_original_port,preview_forwarded,owner_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(
         childId,
         host.config.workspace.id,
@@ -1234,6 +1296,7 @@ export class TaskBrowsers {
         parentMode === 'public_web' ? null : (parentRow.preview_original_origin ?? null),
         parentMode === 'public_web' ? null : (parentRow.preview_original_port ?? null),
         parentMode === 'public_web' ? 0 : Number(Boolean(parentRow.preview_forwarded)),
+        Number(Boolean(parentRow.owner_only)),
       );
 
     const childFileScopeKey = localFileUrl ? this.filePreviewScopeKey(host, target) : undefined;
@@ -1246,11 +1309,15 @@ export class TaskBrowsers {
         channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
         width,
         height,
+        displayScale: parentState.device_scale_factor,
+        preferLossless: true,
         navigation_mode: parentMode,
+        ...(parentRow.owner_only && parentMode === 'public_web' && parentState.presentation === 'native' && this.browsers.ownerProfilesAvailable
+          ? { owner_profile: this.ownerSlot(host.config.workspace.id) } : {}),
         ...(parentMode !== 'public_web' && parentRow.preview_forwarded && parentRow.preview_original_origin
           ? { display_origin: String(parentRow.preview_original_origin) }
           : {}),
-        native_target: { project_id: host.config.workspace.id, target },
+        ...(parentState.presentation === 'native' ? { native_target: { project_id: host.config.workspace.id, target } } : {}),
         initial_snapshot: false,
       },
       undefined,
@@ -1378,6 +1445,7 @@ export class TaskBrowsers {
       )
       .get(id, host.config.workspace.id);
     if (!binding) return grant.browser_ids?.includes(id) ?? false;
+    if (binding.owner_only) return false;
     const target = this.targetForGrant(host, grant);
     if (!target || target.kind !== binding.kind || target.id !== binding.target_id) return false;
     if (binding.local_origin) return this.allowedLocal(host, grant, target, {
@@ -1538,6 +1606,7 @@ export class TaskBrowsers {
         ...(args.viewport ? { width: args.viewport.width, height: args.viewport.height } : {}),
         ...(args.profile_id ? { profile_id: args.profile_id } : {}),
         ...(args.profile_mode ? { profile_mode: args.profile_mode } : {}),
+        native_view: !args.viewport,
         owner_session_id: grant.session_id,
       },
       () => {

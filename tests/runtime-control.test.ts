@@ -327,6 +327,50 @@ test('Coordinator fences receipts by lease and execution, deduplicates IDs and k
   assert.equal(f.entry.active.id, 'turn-a');
 });
 
+test('attachment controls bind at publication, deduplicate and only roll back a rejected delivery', async () => {
+  const f = coordinatorFixture();
+  const owners = new Set<string>();
+  f.entry.active.bindAttachments = (id: string, ids: string[]) => {
+    assert.deepEqual(ids, ['file']);
+    owners.add(id);
+    return () => owners.delete(id);
+  };
+  const steer = (id: string, artifact = 'file') => f.pool.interject('chat', 'turn-a', {
+    id, text: 'read', artifact_ids: [artifact, artifact],
+  });
+  const accepted = steer('a'), retry = steer('a'), rejected = steer('b'), lost = steer('c');
+  assert.equal(owners.size, 0);
+  await tick();
+  assert.deepEqual([...owners], ['a', 'b', 'c']);
+  assert.equal(f.writes.length, 3);
+  await assert.rejects(steer('a', 'other'), { code: 'IDEMPOTENCY_CONFLICT' });
+  for (const [id, status] of [['b', 'rejected'], ['a', 'accepted']]) {
+    f.frame({ type: 'crossnode.runtime.control_receipt', lease, session_id: 'turn-a', id,
+      result: { status, delivery: 'current_turn' } });
+  }
+  f.pool.settleControls(f.entry, 'turn-a');
+  assert.equal((await accepted).status, 'accepted');
+  assert.deepEqual(await retry, await accepted);
+  assert.equal((await rejected).status, 'rejected');
+  assert.equal((await lost).status, 'unknown');
+  assert.deepEqual([...owners], ['a', 'c']);
+});
+
+test('a turn ending before attachment publication rejects without granting or publishing', async () => {
+  const f = coordinatorFixture();
+  const input = { id: 'queued', text: 'read', artifact_ids: ['file'] };
+  let binds = 0;
+  f.entry.active.bindAttachments = () => { binds++; throw new CrossnodeError('GRANT_REVOKED', 'revoked'); };
+  const queued = f.pool.interject('chat', 'turn-a', input);
+  f.pool.settleControls(f.entry, 'turn-a');
+  assert.equal((await queued).status, 'rejected');
+  assert.equal(binds, 0);
+  const revoked = await f.pool.interject('chat', 'turn-a', { ...input, id: 'revoked' });
+  assert.equal(revoked.reason, 'GRANT_REVOKED');
+  assert.equal(binds, 1);
+  assert.equal(f.writes.length, 0);
+});
+
 test('Old workers reject control without publication and revocation is rechecked at publication', async () => {
   const f = coordinatorFixture();
   f.entry.controlVersion = 2;

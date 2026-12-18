@@ -86,6 +86,11 @@ test('animation owner API imports, resolves, protects referenced media and resto
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), media.mime_type);
   const original = Buffer.from(await response.arrayBuffer());
+  const fullReads = t.mock.method(f.server.backend.characterAnimations, 'readMedia');
+  const head = await fetch(f.endpoint + media.url, { method:'HEAD', headers:{ cookie:f.cookie } });
+  assert.equal(head.status,200);
+  assert.equal(head.headers.get('content-length'), String(original.length));
+  assert.equal(fullReads.mock.callCount(), 0);
   const range = await fetch(f.endpoint + media.url, {
     headers: { cookie: f.cookie, range: 'bytes=0-7' },
   });
@@ -97,12 +102,17 @@ test('animation owner API imports, resolves, protects referenced media and resto
       .status,
     416,
   );
+  const second = await fetch(f.endpoint + media.url, { headers:{cookie:f.cookie,range:'bytes=8-15'} });
+  assert.equal(second.status,206);
+  assert.deepEqual(Buffer.from(await second.arrayBuffer()),original.subarray(8,16));
+  assert.equal(fullReads.mock.callCount(), 1, 'reuse verified bytes for a second range');
   const etag = response.headers.get('etag')!;
   assert.equal(
     (await fetch(f.endpoint + media.url, { headers: { cookie: f.cookie, 'if-none-match': etag } }))
       .status,
     304,
   );
+  assert.equal(fullReads.mock.callCount(), 1, '304 carries no BLOB');
   const pack = await f.call('character_packs.save', {
     id: 'animation-pack',
     expected_revision: 0,

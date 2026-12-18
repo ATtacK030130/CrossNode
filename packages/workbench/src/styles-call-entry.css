@@ -101,6 +101,11 @@
 }
 .call-entry-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--moss); }
 .call-entry-dot[data-tone='bad'] { background: var(--brick); }
+.call-entry-dot[data-tone='warn'] { background: var(--saffron); }
+.call-entry-pulse[data-tone='warn'] { background: var(--saffron); }
+.call-entry[data-waiting='1'] .call-entry-meta,
+.call-entry[data-waiting='1'] .call-entry-more { color: var(--saffron-ink); font-weight: 500; }
+.call-entry[data-waiting='1'] .call-entry-line { color: var(--ink); }
 .call-entry-more { color: var(--ink-3); font: 400 12px var(--sans); white-space: nowrap; }
 .call-entry-open:hover .call-entry-more { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .call-entry-stop {

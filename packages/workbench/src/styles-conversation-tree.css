@@ -158,6 +158,40 @@
   font-size: 0.94em;
   font-weight: 400;
 }
+/* Pinned groups lead the folder; one hairline separates them from the rest. */
+.chat-tree-pin-sep {
+  flex: none;
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--line);
+}
+/* A faint pin sits in the trailing slot at rest; status, hover actions and the selected row's "..." win. */
+.chat-row-pin {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 7px;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-block: auto;
+  color: var(--ink-3);
+  opacity: 0.6;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.chat-tree-row[data-has-children='1'] > .chat-row-pin {
+  inset-inline-end: 30px;
+}
+.chat-tree-row:is(:hover, :focus-within, [data-selected='1'], [data-menu-open='1'], :has(.cs-slot)) > .chat-row-pin {
+  opacity: 0;
+}
+.chat-list .chat-tree-row[data-pinned='1'] > .list > .li {
+  padding-inline-end: 32px;
+}
+.chat-list .chat-tree-row[data-pinned='1'][data-has-children='1'] > .list > .li {
+  padding-inline-end: 56px;
+}
 .chat-tree-fold-btn {
   display: flex;
   align-items: center;
@@ -186,6 +220,9 @@
   outline-offset: -2px;
 }
 @media (hover: none) {
+  .chat-row-pin {
+    display: none;
+  }
   .chat-list .chat-tree-row[data-has-menu='1'] .cs-slot,
   .chat-list .chat-tree-row[data-has-menu='1']:is(:hover, [data-menu-open='1']) .cs-slot,
   .chat-list .chat-tree-row[data-has-menu='1']:has(.chat-row-more:focus-visible) .cs-slot {

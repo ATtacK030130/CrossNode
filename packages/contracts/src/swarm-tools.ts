@@ -197,10 +197,15 @@ export const swarmToolSchemas = {
   swarm_kill: z
     .object({
       idempotency_key: id,
-      target_name: swarmMemberNameSchema,
+      target_name: swarmMemberNameSchema.optional(),
+      target_names: z.array(swarmMemberNameSchema).min(1).max(32).optional(),
       worktree_action: swarmWorktreeActionSchema.default('require_landed'),
+      reason: z.string().trim().min(1).max(200).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((value) => (value.target_name !== undefined) !== (value.target_names !== undefined), {
+      message: 'Provide exactly one of target_name or target_names.',
+    }),
   swarm_overview_update: z
     .object({
       idempotency_key: id,

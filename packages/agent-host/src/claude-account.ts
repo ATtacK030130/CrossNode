@@ -43,7 +43,7 @@ export function projectClaudeAccount(value: unknown, exitCode: number, environme
 export async function readClaudeAccount(profile: AgentProfile, signal?:AbortSignal): Promise<ClaudeAccount> {
   if (profile.provider !== 'claude') return {...unavailableClaudeAccount('PROVIDER_UNSUPPORTED'), status:'unsupported'};
   try {
-    const environment = await nativeAgentEnvironment('claude', runtimeSettings(profile));
+    const environment = { ...(await nativeAgentEnvironment('claude', runtimeSettings(profile))), DISABLE_AUTOUPDATER: '1' };
     const executable = await resolveAgentExecutableUpdate({provider:'claude', executable:profile.executable!, executable_args:profile.executable_args});
     return await new Promise(resolve => {
       execFile(executable.executable, [...profile.executable_args, 'auth', 'status'], {

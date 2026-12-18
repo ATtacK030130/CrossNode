@@ -15,7 +15,9 @@ import {
 } from './lib-task-browser-pref.ts';
 import { Icon } from './ui-icons.tsx';
 import type { TaskBrowserBase, TaskBrowserTarget } from './ui-browser-live.tsx';
-import { browserAddress } from './lib-browser-input.ts';
+import { browserAddress, browserSearchUrl } from './lib-browser-input.ts';
+import { browserDeviceScale } from './lib-browser-stream.ts';
+import { nativeBrowserBridge } from './lib-browser-native.ts';
 import {
   canOpenPreviewInSystemBrowser,
   describeOpenError,
@@ -78,9 +80,39 @@ let capabilityLookup: Promise<FileCapabilities | null> | null = null;
 import './styles-task-browser.css';
 
 type BrowserList = Data<'task_browsers.list'>;
+type OwnerProfile = NonNullable<BrowserList['tabs'][number]['owner_profile']>;
+
+function supportsProjectLogin(list: BrowserList | null) {
+  return list?.capabilities?.persistent_public_web === true && !!nativeBrowserBridge();
+}
+
+function ClearProjectSiteData({ clearing, onClear }: { clearing: boolean; onClear: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  if (clearing) return <p role="status">{tr('正在清除本项目网站数据…', 'Clearing site data for this project…')}</p>;
+  if (!confirming) return <Button small variant="quiet" onClick={() => setConfirming(true)}>
+    {tr('清除本项目网站数据', 'Clear site data for this project')}
+  </Button>;
+  return <div className="task-browser-start-section">
+    <p>{tr('将关闭本项目所有使用项目登录的网页，清除 Cookie、缓存和网站存储，并退出这些网站。临时标签和系统浏览器不受影响。',
+      'This closes all project sign-in tabs in this project, clears cookies, cache and site storage, and signs you out of those sites. Temporary tabs and your system browser are unaffected.')}</p>
+    <div className="task-browser-pending-actions">
+      <Button small variant="quiet" onClick={() => setConfirming(false)}>{tr('取消', 'Cancel')}</Button>
+      <Button small variant="danger" onClick={() => { setConfirming(false); onClear(); }}>{tr('确认清除', 'Clear site data')}</Button>
+    </div>
+  </div>;
+}
+
+// Older Hosts reject unknown parameters on all three launch RPCs.
+function browserLaunchOptions(list: BrowserList | null) {
+  return {
+    ...(list?.capabilities?.launch_scale ? { device_scale_factor: browserDeviceScale() } : {}),
+    ...(list?.capabilities?.native_view && nativeBrowserBridge() ? { native_view: true } : {}),
+  };
+}
 type BrowserClose = {scope:string;browserId:string;title:string;phase:'pending'|'unknown'|'failed'|'confirmed';error?:ReturnType<typeof toApiError>};
 type PendingBrowserOpen = {
   id: string;
+  ownerProfile?: OwnerProfile;
   url?: string;
   service_id?: string;
   terminal_id?: string;
@@ -144,6 +176,8 @@ type TaskBrowserToolsState = {
   swarmStatus: string | null;
   registerSwarmHost: (config: SwarmDockHost | null) => void;
   openSwarm: () => void;
+  openBrowser: (browserId?: string) => void;
+  openTerminal: (focus?: { node_id?: string; terminal_id?: string }) => void;
   /** Extra chat-side width (for example the call audience) the docked panel must leave free. */
   reserveChatWidth: (px: number) => void;
 };
@@ -161,10 +195,40 @@ export function useReservedChatWidth(px: number) {
   }, [reserve, px]);
 }
 
-/** Shared compact icon strip for switching/toggling the right-hand workspace dock. */
-function TaskBrowserToolStrip({ tools }: { tools: TaskBrowserToolsState }) {
+/** Shared compact icon strip for switching/toggling the right-hand workspace dock.
+ *  In the titlebar, a non-empty change count sits before the strip as status text instead of inside it. */
+function TaskBrowserToolStrip({ tools, titlebar = false }: { tools: TaskBrowserToolsState; titlebar?: boolean }) {
   useLocale();
-  return <div className="chat-header-tools-slot">
+  const changes = tools.hasChanges ? (() => {
+    const stats = tools.changesStats;
+    const hasFiles = Boolean(stats && stats.files > 0);
+    const statsSuffix =
+      hasFiles && stats && (stats.additions !== null || stats.deletions !== null)
+        ? ` (+${stats.additions ?? 0} −${stats.deletions ?? 0})`
+        : '';
+    const changesLabel = hasFiles && stats
+      ? tr(
+          `文件变更 · ${stats.files} 个文件${statsSuffix}`,
+          `Changes · ${stats.files} ${stats.files === 1 ? 'file' : 'files'}${statsSuffix}`,
+        )
+      : tr('文件变更', 'Changes');
+    return { hasFiles, node: <Tip label={changesLabel}>
+      <button type="button" className="chat-header-tool" data-tool="changes"
+        data-has-changes={hasFiles ? 'true' : undefined}
+        aria-label={changesLabel}
+        aria-expanded={tools.open && tools.tool === 'changes'}
+        onClick={() => tools.toggle('changes')}>
+        <Icon name="diff" size={16} />
+        {hasFiles && stats ? (
+          <span className="chat-header-tool-diff">
+            <DiffStats additions={stats.additions} deletions={stats.deletions} />
+          </span>
+        ) : null}
+      </button>
+    </Tip> };
+  })() : null;
+  const changesOutside = titlebar && Boolean(changes?.hasFiles);
+  const strip = <div className="chat-header-tools-slot">
     {tools.hasOverview ? <Tip label={
       tools.subagentActiveCount > 0
         ? tr(`会话概览（${tools.subagentActiveCount} 个子任务运行中）`, `Session overview (${tools.subagentActiveCount} running)`)
@@ -205,34 +269,7 @@ function TaskBrowserToolStrip({ tools }: { tools: TaskBrowserToolsState }) {
         <Icon name="terminal" size={16} />
       </button>
     </Tip>
-    {tools.hasChanges ? (() => {
-      const stats = tools.changesStats;
-      const hasFiles = Boolean(stats && stats.files > 0);
-      const statsSuffix =
-        hasFiles && stats && (stats.additions !== null || stats.deletions !== null)
-          ? ` (+${stats.additions ?? 0} −${stats.deletions ?? 0})`
-          : '';
-      const changesLabel = hasFiles && stats
-        ? tr(
-            `文件变更 · ${stats.files} 个文件${statsSuffix}`,
-            `Changes · ${stats.files} ${stats.files === 1 ? 'file' : 'files'}${statsSuffix}`,
-          )
-        : tr('文件变更', 'Changes');
-      return <Tip label={changesLabel}>
-        <button type="button" className="chat-header-tool" data-tool="changes"
-          data-has-changes={hasFiles ? 'true' : undefined}
-          aria-label={changesLabel}
-          aria-expanded={tools.open && tools.tool === 'changes'}
-          onClick={() => tools.toggle('changes')}>
-          <Icon name="diff" size={16} />
-          {hasFiles && stats ? (
-            <span className="chat-header-tool-diff">
-              <DiffStats additions={stats.additions} deletions={stats.deletions} />
-            </span>
-          ) : null}
-        </button>
-      </Tip>;
-    })() : null}
+    {changes && !changesOutside ? changes.node : null}
     <Tip label={tr('浏览器', 'Browser')}>
       <button type="button" className="chat-header-tool" data-tool="browser" aria-label={tr('浏览器', 'Browser')}
         aria-expanded={tools.open && tools.tool === 'browser'} onClick={() => tools.toggle('browser')}>
@@ -248,6 +285,7 @@ function TaskBrowserToolStrip({ tools }: { tools: TaskBrowserToolsState }) {
       </button>
     </Tip>
   </div>;
+  return changesOutside && changes ? <>{changes.node}{strip}</> : strip;
 }
 
 /** Header entry points when the right dock is collapsed; moves into the dock's top bar once opened. */
@@ -616,6 +654,16 @@ export function TaskBrowserWorkspace({
     }
     selectToolRef.current('terminal', true);
   }, []);
+  const openTerminal = useCallback((focus?: { node_id?: string; terminal_id?: string }) => {
+    if (focus?.terminal_id || focus?.node_id) {
+      setTerminalFocus({
+        ...(focus.node_id ? { node_id: focus.node_id } : {}),
+        ...(focus.terminal_id ? { terminal_id: focus.terminal_id } : {}),
+        nonce: Date.now() + Math.random(),
+      });
+    }
+    selectToolRef.current('terminal', true);
+  }, []);
   const openSideQuestion = useCallback((seed?: Omit<SideQuestionOpenRequest, 'nonce'>) => {
     setSideQuestionVisited(true);
     if (seed) {
@@ -775,6 +823,14 @@ export function TaskBrowserWorkspace({
   const revealed = useRef(new Set(saved.revealed));
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const openBrowser = useCallback((browserId?: string) => {
+    if (browserId) {
+      selectedRef.current = browserId;
+      setSelected(browserId);
+      setAdding(false);
+    }
+    selectToolRef.current('browser', true);
+  }, []);
   const wrapper = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const [panelBounds, setPanelBounds] = useState({ top: 40, bottom: 12, width:0, right:0 });
@@ -803,6 +859,7 @@ export function TaskBrowserWorkspace({
       void read('task_browsers.prewarm', {
         project_id: projectId,
         target: { kind: targetKind, id: targetId },
+        ...(latest.capabilities?.launch_scale ? { device_scale_factor: browserDeviceScale() } : {}),
         width: Math.max(320, Math.min(1600, Math.round(panel?.clientWidth || widthRef.current || 480))),
         height: Math.max(240, Math.min(1200, Math.round((panel?.clientHeight || window.innerHeight || 800) - 176))),
       }).catch((failure) => {
@@ -1014,9 +1071,11 @@ export function TaskBrowserWorkspace({
   const closeFeedback=closeIds.map(id=>closingFor(id)).filter((value):value is BrowserClose=>!!value&&value.phase!=='confirmed');
   const current = activeTabs.find((tab) => tab.browser_id === selected);
   const currentPending = !current ? pendingOpens.find((item) => item.id === selected) : undefined;
-  // Every tab renders the unified streamed LiveBrowser (the WebView2 native presentation is retired).
-  const BrowserContents = LiveBrowser;
+  // Both native and streamed tabs share navigation, picking and diagnostics.
   const runningServices = list?.services.filter((service) => service.status === 'running') ?? [];
+  const projectLogin = supportsProjectLogin(list);
+  const clearingProfile = savedIntents.some((intent) => intent.method === 'task_browsers.clear_profile' &&
+    intent.scope?.project_id === projectId && !intent.error);
   const run = async (name: string, work: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(name); setError(null);
@@ -1209,6 +1268,7 @@ export function TaskBrowserWorkspace({
         ...base,
         id,
         url: canonicalUrl,
+        ...browserLaunchOptions(listRef.current),
         width: Math.max(320, Math.min(1600, Math.round(panel?.clientWidth ?? 900))),
         height: Math.max(240, Math.min(1200, Math.round((panel?.clientHeight ?? 900) - 176))),
         initial_snapshot: false,
@@ -1488,6 +1548,7 @@ export function TaskBrowserWorkspace({
                 ...base,
                 id,
                 path: ref.path,
+                ...browserLaunchOptions(listRef.current),
                 width: Math.max(320, Math.min(1600, Math.round(panel?.clientWidth || widthRef.current || 480))),
                 height: Math.max(240, Math.min(1200, Math.round((panel?.clientHeight || window.innerHeight || 800) - 176))),
                 initial_snapshot: false,
@@ -1610,7 +1671,7 @@ export function TaskBrowserWorkspace({
     );
   };
   openProjectFileInBrowserRef.current = openProjectFileInBrowser;
-  const create = (source: { service_id: string } | { url: string }, options?: { revealImmediately?: boolean }) => {
+  const create = (source: { service_id: string } | { url: string }, options?: { revealImmediately?: boolean; ownerProfile?: OwnerProfile }) => {
     if ('url' in source && /^file:\/\//i.test(source.url.trim())) {
       openProjectFileUrlInBrowser(source.url);
       return;
@@ -1630,6 +1691,7 @@ export function TaskBrowserWorkspace({
       ...('url' in source ? { url: source.url } : { service_id: source.service_id }),
       label,
       isLocalOrService,
+      ownerProfile: isLocalOrService ? undefined : options?.ownerProfile ?? 'project',
       status: 'opening',
       stage: 'opening',
     };
@@ -1641,10 +1703,14 @@ export function TaskBrowserWorkspace({
       selectedRef.current = id;
       setSelected(id);
     }
-    startedBackendOpenIds.current.add(id);
     revealed.current.add(id);
     void (async () => {
       try {
+        // A URL can arrive from chat before the first capabilities response.
+        const launchList = listRef.current ?? (nativeBrowserBridge()
+          ? await read('task_browsers.list', base).catch(() => null) : null);
+        if (!alive.current || currentScope.current !== scopeAtStart || cancelledOpenIds.current.delete(id)) return;
+        startedBackendOpenIds.current.add(id);
         const panel = panelRef.current;
         const tab = await mutate(
           'task_browsers.open',
@@ -1652,6 +1718,8 @@ export function TaskBrowserWorkspace({
             ...base,
             id,
             ...source,
+            ...browserLaunchOptions(launchList),
+            ...(entry.ownerProfile && supportsProjectLogin(launchList) ? { owner_profile: entry.ownerProfile } : {}),
             width: Math.max(320, Math.min(1600, Math.round(panel?.clientWidth ?? 900))),
             height: Math.max(240, Math.min(1200, Math.round((panel?.clientHeight ?? 900) - 176))),
             initial_snapshot: false,
@@ -1767,8 +1835,12 @@ export function TaskBrowserWorkspace({
       }
     })();
   };
-  const openWebsite = () => {
-    try { const url = browserAddress(website); setWebsiteError(''); create({ url }); }
+  const openWebsite = (form: HTMLFormElement) => {
+    try {
+      const url = browserAddress(website);
+      setWebsiteError('');
+      create({ url }, { ownerProfile: new FormData(form).has('temporary') ? 'temporary' : 'project' });
+    }
     catch (failure) { setWebsiteError(failure instanceof Error ? failure.message : tr("请输入有效的网址", "Enter a valid URL")); }
   };
   const close = (browserId: string) => {
@@ -1809,6 +1881,19 @@ export function TaskBrowserWorkspace({
         }
       }finally{if(alive.current&&currentScope.current===preferenceKey)void reload();}
     })();
+  };
+  const clearProfile = async () => {
+    setError(null);
+    try {
+      const result = await mutate('task_browsers.clear_profile', base,
+        tr('清除本项目网站数据', 'Clear site data for this project'), { project_id: projectId });
+      if (result.cleanup_pending) toast(tr('已退出本项目的网站，旧网站数据尚待清理。', 'Signed out of this project’s sites. Removal of old site data is pending.'));
+      else toast(tr('已清除本项目网站数据', 'Site data cleared for this project'), 'ok');
+    } catch (failure) {
+      if (alive.current && currentScope.current === preferenceKey) setError(toApiError(failure));
+    } finally {
+      if (alive.current && currentScope.current === preferenceKey) void reload();
+    }
   };
   const configure = (enabled: boolean, serviceIds: string[], webEnabled?: boolean) => void run('configure', async () => {
     const result = await mutate('task_browsers.configure', { ...base, enabled, service_ids: serviceIds,
@@ -1917,6 +2002,8 @@ export function TaskBrowserWorkspace({
     swarmStatus: swarmHost?.status ?? null,
     registerSwarmHost,
     openSwarm,
+    openBrowser,
+    openTerminal,
     reserveChatWidth: setChatReserve,
     toggle: (next) => {
       if (open && tool === next) closePanel();
@@ -2063,7 +2150,7 @@ export function TaskBrowserWorkspace({
                     event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-tool="${next}"]`)?.focus();
                   }} data-tool={name}><Icon name={name==='overview'?'panelRight':name==='side_questions'?'sideQuestion':name==='swarm'?'squads':name==='terminal'?'terminal':name==='files'?'folder':name==='changes'?'diff':'globe'} size={14}/>{name==='overview'?tr('概览','Overview'):name==='side_questions'?tr('旁路','Side'):name==='swarm'?'Swarm':name==='terminal'?'Terminal':name==='files'?'Files':name==='changes'?'Changes':'Browser'}{name==='browser'&&browserUnread?<i aria-label={tr('新页面','New page')}/>:null}</button>)}
               </div>
-              {tool==='browser'?<Button small variant="quiet" icon="plus" disabled={!!busy || activeCount >= 8}
+              {tool==='browser'?<Button small variant="quiet" icon="plus" disabled={!!busy || (!projectLogin && activeCount >= 8)}
                 onClick={() => setAdding((value) => !value)}>{tr("新标签", "New tab")}</Button>:null}
               <Button small variant="quiet" iconOnly icon="close" onClick={closePanel}>{tr("收起工具栏", "Collapse tools panel")}</Button>
             </header>
@@ -2082,7 +2169,7 @@ export function TaskBrowserWorkspace({
           ) : !viewer && tool === 'browser' ? (
             <div className="task-browser-subhead">
               {browserTabStrip ?? <span className="task-browser-panel-title"><Icon name="globe" size={14} /><span>Browser</span></span>}
-              <Button small variant="quiet" icon="plus" disabled={!!busy || activeCount >= 8}
+              <Button small variant="quiet" icon="plus" disabled={!!busy || (!projectLogin && activeCount >= 8)}
                 onClick={() => setAdding((value) => !value)}>{tr("新标签", "New tab")}</Button>
             </div>
           ) : null}
@@ -2126,7 +2213,7 @@ export function TaskBrowserWorkspace({
               </div>
             )
           ) : null}
-          {terminalVisited?<TerminalPane base={base} active={active && open && tool==='terminal'} focusRequest={terminalFocus} onPreview={tab=>{
+          {terminalVisited?<TerminalPane base={base} nativeView={browserLaunchOptions(list).native_view} active={active && open && tool==='terminal'} focusRequest={terminalFocus} onPreview={tab=>{
             setList(previous=>previous?{...previous,tabs:[tab,...previous.tabs.filter(item=>item.browser_id!==tab.browser_id)]}:previous);
             setSelected(tab.browser_id);setAdding(false);selectTool('browser',false);void reload();
           }}/>:null}
@@ -2168,14 +2255,26 @@ export function TaskBrowserWorkspace({
             <div className="task-browser-start-mark"><Icon name="globe" size={24} /></div>
             <h2>{tr("新标签页", "New tab")}</h2>
             <form className="stack tight" style={{ width: '100%', maxWidth: 360 }}
-              onSubmit={(event) => { event.preventDefault(); openWebsite(); }}>
-              <input className="input" aria-label={tr("网站地址", "Website address")} inputMode="url" autoComplete="off" spellCheck={false}
-                placeholder={tr("输入网址，如 github.com 或 localhost:5173", "URL, e.g. github.com or localhost:5173")} value={website} aria-invalid={!!websiteError}
+              onSubmit={(event) => { event.preventDefault(); openWebsite(event.currentTarget); }}>
+              <input className="input" aria-label={tr("网站地址", "Website address")} inputMode="search" autoComplete="off" spellCheck={false}
+                placeholder={tr("输入网址或用必应搜索", "Enter a URL or search with Bing")} value={website} aria-invalid={!!websiteError}
                 disabled={!!busy}
                 onChange={(event) => { setWebsite(event.target.value); setWebsiteError(''); }} />
               {websiteError ? <p className="err" role="alert">{websiteError}</p> : null}
+              {projectLogin ? <>
+                <p>{tr('默认在本项目保留网站登录，Agent 无法访问这些标签。', 'By default, this project keeps site sign-ins in tabs the Agent cannot access.')}</p>
+                <label className="task-browser-auto-open">
+                  <input type="checkbox" name="temporary" />
+                  {tr('仅本次使用临时协作标签', 'Use a temporary collaboration tab this time')}
+                </label>
+              </> : <p>{!list && !listError ? tr('正在读取网站登录设置…', 'Checking site sign-in settings…')
+                : !list || list.capabilities?.persistent_public_web === undefined
+                  ? tr('未获取到项目登录支持，网页将临时打开。', 'Project sign-in support not detected. Sites open in temporary tabs.')
+                  : tr('当前环境不支持项目登录，网页将临时打开。', 'Project sign-in is unavailable here. Sites open in temporary tabs.')}</p>}
+              {activeCount >= 8 ? <p>{tr('已打开 8 个页面，关闭一个后可再打开。', 'Close a tab before opening more than eight pages.')}</p> : null}
               <Button type="submit" variant="primary" busy={busy === 'open-web'} disabled={!website.trim() || !!busy || activeCount >= 8}>{tr("打开网页", "Open page")}</Button>
             </form>
+            {projectLogin ? <ClearProjectSiteData key={projectId} clearing={clearingProfile} onClear={clearProfile} /> : null}
             {list ? <label className="task-browser-auto-open">
               <input type="checkbox" checked={list.web_enabled} disabled={!!busy}
                 onChange={(event) => configure(event.target.checked || list.auto_open, list.service_ids, event.target.checked)} />{tr("允许 Agent 浏览网页", "Allow Agent to browse")}</label> : null}
@@ -2229,6 +2328,8 @@ export function TaskBrowserWorkspace({
                     const badge = entry.preview ? formatPreviewOriginBadge(entry.preview) : null;
                     const dest = formatBrowserDestination(entry.url) || entry.url;
                     const primaryText = entry.title || dest || tr('网页', 'Web page');
+                    const privateEntry = entry.owner_only || entry.owner_profile === 'project';
+                    const reopenTemporarily = entry.action === 'reopen_web' && privateEntry && !projectLogin;
                     const unavailable = entry.action === 'unavailable'
                       ? describeUnavailablePreview(entry.unavailable_reason, entry.preview)
                       : null;
@@ -2243,6 +2344,11 @@ export function TaskBrowserWorkspace({
                         <div className="task-browser-recent-meta">
                           <div className="task-browser-recent-head">
                             <b>{primaryText}</b>
+                            {entry.action === 'reopen_web' && !reopenTemporarily ? (
+                              <span className="task-browser-recent-badge">
+                                {privateEntry ? tr('项目登录', 'Project sign-in') : tr('临时', 'Temporary')}
+                              </span>
+                            ) : null}
                             {badge ? (
                               <span
                                 className="task-browser-recent-badge"
@@ -2254,6 +2360,9 @@ export function TaskBrowserWorkspace({
                             ) : null}
                           </div>
                           {entry.title && dest ? <small>{dest}</small> : null}
+                          {reopenTemporarily ? <span className="task-browser-recent-reason">
+                            {tr('此处只可临时打开，不使用项目登录。Agent 可按当前权限访问。', 'Opens without project sign-in here. Agent access follows current permissions.')}
+                          </span> : null}
                           {unavailable ? (
                             <span className="task-browser-recent-reason">{unavailable.message}</span>
                           ) : null}
@@ -2302,9 +2411,12 @@ export function TaskBrowserWorkspace({
                               small
                               variant="quiet"
                               disabled={!!busy || activeCount >= 8}
-                              onClick={() => create({ url: entry.url }, { revealImmediately: true })}
+                              onClick={() => create({ url: entry.url }, {
+                                revealImmediately: true,
+                                ownerProfile: privateEntry ? 'project' : 'temporary',
+                              })}
                             >
-                              {tr('重新打开', 'Reopen')}
+                              {reopenTemporarily ? tr('临时打开', 'Open temporarily') : tr('重新打开', 'Reopen')}
                             </Button>
                           ) : unavailable?.recovery === 'terminal' ? (
                             <Button
@@ -2397,9 +2509,15 @@ export function TaskBrowserWorkspace({
                       if (pendingTerminalId && pendingUrl) {
                         reopenTerminalPreview(pendingTerminalId, pendingUrl, pendingPreview);
                       } else {
-                        create(nextSource, { revealImmediately: true });
+                        create(nextSource, { revealImmediately: true, ownerProfile: currentPending.ownerProfile });
                       }
                     }}>{currentPending.fileRef ? tr('重试', 'Retry') : tr('重新打开', 'Reopen')}</Button>
+                    {view.searchHost ? (
+                      <Button small variant="quiet" onClick={() => {
+                        dismissPendingOpen(currentPending.id);
+                        create({ url: browserSearchUrl(view.searchHost!) }, { revealImmediately: true, ownerProfile: currentPending.ownerProfile });
+                      }}>{tr('用必应搜索域名', 'Search domain with Bing')}</Button>
+                    ) : null}
                     {external && view.canOpenExternal ? (
                       <Button small variant="quiet" icon="external" onClick={() => { window.open(external, '_blank', 'noopener,noreferrer'); }}>{tr('在系统浏览器打开', 'Open in system browser')}</Button>
                     ) : null}
@@ -2408,17 +2526,22 @@ export function TaskBrowserWorkspace({
                 </div>
               );
             })()
-          ) : current ? <BrowserContents key={current.browser_id} base={base} browserId={current.browser_id}
+          ) : current ? <LiveBrowser key={current.browser_id} base={base} browserId={current.browser_id}
             active={active && open && tool === 'browser'}
-            initialState={current.state} agentEnabled={current.source === 'local' || current.source === 'service' ||
-              (!current.source && current.service_id !== '') || list?.web_enabled !== false}
+            initialState={current.state} ownerProfile={current.owner_profile}
+            agentEnabled={!current.owner_only && current.owner_profile !== 'project' &&
+              (current.source === 'local' || current.source === 'service' ||
+                (!current.source && current.service_id !== '') || list?.web_enabled !== false)}
             source={current.source}
             preview={current.preview}
             dismissedPopupIds={dismissedPopups[current.browser_id]}
             onDismissPopupNotice={(noticeId) => dismissPopupNotice(current.browser_id, noticeId)}
             onPopupNotice={(notice) => handlePopupNotice(current.browser_id, notice)}
             onOpenTerminal={() => openTerminalForPreview(current.preview)}
-            onOpenPublicTab={(url) => create({ url }, { revealImmediately: true })}
+            onOpenPublicTab={(url) => create({ url }, {
+              revealImmediately: true,
+              ownerProfile: current.source === 'web' && !current.owner_only ? current.owner_profile ?? 'temporary' : 'project',
+            })}
             opening={openingCount > 0 && selected === current.browser_id} /> : null}
           </>:null}
           {!viewer ? <button type="button" className="task-browser-mobile-back" onClick={closePanel}><Icon name="back" size={15} />{tr("返回对话", "Return to chat")}</button> : null}
@@ -2429,7 +2552,7 @@ export function TaskBrowserWorkspace({
     {hostedInTitlebar && active ? (
       <TitlebarToolsPortal>
         <div className="app-titlebar-tools-inner">
-          <TaskBrowserToolStrip tools={toolsContextValue} />
+          <TaskBrowserToolStrip tools={toolsContextValue} titlebar />
           {canPinDock && onToggleDockPin ? (
             <Tip
               label={dockPinned ? tr('取消锁定右侧面板（随聚焦切换）', 'Unpin right dock (follow focused pane)') : tr('锁定右侧面板到当前会话', 'Pin right dock to this pane')}

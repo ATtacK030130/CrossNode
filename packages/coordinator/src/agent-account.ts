@@ -16,7 +16,7 @@ import { zcodeV2Dir } from '../../agent-host/src/zcode-credentials.ts';
 import { grokHomeDirectory, readGrokAccount } from '../../agent-host/src/grok-account.ts';
 import { readClaudeAccount } from '../../agent-host/src/claude-account.ts';
 import { readCodexAccount } from '../../agent-host/src/codex-account.ts';
-import { agentAccountSchema, unavailableAgentAccount, type AgentAccount, type AccountProvider } from '../../agent-host/src/agent-account-contracts.ts';
+import { agentAccountSchema, unavailableAgentAccount, unsupportedAgentAccount, type AgentAccount, type AccountProvider } from '../../agent-host/src/agent-account-contracts.ts';
 import { previewAgentProfile } from './agent-runtime.ts';
 import { remoteCommand, type Nodes } from './nodes.ts';
 import { execRemoteNodeChannel, WINDOWS_LOGON_EXEC_FAILED_EXIT } from './windows-logon-exec.ts';
@@ -62,7 +62,7 @@ const expectedSource = (provider: AccountProvider) =>
 export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string {
   const remote=profile.node_id==='local'?null:nodes.config(profile.node_id);
   const execution=remote?.execution_user??remote?.username;
-  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:profile.provider==='minimax'?remote?.remote_minimax:profile.provider==='zcode'?remote?.remote_zcode:profile.provider==='grok'?remote?.remote_grok:undefined)??'';
+  const executable=profile.executable??(profile.provider==='codex'?remote?.remote_codex:profile.provider==='claude'?remote?.remote_claude:profile.provider==='minimax'?remote?.remote_minimax:profile.provider==='zcode'?remote?.remote_zcode:profile.provider==='grok'?remote?.remote_grok:profile.provider==='pi'?remote?.remote_pi:undefined)??'';
   const selectedKeys=[...(profile.environment_keys??[])].sort();
   const managedExecutable = profile.provider === 'codex' || profile.provider === 'claude'
     ? managedAgentInstallation(profile.provider, executable)?.installationRoot ?? executable
@@ -80,7 +80,9 @@ export function agentAccountScope(profile: CatalogProfile, nodes: Nodes): string
             ?profile.native_config?.kind==='zcode'?profile.native_config.data_dir??'execution-home/.zcode':'execution-home/.zcode'
             :profile.provider==='grok'
               ?profile.native_config?.kind==='grok'?profile.native_config.grok_home??'execution-home/.grok':'execution-home/.grok'
-              :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
+              :profile.provider==='pi'
+                ?profile.native_config?.kind==='pi'?profile.native_config.agent_dir??'execution-home/.pi/agent':'execution-home/.pi/agent'
+                :profile.native_config?.kind==='claude'?profile.native_config.config_dir:'execution-home/.claude',
     ...(profile.provider==='codex'&&profile.native_config?.kind==='codex'
       ?{config_profile:profile.native_config.profile??null,config_generation:profile.native_config.config_sha256??null}:{}),
     ...(profile.provider==='minimax'&&profile.native_config?.kind==='minimax'
@@ -383,9 +385,10 @@ await import(pathToFileURL(file).href);
 }
 
 export async function readAgentAccount(profile:AgentProfileRecord,nodes:Nodes,signal?:AbortSignal):Promise<AgentAccount> {
-  const provider:AccountProvider=profile.provider==='codex'?'codex':profile.provider==='antigravity'?'antigravity':profile.provider==='minimax'?'minimax':profile.provider==='zcode'?'zcode':profile.provider==='grok'?'grok':'claude';
+  if(!['claude','codex','antigravity','minimax','zcode','grok'].includes(profile.provider))
+    return unsupportedAgentAccount('PROVIDER_UNSUPPORTED');
+  const provider:AccountProvider=profile.provider as AccountProvider;
   const unavailable=(reason:string)=>unavailableAgentAccount(provider,reason);
-  if(!['claude','codex','antigravity','minimax','zcode','grok'].includes(profile.provider))return {...unavailable('PROVIDER_UNSUPPORTED'),status:'unsupported'};
   const preview=previewAgentProfile(profile,nodes);
   const {revision:_revision,created_at:_createdAt,updated_at:_updatedAt,archived_at:_archivedAt,...input}=profile;
   const selected=agentProfileSchema.parse({...input,executable:preview.executable});

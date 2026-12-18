@@ -15,9 +15,9 @@ import { nativeUserDialogBroker, type NativeUserDialogHandler } from './native-u
 import { nativeAgentEnvironment } from './native-config.ts';
 import { dshNativeResolutionOptions } from './dsh-native.ts';
 import { nodeChildEnvironment, runtimeSettingsSchema } from './runtime-settings.ts';
-import { nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
+import { nativeAudioInputsSchema, nativeEmbeddedContextsSchema, nativeImageInputsSchema, attachmentTransportLimits } from './image-input.ts';
 import { TurnImageCache } from './turn-image-cache.ts';
-import type { AgentImageInput } from './image-input.ts';
+import type { AgentAudioInput, AgentEmbeddedContextInput, AgentImageInput } from './image-input.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
 import { RuntimeBridgeGate } from './runtime-bridge-gate.ts';
 import { StartupTiming } from './startup-timing.ts';
@@ -27,6 +27,7 @@ import { buildAntigravityResidentCatalog } from './antigravity-model-catalog.ts'
 import { buildMinimaxResidentCatalog } from './minimax-model-catalog.ts';
 import { buildZcodeResidentCatalog } from './zcode-model-catalog.ts';
 import { buildGrokResidentCatalog } from './grok-model-catalog.ts';
+import { buildPiResidentCatalog } from './pi-model-catalog.ts';
 import { nativeTitleEvent } from './native-title.ts';
 import { codexConfigurationScopeSnapshot, type CodexConfigurationEvidence } from './codex-config-scope.ts';
 import type { ModelCatalog } from './model-catalog.ts';
@@ -40,6 +41,7 @@ import { unavailableMcpStatus } from './claude-mcp-control.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
 import { samePlatformPath } from './windows-control-platform.ts';
 import { dashboardUpdateSchema } from '../../contracts/src/dashboard.ts';
+import { fitDashboardUpdateToFrameBudget } from './context-breakdown-parsers.ts';
 import { runtimeFailure, runtimeFailurePhase } from './runtime-failure.ts';
 import type { RuntimeFailurePhase } from './runtime-failure.ts';
 import { nativeForkSchema } from './native-fork.ts';
@@ -119,7 +121,7 @@ const commandSchema = z
     id: commandIdSchema,
     input: z
       .object({
-        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity', 'minimax', 'zcode', 'grok']),
+        provider: z.enum(['dsh', 'codex', 'claude', 'antigravity', 'minimax', 'zcode', 'grok', 'pi']),
         executable: z.string().min(1),
         executable_args: z.array(z.string()).max(10).default([]),
         mcp_config: absolutePath,
@@ -138,6 +140,8 @@ const commandSchema = z
         control: z.literal('compact').optional(),
         compact_instructions: z.string().trim().min(1).max(4000).optional(),
         images: nativeImageInputsSchema.default([]),
+        audio: nativeAudioInputsSchema.default([]),
+        embedded_contexts: nativeEmbeddedContextsSchema.default([]),
         image_refs: z.literal(true).optional(),
         catalog_hint: z.object({scope:z.unknown(),key:z.string().regex(/^sha256:[a-f0-9]{64}$/)}).strict().optional(),
         model: z.string().min(1).max(200).optional(),
@@ -202,6 +206,8 @@ interface Runtime {
     nativeElicitation?: NativeElicitationHandler;
     nativeUserDialog?: NativeUserDialogHandler;
     images?: AgentImageInput[];
+    audio?: AgentAudioInput[];
+    embeddedContexts?: AgentEmbeddedContextInput[];
     onSubmissionStarted?: () => void;
     signal: AbortSignal;
     emit: (event: Record<string, any>) => void;
@@ -234,7 +240,7 @@ type PreparedPrewarmValue =
   | { kind:'claude_history'; gate:RuntimeBridgeGate; close():Promise<void> }
   | {
       kind: 'session_starter';
-      provider: 'codex' | 'antigravity' | 'grok' | 'minimax' | 'zcode';
+      provider: 'codex' | 'antigravity' | 'grok' | 'minimax' | 'zcode' | 'pi';
       starter: PreparedSessionStarter<Runtime>;
       invariant: string;
       close(): Promise<void>;
@@ -298,7 +304,7 @@ async function currentMcpOwner(request:RuntimeMcpRequest,signal:AbortSignal) {
   // reload is meant to read edited MCP configuration; ordinary turn reuse still
   // checks all configuration/requirements separately before granting tools.
   if(identity.input.provider==='codex')return identity;
-  if(identity.input.provider==='zcode'||identity.input.provider==='grok'){
+  if(identity.input.provider==='zcode'||identity.input.provider==='grok'||identity.input.provider==='pi'){
     const snapshot=await runtimeConfigurationSnapshot(identity.input);
     if(mcpIdentity!==identity||runtime!==identity.owner||!runtime.alive||runtime.sessionId!==request.expected_native_session_id||snapshot.stamp!==identity.stamp||signal.aborted||lifetime.signal.aborted)
       return null;
@@ -535,7 +541,7 @@ if (bootstrap.protocol_version === 3) {
 }
 
 async function create(
-  input: Omit<Command['input'], 'prompt' | 'images'>,
+  input: Omit<Command['input'], 'prompt' | 'images' | 'audio' | 'embedded_contexts'>,
   signal: AbortSignal,
   emit: (event: Record<string, any>) => void,
   preparing?: {gate: RuntimeBridgeGate; current(): boolean},
@@ -567,8 +573,10 @@ async function create(
         dashboardSessionId &&
         (preparing ? preparing.current() : generation === dashboardGeneration) &&
         !lifetime.signal.aborted
-      )
-        write({ type: 'crossnode.runtime.dashboard', id: dashboardSessionId, update: safe.data });
+      ) {
+        const fitted = fitDashboardUpdateToFrameBudget(safe.data);
+        write({ type: 'crossnode.runtime.dashboard', id: dashboardSessionId, update: fitted });
+      }
     },
     executable: input.executable,
     executableArgs: input.executable_args,
@@ -768,16 +776,50 @@ async function create(
     const { createGrokRuntime } = await import('./grok-runtime.ts');
     return createGrokRuntime(grokOptions);
   }
-  const createRuntime = preparing
-    ? (await import('./claude-sdk-runtime.ts')).prepareClaudeSdkRuntime
-    : (await import('./claude-runtime.ts')).createClaudeRuntime;
-  return createRuntime({
-    ...base,
-    nativeUserDialogSupported: !!input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only' && !input.runtime?.swarm?.unattended,
-    mcpConfig: bridgeGate.mcpConfig,
-    env: environment,
-    webSearch: input.runtime?.web_search === 'disabled' ? 'disabled' : 'live',
-    subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+  if (input.provider === 'pi') {
+    if (preparing)
+      throw Object.assign(new Error('Pi RPC prewarm is unavailable through Claude slot.'), { code: 'AGENT_PLATFORM_UNSUPPORTED' });
+    if (base.nativeConfig && base.nativeConfig.kind !== 'pi')
+      throw Object.assign(new Error('Pi requires its own native configuration reference.'), { code: 'INVALID_CONFIG' });
+    const piOptions: import('./pi-runtime.ts').PiRuntimeOptions = {
+      ...base,
+      nativeConfig: base.nativeConfig,
+      mcpConfig: bridgeGate.mcpConfig,
+      env: environment,
+      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      onSessionInfo: (info) => {
+        if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
+        const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
+        if (!title) return;
+        write({
+          type: 'crossnode.runtime.native_title',
+          lease: bootstrap.control_lease,
+          id: dashboardSessionId,
+          native_session_id: title.native_session_id,
+          title: title.title,
+          native_title_source: 'provider',
+        });
+      },
+    };
+    if (options?.adoptedStarter) return options.adoptedStarter.activateSession(piOptions);
+    const { createPiRuntime } = await import('./pi-runtime.ts');
+    return createPiRuntime(piOptions);
+  }
+  if (input.provider === 'claude') {
+    const createRuntime = preparing
+      ? (await import('./claude-sdk-runtime.ts')).prepareClaudeSdkRuntime
+      : (await import('./claude-runtime.ts')).createClaudeRuntime;
+    return createRuntime({
+      ...base,
+      nativeUserDialogSupported: !!input.native_controls && input.native_controls.permission_mode !== 'crossnode_read_only' && !input.runtime?.swarm?.unattended,
+      mcpConfig: bridgeGate.mcpConfig,
+      env: environment,
+      webSearch: input.runtime?.web_search === 'disabled' ? 'disabled' : 'live',
+      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+    });
+  }
+  throw Object.assign(new Error(`Unsupported persistent runtime provider: ${String(input.provider)}`), {
+    code: 'AGENT_PLATFORM_UNSUPPORTED',
   });
 }
 
@@ -989,7 +1031,23 @@ function startPrewarm() {
             signal,
             stderr,
           });
-        } else {
+        } else if (provider === 'pi') {
+          const nativeConfig = request.input.runtime?.native_config;
+          if (nativeConfig && nativeConfig.kind !== 'pi') {
+            throw Object.assign(new Error('Pi requires its own native configuration reference.'), { code: 'INVALID_CONFIG' });
+          }
+          const { preparePiRuntime } = await import('./pi-runtime.ts');
+          starter = await preparePiRuntime({
+            executable: request.input.executable,
+            executableArgs: request.input.executable_args,
+            cwd,
+            env: environment,
+            nativeConfig,
+            nativeControls: request.input.native_controls,
+            signal,
+            stderr,
+          });
+        } else if (provider === 'grok') {
           const nativeConfig = request.input.runtime?.native_config;
           if (nativeConfig && nativeConfig.kind !== 'grok') {
             throw Object.assign(new Error('Grok requires its own native configuration reference.'), { code: 'INVALID_CONFIG' });
@@ -1004,6 +1062,10 @@ function startPrewarm() {
             nativeControls: request.input.native_controls,
             signal,
             stderr,
+          });
+        } else {
+          throw Object.assign(new Error(`Unsupported prewarm provider: ${String(provider)}`), {
+            code: 'AGENT_PLATFORM_UNSUPPORTED',
           });
         }
       }
@@ -1135,25 +1197,19 @@ async function execute(command: Command): Promise<void> {
     if (
       command.input.provider === 'zcode' &&
       event.method === 'crossnode/zcode' &&
-      (event.params?.event === 'turn_started' || event.params?.event === 'session_started')
+      (event.params?.event === 'turn_accepted' ||
+        event.params?.event === 'turn_started' ||
+        event.params?.event === 'session_started')
     ) {
-      if (
-        !command.input.control &&
-        typeof event.params.sessionId === 'string' &&
-        event.params.sessionId.length > 0 &&
-        typeof event.params.nativeInputId === 'string' &&
-        event.params.nativeInputId.length > 0
-      ) {
-        emitNative({
-          method: 'crossnode/promptAnchor',
-          params: {
-            provider: 'zcode',
-            native_session_id: event.params.sessionId,
-            message_id: event.params.nativeInputId,
-            prompt_sha256: 'sha256:' + createHash('sha256').update(command.input.prompt).digest('hex'),
-          },
-        });
-      }
+      seedInitializedCatalog(command.id);
+    }
+    if (
+      command.input.provider === 'pi' &&
+      event.method === 'crossnode/pi' &&
+      (event.params?.event === 'turn_accepted' ||
+        event.params?.event === 'turn_started' ||
+        event.params?.event === 'session_started')
+    ) {
       seedInitializedCatalog(command.id);
     }
     if (
@@ -1226,7 +1282,7 @@ async function execute(command: Command): Promise<void> {
         }
       } else if (
         !runtime && !command.input.fork && !command.input.control &&
-        (command.input.provider === 'codex' || command.input.provider === 'antigravity' || command.input.provider === 'grok' || command.input.provider === 'minimax' || command.input.provider === 'zcode')
+        (command.input.provider === 'codex' || command.input.provider === 'antigravity' || command.input.provider === 'grok' || command.input.provider === 'minimax' || command.input.provider === 'zcode' || command.input.provider === 'pi')
       ) {
         const target=bootstrap.prewarm?.input.codex_thread;
         const parsed = runtimePrewarmInputSchema.safeParse({
@@ -1329,7 +1385,7 @@ async function execute(command: Command): Promise<void> {
     const checked = await checking;
     const beforeInitialization = checked?.snapshot ?? await (historySnapshot ?? readSnapshot());
     const boundCodex = command.input.provider==='codex' && !!bootstrap.prewarm?.input.codex_thread;
-    if (adoptedStarter && (command.input.provider==='zcode'||boundCodex) &&
+    if (adoptedStarter && (command.input.provider==='zcode'||command.input.provider==='pi'||boundCodex) &&
         (!adoptedStarter.alive || adoptedInvariant!==(boundCodex?beforeInitialization.stamp:beforeInitialization.inferenceInvariantStamp))) {
       // The gate may have yielded after a successful handoff. No user input has been sent.
       await adoptedStarter.close();
@@ -1390,6 +1446,16 @@ async function execute(command: Command): Promise<void> {
           const current=await runtimeConfigurationSnapshot(catalogInput).catch(()=>null);
           if(!current||current.stamp!==stamp||runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
           return owner.nativeSession ? buildGrokResidentCatalog(owner.nativeSession) : null;
+        };
+        seedInitializedCatalog(command.id);
+        return;
+      }
+      if(command.input.provider==='pi') {
+        catalogReader=async()=>{
+          if(runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          const current=await runtimeConfigurationSnapshot(catalogInput).catch(()=>null);
+          if(!current||current.stamp!==stamp||runtime!==owner||!owner.alive||lifetime.signal.aborted)return null;
+          return owner.nativeSession ? buildPiResidentCatalog(owner.nativeSession) : null;
         };
         seedInitializedCatalog(command.id);
         return;
@@ -1585,6 +1651,28 @@ async function execute(command: Command): Promise<void> {
         });
       }
     }
+    if (command.input.provider === 'pi' && runtime?.alive && runtime.configureTurn &&
+        !command.input.fork && runtimeStamp !== nextStamp && runtimeInferenceInvariant === nextInvariant &&
+        runtime.sessionId && command.input.resume === runtime.sessionId) {
+      catalogReader = undefined;
+      const configured = await runtime.configureTurn({
+        model: command.input.model,
+        reasoningEffort: command.input.runtime?.reasoning_effort,
+        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+      }, abort.signal).catch(() => false);
+      abort.signal.throwIfAborted();
+      const after = await runtimeConfigurationSnapshot(command.input);
+      if (after.stamp !== nextStamp)
+        throw Object.assign(new Error('Pi configuration changed during inference preparation.'), { code: 'NATIVE_CONFIGURATION_CHANGED' });
+      if (configured && runtime.alive) {
+        runtimeStamp = nextStamp;
+        bindCatalog(runtime, nextStamp, 'pi');
+        emit({
+          method: 'crossnode/runtimeDecision',
+          params: { decision: 'reconfigure', provider: 'pi', reason: 'inference_settings_changed' },
+        });
+      }
+    }
     if (command.input.provider === 'dsh' && runtime?.alive && runtime.configureTurn &&
         !command.input.fork && runtimeStamp !== nextStamp && runtimeInferenceInvariant === nextInvariant &&
         runtime.sessionId && command.input.resume === runtime.sessionId) {
@@ -1674,6 +1762,9 @@ async function execute(command: Command): Promise<void> {
       if (command.input.provider === 'grok') {
         bindCatalog(runtime, nextStamp, 'grok');
       }
+      if (command.input.provider === 'pi') {
+        bindCatalog(runtime, nextStamp, 'pi');
+      }
     }
     runtimeStamp = nextStamp;
     runtimeInferenceInvariant = nextInvariant;
@@ -1696,7 +1787,7 @@ async function execute(command: Command): Promise<void> {
     } else {
       quotaReader = undefined;
     }
-    if(['claude','codex','zcode','grok'].includes(command.input.provider))mcpIdentity={owner:runtime,sessionId:command.id,input:catalogInput,stamp:nextStamp,scope:runtimeLiveScope};
+    if(['claude','codex','zcode','grok','pi'].includes(command.input.provider))mcpIdentity={owner:runtime,sessionId:command.id,input:catalogInput,stamp:nextStamp,scope:runtimeLiveScope};
     lifetime.signal.throwIfAborted();
     if (command.input.control || command.input.mode === 'plan') {
       const caps =
@@ -1704,7 +1795,7 @@ async function execute(command: Command): Promise<void> {
           ? await runtime.capabilities()
           : runtime.capabilities;
       // ACP command announcements are asynchronous. Antigravity, MiniMax, and ZCode control methods own their preflight.
-      if (command.input.control ? !runtime.control || (command.input.provider !== 'antigravity' && command.input.provider !== 'minimax' && command.input.provider !== 'zcode' && command.input.provider !== 'grok' && !caps?.compact) : !caps?.plan)
+      if (command.input.control ? !runtime.control || (command.input.provider !== 'antigravity' && command.input.provider !== 'minimax' && command.input.provider !== 'zcode' && command.input.provider !== 'grok' && command.input.provider !== 'pi' && !caps?.compact) : !caps?.plan)
         throw Object.assign(
           new Error('This installed Agent version does not expose the requested session control.'),
           { code: 'SESSION_CONTROL_UNSUPPORTED' },
@@ -1713,7 +1804,7 @@ async function execute(command: Command): Promise<void> {
     // Claude confirms the actual stdin boundary after image/permission preflight.
     // Other adapters retain their conservative delivery accounting until they
     // expose the same boundary; no accepted user prompt is automatically replayed.
-    submitted = !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok'].includes(command.input.provider);
+    submitted = !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(command.input.provider);
     // Ensure a reused resident CLI has observed the refreshed MCP tool catalog
     // before admitting the next prompt (bounded by a short timeout fallback).
     if (reusedRuntime && !command.input.control && command.input.provider !== 'codex') {
@@ -1745,6 +1836,8 @@ async function execute(command: Command): Promise<void> {
             : command.input.provider === 'codex' ? nativeElicitationBroker(bridge,command.input.execution_node ?? 'local',abort.signal,undefined,'codex') : undefined,
           nativeUserDialog: command.input.provider === 'claude' ? nativeUserDialogBroker(bridge,command.input.execution_node ?? 'local',abort.signal) : undefined,
           images: command.input.images,
+          ...(command.input.audio.length ? { audio: command.input.audio } : {}),
+          ...(command.input.embedded_contexts.length ? { embeddedContexts: command.input.embedded_contexts } : {}),
           startupTiming: timing,
           onSubmissionStarted: () => {
             submitted = true;
@@ -1871,6 +1964,8 @@ async function execute(command: Command): Promise<void> {
     // The resident provider may keep callbacks closing over command.input.
     // Do not keep this turn's images alive outside the bounded worker cache.
     command.input.images=[];
+    command.input.audio=[];
+    command.input.embedded_contexts=[];
     write({
       type: 'crossnode.runtime.done',
       ...(imageCache ? {image_cache:imageCache} : {}),
@@ -1891,7 +1986,7 @@ const commandChanges = new RuntimeDirectorySignal(bootstrap.runtime_directory, [
 write({
   type: 'crossnode.runtime.ready',
   ...(bootstrap.protocol_version === 3
-    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, idle_touch:!!bootstrap.durable, catalog_hint:true, image_refs:!!turnImages, quota_read: true }
+    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, pi_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, idle_touch:!!bootstrap.durable, catalog_hint:true, image_refs:!!turnImages, quota_read: true }
     : {}),
 });
 controls?.start();

@@ -367,6 +367,8 @@ export class ConversationChanges {
     if(!operation_id||!rec(result)||!Array.isArray(result.files))return;
     for(const file of result.files) {
       if(!rec(file)||typeof file.path!=='string')continue;
+      // A revalidated same-content receipt has no backup to restore.
+      if(typeof file.before_hash==='string' && file.before_hash===file.after_hash)continue;
       const id='host-'+hash(JSON.stringify([session_id,operation_id,file.path])).slice(7,47);
       const diff=typeof file.diff==='string'?file.diff:null;
       const counted=stats(diff);

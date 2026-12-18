@@ -692,7 +692,7 @@ body {
   min-width: 0;
 }
 
-.chat-list .list > .li .top > :not(b):not(.pill):not(.cs-slot):not(.provider-mark):not(.chat-split-badge) {
+.chat-list .list > .li .top > :not(b):not(.pill):not(.cs-slot):not(.provider-mark):not(.chat-split-badge):not(.chat-select-box) {
   display: none !important;
 }
 

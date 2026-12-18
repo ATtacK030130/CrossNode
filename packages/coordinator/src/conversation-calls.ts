@@ -41,6 +41,10 @@ export interface ConversationCallSeatSummary {
   host_conversation_id: string;
   agent_profile_id: string;
   sidecar_conversation_id: string;
+  /** Revision of the persistent sidecar conversation, used for mid-turn interjections. */
+  sidecar_revision: number;
+  /** Whether the currently running sidecar turn accepts native mid-turn steering. */
+  interjection_capability?: { supported: boolean; reason?: string };
   turn_count: number;
   status: string;
   active_session_id: string | null;
@@ -152,6 +156,7 @@ export class ConversationCalls {
   private readonly sessions: Sessions;
   private readonly profiles: AgentProfiles;
   private readonly ports: ConversationCallPorts;
+  private readonly waitingSessions = new Set<string>();
 
   constructor(
     db: DatabaseSync,
@@ -324,18 +329,28 @@ export class ConversationCalls {
 
   private hydrateSeat(row: Row): ConversationCallSeatSummary {
     const sidecarId = String(row.sidecar_conversation_id);
+    let sidecarRevision = 1;
     let turnCount = 0;
     let status = 'empty';
     let activeSessionId: string | null = null;
     let lastSessionId: string | null = null;
     try {
       const sidecar = this.conversations.get(sidecarId);
+      sidecarRevision = sidecar.revision;
       turnCount = sidecar.turn_count;
       status = sidecar.status;
       activeSessionId = sidecar.active_session_id;
       lastSessionId = sidecar.last_session_id;
     } catch {
       /* Sidecar row not yet available. */
+    }
+    let interjectionCapability: { supported: boolean; reason?: string } | undefined;
+    if (activeSessionId) {
+      try {
+        interjectionCapability = this.sessions.conversationRuntimes.interjectionCapability(sidecarId, activeSessionId);
+      } catch {
+        interjectionCapability = undefined;
+      }
     }
     const runs = this.db
       .prepare('SELECT id,sidecar_turn_id FROM conversation_call_runs WHERE seat_id=? ORDER BY created_at ASC, order_index ASC, id ASC')
@@ -354,6 +369,8 @@ export class ConversationCalls {
       host_conversation_id: String(row.host_conversation_id),
       agent_profile_id: String(row.agent_profile_id),
       sidecar_conversation_id: sidecarId,
+      sidecar_revision: sidecarRevision,
+      ...(interjectionCapability ? { interjection_capability: interjectionCapability } : {}),
       turn_count: turnCount,
       status,
       active_session_id: activeSessionId,
@@ -790,6 +807,7 @@ export class ConversationCalls {
             'You are continuing as an on-demand collaborator called by the user inside another primary conversation.',
             'Focus on the <user_subtask> below using the files attached directly to this call and the current project workspace.',
             'Do NOT read the primary conversation unless your sub-task genuinely lacks essential background; if needed, call `host_conversation_read` (start with `limit: 5`, paginate with `before_turn_id`, or search with `query`).',
+            'Provide your complete analysis and recommendations when context is sufficient; ask clarifying questions only when a real decision is blocked.',
             '</call_collaboration_notice>',
           ].join('\n')
         : [
@@ -797,6 +815,7 @@ export class ConversationCalls {
             'You have been called as an on-demand specialist collaborator from another primary conversation.',
             'Complete ONLY the <user_subtask> below using the files attached directly to this call and the authorized workspace.',
             'You are NOT automatically given the primary conversation history. Decide for yourself whether prior context is needed — if so, call the read-only `host_conversation_read` tool (start with `limit: 5`, paginate further back with `before_turn_id`, or filter with `query`).',
+            'Provide your complete analysis and recommendations when context is sufficient; ask clarifying questions only when a real decision is blocked.',
             '</call_collaboration_notice>',
           ].join('\n');
       return `${guidance}\n\n<user_subtask>\n${baseText}\n</user_subtask>`;
@@ -895,11 +914,164 @@ export class ConversationCalls {
       .run(new Date().toISOString(), turnId);
   }
 
-  observeSession(sessionId: string, kind: string): void {
+  /**
+   * Routes a queued `next_turn` interjection on a collaborator sidecar conversation through
+   * `conversation_call_runs`, so the follow-up turn appears in the CallPanel and can carry
+   * its result back into the primary conversation.
+   */
+  async routeQueuedInterjection(
+    input: {
+      conversation_id: string;
+      id: string;
+      text: string;
+      attachments: Array<{ artifact_id: string }>;
+    },
+    queueId: string,
+  ): Promise<boolean> {
+    const seat = this.db
+      .prepare('SELECT * FROM conversation_call_seats WHERE sidecar_conversation_id=?')
+      .get(input.conversation_id);
+    if (!seat) return false;
+
+    const hostChat = this.assertHostConversation(String(seat.host_conversation_id));
+    const latestRun = this.db
+      .prepare(
+        `SELECT * FROM conversation_call_runs
+         WHERE seat_id=?
+         ORDER BY created_at DESC, order_index DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(String(seat.id));
+    const latestSidecar = this.conversations.get(input.conversation_id);
+    const needsNewContext = latestSidecar.turn_count > 0 && latestSidecar.status === 'unknown';
+    const existingRun = this.db
+      .prepare('SELECT id FROM conversation_call_runs WHERE id=?')
+      .get(input.id);
+
+    const now = new Date().toISOString();
+    const batchId = 'callbatch-interject-' + hash(queueId).slice(7, 31);
+    const anchorTurnId = hostChat.last_session_id ?? null;
+    const permissionMode =
+      latestRun?.permission_mode &&
+      ['full_access', 'auto', 'ask', 'read_only'].includes(String(latestRun.permission_mode))
+        ? String(latestRun.permission_mode)
+        : 'full_access';
+    const included = latestRun ? Number(latestRun.included) : 1;
+    const requestHash = hash(
+      canonical({
+        conversation_id: hostChat.id,
+        queue_id: queueId,
+        id: input.id,
+        text: input.text,
+        attachments: input.attachments,
+      }),
+    );
+
+    let inserted = false;
+    if (!existingRun) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db
+          .prepare(
+            `INSERT INTO conversation_call_runs(
+              id,batch_id,project_id,host_conversation_id,seat_id,sidecar_conversation_id,sidecar_turn_id,
+              agent_profile_id,anchor_turn_id,order_index,included,synced_to_turn_id,runtime_options_json,
+              permission_mode,created_at,updated_at,key,request_hash,placement,message_turn_id,display_anchor_json
+            ) VALUES(?,?,?,?,?,?,?,?,?,0,?,NULL,?,?,?,?,?,?,'after',NULL,NULL)`,
+          )
+          .run(
+            input.id,
+            batchId,
+            hostChat.project_id,
+            hostChat.id,
+            String(seat.id),
+            input.conversation_id,
+            input.id,
+            String(seat.agent_profile_id),
+            anchorTurnId,
+            included,
+            JSON.stringify(latestSidecar.runtime_options ?? {}),
+            permissionMode,
+            now,
+            now,
+            input.id,
+            requestHash,
+          );
+        this.db
+          .prepare('UPDATE conversation_call_seats SET updated_at=? WHERE id=?')
+          .run(now, String(seat.id));
+        this.db.exec('COMMIT');
+        inserted = true;
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    try {
+      await this.conversations.send(
+        {
+          conversation_id: input.conversation_id,
+          id: input.id,
+          expected_revision: latestSidecar.revision,
+          text: input.text,
+          runtime_options: latestSidecar.runtime_options,
+          settings: latestSidecar.settings,
+          attachments: input.attachments,
+          new_context: needsNewContext,
+          idempotency_key: input.id,
+        },
+        queueId,
+      );
+    } catch (sendError) {
+      if (inserted) {
+        const turnExists = this.db
+          .prepare('SELECT 1 FROM conversation_turns WHERE id=?')
+          .get(input.id);
+        if (!turnExists) {
+          this.db.prepare('DELETE FROM conversation_call_runs WHERE id=?').run(input.id);
+        }
+      }
+      throw sendError;
+    }
+
+    this.ports.event?.('conversation.calls.updated', {
+      project_id: hostChat.project_id,
+      conversation_id: hostChat.id,
+      batch_id: batchId,
+      call_id: input.id,
+    });
+    return true;
+  }
+
+  notifyCallUpdated(projectId: string, hostConversationId: string, callId: string): void {
+    this.ports.event?.('conversation.calls.updated', {
+      project_id: projectId,
+      conversation_id: hostConversationId,
+      call_id: callId,
+    });
+  }
+
+  observeSession(sessionId: string, kind: string, payload?: unknown): void {
     const run = this.db
       .prepare('SELECT id,project_id,host_conversation_id FROM conversation_call_runs WHERE sidecar_turn_id=?')
       .get(sessionId);
     if (!run) return;
+    if (kind === 'session.activity') {
+      const phase =
+        payload && typeof payload === 'object' ? (payload as { phase?: unknown }).phase : undefined;
+      const waiting = phase === 'waiting_input' || phase === 'waiting_approval';
+      const wasWaiting = this.waitingSessions.has(sessionId);
+      if (waiting === wasWaiting) return;
+      if (waiting) this.waitingSessions.add(sessionId);
+      else this.waitingSessions.delete(sessionId);
+      this.ports.event?.('conversation.calls.updated', {
+        project_id: String(run.project_id),
+        conversation_id: String(run.host_conversation_id),
+        call_id: String(run.id),
+      });
+      return;
+    }
     if (
       [
         'session.started',
@@ -911,6 +1083,9 @@ export class ConversationCalls {
         'turn.finished',
       ].includes(kind)
     ) {
+      if (kind !== 'session.started' && kind !== 'session.cancelling') {
+        this.waitingSessions.delete(sessionId);
+      }
       this.ports.event?.('conversation.calls.updated', {
         project_id: String(run.project_id),
         conversation_id: String(run.host_conversation_id),

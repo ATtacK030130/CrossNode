@@ -4,15 +4,17 @@ import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { assistantOutputView, projectAssistantOutput } from './assistant-output.ts';
 import type { AssistantOutputProjection } from './assistant-output.ts';
 
-type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok';
+type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
 // Version 7 retains Claude record UUIDs and applies explicit retractions.
 // Codex 8 also projects native plan items previously ignored after the cursor.
 // Claude 9 merges a per-block text snapshot into its stream instead of duplicating it.
 // Claude 10 preserves text when a later per-block snapshot carries only non-text blocks.
 // Version 11 (Claude, Codex, Antigravity) materializes execution plans in assistant_output.plan;
+// Version 12 (Codex) preserves async delivery and structured questions on `request_user_input_async` items;
 // DSH has no checklist plans and stays on version 9 to avoid unnecessary cache invalidation.
 const DSH_CACHE_VERSION = 9;
 const PLAN_CACHE_VERSION = 11;
+const CODEX_CACHE_VERSION = 12;
 const PAGE_SIZE = 4096;
 const LEGACY_CHARACTERS = 200_000;
 const active = new Set(['accepted', 'preparing', 'running', 'starting', 'queued', 'cancelling']);
@@ -56,7 +58,11 @@ interface MemCacheEntry {
   cacheVersion: number;
   cursor: number;
   incomplete: number;
+  // Keep the last persisted checkpoint separate from a newer, replayable
+  // in-memory suffix. A replaced or invalidated SQLite row wins on every read.
   encoded: string;
+  checkpointCursor: number;
+  checkpointAt: number;
   projection: AssistantOutputProjection;
 }
 
@@ -89,28 +95,33 @@ export class AssistantOutputStore {
     // Reuse SQL compilation, never query results. Preparing on first use also
     // preserves construction before the source session tables are initialized.
     const provider = (this.provider ??= this.db.prepare('SELECT provider FROM agent_sessions WHERE id=?')).get(sessionId)?.provider;
-    if (provider !== 'claude' && provider !== 'codex' && provider !== 'dsh' && provider !== 'antigravity' && provider !== 'minimax' && provider !== 'zcode' && provider !== 'grok')
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'dsh' && provider !== 'antigravity' && provider !== 'minimax' && provider !== 'zcode' && provider !== 'grok' && provider !== 'pi')
       return legacyAssistantOutput(legacyText, status, truncated);
-    const cacheVersion = provider === 'dsh' ? DSH_CACHE_VERSION : PLAN_CACHE_VERSION;
+    const cacheVersion =
+      provider === 'dsh'
+        ? DSH_CACHE_VERSION
+        : provider === 'codex'
+          ? CODEX_CACHE_VERSION
+          : PLAN_CACHE_VERSION;
     const cached = (this.cachedView ??= this.db.prepare('SELECT * FROM assistant_output_views WHERE session_id=?')).get(sessionId);
     let cursor = 0;
     let projection: AssistantOutputProjection | undefined;
     let memHit = false;
+    const mem = this.memCache.get(sessionId);
     if (cached?.cache_version === cacheVersion && cached.provider === provider) {
       const dbCursor = Number(cached.event_cursor);
       const dbIncomplete = Number(cached.incomplete);
       const dbEncoded = String(cached.projection_json);
-      const mem = this.memCache.get(sessionId);
       if (
         mem &&
         mem.provider === provider &&
         mem.cacheVersion === cacheVersion &&
-        mem.cursor === dbCursor &&
+        mem.checkpointCursor === dbCursor &&
         mem.incomplete === dbIncomplete &&
         mem.encoded === dbEncoded
       ) {
         projection = mem.projection;
-        cursor = dbCursor;
+        cursor = mem.cursor;
         memHit = true;
       } else {
         try {
@@ -172,7 +183,15 @@ export class AssistantOutputStore {
       projectionChanged = true;
     }
     if (projection) {
-      if (projectionChanged) {
+      const dirty = memHit && mem && mem.cursor !== mem.checkpointCursor;
+      const now = performance.now();
+      // Keep first paint, cache migrations, rebuilds and all boundary events
+      // durable. The source journal already contains every streaming delta.
+      if (memHit && mem && !rebuilding && !malformed && active.has(status) &&
+          now - mem.checkpointAt < 1000 && !this.db.isTransaction &&
+          events.every(row => row.kind === 'message.delta' || row.kind === 'stream.event' || row.kind === 'reasoning.delta')) {
+        if (projectionChanged) this.cacheProjection(sessionId, { ...mem, projection, cursor });
+      } else if (projectionChanged || dirty) {
         const encoded = JSON.stringify(projection);
         if (cached?.event_cursor !== cursor || cached?.projection_json !== encoded || cached?.cache_version !== cacheVersion || cached?.incomplete !== Number(malformed))
           (this.saveView ??= this.db.prepare(`INSERT INTO assistant_output_views VALUES(?,?,?,?,?,?)
@@ -185,6 +204,8 @@ export class AssistantOutputStore {
           cacheVersion,
           cursor,
           incomplete: Number(malformed),
+          checkpointCursor: cursor,
+          checkpointAt: now,
           encoded,
           projection,
         });

@@ -293,7 +293,7 @@ test('ManagedExtensions binds persisted project/chat ownership and revalidates e
   const r = new ExtensionMcpRuntime(),
     managed = new ManagedExtensions(
       db,
-      { readSnapshot: (raw: string) => JSON.parse(raw) } as any,
+      { readTurnSnapshot: (raw: string) => ({ snapshot: JSON.parse(raw), revokedSkills: new Map() }) } as any,
       r,
     );
   t.after(async () => {

@@ -280,6 +280,17 @@ button.app-titlebar-brand:hover {
   padding: 0 8px 0 4px;
 }
 
+.app-titlebar-status {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  flex: none;
+}
+
+.app-titlebar-status:empty {
+  display: none;
+}
+
 .app-titlebar-tools {
   display: flex;
   align-items: center;
@@ -293,7 +304,88 @@ button.app-titlebar-brand:hover {
 .app-titlebar-tools-inner {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
+}
+
+/* Dock panel toggles read as one segmented group with a single "open" style. */
+.app-titlebar .chat-header-tools-slot {
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--hover);
+}
+
+.app-titlebar .chat-header-tools-slot .chat-header-tool {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 4px;
+  color: var(--ink-3);
+}
+
+.app-titlebar .chat-header-tools-slot .chat-header-tool:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.app-titlebar .chat-header-tools-slot .chat-header-tool[aria-expanded='true'] {
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--line-2) 64%, transparent),
+    0 1px 2px rgb(0 0 0 / 0.06);
+  color: var(--ink);
+}
+
+/* Counts inside the group: the number carries the signal and turns accent when there is something new;
+   a dot without a number sits in the button corner instead of on the icon. */
+.app-titlebar .chat-header-tools-slot .chat-header-tool-count {
+  min-width: 0;
+  font-size: 11px;
+}
+
+.app-titlebar
+  .chat-header-tools-slot
+  .chat-header-tool:has(.task-browser-unread)
+  .chat-header-tool-count {
+  color: var(--persimmon-ink);
+  font-weight: 600;
+}
+
+.app-titlebar .chat-header-tools-slot .chat-header-tool .task-browser-unread {
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Next to a count the dot is redundant: hide it visually but keep its label for screen readers. */
+.app-titlebar .chat-header-tools-slot .chat-header-tool-count ~ .task-browser-unread {
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Change count outside the group is status text, not another boxed toggle. */
+.app-titlebar-tools-inner
+  > .tip-trigger
+  > .chat-header-tool[data-tool='changes'][data-has-changes='true'] {
+  gap: 5px;
+  padding: 0 6px;
+  box-shadow: none;
+  color: var(--ink-3);
+}
+
+.app-titlebar-tools-inner
+  > .tip-trigger
+  > .chat-header-tool[data-tool='changes'][data-has-changes='true']:hover,
+.app-titlebar-tools-inner
+  > .tip-trigger
+  > .chat-header-tool[data-tool='changes'][data-has-changes='true'][aria-expanded='true'] {
+  background: var(--hover);
+  box-shadow: none;
+  color: var(--ink);
 }
 
 .app-titlebar-widen-btn[aria-pressed='true'] {
@@ -305,12 +397,14 @@ button.app-titlebar-brand:hover {
 .app-titlebar-sep {
   width: 1px;
   height: 14px;
+  margin: 0 4px;
   flex: none;
   background: var(--line-2);
   border-radius: 1px;
 }
 
-.app-titlebar-tools:empty + .app-titlebar-sep {
+.app-titlebar-status:empty + .app-titlebar-tools:empty + .app-titlebar-sep,
+.app-titlebar-right > .app-titlebar-tools:first-child:empty + .app-titlebar-sep {
   display: none;
 }
 
@@ -342,7 +436,7 @@ button.app-titlebar-brand:hover {
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  color: var(--ink-2);
+  color: var(--ink-3);
   cursor: pointer;
   flex: none;
   transition:
@@ -384,36 +478,12 @@ button.app-titlebar-brand:hover {
   transform: translateY(1.5px);
 }
 
-/* Maximize / Restore: viewfinder brackets / nested panes, warm Moss hover */
-.win-ctrl[data-action='maximize'] .win-glyph-frame-inner {
-  opacity: 0.22;
-}
-
+/* Maximize / Restore: plain square / nested panes, warm Moss hover */
 .win-ctrl[data-action='maximize']:hover,
 .win-ctrl[data-action='maximize']:focus-visible {
   background: color-mix(in srgb, var(--moss) 14%, transparent);
   border-color: color-mix(in srgb, var(--moss) 26%, transparent);
   color: var(--moss-ink);
-}
-
-.win-ctrl[data-action='maximize']:hover .win-glyph-frame-inner {
-  opacity: 0.34;
-}
-
-.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-tl {
-  transform: translate(-0.7px, -0.7px);
-}
-
-.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-tr {
-  transform: translate(0.7px, -0.7px);
-}
-
-.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-bl {
-  transform: translate(-0.7px, 0.7px);
-}
-
-.win-ctrl[data-action='maximize'][data-maximized='false']:hover .win-glyph-corner-br {
-  transform: translate(0.7px, 0.7px);
 }
 
 .win-ctrl[data-action='maximize'][data-maximized='true']:hover .win-glyph-restore-back {
@@ -504,6 +574,14 @@ button.app-titlebar-brand:hover {
     gap: 2px;
   }
 
+  .app-titlebar-tools-inner {
+    gap: 4px;
+  }
+
+  .app-titlebar-sep {
+    margin: 0 2px;
+  }
+
   .app-titlebar .chat-header-tool {
     min-width: 24px;
     height: 26px;
@@ -554,6 +632,13 @@ button.app-titlebar-brand:hover {
   .app-titlebar .chat-header-tool-count,
   .app-titlebar .chat-header-tool-diff {
     display: none;
+  }
+
+  /* Counts are hidden here, so the dot is the only cue again. */
+  .app-titlebar .chat-header-tools-slot .chat-header-tool-count ~ .task-browser-unread {
+    width: 5px;
+    height: 5px;
+    clip-path: none;
   }
 
   .app-titlebar .chat-header-tool[data-tool='changes'][data-has-changes='true'] {

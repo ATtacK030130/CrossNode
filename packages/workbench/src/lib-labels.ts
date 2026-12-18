@@ -117,6 +117,7 @@ export const providerLabel: Record<string, string> = {
   minimax: 'MiniMax',
   zcode: 'ZCode',
   grok: 'Grok',
+  pi: 'Pi',
 };
 
 export const sessionStatus: Record<string, [string, Tone]> = liveMessages(() => ({
@@ -377,6 +378,8 @@ export const testState: Record<string, [string, Tone]> = liveMessages(() => ({
 
 export const testReason: Record<string, string> = liveMessages(() => ({
   AUTHENTICATION_REQUIRED: t("Agent 在运行用户下未登录或缺少 API 配置；请在它的原生环境里处理", "The Agent is not signed in or lacks API configuration for its runtime user. Configure it in its native environment."),
+  NO_MODELS_AVAILABLE: t("当前没有可用模型；请先在终端完成该 CLI 的登录（例如 Pi 的 /login）或在档案中放行对应提供商的 API Key 环境变量", "No models are available. Sign in with this CLI in a terminal (for example /login for Pi) or allow the provider API key in environment_keys."),
+  CONFIGURATION_ERROR: t("Agent 配置有误或缺少可用模型与认证信息；请检查模型设置、配置目录与登录状态", "Agent configuration is invalid or missing available models/credentials. Check the model, config directory, and sign-in status."),
   RATE_LIMITED: t("被限流或额度不足", "Rate limited or quota exhausted"),
   MODEL_UNAVAILABLE: t("模型不可用或名称不对", "Model unavailable or incorrect model name"),
   NETWORK_UNAVAILABLE: t("运行环境无法访问模型服务", "Runtime cannot reach the model service"),

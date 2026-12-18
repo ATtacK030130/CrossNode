@@ -9,12 +9,13 @@ import { TurnTimeline, type ReplyElement, type TurnExecution } from './ui-turn-t
 const noop = () => {};
 
 /** Keep controls and raw copy text while placing recorded submission/read positions. */
-export const InterleavedReply = memo(function InterleavedReply({ element, parts, projectId, execution, onQuestionChanged = noop, memberName, renderInput, renderCall }: {
+export const InterleavedReply = memo(function InterleavedReply({ element, parts, projectId, execution, onQuestionChanged = noop, onAsyncQuestionReply, memberName, renderInput, renderCall }: {
   element: ReplyElement;
   parts: ReplyTimelinePart[];
   projectId: string;
   execution?: TurnExecution;
   onQuestionChanged?: () => void;
+  onAsyncQuestionReply?: (text: string, mode: 'steer' | 'send') => Promise<boolean>;
   memberName?: (memberId: string) => string | undefined;
   renderInput?: (item: Interjection) => ReactNode;
   renderCall?: (batchId: string) => ReactNode;
@@ -33,7 +34,8 @@ export const InterleavedReply = memo(function InterleavedReply({ element, parts,
   );
   const input = renderInput ?? defaultInput;
   if (execution) return <TurnTimeline key={execution.sessionId} element={element} parts={parts} projectId={projectId}
-    execution={execution} renderInput={input} renderCall={renderCall} onQuestionChanged={onQuestionChanged} memberName={memberName} />;
+    execution={execution} renderInput={input} renderCall={renderCall} onQuestionChanged={onQuestionChanged}
+    onAsyncQuestionReply={onAsyncQuestionReply} memberName={memberName} />;
 
   const props = element.props;
   const visible = parts.flatMap((part, index) => part.kind === 'reply' &&

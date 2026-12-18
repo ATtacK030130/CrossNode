@@ -156,6 +156,8 @@ export const conversationProcedures = {
   // Explicit selection hint, never emitted by history reads or polling.
   'conversations.prepare': z.object({ conversation_id: id, expected_revision: z.number().int().positive() }).strict(),
   'conversations.mark_read': z.object({ conversation_id: id }).strict(),
+  'conversations.pin': z.object({ conversation_id: id, pinned: z.boolean() }).strict(),
+  'conversations.list_pinned': z.object({ project_id: id.optional() }).strict(),
   'conversations.changes_summary': z.object({ conversation_id: id, session_id: id.optional() }).strict(),
   'conversations.changes_detail': z.object({ conversation_id: id, session_id: id.optional(), file_id: id }).strict(),
   'conversations.edit_preview': z.object({ conversation_id: id, turn_id: id }).strict(),

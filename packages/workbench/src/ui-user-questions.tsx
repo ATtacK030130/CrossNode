@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import type { AsyncUserInputQuestion } from '../../contracts/src/assistant-output.ts';
 import type { UserInputRecord, UserQuestion } from '../../contracts/src/user-input.ts';
 import { forgetIntent, intents, mutate, read, replayIntent } from './lib-api.ts';
 import { useLiveResource } from './lib-live-resource.ts';
@@ -12,8 +13,10 @@ import { lazyView } from './ui-lazy-view.tsx';
 // other part of the chat needs. lazyView keeps a failed load visible and retryable.
 const ElicitationCard = lazyView(async () => ({ default: (await import('./ui-elicitation.tsx')).ElicitationCard }));
 import {
+  asyncQuestionsToUserQuestions,
   currentQuestionRecord,
   emptyQuestionDraft,
+  formatAsyncQuestionReply,
   questionAnswers,
   questionAnswerText,
   questionShortcut,
@@ -29,7 +32,9 @@ import './styles-user-questions.css';
 // Answers stay in this tab only, including drafts when the user switches conversations.
 const drafts = new Map<string, QuestionDrafts>();
 const pages = new Map<string, number>();
-const providerNames = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity:'Antigravity', minimax: 'MiniMax', zcode: 'ZCode', grok: 'Grok' };
+const asyncDrafts = new Map<string, QuestionDrafts>();
+const asyncPages = new Map<string, number>();
+const providerNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity:'Antigravity', minimax: 'MiniMax', zcode: 'ZCode', grok: 'Grok', pi: 'Pi' };
 
 const EMPTY_QUESTIONS: UserInputRecord[] = [];
 
@@ -37,16 +42,23 @@ export function useUserQuestions({
   projectId,
   conversationId,
   teamId,
+  includeCalls = false,
+  active = false,
   refreshKey,
   onChanged,
 }: {
   projectId: string;
   conversationId?: string;
   teamId?: string;
+  includeCalls?: boolean;
+  active?: boolean;
   refreshKey?: number;
   onChanged?: () => void;
 }) {
-  const key = projectId + ':' + (teamId ? 'team:' + teamId : 'conversation:' + conversationId);
+  const key =
+    projectId +
+    ':' +
+    (teamId ? 'team:' + teamId : 'conversation:' + conversationId + (includeCalls ? ':calls' : ''));
   const source = useLiveResource('user-questions:' + key, (signal) =>
     teamId || conversationId
       ? read(
@@ -55,6 +67,7 @@ export function useUserQuestions({
             project_id: projectId,
             ...(teamId ? { team_id: teamId } : { conversation_id: conversationId }),
             include_resolved: true,
+            ...(includeCalls ? { include_calls: true } : {}),
           },
           signal,
         )
@@ -65,7 +78,7 @@ export function useUserQuestions({
     (record) => record.status !== 'answered' && record.status !== 'cancelled',
   );
   useOnChange(() => source.reload(true), [refreshKey]);
-  useVisiblePoll(() => source.reload(false), hasOpenQuestion ? 2000 : 15000);
+  useVisiblePoll(() => source.reload(false), hasOpenQuestion || active ? 2000 : 15000);
   const changed = () => {
     source.reload(true);
     onChanged?.();
@@ -518,6 +531,345 @@ function LegacyUserQuestionCard({
             }
           />
         ))}
+    </div>
+  );
+}
+
+/** Interactive card for non-blocking provider async questions (e.g. Codex `request_user_input_async`). */
+export function AsyncQuestionCard({
+  id,
+  questions,
+  provider,
+  live,
+  answered = false,
+  onReply,
+}: {
+  id: string;
+  questions: ReadonlyArray<AsyncUserInputQuestion>;
+  provider?: string;
+  live: boolean;
+  answered?: boolean;
+  onReply?: (text: string, mode: 'steer' | 'send') => Promise<boolean>;
+}) {
+  useLocale();
+  const domId = useId();
+  const cardRef = useRef<HTMLElement>(null);
+  const customRef = useRef<HTMLTextAreaElement | null>(null);
+  const submitting = useRef(false);
+  const [values, setValues] = useState<QuestionDrafts>(() => asyncDrafts.get(id) ?? {});
+  const [step, setStep] = useState(() => asyncPages.get(id) ?? 0);
+  const [submittedText, setSubmittedText] = useState<string | null>(null);
+  const action = useAction();
+
+  useOnChange(() => {
+    setValues(asyncDrafts.get(id) ?? {});
+    setStep(asyncPages.get(id) ?? 0);
+    setSubmittedText(null);
+    action.clear();
+  }, [id]);
+
+  const userQuestions = asyncQuestionsToUserQuestions(questions);
+  if (!userQuestions.length) return null;
+
+  const resolved = answered || submittedText !== null;
+  const interactive = !resolved && !!onReply;
+  const activeStep = Math.min(Math.max(step, 0), userQuestions.length - 1);
+  const question = userQuestions[activeStep];
+  const draft = values[question.id] ?? emptyQuestionDraft();
+  const options = question.options ?? [];
+  const last = activeStep === userQuestions.length - 1;
+  const replyText = formatAsyncQuestionReply(questions, values);
+  const currentAnswered = draft.selected.length > 0 || !!draft.custom.trim();
+  const locked = !!action.busy;
+  const titleId = domId + '-async-title';
+  const name = (provider && providerNames[provider]) || 'Codex';
+
+  const update = (next: (value: QuestionDraft) => QuestionDraft) => {
+    setValues((previous) => {
+      const updated = { ...previous, [question.id]: next(previous[question.id] ?? emptyQuestionDraft()) };
+      asyncDrafts.set(id, updated);
+      return updated;
+    });
+  };
+  const navigate = (next: number) => {
+    const clamped = Math.min(Math.max(next, 0), userQuestions.length - 1);
+    asyncPages.set(id, clamped);
+    setStep(clamped);
+    requestAnimationFrame(() =>
+      cardRef.current?.querySelector<HTMLElement>('[data-question-heading]')?.focus(),
+    );
+  };
+  const focusCustom = () => requestAnimationFrame(() => customRef.current?.focus());
+
+  const submit = async () => {
+    if (!onReply || !replyText || locked || submitting.current) return;
+    submitting.current = true;
+    const mode: 'steer' | 'send' = live ? 'steer' : 'send';
+    const text = replyText;
+    try {
+      const ok = await action.run('async-reply', () => onReply(text, mode));
+      if (ok) {
+        asyncDrafts.delete(id);
+        asyncPages.delete(id);
+        setSubmittedText(text);
+      }
+    } finally {
+      submitting.current = false;
+    }
+  };
+
+  const advance = () => {
+    if (last) {
+      if (replyText) void submit();
+      return;
+    }
+    navigate(activeStep + 1);
+  };
+
+  return (
+    <div className="user-question-entry user-question-entry--async" data-async-question={id}>
+      <article
+        ref={cardRef}
+        className="user-question-card user-question-card--async"
+        data-status={resolved ? 'answered' : interactive ? 'pending' : 'readonly'}
+        aria-labelledby={titleId}
+        onKeyDown={(event) => {
+          if (!interactive || locked) return;
+          const target = event.target as HTMLElement;
+          const shortcut = questionShortcut({
+            key: event.key,
+            isComposing: event.nativeEvent.isComposing,
+            keyCode: event.keyCode,
+            repeat: event.repeat,
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+            altKey: event.altKey,
+            shiftKey: event.shiftKey,
+            editing: target.matches(
+              'textarea,input:not([type=radio]):not([type=checkbox]),[contenteditable=true]',
+            ),
+            button: !!target.closest('button'),
+          });
+          if (!shortcut) return;
+          if (shortcut.type === 'continue') {
+            event.preventDefault();
+            event.stopPropagation();
+            advance();
+          } else if (shortcut.index < options.length + 1) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (shortcut.index < options.length) {
+              update((value) => selectQuestionOption(question, value, options[shortcut.index].label));
+            } else {
+              update((value) => selectQuestionCustom(question, value, true));
+              focusCustom();
+            }
+          }
+        }}
+      >
+        <header className="user-question-heading">
+          <h3 className="user-question-title" id={titleId} data-question-heading tabIndex={-1}>
+            {interactive ? (
+              <>
+                {question.question}
+                <span className="user-question-async-badge">{tr('异步提问', 'Async')}</span>
+              </>
+            ) : (
+              <>
+                {name} ·{' '}
+                {resolved
+                  ? tr('异步提问 · 已回复', 'Async question · Replied')
+                  : tr('异步提问', 'Async question')}
+              </>
+            )}
+          </h3>
+          {interactive && userQuestions.length > 1 && (
+            <nav className="user-question-pagination" aria-label={tr('问题翻页', 'Question pages')}>
+              <Button
+                small
+                variant="quiet"
+                className="user-question-page-arrow"
+                aria-label={tr('上一题', 'Previous question')}
+                disabled={activeStep === 0}
+                onClick={() => navigate(activeStep - 1)}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  aria-hidden="true"
+                >
+                  <path d="m8 2-4 4 4 4" />
+                </svg>
+              </Button>
+              <span className="user-question-page-count" aria-live="polite">
+                {activeStep + 1} of {userQuestions.length}
+              </span>
+              <Button
+                small
+                variant="quiet"
+                className="user-question-page-arrow"
+                aria-label={tr('下一题', 'Next question')}
+                disabled={last}
+                onClick={() => navigate(activeStep + 1)}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  aria-hidden="true"
+                >
+                  <path d="m4 2 4 4-4 4" />
+                </svg>
+              </Button>
+            </nav>
+          )}
+        </header>
+        {interactive ? (
+          <form
+            className="user-question-body"
+            onSubmit={(event) => {
+              event.preventDefault();
+              advance();
+            }}
+          >
+            <fieldset
+              key={question.id}
+              className="user-question-field"
+              aria-labelledby={titleId}
+              disabled={locked}
+            >
+              {!!options.length && (
+                <div className="user-question-options">
+                  {options.map((option, index) => (
+                    <label
+                      key={index}
+                      className="user-question-option"
+                      data-selected={draft.selected.includes(option.label) || undefined}
+                    >
+                      <input
+                        type="radio"
+                        name={domId + '-' + question.id}
+                        value={option.label}
+                        checked={draft.selected.includes(option.label)}
+                        onChange={() =>
+                          update((value) => selectQuestionOption(question, value, option.label))
+                        }
+                      />
+                      <span className="user-question-option-copy">
+                        <strong>{option.label}</strong>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              {options.length ? (
+                <div
+                  className="user-question-custom-block"
+                  data-selected={draft.customSelected || undefined}
+                >
+                  <label className="user-question-custom-choice">
+                    <input
+                      type="radio"
+                      name={domId + '-' + question.id}
+                      checked={draft.customSelected}
+                      onChange={(event) => {
+                        update((value) =>
+                          selectQuestionCustom(question, value, event.target.checked),
+                        );
+                        if (event.target.checked) focusCustom();
+                      }}
+                    />
+                    <span>{tr('其他回答', 'Something else')}</span>
+                  </label>
+                  {draft.customSelected && (
+                    <div className="user-question-custom">
+                      <textarea
+                        ref={customRef}
+                        className="input"
+                        rows={2}
+                        aria-label={tr('输入你的回答', 'Type your answer')}
+                        placeholder={tr('输入你的回答…', 'Type your answer…')}
+                        value={draft.custom}
+                        onChange={(event) =>
+                          update((value) => typeQuestionAnswer(question, value, event.target.value))
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="user-question-custom">
+                  <textarea
+                    ref={customRef}
+                    className="input"
+                    rows={2}
+                    aria-label={question.question}
+                    placeholder={tr('输入你的回答…', 'Type your answer…')}
+                    value={draft.custom}
+                    onChange={(event) =>
+                      update((value) => typeQuestionAnswer(question, value, event.target.value))
+                    }
+                  />
+                </div>
+              )}
+            </fieldset>
+            <footer className="user-question-footer">
+              <Button
+                small
+                type="submit"
+                className="user-question-submit"
+                disabled={locked || (last ? !replyText : !currentAnswered && !replyText)}
+              >
+                {last
+                  ? live
+                    ? tr('插话回复', 'Steer reply')
+                    : tr('发送回复', 'Send reply')
+                  : tr('下一题', 'Next')}
+                <span className="user-question-submit-shortcut" aria-hidden="true">
+                  <kbd>Ctrl</kbd>
+                  <kbd>↵</kbd>
+                </span>
+              </Button>
+            </footer>
+          </form>
+        ) : (
+          <div className="user-question-history-list">
+            {questions.map((item, index) => (
+              <div key={index} className="user-question-history-item">
+                <div className="user-question-history-title">{item.title}</div>
+                {item.options?.length ? (
+                  <p className="user-question-history-options">{item.options.join(' · ')}</p>
+                ) : null}
+              </div>
+            ))}
+            {submittedText && !answered ? (
+              <div className="user-question-history-item">
+                <p className="user-question-answer">{submittedText}</p>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </article>
+      {interactive && live && (
+        <div className="user-question-statusline">
+          <span className="user-question-dot user-question-dot--async" aria-hidden="true" />
+          <span className="user-question-status user-question-status--async" role="status">
+            {name} ·{' '}
+            {tr(
+              '仍在继续执行，回复将立即插话送达',
+              'Still working · reply steers immediately',
+            )}
+          </span>
+        </div>
+      )}
+      <ErrorNote error={action.error} />
     </div>
   );
 }

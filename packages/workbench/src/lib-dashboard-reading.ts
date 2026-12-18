@@ -328,7 +328,7 @@ export function summarizeDashboardCache(
   };
 }
 
-/** Display names for all 7 supported providers in context initialization notes. */
+/** Display names for all 8 supported providers in context initialization notes. */
 export const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
   claude: 'Claude',
   codex: 'Codex',
@@ -337,6 +337,7 @@ export const CONTEXT_PROVIDER_NAMES: Record<string, string> = {
   minimax: 'MiniMax',
   grok: 'Grok',
   zcode: 'ZCode',
+  pi: 'Pi',
 };
 
 /** Initial-context wording names the conversation's own agent instead of assuming Claude. */
@@ -510,7 +511,10 @@ export function contextCategoryDescription(id: DashboardContextCategoryId): stri
     case 'deferred_system_tools':
       return tr('按需加载，用到时才进入上下文，目前不占用', 'Loaded on demand; not in the context until used');
     default:
-      return tr('未归类的部分', 'Uncategorized');
+      return tr(
+        '未归因部分（如隐藏系统指令、压缩摘要或输出占用）',
+        'Unattributed overhead (such as hidden prompts, compaction summary, or output tokens)',
+      );
   }
 }
 
@@ -595,7 +599,17 @@ export function buildContextBreakdownModel(input: {
   const modelWindow =
     validDashboardNumber(windowTokens) && windowTokens > 0 ? Math.round(windowTokens) : null;
   const used = validDashboardNumber(usedTokens) ? Math.round(usedTokens) : null;
-  const denominator = modelWindow ?? (nonDeferredTotal > 0 ? Math.round(nonDeferredTotal) : null);
+  const hasReserveCapacity = categories.some(
+    (category) =>
+      (category.kind === 'free' || category.kind === 'buffer') &&
+      validDashboardNumber(category.tokens) &&
+      category.tokens > 0,
+  );
+  // Only report window capacity / percentage when the context window is actually known.
+  const denominator =
+    modelWindow ?? (hasReserveCapacity && nonDeferredTotal > 0 ? Math.round(nonDeferredTotal) : null);
+  const barDenominator =
+    denominator ?? (nonDeferredTotal > 0 ? Math.round(nonDeferredTotal) : null);
   const percent =
     used !== null && denominator && denominator > 0
       ? Math.min(100, Math.round((used / denominator) * 100))
@@ -611,8 +625,8 @@ export function buildContextBreakdownModel(input: {
     .map((category) => ({
       category,
       width:
-        denominator && denominator > 0
-          ? Math.max(0, Math.min(100, (category.tokens / denominator) * 100))
+        barDenominator && barDenominator > 0
+          ? Math.max(0, Math.min(100, (category.tokens / barDenominator) * 100))
           : 0,
     }));
 

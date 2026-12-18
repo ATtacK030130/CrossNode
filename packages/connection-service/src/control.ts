@@ -210,7 +210,9 @@ export class ServiceControl {
       this.server!.listen(endpoint, resolve);
     });
     await this.state('running');
-    this.heartbeat = setInterval(() => void this.state('running').catch(() => this.close()), 2000);
+    // Only the CLI's historical last_observed fallback reads this file.
+    // Service IPC, worker heartbeats and desktop leases track live availability.
+    this.heartbeat = setInterval(() => void this.state('running').catch(() => this.close()), 60_000);
   }
   private async handle(text: string): Promise<unknown> {
     const request = z

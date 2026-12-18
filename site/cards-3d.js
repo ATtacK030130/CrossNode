@@ -401,8 +401,8 @@ export function Collection({ open }) {
             <h2 id="collection-title">{t('认识你的搭档', 'Meet your crew')}</h2>
             <p>
               {t(
-                '和你一起写代码，也和你一起庆祝。点头像选择搭档，点卡片翻看背面。',
-                'Watch your agents work and celebrate. Pick a member or click the card to turn it over.',
+                '和你一起写代码，也和你一起庆祝。点头像选择搭档，点卡片翻看背面。目前 6 位成员有动态档案卡，ZCode 和 Pi 暂用原生标识。',
+                'Watch your agents work and celebrate. Pick a member or click the card to turn it over. Six members have animated cards so far; ZCode and Pi use their native marks for now.',
               )}
             </p>
             <div className="member-progress">

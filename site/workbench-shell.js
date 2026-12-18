@@ -6,7 +6,8 @@ import { SoloAgentStrip } from '../packages/workbench/src/ui-solo-agent-strip.ts
 import '../packages/workbench/src/styles-titlebar.css';
 import '../packages/workbench/src/styles-changes-summary.css';
 import { DemoSeat } from './desk-adapters.js';
-import { t, members } from './i18n.js';
+import { t, members, nodeOf } from './i18n.js';
+import { NodeChip } from './node-route.js';
 
 export function useWindowMode(covered) {
   const [view, setView] = useState(() => (location.hash === '#workbench' ? 'full' : 'page'));
@@ -111,6 +112,7 @@ export function AgentHeader({ member, index, done, paused, open, split, title })
           activityTone={done ? 'ended' : 'active'}
           title={title}
           model={modelNames[index]}
+          badge={<NodeChip node={nodeOf(member.id)} />}
           account={account}
           compact={split}
         />

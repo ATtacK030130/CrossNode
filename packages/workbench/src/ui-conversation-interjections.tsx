@@ -40,9 +40,12 @@ export function findLastEditableInterjection(
 }
 
 export function interjectionLabel(
-  item: Pick<Interjection, 'status' | 'delivery' | 'error'>,
+  item: Pick<Interjection, 'status' | 'delivery' | 'error' | 'delivered_session_id'>,
 ): string {
   if (item.status === 'accepted') {
+    if (item.delivery === 'next_turn' && !item.delivered_session_id) {
+      return tr('已排队，等待主控', 'Queued for coordinator');
+    }
     return item.delivery === 'current_turn'
       ? tr('已送入当前回合', 'Delivered to current turn')
       : item.delivery === 'native_queue'

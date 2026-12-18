@@ -31,6 +31,7 @@ export class ScopedExtensionTools {
   private legacyOneShotWorkspaceReady=false;
   private watcher?:FSWatcher;
   private pollTimer?:ReturnType<typeof setInterval>;
+  private pollIntervalMs?:number;
   private rewatchTimer?:ReturnType<typeof setTimeout>;
   private watchFile?:string;
   private onChanged?:()=>void;
@@ -50,9 +51,16 @@ export class ScopedExtensionTools {
     this.watchFile=signalFile;
     this.onChanged=changed;
     this.rewatchDelayMs=options.rewatchDelayMs??500;
-    try{this.lastSignalValue=readFileSync(signalFile,'utf8').trim();}catch{this.lastSignalValue='';}
+    this.pollIntervalMs=options.pollIntervalMs;
     this.attachWatcher();
-    const pollIntervalMs=options.pollIntervalMs??250;
+    try{this.lastSignalValue=readFileSync(signalFile,'utf8').trim();}catch{this.lastSignalValue='';}
+    this.resetPolling();
+  }
+  private resetPolling(){
+    if(this.pollTimer){clearInterval(this.pollTimer);this.pollTimer=undefined;}
+    // Keep missed events within the gate's 2.5s refresh window. While the
+    // directory cannot be watched use the original short polling interval.
+    const pollIntervalMs=this.pollIntervalMs??(this.watcher?1000:250);
     if(pollIntervalMs>0){
       this.pollTimer=setInterval(()=>{void this.pollSignal();},pollIntervalMs);
       this.pollTimer.unref();
@@ -64,7 +72,7 @@ export class ScopedExtensionTools {
     const base=path.basename(signalFile);
     try{
       this.watcher=watch(path.dirname(signalFile),(_event,name)=>{
-        if(name!==null&&name.toString()!==base)return;
+        if(name!=null&&name.toString()!==base)return;
         void this.pollSignal();
       });
       this.watcher.unref?.();
@@ -72,18 +80,27 @@ export class ScopedExtensionTools {
       this.scheduleRewatch();
       return;
     }
-    this.watcher.on('error',()=>{
-      this.watcher?.close();
+    const watcher=this.watcher;
+    const lost=()=>{
+      if(this.watcher!==watcher)return;
       this.watcher=undefined;
+      watcher.close();
+      this.resetPolling();
       this.scheduleRewatch();
       void this.pollSignal();
-    });
+    };
+    watcher.on('error',lost);
+    watcher.once('close',lost);
   }
   private scheduleRewatch(){
     if(this.watchClosed||!this.watchFile||this.rewatchTimer)return;
     this.rewatchTimer=setTimeout(()=>{
       this.rewatchTimer=undefined;
       this.attachWatcher();
+      if(this.watcher){
+        this.resetPolling();
+        void this.pollSignal();
+      }
     },this.rewatchDelayMs);
     this.rewatchTimer.unref();
   }
@@ -94,9 +111,10 @@ export class ScopedExtensionTools {
     try{
       do{
         this.pollQueued=false;
+        const file:string=this.watchFile;
         let value='';
-        try{value=(await fs.readFile(this.watchFile,'utf8')).trim();}catch{continue;}
-        if(!value||value===this.lastSignalValue)continue;
+        try{value=(await fs.readFile(file,'utf8')).trim();}catch{continue;}
+        if(this.watchClosed||file!==this.watchFile||!value||value===this.lastSignalValue)continue;
         this.lastSignalValue=value;
         this.revision++;this.generation=undefined;this.aliases.clear();this.advertised.clear();
         this.authorizedScope={status:'unknown'};this.authorizedRevision=undefined;
@@ -107,8 +125,9 @@ export class ScopedExtensionTools {
     }
   }
   private stopWatch(){
-    this.watcher?.close();
+    const watcher=this.watcher;
     this.watcher=undefined;
+    watcher?.close();
     if(this.pollTimer){clearInterval(this.pollTimer);this.pollTimer=undefined;}
     if(this.rewatchTimer){clearTimeout(this.rewatchTimer);this.rewatchTimer=undefined;}
   }

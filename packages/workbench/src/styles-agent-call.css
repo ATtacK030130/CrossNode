@@ -129,22 +129,36 @@
 }
 
 /* ---------- Called-agent segments inside the main composer ---------- */
-/* Below the main line, each called agent opens a segment with its token; the text after the
-   token (wrapping under it) goes to that agent, up to the next token. The segments keep the
-   main line's insets, so the + and send buttons in the box's bottom corners stay clear. */
+/* Below the main line, each called agent is a capsule: its token, then the text for it. A capsule
+   is as wide as what is written in it (with a little room reserved) and wraps only once it reaches
+   the full width. Capsules sit side by side. The row keeps the main line's insets, so the + and
+   send buttons in the box's bottom corners stay clear. */
 .call-targets {
-  display: grid;
-  gap: 3px;
-  margin-top: -6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: -4px;
   padding: 0 44px 10px 36px;
 }
 .call-seg {
   --seg-tint: var(--ink-3);
   position: relative;
+  /* Token, then the text beside it; long text wraps in its own column, never under the token. */
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, auto);
+  align-items: start;
+  column-gap: 6px;
   min-width: 0;
-  padding: 1px 8px;
-  border-radius: 10px;
-  transition: background 120ms var(--ease);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 2px 10px 2px 2px;
+  border: 1px solid color-mix(in srgb, var(--seg-tint) 22%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--seg-tint) 4%, var(--paper));
+  transition:
+    background 120ms var(--ease),
+    border-color 120ms var(--ease);
 }
 .call-seg[data-provider='claude'] {
   --seg-tint: var(--persimmon, #d97757);
@@ -180,7 +194,8 @@
 }
 /* The segment being written to: a faint wash in the agent's colour. */
 .call-seg:focus-within {
-  background: color-mix(in srgb, var(--seg-tint) 5%, transparent);
+  border-color: color-mix(in srgb, var(--seg-tint) 45%, var(--line));
+  background: color-mix(in srgb, var(--seg-tint) 7%, var(--paper));
 }
 /* A file dragged over a segment goes to that agent. */
 .call-seg[data-dragging='1'] {
@@ -189,10 +204,11 @@
   outline-offset: -1.5px;
 }
 .call-token {
-  position: absolute;
-  top: 2px;
-  left: 8px;
+  position: relative;
   z-index: 1;
+  grid-column: 1;
+  grid-row: 1;
+  margin-top: 1.5px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -276,8 +292,12 @@
 }
 .call-target-input {
   display: block;
-  width: 100%;
+  grid-column: 2;
+  grid-row: 1;
   box-sizing: border-box;
+  width: auto;
+  min-width: 7em;
+  max-width: 100%;
   min-height: 26px;
   max-height: 160px;
   margin: 0;
@@ -297,8 +317,10 @@
   cursor: not-allowed;
 }
 .call-seg-files {
+  grid-column: 1 / -1;
+  grid-row: 2;
   min-width: 0;
-  padding: 0 0 4px;
+  padding: 0 0 4px 4px;
 }
 .call-seg-files .chat-attachments,
 .call-seg-files .chat-attachment-error,

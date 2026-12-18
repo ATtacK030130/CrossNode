@@ -1,7 +1,7 @@
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import type { Host } from '../../p0-host/src/host.ts';
 import { CrossnodeError, fail } from '../../contracts/src/index.ts';
-import { requestErrorOutcome } from '../../contracts/src/request-outcome.ts';
+import { markRequestRejected, requestErrorOutcome } from '../../contracts/src/request-outcome.ts';
 import { BROWSER_CLEANUP_UNCONFIRMED, setBrowserRecovery, type BrowserRecovery } from '../../contracts/src/browser-recovery.ts';
 import type { Artifacts } from './artifacts.ts';
 import type { DatabaseSync } from 'node:sqlite';
@@ -43,7 +43,8 @@ import {
   type BrowserScreenshotOptions,
 } from './browser-actions.ts';
 import { SharedBrowserProxy, type SharedProxyRegistration } from './browser-shared-proxy.ts';
-import { BrowserDaemonPool, BrowserProfileStore, type BrowserProfileRecord } from './browser-daemon.ts';
+import { BrowserDaemonPool, BrowserProfileStore, browserCompositorScale, streamChromiumArgs, type BrowserProfileRecord } from './browser-daemon.ts';
+import type { NativeBrowserRuntime, NativeBrowserSurface } from './native-browser-runtime.ts';
 import { diagnoseBrowserLaunchFailure } from './browser-runtime-installer.ts';
 export type { BrowserActionStepInput, BrowserBatchStepOutcome, BrowserEmulateInput, BrowserEvalInput, BrowserScreenshotOptions, BrowserProfileRecord };
 interface Surface {
@@ -112,6 +113,7 @@ export interface BrowserPrewarmOptions {
   channel: 'msedge' | 'chrome';
   width: number;
   height: number;
+  displayScale?: number;
   onDiscard?: () => Promise<void> | void;
 }
 interface StandbySurface {
@@ -122,6 +124,7 @@ interface StandbySurface {
   origin: string;
   width: number;
   height: number;
+  compositorScale: number;
   network?: PublicBrowserProxy;
   browser: Browser;
   context: BrowserContext;
@@ -140,6 +143,7 @@ export interface BrowserCreateOptions {
   channel: 'msedge' | 'chrome';
   width: number;
   height: number;
+  displayScale?: number;
   navigation_mode?: BrowserNavigationMode;
   /** Profile mode: 'ephemeral' (isolated temp context on shared daemon), 'project' (project persistent profile), or 'named'. */
   profile_mode?: 'project' | 'ephemeral' | 'named';
@@ -148,8 +152,12 @@ export interface BrowserCreateOptions {
   /** Logical origin shown and persisted in redacted history when runtime traffic uses a temporary forward port. */
   display_origin?: string;
   native_target?: { project_id: string; target: { kind: 'conversation' | 'team_conversation'; id: string } };
+  /** Host-assigned WebView2 storage, never a Playwright/Agent profile ID. */
+  owner_profile?: string;
   /** Whether to capture an initial page snapshot after initial commit. Defaults to true. */
   initial_snapshot?: boolean;
+  /** Prefer lossless compositor frames for interactive sidebar previews. */
+  preferLossless?: boolean;
   /** Optional standby prewarm scope (used for project_file previews). */
   prewarm_scope?: BrowserPrewarmScope;
   /** In-process stage timing owned by the caller; never serialized into native requests. */
@@ -233,6 +241,7 @@ export class Browsers {
     projectId: string;
     target: { kind: 'conversation' | 'team_conversation'; id: string };
     origin: string;
+    compositorScale: number;
     abort: AbortController;
     done: Promise<StandbySurface | null>;
   };
@@ -243,6 +252,40 @@ export class Browsers {
   private sharedProxyPromise?: Promise<SharedBrowserProxy>;
   private sharedProxy?: SharedBrowserProxy;
   private daemonPool?: BrowserDaemonPool;
+  private nativeRuntime?: NativeBrowserRuntime;
+  setNativeRuntime(runtime: NativeBrowserRuntime | undefined) { this.nativeRuntime = runtime; }
+  get nativeAvailable() { return !!this.nativeRuntime; }
+  get ownerProfilesAvailable() { return !!this.nativeRuntime?.ownerProfiles; }
+  async waitForNativeCapabilities() {
+    // The first Owner RPC can reach the Host before the ready frame on stdin.
+    // A disconnected desktop still supports ordinary streamed tabs.
+    await this.nativeRuntime?.waitReady().catch(() => {});
+  }
+  private readonly ownerNetworks = new Map<string, SharedProxyRegistration>();
+
+  // WebView2 reuses the browser process for this data folder. Its proxy endpoint
+  // and cached authentication must survive even closing and reopening the last tab.
+  private async ownerNetwork(host: Host, slot: string) {
+    const { proxy } = await this.ensureSharedInfra();
+    if (host.closed || this.closing) fail('CANCELLED', 'Browser owner is closing.');
+    const existing = this.ownerNetworks.get(slot);
+    if (existing) return existing;
+    const registration = proxy.registerContext({ mode: 'public_web' });
+    this.ownerNetworks.set(slot, registration);
+    host.shutdownHooks.add(async () => {
+      if (this.ownerNetworks.get(slot) === registration) this.ownerNetworks.delete(slot);
+      registration.unregister();
+    });
+    return registration;
+  }
+
+  async clearOwnerProfile(slot: string) {
+    const runtime = this.nativeRuntime;
+    if (!runtime?.ownerProfiles) fail('NATIVE_BROWSER_UNAVAILABLE', 'The desktop browser is not connected.');
+    await runtime.clearProfile(slot);
+    this.ownerNetworks.get(slot)?.unregister();
+    this.ownerNetworks.delete(slot);
+  }
   artifacts: Artifacts;
   db: DatabaseSync;
   constructor(artifacts: Artifacts, db: DatabaseSync, stateDir?: string) {
@@ -263,6 +306,7 @@ export class Browsers {
       if (!columns.has(name)) db.exec('ALTER TABLE browser_instances ADD COLUMN ' + name + ' TEXT');
     if (!columns.has('navigation_mode')) db.exec("ALTER TABLE browser_instances ADD COLUMN navigation_mode TEXT NOT NULL DEFAULT 'service'");
     if (!columns.has('presentation')) db.exec("ALTER TABLE browser_instances ADD COLUMN presentation TEXT NOT NULL DEFAULT 'stream'");
+    if (!columns.has('owner_persistent')) db.exec('ALTER TABLE browser_instances ADD COLUMN owner_persistent INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('restorable')) db.exec('ALTER TABLE browser_instances ADD COLUMN restorable INTEGER NOT NULL DEFAULT 0');
     db.exec(`CREATE INDEX IF NOT EXISTS browser_instances_project_history
       ON browser_instances(project_id,created_at DESC,id DESC)`);
@@ -304,7 +348,8 @@ export class Browsers {
     };
   }
   prewarmEnabled(): boolean {
-    return process.env.CROSSNODE_BROWSER_PREWARM !== '0';
+    // A headless standby cannot become an embedded WebView2 page.
+    return !this.nativeRuntime && process.env.CROSSNODE_BROWSER_PREWARM !== '0';
   }
   prewarmStatus(): {
     state: 'empty' | 'warming' | 'ready';
@@ -481,11 +526,13 @@ export class Browsers {
     options: BrowserPrewarmOptions,
   ): Promise<{ status: 'ready' | 'reused' | 'disabled' | 'skipped'; standby_id?: string }> {
     if (!this.prewarmEnabled()) return { status: 'disabled' };
+    const compositorScale = browserCompositorScale(options.displayScale);
     if (this.closing || host.closed) return { status: 'skipped' };
     if (
       this.standby &&
       !this.standby.dead &&
       !this.standby.claimed &&
+      this.standby.compositorScale === compositorScale &&
       this.standby.scopeKey === options.scope_key &&
       this.standby.origin === options.origin
     ) {
@@ -494,6 +541,7 @@ export class Browsers {
     }
     if (
       this.prewarming &&
+      this.prewarming.compositorScale === compositorScale &&
       this.prewarming.scopeKey === options.scope_key &&
       this.prewarming.origin === options.origin
     ) {
@@ -531,7 +579,7 @@ export class Browsers {
           timeout: 15000,
           proxy: network.settings(),
           ignoreDefaultArgs: ['--hide-scrollbars'],
-          args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+          args: streamChromiumArgs(compositorScale),
         });
         current();
         const context = await browser.newContext({
@@ -552,6 +600,7 @@ export class Browsers {
           origin: options.origin,
           width: options.width,
           height: options.height,
+          compositorScale,
           network,
           browser,
           context,
@@ -608,6 +657,7 @@ export class Browsers {
       projectId: options.project_id,
       target: options.target,
       origin: options.origin,
+      compositorScale,
       abort,
       done,
     };
@@ -705,6 +755,7 @@ export class Browsers {
     if (
       candidate.dead ||
       candidate.claimed ||
+      candidate.compositorScale !== browserCompositorScale(p.displayScale) ||
       candidate.scopeKey !== scope.scope_key ||
       candidate.origin !== scope.origin
     ) {
@@ -753,6 +804,15 @@ export class Browsers {
   }
   cleanupPending(host: Host, id: string): boolean {
     return this.closingBrowsers.get(id)?.projectId === host.config.workspace.id;
+  }
+  activeCreations(): Array<{ browser_id: string; project_id: string }> {
+    const result: Array<{ browser_id: string; project_id: string }> = [];
+    for (const [browserId, pending] of this.creating) {
+      if (!this.live.has(browserId)) {
+        result.push({ browser_id: browserId, project_id: pending.projectId });
+      }
+    }
+    return result;
   }
   /** origin/navigation_mode are fixed at create; last_url/status are mutable
    * observations and cannot establish this public-only creation boundary. */
@@ -812,7 +872,7 @@ export class Browsers {
           origin: String(row.origin),
           navigation_mode: row.navigation_mode === 'public_web' ? 'public_web' : 'service',
           url: surface ? surface.page.url() : String(row.last_url ?? row.origin),
-          isolated_profile: row.profile_id == null,
+          isolated_profile: row.profile_id == null && !row.owner_persistent,
           profile_id: row.profile_id == null ? null : String(row.profile_id),
           daemon_id: row.daemon_id == null ? null : String(row.daemon_id),
           restorable: Boolean(row.restorable),
@@ -933,6 +993,18 @@ export class Browsers {
     let daemonRelease: (() => Promise<void>) | undefined;
     let daemonId: string | null = null;
     let persistentContext = false;
+    let networkPreflight = false;
+    const prepareNetwork = async <T>(pending: Promise<T>) => {
+      networkPreflight = true;
+      try {
+        const result = await pending;
+        networkPreflight = false;
+        return result;
+      } catch (error) {
+        if (error instanceof CrossnodeError) throw error;
+        fail('BROWSER_NETWORK_UNAVAILABLE', 'Browser network setup failed. Check your network and proxy settings.');
+      }
+    };
     let navigationStarted = false;
     let stage: 'navigation' | 'snapshot' = 'navigation';
     let interaction: BrowserLive | undefined;
@@ -955,15 +1027,49 @@ export class Browsers {
     };
     signal.addEventListener('abort', abortBrowser, { once: true });
     try {
-      const claimed = usePersistent ? null : await this.claimStandby(host, p, signal, current, beforeNavigate);
+      let native: NativeBrowserSurface | undefined;
+      if (this.nativeRuntime && p.native_target && !usePersistent && !p.display_origin) {
+        if (p.native_target.project_id !== host.config.workspace.id)
+          fail('SCOPE_DENIED', 'Native browser target belongs to another project.');
+        const runtime = this.nativeRuntime;
+        // The profile owns its registration. Never attach it to a per-tab cleanup
+        // or use errors from other tabs as evidence about this page's navigation.
+        const slot = mode === 'public_web' && runtime.ownerProfiles ? p.owner_profile : undefined;
+        const shared = slot ? await prepareNetwork(this.ownerNetwork(host, slot)) : undefined;
+        if (!shared) network = await prepareNetwork(mode === 'service' ? PublicBrowserProxy.openService(origin) : PublicBrowserProxy.open());
+        current();
+        await prepareNetwork((shared ?? network!).resolve(new URL(p.url).hostname));
+        current();
+        timing?.mark('proxy');
+        try {
+          native = await runtime.create({ ...p.native_target, browser_id: p.id, width: p.width,
+            height: p.height, navigation_mode: mode, origin, proxy: shared?.settings ?? network!.settings(),
+            ...(slot ? { owner_profile: slot } : {}) }, signal);
+          browser = native.browser;
+          current();
+          this.db.prepare("UPDATE browser_instances SET presentation='native',owner_persistent=? WHERE id=?").run(Number(!!slot), p.id);
+          timing?.mark('native_create');
+        } catch (error) {
+          // A failed blank surface can fall back. Never retry a navigation or policy rejection.
+          if (native || signal.aborted || !(error instanceof CrossnodeError) ||
+              !['NATIVE_BROWSER_UNAVAILABLE', 'NATIVE_BROWSER_ERROR', 'NATIVE_CDP_ERROR', 'BUSY'].includes(error.code)) throw error;
+          await network?.close();
+          network = undefined;
+          current();
+        }
+      }
+      const claimed = native || usePersistent ? null : await this.claimStandby(host, p, signal, current, beforeNavigate);
       let context: BrowserContext, page: Page;
-      if (claimed) {
+      if (native) {
+        context = native.context;
+        page = native.page;
+      } else if (claimed) {
         network = claimed.network;
         browser = claimed.browser;
         context = claimed.context;
         page = claimed.page;
       } else {
-        const { proxy, pool } = await this.ensureSharedInfra();
+        const { proxy, pool } = await prepareNetwork(this.ensureSharedInfra());
         current();
         if (resolvedProfile) {
           persistentContext = true;
@@ -974,6 +1080,7 @@ export class Browsers {
               mode,
               ...(mode === 'service' ? { serviceOrigin: origin } : {}),
               viewport: { width: p.width, height: p.height },
+              displayScale: p.displayScale,
               channel: p.channel,
               signal,
             });
@@ -996,10 +1103,14 @@ export class Browsers {
           context = lease.context;
           page = lease.page;
           sharedProxyReg = lease.network;
-          daemonRelease = lease.release;
+          daemonRelease = async () => {
+            await lease.release();
+            // The profile releases its lease even if closing its blank page failed.
+            if (networkPreflight && !page.isClosed()) fail('BROWSER_EFFECT_UNKNOWN', BROWSER_CLEANUP_UNCONFIRMED);
+          };
           current();
           timing?.mark('proxy');
-          await sharedProxyReg.resolve(new URL(p.url).hostname);
+          await prepareNetwork(sharedProxyReg.resolve(new URL(p.url).hostname));
           current();
           timing?.mark('stream_page');
         } else {
@@ -1008,13 +1119,14 @@ export class Browsers {
             ...(mode === 'service' ? { serviceOrigin: origin } : {}),
           });
           timing?.mark('proxy');
-          await sharedProxyReg.resolve(new URL(p.url).hostname);
+          await prepareNetwork(sharedProxyReg.resolve(new URL(p.url).hostname));
           current();
           let lease;
           try {
             lease = await pool.acquireEphemeralPage({
               proxy: sharedProxyReg.settings,
               viewport: { width: p.width, height: p.height },
+              displayScale: p.displayScale,
               channel: p.channel,
               signal,
             });
@@ -1062,14 +1174,15 @@ export class Browsers {
         daemonRelease,
         profile_id: resolvedProfile?.id ?? null,
         daemon_id: daemonId,
-        isolated_profile: !resolvedProfile,
+        isolated_profile: !resolvedProfile && !(native && p.owner_profile && mode === 'public_web'),
         browser: browser!,
         context,
         page,
         ax,
         observer,
         interaction: new BrowserLive(page, p.id, origin, (kind, data) => this.event(surface, kind, data), mode,
-          failureProbe, undefined, (request) => this.onNewWindow?.(p.id, request), p.display_origin),
+          failureProbe, native?.control, (request) => this.onNewWindow?.(p.id, request), p.display_origin,
+          { preferLossless: p.preferLossless }),
         events: [],
         sequence: 0,
       };
@@ -1114,7 +1227,7 @@ export class Browsers {
           void popup.close().catch(() => {});
           this.event(surface, 'popup.blocked', { url: rawHref.slice(0, 500) });
         });
-      } else {
+      } else if (native?.resourcePolicy !== 'native-proxy-v1') {
         await this.installContextGuards(context, page, mode, origin, () => surface, current);
       }
       page.on('pageerror', (error) =>
@@ -1145,6 +1258,7 @@ export class Browsers {
         void surface.interaction.close().catch(() => {});
         if (surface.sharedProxyReg && !persistentContext) surface.sharedProxyReg.unregister();
         void surface.daemonRelease?.().catch(() => {});
+        if (native) void native.browser.close().catch(() => {});
         void surface.network?.close().catch(() => {});
         this.terminal(p.id, 'closed_unexpected');
       };
@@ -1192,30 +1306,25 @@ export class Browsers {
       this.live.delete(p.id);
       this.terminal(p.id, 'failed');
       const networkFailure = network?.failure() ?? sharedProxyReg?.failure();
-      let cleanupError: unknown;
+      let cleanupFailed = false;
       try {
-        if (browser || daemonRelease) {
-          await (browserClosing ??= this.closeSurfaceResources(p.id, host.config.workspace.id, {
-            browser,
-            daemonRelease,
-            interaction,
-            ax,
-            observer,
-            network,
-            sharedProxyReg: persistentContext ? undefined : sharedProxyReg,
-          }));
-        } else {
-          await observer?.dispose().catch(() => {});
-          await ax?.dispose().catch(() => {});
-          if (sharedProxyReg && !persistentContext) sharedProxyReg.unregister();
-          await network?.close().catch(() => {});
-        }
+        await (browserClosing ??= this.closeSurfaceResources(p.id, host.config.workspace.id, {
+          browser,
+          daemonRelease,
+          interaction,
+          ax,
+          observer,
+          network,
+          sharedProxyReg: persistentContext ? undefined : sharedProxyReg,
+        }));
       } catch (failure) {
-        cleanupError = failure;
+        if (!navigationStarted && !networkPreflight) throw failure;
+        cleanupFailed = true;
       }
-      if(navigationStarted)fail('BROWSER_EFFECT_UNKNOWN', browserOpenFailureMessage(stage,error,networkFailure,mode) +
-        (cleanupError ? ' ' + BROWSER_CLEANUP_UNCONFIRMED : ''));
-      if(cleanupError) throw cleanupError;
+      if (navigationStarted) fail('BROWSER_EFFECT_UNKNOWN', browserOpenFailureMessage(stage,error,networkFailure,mode) +
+        (cleanupFailed ? ' ' + BROWSER_CLEANUP_UNCONFIRMED : ''));
+      if (cleanupFailed) fail('BROWSER_EFFECT_UNKNOWN', BROWSER_CLEANUP_UNCONFIRMED);
+      if (networkPreflight) markRequestRejected(error);
       throw error;
     } finally {
       signal.removeEventListener('abort', abortBrowser);
@@ -1712,8 +1821,9 @@ export class Browsers {
   takeControl(host: Host, id: string, ownerId: string, automatic = false) {
     return this.get(host, id).interaction.takeControl(ownerId, automatic);
   }
-  configureViewport(host: Host, id: string, value: BrowserViewport) {
-    return this.get(host, id).interaction.configureViewport(value);
+  configureViewport(host: Host, id: string, value: BrowserViewport, preset?: Parameters<BrowserLive['setNativePreset']>[0]) {
+    const live = this.get(host, id).interaction;
+    return preset ? live.setNativePreset(preset, value) : live.configureViewport(value);
   }
   requestSyncFrame(host: Host, id: string) {
     return this.get(host, id).interaction.requestSyncFrame();
@@ -1964,6 +2074,7 @@ export class Browsers {
     const pendingProxy = this.sharedProxyPromise;
     this.sharedProxy = undefined;
     this.sharedProxyPromise = undefined;
+    this.ownerNetworks.clear();
     let infraTimer: ReturnType<typeof setTimeout> | undefined;
     const infraTimeout = new Promise<void>((resolve) => {
       infraTimer = setTimeout(resolve, 4000);

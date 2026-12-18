@@ -41,6 +41,7 @@ const safeReads = new Set([
   'sessions.get',
   'sessions.events',
   'conversations.list',
+  'conversations.list_pinned',
   'conversations.get',
   'conversations.messages',
   'extensions.list',

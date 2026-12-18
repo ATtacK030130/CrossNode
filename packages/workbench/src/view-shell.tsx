@@ -1,4 +1,5 @@
 import { hydrateWordWrap } from './ui-word-wrap.tsx';
+import { handleAgentUpdateEvent } from './lib-agent-updates.ts';
 import { useAgentProfiles } from './lib-catalog-resources.ts';
 import { useLiveResource } from './lib-live-resource.ts';
 import { preloadHistoryPrefix, takeBootstrap } from './lib-bootstrap.ts';
@@ -52,6 +53,7 @@ import {
   bumpSubagentSignal,
   bumpSwarmSignal,
   bumpSystemSignal,
+  bumpBackgroundActivitySignal,
   toast,
   useEventCallback,
   useStore,
@@ -63,6 +65,7 @@ import { Button, Empty, ErrorNote, Notice, Toasts, useAction } from './ui-kit.ts
 import { BootRailSkeleton, BootShell, StartupStage } from './ui-boot-stage.tsx';
 import { Icon, Mark, type IconName } from './ui-icons.tsx';
 import { AppTitlebar, TitlebarProvider, type WindowControlsBridge } from './ui-titlebar.tsx';
+import { BackgroundTasksIndicator } from './ui-background-tasks.tsx';
 import { ProjectSwitcher } from './ui-project-switcher.tsx';
 import { ProjectActionDialog, ProjectSettingsDialog, type ProjectAction } from './ui-project-actions.tsx';
 import { HistorySearchDialog } from './ui-history-search.tsx';
@@ -142,6 +145,9 @@ export function useApp() {
   if (!value) throw new Error('AppContext missing');
   return value;
 }
+export function useOptionalApp(): AppState | null {
+  return useContext(AppContext);
+}
 
 const WORKSPACE_NAV: Array<{ view: View; label: string; icon: IconName; shortcut: string }> = liveMessages(() => ([
   { view: 'sessions', label: t("会话", "Chats"), icon: 'terminal', shortcut: '1' },
@@ -191,6 +197,7 @@ const NON_STRUCTURAL_SYSTEM_EVENTS = new Set<string>([
   'model_catalog.updated',
   'agent_account.updated',
   'claude_account.updated',
+  'agent_update.changed',
   'conversation.title_observation',
 ]);
 
@@ -380,14 +387,22 @@ export function App() {
       if (event.kind === 'nodes.runtime_connected') {
         const nodeId = (event.payload as {node_id?: unknown})?.node_id;
         if (typeof nodeId === 'string') preparationNodeConnected(nodeId, event.sequence);
+        bumpBackgroundActivitySignal();
         return;
       }
       handleModelCatalogEvent(event);
       handleClaudeAccountEvent(event);
+      handleAgentUpdateEvent(event);
       // Usage-limit auto-continue updates are applied in place (composer card + sidebar);
       // they never need the app-wide refresh cascade.
-      if (applyUsageLimitEvent(event)) return;
-      if (NON_STRUCTURAL_SYSTEM_EVENTS.has(event.kind)) return;
+      if (applyUsageLimitEvent(event)) {
+        bumpBackgroundActivitySignal();
+        return;
+      }
+      if (NON_STRUCTURAL_SYSTEM_EVENTS.has(event.kind)) {
+        if (event.kind === 'agent_account.updated') bumpBackgroundActivitySignal();
+        return;
+      }
       if (event.kind.startsWith('memory.')) {
         bumpMemorySignal();
         return;
@@ -417,8 +432,13 @@ export function App() {
   );
 
   const [openedProjectIds, setOpenedProjectIds] = useState<ReadonlySet<string>>(() => new Set());
+  const openedProjectIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!projects.data) return;
+    for (const id of Array.from(openedProjectIdsRef.current)) {
+      const current = projects.data.find((item) => item.id === id);
+      if (!current || current.open) openedProjectIdsRef.current.delete(id);
+    }
     setOpenedProjectIds((previous) => {
       if (!previous.size) return previous;
       let changed = false;
@@ -441,6 +461,7 @@ export function App() {
     [projects.data, openedProjectIds],
   );
   const markProjectOpened = useCallback((projectId: string) => {
+    openedProjectIdsRef.current.add(projectId);
     setOpenedProjectIds((previous) => (previous.has(projectId) ? previous : new Set(previous).add(projectId)));
   }, []);
   const navigationMemory = useNavigationMemory(route, effectiveProjectsData, projects.reload, markProjectOpened);
@@ -493,7 +514,7 @@ export function App() {
   });
 
   const ensureProjectOpen = useEventCallback(async (target: Project) => {
-    if (target.open || openedProjectIds.has(target.id)) return true;
+    if (target.open || openedProjectIds.has(target.id) || openedProjectIdsRef.current.has(target.id)) return true;
     try {
       await openProjectOnce(target.id, { label: t('打开项目 ', 'Open project ') + target.name });
     } catch {
@@ -790,6 +811,7 @@ export function App() {
           railOpen={railOpen}
           onToggleRail={toggleRail}
           onBrandClick={() => go({ view: 'sessions', item: null })}
+          rightStatus={<BackgroundTasksIndicator projectId={project?.id ?? null} placement="bottom" />}
         />
         <aside className="rail">
           {route.view !== 'sessions' ? (

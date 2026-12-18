@@ -70,6 +70,8 @@ export interface RecentBrowserPreview {
   file_url?: string;
   title: string;
   source: 'web' | 'service' | 'local';
+  owner_profile?: 'project' | 'temporary';
+  owner_only?: true;
   preview?: BrowserPreviewProvenance;
   action:
     | 'focus_active'
@@ -249,7 +251,7 @@ export function classifyBrowserFailure(
   ) {
     reason = 'Timed out';
     category = 'timeout';
-  } else if (/\b(?:net::ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN)\b/.test(combined)) {
+  } else if (code === 'BROWSER_DNS_FAILED' || /\b(?:net::ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN)\b/.test(combined)) {
     reason = 'Name resolution failed';
     category = 'dns';
   } else if (/\bnet::ERR_(?:TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED)\b/.test(message)) {

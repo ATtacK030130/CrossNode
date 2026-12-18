@@ -63,7 +63,7 @@ export function swarmPermissionRank(permission: SwarmPermission): number {
 export const swarmWorkspaceModeSchema = z.enum(['inherit', 'worktree', 'target_checkout']);
 export type SwarmWorkspaceMode = z.infer<typeof swarmWorkspaceModeSchema>;
 
-export const swarmProviderSchema = z.enum(['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok']);
+export const swarmProviderSchema = z.enum(['claude', 'codex', 'antigravity', 'dsh', 'minimax', 'zcode', 'grok', 'pi']);
 export type SwarmProvider = z.infer<typeof swarmProviderSchema>;
 
 export const swarmMemberRoleSchema = z.enum(['coordinator', 'worker']);
@@ -768,6 +768,7 @@ export const swarmOwnerProcedures = {
     .object({
       swarm_id: id,
       target_name: swarmMemberNameSchema,
+      expected_session_id: id.optional(),
       reason: z.string().trim().min(1).max(2000).default('Cancelled by owner.'),
       idempotency_key: id,
     })
@@ -863,3 +864,107 @@ export const swarmOwnerProcedures = {
 } as const;
 
 export type SwarmOwnerProcedureName = keyof typeof swarmOwnerProcedures;
+
+export const SWARM_TERMINAL_WORKSTREAM_STATUSES: ReadonlySet<SwarmWorkstreamStatus> = new Set([
+  'verified',
+  'landed',
+  'cancelled',
+]);
+
+const SWARM_CURRENT_ROUND_ACTIVE_STATES: ReadonlySet<string> = new Set([
+  'working',
+  'queued',
+  'spawning',
+  'killing',
+  'failed',
+  'unknown',
+]);
+
+export interface SwarmScopeMemberLike {
+  name: string;
+  role: string;
+  depth: number;
+  spawned_by: string | null;
+  member_state: string;
+  checkout_id: string;
+}
+
+export interface SwarmScopeWorkstreamLike {
+  owner?: string | null;
+  checkout_id?: string | null;
+}
+
+/**
+ * Partition Swarm members into 3 explicit views based on current Overview workstreams:
+ * - `current`: coordinator, busy/attention members, all non-killed members when no workstreams
+ *   are planned yet, members referenced by any current workstream, and depth-2 helpers whose
+ *   parent is in `current`.
+ * - `standby`: non-killed idle (`waiting`/`stopped`) prior-round workers not in `current`.
+ * - `retired`: `killed` members.
+ */
+export function partitionSwarmMembersByScope<T extends SwarmScopeMemberLike>(
+  members: readonly T[],
+  workstreams: readonly SwarmScopeWorkstreamLike[],
+): { current: T[]; standby: T[]; retired: T[] } {
+  const retired: T[] = [];
+  const live: T[] = [];
+  for (const m of members) {
+    if (m.member_state === 'killed') retired.push(m);
+    else live.push(m);
+  }
+  if (workstreams.length === 0) {
+    return { current: live, standby: [], retired };
+  }
+
+  const wsOwners = new Set<string>();
+  const wsNonPrimaryCheckouts = new Set<string>();
+  for (const ws of workstreams) {
+    if (ws.owner) wsOwners.add(ws.owner);
+    if (ws.checkout_id && ws.checkout_id !== 'primary') {
+      wsNonPrimaryCheckouts.add(ws.checkout_id);
+    }
+  }
+
+  const currentNames = new Set<string>();
+  for (const m of live) {
+    if (
+      m.role === 'coordinator' ||
+      m.depth === 0 ||
+      SWARM_CURRENT_ROUND_ACTIVE_STATES.has(m.member_state) ||
+      wsOwners.has(m.name) ||
+      (m.checkout_id !== 'primary' && wsNonPrimaryCheckouts.has(m.checkout_id))
+    ) {
+      currentNames.add(m.name);
+    }
+  }
+  for (const m of live) {
+    if (m.depth === 2 && m.spawned_by && currentNames.has(m.spawned_by)) {
+      currentNames.add(m.name);
+    }
+  }
+
+  const current: T[] = [];
+  const standby: T[] = [];
+  for (const m of live) {
+    if (currentNames.has(m.name)) current.push(m);
+    else standby.push(m);
+  }
+  return { current, standby, retired };
+}
+
+/**
+ * True when an `@all` board post was actually delivered to `memberName`
+ * according to recorded `delivery_receipts` (`queued` or `deferred_working`).
+ * Legacy messages with `delivery_receipts === null` fall back to `true`.
+ */
+export function isSwarmBroadcastDeliveredTo(
+  msg: { delivery_receipts: readonly SwarmDeliveryReceipt[] | null },
+  memberName: string,
+): boolean {
+  if (!msg.delivery_receipts) return true;
+  return msg.delivery_receipts.some(
+    (r) =>
+      r.target_name === memberName &&
+      (r.status === 'queued' || r.status === 'deferred_working'),
+  );
+}

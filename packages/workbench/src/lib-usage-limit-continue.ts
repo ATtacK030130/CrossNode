@@ -54,6 +54,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   minimax: 'MiniMax',
   zcode: 'ZCode',
   grok: 'Grok',
+  pi: 'Pi',
 };
 
 export function usageLimitProviderName(provider: string | null | undefined): string {

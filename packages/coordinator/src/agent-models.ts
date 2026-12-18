@@ -21,6 +21,7 @@ import {
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { zcodeV2Dir } from '../../agent-host/src/zcode-credentials.ts';
 import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
+import { piAgentDirectory } from '../../agent-host/src/pi-runtime.ts';
 import { quotaExecutable } from '../../agent-host/src/quota-executable.ts';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -368,7 +369,9 @@ async function effectiveCatalogProfile(
                 ? node.remote_zcode
                 : profile.provider === 'grok'
                   ? node.remote_grok
-                  : undefined))
+                  : profile.provider === 'pi'
+                    ? node.remote_pi
+                    : undefined))
     : await quotaExecutable(profile);
   return { ...profile, executable };
 }
@@ -378,6 +381,12 @@ export async function modelCatalogKey(input: CatalogProfile, nodes: Nodes) {
   const key = await resolvedModelCatalogKey(profile, nodes);
   rememberIdentity(nodes, key, profile);
   return key;
+}
+
+export async function invalidateAgentModelCatalog(input: CatalogProfile, nodes: Nodes): Promise<void> {
+  if (closed.has(nodes)) return;
+  const key = await modelCatalogKey(input, nodes);
+  cacheFor(nodes).invalidate(key);
 }
 
 async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
@@ -433,6 +442,16 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
         path.join(grokHome, 'config.toml'),
       );
     }
+    if (profile.provider === 'pi') {
+      const piDir =
+        piAgentDirectory(native?.kind === 'pi' ? native : { kind: 'pi' }, process.env) ??
+        path.join(os.homedir(), '.pi', 'agent');
+      localFiles.push(
+        path.join(piDir, 'auth.json'),
+        path.join(piDir, 'models.json'),
+        path.join(piDir, 'settings.json'),
+      );
+    }
     if (native?.kind === 'dsh') {
       if (native.provider_file) localFiles.push(native.provider_file);
       else if (native.home) {
@@ -479,7 +498,8 @@ async function resolvedModelCatalogKey(input: CatalogProfile, nodes: Nodes) {
           'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
           ...(profile.provider === 'minimax' ? ['MINIMAX_DATA_DIR', 'MINIMAX_API_KEY'] : []),
           ...(profile.provider === 'zcode' ? ['ZCODE_DATA_BASE_DIR', 'ZAI_API_KEY', 'ZHIPU_API_KEY', 'BIGMODEL_API_KEY'] : []),
-          ...(profile.provider === 'grok' ? ['GROK_HOME', 'XAI_API_KEY'] : [])])]
+          ...(profile.provider === 'grok' ? ['GROK_HOME', 'XAI_API_KEY'] : []),
+          ...(profile.provider === 'pi' ? ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY'] : [])])]
           .sort().map(key => [key, process.env[key] ?? null]),
       ))) : null,
       versions,
@@ -545,7 +565,7 @@ export async function readAgentModels(
               signal.throwIfAborted();
               // Claude, Antigravity, MiniMax, and ZCode share their resident session catalog for cold display;
               // Codex's resident reader performs a fresh model/list, including refreshes.
-              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity' || effectiveProfile.provider==='minimax' || effectiveProfile.provider==='zcode' || effectiveProfile.provider==='grok')) && options.readResident) {
+              if ((effectiveProfile.provider==='codex' || !refresh && !cache.peek(key) && (effectiveProfile.provider==='claude' || effectiveProfile.provider==='antigravity' || effectiveProfile.provider==='minimax' || effectiveProfile.provider==='zcode' || effectiveProfile.provider==='grok' || effectiveProfile.provider==='pi')) && options.readResident) {
                 let reads = residentReads.get(nodes);
                 if (!reads) { reads = new Map(); residentReads.set(nodes, reads); }
                 let pending = reads.get(key);

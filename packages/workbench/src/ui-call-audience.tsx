@@ -108,7 +108,7 @@ function AudienceCardContent({ member, running, theme }: { member: AudienceMembe
     provider && !member.model && provider.trim().toLowerCase() === member.name.trim().toLowerCase();
   const identityLine = redundantProvider
     ? null
-    : [provider, member.model].filter(Boolean).join(' · ') || tr('默认模型', 'Default model');
+    : [provider, member.model].filter(Boolean).join(' · ') || null;
   const done = member.seat.succeeded_calls ?? 0;
   return (
     <>
@@ -119,7 +119,11 @@ function AudienceCardContent({ member, running, theme }: { member: AudienceMembe
           </span>
         ) : null}
         <b>{member.name}</b>
-        {running ? <span className="call-audience-card-badge">{tr('协作中', 'Working')}</span>
+        {member.waitingInput ? (
+          <span className="call-audience-card-badge" data-tone="warn">{tr('等你回答', 'Needs answer')}</span>
+        ) : member.waitingApproval ? (
+          <span className="call-audience-card-badge" data-tone="warn">{tr('等你审批', 'Needs approval')}</span>
+        ) : running ? <span className="call-audience-card-badge">{tr('协作中', 'Working')}</span>
           : member.unread ? <span className="call-audience-card-badge" data-tone={member.unreadFailed ? 'bad' : 'ok'}>{tr('未查看', 'Unread')}</span> : null}
       </div>
       {identityLine ? (
@@ -131,21 +135,29 @@ function AudienceCardContent({ member, running, theme }: { member: AudienceMembe
       <p className="call-audience-card-line">
         <span aria-hidden="true">⎿</span>
         <span className="call-audience-card-value">
-          {running
-            ? tr('正在处理当前协作…', 'Working on this call…')
-            : member.unread
-              ? member.unreadFailed
-                ? tr('有协作没有成功', 'A call did not succeed')
-                : tr('{0} 条结果还没查看', '{0} unread results', { 0: member.unread })
-              : tr('已完成 {0} 次协作', '{0} calls completed', { 0: done })}
+          {member.waitingInput
+            ? tr('协作者提出了一个问题，等待你回答', 'Waiting for your answer to continue')
+            : member.waitingApproval
+              ? tr('有外部写入操作等待你审批', 'Waiting for your approval to continue')
+              : running
+                ? tr('正在处理当前协作…', 'Working on this call…')
+                : member.unread
+                  ? member.unreadFailed
+                    ? tr('有协作没有成功', 'A call did not succeed')
+                    : tr('{0} 条结果还没查看', '{0} unread results', { 0: member.unread })
+                  : tr('已完成 {0} 次协作', '{0} calls completed', { 0: done })}
         </span>
       </p>
       <p className="call-audience-card-hint">
-        {running
-          ? tr('点击查看实时过程', 'Click to watch it work')
-          : member.unread
-            ? tr('点击查看结果', 'Click to read the result')
-            : tr('点击查看记录，可继续追问', 'Click to review or ask more')}
+        {member.waitingInput
+          ? tr('点击打开面板回答问题', 'Click to answer the question')
+          : member.waitingApproval
+            ? tr('点击打开面板处理审批', 'Click to review the approval')
+            : running
+              ? tr('点击查看实时过程，可随时插话', 'Click to watch or interject')
+              : member.unread
+                ? tr('点击查看结果', 'Click to read the result')
+                : tr('点击查看记录，可继续追问', 'Click to review or ask more')}
       </p>
     </>
   );
@@ -257,23 +269,29 @@ function AudienceSeat({
   const figureRef = useRef<HTMLButtonElement>(null);
   const [celebrating, setCelebrating] = useState(false);
   const running = !!member.activeCall;
-  const tone = member.unread ? (member.unreadFailed ? 'bad' : 'ok') : undefined;
+  const waiting = !!(member.waitingInput || member.waitingApproval);
+  const tone = waiting ? 'warn' : member.unread ? (member.unreadFailed ? 'bad' : 'ok') : undefined;
   const open = openSeatId === member.seat.id;
   useEffect(() => {
     if (celebrating) onHoverEnd?.(member.seat.id);
   }, [celebrating, member.seat.id, onHoverEnd]);
   const description = [
     member.model,
-    running ? tr('协作处理中', 'Working')
-      : member.unread ? tr('{0} 条未查看', '{0} unread', { 0: member.unread })
-        : tr('点击查看记录', 'Click to review'),
+    member.waitingInput
+      ? tr('等待你回答', 'Waiting for answer')
+      : member.waitingApproval
+        ? tr('等待你审批', 'Waiting for approval')
+        : running ? tr('协作处理中', 'Working')
+          : member.unread ? tr('{0} 条未查看', '{0} unread', { 0: member.unread })
+            : tr('点击查看记录', 'Click to review'),
   ].filter(Boolean).join(' · ');
   const figure = (
     <button
       ref={figureRef}
       type="button"
       className="call-audience-figure"
-      aria-label={tr('查看协作者：', 'Open collaborator: ') + member.name + (running ? tr('（协作中）', ' (working)') : '')
+      aria-label={tr('查看协作者：', 'Open collaborator: ') + member.name
+        + (member.waitingInput ? tr('（等待回答）', ' (needs answer)') : member.waitingApproval ? tr('（等待审批）', ' (needs approval)') : running ? tr('（协作中）', ' (working)') : '')
         + (member.unread ? tr('（{0} 条未查看）', ' ({0} unread)', { 0: member.unread }) : '')}
       aria-expanded={open}
       aria-describedby={card && cardOpen && !open ? cardId : undefined}
@@ -311,8 +329,10 @@ function AudienceSeat({
         {celebrating && theme === 'claude-code' && !prefersReducedMotion() ? <ClaudeBurst /> : null}
       </span>
       {tone ? (
-        <span key={member.unread} className="call-audience-badge" data-tone={tone} aria-hidden="true">
-          {member.unread > 1 ? member.unread : tone === 'bad' ? '!' : <Icon name="check" size={11} strokeWidth={2.8} />}
+        <span key={waiting ? 'wait' : member.unread} className="call-audience-badge" data-tone={tone} aria-hidden="true">
+          {waiting
+            ? (member.waitingInput ? '?' : '!')
+            : member.unread > 1 ? member.unread : tone === 'bad' ? '!' : <Icon name="check" size={11} strokeWidth={2.8} />}
         </span>
       ) : null}
     </button>
@@ -322,7 +342,8 @@ function AudienceSeat({
       className="call-audience-seat"
       data-seat-id={member.seat.id}
       data-running={running ? '1' : undefined}
-      data-unread={tone}
+      data-waiting={waiting ? '1' : undefined}
+      data-unread={waiting ? undefined : tone}
       data-open={open ? '1' : undefined}
       data-celebrating={celebrating ? '1' : undefined}
       data-hovered={cardOpen ? '1' : undefined}
@@ -523,7 +544,13 @@ export function CallAudience(props: AudienceProps) {
         )}
         <span aria-hidden="true">{working || props.members.length}</span>
       </div>
-      {unread ? <div className="call-audience-unread" data-tone={unreadFailed ? 'bad' : 'ok'} aria-hidden="true">● {unread}</div> : null}
+      {(() => {
+        const waitingCount = props.members.filter((member) => member.waitingInput || member.waitingApproval).length;
+        if (waitingCount > 0) {
+          return <div className="call-audience-unread" data-tone="warn" aria-hidden="true">? {waitingCount}</div>;
+        }
+        return unread ? <div className="call-audience-unread" data-tone={unreadFailed ? 'bad' : 'ok'} aria-hidden="true">● {unread}</div> : null;
+      })()}
     </aside>
   );
 }
@@ -535,6 +562,7 @@ export function CallAudienceChip(props: AudienceProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const running = useMemo(() => props.members.filter((member) => member.activeCall).length, [props.members]);
+  const waiting = useMemo(() => props.members.filter((member) => member.waitingInput || member.waitingApproval).length, [props.members]);
   const unread = props.members.reduce((count, member) => count + member.unread, 0);
   const unreadFailed = props.members.some((member) => member.unread && member.unreadFailed);
   useEffect(() => {
@@ -582,8 +610,9 @@ export function CallAudienceChip(props: AudienceProps) {
               ))}
         </span>
         <span>{tr('观众', 'Audience')} · {props.members.length}</span>
-        {running ? <i className="call-audience-running" aria-hidden="true" /> : null}
-        {unread ? <i className="call-audience-unread-dot" data-tone={unreadFailed ? 'bad' : 'ok'} aria-hidden="true" /> : null}
+        {waiting ? <i className="call-audience-unread-dot" data-tone="warn" aria-hidden="true" />
+          : running ? <i className="call-audience-running" aria-hidden="true" /> : null}
+        {!waiting && unread ? <i className="call-audience-unread-dot" data-tone={unreadFailed ? 'bad' : 'ok'} aria-hidden="true" /> : null}
       </button>
       {open ? (
         <div className="call-audience-popover" role="dialog" aria-label={tr('观众席', 'Audience')}>

@@ -1,7 +1,7 @@
 /** Shared Chromium processes for browser tabs, plus durable user profiles.
  *
  * Ephemeral tabs are separate BrowserContexts (own cookies, storage and proxy credentials) of
- * one headless browser. A persistent profile is one `launchPersistentContext` whose tabs are
+ * a headless browser per executable and display scale. A persistent profile is one `launchPersistentContext` whose tabs are
  * pages of that context, so callers must install guards with `page.route`, not `context.route`,
  * and must match popups by `popup.opener()`.
  */
@@ -139,6 +139,7 @@ export interface BrowserViewportSize {
 export interface EphemeralPageOptions {
   proxy: { server: string; username: string; password: string };
   viewport: BrowserViewportSize;
+  displayScale?: number;
   colorScheme?: 'light' | 'dark';
   channel?: Channel;
   signal?: AbortSignal;
@@ -158,6 +159,7 @@ export interface PersistentPageOptions {
   /** Required for `service` tabs. */
   serviceOrigin?: string;
   viewport: BrowserViewportSize;
+  displayScale?: number;
   colorScheme?: 'light' | 'dark';
   channel?: Channel;
   onBlocked?: SharedProxyContextPolicy['onBlocked'];
@@ -192,7 +194,19 @@ export interface BrowserDaemonPoolOptions {
   launcher?: Pick<BrowserType, 'launch' | 'launchPersistentContext'>;
 }
 
-const CHROMIUM_ARGS = ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+// Chromium rasterizes at process scale before sizing the screencast. Match common
+// display scales directly; round other zoom levels up to avoid a daemon per zoom tick.
+export function browserCompositorScale(displayScale = 2) {
+  return Math.ceil(displayScale * 4) / 4;
+}
+
+export function streamChromiumArgs(displayScale?: number) {
+  return [
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--force-device-scale-factor=${browserCompositorScale(displayScale)}`,
+  ];
+}
 /** Anything outside a context with its own proxy goes to a closed port instead of the network. */
 const FAIL_CLOSED_PROXY = { server: 'http://127.0.0.1:9', bypass: '<-loopback>' };
 
@@ -238,7 +252,7 @@ export class BrowserDaemonPool {
     this.assertOpen();
     options.signal?.throwIfAborted();
     for (let attempt = 0; ; attempt++) {
-      const daemon = await this.daemon(options.channel, options.signal);
+      const daemon = await this.daemon(options.channel, options.signal, options.displayScale);
       options.signal?.throwIfAborted();
       let context: BrowserContext | undefined;
       try {
@@ -427,7 +441,7 @@ export class BrowserDaemonPool {
       : resolveBrowserExecutable({ preferredChannel: channel });
   }
 
-  private launchOptions(resolution: BrowserExecutableResolution) {
+  private launchOptions(resolution: BrowserExecutableResolution, displayScale?: number) {
     return {
       ...(resolution.executablePath
         ? { executablePath: resolution.executablePath }
@@ -435,7 +449,7 @@ export class BrowserDaemonPool {
       headless: true,
       timeout: this.options.launchTimeoutMs ?? 15_000,
       ignoreDefaultArgs: ['--hide-scrollbars'],
-      args: [...CHROMIUM_ARGS],
+      args: streamChromiumArgs(displayScale),
     };
   }
 
@@ -450,20 +464,20 @@ export class BrowserDaemonPool {
     return wrapped;
   }
 
-  /** One browser per distinct executable; concurrent callers share the launch. */
-  private async daemon(channel?: Channel, signal?: AbortSignal): Promise<Daemon> {
+  /** Concurrent callers with the same compositor settings share the launch. */
+  private async daemon(channel?: Channel, signal?: AbortSignal, displayScale?: number): Promise<Daemon> {
     signal?.throwIfAborted();
     const resolution = await this.executable(channel);
     this.assertOpen();
     signal?.throwIfAborted();
-    const key = resolution.executablePath ?? 'channel:' + resolution.channel;
+    const key = `${resolution.executablePath ?? 'channel:' + resolution.channel}@${browserCompositorScale(displayScale)}`;
     const existing = this.daemons.get(key);
     if (existing) {
       const daemon = await existing;
       if (daemon.browser.isConnected()) return daemon;
       this.running.delete(daemon);
       if (this.daemons.get(key) === existing) this.daemons.delete(key);
-      return this.daemon(channel, signal);
+      return this.daemon(channel, signal, displayScale);
     }
     const launched = (async (): Promise<Daemon> => {
       let browser: Browser;
@@ -472,7 +486,7 @@ export class BrowserDaemonPool {
         this.assertOpen();
         signal?.throwIfAborted();
         browser = await launcher.launch({
-          ...this.launchOptions(resolution),
+          ...this.launchOptions(resolution, displayScale),
           proxy: FAIL_CLOSED_PROXY,
         });
       } catch (error) {
@@ -510,7 +524,7 @@ export class BrowserDaemonPool {
       this.assertOpen();
       options.signal?.throwIfAborted();
       context = await launcher.launchPersistentContext(directory, {
-        ...this.launchOptions(resolution),
+        ...this.launchOptions(resolution, options.displayScale),
         proxy: network.settings,
         viewport: options.viewport,
         acceptDownloads: false,

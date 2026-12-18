@@ -12,8 +12,10 @@ export const browserTaskTargetSchema = z
 export type BrowserTaskTarget = z.infer<typeof browserTaskTargetSchema>;
 const scope = z.object({ project_id: id, target: browserTaskTargetSchema }).strict();
 const tab = scope.extend({ browser_id: id });
+const launchViewport = browserViewportSchema.omit({ viewer_id: true }).partial().shape;
 export const taskBrowserProcedures = {
   'task_browsers.list': scope,
+  'task_browsers.clear_profile': scope,
   'task_browsers.configure': scope.extend({
     enabled: z.boolean(),
     service_ids: z.array(id).max(32),
@@ -24,8 +26,9 @@ export const taskBrowserProcedures = {
       id,
       service_id: id.optional(),
       url: z.string().min(1).max(2000).optional(),
-      width: z.number().int().min(320).max(1600).optional(),
-      height: z.number().int().min(240).max(1200).optional(),
+      ...launchViewport,
+      native_view: z.boolean().optional(),
+      owner_profile: z.enum(['project', 'temporary']).optional(),
       initial_snapshot: z.boolean().optional(),
     })
     .refine(
@@ -37,17 +40,18 @@ export const taskBrowserProcedures = {
   'task_browsers.open_file': scope.extend({
     id,
     path: z.string().trim().min(1).max(4096),
-    width: z.number().int().min(320).max(1600).optional(),
-    height: z.number().int().min(240).max(1200).optional(),
+    ...launchViewport,
+    native_view: z.boolean().optional(),
     initial_snapshot: z.boolean().optional(),
   }),
   'task_browsers.prewarm': scope.extend({
-    width: z.number().int().min(320).max(1600).optional(),
-    height: z.number().int().min(240).max(1200).optional(),
+    ...launchViewport,
   }),
   'task_browsers.close': tab,
   'task_browsers.state': tab,
-  'task_browsers.viewport': tab.extend(browserViewportSchema.shape),
+  'task_browsers.viewport': tab.extend({ ...browserViewportSchema.shape,
+    native_preset: z.enum(['fit', 'desktop', 'laptop', 'tablet', 'mobile']).optional(),
+  }),
   'task_browsers.control': tab.extend({
     owner_id: id,
     action: z.enum(['take', 'return', 'disconnect']),

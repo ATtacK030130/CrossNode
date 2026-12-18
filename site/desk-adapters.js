@@ -41,7 +41,7 @@ const fixtures = {
     data: {
       status: 'available',
       source: 'claude_auth_status',
-      email: 'dev@studio.test',
+      email: 'dev@linux-us.test',
       subscription: 'max',
     },
   },
@@ -50,7 +50,7 @@ const fixtures = {
     data: {
       status: 'available',
       source: 'codex_account_read',
-      email: 'dev@studio.test',
+      email: 'dev@win-local.test',
       subscription: 'team',
       workspace_name: 'Studio',
     },

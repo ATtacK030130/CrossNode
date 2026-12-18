@@ -90,9 +90,6 @@
 }
 /* Bar heights are set inline: they rise evenly from 5px to 11px across the model's levels. */
 .effort-bars i[data-on] { background: var(--es-accent); }
-.effort-chip[data-default='1'] .effort-bars i[data-on] {
-  background: color-mix(in srgb, var(--es-accent) 45%, transparent);
-}
 /* The bolt and chevron occupy one column even before the Host's Fast capability arrives. */
 .effort-chip-status {
   display: inline-grid;

@@ -8,6 +8,7 @@ import { managedAgentInstallation } from '../../agent-host/src/agent-executable-
 import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { zcodeDataDirectory } from '../../agent-host/src/zcode-account.ts';
 import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
+import { piAgentDirectory } from '../../agent-host/src/pi-runtime.ts';
 
 export type AgentIdentityContext = {
   executable?: (profile: AgentProfile) => string | undefined;
@@ -104,6 +105,18 @@ export function agentConnectionIdentity(profile: AgentProfile, context: AgentIde
         : local
           ? location(grokHomeDirectory(selected ?? { kind: 'grok' }, process.env))
           : null,
+    };
+  } else if (profile.provider === 'pi') {
+    const selected = native?.kind === 'pi' ? native : undefined;
+    const resolvedAgentDir = piAgentDirectory(selected ?? { kind: 'pi' }, process.env);
+    auth = {
+      kind: 'pi',
+      agent_dir: selected?.agent_dir
+        ? location(selected.agent_dir)
+        : local
+          ? location(resolvedAgentDir ?? path.join(home, '.pi', 'agent'))
+          : null,
+      session_dir: selected?.session_dir ? location(selected.session_dir) : null,
     };
   } else {
     auth =

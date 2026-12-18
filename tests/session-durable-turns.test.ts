@@ -486,3 +486,30 @@ test('restart-detached durable turn reports pending and detached flags accuratel
   assert.equal(next.durableTurnDetachedByRestart('turn'),false);
 });
 
+test('an unavailable runner interrupts only its pending turn and preserves unconfirmed worker evidence', t => {
+  const f = fixture(t), next = f.restart();
+  assert.throws(() => next.markDurableObservationLost(f.record, 'DISCONNECTED'), { code: 'RUNTIME_RECOVERY_PENDING' });
+  assert.throws(() => next.markDurableObservationLost({ ...f.record, runner: '/other' }, 'RUNNER_MISSING'),
+    { code: 'SESSION_NOT_RECOVERABLE' });
+  assert.equal(next.pendingDurableTurns().length, 1);
+  next.markDurableObservationLost(f.record, 'RUNNER_MISSING');
+  assert.equal(f.row().status, 'unknown');
+  assert.equal(f.row().native_session_id, 'native-original');
+  const result = JSON.parse(String(f.row().result_json));
+  assert.equal(result.runtime_stop_confirmed, false);
+  assert.equal(result.durable_recovery.worker_stop_confirmed, false);
+  assert.equal(result.replay_previous_prompt, false);
+  assert.equal(result.observation_failure, 'RUNNER_MISSING');
+  assert.deepEqual(next.durableCursor('turn'), { seq: 7, offset: 1500 });
+  assert.equal(f.restart().pendingDurableTurns().length, 0);
+});
+
+test('startup retires orphan pending durable turn rows whose agent session already settled as unknown', t => {
+  const f = fixture(t);
+  f.db.prepare("UPDATE agent_sessions SET status='unknown', result_json=? WHERE id=?")
+    .run(JSON.stringify({ error: { code: 'VERSION_CONFLICT', message: 'Stale owner' } }), f.record.session_id);
+  const reopened = f.restart();
+  assert.equal(reopened.pendingDurableTurns().length, 0);
+  const row = f.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get(f.record.session_id);
+  assert.equal(row?.state, 'interrupted');
+});

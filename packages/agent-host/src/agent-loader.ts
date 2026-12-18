@@ -175,6 +175,25 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
       } catch {}
     }
   }
+  if (profile.provider === 'pi') {
+    const candidate = resolved?.executable ?? location;
+    if (/\.(?:cmd|bat|cjs|js|mjs)$/i.test(candidate)) {
+      try {
+        const { resolvePiLaunchExecutable } = await import('./pi-launch.ts');
+        const launch = await resolvePiLaunchExecutable(candidate, resolved?.executable_args ?? []);
+        if (
+          path.isAbsolute(launch.executable) &&
+          launch.executableArgs.length <= 1 &&
+          launch.executableArgs.every((arg) => path.isAbsolute(arg) && /\.(?:js|mjs|cjs)$/i.test(arg))
+        ) {
+          resolved = {
+            executable: launch.executable,
+            executable_args: launch.executableArgs,
+          };
+        }
+      } catch {}
+    }
+  }
   if (!resolved)
     fail('AGENT_LOCATION_UNSUPPORTED', 'No supported Agent was found at this location.');
   if (
@@ -322,6 +341,12 @@ export async function loadLocalAgent(input: unknown): Promise<AgentLoadResult> {
           ? { kind: 'grok', grok_home: resolvedHome }
           : { kind: 'grok' };
     }
+    profile.web_search = 'disabled';
+  } else if (profile.provider === 'pi') {
+    profile.native_config =
+      profile.native_config?.kind === 'pi'
+        ? { ...profile.native_config }
+        : { kind: 'pi' };
     profile.web_search = 'disabled';
   } else if (!profile.native_config) {
     const home = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');

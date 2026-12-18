@@ -266,7 +266,7 @@ export function ModelMenu({
     ? (current?.name ?? formatDisplayModel(model, profile.provider) ?? model)
     : (current?.name ??
         formatDisplayModel(profile.model ?? catalog?.current_model, profile.provider) ??
-        tr("默认模型", "Default model"));
+        tr("模型", "Model"));
   const realEffort = (id: string | null | undefined): string | null =>
     id && id.toLowerCase() !== 'default' ? id : null;
   // What "Default" resolves to: the profile / Agent current level when no model is picked,
@@ -310,6 +310,7 @@ export function ModelMenu({
     minimax: "MiniMax",
     zcode: "ZCode",
     grok: "Grok",
+    pi: "Pi",
     xai: "xAI",
     opencodego: "OpenCode Go",
   };
@@ -328,7 +329,9 @@ export function ModelMenu({
                 ? "ZCode"
                 : profile.provider === "grok"
                   ? "Grok"
-                  : "Agent"));
+                  : profile.provider === "pi"
+                    ? "Pi"
+                    : "Agent"));
 
   const groups = useMemo(() => {
     const groups = new Map<string, MenuItem[]>();

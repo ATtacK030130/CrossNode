@@ -26,7 +26,7 @@ export const dashboardContextCategorySchema = z.object({
   quality: z.enum(['reported', 'estimated']),
 }).strict();
 export const dashboardContextBreakdownSchema = z.object({
-  basis: z.enum(['native', 'estimated']),
+  basis: z.enum(['native', 'parsed', 'estimated']),
   categories: z.array(dashboardContextCategorySchema).max(32),
   details: z.object({
     mcp_tools: z.array(z.object({
@@ -135,7 +135,7 @@ export const dashboardUsageSchema = z.object({
 /** Numerical telemetry, transported separately from prompts and tool results. */
 export const dashboardUpdateSchema = z.object({
   version: z.literal(1),
-  provider: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok']),
+  provider: z.enum(['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi']),
   observed_at: timestamp,
   native_session_id: z.string().max(200).optional(),
   model: z.string().max(200).optional(),

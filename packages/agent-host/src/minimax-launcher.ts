@@ -84,6 +84,29 @@ export async function minimaxCurrentScriptForPosixRelease(
   return (await minimaxPosixShimForRelease(scriptPath, readText))?.script ?? null;
 }
 
+/** Follow an unpacked profile even if the installer has already removed its old release. */
+export async function minimaxCurrentScriptForRelease(
+  scriptPath: string,
+  platform: NodeJS.Platform = process.platform,
+  readText: ReadLauncherText = (filename, limit) =>
+    readBoundedRegularText(filename, limit).catch(() => null),
+): Promise<string | null> {
+  if (platform !== 'win32') return minimaxCurrentScriptForPosixRelease(scriptPath, readText);
+  const paths = process.platform !== 'win32' && path.posix.isAbsolute(scriptPath) ? path.posix : path.win32;
+  if (!paths.isAbsolute(scriptPath)) return null;
+  const script = paths.normalize(scriptPath);
+  const suffix = paths.sep + paths.normalize(MINIMAX_CLI_ENTRY);
+  if (!script.toLowerCase().endsWith(suffix)) return null;
+  const release = script.slice(0, -suffix.length);
+  const releases = paths.dirname(release);
+  if (paths.basename(releases).toLowerCase() !== 'releases' ||
+      !RELEASE_VERSION_PATTERN.test(paths.basename(release))) return null;
+  const version = (await readText(paths.join(paths.dirname(releases), 'current'), 256))?.trim();
+  if (!version || !RELEASE_VERSION_PATTERN.test(version)) return null;
+  const active = paths.join(releases, version, MINIMAX_CLI_ENTRY);
+  return (await minimaxLauncherNodeForScript(active, platform, readText)) ? active : null;
+}
+
 /** Read the selected release's Node path without running either launcher. */
 export async function minimaxLauncherNodeForScript(
   scriptPath: string,

@@ -160,9 +160,9 @@ html:has(.tour[data-view='full']) {
   position: relative;
   display: grid;
   height: clamp(660px, calc(100svh - 135px), 1140px);
-  grid-template-areas: 'title title title' 'rail sheet aux';
+  grid-template-areas: 'title title title' 'route route route' 'rail sheet aux';
   grid-template-columns: var(--rail) minmax(0, 1fr) var(--pane);
-  grid-template-rows: var(--chrome) minmax(0, 1fr);
+  grid-template-rows: var(--chrome) auto minmax(0, 1fr);
   background: var(--bg);
   border-radius: 16px;
   overflow: hidden;
@@ -193,6 +193,270 @@ html:has(.tour[data-view='full']) {
 .desktop em {
   color: var(--moss-ink);
   font-style: normal;
+}
+/* Who runs where, always on screen: agent @ node ─MCP→ [ project @ node ] ←MCP─ agent @ node. */
+.route-strip {
+  grid-area: route;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  margin: 0 8px 8px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 11px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: var(--paper-shadow);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.route-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.route-end[data-side='peer'] {
+  flex-direction: row-reverse;
+}
+.route-end b {
+  font-weight: 600;
+}
+.route-at {
+  color: var(--ink-3);
+  font: 12px var(--mono);
+}
+.route-wire[data-from='win-local'] {
+  --from: var(--persimmon);
+}
+.route-wire[data-from='linux-us'] {
+  --from: var(--plum);
+}
+.route-wire[data-to='win-local'] {
+  --to: var(--persimmon);
+}
+.route-wire[data-to='linux-us'] {
+  --to: var(--plum);
+}
+.route-wire {
+  flex: 1;
+  min-width: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.route-line {
+  position: relative;
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--from), var(--to));
+  transition: opacity 0.3s var(--ease);
+}
+.route-wire[data-side='peer'] .route-line {
+  background: linear-gradient(90deg, var(--to), var(--from));
+}
+.route-wire[data-cross='false'] .route-line {
+  opacity: 0.4;
+  background-image: repeating-linear-gradient(90deg, var(--from) 0 4px, transparent 4px 8px);
+}
+.route-line::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  border: 4.5px solid transparent;
+}
+.route-wire[data-side='main'] .route-line::after {
+  right: -3px;
+  border-right: 0;
+  border-left: 7px solid var(--to);
+}
+.route-wire[data-side='peer'] .route-line::after {
+  left: -3px;
+  border-left: 0;
+  border-right: 7px solid var(--to);
+}
+.route-beam {
+  position: absolute;
+  inset: -3px 0;
+  border-radius: 4px;
+  background: linear-gradient(
+      90deg,
+      transparent,
+      var(--from) 40%,
+      #fff 50%,
+      var(--from) 60%,
+      transparent
+    )
+    no-repeat;
+  background-size: 36% 100%;
+  animation: beam 0.95s var(--ease) both;
+}
+.route-wire[data-side='peer'] .route-beam {
+  animation-name: beam-back;
+}
+@keyframes beam {
+  from {
+    background-position: -50% 0;
+  }
+  to {
+    background-position: 150% 0;
+    opacity: 0;
+  }
+}
+@keyframes beam-back {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+    opacity: 0;
+  }
+}
+.route-label {
+  order: -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 15px;
+  font: 500 10.5px/1 var(--mono);
+  color: var(--ink-3);
+}
+.route-label small {
+  font: 500 10.5px/1 var(--sans);
+}
+.route-wire[data-cross='true'] .route-label small {
+  color: color-mix(in srgb, var(--from) 78%, var(--ink));
+}
+.route-label code {
+  font-weight: 650;
+  color: color-mix(in srgb, var(--from) 82%, var(--ink));
+  animation: arrive 0.22s var(--ease);
+}
+.route-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--node) 48%, var(--line));
+  background: color-mix(in srgb, var(--node) 7%, var(--paper));
+  transition:
+    border-color 0.3s var(--ease),
+    background-color 0.3s var(--ease);
+}
+.route-home > svg {
+  color: var(--node-ink);
+}
+.route-home b {
+  font: 600 12.5px var(--mono);
+}
+.route-home .node-chip {
+  animation: arrive 0.3s var(--ease);
+}
+.route-swap {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--paper-3);
+  color: var(--ink-2);
+  font-size: 13px;
+  transition:
+    rotate 0.4s var(--ease),
+    background-color 0.2s,
+    color 0.2s;
+}
+.route-home:hover .route-swap,
+.route-home:focus-visible .route-swap {
+  rotate: 180deg;
+  background: var(--node);
+  color: #fff;
+}
+.forward-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--plum) 7%, var(--paper));
+}
+.forward-note code {
+  margin-left: -4px;
+  font: 600 12px var(--mono);
+  color: var(--plum-ink);
+}
+.forward-note small {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+.terminal .seg button .node-dot {
+  width: 6px;
+  height: 6px;
+}
+.swarm small .node-chip {
+  margin-left: 7px;
+  height: 17px;
+  font-size: 10.5px;
+  vertical-align: 1px;
+}
+.desktop .ts-name .node-chip {
+  margin-left: 6px;
+}
+@media (max-width: 1180px) {
+  .route-end b,
+  .route-end .route-at {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .route-strip {
+    margin: 0 0 6px;
+    gap: 6px;
+    padding: 4px 5px 4px 7px;
+    min-height: 36px;
+  }
+  .route-end .node-chip {
+    font-size: 0;
+    gap: 0;
+    padding: 0 4px;
+    height: 14px;
+  }
+  .route-wire {
+    min-width: 22px;
+  }
+  .route-label small,
+  .route-home .route-at {
+    display: none;
+  }
+  .route-home {
+    padding-left: 7px;
+    gap: 4px;
+  }
+  .route-home b {
+    font-size: 11.5px;
+  }
+  .forward-note small {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-beam {
+    display: none;
+  }
 }
 .diff-stats {
   display: inline-flex;

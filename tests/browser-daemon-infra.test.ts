@@ -184,6 +184,7 @@ test('public contexts dial only the pinned public address', async (t) => {
   const proxy = await sharedProxy(t, {
     resolver: async (host) => {
       lookups++;
+      if (host === 'unresolved.example') throw Object.assign(new Error('secret'), {code: 'ENOTFOUND'});
       return [{ address: answers[host], family: 4 }];
     },
     dial: async (address, port) => {
@@ -201,6 +202,9 @@ test('public contexts dial only the pinned public address', async (t) => {
   assert.equal(lookups, 1, 'contexts share the DNS cache');
   assert.equal(first.routeSource, 'direct');
 
+  assert.equal((await get(proxy, 'http://unresolved.example/', authorizationOf(first))).status, 502);
+  assert.equal(first.failure()?.code, 'BROWSER_DNS_FAILED');
+  assert.doesNotMatch(first.failure()!.message, /secret/);
   assert.equal((await get(proxy, 'http://private.example/', authorizationOf(first))).status, 502);
   assert.equal(first.failure()?.code, 'SCOPE_DENIED');
   assert.equal((await get(proxy, 'http://fake.example/', authorizationOf(first))).status, 502);
@@ -600,7 +604,9 @@ test('ephemeral pool coalesces launches, isolates contexts and respawns', async 
   assert.equal(new Set(leases.map((lease) => lease.context)).size, 4);
   const [browser] = launcher.browsers;
   assert.equal(browser.options.proxy.server, 'http://127.0.0.1:9', 'unproxied traffic fails closed');
-  assert.deepEqual(browser.options.args, ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']);
+  assert.deepEqual(browser.options.args, [
+    '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-device-scale-factor=2',
+  ]);
   assert.deepEqual(browser.contexts[0].options.proxy, { ...fakeProxy, bypass: '<-loopback>' });
   assert.equal(browser.contexts[0].options.acceptDownloads, false);
   assert.equal(browser.contexts[0].options.serviceWorkers, 'block');
@@ -620,6 +626,19 @@ test('ephemeral pool coalesces launches, isolates contexts and respawns', async 
   await pool.close();
   assert.equal(launcher.browsers[1].connected, false);
   await assert.rejects(pool.acquireEphemeralPage({ proxy: fakeProxy, viewport }), { code: 'BROWSER_CLOSED' });
+});
+
+test('ephemeral browsers share a compositor only at compatible display scales', async (t) => {
+  const launcher = fakeLauncher();
+  const pool = new BrowserDaemonPool({ launcher: launcher as any, resolveExecutable });
+  defer(t, () => pool.close());
+  const open = (displayScale: number) => pool.acquireEphemeralPage({ proxy: fakeProxy, viewport, displayScale });
+  const [a, b, c, d] = await Promise.all([open(1.5), open(1.5), open(1.4), open(2)]);
+  assert.equal(a.daemonId, b.daemonId);
+  assert.equal(a.daemonId, c.daemonId);
+  assert.notEqual(a.daemonId, d.daemonId);
+  assert.equal(launcher.browsers.length, 2);
+  assert.ok(launcher.browsers[0].options.args.includes('--force-device-scale-factor=1.5'));
 });
 
 test('closing the pool during a launch leaves no browser behind', async () => {
@@ -642,11 +661,12 @@ test('persistent profiles share one context, scope the network and sleep when id
   const pool = new BrowserDaemonPool({ profiles, proxy, launcher: launcher as any, resolveExecutable, idleTtlMs: 60 });
   defer(t, () => pool.close());
   const profile = profiles.ensureProjectProfile('p1');
-  const service = (port: number) =>
-    pool.acquirePersistentPage({ profileId: profile.id, mode: 'service', serviceOrigin: 'http://localhost:' + port, viewport });
+  const service = (port: number, displayScale?: number) =>
+    pool.acquirePersistentPage({ profileId: profile.id, mode: 'service', serviceOrigin: 'http://localhost:' + port, viewport, displayScale });
   const web = () => pool.acquirePersistentPage({ profileId: profile.id, mode: 'public_web', viewport });
 
-  const [first, second] = await Promise.all([service(3000), service(4000)]);
+  const [first, second] = await Promise.all([service(3000, 1.5), service(4000, 2)]);
+  assert.ok(launcher.profiles[0].context.options.args.includes('--force-device-scale-factor=1.5'));
   assert.equal(launcher.profiles.length, 1);
   assert.equal(launcher.profiles[0].directory, profile.user_data_dir);
   assert.equal(first.context, second.context);

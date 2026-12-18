@@ -61,7 +61,7 @@ test('ConversationBackground.capture records model_started=false terminal turns 
         status: 'failed',
         result: { model_started: false, project_operations: [] },
       }) as any,
-      path: () => [],
+      latest: () => undefined,
       host: () => { throw new Error('unexpected host'); },
       send: async () => { throw new Error('unexpected send'); },
       allowed: () => true,

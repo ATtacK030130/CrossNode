@@ -4,6 +4,7 @@ import type { ApiError } from './lib-api.ts';
 export type BrowserLoadPhase = 'idle' | 'loading' | 'stopped' | 'error';
 
 export type BrowserFailureCategory =
+  | 'network'
   | 'connection_refused'
   | 'connection_reset'
   | 'timeout'
@@ -73,6 +74,8 @@ export interface RecentBrowserPreview {
   file_url?: string;
   title: string;
   source: 'web' | 'service' | 'local';
+  owner_profile?: 'project' | 'temporary';
+  owner_only?: true;
   preview?: BrowserPreviewProvenance;
   action:
     | 'focus_active'
@@ -241,6 +244,7 @@ export interface BrowserFailureView {
   canCheckTerminal: boolean;
   canCheckStatus: boolean;
   canOpenExternal: boolean;
+  searchHost?: string;
 }
 
 export function formatBrowserDestination(raw: string | undefined): string {
@@ -288,6 +292,9 @@ export function safeExternalBrowserUrl(raw: string | undefined): string | null {
 }
 
 export function inferFailureCategory(code: string, message: string): BrowserFailureCategory {
+  if (code === 'BROWSER_NETWORK_UNAVAILABLE') return 'network';
+  if (code === 'BROWSER_DNS_FAILED' || code === 'BROWSER_PROXY_DNS_UNSUPPORTED') return 'dns';
+  if (code === 'BROWSER_PROXY_UNAVAILABLE' || code === 'BROWSER_PROXY_UNSUPPORTED') return 'proxy';
   if (code === 'BROWSER_LIMIT') return 'limit_reached';
   if (code === 'SCOPE_DENIED') return 'scope_denied';
   if (code === 'BROWSER_CLOSED' || code === 'NOT_FOUND') return 'closed';
@@ -305,6 +312,7 @@ export function describeBrowserFailure(
   category: BrowserFailureCategory,
   options: {
     destination?: string;
+    url?: string;
     detail: string;
     isLocalOrService?: boolean;
     uncertain?: boolean;
@@ -345,6 +353,17 @@ export function describeBrowserFailure(
   }
 
   switch (category) {
+    case 'network':
+      return {
+        category,
+        title: tr('网络连接不可用', 'Network unavailable'),
+        summary: tr('请检查网络连接和代理设置后重试。', 'Check the network and proxy settings and try again.'),
+        detail: options.detail,
+        uncertain,
+        canCheckTerminal: local,
+        canCheckStatus: uncertain,
+        canOpenExternal,
+      };
     case 'connection_refused':
       return {
         category,
@@ -369,17 +388,24 @@ export function describeBrowserFailure(
         canCheckStatus: uncertain,
         canOpenExternal,
       };
-    case 'dns':
+    case 'dns': {
+      // A search should never include the failed URL's path, query or fragment.
+      const external = canOpenExternal && safeExternalBrowserUrl(options.url);
+      const host = external ? new URL(external).hostname : undefined;
       return {
         category,
-        title: tr(`无法解析 ${dest}`, `Could not resolve ${dest}`),
-        summary: tr('域名解析失败或当前网络代理返回了不可用地址。请检查网址拼写或网络代理设置。', 'Name resolution failed or the active network route returned an unusable address.'),
+        searchHost: host,
+        title: tr(`无法解析 ${host || dest}`, `Could not resolve ${host || dest}`),
+        summary: options.code === 'BROWSER_DNS_FAILED' && !uncertain
+          ? tr('未能找到这个网站，页面尚未加载。请检查网址或网络连接后重试。', 'The site could not be found. No page was loaded. Check the address or network and retry.')
+          : tr('域名解析失败或当前网络代理返回了不可用地址。请检查网址或网络代理设置。', 'Name resolution failed or the active network route returned an unusable address.'),
         detail: options.detail,
         uncertain,
         canCheckTerminal: false,
         canCheckStatus: uncertain,
         canOpenExternal,
       };
+    }
     case 'proxy':
       return {
         category,
@@ -562,6 +588,7 @@ export function describeOpenError(
   const category = inferFailureCategory(error.code, error.message);
   return describeBrowserFailure(category, {
     destination: formatBrowserDestination(url) || destinationLabel,
+    url,
     detail: `${error.code}: ${error.message}`,
     isLocalOrService,
     uncertain: error.uncertain || error.code === 'BROWSER_EFFECT_UNKNOWN',
@@ -577,6 +604,7 @@ export function describeNavigationFailure(
 ): BrowserFailureView {
   return describeBrowserFailure(failure.category, {
     destination: formatBrowserDestination(failure.url),
+    url: failure.url,
     detail: failure.message,
     isLocalOrService,
     uncertain: failure.uncertain,

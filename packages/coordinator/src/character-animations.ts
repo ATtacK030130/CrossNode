@@ -621,7 +621,7 @@ export class CharacterAnimations {
       const args = animationProcedures['character_bindings.set'].parse(input);
       if (args.scope === 'global' && args.target !== '*')
         fail('INVALID_REQUEST', 'Global character bindings must target *.');
-      if (args.scope === 'provider' && !['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'default'].includes(args.target))
+      if (args.scope === 'provider' && !['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi', 'default'].includes(args.target))
         fail('INVALID_REQUEST', 'Unsupported character provider target.');
       if (args.scope === 'profile') {
         id.parse(args.target);
@@ -679,7 +679,7 @@ export class CharacterAnimations {
       ...(provider === undefined ? {} : { provider }),
     });
     const providerTarget =
-      provider && ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok'].includes(provider) ? provider : 'default';
+      provider && ['codex', 'claude', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(provider) ? provider : 'default';
     const candidates = [
       profileId ? this.binding('profile', profileId) : null,
       this.binding('provider', providerTarget),
@@ -690,33 +690,33 @@ export class CharacterAnimations {
         return { binding, pack: this.getPack(binding.pack_id, binding.pack_revision) };
     return { binding: null, pack: null };
   }
-  readMedia(
-    mediaId: string,
-    variant: 'content' | 'poster' | 'compact',
-  ): { bytes: Buffer; mime_type: string; hash: string } {
+  mediaInfo(mediaId: string, variant: 'content' | 'poster' | 'compact') {
     if (!['content', 'poster', 'compact'].includes(variant))
       fail('INVALID_REQUEST', 'Unknown character media variant.');
     const media = this.media(mediaId);
     if (media.archived_at) fail('NOT_FOUND', 'Character media is archived.');
-    const row = this.db
-      .prepare(
-        `SELECT ${variant} AS bytes,poster_hash,compact_hash,compact_mime_type FROM character_animation_media WHERE id=?`,
-      )
-      .get(mediaId)!;
-    const bytes = Buffer.from(row.bytes as Uint8Array),
-      digest = variant === 'content' ? media.hash : String(row[variant + '_hash']);
-    if (hash(bytes) !== digest)
-      fail('MEDIA_INTEGRITY_FAILED', 'Stored character media failed its integrity check.');
+    // SQLite can answer length(BLOB) without materializing its contents.
+    const row = this.db.prepare(
+      `SELECT length(${variant}) AS size,poster_hash,compact_hash,compact_mime_type
+       FROM character_animation_media WHERE id=?`,
+    ).get(mediaId)!;
     return {
-      bytes,
-      mime_type:
-        variant === 'content'
-          ? media.mime_type
-          : variant === 'poster'
-            ? 'image/png'
-            : String(row.compact_mime_type),
-      hash: digest,
+      size: Number(row.size),
+      hash: variant === 'content' ? media.hash : String(row[variant + '_hash']),
+      mime_type: variant === 'content' ? media.mime_type
+        : variant === 'poster' ? 'image/png' : String(row.compact_mime_type),
     };
+  }
+  readMedia(
+    mediaId: string,
+    variant: 'content' | 'poster' | 'compact',
+  ): { bytes: Buffer; mime_type: string; hash: string } {
+    const info = this.mediaInfo(mediaId, variant);
+    const row = this.db.prepare(`SELECT ${variant} AS bytes FROM character_animation_media WHERE id=?`).get(mediaId)!;
+    const bytes = Buffer.from(row.bytes as Uint8Array);
+    if (hash(bytes) !== info.hash)
+      fail('MEDIA_INTEGRITY_FAILED', 'Stored character media failed its integrity check.');
+    return { bytes, mime_type: info.mime_type, hash: info.hash };
   }
   async close() {
     this.closing = true;

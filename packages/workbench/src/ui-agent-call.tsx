@@ -11,7 +11,11 @@ import {
 import { createPortal } from 'react-dom';
 import { client, read, type Data } from './lib-api.ts';
 import { useEventStream, useResource } from './lib-hooks.ts';
-import { createComposerKeys } from './lib-composer-keys.ts';
+import {
+  createComposerKeys,
+  hasStrayArrowControlChars,
+  stripStrayCharsWithSelection,
+} from './lib-composer-keys.ts';
 import { attachmentLimitsForProvider, type AttachmentCapabilities, type AttachmentLimits } from './lib-chat-attachments.ts';
 import { useModelCatalog } from './ui-model-options.tsx';
 import { AgentFace } from './ui-pixel-mascot.tsx';
@@ -385,9 +389,9 @@ const CHEVRON = (
 );
 
 /**
- * Called agents as segments of the composer, below the main line. Each segment opens with
- * the agent's token; the text, images and files after it go to that agent, up to the next
- * token. Enter anywhere sends everything at once; empty segments stay for later.
+ * Called agents as capsules below the composer's main line. Each capsule opens with the
+ * agent's token and grows with the text written in it; that text, images and files go to
+ * that agent. Enter anywhere sends everything at once; empty capsules stay for later.
  */
 export function CallTargetChips({
   projectId,
@@ -524,7 +528,6 @@ function CallSeatSegment({
   const attachments = useChatAttachments(projectId, limits, callSeatAttachmentDraftKey(conversationId, seat.key));
   const picker = useRef<HTMLInputElement>(null);
   const token = useRef<HTMLButtonElement>(null);
-  const [indent, setIndent] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const summon = useCallMention(mention, seat.key);
@@ -539,16 +542,6 @@ function CallSeatSegment({
       attachmentsPending,
     });
   }, [attachmentIdsKey, attachmentsPending]);
-  // The token sits on the first line; the text starts right after it and wraps to full width.
-  useLayoutEffect(() => {
-    const element = token.current;
-    if (!element) return;
-    const measure = () => setIndent(element.offsetWidth + 8);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
   const receive = (transfer: DataTransfer) => {
     const incoming = readAttachmentTransfer(transfer);
     if (!incoming.handled) return false;
@@ -630,13 +623,29 @@ function CallSeatSegment({
         maxLength={100000}
         value={seat.text}
         disabled={disabled}
-        style={{ textIndent: indent }}
         placeholder={tr('发给 {0} 的内容…', 'For {0}…', { 0: name })}
         aria-label={tr('发给 {0} 的内容', 'Message for {0}', { 0: name })}
         onChange={(event) => {
           const previous = seat.text;
-          onUpdate({ text: event.target.value });
-          summon.handleChange(event.currentTarget, previous);
+          const target = event.currentTarget;
+          const raw = target.value;
+          let value = raw;
+          if (hasStrayArrowControlChars(raw)) {
+            const sanitized = stripStrayCharsWithSelection(
+              raw,
+              target.selectionStart,
+              target.selectionEnd,
+            );
+            value = sanitized.text;
+            target.value = value;
+            if (typeof sanitized.start === 'number' && typeof sanitized.end === 'number') {
+              try {
+                target.setSelectionRange(sanitized.start, sanitized.end);
+              } catch {}
+            }
+          }
+          onUpdate({ text: value });
+          summon.handleChange(target, previous);
         }}
         onPaste={(event) => {
           if (receive(event.clipboardData)) event.preventDefault();

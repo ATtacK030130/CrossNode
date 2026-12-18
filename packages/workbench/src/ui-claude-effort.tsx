@@ -558,7 +558,6 @@ function EffortRuler({
   surge,
   index,
   activeIndex,
-  defaultIndex,
   pencil,
   unknown,
   locked,
@@ -573,7 +572,6 @@ function EffortRuler({
   index: number;
   /** The level being read out: it lights its label at once, ahead of the travelling knob. */
   activeIndex: number;
-  defaultIndex: number;
   pencil: boolean;
   unknown: boolean;
   locked: boolean;
@@ -698,7 +696,6 @@ function EffortRuler({
             tabIndex={-1}
             className="ce-label"
             style={{ left: left(i) }}
-            title={i === defaultIndex ? tr('默认档位', 'Default level') : undefined}
             data-active={!unknown && activeIndex === i ? '' : undefined}
             disabled={locked}
             onClick={() => {
@@ -707,7 +704,6 @@ function EffortRuler({
             }}
           >
             <span>{stop.label}</span>
-            {i === defaultIndex ? <small aria-hidden="true">{tr('默认', 'default')}</small> : null}
           </button>
         ))}
       </div>
@@ -751,10 +747,11 @@ function EffortPanel({
   const readIndex = scrub !== null ? Math.round(scrub) : choice.index;
   const stop = stops[readIndex];
   const copy = copyOf(readIndex);
-  const pencil = choice.following && scrub === null;
-  const unknown = pencil && !choice.known;
-  const name = unknown ? tr('默认', 'Default') : (copy?.name ?? '');
-  const defaultName = copyOf(choice.defaultIndex)?.name;
+  const following = choice.following && scrub === null;
+  // Following the default reads exactly like a chosen level; only an unknown level is sketched.
+  const unknown = following && !choice.known;
+  const pencil = unknown;
+  const name = unknown ? UNKNOWN_NAME() : (copy?.name ?? '');
   const { motion, replay } = useChoreography({
     index: choice.index,
     pinned: !choice.following,
@@ -766,8 +763,8 @@ function EffortPanel({
   const rank = rankAt(motion.pos);
   const story = unknown
     ? tr(
-        '沿用 Claude Code 的默认档位。选一档即可固定。',
-        'Uses the Claude Code default. Pick a level to pin it.',
+        '还没读到当前档位。选一档即可固定。',
+        'The current level is not known yet. Pick a level to pin it.',
       )
     : (copy?.story ?? '');
   const ledger = [
@@ -781,7 +778,6 @@ function EffortPanel({
     if (locked || !sliderOn || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (/^[1-9]$/.test(key) && Number(key) <= n) commit(Number(key) - 1);
-    else if (key === 'd' || key === '0') choice.pick(null);
     else if (key === 'f' && fast) choice.toggleFast();
     else if ((key === 'u' || (event.key === 'Tab' && !event.shiftKey && event.target === sliderRef.current)) && ultracode)
       choice.toggleUltracode();
@@ -859,30 +855,6 @@ function EffortPanel({
                 <code className="ce-id">{stop.label}</code>
               </Rise>
             )}
-            <Rise
-              key={pencil ? 'follow' : 'chosen'}
-              quick={scrub !== null}
-              after={40}
-              className="ce-side"
-            >
-              {pencil ? (
-                <span className="ce-follow">{tr('跟随默认', 'Following default')}</span>
-              ) : !locked && scrub === null ? (
-                <button
-                  type="button"
-                  className="ce-reset"
-                  onClick={() => {
-                    choice.pick(null);
-                    sliderRef.current?.focus({ preventScroll: true });
-                  }}
-                >
-                  <ResetIcon />
-                  {defaultName
-                    ? tr('恢复默认 · {name}', 'Reset to {name}', { name: defaultName })
-                    : tr('恢复默认', 'Reset')}
-                </button>
-              ) : null}
-            </Rise>
           </div>
           <p className="ce-story" aria-live="polite">
             <Rise key={story} quick={scrub !== null} after={28}>
@@ -908,11 +880,10 @@ function EffortPanel({
             surge={motion.surge}
             activeIndex={readIndex}
             index={choice.index}
-            defaultIndex={choice.defaultIndex}
             pencil={pencil}
             unknown={unknown}
             locked={locked}
-            valueText={`${name}${unknown ? '' : ` (${stop.label})`}${pencil ? tr('，跟随默认', ', following default') : ''}`}
+            valueText={`${name}${unknown ? '' : ` (${stop.label})`}`}
             sliderRef={sliderRef}
             onScrub={setScrub}
             onCommit={commit}
@@ -1001,10 +972,6 @@ function EffortPanel({
             <kbd>1–{n}</kbd>
             {tr('直达', 'jump')}
           </span>
-          <span>
-            <kbd>D</kbd>
-            {tr('默认', 'default')}
-          </span>
           {fast ? (
             <span>
               <kbd>F</kbd>
@@ -1045,6 +1012,9 @@ function ChipGlyph({ rank }: { rank: number }) {
   );
 }
 
+/** Shown only while no level is known yet (the model list has not been read). */
+const UNKNOWN_NAME = () => tr('思考', 'Effort');
+
 /** Composer chip (miniature thinking path + level name) and the popover that holds the module. */
 export function ClaudeEffortControl(props: ClaudeEffortProps) {
   useLocale();
@@ -1069,17 +1039,16 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
   };
   const stop = stops[choice.index];
   const unknown = !stop || (choice.following && !choice.known);
-  const chipName = unknown ? tr('默认', 'Default') : nameOf(choice.index);
+  const chipName = unknown ? UNKNOWN_NAME() : nameOf(choice.index);
   // Every name the chip can show, on any Claude model: it is sized for the longest of them.
   const chipNames = new Set([
     ...CLAUDE_SCALE.map((id, rank) => claudeLevelCopy(id, { label: id, rank }).name),
     ...stops.map((_, i) => nameOf(i)),
-    tr('默认', 'Default'),
+    UNKNOWN_NAME(),
   ]);
   const title = [
     tr('思考深度：', 'Effort: ') +
-      (unknown ? tr('默认', 'Default') : `${nameOf(choice.index)} (${stop.label})`),
-    choice.following ? tr('跟随默认', 'following default') : '',
+      (unknown ? UNKNOWN_NAME() : `${nameOf(choice.index)} (${stop.label})`),
     choice.ultracodeOn ? 'Ultracode' : '',
     choice.fastOn ? tr('快速模式', 'Fast mode') : '',
     running
@@ -1163,7 +1132,6 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
         ref={chip}
         type="button"
         className="ce-scope ce-chip"
-        data-default={choice.following ? '' : undefined}
         data-unknown={unknown ? '' : undefined}
         data-ultracode={choice.ultracodeOn ? '' : undefined}
         title={title}

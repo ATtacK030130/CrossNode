@@ -170,10 +170,12 @@ export function replyTimelineParts({ text, output, anchors, items, sessionId, qu
         if (index < start.message || index > end.message) return [];
         const from = index === start.message ? start.offset : 0;
         const to = index === end.message ? end.offset : message.text.length;
-        if (to <= from) return [];
+        const keepAsyncQuestions = !!message.questions?.length && from === 0 && (to > from || message.text.length === 0);
+        if (to <= from && !keepAsyncQuestions) return [];
         const text = message.text.slice(from, to);
-        rendered.push({ ...message, text: tableContinuation(message.text, from, text) });
-        return [{ ...message, text }];
+        const base = from > 0 && message.questions ? { ...message, questions: undefined } : message;
+        rendered.push({ ...base, text: tableContinuation(message.text, from, text) });
+        return [{ ...base, text }];
       });
       const fragment: AssistantOutput = {
         ...output, messages,

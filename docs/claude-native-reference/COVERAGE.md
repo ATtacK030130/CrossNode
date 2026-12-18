@@ -1,5 +1,7 @@
 # 覆盖检查与版本差异
 
+2026-12-16 只读模型路由：复用已收录的 CLI 参数与环境变量，无新增原生接口。Windows Claude Code 2.1.347 隔离验证：使用只读 Swarm 派发参数、临时配置和本地模拟网关，首轮及同 ID 恢复均收到预期模型与测试认证，未提供 Bash。两份失败快照只读回放验证环境组装；未调用线上模型。回归见 `tests/claude-readonly-proxy.test.ts`、`tests/claude-native-failure.test.ts`。
+
 2026-12-12 [历史预热](../AGENT_STARTUP_ROUND_4.md)仍使用原有的正式 CLI 恢复方法，不新增 SDK 条目。已验证打包 Worker 配合模拟 CLI 只在正式领取后恢复原 ID。跨 Host 活进程写权交接与云端模型时延仍待验证。
 
 2026-12-12 首发计时沿用已接入的 `command_lifecycle`，未增加 SDK 接口。时间来自与当前输入匹配的开始事件。未获得该事件的实例仅显示可证实的阶段，未做真实云端开工验收。

@@ -81,6 +81,7 @@ import type { readAgentModels, openAgentLogin } from '../../coordinator/src/agen
 import type { loadAgent } from '../../coordinator/src/agent-loading.ts';
 import type { selectLocalFile } from '../../coordinator/src/file-picker.ts';
 import type { AgentConnectionTests } from '../../coordinator/src/agent-connection-tests.ts';
+import type { AgentUpdates } from '../../coordinator/src/agent-updates.ts';
 import type {
   gitBranches,
   gitDiff,
@@ -127,6 +128,28 @@ import type {
   SwarmRecord,
   SwarmSnapshot,
 } from '../../swarm/src/index.ts';
+import type {
+  BackgroundTaskAction,
+  BackgroundTaskCategory,
+  BackgroundTaskItem,
+  BackgroundTaskNavigation,
+  BackgroundTaskStatus,
+  BackgroundTaskStopOutcome,
+  BackgroundTaskStopResult,
+  BackgroundTaskTier,
+  BackgroundTasksListResult,
+} from '../../coordinator/src/background-tasks.ts';
+export type {
+  BackgroundTaskAction,
+  BackgroundTaskCategory,
+  BackgroundTaskItem,
+  BackgroundTaskNavigation,
+  BackgroundTaskStatus,
+  BackgroundTaskStopOutcome,
+  BackgroundTaskStopResult,
+  BackgroundTaskTier,
+  BackgroundTasksListResult,
+};
 import type {
   HistoryDocumentResult,
   HistorySearchHit,
@@ -192,7 +215,15 @@ export type Event = {
 };
 export type StreamEvent = ReturnType<Store['localEvents']>[number];
 export type SessionEvent = ReturnType<Sessions['events']>[number];
+type Mobile = NonNullable<Backend['mobile']>;
 type KnownResults = {
+  'mobile.status': ReturnType<Mobile['status']>;
+  'mobile.configure': ReturnType<Mobile['status']>;
+  'mobile.enable': ReturnType<Mobile['status']>;
+  'mobile.disable': ReturnType<Mobile['status']>;
+  'mobile.pair.create': ReturnType<Mobile['pair']>;
+  'mobile.devices.list': ReturnType<Mobile['devices']>;
+  'mobile.devices.revoke': ReturnType<Mobile['revoke']>;
   'terminals.targets': Awaited<ReturnType<Terminals['targets']>>;
   'terminals.list': Awaited<ReturnType<Terminals['list']>>;
   'terminals.create': Awaited<ReturnType<Terminals['create']>>;
@@ -205,6 +236,8 @@ type KnownResults = {
   'dashboard.profile_quota': import('../../contracts/src/dashboard.ts').DashboardSnapshot;
   'dashboard.events': ReturnType<Backend['dashboard']['events']>;
   'dashboard.capabilities': ReturnType<Backend['dashboard']['capabilities']>;
+  'background_tasks.list': BackgroundTasksListResult;
+  'background_tasks.stop': BackgroundTaskStopResult;
   'usage.summary': import('../../coordinator/src/usage.ts').UsageSummary;
   'teams.chat': import('../../teams/src/contracts.ts').TeamChatPage;
   'team_conversations.create': ReturnType<TeamConversations['get']>;
@@ -259,6 +292,8 @@ type KnownResults = {
   'conversations.get': Conversation;
   'conversations.prepare': { status: 'requested' | 'stale' };
   'conversations.mark_read': { read_at: string };
+  'conversations.pin': { conversation_id: string; pinned_at: string | null };
+  'conversations.list_pinned': Conversation[];
   'conversations.changes_summary': ReturnType<Conversations['changesSummary']>;
   'conversations.changes_detail': ReturnType<Conversations['changesDetail']>;
   'conversations.unread_counts': Array<{ project_id: string; unread: number; attention: number }>;
@@ -385,6 +420,11 @@ type KnownResults = {
   'agent_profiles.test.start': Awaited<ReturnType<AgentConnectionTests['start']>>;
   'agent_profiles.test.get': ReturnType<AgentConnectionTests['get']>;
   'agent_profiles.test.cancel': ReturnType<AgentConnectionTests['cancel']>;
+  'agent_updates.inventory': Awaited<ReturnType<AgentUpdates['inventory']>>;
+  'agent_updates.check': Awaited<ReturnType<AgentUpdates['check']>>;
+  'agent_updates.start': Awaited<ReturnType<AgentUpdates['start']>>;
+  'agent_updates.get': ReturnType<AgentUpdates['get']>;
+  'agent_updates.cancel': ReturnType<AgentUpdates['cancel']>;
   'agent_profiles.get': ReturnType<AgentProfiles['get']>;
   'agent_profiles.codex_network.get': ReturnType<CodexNetwork['get']>;
   'agent_profiles.codex_network.set': ReturnType<CodexNetwork['set']>;
@@ -487,10 +527,12 @@ type KnownResults = {
   'approvals.list': Array<
     ReturnType<LocalControl['approvals']>[number] & { agent_node_id: string | null } & ReturnType<
         Backend['approvalTeamContext']
-      >
+      > &
+      ReturnType<Backend['approvalCallContext']>
   >;
   'approvals.get': ReturnType<LocalControl['approval']> &
-    ReturnType<Backend['approvalTeamContext']>;
+    ReturnType<Backend['approvalTeamContext']> &
+    ReturnType<Backend['approvalCallContext']>;
   'approvals.revalidate': ReturnType<LocalControl['approval']> & ReturnType<Backend['approvalTeamContext']>;
   'approvals.decide': { execution_node_id: string; workspace_id: string; data: Operation };
   'nodes.remove': { removed: boolean; remote_files_deleted: boolean };
@@ -522,6 +564,7 @@ type KnownResults = {
   'workspaces.merge': Awaited<ReturnType<Workspaces['merge']>>;
   'task_browsers.list': ReturnType<TaskBrowsers['list']>;
   'task_browsers.configure': ReturnType<TaskBrowsers['configure']>;
+  'task_browsers.clear_profile': Awaited<ReturnType<TaskBrowsers['clearProfile']>>;
   'task_browsers.open': Awaited<ReturnType<TaskBrowsers['open']>>;
   'task_browsers.open_file': Awaited<ReturnType<TaskBrowsers['openFile']>>;
   'task_browsers.prewarm': Awaited<ReturnType<TaskBrowsers['prewarm']>>;

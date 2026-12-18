@@ -99,7 +99,9 @@ export function ContextBreakdownPanel({
   ];
 
   const details = breakdown?.details;
-  const estimated = Boolean(breakdown && (allEstimated || breakdown.basis !== 'native'));
+  const basis = breakdown?.basis ?? null;
+  const parsed = basis === 'parsed';
+  const estimated = Boolean(breakdown && (allEstimated || basis !== 'native'));
   const showMessageMix = messageMixSegments.length > 0 && messageParts.length > 0;
   const messageTotal = messageParts.reduce((sum, part) => sum + part.tokens, 0);
 
@@ -254,14 +256,19 @@ export function ContextBreakdownPanel({
       <header
         className="ctx-head"
         title={
-          estimated
+          parsed
             ? t(
-                '分类由 Crossnode 估算，总量以 Provider 上报为准。',
-                'Categories are estimated by Crossnode; the total follows the provider report.',
+                '由本地会话与运行时事件解析估算，总量以 Provider 上报为准。',
+                'Parsed and estimated from local session and runtime telemetry; the total follows the provider report.',
               )
-            : breakdown
-              ? t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
-              : undefined
+            : estimated
+              ? t(
+                  '分类由 Crossnode 估算，总量以 Provider 上报为准。',
+                  'Categories are estimated by Crossnode; the total follows the provider report.',
+                )
+              : breakdown
+                ? t('分类由 Provider 原生上报。', 'Categories are reported natively by the provider.')
+                : undefined
         }
       >
         {percent !== null ? (
@@ -270,7 +277,11 @@ export function ContextBreakdownPanel({
             <span className="ctx-pct-label">{t('已用', 'used')}</span>
           </span>
         ) : null}
-        {estimated ? <span className="ctx-basis">{t('估算', 'Estimated')}</span> : null}
+        {parsed ? (
+          <span className="ctx-basis">{t('解析估算', 'Parsed')}</span>
+        ) : estimated ? (
+          <span className="ctx-basis">{t('估算', 'Estimated')}</span>
+        ) : null}
         <span className="ctx-used">
           {used === null
             ? t('用量未上报', 'Usage not reported')

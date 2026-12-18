@@ -842,6 +842,37 @@ async function startGrokProcess(
         typeof update.content.text === 'string'
       ) {
         dashboard.onTextDelta(update.content.text);
+      } else if (!replaying && kind === 'tool_call') {
+        const toolCallId =
+          typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
+        const inputPayload = update.rawInput ?? update.input ?? update.arguments;
+        dashboard.observeToolCall(
+          toolCallId,
+          inputPayload !== undefined
+            ? { name: update.title ?? update.name, input: inputPayload }
+            : { name: update.title ?? update.name, ...(update.content !== undefined ? { content: update.content } : {}) },
+        );
+        const terminal = update.status === 'completed' || update.status === 'failed';
+        const outputPayload = update.rawOutput ?? update.output ?? (terminal ? update.content : undefined);
+        if (outputPayload !== undefined) {
+          dashboard.observeToolResult(toolCallId, outputPayload);
+        }
+      } else if (!replaying && kind === 'tool_call_update') {
+        const toolCallId =
+          typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
+        const inputPayload = update.rawInput ?? update.input ?? update.arguments;
+        if (inputPayload !== undefined) {
+          dashboard.observeToolCall(toolCallId, {
+            name: update.title ?? update.name,
+            input: inputPayload,
+          });
+        }
+        const status = typeof update.status === 'string' ? update.status : '';
+        const isInProgress = status === 'in_progress' || status === 'pending';
+        const outputPayload = update.rawOutput ?? update.output ?? (!isInProgress ? update.content : undefined);
+        if (outputPayload !== undefined && !isInProgress) {
+          dashboard.observeToolResult(toolCallId, outputPayload);
+        }
       }
       emitEvent(frame);
       return;
@@ -1307,6 +1338,9 @@ async function startGrokProcess(
       active = turn;
       preparingPrompt = false;
       dashboard.onTurnStart();
+      if (!turn.isCompact) {
+        dashboard.observeUserPrompt(promptOpts.prompt, promptOpts.images?.length);
+      }
       emitLifecycle('session_started', { model: currentModel() ?? null });
 
       const onAbort = () => beginCancelTurn(turn);

@@ -23,6 +23,7 @@ import { WorkbenchWsTransport } from './ws-transport.ts';
 import { ProjectImagePreviews, projectImagePreviewSchema } from './project-image-previews.ts';
 import { chatDraftKeyPattern, chatSendKeyPattern, chatSendPrefix, chatStorageElementId, chatStorageEndpoint, durableChatSendMethods } from './chat-storage-contract.ts';
 import { bootstrapElementId } from './bootstrap-contract.ts';
+import { MobileGateway } from './mobile-gateway.ts';
 import type { ProtectedArchive } from '../platform/src/protected-pack.ts';
 import { getProtectedBetaInfo } from '../platform/src/protected-runtime.ts';
 import type { BetaActivationGate } from './beta-activation-gate.ts';
@@ -135,6 +136,7 @@ export class WorkbenchServer {
   private resolvedAssetsRoot?: string;
   private immutableAssetCache = new Map<string, { etag: string; bytes: Buffer; type: string }>();
   private immutableAssetCacheBytes = 0;
+  private characterRange?: { hash: string; bytes: Buffer };
   private mutableAssetCache = new Map<
     string,
     { filename: string; size: number; mtimeMs: number; etag: string; bytes: Buffer; type: string }
@@ -178,6 +180,12 @@ export class WorkbenchServer {
     this.backend.db.exec('CREATE TABLE IF NOT EXISTS workbench_chat_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     this.assetsRoot =
       options.assetsRoot ?? fileURLToPath(new URL('../../dist/workbench/', import.meta.url));
+    this.backend.mobile = new MobileGateway(this.backend, {
+      stateDir: host.config.state_dir,
+      assetsRoot: this.assetsRoot,
+      protectedArchive: this.protectedArchive,
+      activationGate: this.activationGate,
+    });
   }
   issueLaunchLink() {
     if (!this.endpoint) throw new Error('Workbench is not listening.');
@@ -591,7 +599,9 @@ export class WorkbenchServer {
           const match = /^\/api\/v1\/character-media\/([a-zA-Z0-9_-]+)\/(content|poster|compact)$/.exec(url.pathname);
           if (!match) fail('NOT_FOUND', 'Unknown character media.');
           this.rpcGuard?.('character_animations.catalogue', {});
-          const media = this.backend.characterAnimations.readMedia(match[1], match[2] as 'content' | 'poster' | 'compact');
+          const variant = match[2] as 'content' | 'poster' | 'compact';
+          const animation = this.backend.characterAnimations;
+          const media = animation.mediaInfo(match[1], variant);
           res.setHeader('Content-Type', media.mime_type);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Cache-Control', 'private, max-age=3600');
@@ -600,20 +610,33 @@ export class WorkbenchServer {
           if (req.headers['if-none-match'] === '"' + media.hash + '"' && !req.headers.range) {
             res.writeHead(304); res.end(); return;
           }
-          let start = 0, end = media.bytes.length - 1, status = 200;
+          let start = 0, end = media.size - 1, status = 200;
           if (req.headers.range) {
             const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
-            if (!range || (!range[1] && !range[2])) { res.writeHead(416, { 'Content-Range': 'bytes */' + media.bytes.length }); res.end(); return; }
-            start = range[1] ? Number(range[1]) : Math.max(0, media.bytes.length - Number(range[2]));
+            if (!range || (!range[1] && !range[2])) { res.writeHead(416, { 'Content-Range': 'bytes */' + media.size }); res.end(); return; }
+            start = range[1] ? Number(range[1]) : Math.max(0, media.size - Number(range[2]));
             end = range[1] && range[2] ? Math.min(end, Number(range[2])) : end;
-            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= media.bytes.length) {
-              res.writeHead(416, { 'Content-Range': 'bytes */' + media.bytes.length }); res.end(); return;
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= media.size) {
+              res.writeHead(416, { 'Content-Range': 'bytes */' + media.size }); res.end(); return;
             }
-            status = 206; res.setHeader('Content-Range', `bytes ${start}-${end}/${media.bytes.length}`);
+            status = 206; res.setHeader('Content-Range', `bytes ${start}-${end}/${media.size}`);
+          }
+          let body: Buffer | undefined;
+          if (req.method !== 'HEAD') {
+            // Reuse just the last verified range source. Every request still
+            // resolves the current record, archival state and variant digest.
+            const prior = this.characterRange;
+            if (status === 206 && prior?.hash === media.hash && prior.bytes.length === media.size) {
+              body = prior.bytes;
+            } else {
+              const verified = animation.readMedia(match[1], variant);
+              body = verified.bytes;
+              if (status === 206) this.characterRange = verified;
+            }
           }
           res.setHeader('Content-Length', Math.max(0, end - start + 1));
           res.writeHead(status);
-          res.end(req.method === 'HEAD' ? undefined : media.bytes.subarray(start, end + 1));
+          res.end(body?.subarray(start, end + 1));
           return;
         }
         if (url.pathname.startsWith('/api/v1/character-assets/') && req.method === 'GET') {
@@ -1824,6 +1847,7 @@ export class WorkbenchServer {
     return { endpoint: this.endpoint, launch_url: this.issueLaunchLink() };
   }
   async close() {
+    await this.backend.mobile?.close();
     this.activationGate?.stop();
     this.session = '';
     for (const stream of this.muxStreams.values()) stream.close();

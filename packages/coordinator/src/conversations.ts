@@ -34,6 +34,7 @@ import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { ConversationBranches } from './conversation-branches.ts';
 import { ConversationForks, forkTitle, type MaterializedFork } from './conversation-forks.ts';
 import type { ConversationBranch } from './conversation-branches.ts';
+import type { SwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 import { ConversationInterjections, captureInterjectionDisplayAnchor, type InterjectionDisplayAnchor } from './conversation-interjections.ts';
 import { ConversationBackground } from './conversation-background.ts';
 import type { BackgroundContinuationState } from './conversation-background.ts';
@@ -60,7 +61,8 @@ type Create = z.infer<(typeof conversationProcedures)['conversations.create']>;
 type Send = z.infer<(typeof conversationProcedures)['conversations.send']>;
 type Update = z.infer<(typeof conversationProcedures)['conversations.update']>;
 const activeStates = new Set(['preparing', 'accepted', 'running', 'cancelling']);
-const LIVE_PROJECTION_FLUSH_MS = 250;
+// Keep the journal and live UI current. Only the redundant full-text checkpoint is paced.
+const LIVE_PROJECTION_FLUSH_MS = 1000;
 const LIVE_CONVERSATION_TOUCH_MS = 1000;
 const TERMINAL_SESSION_EVENTS = new Set([
   'session.succeeded',
@@ -82,6 +84,7 @@ interface LiveProjectionEntry {
   flushTimer: ReturnType<typeof setTimeout> | null;
 }
 const resumable = new Set(['succeeded', 'failed', 'cancelled']);
+const settledTurnStates = new Set(['succeeded', 'completed', 'failed', 'cancelled']);
 const parse = <T>(value: SQLOutputValue | undefined, fallback: T): T =>
   value ? JSON.parse(String(value)) : fallback;
 export interface ConversationSwarmActivity {
@@ -93,6 +96,7 @@ export interface ConversationSwarmActivity {
 /** Collaborator Calls (sidecar conversations) currently running for a host conversation. */
 export interface ConversationCallActivity {
   working_calls: number;
+  waiting_calls?: number;
 }
 export interface Conversation {
   id: string;
@@ -128,6 +132,8 @@ export interface Conversation {
   archived_at: string | null;
   deleted: boolean;
   deleted_at: string | null;
+  /** Sidebar pin. UI metadata like read state: it never bumps the revision. */
+  pinned_at?: string | null;
   approval_resume_error: { code: string; message: string } | null;
   background_resume_state: BackgroundContinuationState | null;
   usage_limit_continue_state: ConversationUsageLimitContinueState | null;
@@ -198,7 +204,7 @@ export interface ConversationPorts {
     extension_ids?: string[];
     disabled_extension_ids: string[];
     expected_extensions_hash?: string;
-  }) => void;
+  }) => void | Promise<void>;
   issueGrant: (input: Record<string, unknown>) => Promise<{ id: string }>;
   abandonGrant: (host: Host, grantId: string, sessionId: string) => Promise<void>;
   launch: (input: Record<string, unknown>, host: Host, requestThreadTitle?: boolean) => Session;
@@ -249,7 +255,7 @@ export class Conversations {
   peekCachedQuotaSync?: (profileId: string) => CachedQuotaReading | null;
   peekCachedQuota?: (profile: AgentProfileRecord | null) => Promise<CachedQuotaReading | null>;
   verifyQuotaAfterReset?: (profile: AgentProfileRecord | null, resetsAtMs: number) => Promise<QuotaResetVerification>;
-  readonly pending = new Map<string, { cancelled: boolean; project_id: string }>();
+  readonly pending = new Map<string, { cancelled: boolean; project_id: string; turn_id?: string }>();
   private readonly nativeTitleInFlight = new Set<string>();
   private readonly nativeTitleRetries = new Map<string, {
     sessionId: string; nativeId: string; revision: number; attempts: number; retry: boolean;
@@ -266,7 +272,7 @@ export class Conversations {
       attachments: Array<{ artifact_id: string }>;
     },
     queueId: string,
-  ) => Promise<boolean>;
+  ) => Promise<boolean | SwarmMainChatDelivery>;
   private approvalReconciliation?: Promise<void>;
   private branchMutations = new Set<string>();
   private backgroundSubmissions = new Set<string>();
@@ -341,6 +347,10 @@ export class Conversations {
       CREATE TABLE IF NOT EXISTS conversation_reads(
         conversation_id TEXT PRIMARY KEY,
         read_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conversation_pins(
+        conversation_id TEXT PRIMARY KEY,
+        pinned_at TEXT NOT NULL
       );`);
     ensureSqliteMigrationsTable(db);
     const hasMigration = (version: number) =>
@@ -442,25 +452,16 @@ export class Conversations {
           text: string;
           attachments?: Array<{ artifact_id: string }>;
         };
-        if (
-          this.routeInterjectionSend &&
-          (await this.routeInterjectionSend(
-            {
-              conversation_id: req.conversation_id,
-              id: req.id,
-              text: req.text,
-              attachments: req.attachments ?? [],
-            },
-            queueId,
-          ))
-        ) {
-          return;
-        }
+        const routed = await this.routeInterjectionSend?.(
+          { conversation_id: req.conversation_id, id: req.id, text: req.text, attachments: req.attachments ?? [] },
+          queueId,
+        );
+        if (routed) return routed === true ? undefined : routed;
         return this.send(input, queueId);
       },
       allowed: (id) => !this.branchMutations.has(id) && (this.canAcceptInput?.(id) ?? true),
       ensureBranch: (id) => this.branchStore.ensure(id),
-      pathIds: (id) => this.pathRows(id).map((row) => String(row.id)),
+      pathIds: (id) => this.pathRows(id, true).map((row) => String(row.id)),
       accepted: (sessionId, id, nativeId) => this.anchorInterjection(sessionId, id, nativeId),
       displayAnchor: (sessionId) => this.captureDisplayAnchor(sessionId),
       interrupt: (conversationId, sessionId) =>
@@ -471,13 +472,31 @@ export class Conversations {
     this.background = new ConversationBackground(db, {
       get: (id) => this.get(id),
       session: (id) => this.session(id),
-      path: (id) => this.pathRows(id),
+      latest: (id) => this.latestPathTurn(id),
+      path: (id) =>
+        this.selectPathRows(
+          id,
+          'SELECT t.id,t.sequence,t.grant_id,t.context_reset,t.kind,t.status FROM conversation_turns t',
+        ),
+      hasNativeContext: (id) => {
+        const context = this.latestNativeContext(id);
+        return Boolean(
+          context?.native_session_id &&
+            typeof this.db
+              .prepare('SELECT runtime_directory FROM agent_sessions WHERE id=?')
+              .get(context.id)?.runtime_directory === 'string',
+        );
+      },
       host: (project) => this.ports.host(project),
       send: async (input) => {
         const id = String((input as { id: string }).id);
         this.backgroundSubmissions.add(id);
         try {
-          return await this.send(input, undefined, 'system');
+          return await this.send(input, undefined, 'system', () => {
+            if (!this.background.isTargetActive(id)) {
+              fail('CANCELLED', 'Background command continuation was cancelled.');
+            }
+          });
         } finally {
           this.backgroundSubmissions.delete(id);
         }
@@ -554,9 +573,9 @@ export class Conversations {
     if (!row) fail('NOT_FOUND', 'Conversation not found.');
     return row;
   }
-  private session(id: string): Session | null {
+  private session(id: string, options?: { extensionView?: 'full' | 'changes' }): Session | null {
     return this.db.prepare('SELECT 1 FROM agent_sessions WHERE id=?').get(id)
-      ? this.sessions.get(id)
+      ? this.sessions.get(id, options)
       : null;
   }
   private profile(row: Row): ConversationAgentProfile | null {
@@ -593,18 +612,35 @@ export class Conversations {
       )
     );
   }
-  private pathRows(id: string, summary = false): Row[] {
-    if (!summary && this.liveProjections.size > 0) {
-      for (const [sessionId, entry] of this.liveProjections) {
-        if (entry.conversationId === id && entry.dirty) this.flushLiveProjection(sessionId);
-      }
+  private latestPathTurn(id: string): Row | undefined {
+    if (!this.branchStore.currentId(id))
+      return this.db.prepare(
+        'SELECT id,sequence,grant_id FROM conversation_turns WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1',
+      ).get(id);
+    const last = this.branchStore.ids(id).at(-1);
+    return last ? this.db.prepare(
+      'SELECT id,sequence,grant_id FROM conversation_turns WHERE conversation_id=? AND id=?',
+    ).get(id, last) : undefined;
+  }
+  /** Query results are fresh objects. Overlay the uncheckpointed suffix without writing on reads. */
+  private withLiveOutput(row: Row): Row {
+    const pending = this.liveProjections.get(String(row.id));
+    if (pending?.dirty && pending.projection) {
+      row.assistant_text = pending.projection.text;
+      row.output_truncated = Number(pending.projection.truncated);
+      row.projection_json = JSON.stringify(pending.projection);
     }
+    return row;
+  }
+  private pathRows(id: string, summary = false): Row[] {
     const select = summary
       ? `SELECT t.id,t.conversation_id,t.sequence,t.status,t.context_reset,t.created_at,t.updated_at,t.dsh_control_state_json,
           s.id AS session_id,s.status AS session_status,s.updated_at AS session_updated_at
         FROM conversation_turns t LEFT JOIN agent_sessions s ON s.id=t.id`
       : 'SELECT t.* FROM conversation_turns t';
-    return this.selectPathRows(id, select);
+    const rows = this.selectPathRows(id, select);
+    if (!summary && this.liveProjections.size) for (const row of rows) this.withLiveOutput(row);
+    return rows;
   }
   private selectPathRows(id: string, select: string): Row[] {
     const current = this.branchStore.currentId(id);
@@ -756,7 +792,7 @@ export class Conversations {
     }
     return swarmActivityByConvId;
   }
-  /** Running collaborator Calls per host conversation, so the sidebar can show them as working. */
+  /** Running collaborator Calls per host conversation, so the sidebar can show them as working or waiting. */
   private loadCallActivity(ids: string[]): Map<string, ConversationCallActivity> {
     const callActivityByConvId = new Map<string, ConversationCallActivity>();
     if (!ids.length) return callActivityByConvId;
@@ -765,17 +801,23 @@ export class Conversations {
         const placeholders = chunk.map(() => '?').join(',');
         for (const row of this.db
           .prepare(
-            `SELECT r.host_conversation_id, COUNT(*) AS working_calls
+            `SELECT r.host_conversation_id, r.sidecar_turn_id
              FROM conversation_call_runs r
              JOIN conversation_turns t ON t.id = r.sidecar_turn_id
              LEFT JOIN agent_sessions s ON s.id = r.sidecar_turn_id
              WHERE r.host_conversation_id IN (${placeholders})
-               AND COALESCE(s.status, t.status) IN ('accepted', 'preparing', 'running', 'cancelling')
-             GROUP BY r.host_conversation_id`,
+               AND COALESCE(s.status, t.status) IN ('accepted', 'preparing', 'running', 'cancelling')`,
           )
           .all(...chunk)) {
-          const working = Number(row.working_calls ?? 0);
-          if (working > 0) callActivityByConvId.set(String(row.host_conversation_id), { working_calls: working });
+          const hostId = String(row.host_conversation_id);
+          const turnId = String(row.sidecar_turn_id);
+          const entry = callActivityByConvId.get(hostId) ?? { working_calls: 0, waiting_calls: 0 };
+          entry.working_calls += 1;
+          const live = this.sessions.live.get(turnId);
+          if (live?.waiting_for_input || live?.waiting_for_approval) {
+            entry.waiting_calls = (entry.waiting_calls ?? 0) + 1;
+          }
+          callActivityByConvId.set(hostId, entry);
         }
       });
     } catch {
@@ -799,6 +841,7 @@ export class Conversations {
     >();
     const branchCountById = new Map<string, number>();
     const readAtById = new Map<string, string>();
+    const pinnedAtById = new Map<string, string>();
     const unknownInterjectionsByConv = new Map<string, Row[]>();
     const approvalErrorById = new Map<string, SQLOutputValue>();
     const backgroundIds = new Set<string>();
@@ -828,6 +871,11 @@ export class Conversations {
         .prepare(`SELECT conversation_id,read_at FROM conversation_reads WHERE conversation_id IN (${placeholders})`)
         .all(...chunk)) {
         if (row.read_at != null) readAtById.set(String(row.conversation_id), String(row.read_at));
+      }
+      for (const row of this.db
+        .prepare(`SELECT conversation_id,pinned_at FROM conversation_pins WHERE conversation_id IN (${placeholders})`)
+        .all(...chunk)) {
+        pinnedAtById.set(String(row.conversation_id), String(row.pinned_at));
       }
       for (const row of this.db
         .prepare(`SELECT conversation_id,target_session_id,delivered_session_id FROM conversation_interjections WHERE conversation_id IN (${placeholders}) AND status='unknown'`)
@@ -864,20 +912,13 @@ export class Conversations {
     const now = new Date().toISOString();
     return rows.map((row) => {
       const id = String(row.id);
-      const settings: ConversationSettings = row.settings_json
-        ? JSON.parse(String(row.settings_json))
-        : conversationSettingsSchema.parse({});
       const profileId = String(row.agent_profile_id);
       let profile = profileCache.get(profileId);
       if (profile === undefined) {
         profile = this.profile(row);
         profileCache.set(profileId, profile);
       }
-      if (!settings.native_controls && settings.authorization.permission_mode && profile)
-        settings.native_controls = defaultNativeControls(
-          profile.provider,
-          settings.authorization.permission_mode,
-        );
+      const settings = this.conversationSettings(row, profile);
       const fork = forksById.get(id) ?? null;
       const forked = !!fork;
       const path = pathsByConv.get(id) ?? [];
@@ -982,6 +1023,7 @@ export class Conversations {
         archived_at: row.archived_at ? String(row.archived_at) : null,
         deleted: !!row.deleted_at,
         deleted_at: row.deleted_at ? String(row.deleted_at) : null,
+        pinned_at: pinnedAtById.get(id) ?? null,
         approval_resume_error: parse(approvalErrorById.get(id), null),
         swarm_activity: swarmActivityByConvId.get(id) ?? null,
         call_activity: callActivityByConvId.get(id) ?? null,
@@ -1129,8 +1171,13 @@ export class Conversations {
 
   private contextRecovery(id: string): { available: boolean; reason?: string } {
     const rows = this.recoveryPath(id);
+    // Use branch order, including Swarm follow-up reports. Older unknown effects
+    // still participate in the separate send and recovery safety checks.
+    const settled = rows.findLast(row => !activeStates.has(String(row.session_status ?? row.status)));
     if (this.interjections.hasUncertain(id, rows.map(row => String(row.id))))
       return { available: false, reason: 'uncertain_input' };
+    if ((settled?.session_status ?? settled?.status) === 'succeeded')
+      return { available: false, reason: 'later_turn_succeeded' };
     const unknown = rows.filter(row => row.session_status === 'unknown' || (!row.session_id && row.status === 'unknown'));
     if (!unknown.length) return { available: false, reason: 'native_context_unavailable' };
     for (const row of unknown) {
@@ -1204,18 +1251,23 @@ export class Conversations {
     }
   }
 
-  get(id: string): Conversation {
-    const row = this.row(id);
+  private conversationSettings(row: Row, profile: ConversationAgentProfile | null) {
     const settings = parse<ConversationSettings>(
       row.settings_json,
       conversationSettingsSchema.parse({}),
     );
-    const profile = this.profile(row);
     if (!settings.native_controls && settings.authorization.permission_mode && profile)
       settings.native_controls = defaultNativeControls(
         profile.provider,
         settings.authorization.permission_mode,
       );
+    return settings;
+  }
+
+  get(id: string): Conversation {
+    const row = this.row(id);
+    const profile = this.profile(row);
+    const settings = this.conversationSettings(row, profile);
     const fork = this.forks.get(id), forked = !!fork;
     const path = this.pathRows(id, true),
       last = path.at(-1);
@@ -1317,6 +1369,7 @@ export class Conversations {
       archived_at: row.archived_at ? String(row.archived_at) : null,
       deleted: !!row.deleted_at,
       deleted_at: row.deleted_at ? String(row.deleted_at) : null,
+      pinned_at: this.pinnedAt(id),
       approval_resume_error: parse(
         this.db
           .prepare(
@@ -1340,6 +1393,45 @@ export class Conversations {
       )
       .run(conversation_id, read_at);
     return { read_at };
+  }
+  private pinnedAt(id: string): string | null {
+    const value = this.db.prepare('SELECT pinned_at FROM conversation_pins WHERE conversation_id=?').get(id)?.pinned_at;
+    return value == null ? null : String(value);
+  }
+  /** Pin is sidebar metadata, like read state: no revision bump, allowed while a turn runs. */
+  pin(input: unknown): { conversation_id: string; pinned_at: string | null } {
+    try {
+      const { conversation_id, pinned } = conversationProcedures['conversations.pin'].parse(input);
+      const row = this.row(conversation_id);
+      if (row.sidecar_of) fail('NOT_FOUND', 'Conversation not found.');
+      if (!pinned) {
+        this.db.prepare('DELETE FROM conversation_pins WHERE conversation_id=?').run(conversation_id);
+        return { conversation_id, pinned_at: null };
+      }
+      this.assertWritable(row);
+      const existing = this.pinnedAt(conversation_id);
+      if (existing) return { conversation_id, pinned_at: existing };
+      const pinned_at = new Date().toISOString();
+      this.db.prepare('INSERT INTO conversation_pins(conversation_id,pinned_at) VALUES(?,?)').run(conversation_id, pinned_at);
+      return { conversation_id, pinned_at };
+    } catch (error) {
+      markRequestRejected(error);
+      throw error;
+    }
+  }
+  /** Every live pinned conversation, independent of list pagination. Newest pin first. */
+  listPinned(input: unknown): Conversation[] {
+    const { project_id } = conversationProcedures['conversations.list_pinned'].parse(input);
+    if (project_id) this.ports.assertProject(project_id);
+    const rows = this.db
+      .prepare(
+        `SELECT c.* FROM conversation_pins p JOIN conversations c ON c.id=p.conversation_id
+         WHERE c.deleted_at IS NULL AND c.archived_at IS NULL AND c.sidecar_of IS NULL` +
+          (project_id ? ' AND c.project_id=?' : '') +
+          ' ORDER BY p.pinned_at DESC,c.id DESC LIMIT 200',
+      )
+      .all(...(project_id ? [project_id] : []));
+    return this.hydrateMany(rows);
   }
   private swarmMemberSessionsForConversation(conversationId: string): Array<{
     session_id: string;
@@ -1872,16 +1964,16 @@ export class Conversations {
   }
   /** Where a running reply currently ends; inputs and collaborator calls sent now are shown there. */
   captureDisplayAnchor(sessionId: string): InterjectionDisplayAnchor | undefined {
-    this.flushLiveProjection(sessionId);
-    const row = this.db.prepare('SELECT assistant_text,output_truncated FROM conversation_turns WHERE id=?').get(sessionId);
+    const row = this.db.prepare('SELECT id,assistant_text,output_truncated FROM conversation_turns WHERE id=?').get(sessionId);
     if (!row) return;
+    this.withLiveOutput(row);
     const output = this.assistantOutputs.read(sessionId, this.sessions.get(sessionId).status,
       String(row.assistant_text), !!row.output_truncated);
     const sequence = this.db.prepare('SELECT MAX(seq) AS seq FROM session_events WHERE session_id=?').get(sessionId)?.seq;
     return captureInterjectionDisplayAnchor(sessionId, output, typeof sequence === 'number' ? sequence : null);
   }
   activePathLastTurnId(conversationId: string): string | null {
-    const last = this.pathRows(conversationId, true).at(-1);
+    const last = this.latestPathTurn(conversationId);
     return last ? String(last.id) : null;
   }
   /**
@@ -1889,6 +1981,7 @@ export class Conversations {
    * replies stream live and persist in conversation history without a DB migration.
    */
   attachSwarmCoordinatorTurn(input: {
+    interjectionIds?: readonly string[];
     conversationId: string;
     sessionId: string;
     grantId: string;
@@ -1947,14 +2040,17 @@ export class Conversations {
       };
       const checkoutId = row.checkout_id ? String(row.checkout_id) : 'primary';
       const checkoutGeneration = Number(row.checkout_generation ?? 1);
+      // Steering compares the host preference snapshot returned by get(), not the
+      // coordinator's (possibly narrower) execution grant. Do not rewrite either.
+      const settingsSnapshot = this.conversationSettings(row, this.profile(row));
       this.branchStore.ensure(input.conversationId);
       this.db
         .prepare(
           `INSERT INTO conversation_turns(
              id,conversation_id,key,request_hash,text,status,grant_id,
              parent_session_id,context_reset,created_at,updated_at,
-             attachments_json,context_json,kind,checkout_id,checkout_generation
-           ) VALUES(?,?,?,?,?,'running',?,?,0,?,?,?,?,'message',?,?)`,
+             attachments_json,context_json,settings_json,kind,checkout_id,checkout_generation
+           ) VALUES(?,?,?,?,?,'running',?,?,0,?,?,?,?,?,'message',?,?)`,
         )
         .run(
           input.sessionId,
@@ -1968,10 +2064,14 @@ export class Conversations {
           now,
           JSON.stringify(attachments),
           JSON.stringify(contextPayload),
+          JSON.stringify(settingsSnapshot),
           checkoutId,
           checkoutGeneration,
         );
       this.branchStore.append(input.conversationId, input.sessionId);
+      if (input.interjectionIds?.length) {
+        this.interjections.bindSwarmTurn(input.conversationId, input.interjectionIds, input.sessionId);
+      }
       const rawHint = (input.titleHint ?? input.userText)
         .trim()
         .replace(/^\/swarm\s+/i, '')
@@ -2081,21 +2181,45 @@ export class Conversations {
       };
     });
   }
+  private contextArtifactIds(history: Row[], authorized: string[], attachments: Array<{ artifact_id: string }> = []) {
+    const ids = new Set(authorized);
+    const collect = (row: Row) => {
+      for (const item of parse<ConversationTurn['attachments']>(row.attachments_json, [])) {
+        if (item.artifact_id) ids.add(item.artifact_id);
+      }
+    };
+    // Forks retain their ancestors' actual turns, not copies owned by the child chat.
+    const owners = new Map<string, string>();
+    const reset = history.findLastIndex(row => !!row.context_reset);
+    for (const turn of history.slice(Math.max(0, reset))) {
+      collect(turn);
+      owners.set(String(turn.id), String(turn.conversation_id));
+    }
+    if (owners.size) {
+      const rows = this.db.prepare(`SELECT conversation_id, delivered_session_id, attachments_json
+        FROM conversation_interjections WHERE conversation_id IN (SELECT value FROM json_each(?))
+        AND status='accepted' AND delivery IN ('current_turn','native_queue') AND attachments_json <> '[]'
+        ORDER BY sequence`).iterate(JSON.stringify([...new Set(owners.values())]));
+      for (const row of rows) {
+        if (owners.get(String(row.delivered_session_id)) === row.conversation_id) collect(row);
+      }
+    }
+    for (const item of attachments) ids.add(item.artifact_id);
+    if (ids.size > 10000)
+      fail(
+        'ATTACHMENT_CONTEXT_LIMIT',
+        'This context already contains 10000 attachments. Start a new context to attach more files.',
+      );
+    return [...ids];
+  }
   listActiveContextArtifactIds(conversationId: string): string[] {
     try {
       const conv = this.get(conversationId);
-      const ids = new Set<string>(conv.settings.authorization.artifact_ids);
-      const history = this.pathRows(conversationId);
-      const reset = history.findLastIndex((row) => !!row.context_reset);
-      for (const turn of history.slice(Math.max(0, reset))) {
-        for (const item of parse<Array<{ artifact_id?: string }>>(turn.attachments_json, [])) {
-          if (typeof item?.artifact_id === 'string' && item.artifact_id.length > 0) {
-            ids.add(item.artifact_id);
-          }
-        }
-      }
-      return [...ids];
-    } catch {
+      const history = this.selectPathRows(conversationId,
+        'SELECT t.id,t.conversation_id,t.context_reset,t.attachments_json FROM conversation_turns t');
+      return this.contextArtifactIds(history, conv.settings.authorization.artifact_ids);
+    } catch (error) {
+      if (publicError(error).code === 'ATTACHMENT_CONTEXT_LIMIT') throw error;
       return [];
     }
   }
@@ -2530,6 +2654,15 @@ export class Conversations {
         .get(id)
     )
       fail('CONVERSATION_BUSY', '审批后的续聊仍在准备中，请稍后再删除。');
+    if (
+      operationCheck === 'compact' &&
+      this.db
+        .prepare(
+          "SELECT 1 FROM conversation_background_continuations WHERE conversation_id=? AND state IN ('waiting','preparing') LIMIT 1",
+        )
+        .get(id)
+    )
+      fail('CONVERSATION_BUSY', '后台命令续接尚未完成，请等待完成后再压缩会话。');
     // Editing a stopped conversation creates a new message/version; it does
     // not execute, approve, reconcile or roll back any historical operation.
     // Old tool records must not turn that history action into a permanent lock.
@@ -2813,21 +2946,36 @@ export class Conversations {
       .get(id);
     return row ? format(row) : undefined;
   }
-  getTurn(id: string): ConversationTurn {
-    this.flushLiveProjection(id);
+  getTurn(id: string, options: { extensionView?: 'full' | 'changes' } = {}): ConversationTurn {
     const row = (this.selectTurnStmt ??= this.db.prepare(
       'SELECT * FROM conversation_turns WHERE id=?',
     )).get(id);
     if (!row) fail('NOT_FOUND', 'Conversation turn not found.');
-    const session = this.session(id);
+    this.withLiveOutput(row);
+    const savedError=parse<{code:string;message:string;usage_limit?:UsageLimitFailureMeta}|null>(row.error_json,null);
+    const wantsChangesOnly =
+      options.extensionView === 'changes' &&
+      !this.sessions.live.has(id) &&
+      savedError?.code !== 'EXTENSION_REVOKED';
+    let session = this.session(id, wantsChangesOnly ? { extensionView: 'changes' } : undefined);
     const approval = this.db
       .prepare(
         'SELECT source_session_id FROM conversation_approval_continuations WHERE target_turn_id=?',
       )
       .get(id);
-    const savedError=parse<{code:string;message:string;usage_limit?:UsageLimitFailureMeta}|null>(row.error_json,null);
-    const error=['failed','cancelled'].includes(session?.status??String(row.status)) && (!savedError || savedError.code==='SESSION_FAILED')
-      ? this.sessions.claudeFailureReason?.(id)??this.sessions.codexFailureReason?.(id)??savedError : savedError;
+    const status = session?.status ?? String(row.status);
+    const error = ['failed', 'cancelled'].includes(status) && (!savedError || savedError.code === 'SESSION_FAILED')
+      ? (status === 'cancelled' && session?.result?.stop_reason === 'cancelled'
+          ? this.sessions.extensions?.historicalStopReason(id, session.created_at, session.updated_at)
+          : undefined) ?? this.sessions.claudeFailureReason?.(id) ?? this.sessions.codexFailureReason?.(id) ?? savedError
+      : savedError;
+    if (
+      wantsChangesOnly &&
+      session?.extensions &&
+      (!settledTurnStates.has(status) || (status === 'cancelled' && error?.code === 'EXTENSION_REVOKED'))
+    ) {
+      session = this.session(id, { extensionView: 'full' });
+    }
     const parsedContext = (() => {
       try {
         const parsed = parse<unknown>(row.context_json, null);
@@ -2989,7 +3137,15 @@ export class Conversations {
     return attachChanges(
       path
         .slice(Math.max(0, cursor - limit), cursor)
-        .map((row) => this.getTurn(String(row.id))),
+        .map((row) => {
+          const turnId = String(row.id);
+          const effectiveStatus = String(row.session_status ?? row.status);
+          const extensionView =
+            !this.sessions.live.has(turnId) && settledTurnStates.has(effectiveStatus)
+              ? 'changes'
+              : 'full';
+          return this.getTurn(turnId, { extensionView });
+        }),
       path,
     );
   }
@@ -3708,6 +3864,16 @@ export class Conversations {
       throw error;
     }
   }
+  async cancelBackgroundTarget(conversationId: string, targetTurnId: string): Promise<void> {
+    const pending = this.pending.get(conversationId);
+    if (pending && pending.turn_id === targetTurnId) pending.cancelled = true;
+    if (
+      this.sessions.live.has(targetTurnId) ||
+      this.sessions.hasPendingDurableTurn?.(targetTurnId)
+    ) {
+      await this.sessions.cancel(targetTurnId, 'session_cancelled', { nativeInterrupt: true });
+    }
+  }
   async send(
     input: unknown,
     queueInputId?: string,
@@ -3717,6 +3883,7 @@ export class Conversations {
     let recorded = false;
     try {
       const id = input && typeof input === 'object' && 'id' in input ? String(input.id) : '';
+      if (queueInputId && id) this.interjections.reserveTurn(queueInputId, id);
       if (id && this.background.turn(id).background_resume && !this.backgroundSubmissions.has(id))
         fail(
           'SYSTEM_CONTINUATION_MANAGED',
@@ -4033,7 +4200,7 @@ export class Conversations {
       await this.ports.nativePlanSupported?.(profile) === true;
     // Check before recording the turn, so an unusable extension set is a plain rejection
     // rather than a failed message. The launch resolves the same assignment again.
-    this.ports.checkExtensions?.({
+    await this.ports.checkExtensions?.({
       project_id: conversation.project_id,
       session_id: args.id,
       provider: profile.provider,
@@ -4053,23 +4220,14 @@ export class Conversations {
       ? controlState.native_controls ?? settings.native_controls : settings.native_controls;
     const controlRequested = controlIntent ? {mode:settings.work_mode ?? 'default',
       ...(settings.native_controls ? {native_controls:settings.native_controls} : {})} : undefined;
-    const contextArtifactIds = new Set(settings.authorization.artifact_ids);
-    if (!args.new_context) {
-      const allowed = plan ? new Set(plan.prefix) : null;
-      const history = allowed ? sendPath.filter((row) => allowed.has(String(row.id))) : sendPath;
-      const reset = history.findLastIndex((row) => !!row.context_reset);
-      for (const turn of history.slice(Math.max(0, reset)))
-        for (const item of parse<ConversationTurn['attachments']>(turn.attachments_json, []))
-          contextArtifactIds.add(item.artifact_id);
-    }
-    for (const item of args.attachments) contextArtifactIds.add(item.artifact_id);
-    if (contextArtifactIds.size > 10000)
-      fail(
-        'ATTACHMENT_CONTEXT_LIMIT',
-        'This context already contains 10000 attachments. Start a new context to attach more files.',
-      );
+    const allowed = plan ? new Set(plan.prefix) : null;
+    const contextArtifactIds = this.contextArtifactIds(
+      allowed ? sendPath.filter(row => allowed.has(String(row.id))) : sendPath,
+      settings.authorization.artifact_ids,
+      args.attachments,
+    );
     const now = new Date().toISOString(),
-      pending = { cancelled: false, project_id: conversation.project_id };
+      pending = { cancelled: false, project_id: conversation.project_id, turn_id: args.id };
     let launchPrompt: string | null = null;
     // Native history recovery and plan checks can yield before pending is set.
     assertCurrent?.();
@@ -4170,18 +4328,21 @@ export class Conversations {
       throw error;
     }
     onRecorded();
-    this.background.cancel(
-      conversation.id,
-      args.new_context ? 'context_reset' : 'new_message',
-      args.id,
-    );
+    if (args.new_context) {
+      this.background.cancel(conversation.id, 'context_reset', args.id);
+    }
     this.cancelNativeTitleRetry(conversation.id);
     this.pending.set(conversation.id, pending);
     const previousGrants = new Set(host.config.grants.map((grant) => grant.id));
     let grantId: string | undefined;
     try {
       await this.ports.validate(profile);
-      if (pending.cancelled) fail('CANCELLED', 'The message was cancelled before execution.');
+      if (
+        pending.cancelled ||
+        (this.backgroundSubmissions.has(args.id) && !this.background.isTargetActive(args.id))
+      ) {
+        fail('CANCELLED', 'The message was cancelled before execution.');
+      }
       const scope = {
         ...settings.authorization,
         ...(profile.provider === 'claude' &&
@@ -4199,7 +4360,7 @@ export class Conversations {
         ...(control || settings.work_mode === 'plan' && !nativeDshPlan
           ? permissionAuthorization('read_only', [])
           : {}),
-        artifact_ids: [...contextArtifactIds],
+        artifact_ids: contextArtifactIds,
       };
       const convCheckoutId = conversation.checkout_id || 'primary';
       const convCheckoutGen = conversation.checkout_generation || 1;
@@ -4685,7 +4846,7 @@ export class Conversations {
           } catch {
             // DB may already be closed during shutdown.
           }
-        }, LIVE_PROJECTION_FLUSH_MS);
+        }, Math.max(0, LIVE_PROJECTION_FLUSH_MS - (nowMs - entry.lastFlushedAt)));
         entry.flushTimer.unref?.();
       }
       this.timings.observe(sessionId, kind, value, visibleText, now);
@@ -4720,7 +4881,7 @@ export class Conversations {
       this.db.prepare('UPDATE conversation_turns SET status=?,updated_at=? WHERE id=?')
         .run(status ?? String(row.status), now, sessionId);
     }
-    if (kind === 'session.failed') {
+    if (kind === 'session.failed' || (kind === 'session.cancelled' && value.stop_reason === 'permission_changed' && value.error)) {
       const failure =
         value.error && typeof value.error === 'object'
           ? value.error
@@ -4819,7 +4980,7 @@ export class Conversations {
     const provider = this.profile(row)?.provider;
     if (row.deleted_at || row.archived_at || row.title_source === 'manual' ||
         session?.status !== 'succeeded' || !session.native_session_id ||
-        this.pathRows(conversationId).at(-1)?.id !== sessionId || (provider !== 'claude' && provider !== 'codex' && provider !== 'minimax' && provider !== 'zcode' && provider !== 'grok')) return;
+        this.pathRows(conversationId).at(-1)?.id !== sessionId || (provider !== 'claude' && provider !== 'codex' && provider !== 'minimax' && provider !== 'zcode' && provider !== 'grok' && provider !== 'pi')) return;
     const job = { sessionId, nativeId: session.native_session_id, revision: Number(row.revision),
       attempts: 0, retry: row.title_source !== 'native' };
     // Keep the exhausted decision until a new turn, so duplicate completion
@@ -4865,7 +5026,7 @@ export class Conversations {
     const session = this.session(sessionId);
     if (session?.status !== 'succeeded' || !session.native_session_id) return;
     const profile = this.profile(row);
-    if (!profile || profile.archived_at || (profile.provider !== 'claude' && profile.provider !== 'codex' && profile.provider !== 'minimax' && profile.provider !== 'zcode' && profile.provider !== 'grok')) return;
+    if (!profile || profile.archived_at || (profile.provider !== 'claude' && profile.provider !== 'codex' && profile.provider !== 'minimax' && profile.provider !== 'zcode' && profile.provider !== 'grok' && profile.provider !== 'pi')) return;
     if (latest.native_title && latest.native_title_session_id === session.native_session_id) return true;
     this.nativeTitleInFlight.add(conversationId);
     const observation: {version: number; conversation_id: string; native_lookup: string; native_read_ms?: number;

@@ -15,7 +15,7 @@ import type { Backend } from '../packages/coordinator/src/backend.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { createFixture } from '../scripts/fixture.ts';
 import { findTerminalPreviewLinks } from '../packages/workbench/src/lib-terminal-links.ts';
-import { browserAddress } from '../packages/workbench/src/lib-browser-input.ts';
+import { browserAddress, browserSearchUrl, resolveBrowserAddress } from '../packages/workbench/src/lib-browser-input.ts';
 
 async function createTcpForward(targetPort: number) {
   const sockets = new Set<net.Socket>();
@@ -53,6 +53,53 @@ async function createTcpForward(targetPort: number) {
     },
   };
 }
+
+test('address bar searches plain terms on Bing, including from a local preview', () => {
+  const current = 'http://localhost:5173/app';
+  const url = 'https://www.bing.com/search?q=github';
+  assert.deepEqual(resolveBrowserAddress('  github  ', current), { url, search: true });
+  assert.deepEqual(resolveBrowserAddress(url, current), { url, search: false });
+  for (const query of [
+    'github issues', '中文搜索', 'Node.js 教程', 'C++ & Rust #1', 'C# 教程', 'github issues #1 @types/node',
+    'npm install @types/node', 'python @dataclass', 'css @media query', '@types/node', '@github',
+    'CI/CD', 'react/vue 对比', 'UI/UX 设计', 'github?', '为什么?', 'C#12', 'C#教程',
+    '404', '2026', '5173', '0x80070005', '2130706433',
+  ]) {
+    const result = new URL(browserAddress(query));
+    assert.equal(result.origin + result.pathname, 'https://www.bing.com/search');
+    assert.deepEqual([...result.searchParams], [['q', query]]);
+  }
+  assert.equal(browserSearchUrl('example.com'), 'https://www.bing.com/search?q=example.com');
+});
+
+test('address bar keeps URLs, host ports and relative navigation out of search', () => {
+  const current = 'https://example.com/docs';
+  for (const [value, url] of [
+    ['localhost', 'http://localhost/'],
+    ['devbox:8080/app', 'https://devbox:8080/app'],
+    ['192.168.1.5', 'https://192.168.1.5/'],
+    ['127.1', 'https://127.0.0.1/'],
+    ['https://2130706433', 'https://127.0.0.1/'],
+    ['http://0x7f000001', 'http://127.0.0.1/'],
+    ['https://intranet/a', 'https://intranet/a'],
+    ['localhost/a', 'http://localhost/a'],
+    ['//example.com/a b', 'https://example.com/a%20b'],
+    ['example.com/a b', 'https://example.com/a%20b'],
+    ['https://intranet', 'https://intranet/'],
+    ['/page', 'https://example.com/page'],
+    ['?tab=2', 'https://example.com/docs?tab=2'],
+    ['#part', 'https://example.com/docs#part'],
+  ]) assert.deepEqual(resolveBrowserAddress(value, current), { url, search: false });
+});
+
+test('invalid addresses, credentials and unsupported schemes never fall back to search', () => {
+  for (const value of [
+    '', '/page', 'https://bad host/', 'localhost:99999', 'example.com:bad',
+    'user:two words@example.com', 'user@example.com', 'user @example.com', 'user @localhost/path', '//user@example.com', 'https://user@example.com/a b',
+    'javascript:alert(1 + 1)', 'java\tscript:alert(1)', 'data:text/plain,hello world', 'file:///C:/local',
+  ]) assert.throws(() => browserAddress(value), value);
+  assert.throws(() => browserAddress('a'.repeat(2000)));
+});
 
 test('B1 helpers: terminal link recognition supports localhost/127.0.0.1/0.0.0.0/[::1]/[::], strips punctuation, rejects lookalikes, and matches address bar', () => {
   const line =

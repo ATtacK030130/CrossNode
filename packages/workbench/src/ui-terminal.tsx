@@ -219,7 +219,7 @@ function TerminalSurface({base,terminal,active,onState,onSelection,onPreview,onR
 
 export type TerminalFocusRequest = { node_id?: string; terminal_id?: string; nonce: number };
 
-export function TerminalPane({base,active,focusRequest,onPreview}:{base:Scope;active:boolean;focusRequest?:TerminalFocusRequest;onPreview?:(browser:Data<'task_browsers.open'>)=>void}){
+export function TerminalPane({base,active,focusRequest,onPreview,nativeView}:{base:Scope;active:boolean;nativeView?:boolean;focusRequest?:TerminalFocusRequest;onPreview?:(browser:Data<'task_browsers.open'>)=>void}){
   useLocale();
   const pane=useRef<HTMLElement>(null);
   const key=`crossnode.terminals.v1.${base.project_id}.${base.target.kind}.${base.target.id}`;
@@ -301,7 +301,7 @@ export function TerminalPane({base,active,focusRequest,onPreview}:{base:Scope;ac
   };
   const preview=async(url:string)=>{
     if(!current)return;
-    try{const tab=await mutate('terminals.preview',{...base,terminal_id:current.id,id:newId('terminal-browser'),url},tr('预览终端服务','Preview terminal service'),{project_id:base.project_id});onPreview?.(tab);}
+    try{const tab=await mutate('terminals.preview',{...base,terminal_id:current.id,id:newId('terminal-browser'),url,...(nativeView?{native_view:true}:{})},tr('预览终端服务','Preview terminal service'),{project_id:base.project_id});onPreview?.(tab);}
     catch(failure){if(alive.current)setError(toApiError(failure));}
   };
   const attachSelection=async()=>{

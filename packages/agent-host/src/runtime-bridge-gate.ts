@@ -43,6 +43,7 @@ const planningTools = new Set<string>([
   'commands_status','commands_output','browser_snapshot','browser_tabs','browser_screenshot',
   'artifacts_read','extensions_list','skills_read','skills_install_status','team_status','team_job_evidence',
   'images_read','video_frames','documents_read','history_search','history_read','memory_list','memory_read',
+  'agent_user_input','agent_user_input_cancel','agent_native_approval',
 ]);
 
 /** A reusable MCP transport has authority only while one explicitly admitted turn owns it. */

@@ -6,6 +6,8 @@
 
 SDK `Options`、运行中 `Query` 方法和类型声明见 SDK 档案；Shell 命令、参数、交互斜杠命令和快捷键见 CLI 档案。这里的原生工具是模型可调用工具，不等于宿主可以直接调用的 RPC。
 
+2026-12-16 适配注记（不改变下方官方快照）：只读 Claude 启动时，已绑定用户设置中的 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 与可选的 `ANTHROPIC_BASE_URL`、模型别名一起使用，不与显式环境中的其他认证或服务地址拼接。参见[主档案](../CLAUDE_NATIVE_INTERFACES.md)。
+
 ## 设计前的接口选择
 
 | 需求 | 优先查阅 | 不能混同 |

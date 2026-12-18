@@ -6,25 +6,44 @@ export interface BrowserImageGeometry {
   viewport_height: number;
 }
 
-/** Address bars accept domains and same-page relative locations, never executable URL schemes. */
+export function browserSearchUrl(query: string): string {
+  return `https://www.bing.com/search?${new URLSearchParams({ q: query.trim() })}`;
+}
+
 export function browserAddress(value: string, currentUrl?: string): string {
+  return resolveBrowserAddress(value, currentUrl).url;
+}
+
+export function resolveBrowserAddress(value: string, currentUrl?: string): { url: string; search: boolean } {
   const text = value.trim();
   if (!text) throw new Error(tr("请输入网址", "Enter a URL"));
   const relative = /^[/?#]/.test(text) && !text.startsWith('//');
   if (relative && !currentUrl) throw new Error(tr("请输入完整网址", "Enter a complete URL"));
+  // Decide before parsing: an invalid address (especially one with credentials) is never a search fallback.
+  const authority = text.split(/[/?#\\]/, 1)[0].replace(/[\t\r\n]/g, '');
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(authority);
+  const address = text.startsWith('//') ? text.slice(2) : text;
+  const local = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::\])(?::\d+)?(?:[/?#]|$)/i.test(address);
+  // @scope/package and words followed by @mentions are queries. Never turn
+  // userinfo@host (including a pasted password with spaces) into a query.
+  const at = authority.lastIndexOf('@');
+  const userinfo = authority.slice(0, at);
+  const host = authority.slice(at + 1);
+  const credentials = at > 0 && (!/\s/.test(userinfo) || userinfo.includes(':')
+    || /^(?:localhost$|\[)|[.:。．｡]/i.test(host));
+  const looksLikeAddress = !authority || hasScheme || local || credentials
+    || (!authority.startsWith('@') && !/\s/.test(authority) && /[.:。．｡]/.test(authority));
   let url: URL;
   try {
-    const address = text.startsWith('//') ? text.slice(2) : text;
-    const scheme = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::\])(?::\d+)?(?:[/?#]|$)/i.test(address)
-      ? 'http://' : 'https://';
-    url = relative && currentUrl ? new URL(text, currentUrl)
-      : new URL(/^https?:\/\//i.test(text) ? text : scheme + address);
+    if (!looksLikeAddress) url = new URL(browserSearchUrl(text));
+    else if (relative && currentUrl) url = new URL(text, currentUrl);
+    else url = new URL(/^https?:\/\//i.test(text) ? text : (local ? 'http://' : 'https://') + address);
   } catch { throw new Error(tr("请输入有效的网址", "Enter a valid URL")); }
   if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password
-    || (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^https?:/i.test(text) && !/^[^/:]+:\d+(?:[/?#]|$)/.test(text)))
+    || (hasScheme && !/^https?:/i.test(text) && !/^[^/:]+:\d+(?:[/?#]|$)/.test(text)))
     throw new Error(tr("请输入 HTTP 或 HTTPS 网址", "Enter an HTTP or HTTPS URL"));
   if (url.href.length > 2000) throw new Error(tr("网址过长", "URL is too long"));
-  return url.href;
+  return { url: url.href, search: !looksLikeAddress };
 }
 
 /** Map the painted image, including contain-letterboxing, to the page's CSS viewport. */

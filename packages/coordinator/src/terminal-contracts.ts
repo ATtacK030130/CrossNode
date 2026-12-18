@@ -13,7 +13,7 @@ export const terminalProcedures={
   'terminals.ensure':terminalCreateSchema,
   'terminals.get':terminalScopeSchema.extend({terminal_id:id}),
   'terminals.close':terminalScopeSchema.extend({terminal_id:id}),
-  'terminals.preview':terminalScopeSchema.extend({terminal_id:id,id,url:z.string().min(1).max(4096)}),
+  'terminals.preview':terminalScopeSchema.extend({terminal_id:id,id,url:z.string().min(1).max(4096),native_view:z.boolean().optional()}),
 };
 export interface TerminalNodeTarget {node_id:string;name:string;username?:string;shell?:string;connected?:boolean;kind:'local'|'remote'}
 export interface TerminalRecord extends TerminalScope {

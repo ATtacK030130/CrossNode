@@ -42,6 +42,14 @@ export interface AgentImageLimits {
   mediaTypes: readonly string[];
 }
 export const rasterMediaTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export const audioMediaTypes = ['audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/mp4', 'audio/flac', 'audio/aac', 'audio/webm'] as const;
+export const embeddedBlobMediaTypes = ['application/pdf', 'video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska'] as const;
+export const MAX_NATIVE_AUDIO_BYTES = 20 * 1024 * 1024;
+export const MAX_NATIVE_AUDIO_TOTAL_BYTES = 20 * 1024 * 1024;
+export const MAX_EMBEDDED_CONTEXT_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_EMBEDDED_CONTEXT_TOTAL_BYTES = 4 * 1024 * 1024;
+export const MAX_EMBEDDED_BLOB_BYTES = 20 * 1024 * 1024;
+export const MAX_EMBEDDED_BLOB_TOTAL_BYTES = 20 * 1024 * 1024;
 /** Crossnode's current transport envelope limits. Files stay on disk as scoped
  * artifacts (streamed up to 2 GiB each), while native vision images are carried
  * inside the turn command payload (bounded safely below V8's string limit). */
@@ -58,8 +66,13 @@ const defaultProviderImageLimits: AgentImageLimits = {
   maxMessageImageBytes: attachmentTransportLimits.imageTotalBytes,
   mediaTypes: rasterMediaTypes,
 };
-export const agentImageLimits: Record<'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok', AgentImageLimits> = {
-  antigravity: defaultProviderImageLimits,
+export const agentImageLimits: Record<'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi', AgentImageLimits> = {
+  antigravity: {
+    maxImages: null,
+    maxImageBytes: 20 * 1024 * 1024,
+    maxMessageImageBytes: attachmentTransportLimits.imageTotalBytes,
+    mediaTypes: rasterMediaTypes,
+  },
   minimax: {
     maxImages: 20,
     maxImageBytes: 20 * 1024 * 1024,
@@ -78,6 +91,12 @@ export const agentImageLimits: Record<'dsh' | 'codex' | 'claude' | 'antigravity'
     maxMessageImageBytes: 100 * 1024 * 1024,
     mediaTypes: rasterMediaTypes,
   },
+  pi: {
+    maxImages: 20,
+    maxImageBytes: 20 * 1024 * 1024,
+    maxMessageImageBytes: 100 * 1024 * 1024,
+    mediaTypes: rasterMediaTypes,
+  },
   dsh: defaultProviderImageLimits,
   codex: defaultProviderImageLimits,
   claude: defaultProviderImageLimits,
@@ -90,6 +109,36 @@ const nativeImageInputSchema = z.object({
 }).strict();
 export const nativeImageInputsSchema = z.array(nativeImageInputSchema);
 export type AgentImageInput = z.infer<typeof nativeImageInputSchema>;
+
+export const nativeAudioInputSchema = z.object({
+  mime_type: z.enum(audioMediaTypes),
+  audio_base64: z.string().min(1),
+  bytes: z.number().int().min(1),
+  sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+}).strict();
+export const nativeAudioInputsSchema = z.array(nativeAudioInputSchema);
+export type AgentAudioInput = z.infer<typeof nativeAudioInputSchema>;
+
+export const nativeEmbeddedContextTextSchema = z.object({
+  uri: z.string().min(1).max(2048),
+  mime_type: z.string().min(1).max(256).optional(),
+  text: z.string(),
+  bytes: z.number().int().min(0),
+  sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+}).strict();
+export const nativeEmbeddedContextBlobSchema = z.object({
+  uri: z.string().min(1).max(2048),
+  mime_type: z.enum(embeddedBlobMediaTypes),
+  blob_base64: z.string().min(1),
+  bytes: z.number().int().min(1),
+  sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+}).strict();
+export const nativeEmbeddedContextSchema = z.union([
+  nativeEmbeddedContextTextSchema,
+  nativeEmbeddedContextBlobSchema,
+]);
+export const nativeEmbeddedContextsSchema = z.array(nativeEmbeddedContextSchema);
+export type AgentEmbeddedContextInput = z.infer<typeof nativeEmbeddedContextSchema>;
 
 const base64Value = (value: string) => {
   const code = value.charCodeAt(0);
@@ -172,16 +221,16 @@ function verifyCanonicalBase64Image(
   return decodedBytes;
 }
 
-export function imageLimitsForProvider(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok'): AgentImageLimits {
+export function imageLimitsForProvider(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi'): AgentImageLimits {
   return agentImageLimits[provider];
 }
 
-export function attachmentLimitSources(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok') {
+export function attachmentLimitSources(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi') {
   const limits = imageLimitsForProvider(provider);
   const agent = limits;
   return { agent, transport: attachmentTransportLimits };
 }
-export function effectiveAttachmentLimits(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok') {
+export function effectiveAttachmentLimits(provider: 'dsh' | 'codex' | 'claude' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi') {
   const native = imageLimitsForProvider(provider);
   return {
     count: attachmentTransportLimits.count,
@@ -213,6 +262,69 @@ export function validateNativeImageInputs(value: unknown, limits: AgentImageLimi
 
 export function validateImageInputs(value: unknown): AgentImageInput[] {
   return imageInputsSchema.parse(value ?? []);
+}
+
+export function validateNativeAudioInputs(value: unknown): AgentAudioInput[] {
+  const inputs = nativeAudioInputsSchema.parse(value ?? []);
+  let total = 0;
+  for (const input of inputs) {
+    if (input.bytes > MAX_NATIVE_AUDIO_BYTES || !isCanonicalBase64(input.audio_base64)) {
+      throw new Error('Audio input failed encoding or size validation.');
+    }
+    const bytes = Buffer.from(input.audio_base64, 'base64');
+    total += bytes.length;
+    if (
+      bytes.length !== input.bytes ||
+      bytes.length > MAX_NATIVE_AUDIO_BYTES ||
+      total > MAX_NATIVE_AUDIO_TOTAL_BYTES ||
+      'sha256:' + createHash('sha256').update(bytes).digest('hex') !== input.sha256
+    ) {
+      throw new Error('Audio bytes or hash do not match the attachment metadata.');
+    }
+  }
+  return inputs;
+}
+
+export function validateNativeEmbeddedContexts(value: unknown): AgentEmbeddedContextInput[] {
+  const inputs = nativeEmbeddedContextsSchema.parse(value ?? []);
+  let totalText = 0;
+  let totalBlob = 0;
+  for (const input of inputs) {
+    if ('blob_base64' in input) {
+      if (input.bytes > MAX_EMBEDDED_BLOB_BYTES || !isCanonicalBase64(input.blob_base64)) {
+        throw new Error('Embedded media blob failed encoding or size validation.');
+      }
+      const bytes = Buffer.from(input.blob_base64, 'base64');
+      totalBlob += bytes.length;
+      if (
+        bytes.length !== input.bytes ||
+        bytes.length > MAX_EMBEDDED_BLOB_BYTES ||
+        totalBlob > MAX_EMBEDDED_BLOB_TOTAL_BYTES ||
+        'sha256:' + createHash('sha256').update(bytes).digest('hex') !== input.sha256
+      ) {
+        throw new Error('Embedded media blob bytes or hash do not match the attachment metadata.');
+      }
+      if (
+        input.mime_type === 'application/pdf' &&
+        !bytes.subarray(0, Math.min(bytes.length, 1024)).includes(Buffer.from('%PDF-', 'ascii'))
+      ) {
+        throw new Error('Embedded PDF blob is missing the %PDF- header.');
+      }
+      continue;
+    }
+    if (input.text.includes('\0')) throw new Error('Embedded context text cannot contain NUL bytes.');
+    const bytes = Buffer.from(input.text, 'utf8');
+    totalText += bytes.length;
+    if (
+      bytes.length !== input.bytes ||
+      bytes.length > MAX_EMBEDDED_CONTEXT_FILE_BYTES ||
+      totalText > MAX_EMBEDDED_CONTEXT_TOTAL_BYTES ||
+      'sha256:' + createHash('sha256').update(bytes).digest('hex') !== input.sha256
+    ) {
+      throw new Error('Embedded context bytes or hash do not match the attachment metadata.');
+    }
+  }
+  return inputs;
 }
 
 /** One native Claude streaming-input user JSON line, without its trailing newline. Never log it. */
