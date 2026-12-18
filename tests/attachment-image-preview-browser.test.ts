@@ -66,7 +66,7 @@ test('message and pending attachment images preview in-app without opening popup
     const js = bundle.outputFiles.find(file => file.path.endsWith('.js'))!.contents;
     const css = bundle.outputFiles.find(file => file.path.endsWith('.css'))!.contents;
     const smallSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160"><rect width="240" height="160" fill="#2d4f3e"/></svg>';
-    const largeSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><rect width="1600" height="1000" fill="#4f2d3e"/></svg>';
+    const largeSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="2535" height="1365"><rect width="2535" height="1365" fill="#4f2d3e"/></svg>';
     const server = createServer((request, response) => {
       if (request.url?.startsWith('/api/v1/attachments/artifact_small')) {
         response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(smallSvg);
@@ -84,7 +84,7 @@ test('message and pending attachment images preview in-app without opening popup
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
-    const browser = await chromium.launch({ channel: 'msedge', headless: true });
+    const browser = await chromium.launch({ channel: 'msedge', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
     const errors: string[] = [];
@@ -119,6 +119,40 @@ test('message and pending attachment images preview in-app without opening popup
     await viewer.press('Escape');
     assert.equal(await viewer.count(), 0);
     assert.equal(await page.evaluate(() => document.activeElement?.className), 'attachment-image');
+
+    // At fractional zoom, rounding the viewport into canvas pixels can toggle scrollbars every frame.
+    await page.setViewportSize({ width: 1690, height: 910 });
+    await page.evaluate(() => { document.documentElement.style.zoom = '0.9'; });
+    await page.locator('main > .message-attachments .attachment-image').nth(1).click();
+    await viewer.locator('img[alt="large-shot.png"]').waitFor();
+    const viewport = viewer.locator('.step-image-viewer-viewport');
+    const assertStable = async () => {
+      const frames = await viewport.evaluate(async node => {
+        const image = node.querySelector('img')!;
+        const sizes = [];
+        for (let i = 0; i < 10; i++) {
+          await new Promise(requestAnimationFrame);
+          const box = image.getBoundingClientRect();
+          sizes.push([node.clientWidth, node.clientHeight, box.width, box.height]);
+        }
+        return sizes.slice(2);
+      });
+      for (const frame of frames) assert.deepEqual(frame, frames[0], 'image and viewport stay stable across frames');
+      return frames[0][2];
+    };
+    const fitWidth = await assertStable();
+    await viewer.press('-');
+    assert.ok(await assertStable() < fitWidth);
+    await viewer.getByRole('button', { name: '按 100% 查看' }).click();
+    assert.ok(await viewport.evaluate(node => {
+      node.scrollTo(50, 50);
+      return node.scrollLeft > 0 && node.scrollTop > 0;
+    }), 'original size still allows panning');
+    await viewer.getByRole('button', { name: '适应窗口' }).click();
+    assert.equal(await assertStable(), fitWidth);
+    await viewer.press('Escape');
+    await page.evaluate(() => { document.documentElement.style.zoom = ''; });
+    await page.setViewportSize({ width: 1000, height: 800 });
 
     await page.locator('.chat-attachment-thumb').click();
     await page.waitForFunction(() => (document.querySelector('.step-image-viewer img') as HTMLImageElement)?.style.visibility === 'visible');

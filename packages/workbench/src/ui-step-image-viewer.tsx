@@ -66,8 +66,11 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node) return;
-    const measure = () => setBounds({ width: node.clientWidth, height: node.clientHeight });
-    const observer = new ResizeObserver(measure); observer.observe(node); measure();
+    // Fit against the full viewport, independent of scrollbars from manual zoom.
+    const measure = () => setBounds({ width: node.offsetWidth, height: node.offsetHeight });
+    const observer = new ResizeObserver(measure);
+    observer.observe(node, { box: 'border-box' });
+    measure();
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
@@ -148,7 +151,7 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
         <span>{status === 'failed' ? t('图片暂不可用', 'Image unavailable') : t('正在加载大图…', 'Loading full image…')}</span>
         {status === 'failed' && <button type="button" onClick={() => { setStatus('loading'); setAttempt(value => value + 1); }}>{t('重新加载', 'Reload image')}</button>}
       </div>}
-      {status !== 'failed' && <div className="step-image-viewer-canvas" style={{ width: Math.max(bounds.width, renderedWidth + 32), height: Math.max(bounds.height, renderedHeight + 32) }}>
+      {status !== 'failed' && <div className="step-image-viewer-canvas" style={zoom === 'fit' ? undefined : { width: renderedWidth + 32, height: renderedHeight + 32 }}>
         <img ref={imageRef} key={src + attempt} src={src} alt={name} draggable={false} decoding="async"
           style={{ width: renderedWidth, height: renderedHeight, visibility: status === 'ready' ? 'visible' : 'hidden' }}
           onLoad={event => { setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }); setStatus('ready'); }}

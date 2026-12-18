@@ -14,7 +14,7 @@
 .step-image-viewer-viewport { position: relative; flex: 1; min-height: 0; width: 100%; overflow: auto; overscroll-behavior: contain; touch-action: none; outline: none; }
 .step-image-viewer-viewport[data-zoom='zoomed'] { cursor: grab; }
 .step-image-viewer-viewport[data-zoom='zoomed']:active { cursor: grabbing; }
-.step-image-viewer-canvas { display: grid; place-items: center; }
+.step-image-viewer-canvas { display: grid; place-items: center; min-width: 100%; min-height: 100%; }
 .step-image-viewer-canvas img { display: block; max-width: none; max-height: none; user-select: none; -webkit-user-drag: none; object-fit: contain; border-radius: 2px; box-shadow: 0 12px 40px rgb(0 0 0 / .45); }
 .step-image-viewer-message { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: #b9b5ac; font-size: 13px; }
 .step-image-viewer-message button { border-color: #ffffff40; }
