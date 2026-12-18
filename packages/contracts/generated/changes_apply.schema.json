@@ -47,6 +47,30 @@
                 "minLength": 1,
                 "maxLength": 4096
               },
+              "content": {
+                "type": "string",
+                "maxLength": 2097152
+              },
+              "overwrite": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "path",
+              "content",
+              "overwrite"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
               "expected_hash": {
                 "type": "string",
                 "pattern": "^sha256:[a-f0-9]{64}$"

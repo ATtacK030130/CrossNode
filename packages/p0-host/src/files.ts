@@ -9,7 +9,7 @@ let diffModule: typeof import('diff') | undefined;
 function loadDiff(): typeof import('diff') {
   return (diffModule ??= createRequire(import.meta.url)('diff') as typeof import('diff'));
 }
-import type { FileChange, FileDelete } from '../../contracts/src/index.ts';
+import type { FileChange, FileDelete, FileOverwrite } from '../../contracts/src/index.ts';
 import { canonical, hash } from './hash.ts';
 import ignore from 'ignore';
 import type { Ignore } from 'ignore';
@@ -79,7 +79,7 @@ export interface FileReplacements {
   expected_hash: string;
   replacements: Array<{ old_text: string; new_text: string; replace_all?: boolean }>;
 }
-export type FileMutation = FileChange | FileReplacements | FileDelete;
+export type FileMutation = FileChange | FileOverwrite | FileReplacements | FileDelete;
 export interface ListOptions {
   pattern?: string;
   include_ignored?: boolean;
@@ -118,6 +118,8 @@ export interface ExternalAccessOptions {
 }
 export interface MutationAccessOptions extends ExternalAccessOptions {
   allowExternal?: boolean;
+  /** Permit explicit `overwrite: true` whole-file writes for a single workspace file (`changes_apply` only). */
+  allowOverwrite?: boolean;
 }
 export interface PreparedChange {
   path: string;
@@ -1968,7 +1970,7 @@ export class Files {
   }
 
   async prepare(
-    changes: Array<FileChange | FileDelete>,
+    changes: Array<FileChange | FileOverwrite | FileDelete>,
     preloadedBefore?: ReadonlyMap<string, Buffer>,
     options: MutationAccessOptions = {},
   ): Promise<PreparedChange[]> {
@@ -1976,7 +1978,7 @@ export class Files {
     let total = 0;
     const validated: Array<{
       target: { external: boolean; path: string };
-      change: FileChange | FileDelete;
+      change: FileChange | FileOverwrite | FileDelete;
       after: Buffer | null;
     }> = [];
     for (const change of changes) {
@@ -1989,6 +1991,27 @@ export class Files {
         if (change.delete !== true) fail('INVALID_REQUEST', 'File deletion requires delete: true.');
         validated.push({ target, change, after: null });
         continue;
+      }
+
+      if ('overwrite' in change) {
+        if (!options.allowOverwrite) {
+          fail('INVALID_REQUEST', 'overwrite: true is only supported by changes_apply.');
+        }
+        if (change.overwrite !== true || 'expected_hash' in change) {
+          fail(
+            'INVALID_REQUEST',
+            'overwrite: true must be literal true and cannot be combined with expected_hash.',
+          );
+        }
+        if (changes.length !== 1) {
+          fail('INVALID_REQUEST', 'overwrite: true is only supported for a single workspace file.');
+        }
+        if (target.external) {
+          fail(
+            'INVALID_REQUEST',
+            'overwrite: true is only supported for workspace files; supply expected_hash for external paths.',
+          );
+        }
       }
 
       const after = Buffer.from(change.content, 'utf8');
@@ -2071,8 +2094,34 @@ export class Files {
               if ((error as { code?: string }).code !== 'NOT_FOUND') throw error;
             }
           }
-          if ((before === null ? null : hash(before)) !== change.expected_hash)
-            fail('VERSION_CONFLICT', 'File changed or was created since the supplied version.');
+          const observed = before === null ? null : hash(before);
+          const expected = 'overwrite' in change ? observed : change.expected_hash;
+          if (observed !== expected) {
+            if (expected === null) {
+              fail(
+                'VERSION_CONFLICT',
+                'Target file already exists (expected_hash: null is create-only; nothing was written). ' +
+                  'If replacement is intended, use the current sha256 from files_read/files_stat' +
+                  (options.allowOverwrite && !target.external && changes.length === 1
+                    ? ' or overwrite: true for an intentional whole-file replacement'
+                    : '') +
+                  '.' +
+                  (options.allowOverwrite
+                    ? ' Use a new idempotency_key when changing changes_apply parameters; do not fall back to native write_file.'
+                    : ''),
+              );
+            }
+            if (before === null) {
+              fail(
+                'VERSION_CONFLICT',
+                'Target file no longer exists (nothing was written). If recreation is intended, use expected_hash: null and a new idempotency_key for changes_apply.',
+              );
+            }
+            fail(
+              'VERSION_CONFLICT',
+              'File changed since the supplied version (nothing was written). Re-read with files_read, merge changes and retry with the latest expected_hash and a new idempotency_key for changes_apply.',
+            );
+          }
           if (before !== null) text(before);
           return {
             ok: true,
@@ -2080,7 +2129,7 @@ export class Files {
               path: canonicalPath,
               before,
               after: after!,
-              expected: change.expected_hash,
+              expected,
               diff: loadDiff().createTwoFilesPatch(
                 canonicalPath,
                 canonicalPath,
@@ -2172,7 +2221,7 @@ export class Files {
       );
     }
 
-    const complete: Array<FileChange | FileDelete> = [];
+    const complete: Array<FileChange | FileOverwrite | FileDelete> = [];
     const preloadedBefore = new Map<string, Buffer>();
     let requestBytes = 0;
     let resultBytes = 0;

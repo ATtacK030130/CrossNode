@@ -28,27 +28,28 @@ const isRec = (value: unknown): value is Rec =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
 
-const VERBS: Record<string, [done: string, active: string]> = {
-  read: ['Read', 'Reading'],
-  list: ['Listed', 'Listing'],
-  search: ['Searched', 'Searching'],
-  run: ['Ran', 'Running'],
-  edit: ['Edited', 'Editing'],
-  write: ['Wrote', 'Writing'],
-  preview: ['Previewed', 'Previewing'],
-  restore: ['Restored', 'Restoring'],
-  view: ['Viewed', 'Viewing'],
-  check: ['Checked', 'Checking'],
-  open: ['Opened', 'Opening'],
-  click: ['Clicked', 'Clicking'],
-  fill: ['Filled', 'Filling'],
-  select: ['Selected', 'Selecting'],
-  press: ['Pressed', 'Pressing'],
-  capture: ['Captured', 'Capturing'],
-  stop: ['Stopped', 'Stopping'],
-  extract: ['Extracted frames from', 'Extracting frames from'],
-  install: ['Installed', 'Installing'],
-  release: ['Released', 'Releasing'],
+const VERBS: Record<string, [done: string, active: string, attempted?: string]> = {
+  read: ['Read', 'Reading', 'Read'],
+  list: ['Listed', 'Listing', 'List'],
+  search: ['Searched', 'Searching', 'Search'],
+  run: ['Ran', 'Running', 'Run'],
+  create: ['Created', 'Creating', 'Create'],
+  edit: ['Edited', 'Editing', 'Edit'],
+  write: ['Wrote', 'Writing', 'Write'],
+  preview: ['Previewed', 'Previewing', 'Preview'],
+  restore: ['Restored', 'Restoring', 'Restore'],
+  view: ['Viewed', 'Viewing', 'View'],
+  check: ['Checked', 'Checking', 'Check'],
+  open: ['Opened', 'Opening', 'Open'],
+  click: ['Clicked', 'Clicking', 'Click'],
+  fill: ['Filled', 'Filling', 'Fill'],
+  select: ['Selected', 'Selecting', 'Select'],
+  press: ['Pressed', 'Pressing', 'Press'],
+  capture: ['Captured', 'Capturing', 'Capture'],
+  stop: ['Stopped', 'Stopping', 'Stop'],
+  extract: ['Extracted frames from', 'Extracting frames from', 'Extract frames from'],
+  install: ['Installed', 'Installing', 'Install'],
+  release: ['Released', 'Releasing', 'Release'],
 };
 
 // ---------- paths ----------
@@ -287,7 +288,7 @@ function describe(step: Step, ambiguous: ReadonlySet<string>): { op: string; ver
     return { op: 'run', object: script ? { kind: 'code', text: summarizeCommand(script), full: script } : undefined };
   }
   switch (tool) {
-    case 'files_read': case 'Read': case 'view_file': case 'documents_read':
+    case 'files_read': case 'Read': case 'read_file': case 'view_file': case 'documents_read':
       return { op: 'read', object: fileObject };
     case 'files_stat':
       return { op: 'check', object: fileObject };
@@ -315,8 +316,18 @@ function describe(step: Step, ambiguous: ReadonlySet<string>): { op: string; ver
       return { op: 'restore', object: fileObject };
     case 'changes_get':
       return { op: 'view', object: text('changes') };
-    case 'Write': case 'write_to_file':
+    case 'changes_apply': {
+      const entries = Array.isArray(input.files) ? input.files.filter(isRec) : [];
+      if (entries.length === 1 && entries[0].expected_hash === null)
+        return { op: 'create', object: fileObject };
+      if (entries.length === 1 && entries[0].overwrite === true)
+        return { op: 'write', object: fileObject };
+      return { op: 'edit', object: fileObject };
+    }
+    case 'Write': case 'write_file': case 'write_to_file':
       return { op: 'write', object: fileObject };
+    case 'Edit': case 'MultiEdit': case 'edit_file': case 'replace_file_content': case 'multi_replace_file_content':
+      return { op: 'edit', object: fileObject };
     case 'commands_status':
       return { op: 'check', object: text('command status') };
     case 'commands_output':
@@ -370,7 +381,13 @@ export function conciseStep(step: Step, ambiguous: ReadonlySet<string> = new Set
   if (step.kind === 'thinking') return null;
   const { op, verb, object } = describe(step, ambiguous);
   const pair = VERBS[op];
-  const label = pair ? pair[step.status === 'running' ? 1 : 0] : verb ?? step.verb;
+  const label = pair
+    ? step.status === 'running'
+      ? pair[1]
+      : (step.failure?.notExecuted || (step.kind === 'change' && step.status !== 'ok')) && pair[2]
+        ? pair[2]
+        : pair[0]
+    : verb ?? step.verb;
   const status = statusOf(step);
   const reason = step.failure ? [step.failure.label, step.failure.reason].filter(Boolean).join(' · ') : step.detail ?? '';
   const fullTarget = object?.kind === 'code' ? object.full

@@ -97,3 +97,41 @@ test('same-named files in one group keep their folder', () => {
   assert.equal(objectText(conciseStep(steps[0], ambiguous)!.object), 'workbench/README.md');
   assert.equal(objectText(conciseStep(steps[1], ambiguous)!.object), 'README.md, a.md');
 });
+
+test('unexecuted create/write failures use imperative verbs instead of past-tense Edited/Wrote', () => {
+  const conflictCreate = conciseStep(step({
+    kind: 'change',
+    toolName: 'changes_apply',
+    status: 'failed',
+    files: ['初音未来.html'],
+    input: { files: [{ path: '初音未来.html', expected_hash: null, content: 'hi' }] },
+    failure: { category: 'file_conflict', label: 'Already exists', reason: 'Not written (create-only)', notExecuted: true },
+  }))!;
+  assert.equal(conflictCreate.verb, 'Create');
+  assert.equal(objectText(conflictCreate.object), '初音未来.html');
+  assert.equal(conflictCreate.status, 'Already exists · Not written (create-only)');
+
+  const routedWrite = conciseStep(step({
+    kind: 'change',
+    toolName: 'write_file',
+    status: 'failed',
+    files: ['D:\\PythonCode\\Agent\\测试\\初音未来.html'],
+    failure: { category: 'tool_routed', label: 'Blocked by Crossnode', reason: 'Use changes_apply', notExecuted: true },
+  }))!;
+  assert.equal(routedWrite.verb, 'Write');
+  assert.equal(objectText(routedWrite.object), '初音未来.html');
+  assert.equal(routedWrite.status, 'Blocked by Crossnode · Use changes_apply');
+
+  const okOverwrite = conciseStep(step({
+    kind: 'change',
+    toolName: 'changes_apply',
+    status: 'ok',
+    files: ['初音未来.html'],
+    input: { files: [{ path: '初音未来.html', overwrite: true, content: 'hi' }] },
+  }))!;
+  assert.equal(okOverwrite.verb, 'Wrote');
+  assert.equal(conciseStep(step({
+    kind: 'change', toolName: 'changes_apply', status: 'failed', files: ['race.txt'],
+    input: { files: [{ path: 'race.txt', expected_hash: null, content: 'hi' }] },
+  }))?.verb, 'Create');
+});

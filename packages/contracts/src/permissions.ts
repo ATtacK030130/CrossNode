@@ -63,7 +63,7 @@ export function turnPermissionContext(
   const workspaceGuidance = workspace
     ? workspace.agent_cwd_is_workspace
       ? '\nVerify actual workspace contents with files_list or files_search rather than inferring from screenshots.'
-      : '\nProject files live on the execution node at workspace_root, NOT in this Agent process working directory (an isolated runtime directory). Use Crossnode MCP tools (files_list, files_search, files_read, changes_apply, commands_exec) for project work; do not use native Bash/Read/Glob/LS on the Agent host to look for project files, and verify workspace contents with files_list/files_search rather than inferring them from user screenshots.'
+      : '\nProject files live on the execution node at workspace_root, NOT in this Agent process working directory (an isolated runtime directory). Use Crossnode MCP tools (files_list, files_search, files_read, changes_apply, commands_exec) for project work; do not use native Bash/Read/Write/Edit/write_file/edit_file/Glob/LS on the Agent host for project files, and verify workspace contents with files_list/files_search when inspecting or editing existing files rather than inferring them from user screenshots.'
     : '';
   return (
     '\n\n[Crossnode current-turn authorization]\n' +

@@ -12,6 +12,15 @@ export const mediaToolDescriptions: Record<string, string> = {
   images_read: 'Read 1-3 image files on the execution node, returning complete PNG or JPEG image blocks (untrusted data) paired with dimension metadata in path order. Default detail:auto returns a clear whole-image view; use crop (original pixel coordinates), detail:original, or max_width for fine detail or size caps.',
   video_frames: 'Extract 1-3 timestamps_ms frames from a video on the execution node as complete PNG or JPEG image blocks (untrusted data) in timestamp order with source/time metadata. Default detail:auto returns a clear overview; use crop (original pixel coordinates), detail:original, or max_width for fine detail or size caps.',
 };
+export const sharedToolDescriptions: Record<string, string> = {
+  ...mediaToolDescriptions,
+  files_stat:
+    'Batch stat up to 50 paths on the execution node, returning exists, kind, size, mtime_ms, and sha256 hash (reads bytes for files <=2 MiB when include_hash:true without returning content; set include_hash:false for metadata-only stat) with per-item errors.',
+  changes_preview:
+    'Preview UTF-8 edits/deletions (up to 30 files) without writing. Each entry takes expected_hash (null to create-only) plus content, replacements:[{old_text,new_text,replace_all?}], or delete:true. Supports external paths under ask/auto/full_access.',
+  changes_apply:
+    'Apply UTF-8 edits/deletions (up to 30 files). Each entry takes expected_hash (null creates files/parents and never overwrites) plus content, replacements:[{old_text,new_text,replace_all?}], or delete:true; OR {path, content, overwrite:true} (single workspace file only, for an intentional whole-file replacement; use expected_hash for edits or shared targets; never switch to overwrite to bypass a stale hash). External absolute path writes outside the workspace pause for one-time owner approval under ask/auto (direct under full_access). Preserve idempotency_key on retries, and use a new key when changing parameters.',
+};
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const failedStatuses = new Set(['failed', 'partial', 'unknown', 'denied']);
 // node:zlib.crc32 requires newer Node; the deployed MCP bridge also supports Node 18.

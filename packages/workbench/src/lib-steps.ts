@@ -196,6 +196,74 @@ function grokMcpCall(raw: unknown): { name: string; input: unknown } | null {
   };
 }
 
+function normalizeDisplayPath(raw: string): string {
+  const trimmed = raw.trim();
+  // Antigravity ACP emits Windows paths with a leading slash in locations/title (e.g. "/D:/foo/bar.html").
+  return /^\/[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.slice(1) : trimmed;
+}
+
+function nativePathFromInput(a: Rec): string {
+  const candidate =
+    str(a.file_path) || str(a.path) || str(a.Path) || str(a.TargetFile) || str(a.target_file);
+  return candidate ? normalizeDisplayPath(candidate) : '';
+}
+
+function extractAcpText(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return '';
+  if (typeof value === 'string') return value.trim() ? value : '';
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (const entry of value) {
+      const part = extractAcpText(entry, depth + 1);
+      if (part) parts.push(part);
+      if (parts.length >= 8) break;
+    }
+    return parts.join('\n').trim();
+  }
+  if (isRec(value)) {
+    if (typeof value.text === 'string' && value.text.trim()) return value.text;
+    if (value.content !== undefined) {
+      const nested = extractAcpText(value.content, depth + 1);
+      if (nested) return nested;
+    }
+    if (typeof value.message === 'string' && value.message.trim()) return value.message;
+    if (value.error !== undefined) {
+      const nested = extractAcpText(value.error, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+function extractAcpOutput(update: Rec): unknown {
+  for (const candidate of [update.rawOutput, update.output, update.error, update.content]) {
+    if (candidate === undefined || candidate === null) continue;
+    if (typeof candidate === 'string') {
+      if (candidate.trim()) return candidate;
+      continue;
+    }
+    if (Array.isArray(candidate)) {
+      if (candidate.length === 0) continue;
+      return candidate;
+    }
+    if (isRec(candidate) && Object.keys(candidate).length === 0) continue;
+    return candidate;
+  }
+  return undefined;
+}
+
+function isAnchoredHookDenial(rawName: string, output: unknown): boolean {
+  const tool = rawName.trim();
+  if (!tool || /^(?:mcp_crossnode_|mcp__crossnode__|crossnode_)/.test(tool)) return false;
+  const text = extractAcpText(output).trim();
+  const prefix = /^(?:Encountered error in step execution:\s*)?tool call denied by pre-tool hook:\s*([\s\S]+)$/i.exec(text);
+  if (!prefix) return false;
+  const body = prefix[1].trim();
+  const routed = /^Native tool "([^"]+)" is (?:routed through|handled by) Crossnode MCP\./i.exec(body);
+  if (routed) return routed[1].toLowerCase() === tool.toLowerCase();
+  return /^(?:Native local tools are disabled in Crossnode|Subagent delegation is disabled|Native subagents are disabled|.*is disabled in Crossnode Swarm mode)/i.test(body);
+}
+
 /** Classify a Crossnode tool call by name and pull out the thing it acted on. */
 export function describeTool(rawName: string, input: unknown): Shape {
   const name = rawName.replace(/^mcp__crossnode__/, '').replace(/^crossnode_/, '');
@@ -211,7 +279,11 @@ export function describeTool(rawName: string, input: unknown): Shape {
   const join = (list: string[]) => list.join(', ');
   switch (name) {
     case 'Read':
-      return { kind: 'read', verb: tr('读取', 'Read'), target: str(a.file_path), files: str(a.file_path) ? [str(a.file_path)] : [] };
+    case 'read_file':
+    case 'view_file': {
+      const file = nativePathFromInput(a);
+      return { kind: 'read', verb: tr('读取', 'Read'), target: file, files: file ? [file] : [] };
+    }
     case 'files_read':
       return { kind: 'read', verb: tr('读取', 'Read'), target: join(paths), files: paths };
     case 'files_stat':
@@ -325,11 +397,17 @@ export function describeTool(rawName: string, input: unknown): Shape {
       };
     case 'Edit':
     case 'MultiEdit':
-    case 'Write': {
-      const path = str(a.file_path) || str(a.path);
+    case 'Write':
+    case 'write_file':
+    case 'write_to_file':
+    case 'edit_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content': {
+      const path = nativePathFromInput(a);
+      const isWrite = name === 'Write' || name === 'write_file' || name === 'write_to_file';
       return {
         kind: 'change',
-        verb: name === 'Write' ? tr('写入', 'Write') : tr('编辑', 'Edit'),
+        verb: isWrite ? tr('写入', 'Write') : tr('编辑', 'Edit'),
         action: 'native_edit',
         target: path,
         files: path ? [path] : [],
@@ -529,7 +607,7 @@ export function resultStatus(
   if (status === 'awaiting_approval') return { status: 'waiting', operationId };
   if (status === 'running' || status === 'queued' || status === 'accepted')
     return { status: 'running', operationId };
-  if (FAILED.has(status)) {
+  if (FAILED.has(status) || (!status && isRec(data.error))) {
     const error = isRec(data.error) ? data.error : isRec(run.error) ? run.error : null;
     return {
       status: 'failed',
@@ -682,6 +760,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
   type HostImageReceipt = NonNullable<ReturnType<typeof toolReceiptImages>>;
   const hostReceipts: Array<{ tool: string; input: unknown; result: unknown; imageReceipt?: HostImageReceipt }> = [];
   const appliedImageReceipts = new Set<string>();
+  const hostSettledSteps = new Set<Step>();
   const acpTools = new Map<string, Rec>();
   // Only a receipt matched to this particular call can repair its damaged native
   // rendering. A different read of the same operation may genuinely be denied.
@@ -723,7 +802,11 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       toolName: name.replace(/^mcp__crossnode__/, '').replace(/^crossnode_/, ''),
       ...(images.length ? { images } : {}),
     };
-    if (step.action === 'native_edit' && isRec(input)) {
+    if (
+      step.action === 'native_edit' &&
+      (step.toolName === 'Edit' || step.toolName === 'MultiEdit' || step.toolName === 'Write') &&
+      isRec(input)
+    ) {
       const path = str(input.file_path) || str(input.path);
       const before = typeof input.old_string === 'string'
         ? input.old_string
@@ -787,6 +870,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       step.images = imageReceipt.images.map((item) => (sharedCrop ? { ...item, crop: sharedCrop } : item));
       appliedImageReceipts.add(imageReceipt.receiptId);
     };
+    const receiptOperationId = str(operationData(result)?.id);
     const candidates = steps.filter((step) => {
       if (operationId)
         return (
@@ -794,8 +878,13 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           (step.toolName === normalized &&
             receiptIdentity(step.input, 'operation_id') === operationId)
         );
-      if (step.toolName !== normalized || step.result !== undefined) return false;
-      if (idempotencyKey) return receiptIdentity(step.input, 'idempotency_key') === idempotencyKey;
+      if (step.toolName !== normalized) return false;
+      if (idempotencyKey) {
+        if (hostSettledSteps.has(step) || (step.result !== undefined && !acpTools.has(step.id))) return false;
+        if (receiptOperationId && step.operationId && step.operationId !== receiptOperationId) return false;
+        return receiptIdentity(step.input, 'idempotency_key') === idempotencyKey;
+      }
+      if (step.result !== undefined) return false;
       return matchesInput(step);
     });
     // A poll receipt belongs to the poll step first. The owner step also has
@@ -843,7 +932,20 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       }
       return false;
     }
+    const acp = acpTools.get(candidate.id);
+    const data = operationData(result);
+    const terminal = TERMINAL.has(str(data?.status)) || isRec(data?.error);
+    // A compact receipt may have no execution facts at all (e.g. files_read).
+    if (acp && !terminal && (candidate.result !== undefined || !data?.status)) return true;
+    const previous = candidate.result;
     settle(candidate, result, false);
+    if (acp && terminal) {
+      hostSettledSteps.add(candidate);
+      if (candidate.status === 'ok') {
+        if (acp.status === 'failed' || acp.isError === true) markDeliveryFailure(candidate);
+        else if (acp.status === 'completed') mergeDeliveredOutput(candidate, previous);
+      }
+    }
     attachImageReceipt(candidate);
     if (provider === 'codex') codexToolReceipts.add(candidate);
     if (candidate.toolName === normalized && ['commands_output', 'commands_status'].includes(normalized)
@@ -851,9 +953,27 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       confirmedReads.set(candidate, result);
     return true;
   };
+  const mergeDeliveredOutput = (step: Step, output: unknown) => {
+    if (output === undefined) return;
+    const data = operationData(output);
+    if (
+      (data?.id && step.operationId && data.id !== step.operationId) ||
+      (data?.status && data.status !== 'succeeded')
+    )
+      return;
+    // Only a matching full operation can replace its compact Host projection.
+    if (data?.status === 'succeeded' && step.operationId && data.id === step.operationId)
+      step.result = mediaToolMetadata(step.toolName, output);
+    if (step.action === 'changes_apply') step.stats ??= changeStats(output);
+    step.output ??= resultStatus(output).output;
+  };
+  const markDeliveryFailure = (step: Step) => {
+    step.status = 'incomplete';
+    step.stats = undefined;
+    step.detail = tr('已执行，结果传递失败', 'Executed, result delivery failed');
+  };
   const changeStats = (result: unknown): Step['stats'] => {
-    const root = isRec(result) ? result : {};
-    const data = isRec(root.data) ? root.data : root;
+    const data = operationData(result) ?? {};
     const nested = isRec(data.result) ? data.result : data;
     const files = Array.isArray(nested.files) ? nested.files.filter(isRec) : [];
     let additions = 0;
@@ -912,25 +1032,76 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const callId = 'acp:' + JSON.stringify([params.sessionId, update.toolCallId]);
         const previous = acpTools.get(callId) ?? {};
         const merged = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)) };
+        if (isRec(previous.rawInput) && isRec(update.rawInput))
+          merged.rawInput = { ...previous.rawInput, ...update.rawInput };
         acpTools.set(callId, merged);
         const wrapped = provider === 'grok' ? grokMcpCall(merged.rawInput) : null;
-        const name = wrapped?.name ?? (str(merged.name) || str(merged.title) || 'ACP tool').replace(/^mcp_crossnode_/, '');
+        const rawName = wrapped?.name ?? (str(merged.name) || str(merged.title) || 'ACP tool');
+        const name = rawName.replace(/^(?:mcp_crossnode_|mcp__crossnode__|crossnode_)/, '');
         // ask_question is surfaced through Crossnode's interactive UserQuestionCard, not as an opaque step.
         if (name === 'ask_question' || name === 'Run ask_question') continue;
-        const input = wrapped ? wrapped.input : merged.rawInput ?? merged.args;
+        const input = wrapped ? wrapped.input : isRec(merged.rawInput) && isRec(merged.args)
+          ? { ...merged.args, ...merged.rawInput } : merged.rawInput ?? merged.args;
         const step = addTool(callId, name, input);
         // Partial ACP updates retain their previous identity and input. Host image
         // receipts remain separate; matching by name/path would invent correlation.
-        Object.assign(step, describeTool(name, input));
+        const shape = describeTool(name, input);
+        if (!shape.files.length && !shape.target && Array.isArray(merged.locations)) {
+          const locPath = merged.locations
+            .map((loc: unknown) => (isRec(loc) ? str(loc.path) : ''))
+            .find(Boolean);
+          if (locPath) {
+            const displayPath = normalizeDisplayPath(locPath);
+            shape.target = displayPath;
+            if (shape.kind === 'change' || shape.kind === 'read') shape.files = [displayPath];
+          }
+        }
+        Object.assign(step, shape);
         step.toolName = name;
         step.input = mediaToolMetadata(name, input);
         delete step.images;
-        if (merged.rawOutput !== undefined || merged.content !== undefined)
-          step.result = mediaToolMetadata(name, merged.rawOutput ?? merged.content);
-        if (merged.status === 'completed') step.status = 'ok';
-        else if (merged.status === 'failed') step.status = 'failed';
-        else if (merged.status === 'pending') step.status = 'waiting';
-        else if (merged.status === 'in_progress') step.status = finished ? 'incomplete' : 'running';
+        const acpOutput = extractAcpOutput(merged);
+        // Decode only single-block MCP JSON; preserve multi-block and native output.
+        const blockText = Array.isArray(acpOutput) && acpOutput.length === 1 && (wrapped || rawName !== name)
+          ? extractAcpText(acpOutput) : '';
+        const outcome = blockText && looksLikeJson(blockText) ? blockText : acpOutput;
+        const hookDenied = provider === 'antigravity' && isAnchoredHookDenial(rawName, acpOutput);
+        const acpFailed = merged.status === 'failed' || merged.isError === true || hookDenied;
+        if (hostSettledSteps.has(step)) {
+          // Host receipt is authoritative for Crossnode execution status and structured errors.
+          // Merge non-conflicting fields from ACP without letting ACP overwrite Host terminal facts.
+          if (step.status === 'ok') {
+            if (acpFailed) {
+              markDeliveryFailure(step);
+            } else if (merged.status === 'completed' && acpOutput !== undefined) {
+              mergeDeliveredOutput(step, outcome);
+            }
+          }
+          continue;
+        }
+        if (acpFailed) {
+          if (outcome !== undefined) step.result = mediaToolMetadata(name, outcome);
+          const read = resultStatus(outcome, true);
+          const fallbackDetail = extractAcpText(step.result).trim();
+          step.status = read.status === 'incomplete' ? 'incomplete' : 'failed';
+          step.detail = read.detail ?? (fallbackDetail ? clip(fallbackDetail, 300) : undefined);
+          step.operationId = read.operationId ?? step.operationId;
+          step.stats = undefined;
+        } else if (merged.status === 'completed') {
+          if (acpOutput !== undefined) {
+            if (wrapped || rawName !== name || step.action === 'changes_apply') settle(step, outcome, false);
+            else {
+              step.result = mediaToolMetadata(name, acpOutput);
+              step.status = 'ok';
+            }
+          } else {
+            step.status = 'ok';
+          }
+        } else {
+          if (acpOutput !== undefined) step.result = mediaToolMetadata(name, acpOutput);
+          if (merged.status === 'pending') step.status = 'waiting';
+          else if (merged.status === 'in_progress') step.status = finished ? 'incomplete' : 'running';
+        }
         continue;
       }
     }

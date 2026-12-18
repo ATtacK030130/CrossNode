@@ -20,9 +20,9 @@ type RedirectEntry = readonly [aliases: readonly string[], redirect: NativeToolR
 const READ_GUIDANCE =
   'Read execution-node files with `files_read` (line ranges via `range.start_line`/`end_line`, `range.line_numbers:true` for numbered output). Use `images_read` for images and `documents_read` for PDF/DOCX.';
 const EDIT_GUIDANCE =
-  'Edit files with `changes_apply` using `replacements:[{old_text,new_text,replace_all?}]` plus the whole-file `expected_hash` from `files_read`/`files_stat`. One call can edit up to 30 files atomically.';
+  'Edit files with `changes_apply` using `replacements:[{old_text,new_text,replace_all?}]` plus the whole-file `expected_hash` from `files_read`/`files_stat`. One call can edit up to 30 files together.';
 const WRITE_GUIDANCE =
-  'Create or overwrite files with `changes_apply` using `content` and `expected_hash` (null creates the file and its parent directories; otherwise the sha256 from `files_read`/`files_stat`).';
+  'Create or replace files with `changes_apply`: use `{path, content, expected_hash}` (null is create-only; sha256 from `files_read`/`files_stat` for guarded updates), or `{path, content, overwrite:true}` for an intentional whole-file replacement of a single workspace file.';
 const SHELL_GUIDANCE =
   'Run commands on the execution node with `commands_exec` (`wait_ms` up to 30000 for short runs; for longer jobs poll `commands_status(wait_ms:30000)` and read new text with `commands_output`).';
 const SWARM_GUIDANCE =
@@ -142,8 +142,8 @@ export function claudeCrossnodeToolCheatSheet(mode: 'restricted' | 'worktree_jai
       ? '- Native file and shell tools are not available for this project; use these instead.'
       : '- Native Edit/Write/NotebookEdit/Bash are disabled in this isolated worktree; write files and run commands through these tools.',
     '- Read → files_read (range.start_line/end_line, range.line_numbers:true; keep the returned whole-file hash). Images → images_read; PDF/DOCX → documents_read; video → video_frames.',
-    '- Edit/MultiEdit → changes_apply replacements:[{old_text,new_text,replace_all?}] + expected_hash (from files_read or the cheaper files_stat); up to 30 files atomically.',
-    '- Write → changes_apply {path, content, expected_hash:null to create | current sha256}; delete → {path, expected_hash, delete:true}.',
+    '- Edit/MultiEdit → changes_apply replacements:[{old_text,new_text,replace_all?}] + expected_hash (from files_read or files_stat); up to 30 files in one call.',
+    '- Write → changes_apply {path, content, expected_hash:null to create-only | current sha256}, or {path, content, overwrite:true} for intentional whole-file replacement of a single workspace file; delete → {path, expected_hash, delete:true}.',
     '- Glob/LS → files_list(path, pattern:"**/*.ts", include_ignored).',
     '- Grep → files_search (regex:true, glob, context_lines 0-5, case_sensitive:false, cursor).',
     '- Bash → commands_exec (wait_ms ≤ 30000); longer runs: commands_status(wait_ms:30000) + commands_output; stop: commands_cancel. No interactive stdin.',

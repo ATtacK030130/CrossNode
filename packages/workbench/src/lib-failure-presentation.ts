@@ -2,7 +2,17 @@ import { t } from './lib-i18n.ts';
 import { parseToolResultJson } from './lib-browser-tool-error.ts';
 
 export interface FailurePresentation {
-  category: 'invalid_input' | 'command_failed' | 'permission_denied' | 'connection_lost' | 'authentication' | 'cancelled' | 'workspace_blocked' | 'busy';
+  category:
+    | 'invalid_input'
+    | 'command_failed'
+    | 'permission_denied'
+    | 'connection_lost'
+    | 'authentication'
+    | 'cancelled'
+    | 'workspace_blocked'
+    | 'busy'
+    | 'tool_routed'
+    | 'file_conflict';
   label: string;
   reason: string;
   /** Present only when native validation or an explicit pre-execution receipt proves it. */
@@ -53,6 +63,79 @@ export function errorPresentation(error: { code: string; message: string }, opti
       reason: error.message,
       ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}),
     };
+  if (error.code === 'VERSION_CONFLICT' && !options.uncertain) {
+    if (/already exists/i.test(error.message) && /nothing was written|create-only/i.test(error.message))
+      return {
+        category: 'file_conflict',
+        label: t('文件已存在', 'Already exists'),
+        reason: t('未写入（新建模式不覆盖）', 'Not written (create-only)'),
+        notExecuted: true,
+      };
+    if (/no longer exists/i.test(error.message) && /nothing was written/i.test(error.message))
+      return {
+        category: 'file_conflict',
+        label: t('目标文件不存在', 'Target missing'),
+        reason: t('未写入（文件已不存在）', 'Not written (file missing)'),
+        notExecuted: true,
+      };
+    if (/nothing was written/i.test(error.message))
+      return {
+        category: 'file_conflict',
+        label: t('文件已变更', 'File changed'),
+        reason: t('未写入（版本已过期）', 'Not written (stale version)'),
+        notExecuted: true,
+      };
+    return {
+      category: 'file_conflict',
+      label: t('版本冲突', 'Version conflict'),
+      reason: error.message,
+    };
+  }
+}
+
+function extractPlainFailureText(result: unknown, depth = 0): string {
+  if (depth > 4 || result === null || result === undefined) return '';
+  if (typeof result === 'string') return result;
+  if (Array.isArray(result)) {
+    for (const item of result) {
+      const found = extractPlainFailureText(item, depth + 1);
+      if (found) return found;
+    }
+    return '';
+  }
+  if (record(result)) {
+    if (typeof result.text === 'string' && result.text.trim()) return result.text;
+    if (result.content !== undefined) return extractPlainFailureText(result.content, depth + 1);
+    if (typeof result.message === 'string' && result.message.trim()) return result.message;
+  }
+  return '';
+}
+
+function hookRedirectPresentation(result: unknown): FailurePresentation | undefined {
+  const raw = extractPlainFailureText(result).trim();
+  if (!raw) return;
+  const match = /^(?:Encountered error in step execution:\s*)?tool call denied by pre-tool hook:\s*([\s\S]+)$/i.exec(raw);
+  if (!match) return;
+  const body = match[1].trim();
+  const mcpTool = /\bUse\s+`([a-z0-9_]+)`/i.exec(body)?.[1];
+  const isRoute = /routed through Crossnode MCP|handled by Crossnode MCP|Native local tools are disabled/i.test(body);
+  if (isRoute) {
+    return {
+      category: 'tool_routed',
+      label: t('已由 Crossnode 拦截', 'Blocked by Crossnode'),
+      reason: mcpTool
+        ? t('改用 {tool}', 'Use {tool}', { tool: mcpTool })
+        : t('改用 Crossnode MCP 工具', 'Use Crossnode MCP tools'),
+      notExecuted: true,
+    };
+  }
+  const clipped = body.split('\n')[0].trim();
+  return {
+    category: 'permission_denied',
+    label: t('已由规则拦截', 'Blocked by policy'),
+    reason: clipped.length > 160 ? clipped.slice(0, 159) + '…' : clipped,
+    notExecuted: true,
+  };
 }
 
 function jsonFailureReason(input: unknown): string | undefined {
@@ -125,6 +208,10 @@ export function toolFailurePresentation(result: unknown, input: unknown, status:
       reason: facts.error.message, notExecuted: true };
   if (facts.status === 'cancelled')
     return { category: 'cancelled', label: t('已取消', 'Cancelled'), reason: facts.error?.message || t('本次操作已取消', 'This operation was cancelled') };
+  if (isError && !uncertain) {
+    const redirected = hookRedirectPresentation(result);
+    if (redirected) return redirected;
+  }
   if (typeof result === 'string' && isError && !uncertain) {
     const validation = nativeValidation(result, input);
     if (validation) return validation;

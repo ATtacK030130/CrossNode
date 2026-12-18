@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { agentToolSchemas, toolNames } from '../../contracts/src/index.ts';
-import { mediaToolDescriptions } from '../../mcp-bridge/src/content.ts';
+import { sharedToolDescriptions } from '../../mcp-bridge/src/content.ts';
 import type {
   DashboardContextBreakdown,
   DashboardContextCategory,
@@ -122,7 +122,7 @@ export function buildCrossnodeCoreToolItems(
     try {
       const schema = z.toJSONSchema(agentToolSchemas[name]);
       const description =
-        mediaToolDescriptions[name] ??
+        sharedToolDescriptions[name] ??
         `Execute ${name} on the authorized Crossnode workspace. Preserve hashes and idempotency keys.`;
       const serialized = JSON.stringify({
         name: provider === 'codex' ? `crossnode_${name}` : name,

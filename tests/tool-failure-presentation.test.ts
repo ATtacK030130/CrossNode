@@ -139,3 +139,298 @@ test('NOT_FOUND presentation preserves message and gates notExecuted on explicit
   assert.equal(flagged?.label, '未找到目标 · 未执行');
   assert.equal(flagged?.notExecuted, true);
 });
+
+test('Antigravity ACP hook-denied write_file extracts Path, nested content, and classifies tool_routed without speculative stats', () => {
+  setLocale('en');
+  try {
+    const hookText =
+      'tool call denied by pre-tool hook: Native tool "write_file" is routed through Crossnode MCP. Use `changes_apply`: Create or replace files with `changes_apply`.';
+    const events: StepEvent[] = [
+      {
+        sequence: 1,
+        kind: 'native.event',
+        payload: {
+          native: {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'agy-1',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'call_wf_1',
+                name: 'write_file',
+                status: 'in_progress',
+                args: { Path: 'D:\\PythonCode\\Agent\\测试\\初音未来.html', Content: '<html>big</html>', Overwrite: true },
+                rawInput: { Path: 'D:\\PythonCode\\Agent\\测试\\初音未来.html', Content: '<html>big</html>', Overwrite: true },
+              },
+            },
+          },
+        },
+      },
+      {
+        sequence: 2,
+        kind: 'native.event',
+        payload: {
+          native: {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'agy-1',
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'call_wf_1',
+                name: 'write_file',
+                status: 'failed',
+                locations: [{ path: '/D:/PythonCode/Agent/测试/初音未来.html' }],
+                rawOutput: '',
+                content: [{ type: 'content', content: { type: 'text', text: hookText } }],
+              },
+            },
+          },
+        },
+      },
+    ];
+    const [step] = buildSteps('antigravity', events, true);
+    assert.equal(step.kind, 'change');
+    assert.equal(step.status, 'failed');
+    assert.equal(step.target, 'D:\\PythonCode\\Agent\\测试\\初音未来.html');
+    assert.deepEqual(step.files, ['D:\\PythonCode\\Agent\\测试\\初音未来.html']);
+    assert.equal(step.stats, undefined);
+    assert.equal(step.failure?.category, 'tool_routed');
+    assert.equal(step.failure?.label, 'Blocked by Crossnode');
+    assert.equal(step.failure?.reason, 'Use changes_apply');
+    assert.equal(step.failure?.notExecuted, true);
+  } finally {
+    setLocale('zh-CN');
+  }
+});
+
+test('successful MCP read containing hook-denial text is never misclassified as failed', () => {
+  const events: StepEvent[] = [
+    {
+      sequence: 1,
+      kind: 'native.event',
+      payload: {
+        native: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-2',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'call_read_1',
+              name: 'mcp_crossnode_files_read',
+              status: 'completed',
+              rawInput: { paths: ['notes.txt'] },
+              rawOutput: 'tool call denied by pre-tool hook: sample doc text',
+            },
+          },
+        },
+      },
+    },
+  ];
+  const [step] = buildSteps('antigravity', events, true);
+  assert.equal(step.status, 'ok');
+  assert.equal(step.failure, undefined);
+});
+
+test('completed hook-denied run_command is caught and nested non-hook ACP failure still surfaces detail', () => {
+  setLocale('en');
+  try {
+    const [routedCmd] = buildSteps('antigravity', [{
+      sequence: 1,
+      kind: 'native.event',
+      payload: {
+        native: {
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-hook-cmd',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'cmd_1',
+              name: 'run_command',
+              status: 'completed',
+              rawInput: { CommandLine: 'echo hi' },
+              rawOutput: 'tool call denied by pre-tool hook: Native tool "run_command" is routed through Crossnode MCP. Use `commands_exec`.',
+            },
+          },
+        },
+      },
+    }], true);
+    assert.equal(routedCmd.status, 'failed');
+    assert.equal(routedCmd.failure?.category, 'tool_routed');
+    assert.equal(routedCmd.failure?.reason, 'Use commands_exec');
+
+    const nestedErr = [{ type: 'content', content: { type: 'text', text: 'Disk quota exceeded' } }];
+    const [arrayFail] = buildSteps('antigravity', [{
+      sequence: 1,
+      kind: 'native.event',
+      payload: {
+        native: {
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-arr-fail',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'wf_err',
+              name: 'write_file',
+              status: 'failed',
+              rawInput: { Path: 'D:\\tmp\\out.html' },
+              rawOutput: '',
+              content: nestedErr,
+            },
+          },
+        },
+      },
+    }], true);
+    assert.equal(arrayFail.status, 'failed');
+    assert.deepEqual(arrayFail.result, nestedErr);
+    assert.equal(arrayFail.detail, 'Disk quota exceeded');
+  } finally {
+    setLocale('zh-CN');
+  }
+});
+
+test('ACP keeps read blocks, native arguments and actual result after metadata-only Host receipt', () => {
+  const acp = (sequence: number, fields: Record<string, unknown>): StepEvent => ({
+    sequence, kind: 'native.event', payload: { native: { method: 'session/update', params: {
+      sessionId: 'read', update: { sessionUpdate: 'tool_call_update', toolCallId: 'r', ...fields },
+    } } },
+  });
+  const content = Array.from({ length: 10 }, (_, i) => ({ type: 'text', text: String(i) }));
+  const [read] = buildSteps('antigravity', [
+    acp(1, { name: 'mcp_crossnode_files_read', rawInput: { paths: ['a'] }, status: 'in_progress' }),
+    { sequence: 2, kind: 'host.tool_result', payload: { tool: 'files_read', input: { paths: ['a'] }, result: { data: {} } } },
+    acp(3, { status: 'completed', rawInput: {}, content }),
+  ], true);
+  assert.deepEqual(read.files, ['a']);
+  assert.deepEqual(read.result, content);
+  const denial = 'tool call denied by pre-tool hook: Native tool "write_file" is routed through Crossnode MCP. Use `changes_apply`.';
+  for (const name of ['read_file', 'write_file']) {
+    const [step] = buildSteps('antigravity', [acp(1, { name, rawInput: {}, args: { Path: '/D:/abc.txt' },
+      status: 'completed', rawOutput: denial })], true);
+    assert.equal(step.target, 'D:/abc.txt');
+    assert.equal(step.status, name === 'read_file' ? 'ok' : 'failed');
+  }
+});
+
+test('Host receipt and ACP tool_call_update merge bidirectionally by field without losing failure or stats', () => {
+  setLocale('en');
+  try {
+    const callEvent = (seq: number): StepEvent => ({
+      sequence: seq,
+      kind: 'native.event',
+      payload: {
+        native: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-3',
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'call_apply_1',
+              name: 'mcp_crossnode_changes_apply',
+              status: 'in_progress',
+              rawInput: { idempotency_key: 'k-1', files: [{ path: '初音未来.html', expected_hash: null, content: 'hi' }] },
+            },
+          },
+        },
+      },
+    });
+    const hostFail = (seq: number): StepEvent => ({
+      sequence: seq,
+      kind: 'host.tool_result',
+      payload: {
+        tool: 'changes_apply',
+        input: { idempotency_key: 'k-1', files: [{ path: '初音未来.html' }] },
+        result: {
+          data: {
+            id: 'op_1',
+            status: 'failed',
+            error: {
+              code: 'VERSION_CONFLICT',
+              message: 'Target file already exists (expected_hash: null is create-only; nothing was written).',
+            },
+          },
+        },
+      },
+    });
+    const acpDone = (seq: number): StepEvent => ({
+      sequence: seq,
+      kind: 'native.event',
+      payload: {
+        native: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-3',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'call_apply_1',
+              name: 'mcp_crossnode_changes_apply',
+              status: 'completed',
+              rawOutput: 'ok',
+            },
+          },
+        },
+      },
+    });
+
+    // Order A: Host failed arrives before ACP completed -> must stay failed
+    const [a] = buildSteps('antigravity', [callEvent(1), hostFail(2), acpDone(3)], true);
+    assert.equal(a.status, 'failed');
+    assert.equal(a.failure?.category, 'file_conflict');
+    assert.equal(a.failure?.label, 'Already exists');
+    assert.equal(a.failure?.notExecuted, true);
+
+    // Order B: ACP completed arrives before Host failed -> Host receipt overrides to failed
+    const [b] = buildSteps('antigravity', [callEvent(1), acpDone(2), hostFail(3)], true);
+    assert.equal(b.status, 'failed');
+    assert.equal(b.failure?.category, 'file_conflict');
+    assert.equal(b.failure?.label, 'Already exists');
+    assert.equal(b.failure?.notExecuted, true);
+
+    const host = (data: unknown): StepEvent => ({ ...hostFail(2), payload: {
+      tool: 'changes_apply', input: { idempotency_key: 'k-1' }, result: { data },
+    } });
+    const update = (fields: Record<string, unknown>): StepEvent => ({
+      sequence: 3, kind: 'native.event', payload: { native: { method: 'session/update',
+        params: { sessionId: 'agy-3', update: { sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_apply_1', status: 'completed', ...fields } } } },
+    });
+    const success = host({ id: 'op_1', status: 'succeeded' });
+    const rejected = host({ error: { code: 'VERSION_CONFLICT', message: 'File changed (nothing was written).' } });
+    const json = JSON.stringify({ data: { id: 'op_1', status: 'succeeded', result: {
+      files: [{ additions: 2, deletions: 1 }],
+    } } });
+    for (const hostFirst of [true, false]) {
+      const merge = (receipt: StepEvent, terminal: StepEvent) => buildSteps('antigravity', [callEvent(1),
+        ...(hostFirst ? [receipt, terminal] : [terminal, receipt]).map((e, i) => ({ ...e, sequence: i + 2 })),
+      ], true)[0];
+      const delivered = merge(success, update({ rawOutput: json }));
+      assert.equal(delivered.stats?.additions, 2);
+      assert.equal(delivered.result, json);
+      assert.equal(delivered.operationId, 'op_1');
+      assert.equal(merge(success, update({ status: 'failed' })).status, 'incomplete');
+      assert.equal(merge(rejected, acpDone(3)).status, 'failed');
+      // Contradictory op id or failed status in ACP payload must never leak stats/output onto op_1
+      if (hostFirst) {
+        const wrongOp = JSON.stringify({ data: { id: 'op_2', status: 'succeeded', result: { files: [{ additions: 8, deletions: 0 }] } } });
+        const mismatched = merge(success, update({ rawOutput: wrongOp }));
+        assert.equal(mismatched.operationId, 'op_1');
+        assert.equal(mismatched.stats, undefined);
+      }
+      const failedSameOp = JSON.stringify({ data: { id: 'op_1', status: 'failed', result: { files: [{ additions: 8, deletions: 0 }] } } });
+      assert.equal(merge(success, update({ rawOutput: failedSameOp })).stats, undefined);
+    }
+    assert.equal(buildSteps('antigravity', [callEvent(1), update({ isError: true,
+      rawOutput: { data: { status: 'partial' } } })], true)[0].status, 'incomplete');
+
+    // Commit-time VERSION_CONFLICT must NOT claim notExecuted
+    const commitConflict = errorPresentation({ code: 'VERSION_CONFLICT', message: 'File changed before mutation.' });
+    assert.equal(commitConflict?.category, 'file_conflict');
+    assert.equal(commitConflict?.notExecuted, undefined);
+  } finally {
+    setLocale('zh-CN');
+  }
+});

@@ -121,6 +121,13 @@ const fileChange = z
     content: z.string().max(2 * 1024 * 1024),
   })
   .strict();
+const fileOverwrite = z
+  .object({
+    path: z.string().min(1).max(4096),
+    content: z.string().max(2 * 1024 * 1024),
+    overwrite: z.literal(true),
+  })
+  .strict();
 const fileReplacements = z
   .object({
     path: z.string().min(1).max(4096),
@@ -241,6 +248,16 @@ const changeArgs = z
       .array(z.union([fileChange, fileReplacements, fileDelete]))
       .min(1)
       .max(30),
+  })
+  .strict();
+const changeApplyArgs = z
+  .object({
+    files: z
+      .array(z.union([fileChange, fileOverwrite, fileReplacements, fileDelete]))
+      .min(1)
+      .max(30),
+    idempotency_key: id,
+    response_detail: responseDetailSchema.optional(),
   })
   .strict();
 
@@ -623,10 +640,7 @@ export const toolSchemas = {
     })
     .strict(),
   changes_preview: changeArgs,
-  changes_apply: changeArgs.extend({
-    idempotency_key: id,
-    response_detail: responseDetailSchema.optional(),
-  }),
+  changes_apply: changeApplyArgs,
   changes_restore: z
     .object({
       operation_id: id,
@@ -770,6 +784,7 @@ export const hostConfigSchema = z
   .strict();
 export type HostConfig = z.infer<typeof hostConfigSchema>;
 export type FileChange = z.infer<typeof fileChange>;
+export type FileOverwrite = z.infer<typeof fileOverwrite>;
 export type FileDelete = z.infer<typeof fileDelete>;
 
 export const bridgeConfigSchema = z

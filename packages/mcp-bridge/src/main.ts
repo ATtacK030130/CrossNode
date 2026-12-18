@@ -13,7 +13,7 @@ import {
 } from '../../contracts/src/index.ts';
 import { BridgeClient } from './client.ts';
 import { extractAntigravitySource } from './antigravity-source.ts';
-import { toolMcpResult, mediaToolDescriptions } from './content.ts';
+import { toolMcpResult, sharedToolDescriptions } from './content.ts';
 import { replyLanguagePolicy } from '../../contracts/src/context-policy.ts';
 import {ScopedExtensionTools} from './scoped-extension-tools.ts';
 import {extensionToolPrefix} from './extension-tool-catalog.ts';
@@ -27,7 +27,7 @@ import {
 import type {ToolName} from '../../contracts/src/index.ts';
 
 const descriptions: Record<string, string> = {
-  ...mediaToolDescriptions,
+  ...sharedToolDescriptions,
   team_status:
     "Read this session's task team, supervisor term, job states, and member identities.",
   team_job_evidence:
@@ -147,14 +147,11 @@ const descriptions: Record<string, string> = {
     'List files in the workspace (or non-sensitive absolute paths under ask/auto/full_access). Supports recursive glob pattern (e.g. "**/*.tsx") and include_ignored:true.',
   files_read:
     'Read text files (UTF-8/UTF-16/GB18030) and whole-file hashes concurrently. Pass paths[] (optional shared range) or items:[{path,range?,if_none_match?}] with optional continue_on_error:true. Streams line ranges for files >2 MiB and supports external paths under ask/auto/full_access. Keep whole-file hash for edits.',
-  files_stat:
-    'Batch stat up to 50 paths on the execution node, returning exists, kind, size, mtime_ms, and sha256 hash (files <=2 MiB when include_hash:true) with per-item errors.',
+  files_stat: sharedToolDescriptions.files_stat,
   files_search:
     'Concurrent text/regex search in workspace (or external paths under ask/auto/full_access). Supports regex:true, glob (e.g. "*.ts"), context_lines (0-5), case_sensitive:false, include_ignored:true, and next_cursor pagination (reuse identical options). Prefer over rg/grep/Select-String.',
-  changes_preview:
-    'Preview UTF-8 edits/deletions (up to 30 files) without writing. Each entry takes expected_hash (null to create) plus content, replacements:[{old_text,new_text,replace_all?}], or delete:true. Supports external paths under ask/auto/full_access.',
-  changes_apply:
-    'Apply UTF-8 edits/deletions (up to 30 files) with expected_hash (null creates files/parents) plus content, replacements:[{old_text,new_text,replace_all?}], or delete:true. External absolute path writes outside the workspace pause for one-time owner approval under ask/auto (direct under full_access). Preserve idempotency_key.',
+  changes_preview: sharedToolDescriptions.changes_preview,
+  changes_apply: sharedToolDescriptions.changes_apply,
   changes_restore:
     'Restore a completed changes_apply operation if current file hashes still match. External absolute path writes outside the workspace pause for one-time owner approval under ask/auto (direct under full_access).',
   commands_start:

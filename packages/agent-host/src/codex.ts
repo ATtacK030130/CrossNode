@@ -13,7 +13,7 @@ import { toolNames, toolSchemas, agentToolSchemas, publicError, CrossnodeError }
 import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import type { ToolName } from '../../contracts/src/index.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
-import { sanitizeToolEvent, toolCodexResult, mediaToolDescriptions } from '../../mcp-bridge/src/content.ts';
+import { sanitizeToolEvent, toolCodexResult, sharedToolDescriptions } from '../../mcp-bridge/src/content.ts';
 import { imageLimitsForProvider, validateNativeImageInputs } from './image-input.ts';
 import { OutputImageCollector } from './output-images.ts';
 import type { AgentImageInput } from './image-input.ts';
@@ -99,7 +99,7 @@ export function codexDynamicTools() {
     .map((name) => ({
       type: 'function',
       name: 'crossnode_' + name,
-      description: mediaToolDescriptions[name] ??
+      description: sharedToolDescriptions[name] ??
         'Execute ' +
         name +
         ' on the authorized Crossnode workspace. Preserve hashes and idempotency keys.',

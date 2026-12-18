@@ -6,9 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
-import { relativePath } from '../packages/p0-host/src/files.ts';
+import { Files, relativePath } from '../packages/p0-host/src/files.ts';
 import { hash } from '../packages/p0-host/src/hash.ts';
-import type { ToolName } from '../packages/contracts/src/index.ts';
+import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
+import { agentToolSchemas, type ToolName } from '../packages/contracts/src/index.ts';
+import { codexDynamicTools } from '../packages/agent-host/src/codex.ts';
 
 async function setup(t: TestContext, mode?: 'read_only' | 'ask' | 'auto' | 'full_access') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-file-tools-p01-'));
@@ -299,4 +301,188 @@ test('P1: large-file (>2 MiB) streaming line range, line_numbers, non-UTF-8 deco
   const extEnv = path.join(externalDir, '.env');
   await fs.writeFile(extEnv, 'TOKEN=123');
   await assert.rejects(f.call('files_read', { paths: [extEnv] }), { code: 'SCOPE_DENIED' });
+});
+
+test('changes_apply overwrite:true creates/replaces single workspace file with undo, idempotency, and strict scope boundaries', async (t) => {
+  const f = await setup(t, 'auto');
+
+  // 1. Create new file (including parent dirs) via overwrite:true
+  const created = await f.call('changes_apply', {
+    idempotency_key: 'ow-create-1',
+    files: [{ path: 'nested/miku.html', content: '<h1>v1</h1>\n', overwrite: true }],
+  });
+  assert.equal(created.status, 'succeeded');
+  assert.equal(await fs.readFile(path.join(f.root, 'nested/miku.html'), 'utf8'), '<h1>v1</h1>\n');
+
+  // 2. Replace existing file via overwrite:true without prior hash, then verify changes_restore restores v1
+  const replaced = await f.call('changes_apply', {
+    idempotency_key: 'ow-replace-1',
+    files: [{ path: 'nested/miku.html', content: '<h1>v2</h1>\n', overwrite: true }],
+  });
+  assert.equal(replaced.status, 'succeeded');
+  assert.equal(await fs.readFile(path.join(f.root, 'nested/miku.html'), 'utf8'), '<h1>v2</h1>\n');
+
+  // Same idempotency_key replays original receipt without mutating disk again
+  const replayed = await f.call('changes_apply', {
+    idempotency_key: 'ow-replace-1',
+    files: [{ path: 'nested/miku.html', content: '<h1>v2</h1>\n', overwrite: true }],
+  });
+  assert.equal(replayed.id, replaced.id);
+  assert.equal(replayed.status, 'succeeded');
+
+  // No-op identical write succeeds cleanly
+  const noop = await f.call('changes_apply', {
+    idempotency_key: 'ow-noop-1',
+    files: [{ path: 'nested/miku.html', content: '<h1>v2</h1>\n', overwrite: true }],
+  });
+  assert.equal(noop.status, 'succeeded');
+
+  // Restore reverts v2 back to v1 cleanly
+  const restored = await f.call('changes_restore', {
+    operation_id: replaced.id,
+    idempotency_key: 'ow-restore-1',
+  });
+  assert.equal(restored.status, 'succeeded');
+  assert.equal(await fs.readFile(path.join(f.root, 'nested/miku.html'), 'utf8'), '<h1>v1</h1>\n');
+
+  // 3. In-workspace absolute path works with overwrite:true under auto mode
+  const absInWorkspace = path.join(f.root, 'nested', 'miku.html');
+  const absReplaced = await f.call('changes_apply', {
+    idempotency_key: 'ow-abs-inside-1',
+    files: [{ path: absInWorkspace, content: '<h1>v3</h1>\n', overwrite: true }],
+  });
+  assert.equal(absReplaced.status, 'succeeded');
+  assert.equal(await fs.readFile(absInWorkspace, 'utf8'), '<h1>v3</h1>\n');
+
+  // 4. Rejects overwrite:true combined with expected_hash, in multi-file batches, and in changes_preview
+  await assert.rejects(
+    f.call('changes_apply', {
+      idempotency_key: 'ow-both-fields',
+      files: [{ path: 'nested/miku.html', content: 'x', expected_hash: null, overwrite: true }],
+    }),
+    { name: 'ZodError' },
+  );
+
+  const multi = await f.call('changes_apply', {
+    idempotency_key: 'ow-multi-1',
+    files: [
+      { path: 'nested/miku.html', content: 'should-not-write', overwrite: true },
+      { path: 'nested/other.html', content: 'should-not-write', expected_hash: null },
+    ],
+  });
+  assert.equal(multi.status, 'failed');
+  assert.equal(multi.result.error.code, 'INVALID_REQUEST');
+  assert.equal(await fs.readFile(absInWorkspace, 'utf8'), '<h1>v3</h1>\n');
+
+  await assert.rejects(
+    f.call('changes_preview', {
+      files: [{ path: 'nested/miku.html', content: 'preview', overwrite: true }],
+    }),
+    { name: 'ZodError' },
+  );
+
+  // 5. Rejects overwrite:true on external paths under auto (zero writes, no approval) and full_access
+  const externalDir = path.join(f.directory, 'ext-ow');
+  await fs.mkdir(externalDir);
+  const externalFile = path.join(externalDir, 'keep.txt');
+  await fs.writeFile(externalFile, 'original\n');
+  await assert.rejects(
+    f.call('changes_apply', {
+      idempotency_key: 'ow-ext-auto',
+      files: [{ path: externalFile, content: 'clobber\n', overwrite: true }],
+    }),
+    { code: 'INVALID_REQUEST' },
+  );
+  assert.equal(await fs.readFile(externalFile, 'utf8'), 'original\n');
+
+  const fFull = await setup(t, 'full_access');
+  const extFull = await fFull.call('changes_apply', {
+    idempotency_key: 'ow-ext-full',
+    files: [{ path: externalFile, content: 'clobber\n', overwrite: true }],
+  });
+  assert.equal(extFull.status, 'failed');
+  assert.equal(extFull.result.error.code, 'INVALID_REQUEST');
+  assert.equal(await fs.readFile(externalFile, 'utf8'), 'original\n');
+
+  // 6. Specific prepare-phase VERSION_CONFLICT guidance for already-exists, stale hash, and missing target
+  const existsConflict = await f.call('changes_apply', {
+    idempotency_key: 'conflict-exists',
+    files: [{ path: 'nested/miku.html', content: '<h1>dup</h1>\n', expected_hash: null }],
+  });
+  assert.equal(existsConflict.status, 'failed');
+  assert.equal(existsConflict.result.error.code, 'VERSION_CONFLICT');
+  assert.match(existsConflict.result.error.message, /already exists/i);
+  assert.match(existsConflict.result.error.message, /nothing was written/i);
+  assert.match(existsConflict.result.error.message, /overwrite: true/i);
+
+  const missingConflict = await f.call('changes_apply', {
+    idempotency_key: 'conflict-missing',
+    files: [{ path: 'nested/absent.html', content: 'x', expected_hash: hash('old') }],
+  });
+  assert.equal(missingConflict.status, 'failed');
+  assert.equal(missingConflict.result.error.code, 'VERSION_CONFLICT');
+  assert.match(missingConflict.result.error.message, /no longer exists/i);
+  assert.doesNotMatch(missingConflict.result.error.message, /overwrite: true/);
+  await assert.rejects(f.call('changes_preview', {
+    files: [{ path: 'nested/miku.html', content: 'preview', expected_hash: null }],
+  }), (error: any) => error.code === 'VERSION_CONFLICT' && !/overwrite: true/.test(error.message));
+
+  const staleConflict = await f.call('changes_apply', {
+    idempotency_key: 'conflict-stale',
+    files: [{ path: 'nested/miku.html', content: 'x', expected_hash: hash('stale') }],
+  });
+  assert.equal(staleConflict.status, 'failed');
+  assert.equal(staleConflict.result.error.code, 'VERSION_CONFLICT');
+  assert.match(staleConflict.result.error.message, /changed since the supplied version/i);
+  assert.match(staleConflict.result.error.message, /nothing was written/i);
+});
+
+test('overwrite:true binds the prepared version even if another writer creates or replaces the target', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-ow-race-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = await Files.open(root);
+  for (const name of ['missing.txt', 'existing.txt']) {
+    const target = path.join(root, name);
+    if (name === 'existing.txt') await fs.writeFile(target, 'original');
+    const [prepared] = await files.prepareReplacements(
+      [{ path: name, content: 'our change', overwrite: true }], { allowOverwrite: true },
+    );
+    assert.equal(prepared.expected, name === 'existing.txt' ? hash('original') : null);
+    await fs.writeFile(target, 'concurrent change');
+    await assert.rejects(files.replace(prepared.path, prepared.expected, prepared.after), { code: 'VERSION_CONFLICT' });
+    assert.equal(await fs.readFile(target, 'utf8'), 'concurrent change');
+  }
+});
+
+test('overwrite:true is a separate strict apply-only shape in Zod, MCP and Codex', () => {
+  const codex = codexDynamicTools();
+  for (const name of ['changes_apply', 'changes_preview'] as const) {
+    const schema = agentToolSchemas[name];
+    const apply = name === 'changes_apply';
+    const accepts = (fields: Record<string, unknown>) => schema.safeParse({
+      ...(apply ? { idempotency_key: 'schema-ok' } : {}),
+      files: [{ path: 'a.html', content: 'hi', ...fields }],
+    }).success;
+    assert.equal(accepts({ expected_hash: null }), true);
+    assert.equal(accepts({ overwrite: true }), apply);
+    assert.equal(accepts({ overwrite: false }), false);
+    assert.equal(accepts({ overwrite: true, expected_hash: null }), false);
+    assert.equal(accepts({}), false);
+    const tool = codex.find(tool => tool.name === 'crossnode_' + name);
+    assert.ok(tool);
+    if (apply) assert.match(tool.description, /overwrite:true/);
+    const mcp = toJsonSchemaCompat(schema, { strictUnions: true, pipeStrategy: 'input' });
+    for (const input of [mcp, tool.inputSchema]) {
+      const { anyOf } = (input as { properties: { files: { items: { anyOf: Array<{
+        properties: { overwrite?: { const: boolean } }; required: string[]; additionalProperties: boolean;
+      }> } } } }).properties.files.items;
+      const branch = anyOf.find(item => item.properties.overwrite);
+      if (!apply) assert.equal(branch, undefined);
+      else {
+        assert.equal(branch?.properties.overwrite?.const, true);
+        assert.equal(branch?.additionalProperties, false);
+        assert.deepEqual(branch?.required.toSorted(), ['content', 'overwrite', 'path']);
+      }
+    }
+  }
 });

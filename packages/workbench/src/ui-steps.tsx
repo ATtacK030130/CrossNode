@@ -882,59 +882,72 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
   const concise = mode === 'concise' ? conciseStep(step, ambiguous) : null;
   // Detail stays folded until the reader asks for it, even while the call runs.
   const [open, setOpen] = useState(false);
-  // Rebuilt steps are new objects; the view follows the call and its latest result.
-  const view = useMemo(() => stepView(step), [step]);
+  // Compute heavy views and JSON formatting lazily only when expanded.
+  const view = useMemo(() => (open ? stepView(step) : null), [open, step]);
   // A successful call reads as its command, diff, matches or text; failures keep the raw exchange in view.
   const raw = !view || step.status !== 'ok';
   const description = step.kind === 'command' && step.input && typeof step.input === 'object'
     ? String((step.input as { description?: unknown }).description ?? '').trim() : '';
   const hasDetail =
-    !!view ||
     !!step.failure ||
     !!step.output ||
     (step.kind === "thinking" && !!step.detail) ||
     (step.input !== undefined && step.kind !== "thinking") ||
     step.result !== undefined;
-  const input = step.input === undefined ? "" : pretty(step.input, 4000);
-  const result =
-    step.result === undefined
-      ? ""
-      : typeof step.result === "string"
-        ? (() => {
-            try {
-              return pretty(parseToolResultJson(step.result), 4000);
-            } catch {
-              return clip(step.result);
-            }
-          })()
-        : pretty(step.result, 4000);
-  const initialResult = step.initialResult === undefined ? '' : (() => {
-    if (typeof step.initialResult !== 'string') return pretty(step.initialResult, 4000);
-    try { return pretty(parseToolResultJson(step.initialResult), 4000); }
-    catch { return clip(step.initialResult); }
-  })();
+  const input = useMemo(
+    () => (!open || step.input === undefined ? "" : pretty(step.input, 4000)),
+    [open, step.input],
+  );
+  const result = useMemo(
+    () =>
+      !open || step.result === undefined
+        ? ""
+        : typeof step.result === "string"
+          ? (() => {
+              try {
+                return pretty(parseToolResultJson(step.result), 4000);
+              } catch {
+                return clip(step.result);
+              }
+            })()
+          : pretty(step.result, 4000),
+    [open, step.result],
+  );
+  const initialResult = useMemo(
+    () =>
+      !open || step.initialResult === undefined
+        ? ''
+        : typeof step.initialResult !== 'string'
+          ? pretty(step.initialResult, 4000)
+          : (() => {
+              try { return pretty(parseToolResultJson(step.initialResult), 4000); }
+              catch { return clip(step.initialResult); }
+            })(),
+    [open, step.initialResult],
+  );
   const replyActions = useReplyActions();
   const menu = useContextMenuState();
   const openMenu = (event: ReactMouseEvent<HTMLLIElement>) => {
     if (event.defaultPrevented || event.shiftKey || step.kind === 'thinking'
       || selectionAt(event.clientX, event.clientY)) return;
     event.preventDefault();
+    const menuView = view ?? stepView(step);
     const copy = (text: string, done: string) => () => void copyText(text).then(() => toast(done, 'ok'));
-    const paths = [...new Set(view?.kind === 'diff' || view?.kind === 'read' ? view.files.map(file => file.path)
-      : view?.kind === 'search' ? view.groups.map(group => group.path) : [])];
-    const output = view?.kind === 'command' ? view.output ?? step.output : step.output;
+    const paths = [...new Set(menuView?.kind === 'diff' || menuView?.kind === 'read' ? menuView.files.map(file => file.path)
+      : menuView?.kind === 'search' ? menuView.groups.map(group => group.path) : [])];
+    const output = menuView?.kind === 'command' ? menuView.output ?? step.output : step.output;
     const first: ContextMenuItem[] = [];
-    if (view?.kind === 'command') {
+    if (menuView?.kind === 'command') {
       first.push({ id: 'copy-command', label: t('复制命令', 'Copy command'), icon: <Icon name="copy" size={16} />,
-        onSelect: copy(view.script, t('已复制命令', 'Command copied')) });
+        onSelect: copy(menuView.script, t('已复制命令', 'Command copied')) });
     }
     if (output) {
       first.push({ id: 'copy-output', label: t('复制输出', 'Copy output'), icon: <Icon name="terminal" size={16} />,
         onSelect: copy(output, t('已复制输出', 'Output copied')) });
     }
-    if (view?.kind === 'search' && view.query) {
+    if (menuView?.kind === 'search' && menuView.query) {
       first.push({ id: 'copy-query', label: t('复制搜索内容', 'Copy search query'), icon: <Icon name="search" size={16} />,
-        onSelect: copy(view.query, t('已复制搜索内容', 'Search query copied')) });
+        onSelect: copy(menuView.query, t('已复制搜索内容', 'Search query copied')) });
     }
     const openFile = replyActions?.openFile;
     if (openFile && paths.length === 1) {
@@ -962,7 +975,7 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
     const kindTitle = step.kind === 'command' ? t('运行命令', 'Command') : step.kind === 'change' ? t('文件改动', 'File change')
       : step.kind === 'read' ? t('读取文件', 'File read') : step.kind === 'search' ? t('搜索', 'Search')
         : step.kind === 'browser' ? t('浏览器操作', 'Browser action') : t('工具调用', 'Tool call');
-    const preview = view?.kind === 'command' ? view.script.split('\n')[0]
+    const preview = menuView?.kind === 'command' ? menuView.script.split('\n')[0]
       : paths.length === 1 ? paths[0] : undefined;
     menu.open(menuAnchor(event, event.currentTarget.querySelector('.step-line')), event.currentTarget, {
       label: kindTitle,

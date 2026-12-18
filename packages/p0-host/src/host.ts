@@ -2062,6 +2062,7 @@ export class Host {
         let mutationOptions: MutationAccessOptions = {
           allowExternal: canWriteExternalDirectly(grant) || Boolean(approvedOperation),
           protectedDirs: [this.config.state_dir],
+          allowOverwrite: true,
         };
         let requireApproval = false;
         let approvalExtra:
@@ -2081,6 +2082,7 @@ export class Host {
           const prepared = await ctx.files.prepareReplacements(fileArgs, {
             allowExternal: true,
             protectedDirs: [this.config.state_dir],
+            allowOverwrite: true,
           });
           const externalFiles = prepared.filter((item) => item.external);
           if (externalFiles.length > 0) {
@@ -2098,7 +2100,11 @@ export class Host {
               })),
             };
           } else {
-            mutationOptions = { allowExternal: true, protectedDirs: [this.config.state_dir] };
+            mutationOptions = {
+              allowExternal: true,
+              protectedDirs: [this.config.state_dir],
+              allowOverwrite: true,
+            };
           }
         }
         return this.mutate(
