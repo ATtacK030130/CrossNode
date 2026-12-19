@@ -707,7 +707,7 @@ export class TaskBrowsers {
       project_id: host.config.workspace.id,
       target,
       origin,
-      channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
+      channel: process.platform === 'win32' ? 'msedge' : 'chrome',
       width: p.width ?? 1280,
       height: p.height ?? 800,
       displayScale: p.device_scale_factor,
@@ -1011,7 +1011,7 @@ export class TaskBrowsers {
       {
         id: p.id,
         url: url.href,
-        channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
+        channel: process.platform === 'win32' ? 'msedge' : 'chrome',
         width,
         height,
         displayScale: p.device_scale_factor,
@@ -1306,7 +1306,7 @@ export class TaskBrowsers {
       {
         id: childId,
         url: targetUrl.href,
-        channel: process.platform === 'darwin' ? 'chrome' : 'msedge',
+        channel: process.platform === 'win32' ? 'msedge' : 'chrome',
         width,
         height,
         displayScale: parentState.device_scale_factor,

@@ -16,7 +16,32 @@ test('Windows keeps its existing application data identity and installed path re
     environment: {}, requireWindowsLocalAppData: true }), /LOCALAPPDATA/);
 });
 
+test('Linux follows XDG_DATA_HOME when absolute and defaults to ~/.local/share', () => {
+  assert.equal(
+    applicationDataDirectory({ platform: 'linux', home: '/home/me', environment: {} }),
+    '/home/me/.local/share/CrossnodeWorkstation',
+  );
+  assert.equal(
+    applicationDataDirectory({
+      platform: 'linux',
+      home: '/home/me',
+      environment: { XDG_DATA_HOME: '/srv/xdg-data' },
+    }),
+    '/srv/xdg-data/CrossnodeWorkstation',
+  );
+  assert.equal(
+    applicationDataDirectory({
+      platform: 'linux',
+      home: '/home/me',
+      environment: { XDG_DATA_HOME: 'relative/path' },
+    }),
+    '/home/me/.local/share/CrossnodeWorkstation',
+  );
+});
+
 test('other existing development platforms retain their previous home directory identity', () => {
-  assert.equal(applicationDataDirectory({ platform: 'linux', home: '/home/me', environment: {} }),
-    '/home/me/CrossnodeWorkstation');
+  assert.equal(
+    applicationDataDirectory({ platform: 'freebsd', home: '/home/me', environment: {} }),
+    '/home/me/CrossnodeWorkstation',
+  );
 });

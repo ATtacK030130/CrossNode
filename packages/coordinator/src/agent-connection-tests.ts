@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import type { DatabaseSync } from 'node:sqlite';
@@ -8,7 +9,7 @@ import { z } from 'zod';
 import { id, fail, publicError } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
-import { windowsExecution } from '../../p0-host/src/windows-executor.ts';
+import { localAgentExecution } from './local-agent-execution.ts';
 import {
   readRemoteBundleBytes,
   resolveLocalRunnerSpawn,
@@ -432,7 +433,7 @@ export class AgentConnectionTests {
         profile: { ...draft.profile, executable: draft.resolved_executable },
         nonce,
         timeout_ms: timeoutMs,
-        monitor_stdin: record.node_id !== 'local',
+        monitor_stdin: record.node_id !== 'local' || process.platform !== 'win32',
       });
       let result: RunnerResult | null = null;
       let resultCount = 0;
@@ -474,8 +475,8 @@ export class AgentConnectionTests {
         }
       };
       if (record.node_id === 'local') {
-        if (process.platform !== 'win32')
-          fail('UNSUPPORTED', 'Local Agent tests require the Windows executor.');
+        if (!['win32', 'darwin', 'linux'].includes(process.platform))
+          fail('UNSUPPORTED', 'Local Agent tests require Windows, macOS, or Linux.');
         await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
         const rootStat = await fs.lstat(this.directory);
         if (
@@ -505,31 +506,27 @@ export class AgentConnectionTests {
         const testTarget = resolveLocalRunnerSpawn(
           'crossnode-agent-test',
           [inputFile],
-          path.resolve('dist/remote/crossnode-agent-test.mjs'),
+          fileURLToPath(new URL('../../../dist/remote/crossnode-agent-test.mjs', import.meta.url)),
         );
-        const execution = windowsExecution(
-          testTarget.executable,
-          testTarget.args,
-          directory,
-          await nativeAgentEnvironment(
-            draft.profile.provider,
-            runtimeSettings(draft.profile),
-            process.env,
-            draft.profile.provider === 'dsh'
-              ? dshNativeResolutionOptions(draft.profile)
-              : undefined,
-          ),
-          collect,
+        const environment = await nativeAgentEnvironment(
+          draft.profile.provider,
+          runtimeSettings(draft.profile),
+          process.env,
+          draft.profile.provider === 'dsh' ? dshNativeResolutionOptions(draft.profile) : undefined,
         );
+        state.abort.signal.throwIfAborted();
+        const execution = localAgentExecution(testTarget.executable, testTarget.args, directory, environment, collect);
         state.submitted = true;
         let forceStop: ReturnType<typeof setTimeout> | undefined;
         state.stop = () => {
-          if (!execution.child.stdin.writableEnded) execution.child.stdin.end('C');
-          forceStop ??= setTimeout(() => {
-            if (execution.child.exitCode === null && execution.child.signalCode === null)
-              execution.child.kill();
-          }, 3000);
-          forceStop.unref();
+          execution.stop();
+          if (process.platform === 'win32') {
+            forceStop ??= setTimeout(() => {
+              if (execution.child.exitCode === null && execution.child.signalCode === null)
+                execution.child.kill();
+            }, 3000);
+            forceStop.unref();
+          }
         };
         execution.child.once('close', () => clearTimeout(forceStop));
         await this.bounded(

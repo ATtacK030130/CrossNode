@@ -88,12 +88,12 @@ test('macOS process evidence ignores other users/self and preserves creation ide
   assert.throws(() => parseMacProcessIdentity(100, 'invalid', '/usr/local/bin/node'));
 });
 
-test('real macOS local worker starts without a model, owns its runtime and closes cleanly',
-  {skip: process.platform !== 'darwin', timeout: 25000}, async t => {
+test('real POSIX local worker starts without a model, owns its runtime and closes cleanly',
+  {skip: !['darwin', 'linux'].includes(process.platform), timeout: 25000}, async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-macos-worker-'));
     t.after(async () => { await fs.rm(directory, {recursive: true, force: true}); });
     const boot = await runtimeBootIdentity();
-    assert.equal(boot?.source, 'darwin', 'A real kernel boot identity is required before publishing a worker.');
+    assert.equal(boot?.source, process.platform, 'A real kernel boot identity is required before publishing a worker.');
     const entry = {key: 'macos-claude-fixture', binding: 'fixture', node: 'local', provider: 'claude',
       directory, lease: 'a'.repeat(48), alive: true, preparing: true, idleAt: Date.now(), intentionalStop: false,
       shutdown: async () => {}, readyResolve: () => {}, readyReject: () => {},
@@ -103,7 +103,8 @@ test('real macOS local worker starts without a model, owns its runtime and close
     entry.preparing = false; Object.assign(entry, {transport});
     t.after(() => pool.drop(entry, true));
     const owner = JSON.parse(await fs.readFile(path.join(directory, 'runtime-owner.json'), 'utf8'));
-    assert.equal(owner.boot.source, 'darwin');
+    assert.equal(owner.boot.source, process.platform);
+    if (process.platform === 'linux') assert.match(owner.supervisor.start_ticks, /^\d+$/);
     assert.equal(owner.supervisor.executable, process.execPath);
     assert.equal((await verifyLocalRuntimeStopped({node_id: 'local', provider: 'claude', runtime_directory: directory})).reason, 'RUNTIME_STILL_RUNNING');
     await pool.drop(entry, true);

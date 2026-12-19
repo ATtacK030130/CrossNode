@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import './build-icon.ts';
 import { buildDesktopHost } from './desktop-host-build.ts';
 const root = fileURLToPath(new URL('..', import.meta.url));
-if (process.platform !== 'win32' && process.platform !== 'darwin')
-  throw new Error('Desktop development shell targets Windows and macOS.');
+if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux')
+  throw new Error('Desktop development shell targets Windows, macOS, and Linux.');
 await buildDesktopHost();
 const toolRoot = path.join(root, '.crossnode', 'toolchains');
 const localCargo = path.join(toolRoot, 'cargo', 'bin', process.platform === 'win32' ? 'cargo.exe' : 'cargo');
@@ -36,8 +36,9 @@ const binary = process.platform === 'win32' ? 'crossnode-desktop.exe' : 'crossno
 const destination = path.join(root, 'dist', 'native', binary);
 const pending = path.join(root, 'dist', 'native', process.platform === 'win32' ? 'crossnode-desktop.pending.exe' : 'crossnode-desktop.pending');
 const staging = pending + '.' + process.pid + '.tmp';
-await fs.copyFile(path.join(root, 'native', 'desktop', 'target', 'release', binary), staging);
-if (process.platform === 'darwin') await fs.chmod(staging, 0o755);
+const targetDir = path.resolve(root, process.env.CARGO_TARGET_DIR || 'native/desktop/target');
+await fs.copyFile(path.join(targetDir, 'release', binary), staging);
+if (process.platform !== 'win32') await fs.chmod(staging, 0o755);
 let staged = false;
 try {
   // A complete binary replaces the old one atomically when no window holds it open.

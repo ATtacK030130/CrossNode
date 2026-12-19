@@ -130,7 +130,7 @@ pub fn capture(window: &WebviewWindow, last_maximized: bool) -> Result<SavedSize
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn capture(window: &WebviewWindow, last_maximized: bool) -> Result<SavedSize, Box<dyn std::error::Error>> {
     if window.is_minimized()? || window.is_maximized()? || window.is_fullscreen()? {
         return Err("Use the last normal window size while minimized, zoomed or fullscreen".into());

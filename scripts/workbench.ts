@@ -6,7 +6,8 @@ import { Host, readConfig } from '../packages/p0-host/src/host.ts';
 import { WorkbenchServer } from '../packages/workbench/server.ts';
 import { BetaActivationGate } from '../packages/workbench/beta-activation-gate.ts';
 import { resolveDefaultWorkbenchConfig } from './workbench-storage.ts';
-import { resolveInstalledWorkbenchConfig } from './installed-workbench-storage.ts';
+import { installedWorkbenchBase, resolveInstalledWorkbenchConfig } from './installed-workbench-storage.ts';
+import { openLinuxOwnerWindow, sanitizeOwnerWindowError } from '../packages/coordinator/src/linux-owner-window.ts';
 import { assertInstalledUpdateComplete } from './installed-update-state.ts';
 import { assertUpdateSchemaCompatible } from '../packages/coordinator/src/update-coordinator.ts';
 import { NativeBrowserRuntime } from '../packages/coordinator/src/native-browser-runtime.ts';
@@ -25,6 +26,9 @@ const startupEntry = performance.now();
 const nodeBootMs = Math.round(process.uptime() * 1000);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const installed = process.env.CROSSNODE_PACKAGED === '1';
+const browser = process.platform === 'linux' && process.argv.includes('--browser');
+if (installed && process.platform === 'linux' && !process.env.CROSSNODE_INSTALLED_DATA)
+  process.env.CROSSNODE_INSTALLED_DATA = installedWorkbenchBase();
 await assertInstalledUpdateComplete();
 // Installed components share a stable service identity, independent of source checkouts.
 if (installed && process.env.CROSSNODE_INSTALLED_DATA)
@@ -43,7 +47,7 @@ const configReady = performance.now();
 // Project Host locks still belong to the individual open/close lifecycle.
 const applicationState = path.join(config.state_dir, 'workbench-runtime');
 await fs.mkdir(applicationState, { recursive: true, mode: 0o700 });
-const desktop = process.argv.includes('--desktop');
+const desktop = !browser && process.argv.includes('--desktop');
 const applicationLock = await (desktop ? acquireDesktopLock(applicationState) : acquireHostLock(applicationState));
 const appLockReady = performance.now();
 let host: Host;
@@ -64,7 +68,7 @@ const startPostActivationServices = () => {
   if (startedBackgroundWork || !serverRef) return;
   startedBackgroundWork = true;
   void serverRef.backend.nodes.startRecovery();
-  if (process.argv.includes('--desktop')) {
+  if (desktop || browser) {
     applicationLease = new ApplicationConnectionLease(undefined, (signal) =>
       serverRef!.backend.connectionAuthentication.restore(undefined, signal),
     ).start();
@@ -137,7 +141,7 @@ else await fs.unlink(path.join(host.config.state_dir, 'ready.json')).catch((erro
 });
 const launchFile = path.join(host.config.state_dir, 'workbench-launch.json');
 await fs.writeFile(launchFile, JSON.stringify(launch), { mode: 0o600 });
-if (process.argv.includes('--desktop'))
+if (desktop)
   console.log(JSON.stringify({ desktop_launch: launch.launch_url }));
 else
   console.log(
@@ -167,6 +171,7 @@ console.error(
   }),
 );
 let stopping: Promise<void> | undefined;
+let ownerWindow: Awaited<ReturnType<typeof openLinuxOwnerWindow>> | undefined;
 let shutdownStarted: number | undefined;
 function shutdownStage(stage: string, phase: string) {
   if (shutdownStarted === undefined) return;
@@ -189,6 +194,7 @@ function stop(): Promise<void> {
     // until application-bound bridge workers and owned backend work have stopped.
     const results = await Promise.allSettled([
       shutdownStep('mobile.close', async () => server.backend.mobile?.close()),
+      ...(ownerWindow ? [shutdownStep('owner.close', () => ownerWindow!.close())] : []),
     ]);
     results.push(...(await Promise.allSettled([
       shutdownStep('application.release', async () => applicationLease?.close()),
@@ -231,9 +237,24 @@ function stop(): Promise<void> {
 process.once('SIGINT', () => void stop());
 void applicationLock.lost?.then(() => void stop());
 process.once('SIGTERM', () => void stop());
+if (browser) process.once('SIGHUP', () => void stop());
 process.on('message', (m) => {
   if ((m as { type?: string })?.type === 'shutdown') void stop();
 });
+if (browser && !process.argv.includes('--no-open')) {
+  try {
+    ownerWindow = await openLinuxOwnerWindow(launch.launch_url, () => void stop());
+    if (stopping) await ownerWindow.close();
+  } catch (error) {
+    const detail = sanitizeOwnerWindowError(error, launch.launch_url);
+    console.error(
+      `Cannot open the isolated Owner window${detail ? `: ${detail}` : '.'} ` +
+        'Install Chromium, set CROSSNODE_BROWSER_EXECUTABLE, set CROSSNODE_LINUX_BROWSER_NO_SANDBOX=1 on hardened/container kernels, or use --browser --no-open.',
+    );
+    process.exitCode = 1;
+    await stop();
+  }
+}
 if (desktop) {
   // Native CDP replies share the private parent pipe with shutdown control.
   // Never interpret a protocol message, or a partial line, as a close request.

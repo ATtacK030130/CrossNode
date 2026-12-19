@@ -32,6 +32,10 @@ import type { BrowserOpenTiming } from './browser-open-timing.ts';
 import { BrowserAxTracker, type BrowserAxSnapshotResult } from './browser-ax.ts';
 import { BrowserObserver, type BrowserDiagnosticsSummary } from './browser-observer.ts';
 import {
+  linuxChromiumSandboxEnabled,
+  resolveBrowserExecutable,
+} from './browser-runtime-installer.ts';
+import {
   captureSmartScreenshot,
   executeBrowserEval,
   executeBrowserStep,
@@ -172,9 +176,20 @@ export const bundledMacosBrowserPath = fileURLToPath(
  * (Chrome, Edge, Arc, Brave, Chromium, Vivaldi) and fall back to the bundled
  * Playwright chromium-headless-shell shipped inside the macOS runtime. */
 export function streamBrowserLaunchOptions(channel: BrowserCreateOptions['channel'], options: {
-  platform?: NodeJS.Platform; home?: string; exists?: (file: string) => boolean; bundledPath?: string;
+  platform?: NodeJS.Platform; home?: string; exists?: (file: string) => boolean; bundledPath?: string; env?: NodeJS.ProcessEnv;
 } = {}): {channel: BrowserCreateOptions['channel']} | {executablePath: string} {
-  if ((options.platform ?? process.platform) !== 'darwin') return {channel};
+  const platform = options.platform ?? process.platform;
+  if (platform === 'linux') {
+    const resolved = resolveBrowserExecutable({
+      platform: 'linux',
+      preferredChannel: channel,
+      exists: options.exists,
+      env: options.env,
+    });
+    if (resolved.executablePath) return { executablePath: resolved.executablePath };
+    return { channel: resolved.channel ?? 'chrome' };
+  }
+  if (platform !== 'darwin') return {channel};
   const exists = options.exists ?? existsSync;
   const primary = {
     chrome: 'Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -575,6 +590,7 @@ export class Browsers {
         current();
         browser = await chromium.launch({
           ...streamBrowserLaunchOptions(options.channel),
+          chromiumSandbox: linuxChromiumSandboxEnabled(),
           headless: true,
           timeout: 15000,
           proxy: network.settings(),

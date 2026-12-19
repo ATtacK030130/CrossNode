@@ -93,7 +93,7 @@ test('sanitizeSwarmMemberError strips control/XML-invalid chars, collapses white
     message:
       'line1\r\n\tline2\u0085 ￾ lone\uD800 low\uDC00 ok 😀 ' +
       'Authorization: Bearer abcdefghijklmnop api_key="supersecret" token=abc123def ' +
-      'sk-ant-api03-abcdefghijklmnopqrstuv ghp_abcdefghijklmnopqrstuvwxyz0123',
+      'sk-ant-api03-abcdefghijklmnopqrstuv ' + 'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123',
   });
   assert.equal(result?.code, 'E RR');
   assert.equal(

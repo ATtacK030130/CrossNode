@@ -43,17 +43,19 @@ export function localTerminalEnvironment(source:NodeJS.ProcessEnv=process.env):N
 
 export async function localTerminalShell(shell='default',env=localTerminalEnvironment(),options:{platform?:NodeJS.Platform;available?:(file:string)=>Promise<boolean>}={}){
   const platform=options.platform??process.platform;
-  if(platform==='darwin'){
+  if(platform==='darwin'||platform==='linux'){
     if(!['default','zsh','bash','sh'].includes(shell))fail('INVALID_INPUT','Select an installed terminal shell.');
     const available=options.available??(async(file:string)=>fs.access(file,fs.constants.X_OK).then(()=>hasFile(file),()=>false));
-    const candidates=shell==='default'?[env.SHELL,'/bin/zsh','/bin/bash','/bin/sh']:['/bin/'+shell];
+    const candidates=shell==='default'
+      ?(platform==='darwin'?[env.SHELL,'/bin/zsh','/bin/bash','/bin/sh']:[env.SHELL,'/bin/bash','/usr/bin/bash','/bin/zsh','/usr/bin/zsh','/bin/sh','/usr/bin/sh'])
+      :(platform==='darwin'?['/bin/'+shell]:['/bin/'+shell,'/usr/bin/'+shell]);
     for(const executable of candidates){
       if(!executable||!path.posix.isAbsolute(executable)||/[\x00-\x1f\x7f]/.test(executable)||!await available(executable))continue;
       return {executable,args:['-l'],name:path.posix.basename(executable)};
     }
     fail('NOT_FOUND','The selected terminal shell is unavailable.');
   }
-  if(platform!=='win32')fail('UNSUPPORTED','Local interactive terminals require Windows or macOS.');
+  if(platform!=='win32')fail('UNSUPPORTED','Local interactive terminals require Windows, macOS, or Linux.');
   if(!['default','powershell','pwsh','cmd'].includes(shell))fail('INVALID_INPUT','Select an installed terminal shell.');
   const variable=(name:string)=>Object.entries(env).find(([key])=>key.toUpperCase()===name)?.[1];
   const system=variable('SYSTEMROOT')??'C:\\Windows';

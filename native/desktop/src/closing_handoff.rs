@@ -174,7 +174,7 @@ mod tests {
     fn advisory_cleanup_keeps_an_unrelated_live_pid_and_discards_a_dead_one() {
         let dir = temp_dir("dead-owner");
         let path = marker_path(&dir);
-        let mut child = Command::new(env!("CROSSNODE_NODE"))
+        let mut child = Command::new(option_env!("CROSSNODE_NODE").unwrap_or("node"))
             .args(["-e", "process.stdin.resume()"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
         fs::write(&path, json!({"pid":child.id(),"started_at_ms":now_ms()}).to_string()).unwrap();
         discard_stale_marker(&dir);
@@ -203,16 +203,18 @@ mod tests {
     fn wait_if_closing_waits_for_live_process_exit() {
         let dir = temp_dir("live-wait");
         let path = marker_path(&dir);
-        let mut child = Command::new(env!("CROSSNODE_NODE"))
+        let mut child = Command::new(option_env!("CROSSNODE_NODE").unwrap_or("node"))
             .args(["-e", "setTimeout(()=>{}, 180)"])
             .spawn()
             .unwrap();
         let child_pid = child.id();
         fs::write(&path, json!({"pid": child_pid, "started_at_ms": now_ms()}).to_string()).unwrap();
+        // On POSIX, kill(pid, 0) also sees zombies. Reap this fixture while waiting.
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
         let started = Instant::now();
         wait_if_closing(&dir);
         let elapsed = started.elapsed();
-        let _ = child.wait();
+        reaper.join().unwrap();
         assert!(elapsed >= Duration::from_millis(80), "elapsed was {elapsed:?}");
         assert!(!path.exists());
         fs::remove_dir_all(&dir).unwrap();

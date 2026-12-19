@@ -65,6 +65,7 @@ export async function serviceDirectory(input?: string) {
 }
 export function controlAddress(directory: string) {
   if (process.platform === 'darwin') return macControlSocketAddress(directory, process.getuid!());
+  if (process.platform === 'linux') return linuxControlSocketAddress(directory, process.getuid!());
   const digest = createHash('sha256')
     .update(path.resolve(directory).toLowerCase() + os.userInfo().username)
     .digest('hex')
@@ -79,17 +80,30 @@ export function macControlSocketAddress(directory: string, uid: number) {
   const digest = createHash('sha256').update(path.posix.resolve(directory)).digest('hex').slice(0, 32);
   return `/private/tmp/crossnode-service-${uid}/${digest}.sock`;
 }
+/** Linux sun_path is 108 bytes; prefer XDG_RUNTIME_DIR when short enough, else /tmp per-UID. */
+export function linuxControlSocketAddress(
+  directory: string,
+  uid: number,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  if (!Number.isInteger(uid) || uid < 0) throw new Error('Invalid Linux execution user.');
+  const digest = createHash('sha256').update(path.posix.resolve(directory)).digest('hex').slice(0, 32);
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+  if (runtimeDir && path.posix.isAbsolute(runtimeDir)) {
+    const candidate = path.posix.join(runtimeDir, 'crossnode', `${digest}.sock`);
+    if (Buffer.byteLength(candidate) < 108) return candidate;
+  }
+  return `/tmp/crossnode-service-${uid}/${digest}.sock`;
+}
 async function prepareControlSocketDirectory() {
-  if (process.platform !== 'darwin') return;
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return;
   const uid = process.getuid!();
-  const directory = path.dirname(macControlSocketAddress('/', uid));
-  await fs.mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'EEXIST') throw error;
-  });
+  const directory = path.dirname(controlAddress('/'));
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== uid || (stat.mode & 0o077) !== 0
     || await fs.realpath(directory) !== directory)
-    throw new Error('The private macOS service socket directory has unsafe ownership or permissions.');
+    throw new Error('The private POSIX service socket directory has unsafe ownership or permissions.');
 }
 export class ServiceControl {
   manager: ConnectionManager;

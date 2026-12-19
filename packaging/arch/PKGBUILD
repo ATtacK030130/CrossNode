@@ -1,0 +1,90 @@
+# In-tree recipe: run makepkg -Csi from this checkout's packaging/arch/.
+# Uses the local source tree, not a release tag predating the Linux port.
+pkgname=crossnode
+pkgver=0.5.1
+pkgrel=1
+pkgdesc='Desktop workbench for local and SSH-connected AI coding agents (source build)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ATtacK030130/CrossNode'
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'xdg-utils' 'git')
+makedepends=('rust' 'pkgconf')
+optdepends=(
+  'nodejs-lts-krypton: system Node.js 24 LTS runtime (alternatively use fnm/nvm/mise Node 24 or CROSSNODE_NODE)'
+  'bubblewrap: workspace and strict-offline command sandboxing'
+  'chromium: isolated Owner app window and task browser'
+  'ffmpeg: media conversion and inspection'
+)
+# Stripping the PTY helper after its manifest is generated invalidates its hash.
+options=('!strip' '!lto')
+
+_resolve_node24() {
+  local candidate major
+  for candidate in "${CROSSNODE_NODE:-}" "$(command -v node || true)" "/usr/bin/node"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      major="$("$candidate" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)"
+      if [[ "$major" == "24" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    fi
+  done
+  error "Crossnode requires Node.js 24.x (with npm) to build."
+  error "Install nodejs-lts-krypton, activate Node 24 via fnm/nvm/mise, or run: CROSSNODE_NODE=/path/to/node24 makepkg -Csi"
+  return 1
+}
+
+prepare() {
+  local node24
+  node24="$(_resolve_node24)"
+  export PATH="$(dirname "$node24"):$PATH"
+  export CROSSNODE_NODE="$node24"
+  "$node24" "$startdir/../../scripts/package-source.ts" --output "$srcdir/source"
+  cd "$srcdir/source"
+  npm ci --ignore-scripts --no-audit --no-fund
+}
+
+build() {
+  cd "$srcdir/source"
+  local node24
+  node24="$(_resolve_node24)"
+  export PATH="$(dirname "$node24"):$PATH"
+  export CROSSNODE_NODE="$node24"
+  export CROSSNODE_BUILD_OUTPUT="$srcdir/runtime/dist"
+  export CARGO_TARGET_DIR="$srcdir/cargo-target"
+  npm run build:native
+  npm run build:remote
+  npm run build:workbench
+  "$node24" scripts/build-icon.ts
+  cargo build --release --locked --manifest-path native/desktop/Cargo.toml
+  install -Dm755 "$CARGO_TARGET_DIR/release/crossnode-desktop" "$CROSSNODE_BUILD_OUTPUT/native/crossnode-desktop"
+
+  # Keep subprocess entry points and resolve import.meta.url relative to /opt,
+  # never relative to the disposable makepkg build directory.
+  "$node24" --input-type=module - "$srcdir/runtime" <<'JS'
+import { stageRuntimeSources, stageRuntimeBundles } from './scripts/build-installed-runtime.ts';
+await stageRuntimeSources(process.argv[2]);
+await stageRuntimeBundles(process.argv[2]);
+JS
+  cd "$srcdir/runtime"
+  npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund
+}
+
+check() {
+  cd "$srcdir/source"
+  local node24
+  node24="$(_resolve_node24)"
+  export PATH="$(dirname "$node24"):$PATH"
+  export CROSSNODE_NODE="$node24"
+  CROSSNODE_TEST_RUNTIME="$srcdir/runtime" "$node24" --test tests/linux-package.test.ts
+}
+
+package() {
+  cd "$srcdir/source"
+  install -dm755 "$pkgdir/opt/crossnode"
+  cp -a "$srcdir/runtime/." "$pkgdir/opt/crossnode/"
+  install -Dm755 packaging/arch/crossnode-launcher.sh "$pkgdir/usr/bin/crossnode"
+  install -Dm644 packaging/arch/crossnode.desktop "$pkgdir/usr/share/applications/crossnode.desktop"
+  install -Dm644 native/desktop/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/crossnode.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -254,7 +254,7 @@ test('Recovered unfinished tests become unknown and never launch again for the s
 
 test(
   'A confirmed synthetic inference verifies only the nonce and exposes no raw model output or project access',
-  { skip: process.platform !== 'win32', timeout: 20000 },
+  { skip: !['win32', 'linux', 'darwin'].includes(process.platform), timeout: 20000 },
   async (t) => {
     const f = await setup(t);
     const profile = {
@@ -386,8 +386,8 @@ test(
 );
 
 test(
-  'An unlimited submitted Windows test can be cancelled, releases its files and never replays the call',
-  { skip: process.platform !== 'win32', timeout: 15000 },
+  'An unlimited submitted local test can be cancelled, releases its files and never replays the call',
+  { skip: !['win32', 'linux', 'darwin'].includes(process.platform), timeout: 15000 },
   async (t) => {
     const f = await setup(t),
       old = process.env.AGENT_TEST_FIXTURE_MODE;

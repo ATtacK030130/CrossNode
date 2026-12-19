@@ -3,7 +3,7 @@ use std::{io::{self, BufRead, Write}, path::PathBuf, process::{Child, ChildStdin
 
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 
-/// A macOS Owner shell does not expose WebView2/CDP. Its private child pipe is
+/// The POSIX Owner shell does not expose WebView2/CDP. Its private child pipe is
 /// still retained for graceful Host shutdown and consumed to prevent backpressure.
 pub struct HostProcess {
     child: Mutex<Option<Child>>,
@@ -36,11 +36,11 @@ impl HostProcess {
             if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(&self.log) {
                 let _ = writeln!(log, "Desktop shutdown exceeded its deadline; stopping the owned Host process group. Cleanup may be incomplete.");
             }
-            // The macOS launcher sets process_group(0) before spawning this exact
+            // The POSIX launcher sets process_group(0) before spawning this exact
             // child; never signal a group derived from untrusted persisted state.
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(unix))]
             let _ = child.kill();
             let _ = child.wait();
             self.input.lock().unwrap().take();
@@ -86,10 +86,10 @@ mod tests {
     }
     #[test]
     fn repeated_shutdown_keeps_the_actual_child_result() {
-        let mut command = Command::new(env!("CROSSNODE_NODE"));
+        let mut command = Command::new(option_env!("CROSSNODE_NODE").unwrap_or("node"));
         command.args(["-e", "process.stdin.once('data',()=>process.exit(7))"])
             .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         { use std::os::unix::process::CommandExt; command.process_group(0); }
         let child = command.spawn().unwrap();
         let host = HostProcess::new(child, std::env::temp_dir().join("crossnode-macos-host-test.log"));

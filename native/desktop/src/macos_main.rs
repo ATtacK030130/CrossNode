@@ -1,5 +1,5 @@
-//! WKWebView owns only the local Owner UI. Task websites use the Host's Chrome
-//! stream, so macOS does not advertise or grant the Windows WebView2 bridge.
+//! WKWebView and WebKitGTK own only the local Owner UI. Task websites use the
+//! Host's Chromium stream, never the Windows WebView2 bridge.
 use std::{
     fs,
     io::{BufReader, Write},
@@ -11,11 +11,16 @@ use std::{
 };
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-use crate::{macos_host::{HostProcess, read_frame}, macos_platform, window_state};
+use crate::{macos_host::{HostProcess, read_frame}, window_state};
+#[cfg(target_os = "macos")]
+use crate::macos_platform as platform;
+#[cfg(target_os = "linux")]
+use crate::linux_platform as platform;
 
 // PageLoadFinished can precede React's preference-restoring passive effect.
 // Drive the real preference/bridge and reconcile late startup writes only in
 // this isolated smoke document; each next theme disconnects the old observer.
+#[cfg(target_os = "macos")]
 const SMOKE_THEME_SCRIPT: &str = r#"
 (() => {
     const mode = '__CROSSNODE_SMOKE_THEME__';
@@ -54,7 +59,7 @@ fn update_status(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> 
 }
 fn unsupported(webview: &tauri::Webview, origin: &OwnerOrigin) -> Result<Value, Value> {
     owner(webview, &origin.0)?;
-    Err(json!({"code":"UPDATE_UNSUPPORTED_PLATFORM","message":"Signed macOS updates are not configured for this build."}))
+    Err(json!({"code":"UPDATE_UNSUPPORTED_PLATFORM","message":"Signed in-app updates are not configured for this build."}))
 }
 #[tauri::command]
 fn update_check(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> Result<Value, Value> { unsupported(&webview, &origin) }
@@ -111,10 +116,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let packaged = option_env!("CROSSNODE_PACKAGED") == Some("1");
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let source_root = manifest.parent().and_then(|parent| parent.parent()).ok_or("Invalid source root")?.to_path_buf();
-    let root = if packaged { macos_platform::installed_runtime(&std::env::current_exe()?)? } else { source_root.clone() };
+    #[cfg(target_os = "macos")]
+    let root = if packaged { platform::installed_runtime(&std::env::current_exe()?)? } else { source_root.clone() };
+    #[cfg(target_os = "linux")]
+    let root = platform::resolve_runtime_root(&std::env::current_exe()?, packaged,
+        std::env::var_os("CROSSNODE_ROOT").as_deref(), &source_root)?;
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unavailable")?);
     if !home.is_absolute() { return Err("HOME must be absolute".into()); }
-    let data_root = if packaged { macos_platform::application_data(&home).join("installed/stable") } else { root.join(".crossnode") };
+    #[cfg(target_os = "macos")]
+    let (data_root, node) = if packaged {
+        (platform::application_data(&home).join("installed/stable"), root.join("node"))
+    } else {
+        (root.join(".crossnode"), PathBuf::from(env!("CROSSNODE_NODE")))
+    };
+    #[cfg(target_os = "linux")]
+    let (packaged, data_root, node) = platform::launch_paths(&root, &home, packaged)?;
     let args: Vec<_> = std::env::args_os().collect();
     let smoke = args.iter().any(|arg| arg == "--smoke");
     let explicit_config = args.iter().position(|arg| arg == "--config")
@@ -143,14 +159,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         host_entry = requested;
     }
-    let control = macos_platform::control_root(&data_root, packaged);
-    fs::create_dir_all(&control)?;
+    let control = platform::control_root(&data_root, packaged);
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&control)?;
     if packaged && control.join(".installing").exists() { return Err("The installation needs repair before opening existing application data".into()); }
     let wait_closing_started = Instant::now();
     if !smoke { crate::closing_handoff::wait_if_closing(&control); }
     let wait_closing_ms = wait_closing_started.elapsed().as_millis() as u64;
     let log = control.join("desktop-host.log");
-    let mut command = Command::new(if packaged { root.join("node") } else { PathBuf::from(env!("CROSSNODE_NODE")) });
+    let mut command = Command::new(node);
     let _boot_handoff = if crate::protected::is_protected() {
         let handoff = crate::protected::start_host_handoff(&root)?;
         command
@@ -167,7 +184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     command.arg(&host_entry).arg("--desktop").current_dir(&root).process_group(0)
         .env_remove("CROSSNODE_NATIVE_BROWSER")
-        .env("PATH", macos_platform::command_path(&root, &home, std::env::var_os("PATH").as_deref()))
+        .env("PATH", platform::command_path(&root, &home, std::env::var_os("PATH").as_deref()))
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(fs::OpenOptions::new().create(true).append(true).open(&log)?);
     if !smoke && !crate::protected::is_protected() && std::env::var_os("NODE_COMPILE_CACHE").is_none() {
@@ -203,6 +220,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(move |app| {
             // Standard Edit menu provides Cocoa Cmd-C/V/A, undo and redo inside
             // WKWebView. Its Quit item takes the same coordinated exit path.
+            #[cfg(target_os = "macos")]
             app.set_menu(tauri::menu::Menu::default(app.handle())?)?;
             let preference = explicit_config.as_ref().and_then(|file| file.parent())
                 .map(|directory| directory.join("desktop-window-state.json"))
@@ -245,6 +263,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let shell = stop_after_load.clone();
                         let evidence = load_report.clone();
                         std::thread::spawn(move || {
+                            #[cfg(target_os = "macos")]
+                            let (report, passed) = {
                             let mut verified = Vec::new();
                             if let Some(window) = handle.get_webview_window("main") {
                                 for (mode, theme) in [("dark", tauri::Theme::Dark), ("light", tauri::Theme::Light)] {
@@ -259,12 +279,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let report = json!({"platform":"darwin","native_window_created":true,"webview_page_loaded":true,
                                 "native_theme_dark_verified":verified.contains(&"dark"),"native_theme_light_verified":verified.contains(&"light"),
                                 "browser_presentation":"stream","native_browser_bridge":false,"interactive_acceptance":false});
-                            let _ = fs::write(evidence, report.to_string());
+                            (report, verified == vec!["dark", "light"])
+                            };
+                            #[cfg(target_os = "linux")]
+                            let (report, passed) = (json!({"platform":"linux","native_window_created":true,"webview_page_loaded":true,
+                                "browser_presentation":"stream","native_browser_bridge":false,"interactive_acceptance":false}), true);
+                            let saved = fs::write(evidence, report.to_string()).is_ok();
                             // Failed theme observations fail the smoke, even when
                             // Host cleanup succeeds. No real-user fixture is used.
                             shell.closing.store(true, Ordering::Release);
                             let code = shell.host.stop();
-                            handle.exit(if verified == vec!["dark", "light"] { code } else { 1 });
+                            handle.exit(if saved && passed { code } else { 1 });
                         });
                     }
                 }).build()?;
@@ -290,7 +315,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if launch.scheme() != "http" || launch.host_str() != Some("127.0.0.1") { setup_host.stop(); return Err("Invalid local Owner origin".into()); }
             let origin = launch.origin().ascii_serialization();
             app.manage(OwnerOrigin(origin.clone()));
-            app.add_capability(tauri::ipc::CapabilityBuilder::new("macos-owner")
+            app.add_capability(tauri::ipc::CapabilityBuilder::new(if cfg!(target_os = "linux") { "linux-owner" } else { "macos-owner" })
                 .local(false).webview("main").remote(format!("{origin}/*"))
                 .permission("core:window:allow-set-theme")
                 .permission("core:window:allow-set-title")
@@ -355,6 +380,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if !shell.closing.load(Ordering::Acquire) { api.prevent_exit(); shell.shutdown(handle.clone()); }
             }
         }
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
             let is_closing = shared.lock().unwrap().as_ref().is_some_and(|shell| shell.closing.load(Ordering::Acquire));
             if !is_closing {

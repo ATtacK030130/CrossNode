@@ -142,6 +142,13 @@ function systemBrowsers(
   return [];
 }
 
+export function linuxChromiumSandboxEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'linux' && env.CROSSNODE_LINUX_BROWSER_NO_SANDBOX !== '1';
+}
+
 export function resolveBrowserExecutable(options: ResolveBrowserOptions = {}): BrowserExecutableResolution {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;

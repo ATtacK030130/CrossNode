@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { buildTerminalHost } from './build-terminal.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-if (process.platform === 'darwin') {
-  // macOS uses POSIX process groups and its system file panel, plus a real PTY.
+if (process.platform === 'darwin' || process.platform === 'linux') {
+  // POSIX platforms use process groups and a native Rust PTY helper.
   if (!process.argv.includes('--file-picker-only') && !process.argv.includes('--credentials-only')) await buildTerminalHost();
 } else if (process.platform !== 'win32') {
   console.log('Windows native helper build skipped on this platform.');

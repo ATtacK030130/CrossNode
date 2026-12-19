@@ -465,7 +465,7 @@ export async function writeRuntimeManifest(runtime: string, release: Awaited<Ret
     ...(meta?.beta ? { beta: meta.beta } : {}),
     files: files.sort((a,b) => a.path.localeCompare(b.path)) }, null, 2));
 }
-async function stageRuntimeSources(runtime: string) {
+export async function stageRuntimeSources(runtime: string) {
   // Dynamic subprocess imports retain the same relative layout. No test, UI source,
   // personal script, cache or development toolchain is copied into this runtime.
   await copyTree(path.join(sourceRoot, 'packages'), path.join(runtime, 'packages'), rel =>
@@ -477,7 +477,7 @@ async function stageRuntimeSources(runtime: string) {
   for (const name of ['package.json', 'package-lock.json', 'release.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md'])
     await fs.copyFile(path.join(sourceRoot, name), path.join(runtime, name));
 }
-async function stageRuntimeBundles(runtime: string) {
+export async function stageRuntimeBundles(runtime: string) {
   await buildDesktopHost(path.join(runtime, 'dist/native/workbench-host.mjs'), { installed: true });
   for (const [entry, name] of [['scripts/connection-service.ts', 'connection-service'], ['packages/connection-service/src/worker.ts', 'connection-worker']] as const) {
     await buildDesktopHost(path.join(runtime, 'dist/native', name + '.mjs'), { installed: true, entry });

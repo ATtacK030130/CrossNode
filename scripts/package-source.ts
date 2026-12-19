@@ -23,6 +23,8 @@ const rootFiles = [
   'package.json', 'package-lock.json', 'release.json', 'tsconfig.json', 'tsconfig.workbench.json', '.gitignore', '.gitattributes', '.gitleaks.toml',
   '.prettierrc.json', '.prettierignore', 'eslint.config.mjs', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
   'Start-Crossnode.cmd', 'Start-Crossnode.vbs', 'Start-Crossnode.command',
+  // Never publish makepkg's src/, pkg/, caches or local package archives.
+  'packaging/arch/PKGBUILD', 'packaging/arch/crossnode-launcher.sh', 'packaging/arch/crossnode.desktop',
 ];
 const excludedScripts = new Set([
   'restore-frontend.ts', 'remote-backend-smoke.ts', 'create-remote-fixture.ts',
@@ -51,7 +53,7 @@ const docs = [
   'assets/split-zh-dark.webp', 'assets/split-zh-light.webp',
   'assets/undo-en-dark.webp', 'assets/undo-en-light.webp',
   'assets/undo-zh-dark.webp', 'assets/undo-zh-light.webp',
-  'APP_UPDATES.md', 'MACOS.md',
+  'APP_UPDATES.md', 'MACOS.md', 'LINUX.md',
   'BACKEND_API.md', 'NATIVE_AGENT_CONFIGURATION.md', 'EXTENSION_BACKEND.md',
   'CONNECTION_SERVICE.md', 'FRONTEND_CONTRACT_FIXES_20261025.md',
   'TASK_TEAMS_BACKEND.md', 'TEAM_PRESENTATION.md', 'BACKEND_FEEDBACK_FIXES.md',

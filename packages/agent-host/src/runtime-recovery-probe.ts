@@ -77,7 +77,7 @@ export function matchesExecutionUser(expected: unknown, actual: string, platform
 const providerExecutable = /^(?:claude|codex|dsh|deepseek|node(?:js)?|antigravity|agy|gemini|mcode|minimax|zcode|grok|pi)(?:$|[-_.])/i;
 const providerWrapper = /^(?:env|sg|newgrp)$/i;
 
-function isPossibleProviderCommand(command: string): boolean {
+export function isPossibleProviderCommand(command: string): boolean {
   if (command.includes('runtime-bootstrap.json')) return true;
   const parts = command.split('\0').map((part) => part.trim()).filter(Boolean);
   const argv0 = parts[0] ?? '';

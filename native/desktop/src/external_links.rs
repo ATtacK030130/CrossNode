@@ -68,6 +68,13 @@ fn open(url: Url) {
     });
 }
 
+#[cfg(target_os = "linux")]
+fn open(url: Url) {
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("xdg-open").arg(url.as_str()).status();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::external;

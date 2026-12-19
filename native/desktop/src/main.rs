@@ -30,16 +30,19 @@ mod closing_handoff;
 mod single_instance;
 #[cfg(windows)]
 mod startup;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod external_links;
 mod protected;
 mod window_state;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod macos_host;
-#[cfg(target_os = "macos")]
-mod macos_main;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "macos_main.rs"]
+mod posix_main;
 #[cfg(any(target_os = "macos", test))]
 mod macos_platform;
+#[cfg(any(target_os = "linux", test))]
+mod linux_platform;
 
 /// Bootstrap files live beside installed storage, never inside an uninitialized
 /// storage root whose existence is meaningful to the Host adoption protocol.
@@ -1174,13 +1177,13 @@ mod update_host_tests {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
-    macos_main::main();
+    posix_main::main();
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("Crossnode desktop currently supports Windows and macOS.");
+    eprintln!("Crossnode desktop currently supports Windows, macOS, and Linux.");
     std::process::exit(1);
 }

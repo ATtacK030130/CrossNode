@@ -39,12 +39,14 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const plain = (value: string) => value.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
 
-test('macOS zsh is a real controlling PTY with resize, Ctrl+C and session-wide foreground/background cleanup',
-  { skip: process.platform !== 'darwin', timeout: 45000 }, async t => {
+const shell = process.platform === 'linux' ? 'bash' : 'zsh';
+const posix = ['darwin', 'linux'].includes(process.platform);
+test('POSIX shell is a real controlling PTY with resize, Ctrl+C and session-wide foreground/background cleanup',
+  { skip: !posix, timeout: 45000 }, async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-macos-terminal-'));
     let output = '', result: { code: number | null } | undefined;
     const errors: Error[] = [];
-    const terminal = await startLocalTerminal({ cwd: directory, cols: 90, rows: 30, shell: 'zsh',
+    const terminal = await startLocalTerminal({ cwd: directory, cols: 90, rows: 30, shell,
       onData: bytes => { output += bytes.toString('utf8'); }, onExit: value => { result = value; }, onError: error => errors.push(error) });
     t.after(async () => {
       await terminal.transport.close();
@@ -53,7 +55,7 @@ test('macOS zsh is a real controlling PTY with resize, Ctrl+C and session-wide f
       assert.ok(path.basename(real).startsWith('crossnode-macos-terminal-'));
       await fs.rm(real, { recursive: true });
     });
-    assert.equal(terminal.shell, 'zsh');
+    assert.equal(terminal.shell, shell);
     await terminal.transport.write("[ -t 0 ] && [ -t 1 ] && printf '\\nPTY_IS_REAL\\n'\r");
     await until(() => /\r?\nPTY_IS_REAL\r?\n/.test(plain(output)), 'Shell does not have real terminal stdio');
     await terminal.transport.resize(117, 37);
@@ -84,9 +86,9 @@ test('macOS zsh is a real controlling PTY with resize, Ctrl+C and session-wide f
     assert.deepEqual(errors, []);
   });
 
-test('macOS normal shell exit reports the real status', { skip: process.platform !== 'darwin', timeout: 15000 }, async () => {
+test('POSIX normal shell exit reports the real status', { skip: !posix, timeout: 15000 }, async () => {
   let result: { code: number | null } | undefined;
-  const terminal = await startLocalTerminal({ cwd: process.cwd(), cols: 80, rows: 24, shell: 'zsh', onData: () => {}, onExit: value => { result = value; } });
+  const terminal = await startLocalTerminal({ cwd: process.cwd(), cols: 80, rows: 24, shell, onData: () => {}, onExit: value => { result = value; } });
   try {
     await terminal.transport.write('exit 7\r');
     await until(() => !!result, 'No shell exit result');

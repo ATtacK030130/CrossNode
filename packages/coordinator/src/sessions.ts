@@ -28,7 +28,7 @@ import { canonical, hash } from '../../p0-host/src/hash.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { CheckoutLeases } from './checkout-leases.ts';
 import { PRIMARY_CHECKOUT_ID } from './checkout-status-cache.ts';
-import { localAgentExecution, observeMacRuntime } from './local-agent-execution.ts';
+import { localAgentExecution, observePosixRuntime } from './local-agent-execution.ts';
 import { claudeNativeInputError, normalizeClaudeEvent } from '../../agent-host/src/claude.ts';
 import { normalizeAntigravityEvent } from '../../agent-host/src/antigravity-events.ts';
 import { normalizeMinimaxEvent } from '../../agent-host/src/minimax-events.ts';
@@ -2647,8 +2647,8 @@ export class Sessions {
     }
     validateSessionAttachments(attachmentInfos, imageLimitsForProvider(args.provider));
     if (args.node_id === 'local') {
-      if (!['win32', 'darwin'].includes(process.platform))
-        fail('UNSUPPORTED', 'Local Agent sessions currently require Windows or macOS.');
+      if (!['win32', 'darwin', 'linux'].includes(process.platform))
+        fail('UNSUPPORTED', 'Local Agent sessions currently require Windows, macOS, or Linux.');
       if (!args.local_executable || !path.isAbsolute(args.local_executable))
         fail('INVALID_CONFIG', 'Local Agent executable must be an absolute path.');
       // Native DSH credentials resolve only inside the asynchronous execution launch.
@@ -4168,12 +4168,15 @@ export class Sessions {
             resolve();
           });
         });
-        if (process.platform === 'darwin' && (await observeMacRuntime({runtime_directory: directory,
-          dsh_home: agentProfile?.runtime.swarm?.ephemeral_dsh_home ?? agentProfile?.runtime.dsh?.home})).matching_workers) {
+        if (process.platform === 'darwin' || process.platform === 'linux') {
           runtimeCleanupUnconfirmed = true;
-          fail('RUNTIME_TERMINATION_UNCONFIRMED', 'Owned macOS Agent workers are still shutting down.');
+          const observed = await observePosixRuntime({runtime_directory: directory,
+            dsh_home: agentProfile?.runtime.swarm?.ephemeral_dsh_home ?? agentProfile?.runtime.dsh?.home});
+          if (observed.matching_workers)
+            fail('RUNTIME_TERMINATION_UNCONFIRMED', 'Owned POSIX Agent workers are still shutting down.');
+          runtimeCleanupUnconfirmed = false;
         }
-        // Windows has closed its Job Object; macOS also checks provider-worker
+        // Windows has closed its Job Object; POSIX also checks provider-worker
         // absence. A hard cancellation cannot run finally; release only this lease.
         const effectiveDshHome =
           agentProfile?.runtime.swarm?.ephemeral_dsh_home ?? agentProfile?.runtime.dsh?.home;

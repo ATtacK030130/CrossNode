@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Crossnode
+GenericName=AI Coding Agent Workbench
+Comment=Desktop workbench for local and SSH-connected AI coding agents
+Exec=/usr/bin/crossnode
+Icon=crossnode
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=crossnode-desktop
+Keywords=AI;Agent;Claude;Codex;SSH;Workbench;

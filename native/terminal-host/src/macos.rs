@@ -52,14 +52,29 @@ impl Session {
         // Interactive shells create foreground process groups per job. Kill
         // all members of this PTY session, not only the shell's process group.
         unsafe { libc::kill(-self.pid, libc::SIGKILL); libc::kill(self.pid, libc::SIGKILL); }
-        let count = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
-        if count > 0 {
-            let mut pids = vec![0 as libc::pid_t; count as usize + 256];
-            let found = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(),
-                (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int) };
-            for pid in pids.into_iter().take(found.max(0) as usize) {
-                if pid > 1 && pid != self.pid && unsafe { libc::getsid(pid) } == self.pid {
-                    unsafe { libc::kill(pid, libc::SIGKILL); }
+        #[cfg(target_os = "macos")]
+        {
+            let count = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
+            if count > 0 {
+                let mut pids = vec![0 as libc::pid_t; count as usize + 256];
+                let found = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(),
+                    (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int) };
+                for pid in pids.into_iter().take(found.max(0) as usize) {
+                    if pid > 1 && pid != self.pid && unsafe { libc::getsid(pid) } == self.pid {
+                        unsafe { libc::kill(pid, libc::SIGKILL); }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(entries) = std::fs::read_dir("/proc") {
+                for entry in entries.flatten() {
+                    if let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) {
+                        if pid > 1 && pid != self.pid && unsafe { libc::getsid(pid) } == self.pid {
+                            unsafe { libc::kill(pid, libc::SIGKILL); }
+                        }
+                    }
                 }
             }
         }

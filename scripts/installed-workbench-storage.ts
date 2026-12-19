@@ -125,7 +125,7 @@ export async function resolveInstalledWorkbenchConfig(options: InstalledStorageO
     await secureDirectory(base);
     const workspace = path.join(base, 'project'), state = path.join(base, 'state');
     await fs.mkdir(workspace, { mode: 0o700 }); await fs.mkdir(state, { mode: 0o700 });
-    const config = hostConfigSchema.parse({ protocol_version: '0.1', node_id: 'windows-local',
+    const config = hostConfigSchema.parse({ protocol_version: '0.1', node_id: process.platform === 'linux' ? 'linux-local' : 'windows-local',
       workspace: { id: 'installed-project', root: workspace }, state_dir: state, port: 0,
       acknowledge_p0_limits: true, grants: [], command_profiles: [], command_slots: 2 });
     const file = path.join(base, 'host.json');

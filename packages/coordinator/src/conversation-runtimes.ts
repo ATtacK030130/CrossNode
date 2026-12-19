@@ -13,7 +13,7 @@ import { readRuntimeStopDiagnostic, type RuntimeStopDiagnostic, type RuntimeStop
 import { RuntimeStopVerificationError } from './remote-runtime-stop-verification.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
 import type { Host } from '../../p0-host/src/host.ts';
-import { localAgentExecution, localAgentSupervisorPath, observeMacRuntime } from './local-agent-execution.ts';
+import { localAgentExecution, localAgentSupervisorPath, linuxSupervisorIdentity, observePosixRuntime, type LocalProcessIdentity as ProcessIdentity } from './local-agent-execution.ts';
 import { hasWindowsSysHelper, sysHelperProcessIdentity } from '../../platform/src/windows-syshelper.ts';
 import {
   isProtectedRuntime,
@@ -146,7 +146,6 @@ function residentQuotaKey(
   );
 }
 type LocalRecoveryInput = { expected_lease_sha256?: string; node_id: string; provider: string; runtime_directory: string; dsh_home?: string };
-type ProcessIdentity = { pid: number; created_at: string; executable: string };
 type ProcessObservation = { supervisor: ProcessIdentity | null; matching_workers: number };
 type LocalRuntimeOwner = { version: 1; directory: string; provider: string; lease: string;
   dsh_home?: string; boot: RuntimeBootIdentity; supervisor: ProcessIdentity };
@@ -209,6 +208,7 @@ export async function recoverLocalDshHome(input: LocalRecoveryInput, directories
 
 /** Only startup knows the exact child. Recovery still needs the full matching-worker scan. */
 async function startedSupervisor(input: LocalRecoveryInput, pid: number): Promise<ProcessIdentity | null> {
+  if (process.platform === 'linux') return linuxSupervisorIdentity(pid);
   if (hasWindowsSysHelper()) {
     const info = await sysHelperProcessIdentity(pid).catch(() => null);
     if (info?.alive && info.pid === pid && info.executable && info.created_at && Number.isFinite(Date.parse(info.created_at))) {
@@ -220,8 +220,34 @@ async function startedSupervisor(input: LocalRecoveryInput, pid: number): Promis
   return (await observeLocalRuntime(input, pid)).supervisor;
 }
 
+async function sameSupervisorExecutable(left: unknown, right: string): Promise<boolean> {
+  if (samePath(left, right)) return true;
+  if (typeof left !== 'string' || process.platform === 'win32') return false;
+  const cleanLeft = left.endsWith(' (deleted)') ? left.slice(0, -' (deleted)'.length) : left;
+  if (samePath(cleanLeft, right)) return true;
+  const [realLeft, realRight] = await Promise.all([
+    fs.realpath(cleanLeft).catch(() => path.resolve(cleanLeft)),
+    fs.realpath(right).catch(() => path.resolve(right)),
+  ]);
+  return realLeft === realRight;
+}
+
+function hasValidProcessTimestamp(identity: ProcessIdentity | undefined, bootSource: RuntimeBootIdentity['source']): boolean {
+  if (!identity) return false;
+  if (bootSource === 'linux') return typeof identity.start_ticks === 'string' && /^\d+$/.test(identity.start_ticks);
+  return typeof identity.created_at === 'string' && Number.isFinite(Date.parse(identity.created_at));
+}
+
+function sameProcessInstance(expected: ProcessIdentity, observed: ProcessIdentity | null): boolean {
+  if (!observed) return false;
+  if (expected.start_ticks !== undefined) {
+    return observed.start_ticks === expected.start_ticks;
+  }
+  return expected.created_at !== undefined && observed.created_at === expected.created_at;
+}
+
 async function observeLocalRuntime(input: LocalRecoveryInput, pid?: number): Promise<ProcessObservation> {
-  if (process.platform === 'darwin') return observeMacRuntime(input, pid);
+  if (process.platform === 'darwin' || process.platform === 'linux') return observePosixRuntime(input, pid);
   if (process.platform !== 'win32') throw new Error('Local runtime process evidence is unavailable.');
   // Query only: a reused PID never selects a process to stop. Arguments are data
   // in a private child environment, not interpolated PowerShell source.
@@ -260,12 +286,14 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
     if (owner) {
       if (owner.version !== 1 || !samePath(owner.directory, input.runtime_directory) || owner.provider !== input.provider ||
           owner.lease !== lease || !sameMachine(owner.boot, boot) ||
-          !Number.isInteger(owner.supervisor?.pid) || !Number.isFinite(Date.parse(owner.supervisor.created_at)) ||
-          !samePath(owner.supervisor.executable, localAgentSupervisorPath()) ||
+          !Number.isInteger(owner.supervisor?.pid) || !hasValidProcessTimestamp(owner.supervisor, owner.boot.source) ||
+          !(await sameSupervisorExecutable(owner.supervisor.executable, localAgentSupervisorPath())) ||
           (input.provider === 'dsh' && !samePath(owner.dsh_home, input.dsh_home ?? '')))
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       const observed = await (deps.observe ?? observeLocalRuntime)(input, owner.supervisor.pid);
-      if (observed.matching_workers || (owner.boot.id === boot.id && observed.supervisor?.created_at === owner.supervisor.created_at))
+      if (observed.supervisor && (observed.supervisor.pid !== owner.supervisor.pid || !hasValidProcessTimestamp(observed.supervisor, boot.source)))
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
+      if (observed.matching_workers || (owner.boot.id === boot.id && sameProcessInstance(owner.supervisor, observed.supervisor)))
         return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
     } else {
       // Older local DSH workers recorded the exact command/lease/home and boot,
@@ -3898,7 +3926,7 @@ export class ConversationRuntimes {
           fail('RUNTIME_BOOT_IDENTITY_UNAVAILABLE', 'Could not observe local host boot identity to record the owned runtime process.');
         const supervisor = execution.child.pid ? await startedSupervisor(recoveryInput, execution.child.pid) : null;
         if (!supervisor || supervisor.pid !== execution.child.pid ||
-            !samePath(supervisor.executable, localAgentSupervisorPath()) || execution.child.exitCode !== null)
+            !(await sameSupervisorExecutable(supervisor.executable, localAgentSupervisorPath())) || execution.child.exitCode !== null)
           throw new Error('Could not record the owned runtime process.');
         const owner: LocalRuntimeOwner = { version: 1, directory: entry.directory, provider: entry.provider,
           lease: entry.lease, ...(entry.dshHome ? {dsh_home:entry.dshHome} : {}), boot, supervisor };
@@ -3950,8 +3978,8 @@ export class ConversationRuntimes {
           await closed;
           // A POSIX process group is not a Windows Job Object: provider CLIs
           // can own separate groups. Do not release leases while they remain.
-          if (process.platform === 'darwin' && (await observeLocalRuntime(recoveryInput)).matching_workers)
-            fail('RUNTIME_TERMINATION_UNCONFIRMED', 'Owned macOS Agent workers are still shutting down. Retry after they exit.');
+          if ((process.platform === 'darwin' || process.platform === 'linux') && (await observeLocalRuntime(recoveryInput)).matching_workers)
+            fail('RUNTIME_TERMINATION_UNCONFIRMED', 'Owned POSIX Agent workers are still shutting down. Retry after they exit.');
         },
       };
     }

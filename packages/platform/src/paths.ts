@@ -21,6 +21,11 @@ export function applicationDataDirectory(options: PlatformPathOptions = {}): str
     return paths.join(local ?? home, 'CrossnodeWorkstation');
   }
   if (platform === 'darwin') return paths.join(home, 'Library', 'Application Support', 'CrossnodeWorkstation');
+  if (platform === 'linux') {
+    const xdg = environment.XDG_DATA_HOME?.trim();
+    if (xdg && paths.isAbsolute(xdg)) return paths.join(xdg, 'CrossnodeWorkstation');
+    return paths.join(home, '.local', 'share', 'CrossnodeWorkstation');
+  }
   // Retain the pre-existing non-Windows development location.
   return paths.join(home, 'CrossnodeWorkstation');
 }

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -25,7 +26,14 @@ const atomicJson = async (file: string, value: unknown) => {
 export function defaultWorkbenchBase(sourceRoot: string, dataRoot?: string): string {
   const source = path.resolve(sourceRoot);
   const key = digest(process.platform === 'win32' ? source.toLowerCase() : source).slice(0, 24);
-  return path.join(dataRoot ?? path.join(applicationDataDirectory(), 'workbenches'), key);
+  const destination = path.join(dataRoot ?? path.join(applicationDataDirectory(), 'workbenches'), key);
+  // Prior Linux source launches used ~/CrossnodeWorkstation. Preserve that
+  // checkout's history in place, without migrating or overriding an XDG copy.
+  if (process.platform === 'linux' && dataRoot === undefined && !existsSync(destination)) {
+    const legacy = path.join(os.homedir(), 'CrossnodeWorkstation', 'workbenches', key);
+    if (existsSync(legacy) || existsSync(legacy + '.migration/journal.json')) return legacy;
+  }
+  return destination;
 }
 
 async function realDirectory(directory: string) {

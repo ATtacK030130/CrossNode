@@ -20,6 +20,7 @@ import type {
 import {
   diagnoseBrowserLaunchFailure,
   ensureManagedChromium,
+  linuxChromiumSandboxEnabled,
   resolveBrowserExecutable,
   type BrowserExecutableResolution,
 } from './browser-runtime-installer.ts';
@@ -447,6 +448,7 @@ export class BrowserDaemonPool {
         ? { executablePath: resolution.executablePath }
         : { channel: resolution.channel }),
       headless: true,
+      chromiumSandbox: linuxChromiumSandboxEnabled(),
       timeout: this.options.launchTimeoutMs ?? 15_000,
       ignoreDefaultArgs: ['--hide-scrollbars'],
       args: streamChromiumArgs(displayScale),

@@ -280,12 +280,11 @@ export function buildLinuxBwrapArgs(
     '/dev',
     '--proc',
     '/proc',
-    '--bind',
-    sandboxTempDir,
+    '--tmpfs',
     '/tmp',
   ];
   for (const root of writableRoots) {
-    if (root === '/tmp') continue;
+    if (root === '/tmp' || root === sandboxTempDir) continue;
     out.push('--bind', root, root);
   }
   const maskDirs = dedupePosixPaths([
@@ -297,8 +296,9 @@ export function buildLinuxBwrapArgs(
     stateDir,
   ]);
   for (const dir of maskDirs) {
-    // Directories under /tmp are already hidden by binding sandboxTempDir onto /tmp.
-    if (dir === '/tmp' || dir.startsWith('/tmp/')) continue;
+    // /tmp is already private unless a workspace under it was rebound above.
+    if ((dir === '/tmp' || dir.startsWith('/tmp/')) &&
+        !writableRoots.some(root => root !== sandboxTempDir && (dir === root || dir.startsWith(root + '/')))) continue;
     if (existsSync(dir)) {
       out.push('--tmpfs', dir);
     }
@@ -374,7 +374,10 @@ export function preparePosixSandbox(
       },
     };
   }
-  const sandboxTempDir = ensureSandboxTempDir(policy.workspaceRoot);
+  // Let bubblewrap own /tmp for the lifetime of the command. A shared
+  // /tmp/crossnode-sandbox tree can be pre-created by another Unix user.
+  const sandboxTempDir = capabilities.platform === 'linux'
+    ? (capabilities.bwrap_path ? '/tmp' : '') : ensureSandboxTempDir(policy.workspaceRoot);
   const writableRoots = buildWritableRoots(policy, sandboxTempDir);
   const env: NodeJS.ProcessEnv = {
     ...baseEnv,
@@ -410,7 +413,7 @@ export function preparePosixSandbox(
     return {
       executable: capabilities.bwrap_path,
       args: bwrapArgs,
-      env: { ...env, TMPDIR: '/tmp', TEMP: '/tmp', TMP: '/tmp' },
+      env,
       receipt: {
         sandbox_mode: policy.mode,
         sandbox_backend: 'linux-bwrap',

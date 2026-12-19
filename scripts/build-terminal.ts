@@ -17,7 +17,7 @@ export function terminalCargoPlan(platform: string = process.platform, hostArch:
   return { args, binaryRelativePath: path.join('native/terminal-host/target/release', 'crossnode-terminal' + suffix) };
 }
 export async function buildTerminalHost(targetArch: string = process.env.CROSSNODE_TARGET_ARCH?.trim() || process.arch){
-  if(!['win32','darwin'].includes(process.platform))return;
+  if(!['win32','darwin','linux'].includes(process.platform))return;
   const toolRoot=path.join(root,'.crossnode','toolchains');
   const suffix=process.platform==='win32'?'.exe':'';
   const localCargo=path.join(toolRoot,'cargo','bin','cargo'+suffix);
@@ -35,7 +35,8 @@ export async function buildTerminalHost(targetArch: string = process.env.CROSSNO
     child.once('error',reject);child.once('close',resolve);
   });
   if(code!==0)throw new Error('Terminal host build failed.');
-  const bytes=await fs.readFile(path.join(root,plan.binaryRelativePath));
+  const targetDir=path.resolve(root,env.CARGO_TARGET_DIR || 'native/terminal-host/target');
+  const bytes=await fs.readFile(path.join(targetDir,path.relative('native/terminal-host/target',plan.binaryRelativePath)));
   const sha256=createHash('sha256').update(bytes).digest('hex');
   const folder=path.join(process.env.CROSSNODE_BUILD_OUTPUT ?? path.join(root,'dist'),'native');await fs.mkdir(folder,{recursive:true});
   const file=`crossnode-terminal-${sha256.slice(0,16)}${suffix}`;
