@@ -205,3 +205,71 @@ test('prepareAntigravityChildEnvironment links user-owned Library/Keychains on m
   );
   await assert.rejects(fs.lstat(path.join(linkedLibEnv.HOME,'Library','Keychains')));
 });
+
+test('prepareAntigravityChildEnvironment mirrors unified Google session marker without exposing ~/.gemini files and cleans up after logout',async(t)=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-unified-env-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const ownerHome=path.join(root,'owner-home');
+  const dotGemini=path.join(ownerHome,'.gemini');
+  const cwd=path.join(root,'run-cwd');
+  await fs.mkdir(dotGemini,{recursive:true});
+  await fs.mkdir(cwd,{recursive:true});
+  const ownerFlag=path.join(dotGemini,'antigravity-unified-session');
+  await fs.writeFile(ownerFlag,'1\n');
+  await fs.writeFile(path.join(dotGemini,'sentinel'),'must-stay-isolated');
+
+  // Windows path (USERPROFILE) copies marker file into isolated HOME/.gemini while keeping unrelated files out.
+  const winEnv=await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'C:\\Windows\\System32'},
+    false,
+    {platform:'win32',hostEnv:{USERPROFILE:ownerHome}},
+  );
+  const stagedFlag=path.join(winEnv.USERPROFILE,'.gemini','antigravity-unified-session');
+  assert.equal(await fs.readFile(stagedFlag,'utf8'),'1\n');
+  await assert.rejects(fs.access(path.join(winEnv.USERPROFILE,'.gemini','sentinel')));
+
+  // Removing owner's marker (e.g. `agy logout`) clears the stale staged marker on reused cwd.
+  await fs.rm(ownerFlag);
+  await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'C:\\Windows\\System32'},
+    false,
+    {platform:'win32',hostEnv:{USERPROFILE:ownerHome}},
+  );
+  await assert.rejects(fs.access(stagedFlag));
+
+  // Empty 0-byte marker file is still accepted as an active unified session flag.
+  await fs.writeFile(ownerFlag,'');
+  await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'C:\\Windows\\System32'},
+    false,
+    {platform:'win32',hostEnv:{USERPROFILE:ownerHome}},
+  );
+  assert.equal(await fs.readFile(stagedFlag,'utf8'),'');
+
+  // Headless Linux with unified session refreshes an older crossnode token from a newer agy-login token.
+  const cliDir=path.join(dotGemini,'antigravity-cli');
+  const policyDir=path.join(dotGemini,'crossnode');
+  await fs.mkdir(cliDir,{recursive:true});
+  await fs.mkdir(policyDir,{recursive:true});
+  const oldPolicyToken=path.join(policyDir,'antigravity-oauth-token');
+  const newCliToken=path.join(cliDir,'antigravity-oauth-token');
+  await fs.writeFile(oldPolicyToken,'older-token');
+  const past=new Date(Date.now()-60_000);
+  await fs.utimes(oldPolicyToken,past,past);
+  await fs.writeFile(newCliToken,'newer-unified-login-token');
+  const linuxEnv=await prepareAntigravityChildEnvironment(
+    cwd,
+    {PATH:'/usr/bin'},
+    false,
+    {
+      platform:'linux',
+      policy:{geminiDir:dotGemini,appDataDir:'crossnode'},
+      hostEnv:{HOME:ownerHome,DBUS_SESSION_BUS_ADDRESS:'disabled:'},
+    },
+  );
+  assert.equal(await fs.readFile(path.join(linuxEnv.HOME,'.gemini','antigravity-unified-session'),'utf8'),'');
+  assert.equal(await fs.readFile(oldPolicyToken,'utf8'),'newer-unified-login-token');
+});

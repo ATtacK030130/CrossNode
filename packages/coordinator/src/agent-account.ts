@@ -117,12 +117,23 @@ function localAccountCredentialFiles(profile: CatalogProfile): string[] {
     return [path.join(dir, '.credentials.json'), path.join(dir, 'settings.json')];
   }
   if (profile.provider === 'antigravity') {
-    const files = new Set<string>([path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')]);
+    const files = new Set<string>([
+      path.join(home, '.gemini', 'antigravity-unified-session'),
+      path.join(home, '.gemini', 'antigravity-unified-oauth-token'),
+      path.join(home, '.gemini', 'antigravity-cli', 'antigravity-unified-oauth-token'),
+      path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    ]);
     if (profile.native_config?.kind === 'antigravity') {
       const geminiDir = profile.native_config.gemini_dir ?? path.join(home, '.gemini');
-      files.add(path.join(geminiDir, profile.native_config.app_data_dir ?? 'crossnode', 'antigravity-oauth-token'));
+      const appDir = profile.native_config.app_data_dir ?? 'crossnode';
+      files.add(path.join(geminiDir, 'antigravity-unified-session'));
+      files.add(path.join(geminiDir, 'antigravity-unified-oauth-token'));
+      files.add(path.join(geminiDir, 'antigravity-cli', 'antigravity-unified-oauth-token'));
+      files.add(path.join(geminiDir, appDir, 'antigravity-unified-oauth-token'));
+      files.add(path.join(geminiDir, appDir, 'antigravity-oauth-token'));
       files.add(path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'));
     } else {
+      files.add(path.join(home, '.gemini', 'crossnode', 'antigravity-unified-oauth-token'));
       files.add(path.join(home, '.gemini', 'crossnode', 'antigravity-oauth-token'));
     }
     return [...files].sort();

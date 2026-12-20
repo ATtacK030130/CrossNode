@@ -1,5 +1,7 @@
 # Antigravity / Gemini CLI 原生接口档案
 
+2026-12-20 补录（统一 Google 会话适配，Issue #44）：本机 `agy 1.5.32` 隔离实测与 `agy 1.6.1` 反馈确认：`agy >= 1.5.28` 引入顶层 `agy login`（支持 `--no-browser` 与 `--status`）与 `agy logout`；统一 Google 会话激活时会在 `<USERPROFILE|HOME>/.gemini/antigravity-unified-session` 写入状态标记，并将 OAuth 凭据写入统一凭据槽（OS 密钥链用户名 `antigravity-unified`，如 Windows `gemini:antigravity-unified`）。隔离实测证实 `agy acp`、`agy login --status` 与 `agy -p /usage` 均直接按 `os.UserHomeDir()` 读取 `.gemini/antigravity-unified-session`（忽略 `--gemini-dir`），且统一会话激活时 `agy acp --login` 会以退出码 1 拒绝执行（`unified Google session is active; run 'agy login' to sign in again`）。Crossnode 已同步适配：`prepareAntigravityChildEnvironment` 仅将宿主的 `antigravity-unified-session` 标记镜像（并在退出登录后清理）至隔离 `HOME/.gemini/`，不暴露其他 `~/.gemini` 配置；`quota-antigravity` 静态凭据预检按统一会话标记区分 `gemini:antigravity-unified` 与 `gemini:antigravity` 并修复 Windows `cmdkey /list` 本地化表头误判；本机/远端内联登录改以 `agy login --no-browser` 为主并在旧版 `agy < 1.5.28` 上自动回退 `agy acp --login`。
+
 2026-12-12 补录。普通历史先读取 ACP `initialize` 的 `sessionCapabilities.resume`，按[会话建立协议](https://agentclientprotocol.com/protocol/v1/session-setup)选择 `session/resume` 或 `session/load`。本机隔离的 agy 1.5.27 用空会话实测返回相同 ID 及模型、模式、配置选项。未发送模型请求。分叉、历史回放隔离及模型核验保留，详见[首发优化与验证边界](AGENT_STARTUP_ROUNDS_1_2.md)。
 
 核对日期：2026-11-10（北京时间）。本轮是官方资料与公开声明归档，不是 Crossnode 已完成接入的声明。

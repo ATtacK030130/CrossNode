@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardQuota } from '../../contracts/src/dashboard.ts';
-import { prepareAntigravityChildEnvironment } from './antigravity-runtime.ts';
+import {
+  ANTIGRAVITY_LEGACY_TOKEN_FILE,
+  ANTIGRAVITY_UNIFIED_TOKEN_FILE,
+  findAntigravityUnifiedSessionFlag,
+  prepareAntigravityChildEnvironment,
+} from './antigravity-runtime.ts';
 import { terminateOwned } from './owned-process.ts';
 import {
   quotaReaderResultSchema,
@@ -37,7 +42,7 @@ const BLOCKED_ARG_PATTERN =
   /^--(?:dangerously-skip-permissions|gemini-dir|app-data-dir|include-default-customizations|config|permission|mode|disable-slash-commands)(?:=|$)/;
 const ANSI_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const INTERACTIVE_AUTH_PROMPT_PATTERN =
-  /(?:open this link in a browser|paste the authorization code|enter the authorization code|authentication required\.?\s*please visit the url|please visit the url|authentication required|not logged in|please sign in|run\s+\/login)/i;
+  /(?:open this (?:link|url) in a browser|paste the authorization code|enter the authorization code|authentication required\.?\s*please visit the url|please visit the url|authentication required|not (?:logged|signed) in|please sign in|run\s+['"`]?(?:\/login|agy(?:\.exe)?\s+login))/i;
 
 type ObjectRecord = Record<string, unknown>;
 type SemverParts = { raw: string; major: number; minor: number; patch: number };
@@ -751,10 +756,23 @@ function isSshOrWslSession(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
+/**
+ * Parse `cmdkey.exe /list:<target>` output across Windows locales (English, Chinese, etc.).
+ * Note that `cmdkey /list:<target>` echoes `<target>` in its first header line even when
+ * no credential exists (`* NONE *` / `* 无 *`), whereas an actual stored entry appears on
+ * an indented detail line (`    Target: LegacyGeneric:target=...` / `    目标: ...`).
+ */
+export function hasWindowsCmdkeyTarget(stdout: string, target: string): boolean {
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const detailLine = new RegExp(`^\\s+[^\\r\\n:]+:\\s*(?:[^\\r\\n]*=)?${escaped}(?:\\s|$)`, 'im');
+  return detailLine.test(stdout);
+}
+
 function buildTokenCandidates(
   runtime: RuntimeSettings,
   env: NodeJS.ProcessEnv,
   includeSessionAppDirFallback: boolean,
+  unifiedSessionActive = false,
 ): string[] {
   const ownerHome = resolveOwnerHome(env);
   const native = runtime.native_config?.kind === 'antigravity' ? runtime.native_config : undefined;
@@ -764,19 +782,30 @@ function buildTokenCandidates(
     if (!candidates.includes(normalized)) candidates.push(normalized);
   };
 
+  if (unifiedSessionActive) {
+    if (native?.gemini_dir) {
+      pushUnique(path.join(native.gemini_dir, ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(native.gemini_dir, 'antigravity-cli', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(native.gemini_dir, native.app_data_dir ?? 'crossnode', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+    }
+    pushUnique(path.join(ownerHome, '.gemini', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+    pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+    pushUnique(path.join(ownerHome, '.gemini', 'crossnode', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+  }
+
   if (native?.gemini_dir) {
-    pushUnique(path.join(native.gemini_dir, native.app_data_dir ?? 'crossnode', 'antigravity-oauth-token'));
-    pushUnique(path.join(native.gemini_dir, 'antigravity-cli', 'antigravity-oauth-token'));
+    pushUnique(path.join(native.gemini_dir, native.app_data_dir ?? 'crossnode', ANTIGRAVITY_LEGACY_TOKEN_FILE));
+    pushUnique(path.join(native.gemini_dir, 'antigravity-cli', ANTIGRAVITY_LEGACY_TOKEN_FILE));
   } else if (native?.app_data_dir && native.app_data_dir !== 'crossnode') {
-    pushUnique(path.join(ownerHome, '.gemini', native.app_data_dir, 'antigravity-oauth-token'));
+    pushUnique(path.join(ownerHome, '.gemini', native.app_data_dir, ANTIGRAVITY_LEGACY_TOKEN_FILE));
   }
   if (includeSessionAppDirFallback) {
     const sourceGeminiDir = native?.gemini_dir ?? path.join(ownerHome, '.gemini');
     const sourceAppDir = native?.app_data_dir ?? 'crossnode';
-    pushUnique(path.join(sourceGeminiDir, sourceAppDir, 'antigravity-oauth-token'));
-    pushUnique(path.join(ownerHome, '.gemini', 'crossnode', 'antigravity-oauth-token'));
+    pushUnique(path.join(sourceGeminiDir, sourceAppDir, ANTIGRAVITY_LEGACY_TOKEN_FILE));
+    pushUnique(path.join(ownerHome, '.gemini', 'crossnode', ANTIGRAVITY_LEGACY_TOKEN_FILE));
   }
-  pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+  pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', ANTIGRAVITY_LEGACY_TOKEN_FILE));
   return candidates;
 }
 
@@ -797,10 +826,17 @@ async function checkStaticAntigravityCredentials(
   signal: AbortSignal,
 ): Promise<StaticCredentialResult> {
   const sshOrWsl = isSshOrWslSession(hostEnv);
+  const forceFileTokenStorage = Boolean(getEnvValue(hostEnv, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'));
   const linuxHasDbus = process.platform === 'linux' ? await hasValidLinuxDbus(hostEnv) : false;
-  const fileStorageMode = sshOrWsl || (process.platform === 'linux' && !linuxHasDbus);
+  const fileStorageMode = sshOrWsl || forceFileTokenStorage || (process.platform === 'linux' && !linuxHasDbus);
 
-  const tokenFile = await findValidTokenFile(buildTokenCandidates(runtime, hostEnv, fileStorageMode));
+  const ownerHome = resolveOwnerHome(hostEnv);
+  const native = runtime.native_config?.kind === 'antigravity' ? runtime.native_config : undefined;
+  const unifiedSessionActive = Boolean(await findAntigravityUnifiedSessionFlag(ownerHome, native?.gemini_dir));
+
+  const tokenFile = await findValidTokenFile(
+    buildTokenCandidates(runtime, hostEnv, fileStorageMode, unifiedSessionActive),
+  );
   if (tokenFile) {
     return { status: 'present', tokenFile };
   }
@@ -811,14 +847,17 @@ async function checkStaticAntigravityCredentials(
   if (process.platform === 'win32') {
     const systemRoot = getEnvValue(hostEnv, 'SYSTEMROOT');
     const cmdkeyExe = systemRoot ? path.join(systemRoot, 'System32', 'cmdkey.exe') : 'cmdkey';
-    const res = await execCommand(cmdkeyExe, ['/list:gemini:antigravity'], {
+    // When `antigravity-unified-session` is active, agy strictly reads the unified keyring slot
+    // (`gemini:antigravity-unified`) and ignores the legacy `gemini:antigravity` slot.
+    const target = unifiedSessionActive ? 'gemini:antigravity-unified' : 'gemini:antigravity';
+    const res = await execCommand(cmdkeyExe, [`/list:${target}`], {
       env: hostEnv,
       timeoutMs: CREDENTIAL_PROBE_TIMEOUT_MS,
       signal,
     });
     if (res.aborted) return { status: 'unknown' };
     if (res.exitCode === 0) {
-      return res.stdout.toLowerCase().includes('gemini:antigravity')
+      return hasWindowsCmdkeyTarget(res.stdout, target)
         ? { status: 'present' }
         : { status: 'absent' };
     }
@@ -827,10 +866,15 @@ async function checkStaticAntigravityCredentials(
 
   if (process.platform === 'darwin') {
     // NEVER pass `-w` to `security find-generic-password`: metadata-only lookup never prompts.
-    const queries: string[][] = [
-      ['find-generic-password', '-s', 'com.google.antigravity.cli'],
-      ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'],
-    ];
+    const queries: string[][] = unifiedSessionActive
+      ? [
+          ['find-generic-password', '-s', 'gemini', '-a', 'antigravity-unified'],
+          ['find-generic-password', '-s', 'com.google.antigravity.cli'],
+        ]
+      : [
+          ['find-generic-password', '-s', 'com.google.antigravity.cli'],
+          ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'],
+        ];
     let sawCleanMiss = true;
     for (const args of queries) {
       const res = await execCommand('security', args, {
@@ -849,10 +893,15 @@ async function checkStaticAntigravityCredentials(
 
   if (process.platform === 'linux') {
     // Non-interactive `secret-tool search` queries item attributes without reading secrets.
-    const queries: string[][] = [
-      ['search', 'service', 'com.google.antigravity.cli'],
-      ['search', 'service', 'gemini', 'username', 'antigravity'],
-    ];
+    const queries: string[][] = unifiedSessionActive
+      ? [
+          ['search', 'service', 'gemini', 'username', 'antigravity-unified'],
+          ['search', 'service', 'com.google.antigravity.cli'],
+        ]
+      : [
+          ['search', 'service', 'com.google.antigravity.cli'],
+          ['search', 'service', 'gemini', 'username', 'antigravity'],
+        ];
     let sawCleanMiss = true;
     for (const args of queries) {
       const res = await execCommand('secret-tool', args, {
@@ -1062,7 +1111,11 @@ export async function readAntigravityQuota(
     }
 
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-quota-'));
-    const preparedEnv = await prepareAntigravityChildEnvironment(tempRoot, safeEnv);
+    const native = options.runtime.native_config?.kind === 'antigravity' ? options.runtime.native_config : undefined;
+    const preparedEnv = await prepareAntigravityChildEnvironment(tempRoot, safeEnv, {}, {
+      hostEnv: process.env,
+      geminiDir: native?.gemini_dir,
+    });
     const childEnv = withDisableAutoUpdate(preparedEnv);
     if (combined.aborted) return unavailableQuota('antigravity', 'read_failed');
 
@@ -1087,15 +1140,23 @@ export async function readAntigravityQuota(
     const inSshSession = Boolean(hostSshConnection || hostSshClient || hostSshTty);
     const inWslSession = Boolean(hostWslDistro || hostWslInterop);
     const linuxNoDbus = process.platform === 'linux' && !(await hasValidLinuxDbus(process.env));
-    const fileStorageMode = inSshSession || inWslSession || linuxNoDbus;
+    const forceFileStorage = Boolean(
+      getEnvValue(process.env, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') ||
+        getEnvValue(safeEnv, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'),
+    );
+    const fileStorageMode = inSshSession || inWslSession || linuxNoDbus || forceFileStorage;
+    const ownerHome = resolveOwnerHome(process.env);
+    const unifiedSessionActive = Boolean(await findAntigravityUnifiedSessionFlag(ownerHome, native?.gemini_dir));
 
     // Over OpenSSH / WSL / headless Linux (or explicit file token storage), stage the owner's
-    // `antigravity-oauth-token` into the isolated child HOME/USERPROFILE. On Windows desktop
-    // sessions outside SSH, never force `SSH_CONNECTION` so stale file tokens do not override
-    // Windows Credential Manager under LOGON_WITH_PROFILE.
+    // token file into the isolated child HOME/USERPROFILE. On Windows desktop sessions outside
+    // SSH, never force `SSH_CONNECTION` so stale file tokens do not override Windows Credential
+    // Manager under LOGON_WITH_PROFILE.
     const tokenToStage =
       precheckedTokenFile ??
-      (await findValidTokenFile(buildTokenCandidates(options.runtime, process.env, fileStorageMode)));
+      (await findValidTokenFile(
+        buildTokenCandidates(options.runtime, process.env, fileStorageMode, unifiedSessionActive),
+      ));
     if (tokenToStage) {
       const isolatedHome =
         process.platform === 'win32'
@@ -1103,9 +1164,13 @@ export async function readAntigravityQuota(
           : childEnv.HOME || childEnv.USERPROFILE;
       if (isolatedHome) {
         try {
+          const tokenName = path.basename(tokenToStage);
           const targetDir = path.join(isolatedHome, '.gemini', 'antigravity-cli');
           await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-          await fs.copyFile(tokenToStage, path.join(targetDir, 'antigravity-oauth-token'));
+          await fs.copyFile(tokenToStage, path.join(targetDir, tokenName));
+          if (tokenName === ANTIGRAVITY_UNIFIED_TOKEN_FILE) {
+            await fs.copyFile(tokenToStage, path.join(isolatedHome, '.gemini', tokenName));
+          }
           if (inSshSession) {
             childEnv.SSH_CONNECTION = hostSshConnection || 'crossnode-file-token';
           }

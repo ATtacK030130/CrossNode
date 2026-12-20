@@ -22,25 +22,22 @@ const displayCommand = (
   geminiDir?: string,
 ) => {
   const exe = /\s/.test(executable) ? `& "${executable}"` : executable;
-  if (local) return `${exe} acp --login`;
+  if (local) return `${exe} login`;
   if (isRemoteWindows) {
-    return (
-      `$env:SSH_CONNECTION='1'; ${exe} acp --login` +
-      (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
-      ` --app-data-dir ${appDir}`
-    );
+    return geminiDir
+      ? `$env:SSH_CONNECTION='1'; ${exe} acp --login --gemini-dir "${geminiDir}" --app-data-dir ${appDir}`
+      : `$env:SSH_CONNECTION='1'; ${exe} login --no-browser`;
   }
-  return (
-    `SSH_CONNECTION=1 ${posixQuote(executable)} acp --login` +
-    (geminiDir ? ` --gemini-dir ${posixQuote(geminiDir)}` : '') +
-    ` --app-data-dir ${posixQuote(appDir)}`
-  );
+  return geminiDir
+    ? `SSH_CONNECTION=1 ${posixQuote(executable)} acp --login --gemini-dir ${posixQuote(geminiDir)} --app-data-dir ${posixQuote(appDir)}`
+    : `SSH_CONNECTION=1 ${posixQuote(executable)} login --no-browser`;
 };
 
 /**
  * Inline sign-in / connectivity card for the Antigravity CLI. Starts
- * `agy acp --login` silently so Google auth opens in the browser and accepts
- * the pasted one-time authorization code right inside Crossnode.
+ * `agy login --no-browser` (with legacy `agy acp --login` fallback) silently so
+ * Google auth opens in the browser and accepts the pasted one-time authorization
+ * code right inside Crossnode.
  */
 export function AntigravityAccess({
   reason,

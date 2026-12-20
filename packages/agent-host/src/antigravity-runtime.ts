@@ -394,6 +394,10 @@ export type PreparedAntigravityRuntime = {
   close(): Promise<void>;
 };
 
+export const ANTIGRAVITY_UNIFIED_SESSION_FLAG = 'antigravity-unified-session';
+export const ANTIGRAVITY_LEGACY_TOKEN_FILE = 'antigravity-oauth-token';
+export const ANTIGRAVITY_UNIFIED_TOKEN_FILE = 'antigravity-unified-oauth-token';
+
 const MAX_ANTIGRAVITY_TOKEN_FILE_BYTES = 65536;
 const LINUX_SESSION_ENV_KEYS = [
   'DBUS_SESSION_BUS_ADDRESS',
@@ -414,6 +418,47 @@ const POSIX_PROXY_ENV_KEYS = [
   'NO_PROXY',
   'no_proxy',
 ] as const;
+
+export function resolveAntigravityOwnerHome(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const value =
+    platform === 'win32'
+      ? env.USERPROFILE || env.HOME || os.homedir()
+      : env.HOME || env.USERPROFILE || os.homedir();
+  return value || os.homedir();
+}
+
+export async function isValidAntigravityUnifiedSessionFlag(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(filePath);
+    return stat.isFile() && !stat.isSymbolicLink() && stat.size <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+export async function findAntigravityUnifiedSessionFlag(
+  ownerHome: string,
+  geminiDir?: string,
+): Promise<string | undefined> {
+  const candidates: string[] = [];
+  const pushUnique = (target: string) => {
+    const resolved = path.resolve(target);
+    if (!candidates.includes(resolved)) candidates.push(resolved);
+  };
+  if (ownerHome && path.isAbsolute(ownerHome)) {
+    pushUnique(path.join(ownerHome, '.gemini', ANTIGRAVITY_UNIFIED_SESSION_FLAG));
+  }
+  if (geminiDir && path.isAbsolute(geminiDir)) {
+    pushUnique(path.join(geminiDir, ANTIGRAVITY_UNIFIED_SESSION_FLAG));
+  }
+  for (const candidate of candidates) {
+    if (await isValidAntigravityUnifiedSessionFlag(candidate)) return candidate;
+  }
+  return undefined;
+}
 
 async function isValidAntigravityTokenFile(filePath: string): Promise<boolean> {
   try {
@@ -455,7 +500,7 @@ async function hasValidLinuxDbus(env: NodeJS.ProcessEnv): Promise<boolean> {
 export async function prepareAntigravityChildEnvironment(cwd: string, source: NodeJS.ProcessEnv,
   /** `false` disables adopting the owner's system proxy (tests). */
   proxy: ProxyDependencies | false = {},
-  auth?: { policy?: { geminiDir: string; appDataDir: string }; hostEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }): Promise<
+  auth?: { policy?: { geminiDir: string; appDataDir: string }; geminiDir?: string; hostEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }): Promise<
   NodeJS.ProcessEnv & Record<'HOME' | 'USERPROFILE' | 'APPDATA' | 'LOCALAPPDATA' | 'AGY_CLI_DISABLE_AUTO_UPDATE', string>
 > {
   if (!path.isAbsolute(cwd)) throw error('INVALID_CONFIG', 'Antigravity requires an absolute owned runtime directory.');
@@ -471,6 +516,29 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
   await Promise.all([directory(home), directory(appdata), directory(localappdata)]);
   const platform = auth?.platform ?? process.platform;
   const hostEnv = auth?.hostEnv ?? process.env;
+  const ownerHome = resolveAntigravityOwnerHome(hostEnv, platform);
+  const geminiDirForAuth = auth?.policy?.geminiDir ?? auth?.geminiDir;
+  // agy >= 1.5.28 / 1.6.x resolves its Unified Google Session slot by checking
+  // `<os.UserHomeDir()>/.gemini/antigravity-unified-session` (ignoring --gemini-dir).
+  // Mirror only that marker file into the isolated child HOME (and remove any stale
+  // marker when absent) so agy reads the owner's unified keyring/token slot without
+  // exposing unrelated ~/.gemini hooks, settings, or customizations.
+  const unifiedFlagSource = await findAntigravityUnifiedSessionFlag(ownerHome, geminiDirForAuth);
+  const stagedUnifiedFlag = path.join(home, '.gemini', ANTIGRAVITY_UNIFIED_SESSION_FLAG);
+  if (unifiedFlagSource) {
+    try {
+      const flagBytes = await fs.readFile(unifiedFlagSource);
+      if (flagBytes.length <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES) {
+        const stagedGeminiDir = path.join(home, '.gemini');
+        await fs.mkdir(stagedGeminiDir, { recursive: true, mode: 0o700 });
+        await fs.writeFile(stagedUnifiedFlag, flagBytes, { mode: 0o600 });
+      }
+    } catch {
+      // Non-fatal: let agy proceed and report auth state cleanly.
+    }
+  } else {
+    await fs.rm(stagedUnifiedFlag, { force: true }).catch(() => {});
+  }
   // agy ignores the Windows system proxy; pass the owner's local one explicitly.
   const network: Record<string, string> = proxy === false ? {} : { ...(await resolveAntigravityProxy(source, { platform, ...proxy })).env };
   if (platform !== 'win32' && proxy !== false && !hasExplicitProxy(source)) {
@@ -479,70 +547,121 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
       if (value && !source[key] && !network[key]) network[key] = value;
     }
   }
+  const sshOrWsl = Boolean(
+    source.SSH_CONNECTION || hostEnv.SSH_CONNECTION ||
+    source.SSH_CLIENT || hostEnv.SSH_CLIENT ||
+    source.SSH_TTY || hostEnv.SSH_TTY ||
+    source.WSL_DISTRO_NAME || hostEnv.WSL_DISTRO_NAME ||
+    source.WSL_INTEROP || hostEnv.WSL_INTEROP,
+  );
+  const forceFileTokenStorage = Boolean(
+    source.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || hostEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+  );
   const linuxAuthEnv: Record<string, string> = {};
+  let stageFileTokens = sshOrWsl || forceFileTokenStorage;
   if (platform === 'linux') {
     for (const key of LINUX_SESSION_ENV_KEYS) {
       const value = hostEnv[key];
       if (value && !source[key]) linuxAuthEnv[key] = value;
     }
-    const sshOrWsl = Boolean(
-      source.SSH_CONNECTION || hostEnv.SSH_CONNECTION ||
-      source.SSH_CLIENT || hostEnv.SSH_CLIENT ||
-      source.SSH_TTY || hostEnv.SSH_TTY ||
-      source.WSL_DISTRO_NAME || hostEnv.WSL_DISTRO_NAME ||
-      source.WSL_INTEROP || hostEnv.WSL_INTEROP,
-    );
     const dbusEnv = source.DBUS_SESSION_BUS_ADDRESS || source.XDG_RUNTIME_DIR ? { ...hostEnv, ...source } : hostEnv;
     const headlessOrSsh = sshOrWsl || !(await hasValidLinuxDbus(dbusEnv));
     if (headlessOrSsh) {
       if (!source.SSH_CONNECTION) {
         linuxAuthEnv.SSH_CONNECTION = hostEnv.SSH_CONNECTION || 'crossnode-file-token';
       }
-      if (auth?.policy) {
-        const ownerHome = hostEnv.HOME || os.homedir();
-        const policyTokenPath = path.join(auth.policy.geminiDir, auth.policy.appDataDir, 'antigravity-oauth-token');
-        const candidates: string[] = [];
-        const pushUnique = (target: string) => {
-          const resolved = path.resolve(target);
-          if (!candidates.includes(resolved)) candidates.push(resolved);
-        };
-        pushUnique(policyTokenPath);
-        pushUnique(path.join(auth.policy.geminiDir, 'antigravity-cli', 'antigravity-oauth-token'));
-        pushUnique(path.join(ownerHome, '.gemini', 'crossnode', 'antigravity-oauth-token'));
-        pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
-        let tokenFile: string | undefined;
-        for (const candidate of candidates) {
-          if (await isValidAntigravityTokenFile(candidate)) {
-            tokenFile = candidate;
-            break;
-          }
+      stageFileTokens = true;
+    }
+  }
+  if (stageFileTokens && auth?.policy) {
+    const policyTokenPath = path.join(auth.policy.geminiDir, auth.policy.appDataDir, ANTIGRAVITY_LEGACY_TOKEN_FILE);
+    const cliTokenPaths = [
+      path.join(auth.policy.geminiDir, 'antigravity-cli', ANTIGRAVITY_LEGACY_TOKEN_FILE),
+      path.join(ownerHome, '.gemini', 'antigravity-cli', ANTIGRAVITY_LEGACY_TOKEN_FILE),
+    ];
+    const candidates: string[] = [];
+    const pushUnique = (target: string) => {
+      const resolved = path.resolve(target);
+      if (!candidates.includes(resolved)) candidates.push(resolved);
+    };
+    if (unifiedFlagSource) {
+      pushUnique(path.join(ownerHome, '.gemini', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(ownerHome, '.gemini', 'antigravity-cli', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(auth.policy.geminiDir, ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(auth.policy.geminiDir, 'antigravity-cli', ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+      pushUnique(path.join(auth.policy.geminiDir, auth.policy.appDataDir, ANTIGRAVITY_UNIFIED_TOKEN_FILE));
+    }
+    pushUnique(policyTokenPath);
+    pushUnique(cliTokenPaths[0]!);
+    pushUnique(path.join(ownerHome, '.gemini', 'crossnode', ANTIGRAVITY_LEGACY_TOKEN_FILE));
+    pushUnique(cliTokenPaths[1]!);
+
+    // When unified login (`agy login`) writes a newer token under `antigravity-cli`,
+    // prefer it over an older token sitting in the `crossnode` ACP namespace.
+    let tokenFile: string | undefined;
+    let tokenIsUnifiedFile = false;
+    if (unifiedFlagSource) {
+      for (const candidate of candidates) {
+        if (path.basename(candidate) !== ANTIGRAVITY_UNIFIED_TOKEN_FILE) continue;
+        if (await isValidAntigravityTokenFile(candidate)) {
+          tokenFile = candidate;
+          tokenIsUnifiedFile = true;
+          break;
         }
-        if (tokenFile) {
-          let tokenBytes: Buffer | undefined;
-          try { tokenBytes = await fs.readFile(tokenFile); } catch { tokenBytes = undefined; }
-          if (tokenBytes && tokenBytes.length > 0 && tokenBytes.length <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES) {
-            try {
-              const stagedDir = path.join(home, '.gemini', 'antigravity-cli');
-              await fs.mkdir(stagedDir, { recursive: true, mode: 0o700 });
-              await fs.writeFile(path.join(stagedDir, 'antigravity-oauth-token'), tokenBytes, { mode: 0o600 });
-            } catch {
-              // Non-fatal: let agy proceed and report auth state cleanly.
-            }
-            if (path.resolve(tokenFile) !== path.resolve(policyTokenPath)) {
-              try {
-                await fs.mkdir(path.dirname(policyTokenPath), { recursive: true, mode: 0o700 });
-                await fs.writeFile(policyTokenPath, tokenBytes, { flag: 'wx', mode: 0o600 });
-              } catch {
-                // Non-fatal (including EEXIST when policy token already exists).
+      }
+    }
+    if (!tokenFile) {
+      let newestMtime = -1;
+      for (const candidate of candidates) {
+        if (path.basename(candidate) !== ANTIGRAVITY_LEGACY_TOKEN_FILE) continue;
+        if (!(await isValidAntigravityTokenFile(candidate))) continue;
+        if (!unifiedFlagSource) {
+          tokenFile = candidate;
+          break;
+        }
+        const stat = await fs.lstat(candidate).catch(() => null);
+        const mtime = stat?.mtimeMs ?? 0;
+        if (!tokenFile || mtime > newestMtime) {
+          tokenFile = candidate;
+          newestMtime = mtime;
+        }
+      }
+    }
+    if (tokenFile) {
+      let tokenBytes: Buffer | undefined;
+      try { tokenBytes = await fs.readFile(tokenFile); } catch { tokenBytes = undefined; }
+      if (tokenBytes && tokenBytes.length > 0 && tokenBytes.length <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES) {
+        const tokenName = path.basename(tokenFile);
+        try {
+          const stagedDir = path.join(home, '.gemini', 'antigravity-cli');
+          await fs.mkdir(stagedDir, { recursive: true, mode: 0o700 });
+          await fs.writeFile(path.join(stagedDir, tokenName), tokenBytes, { mode: 0o600 });
+          if (tokenIsUnifiedFile) {
+            await fs.writeFile(path.join(home, '.gemini', tokenName), tokenBytes, { mode: 0o600 });
+          }
+        } catch {
+          // Non-fatal: let agy proceed and report auth state cleanly.
+        }
+        const targetPolicyPath = path.join(auth.policy.geminiDir, auth.policy.appDataDir, tokenName);
+        if (path.resolve(tokenFile) !== path.resolve(targetPolicyPath)) {
+          try {
+            await fs.mkdir(path.dirname(targetPolicyPath), { recursive: true, mode: 0o700 });
+            if (unifiedFlagSource) {
+              const existingStat = await fs.lstat(targetPolicyPath).catch(() => null);
+              if (!existingStat || (existingStat.isFile() && !existingStat.isSymbolicLink() && existingStat.nlink === 1)) {
+                await fs.writeFile(targetPolicyPath, tokenBytes, { mode: 0o600 });
               }
+            } else {
+              await fs.writeFile(targetPolicyPath, tokenBytes, { flag: 'wx', mode: 0o600 });
             }
+          } catch {
+            // Non-fatal (including EEXIST when policy token already exists).
           }
         }
       }
     }
   }
   if (platform === 'darwin') {
-    const ownerHome = hostEnv.HOME || os.homedir();
     if (ownerHome && path.isAbsolute(ownerHome) && path.resolve(ownerHome) !== path.resolve(home)) {
       const ownerLibrary = path.join(ownerHome, 'Library');
       const realKeychains = path.join(ownerLibrary, 'Keychains');

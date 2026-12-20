@@ -11,6 +11,7 @@ import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { Backend } from '../packages/coordinator/src/backend.ts';
 import {
+  hasWindowsCmdkeyTarget,
   parseAntigravityQuotaOutput,
   readAntigravityQuota,
 } from '../packages/agent-host/src/quota-antigravity.ts';
@@ -294,3 +295,25 @@ exit 44
     assert.equal((await read(0)).reason, 'not_reported');
   },
 );
+
+test('hasWindowsCmdkeyTarget distinguishes stored entries from localized empty headers for unified and legacy slots', () => {
+  const zhAbsent =
+    '\r\ngemini:antigravity-unified 的当前保存的凭据:\r\n\r\n* 无 *\r\n';
+  const enAbsent =
+    '\r\nCurrently stored credentials for gemini:antigravity-unified:\r\n\r\n* NONE *\r\n';
+  const zhPresentUnified =
+    '\r\ngemini:antigravity-unified 的当前保存的凭据:\r\n\r\n    目标: gemini:antigravity-unified\r\n    类型: 普通 \r\n    用户: antigravity-unified\r\n';
+  const enPresentUnified =
+    '\r\nCurrently stored credentials for gemini:antigravity-unified:\r\n\r\n    Target: LegacyGeneric:target=gemini:antigravity-unified\r\n    Type: Generic\r\n    User: antigravity-unified\r\n';
+  const zhPresentLegacy =
+    '\r\ngemini:antigravity 的当前保存的凭据:\r\n\r\n    目标: gemini:antigravity\r\n    类型: 普通 \r\n    用户: antigravity\r\n';
+
+  assert.equal(hasWindowsCmdkeyTarget(zhAbsent, 'gemini:antigravity-unified'), false);
+  assert.equal(hasWindowsCmdkeyTarget(enAbsent, 'gemini:antigravity-unified'), false);
+  assert.equal(hasWindowsCmdkeyTarget(zhPresentUnified, 'gemini:antigravity-unified'), true);
+  assert.equal(hasWindowsCmdkeyTarget(enPresentUnified, 'gemini:antigravity-unified'), true);
+  assert.equal(hasWindowsCmdkeyTarget(zhPresentLegacy, 'gemini:antigravity'), true);
+  // Slot isolation: legacy entry never satisfies unified lookup and vice versa.
+  assert.equal(hasWindowsCmdkeyTarget(zhPresentLegacy, 'gemini:antigravity-unified'), false);
+  assert.equal(hasWindowsCmdkeyTarget(zhPresentUnified, 'gemini:antigravity'), false);
+});

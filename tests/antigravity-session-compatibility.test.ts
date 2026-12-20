@@ -1173,7 +1173,23 @@ test('prepareRemoteAntigravityLogin falls back from Windows logon exit 197 to SS
   );
   assert.equal(
     linuxLaunch.command,
-    "SSH_CONNECTION=1 '/home/crossnode/.local/bin/agy' acp --login --app-data-dir 'crossnode'",
+    "SSH_CONNECTION=1 '/home/crossnode/.local/bin/agy' login --no-browser",
+  );
+  const customGeminiLaunch = prepareRemoteAntigravityLogin(
+    {
+      node_id: 'linux-node',
+      provider: 'antigravity',
+      executable: '/home/crossnode/.local/bin/agy',
+      executable_args: [],
+      web_search: 'disabled',
+      environment_keys: [],
+      native_config: { kind: 'antigravity', gemini_dir: '/srv/custom-gemini', app_data_dir: 'crossnode' },
+    },
+    nodes,
+  );
+  assert.equal(
+    customGeminiLaunch.command,
+    "SSH_CONNECTION=1 '/home/crossnode/.local/bin/agy' acp --login --gemini-dir '/srv/custom-gemini' --app-data-dir 'crossnode'",
   );
   const linuxProc = await linuxLaunch.spawn();
   await new Promise<void>((resolve) => linuxProc.once('close', () => resolve()));

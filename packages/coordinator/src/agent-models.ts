@@ -148,16 +148,49 @@ const REMOTE_AGY_LOGIN_EVAL = [
   "    }",
   "  } catch {}",
   "}",
-  "const args = ['acp', '--login', '--gemini-dir', geminiDir, '--app-data-dir', appDir || 'crossnode'];",
-  "const child = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });",
-  "const killChild = () => { try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill(); } catch {} };",
-  "child.stdout.pipe(process.stdout);",
-  "child.stderr.pipe(process.stderr);",
-  "process.stdin.on('data', chunk => { if (!child.stdin.destroyed) child.stdin.write(chunk); });",
-  "process.stdin.on('end', () => { try { child.stdin.end(); } catch {} setTimeout(killChild, 1500).unref(); });",
+  "const unifiedFlag = fs.existsSync(path.join(home, '.gemini', 'antigravity-unified-session')) || (Boolean(explicitGeminiDir) && fs.existsSync(path.join(geminiDir, 'antigravity-unified-session')));",
+  "const loginArgs = ['login', '--no-browser'];",
+  "const acpArgs = ['acp', '--login', '--gemini-dir', geminiDir, '--app-data-dir', appDir || 'crossnode'];",
+  "const primaryArgs = (!explicitGeminiDir || unifiedFlag) ? loginArgs : acpArgs;",
+  "const fallbackArgs = primaryArgs[0] === 'login' ? acpArgs : loginArgs;",
+  "let activeChild = null;",
+  "let fallbackUsed = false;",
+  "const killChild = () => { try { if (!activeChild) return; if (process.platform !== 'win32' && activeChild.pid) process.kill(-activeChild.pid, 'SIGKILL'); else activeChild.kill(); } catch {} };",
+  "process.stdin.on('data', chunk => { if (activeChild && activeChild.stdin && !activeChild.stdin.destroyed) activeChild.stdin.write(chunk); });",
+  "process.stdin.on('end', () => { try { activeChild?.stdin?.end(); } catch {} setTimeout(killChild, 1500).unref(); });",
   "for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) { try { process.on(sig, () => { killChild(); process.exit(1); }); } catch {} }",
-  "child.once('error', err => { process.stderr.write((err && err.message ? err.message : 'spawn failed') + '\\n'); process.exit(1); });",
-  "child.once('close', code => { process.exit(code ?? 1); });",
+  "const runLogin = (args) => {",
+  "  const child = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });",
+  "  activeChild = child;",
+  "  let streaming = fallbackUsed;",
+  "  let pending = [];",
+  "  let probeText = '';",
+  "  const flush = () => {",
+  "    streaming = true;",
+  "    for (const item of pending) { (item.stream === 'out' ? process.stdout : process.stderr).write(item.chunk); }",
+  "    pending = [];",
+  "  };",
+  "  const onChunk = (stream, chunk) => {",
+  "    if (streaming) { (stream === 'out' ? process.stdout : process.stderr).write(chunk); return; }",
+  "    pending.push({ stream, chunk });",
+  "    probeText += chunk.toString('utf8');",
+  "    if (/https:\\/\\/|paste the authorization code|enter the authorization code/i.test(probeText) || probeText.length > 16384) flush();",
+  "  };",
+  "  child.stdout.on('data', chunk => onChunk('out', chunk));",
+  "  child.stderr.on('data', chunk => onChunk('err', chunk));",
+  "  child.once('error', err => { flush(); process.stderr.write((err && err.message ? err.message : 'spawn failed') + '\\n'); process.exit(1); });",
+  "  child.once('close', code => {",
+  "    if (code !== 0 && !streaming && !fallbackUsed) {",
+  "      const canFallback = args[0] === 'login'",
+  "        ? /(?:unknown command|unknown flag|unrecognized (?:command|option|flag)|flag provided but not defined|no such command|usage:\\s*agy\\b)/i.test(probeText)",
+  "        : /unified google session is active/i.test(probeText);",
+  "      if (canFallback) { fallbackUsed = true; runLogin(fallbackArgs); return; }",
+  "    }",
+  "    flush();",
+  "    process.exit(code ?? 1);",
+  "  });",
+  "};",
+  "runLogin(primaryArgs);",
 ].join('\n');
 
 export function prepareRemoteAntigravityLogin(
@@ -178,12 +211,12 @@ export function prepareRemoteAntigravityLogin(
   const geminiDir = native?.gemini_dir ?? '';
   const scopeKey = antigravityLoginScopeKey({ ...profile, executable }, remotePlatform)!;
   const command = isWindows
-    ? (`$env:SSH_CONNECTION='1'; ${/\s/.test(executable) ? `& "${executable}"` : executable} acp --login` +
-      (geminiDir ? ` --gemini-dir "${geminiDir}"` : '') +
-      ` --app-data-dir ${appDir}`)
-    : (`SSH_CONNECTION=1 ${shellQuote(executable)} acp --login` +
-      (geminiDir ? ` --gemini-dir ${shellQuote(geminiDir)}` : '') +
-      ` --app-data-dir ${shellQuote(appDir)}`);
+    ? (geminiDir
+      ? `$env:SSH_CONNECTION='1'; ${/\s/.test(executable) ? `& "${executable}"` : executable} acp --login --gemini-dir "${geminiDir}" --app-data-dir ${appDir}`
+      : `$env:SSH_CONNECTION='1'; ${/\s/.test(executable) ? `& "${executable}"` : executable} login --no-browser`)
+    : (geminiDir
+      ? `SSH_CONNECTION=1 ${shellQuote(executable)} acp --login --gemini-dir ${shellQuote(geminiDir)} --app-data-dir ${shellQuote(appDir)}`
+      : `SSH_CONNECTION=1 ${shellQuote(executable)} login --no-browser`);
 
   return {
     executable,

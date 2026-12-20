@@ -141,9 +141,14 @@ const AUTH_URL_PATTERN = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/i;
 const GENERIC_AUTH_URL_PATTERN = /https:\/\/[^\s"'<>]*(?:oauth|auth|login)[^\s"'<>]*/i;
 const CODE_PROMPT_PATTERN =
   /(?:paste the authorization code|enter the authorization code|paste the code|full url of the page you land on)/i;
-const LOGGED_IN_PATTERN = /logged in as\s+([^\s<>,"'()]+@[^\s<>,"'()]+?)(?:\.(?:\s|$)|\s|$)/i;
+const LOGGED_IN_PATTERN =
+  /(?:logged|signed) in as:?\s+([^\s<>,"'()]+@[^\s<>,"'()]+?)(?:\.(?:\s|$)|\s|$)/i;
 const INVALID_CODE_PATTERN =
   /(?:invalid callback url|please enter the authorization code|invalid_grant|invalid authorization code|malformed.*code|missing.*code)/i;
+const UNIFIED_SESSION_ACTIVE_PATTERN = /unified google session is active/i;
+const LEGACY_LOGIN_UNSUPPORTED_PATTERN =
+  /(?:unknown command|unknown flag|unrecognized (?:command|option|flag)|flag provided but not defined|no such command|usage:\s*agy\b)/i;
+const PLAN_SELECTION_REQUIRED_PATTERN = /(?:billing plan selection is required|select a plan:)/i;
 const MAX_SESSION_BUFFER = 64 * 1024;
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_AWAITING_FALLBACK_MS = 2500;
@@ -183,6 +188,8 @@ interface InternalLoginSession {
   child: AntigravityLoginProcess;
   view: AntigravityLoginSessionView;
   output: string;
+  submitted: boolean;
+  fallbackUsed: boolean;
   timer?: ReturnType<typeof setTimeout>;
   awaitingTimer?: ReturnType<typeof setTimeout>;
   settled: boolean;
@@ -192,11 +199,28 @@ interface InternalLoginSession {
 const isTerminalState = (state: AntigravityLoginState) =>
   state === 'succeeded' || state === 'failed' || state === 'cancelled';
 
+function formatAntigravityLoginCommand(
+  program: string,
+  platform: NodeJS.Platform,
+  network: Record<string, string>,
+  mode: 'login' | 'acp',
+): string {
+  const subcommand = mode === 'login' ? 'login' : 'acp --login';
+  if (platform === 'win32') {
+    return (
+      (network.HTTPS_PROXY ? `$env:HTTPS_PROXY='${network.HTTPS_PROXY}'; ` : '') +
+      `& "${program}" ${subcommand}`
+    );
+  }
+  return `'${program}' ${subcommand}`;
+}
+
 /**
- * Runs `agy acp --login` silently (no visible console window) so Crossnode can
- * trigger Google browser sign-in and accept the pasted one-time authorization
+ * Runs `agy login --no-browser` (with automatic fallback to legacy `agy acp --login`
+ * on older `agy < 1.5.28` binaries) silently (no visible console window) so Crossnode
+ * can trigger Google browser sign-in and accept the pasted one-time authorization
  * code inline. The code is piped straight to `agy` stdin and never logged or
- * persisted; tokens stay solely in the OS keyring managed by `agy`.
+ * persisted; tokens stay solely in the OS keyring or token file managed by `agy`.
  */
 export class AntigravityLoginSessionManager {
   private sessions = new Map<string, InternalLoginSession>();
@@ -285,27 +309,41 @@ export class AntigravityLoginSessionManager {
       this.options.proxy === false
         ? {}
         : (await resolveAntigravityProxy(process.env, { platform, ...this.options.proxy })).env;
-    const command =
-      platform === 'win32'
-        ? (network.HTTPS_PROXY ? `$env:HTTPS_PROXY='${network.HTTPS_PROXY}'; ` : '') +
-          `& "${program}" acp --login`
-        : `'${program}' acp --login`;
+    const command = formatAntigravityLoginCommand(program, platform, network, 'login');
+    const acpFallbackCommand = formatAntigravityLoginCommand(program, platform, network, 'acp');
 
     const home = os.homedir();
     const run = this.options.spawner ?? spawn;
-    const child = run(program, ['acp', '--login'], {
-      cwd: home,
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...network, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
-    });
+    const spawnLogin = (args: string[]) =>
+      run(program, args, {
+        cwd: home,
+        shell: false,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ...network, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      });
+    const child = spawnLogin(['login', '--no-browser']);
     return this.attachSession({
       program,
       scopeKey: program,
       command,
       child,
+      mode: 'login',
+      fallback: (reason) => {
+        if (reason === 'legacy_login_unsupported') {
+          return {
+            mode: 'acp',
+            command: acpFallbackCommand,
+            child: spawnLogin(['acp', '--login']),
+          };
+        }
+        return {
+          mode: 'login',
+          command,
+          child: spawnLogin(['login', '--no-browser']),
+        };
+      },
     });
   }
 
@@ -333,6 +371,10 @@ export class AntigravityLoginSessionManager {
     command: string;
     child: AntigravityLoginProcess;
     alreadySpawned?: boolean;
+    mode?: 'login' | 'acp';
+    fallback?: (
+      reason: 'legacy_login_unsupported' | 'unified_session_active',
+    ) => { mode: 'login' | 'acp'; command: string; child: AntigravityLoginProcess };
   }): Promise<AntigravityLoginSessionView> {
     const { program, scopeKey, nodeId, command, child } = input;
     const timestamp = this.iso();
@@ -344,6 +386,8 @@ export class AntigravityLoginSessionManager {
       ...(nodeId ? { nodeId } : {}),
       child,
       output: '',
+      submitted: false,
+      fallbackUsed: false,
       settled: false,
       view: {
         id,
@@ -389,91 +433,146 @@ export class AntigravityLoginSessionManager {
       }
     };
 
-    const outDecoder = new StringDecoder('utf8');
-    const errDecoder = new StringDecoder('utf8');
-    const ingest = (chunk: string) => {
-      if (session.settled || !chunk) return;
-      session.output = (session.output + chunk).slice(-MAX_SESSION_BUFFER);
-      const signals = extractAntigravityLoginSignals(session.output);
-      if (signals.authUrl && !session.view.auth_url) {
-        session.view.auth_url = signals.authUrl;
-        touch();
-      }
-      if (signals.email) {
-        session.view.email = signals.email;
-        touch();
-      }
-      const chunkSignals = extractAntigravityLoginSignals(chunk);
-      if (chunkSignals.invalidCode) {
-        session.view.state = 'awaiting_code';
-        session.view.reason = 'INVALID_CODE';
-        session.view.error = '授权码无效或已过期，请重新复制网页中的授权码并提交。';
-        touch();
-        return;
-      }
-      if (
-        (signals.awaitingCode || signals.authUrl) &&
-        session.view.state === 'starting'
-      ) {
-        session.view.state = 'awaiting_code';
-        touch();
-      }
+    const bindChild = (proc: AntigravityLoginProcess, mode: 'login' | 'acp' | undefined) => {
+      const outDecoder = new StringDecoder('utf8');
+      const errDecoder = new StringDecoder('utf8');
+      const ingest = (chunk: string) => {
+        if (session.settled || session.child !== proc || !chunk) return;
+        session.output = (session.output + chunk).slice(-MAX_SESSION_BUFFER);
+        const signals = extractAntigravityLoginSignals(session.output);
+        if (signals.authUrl && !session.view.auth_url) {
+          session.view.auth_url = signals.authUrl;
+          touch();
+        }
+        if (signals.email) {
+          session.view.email = signals.email;
+          touch();
+        }
+        const chunkSignals = extractAntigravityLoginSignals(chunk);
+        if (chunkSignals.invalidCode) {
+          session.view.state = 'awaiting_code';
+          session.view.reason = 'INVALID_CODE';
+          session.view.error = '授权码无效或已过期，请重新复制网页中的授权码并提交。';
+          touch();
+          return;
+        }
+        if (
+          (signals.awaitingCode || signals.authUrl) &&
+          session.view.state === 'starting'
+        ) {
+          session.view.state = 'awaiting_code';
+          touch();
+        }
+      };
+
+      proc.stdout?.on('data', (chunk: Buffer) => ingest(outDecoder.write(chunk)));
+      proc.stderr?.on('data', (chunk: Buffer) => ingest(errDecoder.write(chunk)));
+      proc.stdin?.on('error', () => {});
+      proc.once('error', () => {
+        if (session.child !== proc) return;
+        finish('failed', {
+          reason: 'LAUNCH_FAILED',
+          error: '无法启动 Antigravity 登录进程，请检查 CLI 路径。',
+        });
+      });
+      proc.once('close', (code) => {
+        if (session.child !== proc) return;
+        ingest(outDecoder.end());
+        ingest(errDecoder.end());
+        if (session.settled) return;
+        if (code === 0) {
+          finish('succeeded', { reason: null, error: null });
+          return;
+        }
+        const cleanOutput = stripAnsi(session.output);
+        const canFallback =
+          !session.fallbackUsed &&
+          !session.submitted &&
+          !session.view.auth_url &&
+          typeof input.fallback === 'function';
+        if (
+          canFallback &&
+          mode === 'login' &&
+          LEGACY_LOGIN_UNSUPPORTED_PATTERN.test(cleanOutput)
+        ) {
+          session.fallbackUsed = true;
+          session.output = '';
+          const next = input.fallback!('legacy_login_unsupported');
+          session.child = next.child;
+          session.view.command = next.command;
+          session.view.state = 'starting';
+          session.view.error = null;
+          session.view.reason = null;
+          touch();
+          bindChild(next.child, next.mode);
+          return;
+        }
+        if (
+          canFallback &&
+          mode === 'acp' &&
+          UNIFIED_SESSION_ACTIVE_PATTERN.test(cleanOutput)
+        ) {
+          session.fallbackUsed = true;
+          session.output = '';
+          const next = input.fallback!('unified_session_active');
+          session.child = next.child;
+          session.view.command = next.command;
+          session.view.state = 'starting';
+          session.view.error = null;
+          session.view.reason = null;
+          touch();
+          bindChild(next.child, next.mode);
+          return;
+        }
+        const classified = classifyAntigravityText(cleanOutput);
+        if (PLAN_SELECTION_REQUIRED_PATTERN.test(cleanOutput)) {
+          finish('failed', {
+            reason: 'PLAN_SELECTION_REQUIRED',
+            error: '该账号需要选择计费方案，请在终端运行 agy login 完成选择后重新读取。',
+          });
+        } else if (UNIFIED_SESSION_ACTIVE_PATTERN.test(cleanOutput)) {
+          finish('failed', {
+            reason: 'UNIFIED_SESSION_ACTIVE',
+            error: '当前已启用 Antigravity 统一 Google 会话，请在终端运行 agy login 重新登录。',
+          });
+        } else if (classified === 'NETWORK_UNREACHABLE') {
+          finish('failed', {
+            reason: 'NETWORK_UNREACHABLE',
+            error: '无法连接 Google 认证服务，请确认系统代理已开启并允许 Google 访问。',
+          });
+        } else if (INVALID_CODE_PATTERN.test(cleanOutput)) {
+          finish('failed', {
+            reason: 'INVALID_CODE',
+            error: '授权码无效或已过期，请点击重新登录再试。',
+          });
+        } else {
+          const lastLine = cleanOutput
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(
+              (line) =>
+                line.length > 0 &&
+                !/^https?:\/\//i.test(line) &&
+                !/open this (?:link|url)|paste the authorization code|press enter/i.test(line),
+            )
+            .pop();
+          const detail = lastLine
+            ? lastLine
+                .replace(/https?:\/\/\S+/gi, '[url]')
+                .replace(/\b4\/[A-Za-z0-9._-]{10,}\b/g, '[code]')
+                .slice(0, 180)
+            : '';
+          finish('failed', {
+            reason: 'LOGIN_FAILED',
+            error: detail
+              ? `Antigravity 登录失败（退出码 ${code ?? 'unknown'}）：${detail}`
+              : `Antigravity 登录未完成（退出码 ${code ?? 'unknown'}），请重试。`,
+          });
+        }
+      });
     };
 
-    child.stdout?.on('data', (chunk: Buffer) => ingest(outDecoder.write(chunk)));
-    child.stderr?.on('data', (chunk: Buffer) => ingest(errDecoder.write(chunk)));
-    child.stdin?.on('error', () => {});
-    child.once('error', () => {
-      finish('failed', {
-        reason: 'LAUNCH_FAILED',
-        error: '无法启动 Antigravity 登录进程，请检查 CLI 路径。',
-      });
-    });
-    child.once('close', (code) => {
-      ingest(outDecoder.end());
-      ingest(errDecoder.end());
-      if (session.settled) return;
-      if (code === 0) {
-        finish('succeeded', { reason: null, error: null });
-        return;
-      }
-      const cleanOutput = stripAnsi(session.output);
-      const classified = classifyAntigravityText(cleanOutput);
-      if (classified === 'NETWORK_UNREACHABLE') {
-        finish('failed', {
-          reason: 'NETWORK_UNREACHABLE',
-          error: '无法连接 Google 认证服务，请确认系统代理已开启并允许 Google 访问。',
-        });
-      } else if (INVALID_CODE_PATTERN.test(cleanOutput)) {
-        finish('failed', {
-          reason: 'INVALID_CODE',
-          error: '授权码无效或已过期，请点击重新登录再试。',
-        });
-      } else {
-        const lastLine = cleanOutput
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(
-            (line) =>
-              line.length > 0 &&
-              !/^https?:\/\//i.test(line) &&
-              !/open this link|paste the authorization code|press enter/i.test(line),
-          )
-          .pop();
-        const detail = lastLine
-          ? lastLine
-              .replace(/https?:\/\/\S+/gi, '[url]')
-              .replace(/\b4\/[A-Za-z0-9._-]{10,}\b/g, '[code]')
-              .slice(0, 180)
-          : '';
-        finish('failed', {
-          reason: 'LOGIN_FAILED',
-          error: detail
-            ? `Antigravity 登录失败（退出码 ${code ?? 'unknown'}）：${detail}`
-            : `Antigravity 登录未完成（退出码 ${code ?? 'unknown'}），请重试。`,
-        });
-      }
-    });
+    bindChild(child, input.mode);
 
     const terminateProcess = async (proc: AntigravityLoginProcess) => {
       if (proc.terminate) {
@@ -485,7 +584,7 @@ export class AntigravityLoginSessionManager {
 
     const timeoutMs = this.options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     session.timer = setTimeout(() => {
-      void terminateProcess(child).catch(() => {});
+      void terminateProcess(session.child).catch(() => {});
       finish('failed', {
         reason: 'LOGIN_TIMEOUT',
         error: '登录等待超时，请重新发起登录。',
@@ -532,6 +631,7 @@ export class AntigravityLoginSessionManager {
     if (!stdin || stdin.destroyed) {
       throw error('LOGIN_FAILED', '登录进程输入通道已关闭，请重新发起登录。');
     }
+    session.submitted = true;
     session.view.state = 'verifying';
     session.view.error = null;
     session.view.reason = null;

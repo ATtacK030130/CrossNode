@@ -16,7 +16,7 @@ import {
   extractAntigravityLoginSignals,
 } from '../packages/agent-host/src/antigravity-login.ts';
 import { unavailableQuota, type QuotaReaderResult } from '../packages/agent-host/src/quota-reader-contract.ts';
-import { AgentAccounts, agentAccountScope } from '../packages/coordinator/src/agent-account.ts';
+import { AgentAccounts, agentAccountScope, localAccountCredentialStamp } from '../packages/coordinator/src/agent-account.ts';
 import { DashboardQuotas } from '../packages/coordinator/src/dashboard-quota.ts';
 import type { Nodes } from '../packages/coordinator/src/nodes.ts';
 import type { DashboardSnapshot } from '../packages/contracts/src/dashboard.ts';
@@ -73,13 +73,19 @@ test('extractAntigravityLoginSignals parses OAuth URL, code prompt, invalid code
   const ok = extractAntigravityLoginSignals('Logged in as alice@example.com.\n');
   assert.equal(ok.email, 'alice@example.com');
 
+  const okUnified = extractAntigravityLoginSignals('Signed in as bob@example.com (Google OAuth).\n');
+  assert.equal(okUnified.email, 'bob@example.com');
+
+  const okColon = extractAntigravityLoginSignals('Signed in as: carol@example.com\n');
+  assert.equal(okColon.email, 'carol@example.com');
+
   const bad = extractAntigravityLoginSignals(
     'Invalid callback URL. Please paste the authorization code shown in your browser.\n',
   );
   assert.equal(bad.invalidCode, true);
 });
 
-test('AntigravityLoginSessionManager runs agy acp --login hidden, accepts pasted code, and reports email', async (t) => {
+test('AntigravityLoginSessionManager runs agy login --no-browser hidden, accepts pasted code, and reports email', async (t) => {
   const agy = await fakeAgyBinary(t);
   const calls: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = [];
   const fake = createFakeChild();
@@ -102,7 +108,8 @@ test('AntigravityLoginSessionManager runs agy acp --login hidden, accepts pasted
   assert.equal(manager.hasActive(agy), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.command, path.normalize(agy));
-  assert.deepEqual(calls[0]!.args, ['acp', '--login']);
+  assert.deepEqual(calls[0]!.args, ['login', '--no-browser']);
+  assert.match(started.command, /\blogin$/);
   assert.equal(calls[0]!.options.windowsHide, true);
   assert.equal((calls[0]!.options.env as NodeJS.ProcessEnv).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
 
@@ -141,7 +148,7 @@ test('AntigravityLoginSessionManager runs agy acp --login hidden, accepts pasted
   assert.equal(fake.written[1], '4/0A-valid-token-xyz\n');
   assert.ok(!JSON.stringify(submitted).includes('4/0A-valid-token-xyz'));
 
-  fake.stdout.write('Logged in as tester@example.com.\n');
+  fake.stdout.write('Signed in as tester@example.com (Google OAuth).\n');
   fake.child.emit('close', 0);
   await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -151,6 +158,97 @@ test('AntigravityLoginSessionManager runs agy acp --login hidden, accepts pasted
   assert.equal(manager.hasActive(agy), false);
   assert.equal(manager.activeFor(agy), null);
   assert.deepEqual(succeeded, [{ executable: path.normalize(agy), email: 'tester@example.com' }]);
+});
+
+test('AntigravityLoginSessionManager falls back from agy login --no-browser to acp --login on legacy agy binaries', async (t) => {
+  const agy = await fakeAgyBinary(t);
+  const calls: string[][] = [];
+  const first = createFakeChild();
+  const second = createFakeChild();
+  const succeeded: Array<{ executable: string; email: string | null }> = [];
+
+  const manager = new AntigravityLoginSessionManager({
+    platform: 'win32',
+    proxy: false,
+    spawner: ((_command: string, args: string[]) => {
+      calls.push([...args]);
+      const target = calls.length === 1 ? first : second;
+      queueMicrotask(() => target.child.emit('spawn'));
+      return target.child;
+    }) as never,
+    onSucceeded: (info) => succeeded.push(info),
+  });
+  t.after(() => manager.close());
+
+  const started = await manager.start(agy);
+  first.stderr.write('Error: unknown command "login" for "agy"\n');
+  first.child.emit('close', 1);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  assert.deepEqual(calls, [['login', '--no-browser'], ['acp', '--login']]);
+  assert.match(manager.get(started.id)?.command ?? '', /acp --login$/);
+
+  second.stdout.write(
+    'Open this link in a browser to log in with Google: https://accounts.google.com/o/oauth2/auth?state=legacy\n' +
+      'Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(manager.get(started.id)?.state, 'awaiting_code');
+
+  manager.submit(started.id, '4/0A-legacy-code');
+  assert.deepEqual(second.written, ['4/0A-legacy-code\n']);
+  second.stdout.write('Logged in as legacy@example.com.\n');
+  second.child.emit('close', 0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(manager.get(started.id)?.state, 'succeeded');
+  assert.deepEqual(succeeded, [{ executable: path.normalize(agy), email: 'legacy@example.com' }]);
+});
+
+test('AntigravityLoginSessionManager surfaces actionable error when billing plan selection is required', async (t) => {
+  const agy = await fakeAgyBinary(t);
+  const fake = createFakeChild();
+  const manager = new AntigravityLoginSessionManager({
+    platform: 'win32',
+    proxy: false,
+    spawner: (() => {
+      queueMicrotask(() => fake.child.emit('spawn'));
+      return fake.child;
+    }) as never,
+  });
+  t.after(() => manager.close());
+
+  const started = await manager.start(agy);
+  fake.stderr.write("Error: billing plan selection is required; run 'agy login' or launch interactively to select a plan\n");
+  fake.child.emit('close', 1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const failed = manager.get(started.id);
+  assert.equal(failed?.state, 'failed');
+  assert.equal(failed?.reason, 'PLAN_SELECTION_REQUIRED');
+  assert.match(failed?.error ?? '', /agy login/);
+});
+
+test('localAccountCredentialStamp detects creating and removing antigravity-unified-session', async (t) => {
+  const geminiDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-stamp-'));
+  t.after(() => fs.rm(geminiDir, { recursive: true, force: true }));
+  const profile = {
+    provider: 'antigravity' as const,
+    node_id: 'local',
+    executable: 'D:\\AntigravityCLI\\bin\\agy.exe',
+    executable_args: [],
+    web_search: 'disabled' as const,
+    environment_keys: [],
+    native_config: { kind: 'antigravity' as const, gemini_dir: geminiDir, app_data_dir: 'crossnode' },
+  };
+  const before = await localAccountCredentialStamp(profile);
+  const flagFile = path.join(geminiDir, 'antigravity-unified-session');
+  await fs.writeFile(flagFile, '1\n');
+  const afterCreate = await localAccountCredentialStamp(profile);
+  assert.notEqual(afterCreate, before);
+  await fs.rm(flagFile);
+  const afterDelete = await localAccountCredentialStamp(profile);
+  assert.equal(afterDelete, before);
 });
 
 test('AntigravityLoginSessionManager surfaces sanitized failure details via activeFor', async (t) => {
