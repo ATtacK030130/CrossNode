@@ -9,6 +9,7 @@ import { inside } from '../packages/p0-host/src/files.ts';
 import { acquireHostLock, type HostLock } from '../packages/p0-host/src/lock.ts';
 import { createFixture, secureDirectory } from './fixture.ts';
 import { applicationDataDirectory } from '../packages/platform/src/paths.ts';
+import { filesEqualStreaming, hashFileStreaming } from '../packages/platform/src/stream-hash.ts';
 
 type Entry = { relative: string; hash: string };
 type Journal = { version: 1; id: string; source: string; destination: string;
@@ -81,9 +82,9 @@ async function snapshot(source: string, stage: string, excluded: Set<string>): P
       if (stat.isDirectory()) { await fs.mkdir(output, {mode:0o700}); await copy(input); }
       else {
         await fs.copyFile(input, output, fs.constants.COPYFILE_EXCL);
-        const [before, copied] = await Promise.all([fs.readFile(input), fs.readFile(output)]);
-        if (!before.equals(copied)) fail('STATE_UNKNOWN', 'Workbench storage changed while copying.');
-        files.push({relative,hash:digest(copied)});
+        const compared = await filesEqualStreaming(input, output);
+        if (!compared.equal || !compared.sha256) fail('STATE_UNKNOWN', 'Workbench storage changed while copying.');
+        files.push({relative,hash:compared.sha256});
       }
     }
   };
@@ -156,7 +157,7 @@ async function cleanLegacy(journal: Journal, excluded: Set<string>) {
     const filename = checkedPath(source, item.relative);
     if (!await exists(filename)) continue;
     const stat = await fs.lstat(filename);
-    if (!stat.isFile() || stat.isSymbolicLink() || digest(await fs.readFile(filename)) !== item.hash)
+    if (!stat.isFile() || stat.isSymbolicLink() || (await hashFileStreaming(filename)).sha256 !== item.hash)
       fail('STATE_UNKNOWN', 'Legacy workbench data changed after relocation; preserved for recovery.');
     await fs.unlink(filename);
   }

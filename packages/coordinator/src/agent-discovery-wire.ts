@@ -7,7 +7,7 @@ const provider = z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zc
 const draft = z.object({
   node_id: z.string(), provider, name: z.string(), executable: z.string(),
   executable_args: z.array(z.string()), environment_keys: z.array(z.string()),
-  web_search: z.literal('disabled'),
+  web_search: z.enum(['disabled', 'live']),
 }).passthrough();
 const candidate = z.object({
   candidate_id: z.string().min(1), node_id: z.string(), provider, name: z.string(),

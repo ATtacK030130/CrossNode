@@ -54,6 +54,7 @@ import { audienceTheme, CallAudience, CallAudienceChip } from '../ui-call-audien
 import { audienceMember, audienceMembers, type AudienceMember } from '../lib-call-audience.ts';
 import { AgentActivityPill } from '../ui-agent-activity.tsx';
 import { clock, field } from '../lib-format.ts';
+import { resultRuntimeDiagnostic } from '../lib-runtime-diagnostic.ts';
 import {
   consumeDockToolOpen,
   consumeHistoryJump,
@@ -415,6 +416,26 @@ export function ConversationDetail({
     currentConversation?.archived || currentConversation?.deleted,
   );
   const sideQuestionProfileId = currentConversation?.agent_profile_id ?? '';
+  const sideQuestionAttachmentLimits = useMemo(
+    () =>
+      attachmentLimitsForProvider(
+        currentConversation?.agent_profile?.provider,
+        (
+          currentConversation?.agent_profile as unknown as {
+            attachment_limits?: Partial<import('../lib-chat-attachments.ts').AttachmentLimits>;
+          } | null
+        )?.attachment_limits,
+        (
+          currentConversation?.agent_profile as unknown as {
+            attachment_capabilities?: import('../lib-chat-attachments.ts').AttachmentCapabilities;
+          } | null
+        )?.attachment_capabilities,
+      ),
+    [currentConversation?.agent_profile],
+  );
+  const sideQuestionDirectoryRefs: 'local' | 'remote' = isLocalExecutionNode(project.node_id)
+    ? 'local'
+    : 'remote';
   useEffect(() => {
     if (!registerSideQuestionHost) return;
     if (!quoteAndSideQuestionSupported || !sideQuestionProfileId || !sideQuestionProvider) {
@@ -429,6 +450,8 @@ export function ConversationDetail({
       provider: sideQuestionProvider,
       model: sideQuestionModel,
       readOnly: sideQuestionReadOnly,
+      attachmentLimits: sideQuestionAttachmentLimits,
+      directoryRefs: sideQuestionDirectoryRefs,
     });
     return () => registerSideQuestionHost(null);
   }, [
@@ -441,6 +464,8 @@ export function ConversationDetail({
     sideQuestionProvider,
     sideQuestionModel,
     sideQuestionReadOnly,
+    sideQuestionAttachmentLimits,
+    sideQuestionDirectoryRefs,
   ]);
   // A /swarm started here shows up as a Swarm tab in the right-hand dock.
   const conversationSwarm = useConversationSwarmRecord(project.id, conversationId);
@@ -4363,7 +4388,8 @@ export function ConversationDetail({
                     <ChatMessage
                       role="assistant"
                       imageScopeKey={turn.id}
-                      interruptionExplained={!!stopNotice}
+                      // The timeline's runtime error row already explains an empty interrupted reply.
+                      interruptionExplained={!!stopNotice || !!resultRuntimeDiagnostic(turn.session?.result)}
                       text={
                         turn.goal
                           ? goalReplyText(turn.assistant_text, turn.goal.report_tag, running)
@@ -4918,6 +4944,9 @@ export function ConversationDetail({
                     reasoning_effort: patch.effort,
                     ...(current.runtime_options.subagent_policy !== undefined
                       ? { subagent_policy: current.runtime_options.subagent_policy }
+                      : {}),
+                    ...(current.runtime_options.web_search !== undefined
+                      ? { web_search: current.runtime_options.web_search }
                       : {}),
                   },
                 }),
@@ -5689,6 +5718,14 @@ export function ConversationDetail({
                         effort={c.runtime_options.reasoning_effort ?? null}
                         subagentPolicy={c.runtime_options.subagent_policy ?? null}
                         onChangeSubagentPolicy={(subagentPolicy) => saveQuick('model', { subagentPolicy })}
+                        webSearch={c.runtime_options.web_search ?? null}
+                        onChangeWebSearch={
+                          c.agent_profile.provider === 'antigravity' ||
+                          c.agent_profile.provider === 'claude' ||
+                          c.agent_profile.provider === 'codex'
+                            ? (webSearch) => saveQuick('model', { webSearch })
+                            : undefined
+                        }
                         claudeModes={nativeControls.data?.claude_modes}
                         claudeNativeControls={c.settings.native_controls}
                         onChangeClaudeModes={(claudeModes) => saveQuick('claude_modes', { claudeModes })}

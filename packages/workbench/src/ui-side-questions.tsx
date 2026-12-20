@@ -9,29 +9,55 @@ import {
 } from 'react';
 import type { SessionEvent } from '../../client/src/index.ts';
 import { client, mutate, newId, read, toApiError, type Data } from './lib-api.ts';
+import { acceptsAttachmentDrag, readAttachmentTransfer } from './lib-attachment-drop.ts';
+import {
+  attachmentLimitsForProvider,
+  type AttachmentLimits,
+  type ChatAttachment,
+} from './lib-chat-attachments.ts';
 import { createComposerKeys } from './lib-composer-keys.ts';
+import { appendDirectoryRefs, resolveDroppedDirectoryPaths } from './lib-directory-refs.ts';
 import { useEventStream, useResource } from './lib-hooks.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import {
   composerSegmentsHasContent,
+  composerSegmentsLength,
   composerSegmentsPlainText,
   composerSegmentsQuotes,
   formatComposerSegments,
   formatQuotedMessage,
+  insertQuoteIntoSegments,
   normalizeComposerSegments,
   normalizeQuoteText,
   parseQuotedMessageSegments,
   quoteSingleLinePreview,
   type ComposerQuoteItem,
   type ComposerSegment,
+  type SelectionQuoteCapture,
 } from './lib-quote.ts';
 import { toast, useEventCallback, useProjectTick } from './lib-store.ts';
+import {
+  discardAttachmentDraft,
+  MessageAttachments,
+  PendingAttachments,
+  useChatAttachments,
+} from './ui-chat-attachments.tsx';
 import { ChatMessage, CopyAction, extensionStopNotice } from './ui-conversation.tsx';
+import {
+  ReplyActionsContext,
+  useMenu,
+  useReplyActions,
+  type ReplyActions,
+} from './ui-file-refs.tsx';
 import { Icon } from './ui-icons.tsx';
 import { InterleavedReply } from './ui-interleaved-reply.tsx';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
-import { InlineQuoteInput, type InlineQuoteInputHandle } from './ui-quote-composer.tsx';
+import {
+  InlineQuoteInput,
+  TextSelectionQuotePopover,
+  type InlineQuoteInputHandle,
+} from './ui-quote-composer.tsx';
 import { useApp } from './view-shell.tsx';
 import './styles-side-questions.css';
 
@@ -45,6 +71,8 @@ export interface SideQuestionHostConfig {
   provider: string;
   model?: string | null;
   readOnly?: boolean;
+  attachmentLimits?: AttachmentLimits;
+  directoryRefs?: 'local' | 'remote';
 }
 
 export interface SideQuestionOpenRequest {
@@ -65,6 +93,19 @@ interface DraftTab {
 }
 
 const ACTIVE_STATUSES = new Set(['accepted', 'preparing', 'running', 'cancelling']);
+
+function sideQuestionAttachmentDraftKey(conversationId: string, tabKey: string): string {
+  return `side-question:${conversationId}:${tabKey}`;
+}
+
+function isSplitDragTransfer(transfer: DataTransfer | null | undefined): boolean {
+  if (!transfer) return false;
+  const types = Array.from(transfer.types ?? []);
+  return (
+    types.includes('application/x-crossnode-conversation') ||
+    types.includes('application/x-crossnode-split-pane')
+  );
+}
 
 function draftTitleFrom(quotedText?: string, question?: string): string {
   const source = (question || quotedText || '').trim();
@@ -207,6 +248,94 @@ export function SideQuestionsPane({
 
   const activePersisted = activeTab?.kind === 'persisted' ? activeTab.item : null;
   const activeDraft = activeTab?.kind === 'draft' ? activeTab.draft : null;
+  const activeRunning = Boolean(activePersisted && ACTIVE_STATUSES.has(activePersisted.status));
+  const submitting = !!action.busy;
+  const composerDisabled = Boolean(host.readOnly || submitting || activeRunning);
+
+  const attachmentLimits = useMemo(
+    () => host.attachmentLimits ?? attachmentLimitsForProvider(host.provider),
+    [host.attachmentLimits, host.provider],
+  );
+  const attachmentDraftKey = activeTab
+    ? sideQuestionAttachmentDraftKey(host.conversationId, activeTab.key)
+    : undefined;
+  const attachments = useChatAttachments(
+    host.readOnly ? undefined : host.projectId,
+    attachmentLimits,
+    attachmentDraftKey,
+  );
+  const attachMenu = useMenu();
+  const pickerRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const folderRefsLocal = host.directoryRefs === 'local';
+
+  useEffect(() => {
+    setDragging(false);
+  }, [host.conversationId, activeTab?.key]);
+
+  const receiveFiles = useEventCallback((transfer: DataTransfer | null) => {
+    if (!transfer) return false;
+    const incoming = readAttachmentTransfer(transfer, {
+      directories: host.directoryRefs !== undefined,
+    });
+    if (!incoming.handled) return false;
+    if (host.readOnly) {
+      attachments.reportError(
+        tr('当前会话为只读，无法添加附件。', 'This conversation is read-only and cannot accept attachments.'),
+      );
+    } else if (composerDisabled) {
+      attachments.reportError(
+        tr('暂时无法添加附件，请先完成当前操作。', 'Finish the current operation before adding attachments.'),
+      );
+    } else if (incoming.error) {
+      attachments.reportError(incoming.error);
+    } else {
+      if (incoming.files.length) attachments.add(incoming.files);
+      if (incoming.directories?.length) {
+        if (!folderRefsLocal) {
+          attachments.reportError(
+            tr(
+              '这个项目在远程节点上，Agent 访问不到你电脑上的文件夹。',
+              'This project runs on a remote node, so the Agent cannot reach folders on this computer.',
+            ),
+          );
+        } else {
+          const dropped = incoming.directories;
+          void resolveDroppedDirectoryPaths(dropped).then((paths) => {
+            if (paths?.length) attachments.addDirectories(paths);
+            else
+              attachments.reportError(
+                paths === null
+                  ? tr(
+                      '这个窗口拿不到拖入文件夹的路径，请用 + → 添加文件夹。',
+                      'This window cannot read the path of a dropped folder. Use + → Add folder.',
+                    )
+                  : tr(
+                      '没有读到拖入文件夹的路径，请用 + → 添加文件夹。',
+                      "Could not read the dropped folder's path. Use + → Add folder.",
+                    ),
+              );
+          });
+        }
+      }
+    }
+    return true;
+  });
+
+  const pickFolder = useEventCallback(async () => {
+    try {
+      const selected = await read('system.select_file', { kind: 'directory' });
+      if (selected?.path) attachments.addDirectories([selected.path]);
+    } catch (failure) {
+      const problem = toApiError(failure);
+      if (problem.code !== 'CANCELLED') {
+        attachments.reportError(
+          tr('无法打开文件夹选择框：', 'Cannot open the folder picker: ') + problem.message,
+        );
+      }
+    }
+    requestAnimationFrame(() => inputRef.current?.focusEnd());
+  });
 
   const messages = useResource(
     activePersisted ? `side-question-messages:${activePersisted.sidecar_conversation_id}` : null,
@@ -277,20 +406,30 @@ export function SideQuestionsPane({
     const quotes = composerSegmentsQuotes(draft.segments);
     const plain = composerSegmentsPlainText(draft.segments).trim();
     const override = overrideText?.trim() ?? '';
-    if (!override && !composerSegmentsHasContent(draft.segments)) return false;
+    const attachFromActive = !override && activeTab?.key === `draft:${draft.id}`;
+    if (attachFromActive && attachments.items.length > 0 && !attachments.ready) return false;
+    const sentKeys = attachFromActive ? attachments.items.map((item) => item.key) : [];
+    const sentIds = attachFromActive ? [...attachments.ids] : [];
+    const sentArtifacts = attachFromActive ? [...attachments.artifacts] : [];
+    const sentDirectories = attachFromActive ? [...attachments.directories] : [];
+    const hasAttachedInput = sentIds.length > 0 || sentDirectories.length > 0;
+    if (!override && !composerSegmentsHasContent(draft.segments) && !hasAttachedInput) return false;
 
     const isSingleLeadingQuote =
       quotes.length === 1 && draft.segments[0]?.type === 'quote';
     const quotedText = quotes.map((item) => item.text).join('\n\n');
-    const questionText = override
+    const rawQuestionText = override
       ? override
       : isSingleLeadingQuote
-        ? plain || tr('请解释这段内容。', 'Please explain this excerpt.')
+        ? plain || (hasAttachedInput ? '' : tr('请解释这段内容。', 'Please explain this excerpt.'))
         : quotes.length > 0
           ? formatComposerSegments(draft.segments)
           : plain;
+    const questionText = appendDirectoryRefs(rawQuestionText, sentDirectories);
+    if (!questionText && sentIds.length === 0) return false;
 
     setError(null);
+    if (sentKeys.length) attachments.removeMany(sentKeys, { persist: false });
     const sideQuestionId = newId('sq');
     try {
       const created = await action.run(`send:${draft.id}`, async () => {
@@ -315,13 +454,25 @@ export function SideQuestionsPane({
             idempotency_key: newId('sqturn-intent'),
             text: questionText,
             ...(quotedText ? { quoted_text: quotedText } : {}),
+            ...(sentIds.length
+              ? { attachments: sentIds.map((artifact_id) => ({ artifact_id })) }
+              : {}),
           },
           tr('发送旁路提问', 'Send side question'),
           { project_id: host.projectId },
         );
         return sent.side_question;
       });
-      if (!created) return false;
+      if (!created) {
+        if (sentArtifacts.length) attachments.restoreReady(sentArtifacts);
+        if (sentDirectories.length) attachments.restoreDirectories(sentDirectories);
+        return false;
+      }
+      if (hasAttachedInput) attachments.flushPersist();
+      discardAttachmentDraft(
+        host.projectId,
+        sideQuestionAttachmentDraftKey(host.conversationId, `draft:${draft.id}`),
+      );
       setOptimisticItems((previous) => [
         ...previous.filter((item) => item.id !== created.id),
         created,
@@ -331,6 +482,8 @@ export function SideQuestionsPane({
       list.reload();
       return true;
     } catch (caught) {
+      if (sentArtifacts.length) attachments.restoreReady(sentArtifacts);
+      if (sentDirectories.length) attachments.restoreDirectories(sentDirectories);
       setError(toApiError(caught, null, true));
       return false;
     }
@@ -339,11 +492,19 @@ export function SideQuestionsPane({
   const sendForPersisted = useEventCallback(async (record: SideQuestionRecord) => {
     if (host.readOnly || ACTIVE_STATUSES.has(record.status)) return false;
     const segments = followUpSegments[record.id] ?? [];
-    if (!composerSegmentsHasContent(segments)) return false;
-    const combined = formatComposerSegments(segments);
-    if (!combined) return false;
+    const attachFromActive = activeTab?.key === `sq:${record.id}`;
+    if (attachFromActive && attachments.items.length > 0 && !attachments.ready) return false;
+    const sentKeys = attachFromActive ? attachments.items.map((item) => item.key) : [];
+    const sentIds = attachFromActive ? [...attachments.ids] : [];
+    const sentArtifacts = attachFromActive ? [...attachments.artifacts] : [];
+    const sentDirectories = attachFromActive ? [...attachments.directories] : [];
+    const hasAttachedInput = sentIds.length > 0 || sentDirectories.length > 0;
+    if (!composerSegmentsHasContent(segments) && !hasAttachedInput) return false;
+    const combined = appendDirectoryRefs(formatComposerSegments(segments), sentDirectories);
+    if (!combined && sentIds.length === 0) return false;
 
     setError(null);
+    if (sentKeys.length) attachments.removeMany(sentKeys, { persist: false });
     try {
       const sent = await action.run(`send:${record.id}`, () =>
         mutate(
@@ -354,12 +515,20 @@ export function SideQuestionsPane({
             id: newId('sqturn'),
             idempotency_key: newId('sqturn-intent'),
             text: combined,
+            ...(sentIds.length
+              ? { attachments: sentIds.map((artifact_id) => ({ artifact_id })) }
+              : {}),
           },
           tr('发送旁路追问', 'Send side question follow-up'),
           { project_id: host.projectId },
         ),
       );
-      if (!sent) return false;
+      if (!sent) {
+        if (sentArtifacts.length) attachments.restoreReady(sentArtifacts);
+        if (sentDirectories.length) attachments.restoreDirectories(sentDirectories);
+        return false;
+      }
+      if (hasAttachedInput) attachments.flushPersist();
       setOptimisticItems((previous) => [
         ...previous.filter((item) => item.id !== sent.side_question.id),
         sent.side_question,
@@ -374,6 +543,8 @@ export function SideQuestionsPane({
       messages.reload();
       return true;
     } catch (caught) {
+      if (sentArtifacts.length) attachments.restoreReady(sentArtifacts);
+      if (sentDirectories.length) attachments.restoreDirectories(sentDirectories);
       setError(toApiError(caught, null, true));
       return false;
     }
@@ -444,6 +615,10 @@ export function SideQuestionsPane({
     const remainingTabs = allTabs.filter((item) => item.key !== tab.key);
     if (tab.kind === 'draft') {
       hasSeededEmptyRef.current = true;
+      discardAttachmentDraft(
+        host.projectId,
+        sideQuestionAttachmentDraftKey(host.conversationId, tab.key),
+      );
       setDrafts((previous) => previous.filter((item) => item.id !== tab.id));
       if (selectedKey === tab.key) {
         const nextTab = remainingTabs[tabIndex] ?? remainingTabs[tabIndex - 1];
@@ -466,6 +641,10 @@ export function SideQuestionsPane({
       });
       if (!deleted) return;
       hasSeededEmptyRef.current = true;
+      discardAttachmentDraft(
+        host.projectId,
+        sideQuestionAttachmentDraftKey(host.conversationId, tab.key),
+      );
       setDeletedIds((previous) => (previous.includes(tab.id) ? previous : [...previous, tab.id]));
       setOptimisticItems((previous) => previous.filter((item) => item.id !== tab.id));
       setFollowUpSegments((previous) => {
@@ -504,8 +683,6 @@ export function SideQuestionsPane({
     : activePersisted
       ? followUpSegments[activePersisted.id] ?? []
       : [];
-  const activeRunning = Boolean(activePersisted && ACTIVE_STATUSES.has(activePersisted.status));
-  const submitting = !!action.busy;
 
   useEffect(() => {
     if (!focusNonce) return;
@@ -536,20 +713,84 @@ export function SideQuestionsPane({
     }
   };
 
+  const handleQuoteSelection = useEventCallback((capture: SelectionQuoteCapture) => {
+    if (host.readOnly) return;
+    const text = normalizeQuoteText(capture.text);
+    if (!text) return;
+    const quote: ComposerQuoteItem = {
+      id: newId('quote'),
+      text,
+      ...(capture.turnId ? { sourceTurnId: capture.turnId } : {}),
+      ...(capture.role ? { sourceRole: capture.role } : {}),
+    };
+    if (!activeTab) {
+      createDraftTab({ quotedText: text, sourceRole: capture.role });
+      return;
+    }
+    if (inputRef.current && !composerDisabled) {
+      inputRef.current.insertQuote(quote);
+      return;
+    }
+    const end = composerSegmentsLength(composerSegments);
+    const inserted = insertQuoteIntoSegments(composerSegments, quote, { start: end, end });
+    updateComposerSegments(inserted.segments);
+    setFocusNonce((n) => n + 1);
+  });
+
+  const handleSideQuestionSelection = useEventCallback((capture: SelectionQuoteCapture) => {
+    if (host.readOnly) return;
+    const text = normalizeQuoteText(capture.text);
+    if (!text) return;
+    createDraftTab({ quotedText: text, sourceRole: capture.role });
+  });
+
+  const parentReplyActions = useReplyActions();
+  const replyActions = useMemo<ReplyActions | null>(
+    () =>
+      parentReplyActions && !host.readOnly
+        ? { ...parentReplyActions, quote: (text: string) => handleQuoteSelection({ text }) }
+        : parentReplyActions,
+    [parentReplyActions, host.readOnly, handleQuoteSelection],
+  );
+
   const submitCurrent = () => {
     if (submitting || host.readOnly) return;
     if (activeDraft) void sendForDraft(activeDraft);
     else if (activePersisted && !activeRunning) void sendForPersisted(activePersisted);
   };
 
+  const hasAttachments = attachments.items.length > 0;
+  const attachmentBlocked = hasAttachments && !attachments.ready;
   const canSend =
     !host.readOnly &&
     !submitting &&
     !activeRunning &&
-    composerSegmentsHasContent(composerSegments);
+    !attachmentBlocked &&
+    (composerSegmentsHasContent(composerSegments) || hasAttachments);
+
+  const canDropAttachments = !host.readOnly && !!activeTab;
 
   return (
-    <div className="sq-pane" aria-label={tr('旁路提问面板', 'Side questions panel')}>
+    <div
+      className="sq-pane"
+      data-dragging={dragging ? '1' : '0'}
+      aria-label={tr('旁路提问面板', 'Side questions panel')}
+      onDragOver={(event) => {
+        if (!canDropAttachments || isSplitDragTransfer(event.dataTransfer)) return;
+        if (!acceptsAttachmentDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = composerDisabled ? 'none' : 'copy';
+        setDragging(!composerDisabled);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        setDragging(false);
+        if (!canDropAttachments || isSplitDragTransfer(event.dataTransfer)) return;
+        if (receiveFiles(event.dataTransfer)) event.preventDefault();
+      }}
+    >
       {runningItems.map((item) =>
         item.active_session_id ? (
           <SideQuestionLiveWatcher
@@ -650,27 +891,34 @@ export function SideQuestionsPane({
         {host.model ? <span className="sq-context-model">{host.model}</span> : null}
       </div>
 
-      <div ref={logRef} className="sq-log">
-        <ErrorNote error={list.error ?? messages.error ?? error ?? action.error} onRetry={reloadAll} />
-        {activePersisted && turns.length > 0 ? (
-          turns.map((turn, index) => {
-            const running = ACTIVE_STATUSES.has(turn.status);
-            const streaming = running && !turn.timing?.response_completed_at;
-            const turnHasQuote = parseQuotedMessageSegments(turn.text).some(
-              (seg) => seg.type === 'quote',
-            );
-            const userText =
-              index === 0 && activePersisted.quoted_text && !turnHasQuote
-                ? formatQuotedMessage([{ text: activePersisted.quoted_text }], turn.text)
-                : turn.text;
-            const stopNotice = extensionStopNotice(turn, host.projectId);
-            const output =
-              turn.assistant_output?.version === 1 ? turn.assistant_output : undefined;
-            return (
-              <div key={turn.id} className="sq-turn">
+      <ReplyActionsContext.Provider value={replyActions}>
+        <div ref={logRef} className="sq-log">
+          <ErrorNote error={list.error ?? messages.error ?? error ?? action.error} onRetry={reloadAll} />
+          {activePersisted && turns.length > 0 ? (
+            turns.map((turn, index) => {
+              const running = ACTIVE_STATUSES.has(turn.status);
+              const streaming = running && !turn.timing?.response_completed_at;
+              const turnHasQuote = parseQuotedMessageSegments(turn.text).some(
+                (seg) => seg.type === 'quote',
+              );
+              const userText =
+                index === 0 && activePersisted.quoted_text && !turnHasQuote
+                  ? formatQuotedMessage([{ text: activePersisted.quoted_text }], turn.text)
+                  : turn.text;
+              const stopNotice = extensionStopNotice(turn, host.projectId);
+              const output =
+                turn.assistant_output?.version === 1 ? turn.assistant_output : undefined;
+              const turnAttachments = (turn as { attachments?: ChatAttachment[] }).attachments;
+              return (
+                <div key={turn.id} className="sq-turn" data-turn-id={turn.id}>
                 <ChatMessage
                   role="user"
                   text={userText}
+                  attachments={
+                    turnAttachments?.length ? (
+                      <MessageAttachments projectId={host.projectId} attachments={turnAttachments} />
+                    ) : undefined
+                  }
                   agentName={activePersisted.agent_name}
                   provider={turn.session?.provider ?? activePersisted.provider}
                 />
@@ -733,18 +981,77 @@ export function SideQuestionsPane({
             </p>
           </div>
         )}
-      </div>
+        </div>
+      </ReplyActionsContext.Provider>
+      <TextSelectionQuotePopover
+        containerRef={logRef}
+        enabled={!host.readOnly}
+        onQuote={handleQuoteSelection}
+        onSideQuestion={handleSideQuestionSelection}
+      />
 
       {!host.readOnly && activeTab ? (
         <div className="sq-composer-wrap">
-          <div className="sq-composer-box">
+          <div className="sq-composer-box" data-dragging={dragging ? '1' : '0'}>
+            <input
+              ref={pickerRef}
+              className="chat-attachment-input"
+              type="file"
+              multiple
+              disabled={composerDisabled}
+              aria-label={tr('选择附件', 'Choose attachments')}
+              onChange={(event) => {
+                attachments.add(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = '';
+              }}
+            />
+            <PendingAttachments value={attachments} disabled={composerDisabled} />
             <div className="sq-composer-row">
+              <button
+                type="button"
+                className="chat-attach-button sq-attach-btn"
+                title={tr('添加图片、视频或文件', 'Add images, videos, or files')}
+                aria-label={tr('添加附件', 'Add attachments')}
+                aria-haspopup={host.directoryRefs !== undefined ? 'menu' : undefined}
+                disabled={composerDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  if (host.directoryRefs !== undefined) attachMenu.show(event);
+                  else pickerRef.current?.click();
+                }}
+              >
+                <Icon name="plus" size={16} strokeWidth={1.6} />
+              </button>
+              {host.directoryRefs !== undefined
+                ? attachMenu.render(tr('添加', 'Add'), [
+                    [
+                      {
+                        id: 'files',
+                        label: tr('添加图片或文件', 'Add images or files'),
+                        icon: <Icon name="image" size={14} />,
+                        onSelect: () => pickerRef.current?.click(),
+                      },
+                      {
+                        id: 'folder',
+                        label: tr('添加文件夹', 'Add folder'),
+                        icon: <Icon name="folder" size={14} />,
+                        description: folderRefsLocal
+                          ? tr('只发送路径，Agent 直接读取，不上传内容', 'Sends the path only; the Agent reads it in place')
+                          : tr('项目在远程节点上，访问不到本机文件夹', 'The project runs on a remote node and cannot reach this computer'),
+                        disabled: !folderRefsLocal,
+                        onSelect: () => {
+                          void pickFolder();
+                        },
+                      },
+                    ],
+                  ])
+                : null}
               <InlineQuoteInput
                 key={activeTab.key}
                 ref={inputRef}
                 className="sq-input"
                 ariaLabel={tr('旁路提问输入框', 'Side question input')}
-                disabled={submitting || activeRunning}
+                disabled={composerDisabled}
                 placeholder={
                   activePersisted
                     ? tr('继续在这个旁路中追问…', 'Ask a follow-up in this side question…')
@@ -752,6 +1059,7 @@ export function SideQuestionsPane({
                 }
                 segments={composerSegments}
                 onChange={updateComposerSegments}
+                onPasteFiles={(data) => receiveFiles(data)}
                 onCompositionStart={() => keys.current.compositionStart()}
                 onCompositionEnd={() => keys.current.compositionEnd()}
                 onKeyUp={(event) => keys.current.keyUp(event)}

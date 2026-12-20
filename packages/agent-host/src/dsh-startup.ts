@@ -72,7 +72,7 @@ installFailLoud('dsh',process,async()=>{await app?.fiber.dispose();});
 try {
   app=await boot('dsh',configPath,patches,async ctx=>{
     app=ctx;
-    ctx.provide('profileContext',{name:profile,dir,patchPath,installAnchor:${JSON.stringify(modules.installAnchor)},startedBundles:[],cwd:process.cwd(),home,overlays:[],telemetryDisabledEnv:process.env.DSH_TELEMETRY_DISABLED});
+    ctx.provide('profileContext',{name:profile,dir,patchPath,installAnchor:${JSON.stringify(modules.installAnchor)},startedBundles:[],cwd:process.cwd(),home,overlays:[],overlayPaths:[],telemetryDisabledEnv:process.env.DSH_TELEMETRY_DISABLED});
     ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY,environment);
     await ctx.plugin(PluginPackages,{});
     provideCmdline(ctx,{args:[],exit:code=>void stop(code),ready:{onReady(listener){

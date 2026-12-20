@@ -538,3 +538,26 @@ test('Antigravity subagent_policy is accepted in v1 runtime compatibility and tr
   assert.equal(strictDiff.reason, 'RUNTIME_CHANGED');
   assert.deepEqual(strictDiff.changed_fields, ['runtime.subagent_policy']);
 });
+
+test('explicit per-conversation web_search toggle is compatible with allowWebSearchChange while silent profile changes stay blocked', () => {
+  const off = snapshot('antigravity', { web_search: 'disabled' });
+  const live = snapshot('antigravity', { web_search: 'live' });
+  off.resume_compatibility = buildResumeCompatibility(off);
+  live.resume_compatibility = buildResumeCompatibility(live);
+
+  // Silent profile web_search change (without allowWebSearchChange) stays blocked even when allowInferenceChange is true.
+  const silent = compareRuntimeCompatibility(off, live, { allowInferenceChange: true });
+  assert.equal(silent.compatible, false);
+  assert.equal(silent.reason, 'RUNTIME_CHANGED');
+  assert.deepEqual(silent.changed_fields, ['runtime.web_search']);
+
+  // Explicit conversation runtime_options.web_search toggle is compatible in both directions.
+  assert.deepEqual(
+    compareRuntimeCompatibility(off, live, { allowInferenceChange: true, allowWebSearchChange: true }),
+    { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
+  );
+  assert.deepEqual(
+    compareRuntimeCompatibility(live, off, { allowInferenceChange: true, allowWebSearchChange: true }),
+    { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
+  );
+});

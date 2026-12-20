@@ -5,9 +5,12 @@ import { hash } from '../../p0-host/src/hash.ts';
 import { permissionAuthorization } from '../../contracts/src/permissions.ts';
 import { defaultNativeControls } from '../../agent-host/src/native-controls.ts';
 import type { InferenceOptions } from '../../agent-host/src/inference-options.ts';
+import { imageLimitsForProvider } from '../../agent-host/src/image-input.ts';
 import type { AgentProvider } from '../../agent-host/src/profile.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
+import { Artifacts } from './artifacts.ts';
 import type { Conversations, Conversation, ConversationTurn } from './conversations.ts';
+import { validateSessionAttachments } from './session-attachments.ts';
 import {
   conversationProcedures,
   conversationSettingsSchema,
@@ -385,19 +388,38 @@ export class ConversationSideQuestions {
         profile.provider,
         hostChat.settings,
       );
+      const artifactStore = new Artifacts(this.db);
+      const resolvedAttachments = args.attachments.map(({ artifact_id }) => ({
+        ...artifactStore.get(artifact_id, hostChat.project_id),
+        artifact_id,
+      }));
+      validateSessionAttachments(resolvedAttachments, imageLimitsForProvider(profile.provider));
+
       const now = new Date().toISOString();
       const nextQuoted =
         args.quoted_text !== undefined && !String(row.quoted_text ?? '').trim()
           ? args.quoted_text.trim()
           : String(row.quoted_text ?? '');
-      const nextTitle =
-        Number(row.title_is_default ?? 1) === 1
-          ? summarizeTitle(args.text, 44)
-          : String(row.title ?? DEFAULT_SIDE_QUESTION_TITLE);
-      const nextTitleIsDefault =
-        Number(row.title_is_default ?? 1) === 1 && nextTitle !== DEFAULT_SIDE_QUESTION_TITLE
-          ? 0
-          : Number(row.title_is_default ?? 1);
+      const existingTitle = String(row.title ?? DEFAULT_SIDE_QUESTION_TITLE);
+      const isDefaultTitle = Number(row.title_is_default ?? 1) === 1;
+      const trimmedText = args.text.trim();
+      let nextTitle = existingTitle;
+      let nextTitleIsDefault = Number(row.title_is_default ?? 1);
+      if (isDefaultTitle) {
+        if (trimmedText) {
+          nextTitle = summarizeTitle(trimmedText, 44);
+          nextTitleIsDefault = nextTitle !== DEFAULT_SIDE_QUESTION_TITLE ? 0 : 1;
+        } else if (existingTitle && existingTitle !== DEFAULT_SIDE_QUESTION_TITLE) {
+          nextTitle = existingTitle;
+          nextTitleIsDefault = 1;
+        } else if (nextQuoted) {
+          nextTitle = summarizeTitle(nextQuoted, 36);
+          nextTitleIsDefault = 1;
+        } else if (resolvedAttachments[0]?.name) {
+          nextTitle = summarizeTitle(resolvedAttachments[0].name, 44);
+          nextTitleIsDefault = nextTitle !== DEFAULT_SIDE_QUESTION_TITLE ? 0 : 1;
+        }
+      }
 
       this.db
         .prepare(
@@ -414,7 +436,7 @@ export class ConversationSideQuestions {
         text: args.text,
         runtime_options: args.runtime_options ?? hostChat.runtime_options,
         settings,
-        attachments: [],
+        attachments: args.attachments,
         new_context: sidecar.turn_count > 0 && sidecar.status === 'unknown',
         idempotency_key: args.idempotency_key,
       });
@@ -510,6 +532,7 @@ export class ConversationSideQuestions {
     text: string;
     sidecar_of: string | null;
     is_resume: boolean;
+    has_attachments?: boolean;
     control?: 'compact';
   }): string | null {
     if (!context.sidecar_of || context.control === 'compact') return null;
@@ -519,9 +542,14 @@ export class ConversationSideQuestions {
     if (!row) return null;
 
     const hostId = String(row.host_conversation_id);
-    const baseText = context.text || 'Please explain the quoted excerpt.';
+    const hasAttachments = Boolean(context.has_attachments);
 
     if (context.is_resume) {
+      const baseText =
+        context.text ||
+        (hasAttachments
+          ? 'Please inspect the attached files.'
+          : 'Please explain the quoted excerpt.');
       return [
         '<side_question_notice>',
         'You are continuing a read-only side question ("旁路提问") beside the user\'s primary conversation.',
@@ -577,6 +605,13 @@ export class ConversationSideQuestions {
 
     const quotedText = String(row.quoted_text ?? '').trim();
     const quotedClamped = quotedText ? clampText(quotedText, MAX_QUOTED_PROMPT_CHARS) : null;
+    const baseText =
+      context.text ||
+      (hasAttachments
+        ? quotedClamped
+          ? 'Please inspect the attached files and explain the quoted excerpt.'
+          : 'Please inspect the attached files.'
+        : 'Please explain the quoted excerpt.');
 
     const sections = [
       '<side_question_notice>',

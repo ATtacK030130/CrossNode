@@ -63,7 +63,7 @@ const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
 
   // Web / Browser
   [['web_fetch', 'fetch_url', 'read_url_content'], { mcpTools: ['browser_open', 'browser_snapshot'], guidance: 'Inspect web pages via Crossnode MCP `browser_open` + `browser_snapshot`.' }],
-  [['web_search'], { mcpTools: ['browser_open', 'browser_snapshot'], guidance: 'Browse web pages via Crossnode MCP `browser_open` + `browser_snapshot` (or enable native web_search in your agent profile).' }],
+  [['web_search', 'search_web'], { mcpTools: ['browser_open', 'browser_snapshot'], guidance: 'Browse web pages via Crossnode MCP `browser_open` + `browser_snapshot` (or enable native web search in the conversation settings / agent profile).' }],
 
   // Memory / History
   [['memory', 'memory_write', 'remember'], { mcpTools: ['memory_list', 'memory_read', 'memory_upsert'], guidance: 'Use Crossnode persistent memory: `memory_list`, `memory_read`, and `memory_upsert` (when memory writes are allowed for this turn).' }],

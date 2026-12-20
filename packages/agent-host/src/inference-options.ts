@@ -17,6 +17,7 @@ export const inferenceOptionsSchema = z
       .nullable()
       .optional(),
     subagent_policy: antigravitySubagentPolicySchema.nullable().optional(),
+    web_search: z.enum(['disabled', 'cached', 'live']).nullable().optional(),
   })
   .strict();
 export type InferenceOptions = z.infer<typeof inferenceOptionsSchema>;

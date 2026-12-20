@@ -31,13 +31,18 @@ import { Icon } from "./ui-icons.tsx";
 import { Select } from './ui-select.tsx';
 import { AntigravityAccess, isAgentAccessReason } from './ui-agent-access.tsx';
 import { modelCatalogLookupProfile } from './lib-model-catalog-profile.ts';
+import { readRuntimeDiagnostic } from './lib-runtime-diagnostic.ts';
+import { RuntimeCompatibilityCard } from './ui-runtime-diagnostic.tsx';
 
 type Provider = "claude" | "codex" | "dsh" | "antigravity" | "minimax" | "zcode" | "grok" | "pi";
 export type Discovery = Data<"agent_profiles.discover">;
 export type Candidate = Discovery["candidates"][number];
 export type DraftProfile = Params<"agent_profiles.test.start">["profile"];
 type TestRecord = Data<"agent_profiles.test.get">;
-type Mode = "configuration" | "inference";
+type Mode = "configuration" | "inference" | "preflight";
+/** `runtime_diagnostic` on test records arrives with the #37 backend contract. */
+const runtimeOf = (record: TestRecord | undefined) =>
+  record ? readRuntimeDiagnostic((record as { runtime_diagnostic?: unknown }).runtime_diagnostic) : undefined;
 
 const TERMINAL = new Set(["succeeded", "failed", "unknown", "cancelled"]);
 const CONFIGURATION_TIMEOUT_MS = 60000;
@@ -566,6 +571,14 @@ function verdict(run: Run, formChanged: boolean): [string, Tone, string] {
       agentT("尚未确认模型结果，不会自动重试。可按原编号查询。", "Model outcome is unconfirmed. Query the original request; no automatic retry."),
     ];
   if (r.state === "cancelled") return [agentT("已取消", "Cancelled"), "muted", ""];
+  if (run.mode === "preflight") {
+    const status = runtimeOf(r)?.compatibility;
+    if (status === "incompatible") return [agentT("运行环境不兼容", "Runtime incompatible"), "bad", ""];
+    if (r.state === "succeeded")
+      return status === "compatible"
+        ? [agentT("兼容性预检通过", "Compatibility preflight passed"), "ended", agentT("未调用模型；账号与模型仍需真实调用测试确认。", "No model was called; a live model call still verifies the account and model.")]
+        : [agentT("兼容性未验证", "Compatibility unverified"), "unknown", ""];
+  }
   return [agentT("测试失败", "Test failed"), "bad", ""];
 }
 
@@ -695,9 +708,9 @@ export function DraftTestPanel({
     const params: Params<"agent_profiles.test.start"> = {
       id,
       profile,
-      mode,
+      mode: mode as Params<"agent_profiles.test.start">["mode"],
       timeout_ms:
-        mode === "configuration" ? CONFIGURATION_TIMEOUT_MS : inferenceTimeout,
+        mode === "inference" ? inferenceTimeout : CONFIGURATION_TIMEOUT_MS,
       ...(mode === "inference" ? { confirm_model_call: true } : {}),
     };
     void submit({
@@ -817,6 +830,20 @@ export function DraftTestPanel({
             {friendly ? agentT("检查启动", "Check launch") : agentT("检查 CLI", "Check CLI")}
           </Button>
         </div>
+        {provider === "dsh" ? (
+          <div className="dtest-mode" data-kind="preflight">
+            <span className="dtest-mode-t">
+              <Icon name="search" size={15} />{agentT("兼容性预检（不调用模型）", "Compatibility preflight (no model call)")}</span>
+            <span className="dtest-mode-d">{agentT("核对 DSH 与 Node 版本、适配模板是否匹配。", "Check DSH and Node versions against the adapter recipe.")}</span>
+            <Button
+              small
+              icon="search"
+              disabled={!!blocker || running}
+              busy={busy === "start" && run?.mode === "preflight"}
+              onClick={() => start("preflight")}
+            >{agentT("运行预检", "Run preflight")}</Button>
+          </div>
+        ) : null}
         <div className="dtest-mode" data-kind="inference">
           <span className="dtest-mode-t">
             <Icon name="send" size={15} />{agentT("真实模型调用", "Live model call")}</span>
@@ -871,7 +898,8 @@ export function DraftTestPanel({
               {title}
             </Pill>
             <span className="grow muted" style={{ fontSize: 12 }}>
-              {run.mode === "inference" ? agentT("真实模型调用", "Live model call") : agentT("CLI 配置检查", "CLI configuration check")}{agentT("·\r\n              编号", "· ID")}<span className="mono">{run.id}</span>
+              {run.mode === "inference" ? agentT("真实模型调用", "Live model call")
+                : run.mode === "preflight" ? agentT("兼容性预检", "Compatibility preflight") : agentT("CLI 配置检查", "CLI configuration check")}{agentT("·\r\n              编号", "· ID")}<span className="mono">{run.id}</span>
               {timed ? " · " + elapsed + agentT(" 秒", "s") : ""}
               {r && !TERMINAL.has(r.state)
                 ? agentT(" / 等待", "/ timeout") +
@@ -935,6 +963,7 @@ export function DraftTestPanel({
               <DeniedOr error={run.error} />
             )
           ) : null}
+          {r && !formChanged && runtimeOf(r) ? <RuntimeCompatibilityCard diagnostic={runtimeOf(r)!} /> : null}
           {r ? (
             <details>
               <summary>{agentT("测试详情", "Test details")}</summary>

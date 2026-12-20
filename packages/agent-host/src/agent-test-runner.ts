@@ -17,7 +17,8 @@ import {
 } from './claude-settings-env.ts';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { runCodex, normalizeCodexEvent } from './codex.ts';
-import { runDsh, normalizeDshEvent } from './dsh.ts';
+import { runDsh, normalizeDshEvent, preflightDshRuntime } from './dsh.ts';
+import type { RuntimeDiagnostic } from './runtime-diagnostic.ts';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
 import { agentTestTimeoutSchema } from './agent-test-timeout.ts';
 import { startSessionDeadline } from './session-time-limit.ts';
@@ -99,6 +100,7 @@ async function denyTools() {
 const inputSchema = z
   .object({
     profile: agentProfileSchema,
+    mode: z.enum(['preflight', 'inference']).default('inference'),
     nonce: z.string().regex(/^[a-f0-9]{32,128}$/),
     timeout_ms: agentTestTimeoutSchema,
     monitor_stdin: z.boolean(),
@@ -174,6 +176,7 @@ async function testAgent(input: TestInput) {
   let exitCode: number | null = null;
   let normalFinish = false;
   let failure: string | null = null;
+  let runtimeDiagnostic: RuntimeDiagnostic | undefined;
   let errorHints = '';
   const hint = (value: unknown) => {
     if (errorHints.length >= 8192) return;
@@ -631,11 +634,10 @@ async function testAgent(input: TestInput) {
         }
       } else if (input.profile.provider === 'dsh') {
         if (!input.profile.dsh) throw new Error('INVALID_CONFIG');
-        const result = await runDsh({
+        const dshOptions = {
           executable: input.profile.executable,
           executableArgs: input.profile.executable_args,
           cwd: directory,
-          prompt,
           model: input.profile.model,
           reasoningEffort: input.profile.reasoning_effort,
           dsh: input.profile.dsh,
@@ -644,21 +646,31 @@ async function testAgent(input: TestInput) {
           mcpConfig: mcpFile,
           environment,
           signal: abort.signal,
-          stderr: (chunk) => hint(chunk.toString('utf8')),
-          emit: (event) => {
-            if (event.method === 'crossnode/sessionStarted') calling();
-            const normalized = normalizeDshEvent(event);
-            if (normalized.kind === 'message.delta')
-              addText(normalized.text, event.method === 'session.event');
-            const kind = event.method === 'session.event' ? event.params?.event?.type : null;
-            if (
-              ['tool/call', 'tool/start', 'tool/execution/start', 'agent/tool/call'].includes(kind)
-            )
-              toolAttempt();
-          },
-        });
-        normalFinish = result.status === 'completed';
-        exitCode = normalFinish ? 0 : 1;
+          stderr: (chunk: Buffer) => hint(chunk.toString('utf8')),
+        };
+        if (input.mode === 'preflight') {
+          const preflight = await preflightDshRuntime(dshOptions);
+          runtimeDiagnostic = preflight.diagnostic;
+          normalFinish = preflight.ok;
+          exitCode = preflight.ok ? 0 : (preflight.diagnostic.exit_code ?? 1);
+          if (!preflight.ok) failure = preflight.diagnostic.underlying_code ?? 'DSH_PREFLIGHT_FAILED';
+        } else {
+          const result = await runDsh({
+            ...dshOptions,
+            prompt,
+            onSubmissionStarted: calling,
+            emit: (event) => {
+              const normalized = normalizeDshEvent(event);
+              if (normalized.kind === 'message.delta')
+                addText(normalized.text, event.method === 'session.event');
+              const kind = event.method === 'session.event' ? event.params?.event?.type : null;
+              if (['tool/call', 'tool/start', 'tool/execution/start', 'agent/tool/call'].includes(kind))
+                toolAttempt();
+            },
+          });
+          normalFinish = result.status === 'completed';
+          exitCode = normalFinish ? 0 : 1;
+        }
       } else {
         throw Object.assign(new Error('Unsupported Agent provider for connection test.'), {
           code: 'AGENT_PLATFORM_UNSUPPORTED',
@@ -699,6 +711,11 @@ async function testAgent(input: TestInput) {
         'GROK_RATE_LIMITED',
         'PI_RATE_LIMITED',
         'CONFIGURATION_ERROR',
+        'DSH_PROFILE_INCOMPATIBLE',
+        'DSH_NODE_VERSION_UNSUPPORTED',
+        'DSH_VERSION_UNSUPPORTED',
+        'DSH_INITIALIZE_TIMEOUT',
+        'DSH_TRANSPORT_CLOSED',
       ]).has(code)
         ? code === 'ZCODE_RATE_LIMITED' || code === 'GROK_RATE_LIMITED' || code === 'PI_RATE_LIMITED'
           ? 'RATE_LIMITED'
@@ -735,13 +752,8 @@ async function testAgent(input: TestInput) {
   const actual = (finalText ?? response).trim();
   const responseHash = actual ? 'sha256:' + createHash('sha256').update(actual).digest('hex') : null;
   const match = canonicalAgentTestResponse(actual, input.nonce);
-  const verified =
-    normalFinish &&
-    exitCode === 0 &&
-    !stopReason &&
-    !failure &&
-    tools === 0 &&
-    match.matched;
+  const verified = normalFinish && exitCode === 0 && !stopReason && !failure && tools === 0 &&
+    (input.mode === 'preflight' ? !attempted : match.matched);
   const status = verified
     ? 'succeeded'
     : stopReason
@@ -761,7 +773,8 @@ async function testAgent(input: TestInput) {
     kind: 'agent_test.result',
     status,
     model_call_attempted: attempted,
-    model_response_verified: verified,
+    model_response_verified: input.mode === 'preflight' ? false : verified,
+    ...(runtimeDiagnostic ? { runtime_diagnostic: runtimeDiagnostic } : {}),
     reason: verified
       ? null
       : (stopReason ??

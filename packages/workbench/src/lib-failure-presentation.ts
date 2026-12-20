@@ -12,7 +12,8 @@ export interface FailurePresentation {
     | 'workspace_blocked'
     | 'busy'
     | 'tool_routed'
-    | 'file_conflict';
+    | 'file_conflict'
+    | 'runtime_failed';
   label: string;
   reason: string;
   /** Present only when native validation or an explicit pre-execution receipt proves it. */
@@ -25,8 +26,25 @@ const permissionCodes = new Set(['SCOPE_DENIED', 'GRANT_REVOKED', 'GRANT_EXPIRED
 const connectionCodes = new Set(['DISCONNECTED', 'NODE_DISCONNECTED', 'RUNTIME_TRANSPORT_LOST', 'TRANSPORT_UNKNOWN',
   'MODEL_CONNECTION_FAILED', 'CLAUDE_MODEL_CONNECTION_FAILED', 'SSH_TIMEOUT', 'SSH_CONNECTION_RESET', 'SSH_CONNECTION_REFUSED', 'SSH_NETWORK_UNREACHABLE', 'SSH_CONNECT_FAILED']);
 
+/** Agent runtime failures: the reason is fixed text; codes and versions live in the expanded diagnostic. */
+function runtimePresentation(code: string): FailurePresentation | undefined {
+  const runtime: Record<string, [string, string]> = {
+    PERSISTENT_RUNTIME_FAILED: [t('运行环境异常', 'Runtime failed'), t('Agent 常驻进程意外结束', 'The persistent Agent runtime stopped unexpectedly')],
+    DSH_SESSION_FAILED: [t('DSH 会话失败', 'DSH session failed'), t('DSH 未能运行本轮会话', 'DSH could not run this turn')],
+    DSH_PROFILE_INCOMPATIBLE: [t('配置不兼容', 'Profile incompatible'), t('Agent 配置与当前 DSH 版本不兼容', 'The Agent profile does not match this DSH version')],
+    DSH_NODE_VERSION_UNSUPPORTED: [t('Node 版本过低', 'Node version unsupported'), t('当前 DSH 需要更新的 Node.js', 'This DSH version needs a newer Node.js')],
+    DSH_VERSION_UNSUPPORTED: [t('DSH 版本不受支持', 'DSH version unsupported'), t('当前 DSH 版本不在支持范围内', 'This DSH version is outside the supported range')],
+    DSH_INITIALIZE_TIMEOUT: [t('DSH 初始化超时', 'DSH initialization timed out'), t('DSH 未在时限内完成初始化', 'DSH did not finish initializing in time')],
+    DSH_TRANSPORT_CLOSED: [t('DSH 连接中断', 'DSH connection closed'), t('与 DSH 进程的通信意外断开', 'Communication with the DSH process closed unexpectedly')],
+  };
+  const entry = runtime[code];
+  return entry ? { category: 'runtime_failed', label: entry[0], reason: entry[1] } : undefined;
+}
+
 /** Presentation only: never changes execution status, permissions, retries or recovery. */
 export function errorPresentation(error: { code: string; message: string }, options: { uncertain?: boolean; rejected?: boolean } = {}): FailurePresentation | undefined {
+  const runtime = runtimePresentation(error.code);
+  if (runtime) return runtime;
   if (error.code === 'SSH_HOST_KEY_MISMATCH')
     return {
       category: 'authentication',

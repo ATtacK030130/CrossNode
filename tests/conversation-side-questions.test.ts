@@ -122,7 +122,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (f.method === 'session/prompt') {
     const blocks = Array.isArray(f.params?.prompt) ? f.params.prompt : [];
     const promptText = blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\\n');
-    fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, sessionId: f.params?.sessionId, promptText }) + '\\n');
+    const imageCount = blocks.filter((b) => b?.type === 'image').length;
+    fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, sessionId: f.params?.sessionId, promptText, imageCount }) + '\\n');
     const tags = [...promptText.matchAll(/TAG:([A-Za-z0-9_-]+)/g)];
     const reply = 'AGY_REPLY:' + (tags.length ? tags[tags.length - 1][1] : 'ok');
     send({
@@ -503,7 +504,7 @@ async function setup(t: TestContext) {
   };
 
   const readPrompts = () =>
-    readJsonl<{ pid: number; sessionId: string; promptText: string }>(promptLog);
+    readJsonl<{ pid: number; sessionId: string; promptText: string; imageCount?: number }>(promptLog);
 
   return {
     directory,
@@ -913,4 +914,137 @@ test('Side questions run isolated read-only sidecars without polluting main cont
     });
     assert.equal(res.deleted, true);
   }
+});
+
+const PNG_1X1_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+test('Side questions support image and file attachments (empty text, quoted title preservation, follow-up, and invalid artifact rejection)', async (t) => {
+  const f = await setup(t);
+  const projectId = f.fixture.config.workspace.id;
+
+  const pngArtifact = await f.call('artifacts.import_file', {
+    project_id: projectId,
+    name: 'side-shot.png',
+    mime_type: 'image/png',
+    data_base64: PNG_1X1_BASE64,
+  });
+  const txtArtifact = await f.call('artifacts.import_file', {
+    project_id: projectId,
+    name: 'notes.txt',
+    mime_type: 'text/plain',
+    data_base64: Buffer.from('sidecar attachment notes', 'utf8').toString('base64'),
+  });
+
+  // 1. Attachment-only send (empty text, no quote) uses attachment filename as title and delivers native image + attachment context
+  const sqImg = await f.call('conversations.side_questions.create', {
+    conversation_id: f.agcChat.id,
+    id: 'sq-attach-1',
+    quoted_text: '',
+  });
+  await f.call('conversations.side_questions.send', {
+    conversation_id: f.agcChat.id,
+    side_question_id: 'sq-attach-1',
+    id: 'sqturn-attach-1',
+    idempotency_key: 'sqturn-attach-1-idem',
+    text: '',
+    attachments: [{ artifact_id: pngArtifact.id }],
+  });
+  const sqImgAfter = await until(
+    async () =>
+      (await f.call('conversations.side_questions.list', { conversation_id: f.agcChat.id })).items.find(
+        (item: { id: string }) => item.id === 'sq-attach-1',
+      ),
+    (item) => item && item.turn_count === 1 && !ACTIVE.has(item.status) && !item.active_session_id,
+    'side question image-only turn finished',
+  );
+  assert.equal(sqImgAfter.title, 'side-shot.png');
+  assert.equal(sqImgAfter.title_is_default, false);
+
+  const imgMsgs = await f.call('conversations.messages', {
+    conversation_id: sqImg.sidecar_conversation_id,
+  });
+  assert.equal(imgMsgs.length, 1);
+  assert.equal(imgMsgs[0]?.status, 'succeeded', 'image-only side question succeeded: ' + JSON.stringify(imgMsgs[0]?.error));
+  assert.equal(imgMsgs[0]?.text, '');
+  assert.equal(imgMsgs[0]?.attachments?.length, 1);
+  assert.equal(imgMsgs[0]?.attachments?.[0]?.artifact_id, pngArtifact.id);
+  assert.equal(imgMsgs[0]?.attachments?.[0]?.name, 'side-shot.png');
+
+  const wireAfterImg = await f.readPrompts();
+  const imgPrompt = wireAfterImg.at(-1);
+  assert.ok(imgPrompt, 'ACP prompt recorded for attachment-only side question');
+  assert.equal(imgPrompt.imageCount, 1, 'native image block delivered to side question session');
+  assert.match(imgPrompt.promptText, /<crossnode_message_attachments>/);
+  assert.match(imgPrompt.promptText, /Please inspect the attached files\./);
+  assert.doesNotMatch(imgPrompt.promptText, /Please explain the quoted excerpt\./);
+
+  // 2. Follow-up turn with text + file attachment succeeds and stays isolated from primary chat
+  await f.call('conversations.side_questions.send', {
+    conversation_id: f.agcChat.id,
+    side_question_id: 'sq-attach-1',
+    id: 'sqturn-attach-2',
+    idempotency_key: 'sqturn-attach-2-idem',
+    text: 'TAG:SIDE_ATTACH_2 请结合这份日志说明',
+    attachments: [{ artifact_id: txtArtifact.id }],
+  });
+  await until(
+    async () =>
+      (await f.call('conversations.side_questions.list', { conversation_id: f.agcChat.id })).items.find(
+        (item: { id: string }) => item.id === 'sq-attach-1',
+      ),
+    (item) => item && item.turn_count === 2 && !ACTIVE.has(item.status) && !item.active_session_id,
+    'side question follow-up with file attachment finished',
+  );
+  const followMsgs = await f.call('conversations.messages', {
+    conversation_id: sqImg.sidecar_conversation_id,
+  });
+  assert.equal(followMsgs.length, 2);
+  assert.equal(followMsgs[1]?.status, 'succeeded');
+  assert.equal(followMsgs[1]?.assistant_text, 'AGY_REPLY:SIDE_ATTACH_2');
+  assert.equal(followMsgs[1]?.attachments?.[0]?.artifact_id, txtArtifact.id);
+  assert.equal((await f.call('conversations.messages', { conversation_id: f.agcChat.id })).length, 0);
+
+  // 3. Quoted side question sent with attachment-only preserves the quoted title instead of resetting to default
+  const sqQuoted = await f.call('conversations.side_questions.create', {
+    conversation_id: f.agcChat.id,
+    id: 'sq-attach-quoted',
+    quoted_text: '保留这段引用标题不要被默认标题覆盖',
+  });
+  const originalTitle = sqQuoted.title;
+  await f.call('conversations.side_questions.send', {
+    conversation_id: f.agcChat.id,
+    side_question_id: 'sq-attach-quoted',
+    id: 'sqturn-attach-quoted-1',
+    idempotency_key: 'sqturn-attach-quoted-1-idem',
+    text: '',
+    attachments: [{ artifact_id: pngArtifact.id }],
+  });
+  const sqQuotedAfter = await until(
+    async () =>
+      (await f.call('conversations.side_questions.list', { conversation_id: f.agcChat.id })).items.find(
+        (item: { id: string }) => item.id === 'sq-attach-quoted',
+      ),
+    (item) => item && item.turn_count === 1 && !ACTIVE.has(item.status) && !item.active_session_id,
+    'quoted side question with attachment-only finished',
+  );
+  assert.equal(sqQuotedAfter.title, originalTitle);
+
+  // 4. Invalid artifact reference is rejected before mutating side question metadata
+  await assert.rejects(
+    () =>
+      f.call('conversations.side_questions.send', {
+        conversation_id: f.agcChat.id,
+        side_question_id: 'sq-attach-quoted',
+        id: 'sqturn-attach-bad',
+        idempotency_key: 'sqturn-attach-bad-idem',
+        text: '不应该覆盖标题',
+        attachments: [{ artifact_id: 'artifact_missing_123' }],
+      }),
+    /NOT_FOUND|Artifact/i,
+  );
+  const sqQuotedUnchanged = (
+    await f.call('conversations.side_questions.list', { conversation_id: f.agcChat.id })
+  ).items.find((item: { id: string }) => item.id === 'sq-attach-quoted');
+  assert.equal(sqQuotedUnchanged?.title, originalTitle);
 });

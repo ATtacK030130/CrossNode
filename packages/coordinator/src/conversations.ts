@@ -87,6 +87,18 @@ const resumable = new Set(['succeeded', 'failed', 'cancelled']);
 const settledTurnStates = new Set(['succeeded', 'completed', 'failed', 'cancelled']);
 const parse = <T>(value: SQLOutputValue | undefined, fallback: T): T =>
   value ? JSON.parse(String(value)) : fallback;
+function assertValidConversationWebSearch(
+  provider: AgentProvider,
+  webSearch: InferenceOptions['web_search'],
+) {
+  if (webSearch === undefined || webSearch === null || webSearch === 'disabled') return;
+  if (provider === 'codex') return;
+  if ((provider === 'antigravity' || provider === 'claude') && webSearch === 'live') return;
+  if (webSearch === 'cached') {
+    fail('INVALID_CONFIG', `${provider} does not support cached web search.`);
+  }
+  fail('INVALID_CONFIG', `${provider} does not support native web search.`);
+}
 export interface ConversationSwarmActivity {
   swarm_id: string;
   status: 'active' | 'paused' | 'needs_attention';
@@ -217,6 +229,7 @@ export interface ConversationPorts {
     text: string;
     sidecar_of: string | null;
     is_resume: boolean;
+    has_attachments?: boolean;
     control?: 'compact';
   }) => string | null;
   onTurnPrelaunchFailed?: (turnId: string) => void;
@@ -1891,6 +1904,7 @@ export class Conversations {
             'The Agent profile changed. Reload it before creating this conversation.',
           );
         profileRevision = profile.revision;
+        assertValidConversationWebSearch(profile.provider, args.runtime_options?.web_search);
         settings = this.persistedSettings(
           args.settings ?? conversationSettingsSchema.parse({}),
           args.project_id,
@@ -2405,6 +2419,10 @@ export class Conversations {
         if (selected ? selected.includes('native_controls') : supplied && Object.hasOwn(supplied, 'native_controls')) {intent.native_controls = nativeState.native_controls;fields.add('native_controls');}
         controlOverride = JSON.stringify({native_session_id:nativeState.native_session_id,
           through_sequence:latestSequence,intent,fields:[...fields]});
+      }
+      if (args.runtime_options?.web_search !== undefined) {
+        const provider = this.profiles.get(String(row.agent_profile_id)).provider;
+        assertValidConversationWebSearch(provider, args.runtime_options.web_search);
       }
       const nextRuntimeOptions = args.runtime_options
         ? JSON.stringify(args.runtime_options)
@@ -4279,6 +4297,7 @@ export class Conversations {
           text: args.text,
           sidecar_of: chatSidecarOf == null ? null : String(chatSidecarOf),
           is_resume: Boolean(resume || forkSession || materializedFork),
+          has_attachments: attachments.length > 0,
           ...(control ? { control } : {}),
         }) ?? null;
       this.db

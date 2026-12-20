@@ -54,8 +54,9 @@ test('fork timeout and safe helper reasons remain actionable without leaking nat
   const cancelled=runtimeFailure({code:'CANCELLED',reason:'helper_timeout'},context);
   assert.equal(cancelled.underlying_code,'CANCELLED');assert.equal(cancelled.reason,'cancelled');
   const steps=buildSteps('claude',[{sequence:1,kind:'native.event',payload:{native:failure}}],true);
-  assert.equal(steps.length,1);assert.match(steps[0].detail!,/^Prepare conversation branch/);
-  assert.match(steps[0].target,/超时/);assert.doesNotMatch(steps[0].detail!,/MCP/);
+  assert.equal(steps.length,1);assert.equal(steps[0].failure?.reason,'Prepare conversation branch');
+  assert.equal(steps[0].diagnostic?.underlying_code,'NATIVE_FORK_TIMEOUT','codes live in the expandable diagnostic');
+  assert.match(steps[0].target,/超时/);assert.doesNotMatch(steps[0].failure!.reason,/MCP/);
 });
 
 test('startup timing isolates fork work, including a timeout before the CLI or model starts',()=>{

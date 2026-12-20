@@ -71,6 +71,13 @@ fn update_install(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) ->
 fn update_cancel(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> Result<Value, Value> { unsupported(&webview, &origin) }
 #[tauri::command]
 fn update_restart(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> Result<Value, Value> { unsupported(&webview, &origin) }
+#[tauri::command]
+fn update_reveal_checkpoint(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>, _checkpoint_id: String) -> Result<Value, Value> { unsupported(&webview, &origin) }
+#[tauri::command]
+fn update_list_orphans(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> Result<Value, Value> {
+    owner(&webview, &origin.inner().0)?;
+    Ok(json!([]))
+}
 
 struct Shell {
     host: Arc<HostProcess>,
@@ -216,7 +223,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup_shared = shared.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![update_status,update_check,update_download,update_install,update_cancel,update_restart])
+        .invoke_handler(tauri::generate_handler![update_status,update_check,update_download,update_install,update_cancel,update_restart,update_reveal_checkpoint,update_list_orphans])
         .setup(move |app| {
             // Standard Edit menu provides Cocoa Cmd-C/V/A, undo and redo inside
             // WKWebView. Its Quit item takes the same coordinated exit path.

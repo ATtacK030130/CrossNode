@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { contextPolicy } from '../../contracts/src/context-policy.ts';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -29,7 +30,10 @@ import { nativeSubagentUpdateSchema, subagentTerminal, type NativeSubagentUpdate
 import { dshProfileBootstrapSource, dshProfileRows, resolveDshProfileBootstrap, type DshProfileBootstrap } from './dsh-startup.ts';
 import { dshNativeControlStateSchema, type DshControlIntent } from './dsh-control-state.ts';
 import {observeDshGoalExecution, type DshGoalExecution} from './dsh-goal-execution.ts';
-import { DshRpcError, DshTransportError, DshEventConsumerError } from './dsh-errors.ts';
+import { StringDecoder } from 'node:string_decoder';
+import { DshRpcError, DshTransportError, DshInitializeTimeoutError, DshEventConsumerError, dshFailureDiagnostic } from './dsh-errors.ts';
+import { classifyDshStderr, launchPlanToDiagnostic, resolveDshLaunchPlan, type DshLaunchPlan } from './dsh-launch-plan.ts';
+import type { RuntimeDiagnostic } from './runtime-diagnostic.ts';
 import {
   DSH_CONTROLLED_HOME_MARKER,
   SWARM_UNATTENDED_DENY_MESSAGE,
@@ -65,9 +69,10 @@ export function apply(ctx) {
     phases.set(id, { attemptId, phase, sent: now });
     process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'crossnode/activity',params:{sessionId:String(sessionId),phase}}) + '\\n');
   };
-  if (typeof tools?.guard !== 'function' || typeof tools.schemas !== 'function') {
+  if (typeof tools?.guard !== 'function' || (typeof tools.schemas !== 'function' && typeof tools.getAll !== 'function')) {
     throw new Error('This DSH version has no compatible Crossnode executor guard.');
   }
+  const listTools = scope => typeof tools.schemas === 'function' ? tools.schemas() : tools.getAll(scope);
   const crossnodeTool = name => typeof name === 'string' && (name.startsWith('mcp__crossnode__') || name === 'ask_user_question' || ${stateCommands} && ['exit_plan_mode','get_goal','create_goal','update_goal'].includes(name));
   const redirectReasons = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};
   const redirectReason = name => {
@@ -80,8 +85,8 @@ export function apply(ctx) {
     : crossnodeTool(exec.name)
     ? undefined : ${nativeEnabled} && ctx.get('crossnodeNativePolicy')?.allows(exec) === true
       ? undefined : redirectReason(exec.name));
-  ctx.on('agent/pre-step', async (_step, next) => {
-    const names = tools.schemas().map(tool => tool.name);
+  ctx.on('agent/pre-step', async (step, next) => {
+    const names = listTools(step?.agent).map(tool => tool.name);
     if (!names.includes('mcp__crossnode__workspace_info') || !${nativeEnabled} && names.some(name => !crossnodeTool(name))) {
       throw new Error('The required Crossnode-only tool set is unavailable.');
     }
@@ -130,7 +135,7 @@ export function apply(ctx) {
   setImmediate(async () => {
     try {
       await ctx.get('loader').await();
-      const names = tools.schemas().map(tool => tool.name);
+      const names = listTools().map(tool => tool.name);
       const ready = names.includes('mcp__crossnode__workspace_info') && (${nativeEnabled} || names.every(crossnodeTool));
       process.stdout.write(JSON.stringify({ jsonrpc:'2.0', method:'crossnode.safety', params:{version:1,executor_guard:true,native_permissions:${nativeEnabled},ready,tools:names} }) + '\\n');
     } catch {
@@ -192,6 +197,7 @@ export async function prepareDshProfile(options: {
   nativeConfig?: NativeConfig;
   dashboard?: boolean;
   controlModules?: DshControlModules;
+  launchPlan?: DshLaunchPlan;
   nativeControls?: NativeControls;
   bootstrapModules?: DshProfileBootstrap;
   swarm?: SwarmRuntimeControls;
@@ -321,6 +327,11 @@ export async function prepareDshProfile(options: {
       );
       await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction), {flag:'wx', mode:0o600});
     }
+    const toolRegistryNative = options.controlModules?.toolRegistryNative ?? options.launchPlan?.toolRegistryNative;
+    const sessionStore = options.controlModules?.sessionStore ?? options.launchPlan?.sessionStore;
+    const sessionDataPersisted = options.controlModules?.sessionDataPersisted ?? options.launchPlan?.sessionDataPersisted;
+    const isModernDsh = options.launchPlan?.recipe === 'dsh-0.3' || Boolean(toolRegistryNative || sessionStore || sessionDataPersisted);
+    const nativeToolExecutor = options.controlModules?.nativeToolExecutor ?? options.launchPlan?.toolExecutorNative;
     const row = (id: string, name: string, config?: Record<string, unknown>) => ({
       id,
       name: '@deepseek-ai/' + name,
@@ -390,7 +401,9 @@ export async function prepareDshProfile(options: {
       row('session-projection', 'dsh-session-projection'),
       row('timer', 'cordis-plugin-timer'),
       row('llm', 'dsh-llm'),
-      row('session', 'dsh-session'),
+      ...(isModernDsh
+        ? [{ id: 'session', name: sessionStore ? pathToFileURL(sessionStore).href : '@deepseek-ai/dsh-session-store' }]
+        : [row('session', 'dsh-session')]),
       row('session-title', 'dsh-session-title', {
         fallbackMaxWords: 5,
         fallbackMaxBytes: 40,
@@ -410,8 +423,14 @@ export async function prepareDshProfile(options: {
               : '') +
           contextPolicy,
       }),
-      row('tools', 'dsh-tools', options.controlModules?.nativeToolExecutor ? {} : { mode: 'native' }),
-      ...(options.controlModules?.nativeToolExecutor ? [{id:'tool-executor-native',name:pathToFileURL(options.controlModules.nativeToolExecutor).href}] : []),
+      row('tools', 'dsh-tools', isModernDsh || nativeToolExecutor ? {} : { mode: 'native' }),
+      ...(toolRegistryNative
+        ? [{ id: 'tool-registry-native', name: pathToFileURL(toolRegistryNative).href }]
+        : isModernDsh
+          ? [row('tool-registry-native', 'dsh-tool-registry-native')]
+          : nativeToolExecutor
+            ? [{ id: 'tool-executor-native', name: pathToFileURL(nativeToolExecutor).href }]
+            : []),
       ...(options.controlModules?.userQuestions ? [
         { id:'crossnode-user-questions', name:pathToFileURL(options.controlModules.userQuestions.service).href },
         { id:'crossnode-ask-user', name:pathToFileURL(options.controlModules.userQuestions.tool).href, config:{mode:'legacy'} },
@@ -434,12 +453,15 @@ export async function prepareDshProfile(options: {
         reconnect: { enabled: false },
       }),
       row('agent', 'dsh-agent'),
-      row('agent-loop', 'dsh-agent-loop', { agents: [] }),
+      isModernDsh ? row('agent-loop', 'dsh-agent-loop') : row('agent-loop', 'dsh-agent-loop', { agents: [] }),
       ...(options.nativeControls && options.swarm?.role !== 'worker' ? options.controlModules?.subagents ?? [] : []),
       row('sessions', 'dsh-session-persistence-jsonl', {
         root: path.join(home, 'sessions'),
         compression: 'none',
       }),
+      ...(isModernDsh
+        ? [{ id: 'session-data-persisted', name: sessionDataPersisted ? pathToFileURL(sessionDataPersisted).href : '@deepseek-ai/dsh-session-data-persisted' }]
+        : []),
     ];
     let bootstrap: string | undefined;
     let effectiveRows = rows;
@@ -581,6 +603,7 @@ export interface DshPromptOptions {
 export interface DshRuntime {
   readonly sessionId: string;
   readonly alive: boolean;
+  readonly launchMode?: DshLaunchPlan['launchMode'];
   readonly interjectionCapability: NativeInterjectionCapability;
   interject(input: NativeInterjectionInput): Promise<NativeInterjectionResult>;
   stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
@@ -602,6 +625,7 @@ export interface DshRuntime {
 
 interface DshTurnState {
   options: DshPromptOptions;
+  promptDispatched?: boolean;
   outputImages: OutputImageCollector;
   progress: Array<{ receipts?: string[]; terminal?: string; error?: ReturnType<typeof safeDshProviderError>; sequence?: number }>;
   messageId?: string;
@@ -651,14 +675,35 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
     if (options.signal.aborted || options.nativeControls) throw error;
   }
   options.signal.throwIfAborted();
+  const bootstrapModules = resolveDshProfileBootstrap(options.executable, options.executableArgs ?? []);
+  const launchPlan = resolveDshLaunchPlan(options.executable, options.executableArgs ?? [], {
+    hasEmbeddedBootstrap: Boolean(bootstrapModules),
+  });
+  if (launchPlan.recipe === 'incompatible') {
+    const diag = launchPlanToDiagnostic(launchPlan, {
+      phase: 'preparing_agent',
+      underlying_code: 'DSH_PROFILE_INCOMPATIBLE',
+      reason: 'plugin_interface_incompatible',
+      submission_state: 'not_submitted',
+    });
+    throw new DshTransportError(null, null, false, {
+      code: 'DSH_PROFILE_INCOMPATIBLE',
+      reason: 'plugin_interface_incompatible',
+      moduleId: launchPlan.missingModules[0],
+      submissionState: 'not_submitted',
+      diagnostic: diag,
+    });
+  }
   const prepared = await prepareDshProfile({
     ...options,
     nativeConfig,
     dsh,
     dashboard: !!options.dashboard,
     controlModules,
-    bootstrapModules: resolveDshProfileBootstrap(options.executable, options.executableArgs ?? []),
+    launchPlan,
+    bootstrapModules,
   });
+  launchPlan.launchMode = prepared.bootstrap ? 'embedded_sdk' : 'controlled_cli';
   let processChild: ReturnType<typeof spawn>;
   try {
     options.signal.throwIfAborted();
@@ -695,9 +740,17 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
   let initializationComplete = false;
   let receivedBytes = 0;
   let stderrBytes = 0;
+  const stderrDecoder = new StringDecoder('utf8');
+  let stderrSample = '';
   let protocolError: Error | undefined;
   let lastEventSequence = -1;
   let active: DshTurnState | undefined;
+  const submissionState = () => active?.messageId ? 'confirmed' : active?.promptDispatched ? 'unknown' : 'not_submitted';
+  const failurePhase = () => !initializationComplete ? 'initializing_agent'
+    : active?.messageId ? 'waiting_model' : !active && (options.resume || options.fork) ? 'restoring_session' : 'submitting_message';
+  const initializeTimeout = () => new DshInitializeTimeoutError(launchPlanToDiagnostic(launchPlan, {
+    phase: 'initializing_agent', underlying_code: 'DSH_INITIALIZE_TIMEOUT', reason: 'sdk_initialize_timeout',
+  }));
   let lastIntent = options.controlIntent;
   let currentSubagentPolicy: SubagentPolicy =
     options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(options.subagentPolicy);
@@ -797,7 +850,31 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         protocolError ??= new DshEventConsumerError();
       } finally {
         stopOutputs();
-        rejectAll(protocolError ?? new DshTransportError(exitCode, signal, !!active?.messageId));
+        // Startup warnings must not relabel an unrelated mid-turn transport loss.
+        const classified = classifyDshStderr(initializationComplete ? '' : (stderrSample + stderrDecoder.end()).slice(-16384));
+        const inferredCode = classified.code
+          ?? (!initializationComplete && launchPlan.nodeCompatible === false ? 'DSH_NODE_VERSION_UNSUPPORTED' : undefined);
+        const inferredReason = classified.reason
+          ?? (inferredCode === 'DSH_NODE_VERSION_UNSUPPORTED' ? 'node_version_unsupported' : undefined);
+        const diag = launchPlanToDiagnostic(launchPlan, {
+          phase: failurePhase(),
+          underlying_code: inferredCode ?? 'DSH_TRANSPORT_CLOSED',
+          ...(inferredReason ? { reason: inferredReason } : {}),
+          ...(classified.module_id ? { module_id: classified.module_id } : {}),
+          exit_code: exitCode,
+          exit_signal: signal,
+          submission_state: submissionState(),
+        });
+        // Preserve the same exit facts if initialize replied but the guard hasn't.
+        const closeError = protocolError ?? new DshTransportError(exitCode, signal, !!active?.messageId, {
+          code: inferredCode,
+          reason: inferredReason,
+          moduleId: classified.module_id,
+          submissionState: submissionState(),
+          diagnostic: diag,
+        });
+        if (!initializationComplete) protocolError = closeError;
+        rejectAll(closeError);
         resolve();
       }
     });
@@ -812,6 +889,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
   processChild.stdin?.on('error', () => {});
   processChild.stderr?.on('data', (chunk: Buffer) => {
     try {
+      if (!initializationComplete) stderrSample = (stderrSample + stderrDecoder.write(chunk)).slice(-16384);
       if (stderrBytes < 65536)
         (active?.options.stderr ?? options.stderr)(chunk.subarray(0, 65536 - stderrBytes));
       stderrBytes += chunk.length;
@@ -831,7 +909,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
       const timer = timeout
         ? setTimeout(() => {
             pending.delete(id);
-            reject(new Error('DSH RPC timed out: ' + method));
+            reject(method === 'initialize' ? initializeTimeout() : new Error('DSH RPC timed out: ' + method));
           }, timeout)
         : undefined;
       pending.set(id, { resolve, reject, timer, method });
@@ -969,7 +1047,16 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
             method: 'crossnode/runtimeProgress',
             params: { phase: 'waiting_model', provider: 'dsh' },
           });
-        if (message.error) waiter.reject(new DshRpcError(waiter.method, message.error, !!active?.messageId));
+        if (message.error) {
+          waiter.reject(new DshRpcError(waiter.method, message.error, !!active?.messageId, {
+            submissionState: submissionState(),
+            diagnostic: launchPlanToDiagnostic(launchPlan, {
+              phase: failurePhase(),
+              sdk_method: waiter.method,
+              submission_state: submissionState(),
+            }),
+          }));
+        }
         else waiter.resolve(message.result);
       }
       return;
@@ -1159,14 +1246,9 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
     await Promise.race([
       safety,
       new Promise<void>((_, reject) => {
-        safetyTimer = setTimeout(
-          () => reject(new Error('DSH executor guard handshake timed out.')),
-          60000,
-        );
+        safetyTimer = setTimeout(() => reject(initializeTimeout()), 60000);
       }),
-      closedPromise.then(() => {
-        throw new Error('DSH closed before its executor guard was ready.');
-      }),
+      closedPromise.then(() => { throw protocolError; }),
     ]).finally(() => clearTimeout(safetyTimer));
     if (!guardReady || initialized?.serverInfo?.name !== 'deepseek-harness-sdk-runtime')
       fail(
@@ -1174,6 +1256,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         'DSH did not establish the required SDK identity and Crossnode executor guard.',
       );
     initializationComplete = true;
+    stderrSample = '';
     if (options.fork) {
       if (initialized?.capabilities?.sessionFork !== true) forkUnavailable('This DSH SDK does not expose exact message forks.');
       if (options.fork.boundary === 'after' && initialized?.capabilities?.sessionForkAfterTurn !== true)
@@ -1204,6 +1287,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
     const interjections = new Map<string, { text: string; result: Promise<NativeInterjectionResult> }>();
     return {
       sessionId,
+      launchMode: launchPlan.launchMode,
       get alive() {
         return !closed && !closing && !protocolError;
       },
@@ -1391,6 +1475,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
             ];
           turn.signal.throwIfAborted();
           turn.onSubmissionStarted?.();
+          state.promptDispatched = true;
           const receipt = initialized?.crossnodeControls?.query === true
             ? await query(contentBlocks) : await rpc('session/prompt',{sessionId,contentBlocks});
           if(receipt?.kind==='command') {
@@ -1510,5 +1595,59 @@ export async function runDsh(
     return await runtime.prompt(options);
   } finally {
     await runtime.close();
+  }
+}
+
+/**
+ * Prompt-free compatibility preflight: boots the controlled DSH isolated profile
+ * through SDK initialize + Crossnode guard handshake, then shuts down cleanly.
+ * Never submits a model request or mutates user conversation state.
+ */
+export async function preflightDshRuntime(
+  options: Omit<DshRuntimeOptions, 'resume' | 'fork'>,
+): Promise<{ ok: boolean; diagnostic: RuntimeDiagnostic }> {
+  const bootstrapModules = resolveDshProfileBootstrap(options.executable, options.executableArgs ?? []);
+  const launchPlan = resolveDshLaunchPlan(options.executable, options.executableArgs ?? [], {
+    hasEmbeddedBootstrap: Boolean(bootstrapModules),
+  });
+  let runtime: DshRuntime | undefined;
+  let home: string | undefined;
+  try {
+    // A preflight must not take the live conversation's lease or leave generated
+    // profiles (including the test MCP command) in the configured DSH home.
+    home = await fs.mkdtemp(path.join(tmpdir(), 'crossnode-dsh-preflight-'));
+    runtime = await createDshRuntime({
+      ...options,
+      dsh: { ...options.dsh, home },
+      model: options.model ?? 'deepseek-chat',
+    });
+    return {
+      ok: true,
+      diagnostic: launchPlanToDiagnostic(launchPlan, {
+        phase: 'initializing_agent',
+        compatibility: 'compatible',
+        launch_mode: runtime.launchMode,
+        submission_state: 'not_submitted',
+      }),
+    };
+  } catch (error) {
+    const diagnostic = dshFailureDiagnostic(error)?.diagnostic;
+    if (diagnostic) return { ok: false, diagnostic };
+    const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : 'DSH_PREFLIGHT_FAILED';
+    return {
+      ok: false,
+      diagnostic: launchPlanToDiagnostic(launchPlan, {
+        phase: 'initializing_agent',
+        underlying_code: code,
+        reason: 'preflight_failed',
+        compatibility: code === 'SCOPE_DENIED' ? 'incompatible' : launchPlan.compatibility,
+        submission_state: 'not_submitted',
+      }),
+    };
+  } finally {
+    try { await runtime?.close().catch(() => {}); }
+    finally { if (home) await fs.rm(home, { recursive: true, force: true }).catch(() => {}); }
   }
 }

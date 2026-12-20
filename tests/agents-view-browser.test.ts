@@ -133,6 +133,9 @@ test(
               case 'agent_profiles.list':
                 data = profiles;
                 break;
+              case 'agent_updates.inventory':
+                data = { installations: [], checked_at: now };
+                break;
               case 'agent_profiles.codex_network.get':
                 data = { supported: true, mode: 'auto', effective: 'system', revision: 0, checking:false,
                   result:{standard:{http:true,websocket:false,ms:180},system:{http:true,websocket:true,ms:1135},checked_at:Date.parse(now)} };
@@ -356,14 +359,23 @@ test(
     await snapshotDetails.locator('summary').click();
     assert.equal(await snapshotDetails.evaluate((el) => (el as HTMLDetailsElement).open), false);
 
-    // Switch member to Claude Code (remote connected node + env chips + max_turns)
+    // Switch member to Claude Code (remote connected node + env chips + max_turns + inline web search toggle)
     await page.locator('.agents-roster-item', { hasText: 'Claude Code' }).first().click();
     await page.getByRole('heading', { name: 'Claude Code', exact: true }).waitFor();
     assert.equal(await page.locator('.agents-env-chip').count(), 2);
+    const claudeWebSearch = page.getByRole('radiogroup', { name: '联网搜索' });
+    assert.equal(await claudeWebSearch.getByRole('radio').count(), 2);
+    assert.equal(await claudeWebSearch.getByRole('radio', { name: '关闭' }).getAttribute('aria-checked'), 'true');
+    await claudeWebSearch.getByRole('radio', { name: '实时搜索' }).click();
+    await claudeWebSearch.getByRole('radio', { name: '实时搜索', checked: true }).waitFor();
+    calls = await page.evaluate(() => (window as any).__calls);
+    assert.equal(calls.at(-1).method, 'agent_profiles.update');
+    assert.equal(calls.at(-1).params.profile.web_search, 'live');
 
-    // Switch back to Codex for clean light/dark consistency and inspect Dark mode
+    // Switch back to Codex for clean light/dark consistency and inspect Dark mode (3 web search modes)
     await page.locator('.agents-roster-item', { hasText: 'Codex' }).first().click();
     await page.getByRole('heading', { name: 'Codex', exact: true }).waitFor();
+    assert.equal(await page.getByRole('radiogroup', { name: '联网搜索' }).getByRole('radio').count(), 3);
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });

@@ -1,20 +1,22 @@
 import { z } from 'zod';
-import { CrossnodeError, publicError } from '../../contracts/src/index.ts';
-import type { UpdateCoordinator } from './update-coordinator.ts';
+import { CrossnodeError } from '../../contracts/src/index.ts';
+import { serializeUpdateError, type UpdateCoordinator } from './update-coordinator.ts';
 
+const requestId = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const request = z.object({
   native_update: z.literal(1), type: z.literal('request'),
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,160}$/),
-  method: z.enum(['prepare', 'cancel', 'status']),
+  id: requestId,
+  method: z.enum(['prepare', 'cancel', 'status', 'list_orphans', 'resolve_checkpoint']),
   params: z.record(z.string(), z.unknown()).default({}),
 }).strict();
 const target = z.object({ version: z.string().min(1).max(80), schema_version: z.number().int().positive() }).strict();
+const checkpointParam = z.object({ checkpoint_id: z.string().regex(/^update_[A-Za-z0-9-]{1,120}(?:\.partial)?$/) }).strict();
 
 /** Only attach to the inherited desktop parent pipe, never HTTP or Agent MCP. */
 export class NativeUpdateControl {
   private entries = new Map<string, { fingerprint: string; done: Promise<Record<string, unknown>>; settled: boolean }>();
   private ports: {
-    updates: Pick<UpdateCoordinator, 'status' | 'prepare' | 'cancel'>;
+    updates: Pick<UpdateCoordinator, 'status' | 'prepare' | 'cancel'> & Partial<Pick<UpdateCoordinator, 'listOrphanCheckpoints' | 'resolveCheckpointPath'>>;
     installed: boolean;
     closing(): boolean;
     send(value: Record<string, unknown>): void;
@@ -54,13 +56,41 @@ export class NativeUpdateControl {
     }
     if (this.entries.size >= 64) { reject('BUSY', 'Desktop update requests are still pending.'); return true; }
     const run = async () => {
-      if (input.method === 'status') { z.object({}).strict().parse(input.params); return this.ports.updates.status(); }
-      if (input.method === 'cancel') { z.object({}).strict().parse(input.params); return this.ports.updates.cancel(); }
+      if (input.method === 'status') {
+        z.object({}).strict().parse(input.params);
+        return {
+          ...this.ports.updates.status(),
+          capabilities: {
+            cancel_prepare: true,
+            reveal_checkpoint: typeof this.ports.updates.resolveCheckpointPath === 'function',
+            list_orphans: typeof this.ports.updates.listOrphanCheckpoints === 'function',
+          },
+        };
+      }
+      if (input.method === 'cancel') {
+        const { attempt_id } = z.object({ attempt_id: requestId.optional() }).strict().parse(input.params);
+        return this.ports.updates.cancel(attempt_id);
+      }
+      if (input.method === 'list_orphans') {
+        z.object({}).strict().parse(input.params);
+        return { orphans: (await this.ports.updates.listOrphanCheckpoints?.()) ?? [] };
+      }
+      if (input.method === 'resolve_checkpoint') {
+        const { checkpoint_id } = checkpointParam.parse(input.params);
+        const resolved = await this.ports.updates.resolveCheckpointPath?.(checkpoint_id) ?? null;
+        if (!resolved) throw new CrossnodeError('NOT_FOUND', 'Checkpoint directory was not found.');
+        return { checkpoint_id, path: resolved };
+      }
       if (!this.ports.installed) throw new CrossnodeError('DEVELOPMENT_BUILD', 'Source builds cannot install application updates.');
       if (this.ports.closing()) throw new CrossnodeError('UPDATE_HOST_CLOSING', 'Desktop Host is closing.');
-      return this.ports.updates.prepare(target.parse(input.params));
+      return this.ports.updates.prepare(target.parse(input.params), {
+        attemptId: input.id,
+        onProgress: progress => {
+          this.ports.send({ native_update: 1, type: 'progress', id: input.id, progress });
+        },
+      });
     };
-    const done = run().then(result => reply(true, result), error => reply(false, publicError(error)));
+    const done = run().then(result => reply(true, result), error => reply(false, serializeUpdateError(error)));
     const entry = { fingerprint, done, settled: false };
     this.entries.set(input.id, entry);
     void done.then(response => { entry.settled = true; deliver(response); });

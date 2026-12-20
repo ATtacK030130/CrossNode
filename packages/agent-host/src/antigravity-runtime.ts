@@ -34,9 +34,11 @@ import { AntigravityGeneratedImages, antigravityBrainDirectory, isAntigravityIma
 import {
   AntigravitySubagentTracker,
   normalizeAntigravitySubagentPolicy,
+  normalizeAntigravityWebSearch,
   prepareAntigravityCrossnodeHook,
   createAntigravityToolObserver,
   writeAntigravitySubagentPolicy,
+  writeAntigravityWebSearchPolicy,
   type AntigravitySubagentWaitOutcome,
 } from './antigravity-subagents.ts';
 import { defaultAntigravityAppDataDir, type AntigravitySubagentPolicy } from './profile.ts';
@@ -361,9 +363,9 @@ export async function prepareAntigravityCrossnodePolicy(options: Pick<Antigravit
 }
 
 function hookOptions(options: AntigravityRuntimeOptions, policy: NonNullable<AntigravityRuntimeOptions['preparedPolicy']>,
-  subagentPolicy = options.subagentPolicy) {
+  subagentPolicy = options.subagentPolicy, webSearch = options.webSearch) {
   return {
-    webSearch: options.webSearch ?? 'disabled',
+    webSearch: normalizeAntigravityWebSearch(webSearch),
     subagentPolicy: options.swarm?.role === 'worker' ? 'off' as const : subagentPolicy,
     mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
     brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
@@ -377,7 +379,7 @@ export interface AntigravityRuntime {
   readonly capabilities: { compact: boolean; plan: boolean };
   readonly interjectionCapability: NativeInterjectionCapability;
   readonly nativeSession: ObjectValue;
-  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: AntigravitySubagentPolicy }, signal: AbortSignal): Promise<boolean>;
+  configureTurn(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: AntigravitySubagentPolicy; webSearch?: 'disabled' | 'live' }, signal: AbortSignal): Promise<boolean>;
   interruptCurrent(signal?: AbortSignal): Promise<AntigravityInterruptResult>;
   interject(input: NativeInterjectionInput): Promise<NativeInterjectionResult>;
   stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
@@ -872,6 +874,7 @@ async function startAntigravityProcess(
   let activeSubagentPolicy: AntigravitySubagentPolicy = options.swarm?.role === 'worker'
     ? 'off'
     : normalizeAntigravitySubagentPolicy(options.subagentPolicy);
+  let activeWebSearch: 'disabled' | 'live' = normalizeAntigravityWebSearch(options.webSearch);
   type PendingQuestion = { toolCallId: string; questions: UserQuestion[]; bufferedChunks: ObjectValue[] };
   type PromptFlight = {
     requestId: number;
@@ -1041,7 +1044,7 @@ async function startAntigravityProcess(
   // Owned bridge servers as ACP exposes their tools: mcp_<server>_<tool>.
   let ownedServers: string[] = [];
   const observeTools = () => unverifiedVersion
-    ? createAntigravityToolObserver(ownedServers, hookOptions(options, policy, activeSubagentPolicy))
+    ? createAntigravityToolObserver(ownedServers, hookOptions(options, policy, activeSubagentPolicy, activeWebSearch))
     : undefined;
   let bridgePrefixes = (precomputed.mcpServers ?? []).map(server => 'mcp_' + server.name.replace(/[^A-Za-z0-9_]/g, '_') + '_');
   const bridgeToolName = (value: unknown): value is string => typeof value === 'string' &&
@@ -1562,7 +1565,7 @@ async function startAntigravityProcess(
   };
 
   const configure = async (
-    settings: { model?: string; reasoningEffort?: string; subagentPolicy?: AntigravitySubagentPolicy },
+    settings: { model?: string; reasoningEffort?: string; subagentPolicy?: AntigravitySubagentPolicy; webSearch?: 'disabled' | 'live' },
     signal: AbortSignal,
   ) => {
     signal.throwIfAborted();
@@ -1618,6 +1621,10 @@ async function startAntigravityProcess(
       if (settings.subagentPolicy !== undefined && options.swarm?.role !== 'worker') {
         await writeAntigravitySubagentPolicy(options.cwd, settings.subagentPolicy);
         activeSubagentPolicy = normalizeAntigravitySubagentPolicy(settings.subagentPolicy);
+      }
+      if (settings.webSearch !== undefined) {
+        await writeAntigravityWebSearchPolicy(options.cwd, settings.webSearch);
+        activeWebSearch = normalizeAntigravityWebSearch(settings.webSearch);
       }
       return true;
     } finally { configuring = false; }
@@ -2416,6 +2423,7 @@ async function startAntigravityProcess(
       activeSubagentPolicy = options.swarm?.role === 'worker'
         ? 'off'
         : normalizeAntigravitySubagentPolicy(options.subagentPolicy);
+      activeWebSearch = normalizeAntigravityWebSearch(options.webSearch);
       dashboard?.close();
       dashboard = createDashboard();
       limit = options.maxFrameBytes ?? 16 * 1024 * 1024;

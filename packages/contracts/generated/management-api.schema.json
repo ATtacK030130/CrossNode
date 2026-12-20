@@ -32,6 +32,7 @@
           "trash.count",
           "trash.clear",
           "task_browsers.list",
+          "task_browsers.clear_profile",
           "task_browsers.configure",
           "task_browsers.open",
           "task_browsers.open_file",
@@ -865,6 +866,42 @@
       ],
       "additionalProperties": false
     },
+    "task_browsers.clear_profile": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "conversation",
+                "team_conversation"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project_id",
+        "target"
+      ],
+      "additionalProperties": false
+    },
     "task_browsers.configure": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -969,6 +1006,21 @@
           "minimum": 240,
           "maximum": 1200
         },
+        "device_scale_factor": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "native_view": {
+          "type": "boolean"
+        },
+        "owner_profile": {
+          "type": "string",
+          "enum": [
+            "project",
+            "temporary"
+          ]
+        },
         "initial_snapshot": {
           "type": "boolean"
         }
@@ -1028,6 +1080,14 @@
           "minimum": 240,
           "maximum": 1200
         },
+        "device_scale_factor": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "native_view": {
+          "type": "boolean"
+        },
         "initial_snapshot": {
           "type": "boolean"
         }
@@ -1078,6 +1138,11 @@
           "type": "integer",
           "minimum": 240,
           "maximum": 1200
+        },
+        "device_scale_factor": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3
         }
       },
       "required": [
@@ -1219,6 +1284,16 @@
           "type": "number",
           "minimum": 1,
           "maximum": 3
+        },
+        "native_preset": {
+          "type": "string",
+          "enum": [
+            "fit",
+            "desktop",
+            "laptop",
+            "tablet",
+            "mobile"
+          ]
         }
       },
       "required": [
@@ -1534,6 +1609,32 @@
               "required": [
                 "type",
                 "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "copy"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "cut"
+                }
+              },
+              "required": [
+                "type"
               ],
               "additionalProperties": false
             },
@@ -2359,6 +2460,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "native_view": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2678,6 +2782,21 @@
                     "off",
                     "balanced",
                     "aggressive"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
                   ]
                 },
                 {
@@ -3330,6 +3449,21 @@
                     "off",
                     "balanced",
                     "aggressive"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
                   ]
                 },
                 {
@@ -4020,6 +4154,21 @@
                   "type": "null"
                 }
               ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -4588,6 +4737,21 @@
                   "type": "null"
                 }
               ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -5002,6 +5166,21 @@
                     "off",
                     "balanced",
                     "aggressive"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
                   ]
                 },
                 {
@@ -5483,6 +5662,21 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "web_search": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "disabled",
+                          "cached",
+                          "live"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -5777,8 +5971,8 @@
           "pattern": "^[a-zA-Z0-9_-]{1,100}$"
         },
         "text": {
+          "default": "",
           "type": "string",
-          "minLength": 1,
           "maxLength": 100000
         },
         "quoted_text": {
@@ -5837,9 +6031,42 @@
                   "type": "null"
                 }
               ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
+        },
+        "attachments": {
+          "default": [],
+          "maxItems": 1500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "artifact_id"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
@@ -5847,7 +6074,8 @@
         "side_question_id",
         "id",
         "idempotency_key",
-        "text"
+        "text",
+        "attachments"
       ],
       "additionalProperties": false
     },
@@ -13128,6 +13356,7 @@
           "type": "string",
           "enum": [
             "configuration",
+            "preflight",
             "inference"
           ]
         },
@@ -13856,7 +14085,6 @@
       "properties": {
         "installation_keys": {
           "minItems": 1,
-          "maxItems": 32,
           "type": "array",
           "items": {
             "type": "string",
@@ -16914,6 +17142,21 @@
                       "type": "null"
                     }
                   ]
+                },
+                "web_search": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "disabled",
+                        "cached",
+                        "live"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -17634,6 +17877,21 @@
                     "off",
                     "balanced",
                     "aggressive"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "web_search": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "cached",
+                    "live"
                   ]
                 },
                 {

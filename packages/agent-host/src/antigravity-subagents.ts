@@ -189,6 +189,31 @@ export async function writeAntigravitySubagentPolicy(
   return policyFile;
 }
 
+/** Normalize Antigravity web search mode (fail-closed to `disabled`). */
+export function normalizeAntigravityWebSearch(
+  value?: 'disabled' | 'live' | null,
+): 'disabled' | 'live' {
+  return value === 'live' ? 'live' : 'disabled';
+}
+
+/** Update live web search policy read by `pre-tool-hook.mjs` without restarting `agy`. */
+export async function writeAntigravityWebSearchPolicy(
+  cwd: string,
+  webSearch?: 'disabled' | 'live' | null,
+): Promise<string> {
+  if (!path.isAbsolute(cwd)) {
+    throw makeError('INVALID_CONFIG', 'Antigravity web search policy requires an absolute runtime directory.');
+  }
+  const homeRoot = path.join(cwd, '.cns-agy-home');
+  await ensureOwnedDir(homeRoot);
+  const policyFile = path.join(homeRoot, 'web-search-policy.json');
+  await writeOwnedFile(
+    policyFile,
+    JSON.stringify({ webSearch: normalizeAntigravityWebSearch(webSearch) }) + '\n',
+  );
+  return policyFile;
+}
+
 type HookOptions = {
   webSearch?: 'live' | 'disabled';
   subagentPolicy?: AntigravitySubagentPolicy;
@@ -311,7 +336,7 @@ export async function prepareAntigravityCrossnodeHook(
   cwd: string,
   allowedMcpServers: readonly string[],
   options: HookOptions = {},
-): Promise<{ hookScript: string; hooksFile: string; policyFile: string }> {
+): Promise<{ hookScript: string; hooksFile: string; policyFile: string; webSearchPolicyFile: string }> {
   if (!path.isAbsolute(cwd)) {
     throw makeError('INVALID_CONFIG', 'Antigravity hook requires an absolute owned runtime directory.');
   }
@@ -336,6 +361,11 @@ export async function prepareAntigravityCrossnodeHook(
   const hookScript = path.join(homeRoot, 'pre-tool-hook.mjs');
   const hooksFile = path.join(agentsDir, 'hooks.json');
   const policyFile = await writeAntigravitySubagentPolicy(cwd, swarmWorker ? 'off' : options.subagentPolicy);
+  const webSearchPolicyFile = await writeAntigravityWebSearchPolicy(
+    cwd,
+    options.webSearch === 'disabled' ? 'disabled' : 'live',
+  );
+  const staticBuiltins = builtins.filter(tool => tool !== 'search_web');
 
   const scriptSource = [
     `import fs from 'node:fs';`,
@@ -345,13 +375,14 @@ export async function prepareAntigravityCrossnodeHook(
     `const ALLOWED_MCP_PREFIXES = ${JSON.stringify(prefixes)};`,
     `const ALLOWED_MCP_SCHEMA_DIRS = ${JSON.stringify(mcpSchemaDirs)};`,
     `const ALLOWED_BRAIN_ROOT = ${JSON.stringify(brainRoot)};`,
-    `const ALLOWED_BUILTINS = new Set(${JSON.stringify(builtins)});`,
+    `const ALLOWED_BUILTINS = new Set(${JSON.stringify(staticBuiltins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
     `const SWARM_WORKER = ${JSON.stringify(swarmWorker)};`,
     `const SWARM_UNATTENDED = ${JSON.stringify(swarmUnattended)};`,
     `const SWARM_DENIED_TOOLS = new Set(['define_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'schedule', 'swarm']);`,
     `const POLICY_FILE = ${JSON.stringify(policyFile)};`,
+    `const WEB_SEARCH_POLICY_FILE = ${JSON.stringify(webSearchPolicyFile)};`,
     `const TOOL_REDIRECT_REASONS = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};`,
     `const DENY_DEFAULT = 'Native local tools are disabled in Crossnode; use Crossnode MCP tools instead.';`,
     `const denyWithRedirect = (toolName) => {`,
@@ -385,6 +416,12 @@ export async function prepareAntigravityCrossnodeHook(
     `    const parsed = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));`,
     `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
     `  } catch { return 'balanced'; }`,
+    `};`,
+    `const readWebSearchPolicy = () => {`,
+    `  try {`,
+    `    const parsed = JSON.parse(fs.readFileSync(WEB_SEARCH_POLICY_FILE, 'utf8'));`,
+    `    return parsed && parsed.webSearch === 'live' ? 'live' : 'disabled';`,
+    `  } catch { return 'disabled'; }`,
     `};`,
     `const resolveReadFilePath = () => {`,
     `  const rawCandidate = typeof args.Path === 'string' ? args.Path : typeof args.path === 'string' ? args.path : '';`,
@@ -463,6 +500,10 @@ export async function prepareAntigravityCrossnodeHook(
     `  out = { decision: 'deny', reason: 'Native Antigravity orchestration tool "' + name + '" is disabled in Crossnode Swarm mode; use Crossnode MCP Swarm tools instead.' };`,
     `} else if (SWARM_UNATTENDED && name === 'ask_question') {`,
     `  out = { decision: 'deny', reason: 'Unattended Swarm worker cannot prompt the user with ask_question; report blockers to @coordinator on the Swarm board.' };`,
+    `} else if (name === 'search_web') {`,
+    `  if (readWebSearchPolicy() === 'live') {`,
+    `    out = { decision: 'allow' };`,
+    `  }`,
     `} else if (ALLOWED_BUILTINS.has(name)) {`,
     `  out = { decision: 'allow' };`,
     `}`,
@@ -489,7 +530,7 @@ export async function prepareAntigravityCrossnodeHook(
 
   await writeOwnedFile(hookScript, scriptSource);
   await writeOwnedFile(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
-  return { hookScript, hooksFile, policyFile };
+  return { hookScript, hooksFile, policyFile, webSearchPolicyFile };
 }
 
 function tryJsonValue(value: unknown): unknown {

@@ -1,5 +1,6 @@
 import { claudeStartupCauses } from './claude-startup.ts';
 import { dshFailureDiagnostic } from './dsh-errors.ts';
+import { parseRuntimeDiagnostic, type RuntimeDiagnostic } from './runtime-diagnostic.ts';
 import { classifyZcodeRpcError, classifyZcodeText } from './zcode-diagnostics.ts';
 import { classifyGrokRpcError, classifyGrokText } from './grok-diagnostics.ts';
 import { classifyPiRpcError, classifyPiText } from './pi-diagnostics.ts';
@@ -84,6 +85,10 @@ const causes: Record<string, {reason: string; message: string}> = {
   SESSION_CONTROL_UNSUPPORTED: {reason:'session_control_unsupported',message:'当前 Agent 版本未提供这项会话控制能力，本次未向模型提交请求。'},
   BUSY: {reason: 'runtime_in_use', message: 'Agent 运行环境被占用，暂时无法启动。'},
   DSH_HOME_BUSY: {reason: 'runtime_in_use', message: 'Agent 运行环境被占用，暂时无法启动。'},
+  DSH_PROFILE_INCOMPATIBLE: {reason: 'plugin_interface_incompatible', message: 'DeepSeek 隔离 Profile 插件接口与当前 DSH 版本不兼容，原会话上下文仍保留。'},
+  DSH_NODE_VERSION_UNSUPPORTED: {reason: 'node_version_unsupported', message: '当前 Node.js 运行时版本不满足 DeepSeek Harness 要求，原会话上下文仍保留。'},
+  DSH_VERSION_UNSUPPORTED: {reason: 'runtime_version_unsupported', message: '当前 DeepSeek Harness 版本不受支持或缺少必需的 SDK 模块，原会话上下文仍保留。'},
+  DSH_INITIALIZE_TIMEOUT: {reason: 'sdk_initialize_timeout', message: 'DeepSeek SDK 初始化或安全护栏握手超时，本轮未提交给模型，原会话上下文仍保留。'},
   ENOENT: {reason: 'resource_unavailable', message: 'Agent 所需的程序或配置文件不存在，请检查登记路径。'},
   EACCES: {reason: 'access_denied', message: '无法访问 Agent 所需的程序或配置，请检查文件权限。'},
   EPERM: {reason: 'access_denied', message: '无法访问 Agent 所需的程序或配置，请检查文件权限。'},
@@ -200,6 +205,34 @@ export function runtimeFailure(error: unknown, context: {
     : zcodeClassified ?? grokClassified ?? piClassified ?? (typeof record.message === 'string' && unavailable.has(record.message) ? 'AGENT_UNAVAILABLE' : undefined);
   const fork = code === 'NATIVE_FORK_UNAVAILABLE' || code === 'NATIVE_FORK_TIMEOUT';
   const forkReason = fork && typeof record.reason === 'string' && Object.hasOwn(forkReasons, record.reason) ? record.reason : undefined;
+  const preSubmitPhases = new Set<RuntimeFailurePhase>([
+    'preparing_bridge', 'forking_session', 'checking_configuration', 'preparing_agent',
+    'starting_cli', 'initializing_agent', 'restoring_session', 'validating_message', 'configuring_permissions',
+  ]);
+  const baseBody = context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
+      && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
+      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : context.provider === 'zcode' && code && Object.hasOwn(zcodeCauses, code) ? zcodeCauses[code] : context.provider === 'grok' && code && Object.hasOwn(grokCauses, code) ? grokCauses[code] : context.provider === 'pi' && code && Object.hasOwn(piCauses, code) ? piCauses[code] : code ? causes[code] : fallback[context.phase];
+  const parsed = dsh?.diagnostic ?? parseRuntimeDiagnostic((record as { diagnostic?: unknown }).diagnostic);
+  const rawDiag = parsed?.provider === context.provider ? parsed : undefined;
+  const diagnostic: RuntimeDiagnostic | undefined = rawDiag
+    ? {
+        ...rawDiag,
+        phase: rawDiag.phase ?? context.phase,
+        code: context.code,
+        underlying_code: rawDiag.underlying_code ?? dsh?.underlying_code ?? code,
+        reason: rawDiag.reason ?? dsh?.reason ?? baseBody.reason,
+      }
+    : context.provider === 'dsh'
+      ? {
+          version: 1,
+          provider: context.provider,
+          phase: context.phase,
+          code: context.code,
+          ...(code ? { underlying_code: code } : {}),
+          reason: baseBody.reason,
+          submission_state: preSubmitPhases.has(context.phase) ? 'not_submitted' : 'unknown',
+        }
+      : undefined;
   return {
     type: 'crossnode.error' as const,
     code: context.code,
@@ -208,10 +241,9 @@ export function runtimeFailure(error: unknown, context: {
     phase: context.phase,
     ...(code ? {underlying_code: code} : {}),
     ...(fork && typeof record.stage === 'string' && forkStages.has(record.stage) ? {fork_stage: record.stage} : {}),
-    ...(context.provider === 'dsh' && (code === 'BUSY' || code === 'DSH_HOME_BUSY')
-      && typeof record.reason === 'string' && Object.hasOwn(busyReasons, record.reason)
-      ? busyReasons[record.reason] : forkReason ? {reason: forkReason, message: forkReasons[forkReason]} : context.provider === 'minimax' && code && Object.hasOwn(minimaxCauses, code) ? minimaxCauses[code] : context.provider === 'zcode' && code && Object.hasOwn(zcodeCauses, code) ? zcodeCauses[code] : context.provider === 'grok' && code && Object.hasOwn(grokCauses, code) ? grokCauses[code] : context.provider === 'pi' && code && Object.hasOwn(piCauses, code) ? piCauses[code] : code ? causes[code] : fallback[context.phase]),
+    ...baseBody,
     ...(error instanceof AntigravityToolPolicyError ? { message: error.message } : {}),
     ...dsh,
+    ...(diagnostic ? { diagnostic } : {}),
   };
 }

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { BrowserLive } from './browser-live.ts';
 import type {
   BrowserActor,
+  BrowserClipboardEvent,
   BrowserLiveFrame,
   BrowserLiveState,
   BrowserOwnerInput,
@@ -1746,6 +1747,9 @@ export class Browsers {
   }
   subscribeState(host: Host, id: string, listener: (state: BrowserLiveState) => void) {
     return this.get(host, id).interaction.subscribeState(listener);
+  }
+  subscribeClipboard(host: Host, id: string, listener: (event: BrowserClipboardEvent) => void) {
+    return this.get(host, id).interaction.subscribeClipboard(listener);
   }
   setPopupNotice(host: Host, id: string, notice: BrowserPopupNotice | null) {
     const surface = this.live.get(id);

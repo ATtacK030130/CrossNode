@@ -25,6 +25,8 @@ import { Avatar, characterClipsFor } from './ui-avatar.tsx';
 import { characterLabelForProvider } from './lib-agent-character.ts';
 import { CharacterLibrary } from './ui-character-library.tsx';
 import { ProfileEditor } from './form-profile.tsx';
+import { readRuntimeDiagnostic } from './lib-runtime-diagnostic.ts';
+import { RuntimeCompatibilityCard } from './ui-runtime-diagnostic.tsx';
 import { lazyView } from './ui-lazy-view.tsx';
 import { markMemberCardSeen, memberCardArt, memberCardSeen, memberNumber, preloadMemberCardArt, type MemberCardArt } from './lib-member-card.ts';
 import './styles-agents.css';
@@ -49,6 +51,10 @@ const ProfileMemoriesTab = lazyView(async () => ({ default: (await import('./vie
 const ID = /^[a-zA-Z0-9_-]{1,100}$/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 
+function supportsProfileWebSearch(provider: Profile['provider']): boolean {
+  return provider === 'antigravity' || provider === 'claude' || provider === 'codex';
+}
+
 function webSearchText(mode: Profile['web_search']): string {
   switch (mode) {
     case 'live':
@@ -58,6 +64,111 @@ function webSearchText(mode: Profile['web_search']): string {
     default:
       return agentT('已关闭', 'Off');
   }
+}
+
+function ProfileWebSearchControl({
+  profile,
+  onSaved,
+}: {
+  profile: Profile;
+  onSaved: (updated?: Profile) => void;
+}) {
+  useLocale();
+  const action = useAction();
+  const [pendingMode, setPendingMode] = useState<Profile['web_search'] | null>(null);
+  const lastProfileId = useRef(profile.id);
+  useEffect(() => {
+    if (lastProfileId.current !== profile.id) {
+      lastProfileId.current = profile.id;
+      setPendingMode(null);
+    }
+  }, [profile.id]);
+
+  if (!supportsProfileWebSearch(profile.provider)) {
+    return <span className="muted">{agentT('不支持', 'Unsupported')}</span>;
+  }
+  if (profile.archived_at) {
+    return <span className="muted">{webSearchText(profile.web_search)}</span>;
+  }
+
+  const activeMode = pendingMode ?? profile.web_search;
+  const options: Array<{ value: Profile['web_search']; label: string }> =
+    profile.provider === 'codex'
+      ? [
+          { value: 'disabled', label: agentT('关闭', 'Off') },
+          { value: 'cached', label: agentT('缓存优先', 'Cached') },
+          { value: 'live', label: agentT('实时搜索', 'Live') },
+        ]
+      : [
+          { value: 'disabled', label: agentT('关闭', 'Off') },
+          { value: 'live', label: agentT('实时搜索', 'Live') },
+        ];
+
+  const select = (mode: Profile['web_search']) => {
+    if (action.busy || mode === activeMode) return;
+    setPendingMode(mode);
+    const {
+      revision: _revision,
+      created_at: _created,
+      updated_at: _updated,
+      archived_at: _archived,
+      ...base
+    } = profile;
+    const nextProfile: Params<'agent_profiles.update'>['profile'] = {
+      ...base,
+      web_search: mode,
+    };
+    void action
+      .run(
+        'web_search',
+        () =>
+          mutate(
+            'agent_profiles.update',
+            { id: profile.id, expected_revision: profile.revision, profile: nextProfile },
+            agentT('更新联网搜索设置', 'Update web search setting'),
+          ),
+        agentT('已保存，新会话生效', 'Saved for new conversations'),
+      )
+      .then((result) => {
+        if (result) onSaved(result);
+        setPendingMode(null);
+      });
+  };
+
+  return (
+    <div className="agents-web-search-wrap">
+      <div
+        className="agents-web-search-seg"
+        role="radiogroup"
+        aria-label={agentT('联网搜索', 'Web search')}
+        data-busy={action.busy ? '1' : undefined}
+      >
+        {options.map((opt) => {
+          const checked = activeMode === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              disabled={!!action.busy}
+              className="agents-web-search-opt"
+              data-active={checked ? '1' : undefined}
+              data-mode={opt.value}
+              onClick={() => select(opt.value)}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+      {action.error ? (
+        <div className="agents-web-search-error">
+          <ErrorNote error={action.error} onRetry={() => onSaved()} />
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function AgentsView() {
@@ -627,9 +738,11 @@ function ProfileInfo({ profile, node, onChanged }: { profile: Profile; node?: No
           <dt className="agents-kv-key">{agentT('运行位置', 'Execution node')}</dt>
           <dd className="agents-kv-val" title={profile.node_id}>{nodeName}</dd>
         </div>
-        <div className="agents-kv-row">
+        <div className="agents-kv-row agents-kv-row-control">
           <dt className="agents-kv-key">{agentT('联网搜索', 'Web search')}</dt>
-          <dd className="agents-kv-val">{webSearchText(profile.web_search)}</dd>
+          <dd className="agents-kv-val">
+            <ProfileWebSearchControl profile={profile} onSaved={onChanged} />
+          </dd>
         </div>
         <div className="agents-kv-row">
           <dt className="agents-kv-key">{agentT('可执行文件', 'Executable')}</dt>
@@ -725,6 +838,7 @@ function Diagnose({ profile }: { profile: Profile }) {
       setReport({ kind, at: new Date().toISOString(), data });
     });
   const record = (report?.data ?? null) as Record<string, unknown> | null;
+  const runtime = readRuntimeDiagnostic(record?.runtime_diagnostic, profile.provider);
   return (
     <div className="stack loose">
       <div className="agents-diag-bar">
@@ -766,9 +880,10 @@ function Diagnose({ profile }: { profile: Profile }) {
               {record.tool_roundtrip_verified === false ? <Pill tone="unknown">{agentT('工具往返未验证', 'Tool round trip not verified')}</Pill> : null}
             </div>
           </div>
+          {runtime ? <RuntimeCompatibilityCard diagnostic={runtime} /> : null}
           <div className="agents-disclosures">
             {Object.entries(record)
-              .filter(([key]) => !['stale', 'model_called', 'model_verified', 'tool_roundtrip_verified'].includes(key))
+              .filter(([key]) => !['stale', 'model_called', 'model_verified', 'tool_roundtrip_verified', 'runtime_diagnostic'].includes(key))
               .map(([key, value]) => (
                 <details
                   key={key}

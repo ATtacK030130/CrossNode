@@ -96,7 +96,7 @@ export interface AgentDiscoveryCandidate {
     executable: string;
     executable_args: string[];
     environment_keys: string[];
-    web_search: 'disabled';
+    web_search: 'disabled' | 'live';
   } | null;
 }
 export interface AgentDiscoveryReport {
@@ -895,7 +895,10 @@ export async function discoverLocalAgents(
             executable: details.executable,
             executable_args: details.args,
             environment_keys: [],
-            web_search: 'disabled',
+            web_search:
+              provider === 'antigravity' || provider === 'claude' || provider === 'codex'
+                ? 'live'
+                : 'disabled',
           }
         : null,
     };

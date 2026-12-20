@@ -42,6 +42,8 @@ export interface RuntimeCompatibilityOptions {
   allowInferenceChange?: boolean;
   /** An explicit Owner route selection, distinct from inherited inference defaults. */
   allowProviderChange?: boolean;
+  /** An explicit per-conversation web_search override/clear via runtime_options. */
+  allowWebSearchChange?: boolean;
   dshEvidence?: { previous: DshResumeEvidence; current: DshResumeEvidence };
   nodes?: { previous: unknown; current: NodeConfig; allowHostKeyRotation?: boolean };
 }
@@ -262,6 +264,11 @@ function withoutInference<T>(value: T): T {
   delete copy.runtime.model_provider;
   return copy;
 }
+function withoutWebSearch<T>(value: T): T {
+  const copy = json(value) as any;
+  delete copy.runtime.web_search;
+  return copy;
+}
 function dshStructural(value: ReturnType<typeof binding>) {
   const copy = json(value);
   if (copy.runtime.native_config?.kind === 'dsh') {
@@ -361,7 +368,11 @@ export function compareRuntimeCompatibility(
         allowHostKeyRotation: options.nodes.allowHostKeyRotation,
       }))
       before.node_runtime_hash = after.node_runtime_hash;
-    const normalize = options.allowInferenceChange ? withoutInference : <T>(value: T) => value;
+    const normalize = <T>(value: T): T => {
+      let next = options.allowInferenceChange ? withoutInference(value) : value;
+      if (options.allowWebSearchChange) next = withoutWebSearch(next);
+      return next;
+    };
     const beforeBinding = normalize(before),
       afterBinding = normalize(after);
     const difference = changes(beforeBinding, afterBinding);

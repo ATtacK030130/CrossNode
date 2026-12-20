@@ -243,3 +243,50 @@ test('subagentPolicy quick patch merges cleanly without clobbering model or effo
     subagent_policy: null,
   });
 });
+
+test('webSearch quick patch merges cleanly without clobbering model/effort/subagentPolicy and resets via null', () => {
+  const base = makeConversation({
+    revision: 25,
+    runtime_options: { model: 'gemini-4-pro', reasoning_effort: 'high', subagent_policy: 'balanced' },
+  });
+  let queue: QuickEntry[] = [];
+  queue = enqueueQuickEntry(queue, { kind: 'model', patch: { webSearch: 'live' } });
+  queue = enqueueQuickEntry(queue, { kind: 'model', patch: { effort: 'medium' } });
+  assert.equal(queue.length, 1);
+  const merged = buildConversationUpdateParams(base, queue[0]!.patch);
+  assert.deepEqual(merged.runtime_options, {
+    model: 'gemini-4-pro',
+    reasoning_effort: 'medium',
+    subagent_policy: 'balanced',
+    web_search: 'live',
+  });
+
+  // Subsequent model switch preserves active web_search override.
+  const modelChanged = buildConversationUpdateParams(
+    makeConversation({
+      revision: 26,
+      runtime_options: { model: 'gemini-4-pro', reasoning_effort: 'medium', web_search: 'live' },
+    }),
+    { runtime: { model: 'gemini-4-flash', effort: null, provider: null } },
+  );
+  assert.deepEqual(modelChanged.runtime_options, {
+    model: 'gemini-4-flash',
+    model_provider: null,
+    reasoning_effort: null,
+    web_search: 'live',
+  });
+
+  // Reverting to profile default sends explicit null while retaining existing model/effort.
+  const resetParams = buildConversationUpdateParams(
+    makeConversation({
+      revision: 27,
+      runtime_options: { model: 'gemini-4-pro', reasoning_effort: 'medium', web_search: 'live' },
+    }),
+    { webSearch: null },
+  );
+  assert.deepEqual(resetParams.runtime_options, {
+    model: 'gemini-4-pro',
+    reasoning_effort: 'medium',
+    web_search: null,
+  });
+});

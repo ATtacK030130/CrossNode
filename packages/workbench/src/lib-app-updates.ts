@@ -2,6 +2,36 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 export type UpdatePhase = 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'deferred' | 'preparing' | 'installing' | 'error';
 export type UpdateBlocker = { code?: string; kind?: string; label?: string; count?: number; message?: string };
+export type UpdateCleanupStatus = 'not_needed' | 'pending' | 'removed' | 'failed';
+export type UpdateErrorStage = 'blockers' | 'backup' | 'checksum' | 'manifest' | 'publish' | 'release';
+export type UpdateRetryHint = 'retry_now' | 'free_disk_space' | 'close_other_host' | 'await_fix' | 'report';
+export type UpdateErrorDetails = {
+  stage?: UpdateErrorStage;
+  cause_code?: string;
+  checkpoint_id?: string;
+  database_kind?: 'catalogue' | 'project';
+  project_id?: string;
+  retryable?: boolean;
+  retry_hint?: UpdateRetryHint;
+  cleanup?: { status: UpdateCleanupStatus; code?: string; residual_paths?: string[]; residual_bytes?: number; cause_code?: string };
+};
+export type UpdatePreparationProgress = {
+  attempt_id: string;
+  stage: 'blockers' | 'backup' | 'checksum' | 'manifest' | 'publish' | 'cleanup';
+  db_kind?: 'catalogue' | 'project';
+  db_index?: number;
+  db_count?: number;
+  bytes_done?: number;
+  bytes_total?: number;
+  indeterminate?: boolean;
+};
+export type UpdateOrphanCheckpoint = {
+  id: string;
+  path: string;
+  bytes?: number;
+  created_at?: number | null;
+  reason: 'missing_manifest' | 'abandoned_staging' | 'unverified';
+};
 export type AppUpdateStatus = {
   phase: UpdatePhase;
   configured?: boolean;
@@ -16,11 +46,20 @@ export type AppUpdateStatus = {
   last_check_attempt_at?: number | null;
   can_restart?: boolean;
   blockers?: UpdateBlocker[];
-  error?: { code: string; message: string; blockers?: UpdateBlocker[] } | null;
+  /** A verified package is still on disk, so a failed preparation can retry install without downloading again. */
+  has_downloaded_package?: boolean;
+  cancelling?: boolean;
+  capabilities?: { cancel_prepare?: boolean; reveal_checkpoint?: boolean; list_orphans?: boolean };
+  preparation_progress?: UpdatePreparationProgress | null;
+  error?: { code: string; message: string; blockers?: UpdateBlocker[]; details?: UpdateErrorDetails } | null;
 };
 export type UpdateAction = 'check' | 'download' | 'install' | 'cancel' | 'restart';
-export type AppUpdateBridge = { status(): Promise<AppUpdateStatus>; restart?(): Promise<void> }
-  & Record<Exclude<UpdateAction, 'restart'>, () => Promise<AppUpdateStatus>>;
+export type AppUpdateBridge = {
+  status(): Promise<AppUpdateStatus>;
+  restart?(): Promise<void>;
+  revealCheckpoint?(checkpointId: string): Promise<{ ok: boolean; error?: { code: string; message: string } }>;
+  listOrphanCheckpoints?(): Promise<UpdateOrphanCheckpoint[]>;
+} & Record<Exclude<UpdateAction, 'restart'>, () => Promise<AppUpdateStatus>>;
 export type UpdateView = { status: AppUpdateStatus | null; loading: boolean; pending: UpdateAction | null; checked: boolean };
 
 const phases = new Set<UpdatePhase>(['disabled', 'idle', 'checking', 'available', 'downloading', 'ready', 'deferred', 'preparing', 'installing', 'error']);
@@ -77,6 +116,19 @@ export async function runAppUpdate(action: UpdateAction) {
   finally {
     if (view.pending === action) { view = { ...view, pending: null }; emit(); }
   }
+}
+/** Reveals a checkpoint by id only; the native side resolves the path itself. */
+export async function revealUpdateCheckpoint(checkpointId: string) {
+  const native = bridge();
+  if (!native?.revealCheckpoint) return { ok: false };
+  try { return await native.revealCheckpoint(checkpointId); } catch (error) {
+    return { ok: false, error: { code: 'REVEAL_FAILED', message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+export async function listOrphanUpdateCheckpoints(): Promise<UpdateOrphanCheckpoint[]> {
+  const native = bridge();
+  if (!native?.listOrphanCheckpoints) return [];
+  try { const value = await native.listOrphanCheckpoints(); return Array.isArray(value) ? value : []; } catch { return []; }
 }
 export function useAppUpdates() {
   useEffect(() => { void ensureAppUpdates(); }, []);

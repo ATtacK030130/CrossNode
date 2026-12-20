@@ -21,6 +21,12 @@
   animation: boot-fade-in 240ms var(--ease) both;
 }
 
+/* Taking over from the desktop splash or a previous stage: the emblem is
+   already on screen at these coordinates, so do not blink it out and back. */
+.boot-stage[data-continued='1'] {
+  animation: none;
+}
+
 .boot-stage[data-compact='1'] {
   min-height: 220px;
   padding: 32px 20px 40px;
@@ -267,19 +273,19 @@
 /* ---------- motion (quiet, single orchestrated relay pulse) ---------- */
 @media (prefers-reduced-motion: no-preference) {
   .boot-node-a {
-    animation: boot-relay-node 1.9s ease-in-out infinite;
+    animation: boot-relay-node 1.9s ease-in-out var(--boot-phase, 0s) infinite;
   }
 
   .boot-node-b {
-    animation: boot-relay-node 1.9s ease-in-out 0.95s infinite;
+    animation: boot-relay-node 1.9s ease-in-out calc(var(--boot-phase, 0s) + 0.95s) infinite;
   }
 
   .boot-baton {
-    animation: boot-relay-baton 1.9s ease-in-out infinite;
+    animation: boot-relay-baton 1.9s ease-in-out var(--boot-phase, 0s) infinite;
   }
 
   .boot-bar {
-    animation: boot-glide 1.55s cubic-bezier(0.45, 0.05, 0.25, 1) infinite;
+    animation: boot-glide 1.55s cubic-bezier(0.45, 0.05, 0.25, 1) var(--boot-glide-phase, 0s) infinite;
   }
 
   .boot-skel {

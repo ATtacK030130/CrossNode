@@ -108,6 +108,15 @@ export interface BrowserLiveFrame {
   state: BrowserLiveState;
 }
 
+/** Remote page clipboard writes bridged back to the controlling Owner viewer. */
+export interface BrowserClipboardEvent {
+  type: 'clipboard';
+  browser_id: string;
+  text: string;
+  sequence: number;
+  at: string;
+}
+
 const point = { x: z.number().finite().min(0).max(1600), y: z.number().finite().min(0).max(1200) };
 const button = z.enum(['left', 'middle', 'right']).default('left');
 export const browserOwnerActionSchema = z.discriminatedUnion('type', [
@@ -125,6 +134,8 @@ export const browserOwnerActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('key_down'), key: z.string().min(1).max(80) }).strict(),
   z.object({ type: z.literal('key_up'), key: z.string().min(1).max(80) }).strict(),
   z.object({ type: z.literal('text'), text: z.string().max(16000) }).strict(),
+  z.object({ type: z.literal('copy') }).strict(),
+  z.object({ type: z.literal('cut') }).strict(),
   z.object({ type: z.literal('release') }).strict(),
   z
     .object({ type: z.literal('history'), direction: z.enum(['back', 'forward', 'reload']) })
@@ -163,6 +174,154 @@ type CompositorFrame = { data: Buffer; mime?: BrowserLiveFrame['mime_type']; tim
 const FRAME_INTERVAL = 1000 / 20;
 const DIRECT_FRAME_INTERVAL = 1000 / 60;
 const DIRECT_FRAME_FALLBACK_MS = 120;
+const MAX_CLIPBOARD_CHARS = 256 * 1024;
+const CLIPBOARD_BINDING_NAME = '__crossnodeClipboardSync';
+const CLIPBOARD_GESTURE_WINDOW_MS = 10_000;
+const CLIPBOARD_DEDUPE_WINDOW_MS = 120;
+
+const BROWSER_CLIPBOARD_BRIDGE_SCRIPT = `(() => {
+  const FLAG = '__crossnodeClipboardBridgeInstalled';
+  if (globalThis[FLAG]) return;
+  try {
+    Object.defineProperty(globalThis, FLAG, { value: true, configurable: false });
+  } catch {
+    globalThis[FLAG] = true;
+  }
+
+  const emit = (value) => {
+    if (typeof value !== 'string' || value.length === 0) return;
+    const sync = globalThis[${JSON.stringify(CLIPBOARD_BINDING_NAME)}];
+    if (typeof sync !== 'function') return;
+    try {
+      void sync(value);
+    } catch {}
+  };
+
+  const readActiveSelection = () => {
+    try {
+      let active = document.activeElement;
+      while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+        const start = active.selectionStart;
+        const end = active.selectionEnd;
+        if (typeof start === 'number' && typeof end === 'number' && end > start) {
+          return String(active.value || '').slice(start, end);
+        }
+      }
+      const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+      const text = sel ? sel.toString() : '';
+      if (text) return text;
+    } catch {}
+    return '';
+  };
+
+  const patchClipboardMethod = (target, name, wrap) => {
+    if (!target) return false;
+    const orig = target[name];
+    if (typeof orig !== 'function') return false;
+    const wrapped = wrap(orig);
+    try {
+      Object.defineProperty(target, name, {
+        configurable: true,
+        writable: true,
+        value: wrapped,
+      });
+      return true;
+    } catch {
+      try {
+        target[name] = wrapped;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  const wrapWriteText = (orig) => function writeText(text) {
+    const value = text == null ? '' : String(text);
+    if (value.length > 0) emit(value);
+    return Promise.resolve()
+      .then(() => orig.call(this, value))
+      .catch(() => undefined);
+  };
+
+  const wrapWrite = (orig) => function write(items) {
+    const list = Array.isArray(items) ? items : items ? Array.from(items) : [];
+    const reads = [];
+    for (const item of list) {
+      if (
+        item &&
+        typeof item.getType === 'function' &&
+        Array.isArray(item.types) &&
+        item.types.includes('text/plain')
+      ) {
+        reads.push(
+          Promise.resolve(item.getType('text/plain'))
+            .then((blob) => (blob && typeof blob.text === 'function' ? blob.text() : ''))
+            .catch(() => ''),
+        );
+      }
+    }
+    const synced = reads.length
+      ? Promise.all(reads).then((parts) => {
+          const joined = parts.filter(Boolean).join('\\n');
+          if (joined) emit(joined);
+          return Boolean(joined);
+        })
+      : Promise.resolve(false);
+    return Promise.resolve()
+      .then(() => orig.call(this, items))
+      .catch(async (error) => {
+        if (await synced) return undefined;
+        throw error;
+      });
+  };
+
+  const clipboardProto = typeof globalThis.Clipboard === 'function' ? globalThis.Clipboard.prototype : null;
+  const clipboardObj = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+  if (!patchClipboardMethod(clipboardProto, 'writeText', wrapWriteText)) {
+    patchClipboardMethod(clipboardObj, 'writeText', wrapWriteText);
+  }
+  if (!patchClipboardMethod(clipboardProto, 'write', wrapWrite)) {
+    patchClipboardMethod(clipboardObj, 'write', wrapWrite);
+  }
+
+  const onClipboardEvent = (event) => {
+    let explicitText = null;
+    const selectedAtStart = readActiveSelection();
+    const dt = event.clipboardData;
+    if (dt && typeof dt.setData === 'function') {
+      const origSetData = dt.setData.bind(dt);
+      try {
+        Object.defineProperty(dt, 'setData', {
+          configurable: true,
+          value(type, data) {
+            const lower = String(type || '').toLowerCase();
+            if (lower === 'text/plain' || lower === 'text') {
+              explicitText = data == null ? '' : String(data);
+            }
+            return origSetData(type, data);
+          },
+        });
+      } catch {}
+    }
+    const finish = () => {
+      if (explicitText !== null) {
+        if (explicitText.length > 0) emit(explicitText);
+        return;
+      }
+      const selected = selectedAtStart || readActiveSelection();
+      if (selected.length > 0) emit(selected);
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(finish);
+    else Promise.resolve().then(finish);
+  };
+
+  window.addEventListener('copy', onClipboardEvent, true);
+  window.addEventListener('cut', onClipboardEvent, true);
+})()`;
 // Cold Edge composition can take ~500ms. Do not race it with a screenshot
 // that temporarily changes DPR; still cover pages that never emit a paint.
 const PREVIEW_FIRST_PAINT_FALLBACK_MS = 1000;
@@ -261,6 +420,11 @@ export class BrowserLive {
     inTopDocument: boolean;
   } | null = null;
   private stateListeners = new Set<(state: BrowserLiveState) => void>();
+  private clipboardListeners = new Set<(event: BrowserClipboardEvent) => void>();
+  private clipboardBridgePromise?: Promise<void>;
+  private clipboardSequence = 0;
+  private lastClipboardText = '';
+  private lastClipboardAt = 0;
   private closed = false;
   private closePromise?: Promise<void>;
   private tail: Promise<void> = Promise.resolve();
@@ -415,6 +579,116 @@ export class BrowserLive {
     };
   }
 
+  subscribeClipboard(listener: (event: BrowserClipboardEvent) => void): () => void {
+    this.requireOpen();
+    this.clipboardListeners.add(listener);
+    if (!this.native && this.isRealPage()) {
+      void this.ensureClipboardBridge().catch(() => {});
+    }
+    return () => {
+      this.clipboardListeners.delete(listener);
+    };
+  }
+
+  private handleRemoteClipboard(payload: unknown): void {
+    if (this.closed || this.native || !this.clipboardListeners.size) return;
+    if (typeof payload !== 'string' || payload.length === 0) return;
+    const now = Date.now();
+    const ownerActive = this.ownerId !== null && now < this.ownerExpires;
+    const recentGesture = now - this.lastUserGestureAt < CLIPBOARD_GESTURE_WINDOW_MS;
+    if (!ownerActive && !recentGesture) return;
+    const text = payload.length > MAX_CLIPBOARD_CHARS ? payload.slice(0, MAX_CLIPBOARD_CHARS) : payload;
+    if (text === this.lastClipboardText && now - this.lastClipboardAt < CLIPBOARD_DEDUPE_WINDOW_MS) {
+      return;
+    }
+    this.lastClipboardText = text;
+    this.lastClipboardAt = now;
+    const event: BrowserClipboardEvent = {
+      type: 'clipboard',
+      browser_id: this.browserId,
+      text,
+      sequence: ++this.clipboardSequence,
+      at: new Date(now).toISOString(),
+    };
+    for (const listener of this.clipboardListeners) {
+      try {
+        listener(event);
+      } catch {
+        /* viewer cleanup handles broken streams */
+      }
+    }
+  }
+
+  private ensureClipboardBridge(): Promise<void> {
+    if (this.closed || this.native || !this.isRealPage()) return Promise.resolve();
+    const page = this.page as Page & {
+      exposeBinding?: Page['exposeBinding'];
+      addInitScript?: Page['addInitScript'];
+      frames?: Page['frames'];
+      context?: Page['context'];
+    };
+    if (typeof page.exposeBinding !== 'function' || typeof page.addInitScript !== 'function') {
+      return Promise.resolve();
+    }
+    if (!this.clipboardBridgePromise) {
+      this.clipboardBridgePromise = (async () => {
+        try {
+          await page.exposeBinding(CLIPBOARD_BINDING_NAME, (_source, payload: unknown) => {
+            this.handleRemoteClipboard(payload);
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!/already registered/i.test(msg)) throw error;
+        }
+        await page.addInitScript(BROWSER_CLIPBOARD_BRIDGE_SCRIPT);
+        const context = typeof page.context === 'function' ? page.context() : null;
+        if (context && typeof context.grantPermissions === 'function') {
+          await context.grantPermissions(['clipboard-write']).catch(() => {});
+        }
+        const frames = typeof page.frames === 'function' ? page.frames() : [];
+        await Promise.allSettled(
+          frames.map((frame) => frame.evaluate(BROWSER_CLIPBOARD_BRIDGE_SCRIPT).catch(() => {})),
+        );
+      })().catch((error) => {
+        this.clipboardBridgePromise = undefined;
+        throw error;
+      });
+    }
+    return this.clipboardBridgePromise;
+  }
+
+  private async readFocusedSelection(): Promise<string> {
+    const frames = typeof this.page.frames === 'function' ? this.page.frames() : [];
+    const readExpr = `(() => {
+      try {
+        let active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+          active = active.shadowRoot.activeElement;
+        }
+        if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+          const start = active.selectionStart;
+          const end = active.selectionEnd;
+          if (typeof start === 'number' && typeof end === 'number' && end > start) {
+            return String(active.value || '').slice(start, end);
+          }
+        }
+        const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+        return sel ? sel.toString() : '';
+      } catch {
+        return '';
+      }
+    })()`;
+    for (const frame of frames) {
+      try {
+        const text = await frame.evaluate(readExpr);
+        if (typeof text === 'string' && text.length > 0) return text;
+      } catch {
+        /* detached or cross-origin restricted frame */
+      }
+    }
+    return '';
+  }
+
   setPopupNotice(notice: BrowserPopupNotice | null) {
     if (this.closed) return;
     this.popupNotice = notice;
@@ -506,6 +780,9 @@ export class BrowserLive {
         });
         if (this.recentWindowOpen.length > 8) this.recentWindowOpen.shift();
       });
+      if (!this.native) {
+        await this.ensureClipboardBridge().catch(() => {});
+      }
     } catch {
       this.streamObserverAttached = false;
     }
@@ -1560,8 +1837,20 @@ export class BrowserLive {
     if (input.type === 'down') {
       this.lastUserGestureAt = Date.now();
       if (input.button === 'middle') this.lastMiddleClickAt = Date.now();
-    } else if (input.type === 'key_down') {
+    } else if (
+      input.type === 'up' ||
+      input.type === 'key_down' ||
+      input.type === 'copy' ||
+      input.type === 'cut'
+    ) {
       this.lastUserGestureAt = Date.now();
+    }
+    if (
+      !this.native &&
+      this.isRealPage() &&
+      (input.type === 'down' || input.type === 'copy' || input.type === 'cut')
+    ) {
+      await this.ensureClipboardBridge().catch(() => {});
     }
     const isNavigation = input.type === 'navigate' || input.type === 'history';
     let navId = 0;
@@ -1644,6 +1933,42 @@ export class BrowserLive {
         case 'text':
           await this.page.keyboard.insertText(input.text);
           break;
+        case 'copy':
+        case 'cut': {
+          const command = input.type;
+          const seqBefore = this.clipboardSequence;
+          if (this.isRealPage()) {
+            await this.ensureClipboardBridge().catch(() => {});
+            const cdp = await this.connection();
+            const key = command === 'cut' ? 'x' : 'c';
+            const code = command === 'cut' ? 'KeyX' : 'KeyC';
+            const vk = command === 'cut' ? 88 : 67;
+            await cdp.send('Input.dispatchKeyEvent', {
+              type: 'rawKeyDown',
+              modifiers: 2,
+              windowsVirtualKeyCode: vk,
+              nativeVirtualKeyCode: vk,
+              key,
+              code,
+              commands: [command],
+            });
+            await cdp.send('Input.dispatchKeyEvent', {
+              type: 'keyUp',
+              modifiers: 2,
+              windowsVirtualKeyCode: vk,
+              nativeVirtualKeyCode: vk,
+              key,
+              code,
+            });
+            if (this.clipboardSequence === seqBefore && command === 'copy') {
+              const fallback = await this.readFocusedSelection().catch(() => '');
+              if (fallback) this.handleRemoteClipboard(fallback);
+            }
+          } else {
+            await this.page.keyboard.press(command === 'cut' ? 'Control+x' : 'Control+c');
+          }
+          break;
+        }
         case 'release':
           await this.releaseHeld();
           break;
@@ -2315,6 +2640,7 @@ export class BrowserLive {
       this.pickerStrategy = undefined;
     }
     this.stateListeners.clear();
+    this.clipboardListeners.clear();
     for (const viewer of this.viewers) {
       viewer.active = false;
       viewer.pending = undefined;

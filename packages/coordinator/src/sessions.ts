@@ -42,6 +42,7 @@ import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../cont
 import { sessionTimeoutSchema } from '../../agent-host/src/session-time-limit.ts';
 import { agentProviderSchema } from '../../agent-host/src/profile.ts';
 import { agentProfileSchema } from '../../agent-host/src/profile.ts';
+import { parseRuntimeDiagnostic, type RuntimeDiagnostic } from '../../agent-host/src/runtime-diagnostic.ts';
 import {
   inferenceOptionsSchema,
   InferenceOptionsStore,
@@ -347,6 +348,7 @@ interface Live {
   stop_reason: string | null;
   resumeInferenceChange?: boolean;
   resumeProviderChange?: boolean;
+  resumeWebSearchChange?: boolean;
   durableCompactDisconnected?: boolean;
   lastHostActivityCheckAt?: number;
 }
@@ -1206,21 +1208,32 @@ export class Sessions {
     return 'error' in normalized?normalized.error:undefined;
   }
 
-  private savedRuntimeFailureReason(sessionId: string, provider: SessionInput['provider']): {code:string;message:string} | undefined {
+  private savedRuntimeFailureReason(
+    sessionId: string,
+    provider: SessionInput['provider'],
+  ): { code: string; message: string; phase?: string; underlying_code?: string; diagnostic?: RuntimeDiagnostic } | undefined {
     const saved = this.db.prepare(`SELECT payload_json FROM session_events WHERE session_id=?
       AND json_extract(payload_json,'$.native.type')='crossnode.error' ORDER BY seq DESC LIMIT 1`).get(sessionId);
     const native = saved ? JSON.parse(String(saved.payload_json)).native : null;
     if (!native || typeof native !== 'object') return;
     if (native.diagnostic_version === 1 && ['PERSISTENT_RUNTIME_FAILED', 'DSH_SESSION_FAILED', 'CODEX_SESSION_FAILED'].includes(String(native.code))) {
+      const parsedDiag = parseRuntimeDiagnostic(native.diagnostic);
       const diagnostic = runtimeFailure(
         { code: native.underlying_code, reason: native.reason, stage: native.fork_stage,
           sdk_method: native.sdk_method, rpc_code: native.rpc_code,
           exit_code: native.exit_code, exit_signal: native.exit_signal,
-          prompt_receipt_confirmed: native.prompt_receipt_confirmed },
+          prompt_receipt_confirmed: native.prompt_receipt_confirmed,
+          ...(parsedDiag ? { diagnostic: parsedDiag } : {}) },
         { code: native.code as 'PERSISTENT_RUNTIME_FAILED' | 'DSH_SESSION_FAILED' | 'CODEX_SESSION_FAILED',
           provider, phase: runtimeFailurePhase('preparing_agent', { method: 'crossnode/runtimeProgress', params: { phase: native.phase } }) },
       );
-      return { code: diagnostic.underlying_code ?? diagnostic.code, message: diagnostic.message };
+      return {
+        code: diagnostic.underlying_code ?? diagnostic.code,
+        message: diagnostic.message,
+        phase: diagnostic.phase,
+        ...(diagnostic.underlying_code ? { underlying_code: diagnostic.underlying_code } : {}),
+        ...(diagnostic.diagnostic ? { diagnostic: diagnostic.diagnostic } : {}),
+      };
     }
     if (['RUNTIME_COMMAND_UNREADABLE', 'INVALID_RUNTIME_COMMAND'].includes(String(native.code))) {
       return {
@@ -1357,7 +1370,25 @@ export class Sessions {
              (row.native_session_id&&row.native_session_id!==event.native_session_id))fail('NATIVE_SESSION_MISMATCH','Durable runtime returned another native context.');
           this.db.prepare('UPDATE agent_sessions SET native_session_id=? WHERE id=?').run(event.native_session_id,record.session_id);
         }
-        this.event(record.session_id,event.kind,sanitizeToolEvent({...event,native}));
+        let persistedNative: Record<string, unknown> = native;
+        if (
+          native.type === 'crossnode.error' &&
+          native.diagnostic_version === 1 &&
+          ['PERSISTENT_RUNTIME_FAILED', 'DSH_SESSION_FAILED', 'CODEX_SESSION_FAILED'].includes(String(native.code))
+        ) {
+          const parsedDiag = parseRuntimeDiagnostic(native.diagnostic);
+          persistedNative = runtimeFailure(
+            { code: native.underlying_code, reason: native.reason, stage: native.fork_stage,
+              sdk_method: native.sdk_method, rpc_code: native.rpc_code,
+              exit_code: native.exit_code, exit_signal: native.exit_signal,
+              prompt_receipt_confirmed: native.prompt_receipt_confirmed,
+              ...(parsedDiag ? { diagnostic: parsedDiag } : {}) },
+            { code: native.code as 'PERSISTENT_RUNTIME_FAILED' | 'DSH_SESSION_FAILED' | 'CODEX_SESSION_FAILED',
+              provider: String(row.provider) as SessionInput['provider'],
+              phase: runtimeFailurePhase('preparing_agent', { method: 'crossnode/runtimeProgress', params: { phase: native.phase } }) },
+          );
+        }
+        this.event(record.session_id,event.kind,sanitizeToolEvent({...event,native:persistedNative}));
         const hint=nativeSessionActivity(String(row.provider),event.kind,native);
         if(hint){
           nextActivity=advanceNativeActivity(this.restoredDurableActivity(record.session_id),hint,native.method);
@@ -2510,6 +2541,7 @@ export class Sessions {
     let agentProfile: AgentRuntimeSnapshot | undefined;
     let inferenceOverride: InferenceOptions | undefined;
     let resumeProviderChange = false;
+    let resumeWebSearchChange = false;
     let args: SessionInput;
     if ('agent_profile_id' in requested) {
       if (!this.profiles)
@@ -2535,6 +2567,8 @@ export class Sessions {
       const options =
         runtime_options ?? (inherited?.revision ? inherited.options : previousOverride);
       inferenceOverride = options;
+      resumeWebSearchChange =
+        options?.web_search !== undefined || previousOverride?.web_search !== undefined;
       const { revision, created_at, updated_at, archived_at, ...base } = profile;
       const effective = agentProfileSchema.parse({
         ...base,
@@ -2547,6 +2581,9 @@ export class Sessions {
           : { model_provider: options.model_provider ?? undefined }),
         ...(options?.subagent_policy !== undefined
           ? { subagent_policy: options.subagent_policy ?? undefined }
+          : {}),
+        ...(options?.web_search !== undefined
+          ? { web_search: options.web_search ?? base.web_search }
           : {}),
       });
       agentProfile = previewAgentProfile(
@@ -2808,6 +2845,7 @@ export class Sessions {
       const compatibility = compareRuntimeCompatibility(previousProfile, agentProfile, {
         allowInferenceChange: 'agent_profile_id' in requested && inferenceOverride !== undefined,
         allowProviderChange: resumeProviderChange,
+        allowWebSearchChange: resumeWebSearchChange,
         nodes: resumeNode,
       });
       const allowExecutableUpdate =
@@ -2987,6 +3025,7 @@ export class Sessions {
       stop_reason: null,
       resumeInferenceChange: 'agent_profile_id' in requested && inferenceOverride !== undefined,
       resumeProviderChange,
+      resumeWebSearchChange,
     };
     this.live.set(args.id, state);
     const submission = this.sendAdmission.get(args.id);
@@ -3360,6 +3399,7 @@ export class Sessions {
       const result = compareRuntimeCompatibility(previous, current, {
         allowInferenceChange: state.resumeInferenceChange,
         allowProviderChange: state.resumeProviderChange,
+        allowWebSearchChange: state.resumeWebSearchChange,
         dshEvidence: { previous: evidence.previous, current: evidence.current },
         // Recheck the confirmed revision chain now, not the pre-read decision.
         nodes: this.resumeNodeBinding(args, this.get(parentId!).node_snapshot, previous.node_runtime_hash),
@@ -3424,12 +3464,11 @@ export class Sessions {
       runnerError = false;
     let modelStarted: boolean | undefined;
     let commandError:
-      { code: string; message: string; phase: string; underlying_code?: string; subcode?: string; usage_limit?: unknown } | undefined;
+      { code: string; message: string; phase: string; underlying_code?: string; subcode?: string; usage_limit?: unknown; diagnostic?: RuntimeDiagnostic } | undefined;
     let runtimeCleanupUnconfirmed = false;
     let transportDiagnostic: ReturnType<typeof readRuntimeTransportDiagnostic>;
     let activeWorkspaceRoot: string | undefined;
-    let buffer = '',
-      stderr = '';
+    let buffer = '';
     const decoder = new StringDecoder('utf8');
     const outputImages = new SessionImageOutputs({
       host,
@@ -3524,7 +3563,7 @@ export class Sessions {
     const consumeChunk = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
       activity();
       if (stream === 'stderr') {
-        stderr = (stderr + chunk.toString('utf8')).slice(0, 65536);
+        // Raw CLI stderr may contain credentials or prompt fragments; never persist or project it verbatim.
         return;
       }
       buffer += decoder.write(chunk);
@@ -3675,6 +3714,7 @@ export class Sessions {
           native.code === 'RUNTIME_TERMINATION_UNCONFIRMED'
         )
           runtimeCleanupUnconfirmed = true;
+        let persistedNative: Record<string, unknown> = native;
         if (native.type === 'crossnode.error') {
           runnerError = true;
           if (
@@ -3683,11 +3723,13 @@ export class Sessions {
               String(native.code),
             )
           ) {
+            const parsedDiag = parseRuntimeDiagnostic(native.diagnostic);
             const diagnostic = runtimeFailure(
               { code: native.underlying_code, reason: native.reason, stage: native.fork_stage,
                 sdk_method: native.sdk_method, rpc_code: native.rpc_code,
                 exit_code: native.exit_code, exit_signal: native.exit_signal,
-                prompt_receipt_confirmed: native.prompt_receipt_confirmed },
+                prompt_receipt_confirmed: native.prompt_receipt_confirmed,
+                ...(parsedDiag ? { diagnostic: parsedDiag } : {}) },
               {
                 code: native.code as
                   'PERSISTENT_RUNTIME_FAILED' | 'DSH_SESSION_FAILED' | 'CODEX_SESSION_FAILED',
@@ -3698,6 +3740,7 @@ export class Sessions {
                 }),
               },
             );
+            persistedNative = diagnostic;
             commandError = {
               code: diagnostic.underlying_code ?? diagnostic.code,
               message: diagnostic.message,
@@ -3705,6 +3748,7 @@ export class Sessions {
               ...(diagnostic.underlying_code
                 ? { underlying_code: diagnostic.underlying_code }
                 : {}),
+              ...(diagnostic.diagnostic ? { diagnostic: diagnostic.diagnostic } : {}),
             };
           }
           if (
@@ -3738,7 +3782,7 @@ export class Sessions {
             };
           if (native.code === 'SESSION_TIMEOUT') state.stop_reason ??= 'timeout';
         }
-        this.event(args.id, event.kind, sanitizeToolEvent({ ...event, native }));
+        this.event(args.id, event.kind, sanitizeToolEvent({ ...event, native: persistedNative }));
       }
       if (Buffer.byteLength(buffer) > 2 * 1024 * 1024) {
         runnerError = true;
@@ -4394,7 +4438,6 @@ export class Sessions {
           ...(modelStarted === false ? { model_started: false } : {}),
           stop_reason: state.stop_reason,
           final_event: final,
-          stderr,
           model_completion_is_test_evidence: false,
           project_operations: host.store.db
             .prepare('SELECT id,status,tool FROM operations WHERE grant_id=? ORDER BY created_at')

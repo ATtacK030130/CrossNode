@@ -34,6 +34,7 @@ import { ambiguousNames, conciseStep, objectText, type StepObject } from './lib-
 import { copyText, useReplyActions } from './ui-file-refs.tsx';
 import { menuAnchor, selectionAt, useContextMenuState, type ContextMenuItem } from './ui-context-menu.tsx';
 import { toast } from './lib-store.ts';
+import { RuntimeDiagnosticDetail } from './ui-runtime-diagnostic.tsx';
 
 const MENU_FILES = 8;
 const fileBase = (path: string) => path.split(/[\\/]/).pop() || path;
@@ -889,6 +890,7 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
   const description = step.kind === 'command' && step.input && typeof step.input === 'object'
     ? String((step.input as { description?: unknown }).description ?? '').trim() : '';
   const hasDetail =
+    !!step.diagnostic ||
     !!step.failure ||
     !!step.output ||
     (step.kind === "thinking" && !!step.detail) ||
@@ -1050,7 +1052,8 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
       ) : null}
       {open ? (
         <div className="step-detail">
-          {step.failure ? <p className="step-note">{step.failure.label} · {step.failure.reason}</p> : null}
+          {step.diagnostic ? <RuntimeDiagnosticDetail diagnostic={step.diagnostic} />
+            : step.failure ? <p className="step-note">{step.failure.label} · {step.failure.reason}</p> : null}
           {step.kind === "thinking" || step.kind === "declined" ? (
             <p className="step-note">{step.detail}</p>
           ) : null}

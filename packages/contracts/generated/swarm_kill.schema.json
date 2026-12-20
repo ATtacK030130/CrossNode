@@ -10,6 +10,15 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
     },
+    "target_names": {
+      "minItems": 1,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      }
+    },
     "worktree_action": {
       "default": "require_landed",
       "type": "string",
@@ -18,11 +27,15 @@
         "keep_branch",
         "force_discard"
       ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
     }
   },
   "required": [
     "idempotency_key",
-    "target_name",
     "worktree_action"
   ],
   "additionalProperties": false

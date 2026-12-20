@@ -841,6 +841,7 @@ export class Backend {
       ...(inference.reasoning_effort === undefined ? {} : { reasoning_effort: inference.reasoning_effort ?? undefined }),
       ...(inference.model_provider === undefined ? {} : { model_provider: inference.model_provider ?? undefined }),
       ...(inference.subagent_policy === undefined ? {} : { subagent_policy: inference.subagent_policy ?? undefined }),
+      ...(inference.web_search === undefined ? {} : { web_search: inference.web_search ?? base.web_search }),
     });
     const snapshot = previewAgentProfile({ ...effective, revision, created_at, updated_at, archived_at }, this.nodes);
     const selection = {conversationId:conversation.id};

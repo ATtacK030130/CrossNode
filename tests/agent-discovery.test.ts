@@ -70,9 +70,11 @@ test('Local Agent discovery finds native files and npm shims without executing o
   const native = report.candidates.find((c) => c.provider === 'claude')!;
   assert.equal(native.supported, true);
   assert.equal(native.confidence, 'filename');
+  assert.equal(native.profile_draft?.web_search, 'live');
   const codex = report.candidates.find((c) => c.provider === 'codex')!;
   assert.equal(codex.confidence, 'package_metadata');
   assert.equal(codex.adoptable, true);
+  assert.equal(codex.profile_draft?.web_search, 'live');
   assert.equal(codex.executable, await fs.realpath(f.node));
   assert.deepEqual(codex.executable_args, [await fs.realpath(entry)]);
   assert.equal(

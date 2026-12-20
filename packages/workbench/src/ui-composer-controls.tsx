@@ -137,6 +137,8 @@ export function ModelMenu({
   effort,
   subagentPolicy,
   onChangeSubagentPolicy,
+  webSearch,
+  onChangeWebSearch,
   claudeModes,
   claudeNativeControls: nativeControls,
   onChangeClaudeModes,
@@ -154,6 +156,8 @@ export function ModelMenu({
   effort: string | null;
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
   onChangeSubagentPolicy?: (policy: 'off' | 'balanced' | 'aggressive' | null) => void;
+  webSearch?: 'disabled' | 'cached' | 'live' | null;
+  onChangeWebSearch?: (mode: 'disabled' | 'cached' | 'live' | null) => void;
   claudeModes?: ClaudeModeCapabilities;
   /** The conversation's saved native controls (Claude modes, or Codex Fast mode). */
   claudeNativeControls?: NativeControls;
@@ -233,6 +237,7 @@ export function ModelMenu({
   const isCodex = profile.provider === 'codex';
   const isAntigravity = profile.provider === 'antigravity';
   const showSubagentPolicy = Boolean(onChangeSubagentPolicy);
+  const showWebSearch = Boolean(onChangeWebSearch);
   const codexFast =
     profile.provider === 'codex' && codexModes?.fast_mode.supported === true && !!onChangeCodexModes;
   // The member's own choice: its provider's effort panel, or the plain slider.
@@ -249,6 +254,26 @@ export function ModelMenu({
       : mode === 'aggressive'
         ? tr('优先并行', 'Prefer parallel')
         : tr('平衡', 'Balanced');
+  const profileWebSearch: 'disabled' | 'cached' | 'live' =
+    profile.web_search === 'live'
+      ? 'live'
+      : profile.web_search === 'cached' && isCodex
+        ? 'cached'
+        : 'disabled';
+  const effectiveWebSearch: 'disabled' | 'cached' | 'live' =
+    webSearch === 'live'
+      ? 'live'
+      : webSearch === 'cached' && isCodex
+        ? 'cached'
+        : webSearch === 'disabled'
+          ? 'disabled'
+          : profileWebSearch;
+  const webSearchShort = (mode: 'disabled' | 'cached' | 'live') =>
+    mode === 'live'
+      ? tr('实时', 'Live')
+      : mode === 'cached'
+        ? tr('缓存', 'Cached')
+        : tr('关闭', 'Off');
   const codexChoice = codexFastChoice(current, nativeControls, catalog?.current_fast_mode);
   const fastOn = codexFast ? codexChoice.selected : isClaude && nativeControls?.fast_mode === true;
   const ultracodeOn = isClaude && nativeControls?.ultracode === true;
@@ -281,6 +306,9 @@ export function ModelMenu({
     ...(showSubagentPolicy
       ? [tr("子任务策略：", "Subagents: ") + subagentPolicyShort(effectiveSubagentPolicy)]
       : []),
+    ...(showWebSearch
+      ? [tr("联网搜索：", "Web search: ") + webSearchShort(effectiveWebSearch)]
+      : []),
     ...(activeStyle ? [tr("输出风格：", "Style: ") + activeStyle] : []),
     ...(activeAdvisor
       ? [
@@ -296,6 +324,7 @@ export function ModelMenu({
     <span className="model-trigger-inline">
       <span className="model-trigger-name">{modelText}</span>
       {showSubagentPolicy ? <SubagentPolicyMark mode={effectiveSubagentPolicy} /> : null}
+      {showWebSearch ? <WebSearchMark mode={effectiveWebSearch} /> : null}
       {activeStyle ? <span className="model-trigger-tag">{activeStyle}</span> : null}
       {activeAdvisor ? (
         <span className="model-trigger-tag">
@@ -550,6 +579,94 @@ export function ModelMenu({
           },
         ]
       : []),
+    ...(onChangeWebSearch
+      ? [
+          {
+            id: 'submenu:web_search',
+            label: tr('联网搜索', 'Web search'),
+            value: (
+              <span className="menu-value-inline">
+                <WebSearchMark mode={effectiveWebSearch} size={13} />
+                {webSearch || effectiveWebSearch !== 'disabled' ? (
+                  <span className="menu-value-accent">
+                    {webSearchShort(effectiveWebSearch)}
+                  </span>
+                ) : (
+                  tr('关闭', 'Off')
+                )}
+              </span>
+            ),
+            submenu: {
+              caption: isAntigravity
+                ? tr(
+                    '下一轮立即热切换生效，不重启常驻进程且不破坏前文缓存。',
+                    'Applies live on the next turn without restarting the runtime or busting prefix cache.',
+                  )
+                : tr(
+                    '切换联网搜索时会重建常驻进程以应用新工具策略，并自动续接当前对话。',
+                    'Changing web search restarts the resident process to apply the updated tool policy and automatically resumes this conversation.',
+                  ),
+              items: [
+                {
+                  id: 'web_search:follow',
+                  label: tr(
+                    '跟随档案默认（{0}）',
+                    'Profile default ({0})',
+                    { 0: webSearchShort(profileWebSearch) },
+                  ),
+                  checked: !webSearch,
+                  onSelect: () => onChangeWebSearch(null),
+                },
+                {
+                  id: 'web_search:disabled',
+                  label: tr('关闭', 'Off'),
+                  description: tr(
+                    '禁用原生联网搜索工具（会话浏览器仍独立可控）',
+                    'Disable native web search tool (task browser remains controlled separately)',
+                  ),
+                  checked: webSearch === 'disabled',
+                  onSelect: () => onChangeWebSearch('disabled'),
+                },
+                ...(isCodex
+                  ? [
+                      {
+                        id: 'web_search:cached',
+                        label: tr('缓存优先', 'Cached'),
+                        description: tr(
+                          '使用 Codex 缓存搜索索引',
+                          'Use Codex cached web search index',
+                        ),
+                        checked: webSearch === 'cached',
+                        onSelect: () => onChangeWebSearch('cached'),
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'web_search:live',
+                  label: tr('实时联网', 'Live'),
+                  description: isAntigravity
+                    ? tr(
+                        '放行原生 search_web 工具进行实时联网搜索',
+                        'Allow native search_web tool for live web search',
+                      )
+                    : isClaude
+                      ? tr(
+                          '放行原生 WebSearch 与 WebFetch 工具',
+                          'Allow native WebSearch and WebFetch tools',
+                        )
+                      : tr(
+                          '启用 Codex 实时联网搜索',
+                          'Enable live web search in Codex',
+                        ),
+                  checked: webSearch === 'live',
+                  onSelect: () => onChangeWebSearch('live'),
+                },
+              ],
+            },
+            onSelect: () => {},
+          },
+        ]
+      : []),
     ...(isClaude && claudeModes && onChangeClaudeModes
       ? [
           {
@@ -742,6 +859,48 @@ function SubagentPolicyMark({
           <circle cx="13.2" cy="8" r="1.35" fill="currentColor" />
         </>
       )}
+    </svg>
+  );
+}
+
+/**
+ * Fixed-slot globe mark for per-conversation native web search.
+ * Keeps the exact same box across disabled / cached / live so toggling
+ * never changes the model trigger width or nudges neighbouring toolbar controls.
+ */
+function WebSearchMark({
+  mode,
+  size = 14,
+}: {
+  mode: 'disabled' | 'cached' | 'live';
+  size?: number;
+}) {
+  return (
+    <svg
+      className="model-trigger-web-search"
+      data-web-search={mode}
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.6" stroke="currentColor" strokeWidth="1.45" />
+      <path
+        d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {mode === 'disabled' ? (
+        <path
+          d="M3 13 13 3"
+          stroke="currentColor"
+          strokeWidth="1.55"
+          strokeLinecap="round"
+        />
+      ) : null}
     </svg>
   );
 }

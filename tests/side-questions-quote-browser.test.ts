@@ -27,9 +27,9 @@ test('Text selection popover supports inline Quote and Side Question right-panel
         const settings = { work_mode: 'default', authorization: { modes: ['read', 'edit', 'execute'], command_profiles: [], browser_ids: [], visual_origins: [], artifact_ids: [], approval_tools: [], ttl_seconds: 3600 }, disabled_extension_ids: [], timeout_ms: null, auto_renew_grant: true, idle_warning_ms: 900000 };
         const longReply = '正在从你本机运行中的 Antigravity 2.0 读取主对话与代码上下文，并验证长文本引用在输入框内的单行省略截断与点击展开完整内容处理逻辑。\\n第二行说明：旁路提问会开启独立只读会话，不计入主对话上下文。';
 
-        const makeTurn = (id, conversationId, text, reply, provider) => ({
+        const makeTurn = (id, conversationId, text, reply, provider, attachments = []) => ({
           id, session_id: id, conversation_id: conversationId, text, assistant_text: reply,
-          attachments: [], input_anchors: [], status: 'succeeded', created_at: time, updated_at: time, kind: 'message',
+          attachments, input_anchors: [], status: 'succeeded', created_at: time, updated_at: time, kind: 'message',
           context_reset: false, error: null, output_truncated: false,
           changes_summary: { files: [], additions: 0, deletions: 0 },
           timing: { accepted_at: time, started_at: time, finished_at: time, response_completed_at: time, cleanup_pending: false, elapsed_ms: 420 },
@@ -40,6 +40,8 @@ test('Text selection popover supports inline Quote and Side Question right-panel
         window.recordedRpcs = [];
         const sideQuestions = [];
         const sideMessages = new Map();
+        const uploadedArtifacts = new Map();
+        let artifactSeq = 0;
         const mainTurns = [makeTurn('turn-1', 'chat-agc', '请说明当前机制', longReply, 'antigravity')];
 
         const providerMeta = {
@@ -71,10 +73,26 @@ test('Text selection popover supports inline Quote and Side Question right-panel
           if (String(url).includes('/session-events?')) {
             return new Response(new ReadableStream({ start() {} }), { headers: { 'Content-Type': 'text/event-stream' } });
           }
+          if (String(url).includes('/api/v1/attachments/')) {
+            const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+            return new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+          }
           const req = JSON.parse(init.body);
           window.recordedRpcs.push({ method: req.method, params: req.params });
           let data = [];
-          if (req.method === 'conversations.get') {
+          if (req.method === 'artifacts.import_file') {
+            const artifact_id = 'art-' + (++artifactSeq);
+            const record = {
+              id: artifact_id,
+              artifact_id,
+              name: req.params.name,
+              mime_type: req.params.mime_type,
+              kind: String(req.params.mime_type || '').startsWith('image/') ? 'image' : 'file',
+              bytes: Math.ceil((req.params.data_base64 || '').length * 0.75),
+            };
+            uploadedArtifacts.set(artifact_id, record);
+            data = record;
+          } else if (req.method === 'conversations.get') {
             const p = chatProviderById(req.params.conversation_id);
             data = makeChat(p, req.params.conversation_id);
           } else if (req.method === 'conversations.messages') {
@@ -105,12 +123,14 @@ test('Text selection popover supports inline Quote and Side Question right-panel
             data = item;
           } else if (req.method === 'conversations.side_questions.send') {
             const item = sideQuestions.find((sq) => sq.id === req.params.side_question_id);
-            item.title = req.params.text.slice(0, 30);
+            const resolvedAttachments = (req.params.attachments ?? []).map((entry) => uploadedArtifacts.get(entry.artifact_id) ?? { artifact_id: entry.artifact_id, name: 'attachment', kind: 'file', mime_type: 'application/octet-stream', bytes: 1 });
+            const titleSource = (req.params.text || '').trim() || resolvedAttachments[0]?.name || '旁路提问';
+            item.title = titleSource.slice(0, 30);
             item.title_is_default = false;
             item.status = 'idle';
             item.turn_count += 1;
             item.last_session_id = req.params.id;
-            const turn = makeTurn(req.params.id, item.sidecar_conversation_id, req.params.text, '这是独立旁路回复，不计入主上下文。', item.provider);
+            const turn = makeTurn(req.params.id, item.sidecar_conversation_id, req.params.text ?? '', '这是独立旁路回复，不计入主上下文。', item.provider, resolvedAttachments);
             sideMessages.get(item.sidecar_conversation_id).push(turn);
             data = { side_question: { ...item }, turn };
           } else if (req.method === 'conversations.side_questions.delete') {
@@ -461,6 +481,90 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await sqPane.waitFor({ state: 'visible' });
   await sqPane.locator('.task-browser-pill').first().waitFor({ state: 'visible' });
   assert.equal(await sqPane.locator('.sq-input .composer-quote-inline').count(), 0);
+
+  // 4b. Side Question supports uploading attachments via file picker, sending attachment-only, pasting, and dropping files
+  await sqPane.locator('.sq-attach-btn').waitFor({ state: 'visible' });
+  const pngBuffer = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await sqPane.locator('.sq-composer-box input[type="file"]').setInputFiles({
+    name: 'side-upload.png',
+    mimeType: 'image/png',
+    buffer: pngBuffer,
+  });
+  await sqPane.locator('.sq-composer-box .chat-attachment[data-state="ready"]').first().waitFor({ state: 'visible' });
+  const sqSendBtn = sqPane.locator('.sq-send-btn');
+  await sqSendBtn.click();
+  await sqPane.locator('.sq-turn .msg-user .message-attachments img').first().waitFor({ state: 'visible' });
+  const lastSqSend = await page.evaluate(() =>
+    (window as any).recordedRpcs.filter((r: any) => r.method === 'conversations.side_questions.send').at(-1),
+  );
+  assert.equal(lastSqSend?.params?.text, '');
+  assert.equal(lastSqSend?.params?.attachments?.length, 1);
+
+  // Paste an image into the side-question composer
+  await sqPane.locator('.sq-input').click();
+  await page.evaluate(() => {
+    const input = document.querySelector('.sq-pane .sq-input');
+    const dt = new DataTransfer();
+    const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+    dt.items.add(new File([bytes], 'pasted-side.png', { type: 'image/png' }));
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    input?.dispatchEvent(ev);
+  });
+  await sqPane.locator('.sq-composer-box .chat-attachment[data-state="ready"]').first().waitFor({ state: 'visible' });
+  assert.equal(await sqPane.locator('.sq-composer-box .chat-attachment').count(), 1);
+
+  // Drop a second file onto the side-question pane without triggering main-composer drop error
+  await page.evaluate(() => {
+    const pane = document.querySelector('.sq-pane');
+    const dt = new DataTransfer();
+    dt.items.add(new File(['hello sidecar'], 'dropped-note.txt', { type: 'text/plain' }));
+    pane?.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    pane?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await sqPane.locator('.sq-composer-box .chat-attachment[data-state="ready"]').nth(1).waitFor({ state: 'visible' });
+  assert.equal(await sqPane.locator('.sq-composer-box .chat-attachment').count(), 2);
+  assert.equal(await page.locator('.chat-composer .chat-attachment-error').count(), 0);
+
+  // Clean up the attachment side question tab before switching providers
+  // 4c. Selecting text inside a Side Question reply shows the Quote popover, inserts inline quote into the side composer (click + Ctrl+L), and can open a new side-question draft
+  const selectSideReplyText = async () => {
+    await sqPane.locator('.sq-turn .md p').first().waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const target = document.querySelector('.sq-pane .sq-turn .md p');
+      if (!target) throw new Error('missing side-question reply markdown');
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      const node = walker.nextNode();
+      if (!node || !node.textContent) throw new Error('missing side-question reply text');
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, Math.min(10, node.textContent.length));
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+  };
+  await selectSideReplyText();
+  await popover.waitFor({ state: 'visible' });
+  await popover.locator('.quote-selection-btn').nth(0).click();
+  await sqPane.locator('.sq-input .composer-quote-inline').first().waitFor({ state: 'visible' });
+  assert.equal(await sqPane.locator('.sq-input .composer-quote-inline').count(), 1);
+
+  await selectSideReplyText();
+  await popover.waitFor({ state: 'visible' });
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+l' : 'Control+l');
+  assert.equal(await sqPane.locator('.sq-input .composer-quote-inline').count(), 2);
+
+  await selectSideReplyText();
+  await popover.waitFor({ state: 'visible' });
+  await popover.locator('.quote-selection-btn').nth(1).click();
+  assert.equal(await sqPane.locator('.task-browser-pill').count(), 2);
+  await sqPane.locator('.sq-input .composer-quote-inline').first().waitFor({ state: 'visible' });
+  // Close the newly created draft tab, then delete the persisted side-question tab
+  await sqPane.locator('.task-browser-pill .task-browser-tab-close').last().click();
   await sqPane.locator('.task-browser-pill .task-browser-tab-close').first().click();
   await sqPane.waitFor({ state: 'detached' });
 

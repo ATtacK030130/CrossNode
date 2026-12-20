@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertDisposableWindowsRunner } from './installer-acceptance-guard.ts';
 import { sourceRoot, run } from './build-installed-runtime.ts';
+import { hashFileStreaming } from '../packages/platform/src/stream-hash.ts';
 
 const execute = promisify(execFile);
 const psQuote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
@@ -198,10 +199,10 @@ export async function acceptInstalledUpdate() {
     const pointerBefore = await fs.readFile(path.join(stable, 'installed-config.json'));
     const selected = JSON.parse(pointerBefore.toString());
     const catalogue = path.join(selected.state_dir, 'catalogue.sqlite');
-    const databaseBefore = createHash('sha256').update(await fs.readFile(catalogue)).digest('hex');
+    const databaseBefore = (await hashFileStreaming(catalogue)).sha256;
     await assertStartupRefused(installation, stable);
     if (!(await fs.readFile(path.join(stable, 'installed-config.json'))).equals(pointerBefore)) throw new Error('Failed startup changed data selection.');
-    if (createHash('sha256').update(await fs.readFile(catalogue)).digest('hex') !== databaseBefore) throw new Error('Marked startup wrote the conversation database.');
+    if ((await hashFileStreaming(catalogue)).sha256 !== databaseBefore) throw new Error('Marked startup wrote the conversation database.');
     result.interruption = { retained_marker: true, host_rejected: true, database_unchanged: true, owned_installer_processes: pids.length };
     result.phases.push('real installer interrupted; marker retained; Host refused startup');
     await install(upgrade, true);

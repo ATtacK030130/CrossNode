@@ -1176,6 +1176,28 @@
     color: #60a5fa;
   }
 }
+.model-trigger-web-search {
+  flex: none;
+  display: inline-block;
+  color: var(--ink-3);
+  opacity: 0.82;
+  transition: color 140ms var(--ease), opacity 140ms var(--ease);
+}
+.model-trigger-web-search[data-web-search='disabled'] {
+  opacity: 0.48;
+}
+.model-trigger-web-search[data-web-search='live'] {
+  color: #2563eb;
+  opacity: 1;
+}
+:root[data-theme='dark'] .model-trigger-web-search[data-web-search='live'] {
+  color: #60a5fa;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .model-trigger-web-search[data-web-search='live'] {
+    color: #60a5fa;
+  }
+}
 
 /* One-row sections: a segmented choice (reasoning effort) or small text actions. */
 .menu-row {

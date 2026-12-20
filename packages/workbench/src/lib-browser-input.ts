@@ -149,6 +149,7 @@ export type BrowserInput =
   | { type: 'wheel'; x: number; y: number; delta_x: number; delta_y: number }
   | { type: 'key_down' | 'key_up'; key: string }
   | { type: 'text'; text: string }
+  | { type: 'copy' | 'cut' }
   | { type: 'release' }
   | { type: 'history'; direction: 'back' | 'forward' | 'reload' }
   | { type: 'resize'; width: number; height: number }

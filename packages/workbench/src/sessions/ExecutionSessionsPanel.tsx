@@ -18,6 +18,8 @@ import { BridgeStartupDetails } from '../ui-bridge-startup.tsx';
 import { ExecutionAuthorizationDiagnostic } from '../ui-execution-authorization.tsx';
 import { ACTIVE, PAGE, RESUMABLE, mergeSessions, profileName, type Conversation } from './session-helpers.tsx';
 import { HandoffDialog, LinkTaskDialog, NewSessionDialog } from './SessionDialogs.tsx';
+import { resultRuntimeDiagnostic } from '../lib-runtime-diagnostic.ts';
+import { RuntimeDiagnosticDetail } from '../ui-runtime-diagnostic.tsx';
 
 export function ExecutionSessionsView({
   project,
@@ -329,6 +331,7 @@ export function SessionDetail({
     field<Array<{ id: string; status: string; tool: string }>>(result, 'project_operations') ?? []
   ).slice();
   const error = field<{ code: string; message: string }>(result, 'error');
+  const diagnostic = resultRuntimeDiagnostic(result);
   const linked = (tasks.data ?? []).filter((task) =>
     task.sessions.some((link) => String(link.session_id) === s.id),
   );
@@ -620,15 +623,16 @@ export function SessionDetail({
           )}
         </div>
 
-        {result && field(result, 'stderr') ? (
-          <details>
-            <summary className="h3" style={{ cursor: 'pointer' }}>
-              {tr('进程 stderr', 'Process stderr')}
-            </summary>
-            <pre className="pre" style={{ marginTop: 8 }}>
-              {String(field(result, 'stderr'))}
-            </pre>
-          </details>
+        {/* Raw process stderr is never rendered: it may hold unredacted paths or secrets. */}
+        {diagnostic ? (
+          <div className="stack tight">
+            <span className="h3">{tr('运行诊断', 'Runtime diagnostics')}</span>
+            <RuntimeDiagnosticDetail diagnostic={diagnostic} />
+          </div>
+        ) : result && field(result, 'stderr') ? (
+          <span className="muted" style={{ fontSize: 12.5 }}>
+            {tr('这条旧记录保存了原始进程输出，为避免泄露敏感信息不再显示。', 'This older record kept raw process output, which is no longer shown to avoid exposing sensitive data.')}
+          </span>
         ) : null}
       </div>
       {linking ? (

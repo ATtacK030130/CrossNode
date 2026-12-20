@@ -325,11 +325,22 @@ export const conversationProcedures = {
       side_question_id: id,
       id,
       idempotency_key: id,
-      text: z.string().trim().min(1).max(100000),
+      text: z.string().trim().max(100000).default(''),
       quoted_text: z.string().max(12000).optional(),
       runtime_options: inferenceOptionsSchema.optional(),
+      attachments: z
+        .array(z.object({ artifact_id: id }).strict())
+        .max(1500)
+        .refine((items) => new Set(items.map((item) => item.artifact_id)).size === items.length, {
+          message: 'An attachment can only be included once per message.',
+        })
+        .default([]),
     })
-    .strict(),
+    .strict()
+    .refine((message) => message.text.length > 0 || message.attachments.length > 0, {
+      message: 'Write a message or attach at least one file.',
+      path: ['text'],
+    }),
   'conversations.side_questions.cancel': z
     .object({
       conversation_id: id,

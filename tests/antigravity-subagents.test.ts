@@ -11,12 +11,13 @@ import {
   antigravitySubagentPolicyContext,
   prepareAntigravityCrossnodeHook,
   writeAntigravitySubagentPolicy,
+  writeAntigravityWebSearchPolicy,
 } from '../packages/agent-host/src/antigravity-subagents.ts';
 import { createAntigravityRuntime } from '../packages/agent-host/src/antigravity-runtime.ts';
 import { splitAntigravitySlashPrompt } from '../packages/agent-host/src/antigravity-slash-commands.ts';
 import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
 import { runtimeConfigurationSnapshot } from '../packages/agent-host/src/runtime-config-stamp.ts';
-import { antigravityLiveRuntimeHash, previewAgentProfile } from '../packages/coordinator/src/agent-runtime.ts';
+import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, previewAgentProfile } from '../packages/coordinator/src/agent-runtime.ts';
 import { Nodes } from '../packages/coordinator/src/nodes.ts';
 import { extractAntigravitySource } from '../packages/mcp-bridge/src/antigravity-source.ts';
 import { NativeSubagents } from '../packages/coordinator/src/native-subagents.ts';
@@ -1004,4 +1005,112 @@ rl.on('line', line => {
   } finally {
     await runtime.close();
   }
+});
+
+test('Antigravity web_search hot-switches live via policy file, fails closed when corrupt, emits accurate redirect when off, and keeps resident worker hash invariant', async t => {
+  const cwd = await tempDir(t, 'cns-agy-websearch-');
+  const { hookScript, webSearchPolicyFile } = await prepareAntigravityCrossnodeHook(cwd, ['crossnode'], {
+    webSearch: 'disabled',
+  });
+  const callHook = (name: string, args: Record<string, unknown> = {}) => {
+    const res = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ conversationId: 'root', toolCall: { name, args } }),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
+  };
+
+  // 1. Default disabled: denies search_web with helpful redirect (not generic local-tools denial).
+  const initialDenied = callHook('search_web', { query: 'Crossnode' });
+  assert.equal(initialDenied.decision, 'deny');
+  assert.match(initialDenied.reason ?? '', /browser_open/);
+  assert.match(initialDenied.reason ?? '', /native web search/i);
+  assert.doesNotMatch(initialDenied.reason ?? '', /^Native local tools are disabled/);
+
+  // 2. Hot-switch to live without rewriting hook script: allows search_web immediately.
+  await writeAntigravityWebSearchPolicy(cwd, 'live');
+  assert.equal(JSON.parse(await fs.readFile(webSearchPolicyFile, 'utf8')).webSearch, 'live');
+  assert.equal(callHook('search_web', { query: 'Crossnode' }).decision, 'allow');
+
+  // 3. Hot-switch back to disabled: denies search_web immediately.
+  await writeAntigravityWebSearchPolicy(cwd, 'disabled');
+  assert.equal(callHook('search_web', { query: 'Crossnode' }).decision, 'deny');
+
+  // 4. Corrupt policy file fails closed to disabled.
+  await fs.writeFile(webSearchPolicyFile, '{not valid json', 'utf8');
+  assert.equal(callHook('search_web', { query: 'Crossnode' }).decision, 'deny');
+
+  // 5. Resident live runtime hash & config stamp:
+  //    Antigravity stays invariant across web_search toggle (zero-restart configureTurn);
+  //    Claude and Codex change hash/invariant so resident worker cleanly replaces & resumes.
+  const db = new DatabaseSync(':memory:');
+  const nodes = new Nodes(db);
+  t.after(() => { nodes.close(); db.close(); });
+  const meta = {
+    revision: 1,
+    created_at: '2026-12-20T00:00:00Z',
+    updated_at: '2026-12-20T00:00:00Z',
+    archived_at: null,
+  };
+  const agyOff = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'agy-ws', name: 'Antigravity', node_id: 'local', provider: 'antigravity', executable: process.execPath, web_search: 'disabled' }), ...meta },
+    nodes,
+  );
+  const agyLive = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'agy-ws', name: 'Antigravity', node_id: 'local', provider: 'antigravity', executable: process.execPath, web_search: 'live' }), ...meta },
+    nodes,
+  );
+  assert.notEqual(agyOff.runtime_hash, agyLive.runtime_hash);
+  assert.equal(antigravityLiveRuntimeHash(agyOff), antigravityLiveRuntimeHash(agyLive));
+
+  const claudeOff = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'cl-ws', name: 'Claude', node_id: 'local', provider: 'claude', executable: process.execPath, web_search: 'disabled' }), ...meta },
+    nodes,
+  );
+  const claudeLive = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'cl-ws', name: 'Claude', node_id: 'local', provider: 'claude', executable: process.execPath, web_search: 'live' }), ...meta },
+    nodes,
+  );
+  assert.notEqual(claudeLiveRuntimeHash(claudeOff), claudeLiveRuntimeHash(claudeLive));
+
+  const codexOff = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'cx-ws', name: 'Codex', node_id: 'local', provider: 'codex', executable: process.execPath, web_search: 'disabled' }), ...meta },
+    nodes,
+  );
+  const codexLive = previewAgentProfile(
+    { ...agentProfileSchema.parse({ id: 'cx-ws', name: 'Codex', node_id: 'local', provider: 'codex', executable: process.execPath, web_search: 'live' }), ...meta },
+    nodes,
+  );
+  assert.notEqual(codexLiveRuntimeHash(codexOff), codexLiveRuntimeHash(codexLive));
+
+  const agyStampOff = await runtimeConfigurationSnapshot({
+    provider: 'antigravity',
+    executable: process.execPath,
+    executable_args: [],
+    runtime: { ...agyOff.runtime, web_search: 'disabled' },
+  });
+  const agyStampLive = await runtimeConfigurationSnapshot({
+    provider: 'antigravity',
+    executable: process.execPath,
+    executable_args: [],
+    runtime: { ...agyLive.runtime, web_search: 'live' },
+  });
+  assert.notEqual(agyStampOff.stamp, agyStampLive.stamp);
+  assert.equal(agyStampOff.inferenceInvariantStamp, agyStampLive.inferenceInvariantStamp);
+
+  const claudeStampOff = await runtimeConfigurationSnapshot({
+    provider: 'claude',
+    executable: process.execPath,
+    executable_args: [],
+    runtime: { ...claudeOff.runtime, web_search: 'disabled' },
+  });
+  const claudeStampLive = await runtimeConfigurationSnapshot({
+    provider: 'claude',
+    executable: process.execPath,
+    executable_args: [],
+    runtime: { ...claudeLive.runtime, web_search: 'live' },
+  });
+  assert.notEqual(claudeStampOff.inferenceInvariantStamp, claudeStampLive.inferenceInvariantStamp);
 });

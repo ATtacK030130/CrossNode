@@ -1170,11 +1170,37 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--persimmon) 12%, transparent);
 }
 
+.sq-composer-box[data-dragging='1'] {
+  border-color: var(--persimmon);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--persimmon) 20%, transparent);
+}
+
+.sq-composer-box .chat-attachments {
+  padding: 10px 10px 0;
+  max-height: 150px;
+}
+
+.sq-composer-box .chat-attachment-error {
+  margin: 8px 10px 0;
+}
+
 .sq-composer-row {
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 6px 8px 6px 12px;
+  padding: 6px 8px;
+}
+
+.sq-attach-btn {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+  color: var(--ink-2);
+}
+
+.sq-attach-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .sq-input {

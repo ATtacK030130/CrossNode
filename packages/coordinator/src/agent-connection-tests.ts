@@ -40,12 +40,13 @@ import { readRemoteModelCatalog } from './remote-model-reader.ts';
 import { readLocalModelCatalog } from '../../agent-host/src/model-catalog.ts';
 import type { CatalogProfile } from '../../agent-host/src/model-catalog.ts';
 import type { AgentTestResponseDiagnostics } from '../../agent-host/src/agent-test-diagnostics.ts';
+import { parseRuntimeDiagnostic, runtimeDiagnosticSchema, type RuntimeDiagnostic } from '../../agent-host/src/runtime-diagnostic.ts';
 
 export const agentTestStartSchema = z
   .object({
     id,
     profile: draftAgentProfileSchema,
-    mode: z.enum(['configuration', 'inference']).default('configuration'),
+    mode: z.enum(['configuration', 'preflight', 'inference']).default('configuration'),
     confirm_model_call: z.boolean().default(false),
     timeout_ms: agentTestTimeoutSchema,
   })
@@ -59,6 +60,7 @@ const runnerResultSchema = z.object({
   status: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
   model_call_attempted: z.boolean(),
   model_response_verified: z.boolean(),
+  runtime_diagnostic: runtimeDiagnosticSchema.optional(),
   response_diagnostics: agentTestResponseDiagnosticsSchema.optional(),
   response_sha256: z
     .string()
@@ -86,8 +88,9 @@ type TestState =
 export interface AgentConnectionTest {
   id: string;
   state: TestState;
-  mode: 'configuration' | 'inference';
+  mode: 'configuration' | 'preflight' | 'inference';
   provider: AgentProfile['provider'];
+  runtime_diagnostic?: RuntimeDiagnostic;
   node_id: string;
   draft_hash: string;
   resolved_executable: string;
@@ -333,10 +336,18 @@ export class AgentConnectionTests {
           ? { version_verified: false } : {}),
         reason: probe.reason,
       };
+      if ('runtime_diagnostic' in probe) {
+        const parsedDiag = parseRuntimeDiagnostic((probe as { runtime_diagnostic?: unknown }).runtime_diagnostic);
+        if (parsedDiag) record.runtime_diagnostic = parsedDiag;
+      }
       if (state.abort.signal.aborted) throw new Error('Stopped');
       if (!probe.available) {
         record.state = 'failed';
         record.reason = probe.reason ?? 'CLI_UNAVAILABLE';
+        return;
+      }
+      if (record.mode === 'preflight' && draft.profile.provider !== 'dsh') {
+        record.state = 'succeeded';
         return;
       }
       // agy and mcode start and answer `initialize` without credentials; only a prompt-free
@@ -431,6 +442,7 @@ export class AgentConnectionTests {
       if (runner.length > 4 * 1024 * 1024) fail('OUTPUT_LIMIT', 'Agent test runner is too large.');
       const input = JSON.stringify({
         profile: { ...draft.profile, executable: draft.resolved_executable },
+        mode: record.mode === 'preflight' ? 'preflight' : 'inference',
         nonce,
         timeout_ms: timeoutMs,
         monitor_stdin: record.node_id !== 'local' || process.platform !== 'win32',
@@ -733,20 +745,21 @@ export class AgentConnectionTests {
       record.tool_calls = received.tool_calls;
       record.latency_ms = received.latency_ms;
       record.response_diagnostics = received.response_diagnostics;
-      const verified =
-        received.status === 'succeeded' &&
-        received.model_response_verified &&
-        received.model_call_attempted &&
-        received.response_sha256 === hash(nonce) &&
-        received.exit_code === 0 &&
-        received.tool_calls === 0;
-      record.model_response_verified = verified;
+      if (received.runtime_diagnostic) {
+        record.runtime_diagnostic = received.runtime_diagnostic;
+      }
+      const preflight = record.mode === 'preflight';
+      const verified = received.status === 'succeeded' && received.exit_code === 0 && received.tool_calls === 0 &&
+        (preflight
+          ? !record.model_call_attempted && !received.model_response_verified
+          : received.model_response_verified && received.model_call_attempted && received.response_sha256 === hash(nonce));
+      record.model_response_verified = !preflight && verified;
       record.state = verified
         ? 'succeeded'
         : received.status === 'succeeded'
           ? 'failed'
           : received.status;
-      record.reason = verified ? null : (received.reason ?? 'MODEL_RESPONSE_NOT_VERIFIED');
+      record.reason = verified ? null : (received.reason ?? (preflight ? 'DSH_PREFLIGHT_FAILED' : 'MODEL_RESPONSE_NOT_VERIFIED'));
     } catch (error) {
       if (state.submitted) {
         record.state = 'unknown';

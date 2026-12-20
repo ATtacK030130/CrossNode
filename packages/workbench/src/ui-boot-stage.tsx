@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState, type CSSProperties } from 'react';
 import { t, useLocale } from './lib-i18n.ts';
 import { Mark } from './ui-icons.tsx';
 import './styles-titlebar.css';
@@ -41,6 +42,30 @@ function BootMark({ size = 40 }: { size?: number }) {
   );
 }
 
+// Keep in step with native/desktop/starting.js, which draws the same emblem first.
+const RELAY_MS = 1900;
+const GLIDE_MS = 1550;
+
+// One emblem stays on screen from the desktop splash through the boot shell and
+// the first route fallback. Only a stage that replaces real content fades in.
+let stagesShown = 0;
+let liveStages = 0;
+let lastStageEnd = -Infinity;
+
+function continuesStage() {
+  return stagesShown === 0 || liveStages > 0 || performance.now() - lastStageEnd < 200;
+}
+
+/** Animation offsets from the wall clock, so a stage in a new document picks up
+ * the pulse where the previous one left it instead of restarting. */
+function pulsePhase(): CSSProperties {
+  const now = Date.now();
+  return {
+    '--boot-phase': `-${now % RELAY_MS}ms`,
+    '--boot-glide-phase': `-${now % GLIDE_MS}ms`,
+  } as CSSProperties;
+}
+
 /**
  * Calm, centered startup / route-loading stage aligned with Crossnode's Graphite workspace.
  * Fills `.main` at full height so Stage 1 (BootShell) → Stage 2 (lazy route / project open)
@@ -55,10 +80,23 @@ export function StartupStage({
 }) {
   useLocale();
   const text = label ?? t('正在加载', 'Loading');
+  const [continued] = useState(() => !compact && continuesStage());
+  const [phase] = useState(pulsePhase);
+  useLayoutEffect(() => {
+    if (compact) return;
+    stagesShown += 1;
+    liveStages += 1;
+    return () => {
+      liveStages -= 1;
+      lastStageEnd = performance.now();
+    };
+  }, [compact]);
   return (
     <div
       className="boot-stage"
       data-compact={compact ? '1' : undefined}
+      data-continued={continued ? '1' : undefined}
+      style={phase}
       role="status"
       aria-live="polite"
       aria-busy="true"

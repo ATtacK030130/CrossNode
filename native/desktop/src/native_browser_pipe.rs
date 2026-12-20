@@ -241,6 +241,10 @@ pub fn start(
                 super::updater::response(&app, message);
                 continue;
             }
+            if message["native_update"] == 1 && message["type"] == "progress" {
+                super::updater::progress(&app, message);
+                continue;
+            }
             if message["native_browser"] != 1 || message["type"] != "request" {
                 continue;
             }

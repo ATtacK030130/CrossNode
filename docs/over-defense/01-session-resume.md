@@ -31,6 +31,7 @@
 - Windows Store 官方 Codex 通知程序在受保护安装根下仅包版本变化，包身份、架构、程序相对路径和参数不变。旧摘要须能由旧版本号完整复算，版本号线索本身不能用于放行。
 - 基础层的 `model`。具名 overlay 里指定的 `model` 仍然参与绑定。
 - 调用方显式允许（`allowInferenceChange`）时的推理控制项：model、reasoning_effort、subagent_policy、model_provider。
+- 调用方显式允许（`allowWebSearchChange`，即会话级 `runtime_options.web_search` 显式切换或清除覆盖）时的 `web_search`。档案侧静默修改 `web_search` 且会话未显式切换时仍参与绑定并触发 `AGENT_PROFILE_CHANGED`。
 - 同一安装根目录下的版本化目录与稳定启动器之间的切换（Claude 自动更新属于这种情况）。
 
 要新增或调整上面两张清单时，先改本节，再改代码。

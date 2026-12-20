@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-list-orphans"
+description = "Enables the update_list_orphans command without any pre-configured scope."
+commands.allow = ["update_list_orphans"]
+
+[[permission]]
+identifier = "deny-update-list-orphans"
+description = "Denies the update_list_orphans command without any pre-configured scope."
+commands.deny = ["update_list_orphans"]

@@ -1,6 +1,7 @@
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { client, newId, read, toApiError, type Data } from './lib-api.ts';
+import { toast } from './lib-store.ts';
 import { nativeBrowserBridge } from './lib-browser-native.ts';
 import { useNativeBrowserView } from './use-native-browser-view.ts';
 import { Button } from './ui-kit.tsx';
@@ -54,6 +55,8 @@ type BrowserStreamMessage = {
   error?: { message?: unknown };
   state?: LiveState;
   data?: unknown;
+  text?: unknown;
+  sequence?: unknown;
   width?: unknown;
   height?: unknown;
   mime_type?: unknown;
@@ -268,6 +271,54 @@ export function LiveBrowser({
     frameSession.current += 1;
   }, []);
 
+  const copyingClipboard = useRef(false);
+  const [copiedNotice, setCopiedNotice] = useState(false);
+  const copiedNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copiedNoticeTimer.current) clearTimeout(copiedNoticeTimer.current);
+  }, []);
+
+  const syncRemoteClipboard = useCallback(async (text: string) => {
+    const markCopied = () => {
+      setCopiedNotice(true);
+      if (copiedNoticeTimer.current) clearTimeout(copiedNoticeTimer.current);
+      copiedNoticeTimer.current = setTimeout(() => setCopiedNotice(false), 2200);
+      toast(tr('已复制到剪贴板', 'Copied to clipboard'), 'ok');
+    };
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        markCopied();
+        return;
+      }
+    } catch {
+      // Fall through to execCommand fallback when async clipboard API is restricted.
+    }
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.setAttribute('readonly', 'true');
+    helper.style.position = 'fixed';
+    helper.style.left = '-9999px';
+    helper.style.top = '0';
+    helper.style.opacity = '0';
+    copyingClipboard.current = true;
+    try {
+      document.body.appendChild(helper);
+      helper.focus({ preventScroll: true });
+      helper.select();
+      const ok = document.execCommand('copy');
+      if (ok) markCopied();
+      else toast(tr('未能写入系统剪贴板', 'Could not write to the system clipboard'), 'bad');
+    } catch {
+      toast(tr('未能写入系统剪贴板', 'Could not write to the system clipboard'), 'bad');
+    } finally {
+      helper.remove();
+      try { previousFocus?.focus({ preventScroll: true }); } catch {}
+      copyingClipboard.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     alive.current = true;
     const onBlur = () => { if (!direct) void disconnect(); };
@@ -466,6 +517,12 @@ export function LiveBrowser({
         );
       }
       if (event.state) acceptState(event.state);
+      if (event.type === 'clipboard') {
+        if (typeof event.text === 'string' && event.text.length > 0) {
+          void syncRemoteClipboard(event.text);
+        }
+        return;
+      }
       if (event.type !== 'frame') return;
       if (typeof event.data !== 'string' || event.data.length > 3 * 1024 * 1024
         || !Number.isFinite(event.width) || !Number.isFinite(event.height)
@@ -698,7 +755,7 @@ export function LiveBrowser({
       controller.abort();
       void disconnect();
     };
-  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, active, direct, acceptState, disconnect]);
+  }, [base.project_id, base.target.kind, base.target.id, browserId, ownerId, retry, pageVisible, active, direct, acceptState, disconnect, syncRemoteClipboard]);
 
   const refreshState = useCallback(async () => {
     try {
@@ -972,6 +1029,7 @@ export function LiveBrowser({
   }, [ownerId, opening, direct]);
 
   const release = () => {
+    if (copyingClipboard.current) return;
     const current = stateRef.current;
     pressedKeys.current.clear(); pointerDown.current = false;
     composing.current = false;
@@ -1406,7 +1464,15 @@ export function LiveBrowser({
           if (handleBrowserPaneShortcut(event, addressInput)) return;
           if (event.nativeEvent.isComposing || composing.current || event.key === 'Process') return;
           // Let the local paste event provide text; never replay a remote clipboard shortcut.
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') return;
+          const lowerKey = event.key.toLowerCase();
+          if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+            if (lowerKey === 'v') return;
+            if (lowerKey === 'c' || lowerKey === 'x') {
+              event.preventDefault();
+              send({ type: lowerKey === 'x' ? 'cut' : 'copy' });
+              return;
+            }
+          }
           if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) return;
           const key = browserKey(event.key, event.code);
           if (!key) return;
@@ -1452,7 +1518,13 @@ export function LiveBrowser({
         {formatBrowserStreamSize(state?.width, state?.height, state?.device_scale_factor)}
       </span>
       <BrowserViewportPresets value={viewportMode} disabled={!interactive} onSelect={selectViewportMode} />
-      <span className="task-browser-footer-hint">{direct ? tr('原生视图', 'Native view') : tr("点击页面后输入", "Click the page to type")}</span>
+      <span className="task-browser-footer-hint">
+        {copiedNotice
+          ? tr('已复制到剪贴板', 'Copied to clipboard')
+          : direct
+            ? tr('原生视图', 'Native view')
+            : tr("点击页面后输入", "Click the page to type")}
+      </span>
     </div>
   </div>;
 }

@@ -230,6 +230,7 @@ test('unit: BrowserStreams WS supports ?binary=1, legacy text JSON fallback, ful
       live: new Map([['ws-unit-browser', {}]]),
       liveState: () => ({ ...currentState }),
       subscribeState: () => () => {},
+      subscribeClipboard: () => () => {},
       subscribeFrames: async (_host: unknown, _id: string, cb: (frame: BrowserLiveFrame) => void) => {
         frameListeners.add(cb);
         // Emit one immediate frame on subscribe.
@@ -614,5 +615,211 @@ test(
     await rpc('task_browsers.close', { ...scope, browser_id: 'ws-e2e-browser' });
     assert.equal(workbench.backend.browsers.live.size, 0);
     assert.deepEqual(unhandled, []);
+  },
+);
+
+test(
+  'e2e: streamed browser bridges page clipboard writes (writeText, execCommand, setData) and copy/cut commands over WS',
+  { skip: !['win32', 'darwin', 'linux'].includes(process.platform), timeout: 60_000 },
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-v2-clip-'));
+    const fixture = await createFixture(path.join(directory, 'fixture'));
+    const host = await Host.open(fixture.config);
+    const workbench = new WorkbenchServer(host);
+
+    const dev = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(`<!doctype html>
+<html>
+  <head><title>Clipboard Bridge Fixture</title></head>
+  <body style="margin:0;padding:16px;font-family:sans-serif;">
+    <button id="btn-write" style="position:fixed;left:20px;top:20px;width:160px;height:44px;">Copy Link</button>
+    <button id="btn-exec" style="position:fixed;left:200px;top:20px;width:160px;height:44px;">Exec Copy</button>
+    <button id="btn-setdata" style="position:fixed;left:380px;top:20px;width:160px;height:44px;">SetData Copy</button>
+    <input id="field" value="selected-field-text" style="position:fixed;left:20px;top:90px;width:240px;height:36px;" />
+    <div id="status" data-state="idle"></div>
+    <script>
+      document.getElementById('btn-write').addEventListener('click', async () => {
+        await navigator.clipboard.writeText('https://aidp.example.test/task/7720508851976949504');
+        document.getElementById('status').setAttribute('data-state', 'write-ok');
+      });
+      document.getElementById('btn-exec').addEventListener('click', () => {
+        const ta = document.createElement('textarea');
+        ta.value = 'exec-command-copied-value';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      });
+      document.getElementById('btn-setdata').addEventListener('click', () => {
+        const handler = (e) => {
+          e.clipboardData.setData('text/plain', 'clipboard-data-custom-link');
+          e.preventDefault();
+        };
+        document.addEventListener('copy', handler, { once: true });
+        document.execCommand('copy');
+      });
+    </script>
+  </body>
+</html>`);
+    });
+    await new Promise<void>((resolve) => dev.listen(0, '127.0.0.1', resolve));
+    const devOrigin = 'http://127.0.0.1:' + String((dev.address() as { port: number }).port);
+
+    t.after(async () => {
+      await workbench.close();
+      await new Promise<void>((resolve) => dev.close(() => resolve()));
+      await host.close();
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+
+    const started = await workbench.listen();
+    const login = await fetch(started.launch_url, { redirect: 'manual' });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    const rpc = async (method: string, params: Record<string, unknown>) => {
+      const res = await fetch(`${started.endpoint}/api/v1/rpc`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          Origin: started.endpoint,
+          'Content-Type': 'application/json',
+          'X-Crossnode-Control': '1',
+        },
+        body: JSON.stringify({ api_version: '1', request_id: randomUUID(), method, params }),
+      });
+      const json = (await res.json()) as { ok: boolean; data?: any; error?: { code: string; message: string } };
+      if (!json.ok) throw new Error(`${method} failed: ${json.error?.code} ${json.error?.message}`);
+      return json.data;
+    };
+
+    const projectId = fixture.config.workspace.id;
+    await rpc('agent_profiles.create', {
+      id: 'agent-clip',
+      name: 'Clip Agent',
+      provider: 'claude',
+      node_id: 'local',
+      executable: process.execPath,
+    });
+    await rpc('conversations.create', {
+      id: 'chat-clip',
+      project_id: projectId,
+      agent_profile_id: 'agent-clip',
+      expected_profile_revision: 1,
+    });
+    await rpc('services.register', {
+      project_id: projectId,
+      id: 'ws-clip-service',
+      profile_id: 'probe',
+      url: devOrigin,
+      max_duration_ms: 60_000,
+    });
+    const op = host.store.create('local-owner', 'service_start', 'ws-clip-service-live', {}).operation;
+    host.store.finish(op.id, 'running', null);
+    workbench.backend.db
+      .prepare('UPDATE services SET operation_id=? WHERE id=?')
+      .run(op.id, 'ws-clip-service');
+
+    const scope = { project_id: projectId, target: { kind: 'conversation', id: 'chat-clip' } };
+    await rpc('task_browsers.open', {
+      ...scope,
+      id: 'ws-clip-browser',
+      service_id: 'ws-clip-service',
+      width: 800,
+      height: 600,
+    });
+
+    const query = new URLSearchParams({
+      project_id: projectId,
+      target_kind: 'conversation',
+      target_id: 'chat-clip',
+      browser_id: 'ws-clip-browser',
+      viewer_id: 'viewer-ws-clip',
+      binary: '1',
+    });
+    const ws = new WebSocket(started.endpoint.replace(/^http/, 'ws') + '/api/v1/browser-stream?' + query, {
+      headers: { Cookie: cookie, Origin: started.endpoint },
+    });
+    const reader = createWsReader(ws);
+    t.after(() => {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+    });
+
+    await reader.nextBinaryFrame(() => true, 15_000);
+
+    // Take owner control
+    ws.send(JSON.stringify({ type: 'control', id: 'c-take', action: 'take', owner_id: 'viewer-ws-clip', automatic: true }));
+    let latestState = (await reader.nextJson((m) => m.type === 'ack' && m.id === 'c-take', 10_000)).state;
+    let seq = 0;
+
+    const sendInput = async (input: Record<string, unknown>) => {
+      const id = `in-${++seq}`;
+      ws.send(JSON.stringify({
+        type: 'input',
+        id,
+        request: {
+          owner_id: 'viewer-ws-clip',
+          control_epoch: latestState.control_epoch,
+          viewport_epoch: latestState.viewport_epoch,
+          page_revision: latestState.page_revision,
+          input_sequence: seq,
+          input,
+        },
+      }));
+      const ack = await reader.nextJson((m) => m.type === 'ack' && m.id === id, 10_000);
+      assert.equal(ack.ok, true, JSON.stringify(ack.error));
+      latestState = ack.state;
+      return ack;
+    };
+
+    const clickAt = async (x: number, y: number) => {
+      await sendInput({ type: 'down', x, y, button: 'left' });
+      await sendInput({ type: 'up', x, y, button: 'left' });
+    };
+
+    // 1. navigator.clipboard.writeText via page button
+    await clickAt(80, 40);
+    const clip1 = await reader.nextJson((m) => m.type === 'clipboard', 8_000);
+    assert.equal(clip1.text, 'https://aidp.example.test/task/7720508851976949504');
+    const surface = workbench.backend.browsers.live.get('ws-clip-browser');
+    assert.ok(surface);
+    await surface.page.waitForFunction(
+      () => document.getElementById('status')?.getAttribute('data-state') === 'write-ok',
+      null,
+      { timeout: 5_000 },
+    );
+
+    // 2. document.execCommand('copy') with temporary textarea
+    await clickAt(260, 40);
+    const clip2 = await reader.nextJson((m) => m.type === 'clipboard', 8_000);
+    assert.equal(clip2.text, 'exec-command-copied-value');
+
+    // 3. copy event listener calling clipboardData.setData('text/plain', ...)
+    await clickAt(440, 40);
+    const clip3 = await reader.nextJson((m) => m.type === 'clipboard', 8_000);
+    assert.equal(clip3.text, 'clipboard-data-custom-link');
+
+    // 4. Ctrl+C / Ctrl+X via { type: 'copy' } and { type: 'cut' } on selected input text
+    await surface.page.evaluate(() => {
+      const el = document.getElementById('field') as HTMLInputElement;
+      el.focus();
+      el.setSelectionRange(0, el.value.length);
+    });
+    await sendInput({ type: 'copy' });
+    const clip4 = await reader.nextJson((m) => m.type === 'clipboard', 8_000);
+    assert.equal(clip4.text, 'selected-field-text');
+
+    await surface.page.evaluate(() => {
+      const el = document.getElementById('field') as HTMLInputElement;
+      el.focus();
+      el.setSelectionRange(0, 8);
+    });
+    await sendInput({ type: 'cut' });
+    const clip5 = await reader.nextJson((m) => m.type === 'clipboard', 8_000);
+    assert.equal(clip5.text, 'selected');
+    const remainingValue = await surface.page.locator('#field').inputValue();
+    assert.equal(remainingValue, '-field-text');
+
+    ws.close();
+    await rpc('task_browsers.close', { ...scope, browser_id: 'ws-clip-browser' });
   },
 );

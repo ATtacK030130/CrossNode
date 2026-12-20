@@ -9,6 +9,9 @@ import { zcodeDataDirectory } from './zcode-account.ts';
 import { zcodeV2Dir, resolveZcodeBuiltinConfigPath } from './zcode-credentials.ts';
 import { grokHomeDirectory } from './grok-account.ts';
 import { piAgentDirectory } from './pi-launch.ts';
+import { resolveDshLaunchPlan } from './dsh-launch-plan.ts';
+import { resolveDshProfileBootstrap } from './dsh-startup.ts';
+import { resolveDshDesktopLauncher } from './dsh-desktop.ts';
 
 type RuntimeConfigurationInput = {
   provider: 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
@@ -162,6 +165,19 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
       files.add(path.join(native.home, '.credentials.yaml'));
     }
   }
+  let dshScope: string | undefined;
+  if (input.provider === 'dsh') {
+    const args = input.executable_args ?? [];
+    const plan = resolveDshLaunchPlan(input.executable, args, {
+      hasEmbeddedBootstrap: Boolean(resolveDshProfileBootstrap(input.executable, args)),
+    });
+    dshScope = plan.stampFingerprint;
+    const desktop = await resolveDshDesktopLauncher(input.executable);
+    for (const file of [desktop?.archive, desktop?.electron, plan.sdkServer, plan.toolRegistryNative,
+      plan.toolExecutorNative, plan.sessionLegacy, plan.sessionStore, plan.sessionDataPersisted]) {
+      if (file) files.add(file);
+    }
+  }
   const [metadata, claudeScope, codexScope] = await Promise.all([
     configurationMetadata(files, { omitCtime }),
     input.provider === 'claude' ? claudeConfigurationScopeSnapshot(input) : undefined,
@@ -228,6 +244,12 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
                 input.provider === 'codex'
                   ? (input.runtime.subagent_policy === 'off' ? 'off' : 'enabled')
                   : undefined,
+              // Antigravity hot-switches web_search via its live PreToolUse policy file;
+              // Claude and Codex pass web_search as a launch flag so toggling replaces their process.
+              web_search:
+                input.provider === 'antigravity'
+                  ? undefined
+                  : input.runtime.web_search,
             }
           : input.runtime,
         metadata,
@@ -237,6 +259,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
         ...(minimaxScope ? { minimax_scope: minimaxScope } : {}),
         ...(grokScope ? { grok_scope: grokScope } : {}),
         ...(piScope ? { pi_scope: piScope } : {}),
+        ...(dshScope ? { dsh_scope: dshScope } : {}),
         ...(input.provider === 'antigravity' ? { antigravity_mcp_always_load: 3 } : {}),
       }),
     )

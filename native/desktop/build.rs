@@ -152,6 +152,8 @@ fn main() {
             "update_install",
             "update_cancel",
             "update_restart",
+            "update_reveal_checkpoint",
+            "update_list_orphans",
         ]),
     ))
     .expect("failed to build desktop permissions");

@@ -17,13 +17,17 @@ async function fixture(t: TestContext) {
     window.calls=[];window.state={phase:mode==='disabled'?'disabled':'idle',configured:mode!=='disabled',
       reason:query.get('reason')||'DEVELOPMENT_BUILD',current_version:'0.2.0',downloaded_bytes:0};
     if(query.get('attempt'))window.state.last_check_attempt_at=Date.now()-Number(query.get('attempt'));
+    if(query.get('orphans')){window.state.capabilities={list_orphans:true,reveal_checkpoint:true};
+      window.orphans=[{id:'orph_1',path:'D:\\\\Crossnode\\\\checkpoints\\\\orph_1',bytes:1048576,reason:'missing_manifest'}];}
     window.publish=patch=>{window.state={...window.state,...patch};window.dispatchEvent(new CustomEvent('crossnode:update',{detail:{...window.state}}));};
     if(mode!=='web')window.crossnodeUpdates={status:async()=>{window.calls.push('status');return{...window.state};},
       check:async()=>{window.calls.push('check');window.publish({phase:'checking'});return new Promise(resolve=>{window.finishCheck=()=>{window.publish({phase:'available',version:'0.2.1',notes:'修复浏览器预览\\n<script>window.injected=true</script>',error:null});resolve({...window.state});};});},
       download:async()=>{window.calls.push('download');window.publish({phase:'downloading',downloaded_bytes:2097152,total_bytes:null});return new Promise(resolve=>{window.finishDownload=()=>{window.publish({phase:'ready',downloaded_bytes:4194304,total_bytes:4194304});resolve({...window.state});};window.cancelDownload=()=>resolve({...window.state});});},
-      cancel:async()=>{window.calls.push('cancel');window.publish({phase:'available',downloaded_bytes:0,total_bytes:null,error:null,blockers:[]});window.cancelDownload?.();return{...window.state};},
+      cancel:async()=>{window.calls.push('cancel');if(window.state.phase==='preparing'){window.publish({cancelling:true});return{...window.state};}window.publish({phase:'available',downloaded_bytes:0,total_bytes:null,error:null,blockers:[]});window.cancelDownload?.();return{...window.state};},
       install:async()=>{window.calls.push('install');window.publish({phase:'deferred',error:{code:'UPDATE_HOST_BUSY',message:'Host is busy'},blockers:[{code:'SESSION_ACTIVE',count:2,message:'backend label'},{code:'TERMINAL_ACTIVE',count:1,message:'backend terminal'}]});return{...window.state};},
-      restart:async()=>{window.calls.push('restart');}};
+      restart:async()=>{window.calls.push('restart');},
+      revealCheckpoint:async id=>{window.calls.push('reveal:'+id);return{ok:true};},
+      listOrphanCheckpoints:async()=>{window.calls.push('orphans');return window.orphans??[];}};
     createRoot(document.getElementById('root')).render(<><AppUpdateObserver/><AppUpdateObserver/>
       <main style={{maxWidth:780,margin:'20px auto',padding:16}}><AppUpdates/></main></>);
   ` }, bundle: true, write: false, outdir: 'memory', format: 'esm', platform: 'browser', jsx: 'automatic',
@@ -154,6 +158,122 @@ test('native persisted check attempts throttle a fresh origin without implying s
     await page.getByText('检查新版本', { exact: true }).waitFor();
     await page.clock.fastForward(16000);
     assert.equal((await page.evaluate(() => (window as any).calls)).filter((x: string) => x === 'check').length, 1);
+  });
+
+test('a failed preparation is an error with cleanup-gated retry, not a deferral',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const f = await fixture(t), page = await f.browser.newPage();
+    page.setDefaultTimeout(5000);const errors: string[] = [];page.on('pageerror', e => errors.push(e.message));
+    await page.goto(f.url);
+    await page.getByText('检查新版本', { exact: true }).waitFor();
+    const failed = (details: Record<string, unknown>, patch: Record<string, unknown> = {}) => page.evaluate(([details, patch]) =>
+      (window as any).publish({ phase: 'error', version: '0.2.1', has_downloaded_package: true, blockers: [],
+        capabilities: { reveal_checkpoint: true },
+        error: { code: 'UPDATE_PREPARE_FAILED', message: 'Preparation failed.', details }, ...patch }), [details, patch] as const);
+    const base = { stage: 'backup', cause_code: 'ERR_FS_FILE_TOO_LARGE', checkpoint_id: 'ckpt_1', database_kind: 'project', retryable: true, retry_hint: 'retry_now' };
+    const retry = page.getByRole('button', { name: '重新尝试安装', exact: true });
+
+    await failed({ ...base, cleanup: { status: 'pending' } });
+    await page.getByText('更新未完成', { exact: true }).waitFor();
+    assert.equal(await page.getByText('暂时无法安装', { exact: true }).count(), 0);
+    assert.equal(await page.locator('.app-updates-blockers').count(), 0);
+    assert.match(await page.locator('.app-updates-error').innerText(), /数据库文件超过了当前备份方式支持的大小/);
+    assert.match(await page.locator('.app-updates-cleanup').innerText(), /正在确认清理结果/);
+    assert.equal(await retry.isDisabled(), true, 'pending cleanup blocks retry');
+    assert.doesNotMatch(await page.locator('.app-updates-error > p').first().innerText(), /ERR_FS_FILE_TOO_LARGE/);
+
+    await failed({ ...base, cleanup: { status: 'removed' } });
+    await page.getByText('已删除本次不完整的备份，没有占用额外空间。', { exact: true }).waitFor();
+    assert.equal(await retry.isDisabled(), false, 'the downloaded package is retried without downloading again');
+    await retry.click();
+    const dialog = page.getByRole('dialog', { name: '安装更新并重启 Crossnode', exact: true });await dialog.waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /备份文件还在磁盘上/);
+    await dialog.getByRole('button', { name: '继续工作', exact: true }).click();
+
+    await failed({ ...base, cleanup: { status: 'failed', residual_paths: ['D:\\Crossnode\\checkpoints\\ckpt_1\\project.db.partial'], residual_bytes: 2147483648 } });
+    const cleanup = page.locator('.app-updates-cleanup[data-status="failed"]');await cleanup.waitFor();
+    const cleanupText = await cleanup.innerText();
+    assert.match(cleanupText, /project\.db\.partial/);
+    assert.match(cleanupText, /逻辑大小：2\.00 GB/);
+    assert.doesNotMatch(cleanupText, /可释放/);
+    assert.equal(await cleanup.locator('code').evaluate(node => getComputedStyle(node).fontFamily.length > 0), true);
+    await cleanup.getByRole('button', { name: '在资源管理器中显示', exact: true }).click();
+    assert.ok((await page.evaluate(() => (window as any).calls)).includes('reveal:ckpt_1'), 'reveal passes only the checkpoint id');
+    await retry.click();await dialog.waitFor();
+    assert.match(await dialog.innerText(), /上次失败留下的备份文件还在磁盘上/, 'retry after failed cleanup asks again');
+    await dialog.getByRole('button', { name: '继续工作', exact: true }).click();
+    await page.locator('.app-updates-error summary', { hasText: '技术详情' }).click();
+    const facts = await page.locator('.app-updates-facts').innerText();
+    for (const value of ['UPDATE_PREPARE_FAILED', 'ERR_FS_FILE_TOO_LARGE', 'backup', 'project', 'ckpt_1']) assert.match(facts, new RegExp(value));
+
+    await failed({ ...base, cause_code: 'ENOSPC', retry_hint: 'free_disk_space', cleanup: { status: 'removed' } });
+    await page.getByText('磁盘空间不足，安装前的数据备份没有完成。', { exact: true }).waitFor();
+    await page.getByText('请先释放磁盘空间，再重新尝试安装。', { exact: true }).waitFor();
+
+    await failed({ ...base, retryable: false, retry_hint: 'await_fix', cleanup: { status: 'removed' } });
+    await page.getByText('这个问题需要后续版本修复，现在重试不会改变结果。', { exact: true }).waitFor();
+    assert.equal(await retry.count(), 0, 'non-retryable failures do not invite a blind retry');
+    await page.getByRole('button', { name: '重新检查', exact: true }).waitFor();
+
+    await failed({ ...base, cleanup: { status: 'removed' } }, { has_downloaded_package: false });
+    await page.getByRole('button', { name: '重新检查', exact: true }).waitFor();
+    assert.equal(await retry.count(), 0);
+
+    await page.evaluate(() => (window as any).publish({ phase: 'deferred', blockers: [], error: null }));
+    await page.getByText('暂时无法安装', { exact: true }).waitFor();
+    assert.equal(await retry.count(), 0, 'deferred offers a retry only with blockers to resolve');
+    await page.evaluate(() => (window as any).publish({ blockers: [{ code: 'SESSION_ACTIVE', count: 1 }] }));
+    await retry.waitFor();
+    assert.ok(!(await page.evaluate(() => (window as any).calls)).includes('install'));
+    assert.deepEqual(errors, []);
+  });
+
+test('preparation shows honest progress per attempt and a cancel request only when supported',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const f = await fixture(t), page = await f.browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(f.url);
+    await page.getByText('检查新版本', { exact: true }).waitFor();
+    const progress = (value: Record<string, unknown>, patch: Record<string, unknown> = {}) => page.evaluate(([value, patch]) =>
+      (window as any).publish({ phase: 'preparing', version: '0.2.1', preparation_progress: { attempt_id: 'a1', ...value }, ...patch }), [value, patch] as const);
+    const cancel = page.getByRole('button', { name: '请求取消（等待当前步骤结束）', exact: true });
+
+    await progress({ stage: 'backup', db_kind: 'project', db_index: 0, db_count: 2, bytes_done: 1073741824, bytes_total: 2147483648 });
+    const bar = page.getByRole('progressbar', { name: '安装准备进度' });await bar.waitFor();
+    assert.equal(await bar.getAttribute('value'), '1073741824');
+    const text = await page.locator('.app-updates-progress').innerText();
+    assert.match(text, /备份数据库 · 项目数据库 1\/2/);
+    assert.match(text, /1\.00 GB \/ 2\.00 GB/);
+    assert.equal(await cancel.count(), 0, 'no cancel without the native capability');
+
+    await progress({ stage: 'checksum', bytes_done: 0, bytes_total: 2147483648, indeterminate: true }, { capabilities: { cancel_prepare: true } });
+    await page.locator('.app-updates-progress[data-stage="checksum"]').waitFor();
+    assert.equal(await bar.getAttribute('value'), null, 'indeterminate progress never invents a percentage');
+    assert.doesNotMatch(await page.locator('.app-updates-progress').innerText(), /\//);
+    await cancel.click();
+    await page.getByText('正在取消安装准备', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '正在取消，等待当前步骤结束' }).isDisabled(), true);
+    assert.equal((await page.evaluate(() => (window as any).calls)).filter((x: string) => x === 'cancel').length, 1);
+    await page.evaluate(() => (window as any).publish({ phase: 'ready', cancelling: false, preparation_progress: null }));
+    await page.getByRole('button', { name: '安装并重启', exact: true }).waitFor();
+    assert.equal(await page.locator('.app-updates-progress').count(), 0);
+  });
+
+test('legacy checkpoint leftovers are listed once, read-only, and located by id',
+  { skip: process.platform !== 'win32', timeout: 20000 }, async t => {
+    const f = await fixture(t), page = await f.browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(f.url + '/?orphans=1');
+    const orphans = page.locator('.app-updates-orphans');await orphans.waitFor();
+    assert.match(await orphans.locator('summary').innerText(), /发现未验证的检查点残留（1）/);
+    await orphans.locator('summary').click();
+    assert.match(await orphans.innerText(), /orph_1[\s\S]*逻辑大小：1\.0 MB/);
+    assert.equal(await orphans.getByRole('button', { name: /删除|Delete|清理/ }).count(), 0, 'no delete action');
+    await orphans.getByRole('button', { name: '在资源管理器中显示', exact: true }).click();
+    for (const phase of ['checking', 'available', 'idle']) await page.evaluate(phase => (window as any).publish({ phase }), phase);
+    const calls = await page.evaluate(() => (window as any).calls);
+    assert.equal(calls.filter((x: string) => x === 'orphans').length, 1, 'status updates do not poll leftovers');
+    assert.ok(calls.includes('reveal:orph_1'));
   });
 
 test('historical update blockers retain operation counts without exposing retired approval wording',

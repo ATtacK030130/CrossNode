@@ -11,6 +11,7 @@ import {
 } from './lib-media-tools.ts';
 import { browserToolFailure, parseToolResultJson } from './lib-browser-tool-error.ts';
 import { errorPresentation, toolFailurePresentation, type FailurePresentation } from './lib-failure-presentation.ts';
+import { readRuntimeDiagnostic, runtimePhaseLabel, type RuntimeDiagnostic } from './lib-runtime-diagnostic.ts';
 /**
  * Turn a session's stored events into the steps shown above a reply: tool calls (read,
  * search, change, command, browser, other), thinking summaries, declined native actions and
@@ -51,6 +52,8 @@ export type Step = {
   beforeMessageId?: string;
   /** Display classification only; status and execution evidence remain unchanged. */
   failure?: FailurePresentation;
+  /** Whitelisted runtime diagnostic of a `crossnode.error` row; makes the row expandable. */
+  diagnostic?: RuntimeDiagnostic;
   input?: unknown;
   result?: unknown;
   /** The launch receipt, retained when a later operation result replaces it. */
@@ -1123,33 +1126,24 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       continue;
     }
     if (native.type === 'crossnode.error') {
-      const phases: Record<string, string> = {
-        preparing_bridge: tr('连接 MCP 工具', 'Connect MCP tools'),
-        forking_session: tr('准备会话分支', 'Prepare conversation branch'),
-        checking_configuration: tr('检查配置', 'Check configuration'),
-        preparing_agent: tr('准备 Agent', 'Prepare Agent'),
-        starting_cli: tr('启动 Agent', 'Start Agent'),
-        initializing_agent: tr('初始化 Agent', 'Initialize Agent'),
-        restoring_session: tr('恢复会话', 'Resume session'),
-        submitting_message: tr('发送消息', 'Send message'),
-        waiting_model: tr('等待模型', 'Waiting for model'),
-        running: tr('执行中', 'Running'),
-      };
-      const diagnostic = native.diagnostic_version === 1;
-      const code = clip(str(native.code), 80);
-      const cause = diagnostic ? clip(str(native.underlying_code), 80) : '';
-      const phase = diagnostic ? phases[str(native.phase)] : '';
+      // v1 nests the diagnostic; older events carry the same facts as flat fields.
+      const flat = native.diagnostic_version === 1 || native.exit_code !== undefined || native.underlying_code !== undefined;
+      const diagnostic = readRuntimeDiagnostic(isRec(native.diagnostic) ? native.diagnostic : flat ? native : undefined, provider);
+      const code = clip(diagnostic?.code ?? str(native.code), 80);
+      const message = str(native.message);
+      const presentation = errorPresentation({ code, message }, { uncertain: true });
       steps.push({
         id,
         kind: 'error',
         verb: tr('运行错误', 'Runtime error'),
-        target: diagnostic && str(native.message) ? clip(str(native.message), 320) : code,
-        detail: diagnostic
-          ? [phase, [code, cause].filter(Boolean).join(' / ')].filter(Boolean).join(' · ')
-          : undefined,
+        // Codes belong to the expanded facts; the row reads as the reason and the phase.
+        target: diagnostic ? clip(message || diagnostic.reason || presentation?.reason || code, 320) : code,
         status: 'failed',
         files: [],
-        failure: errorPresentation({ code, message: str(native.message) }, { uncertain: true }),
+        failure: diagnostic
+          ? { ...(presentation ?? { category: 'runtime_failed', label: tr('运行失败', 'Runtime failed') }), reason: runtimePhaseLabel(diagnostic.phase) }
+          : presentation,
+        ...(diagnostic ? { diagnostic } : {}),
       });
       continue;
     }

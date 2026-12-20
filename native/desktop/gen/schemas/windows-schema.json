@@ -249,10 +249,22 @@
           "markdownDescription": "Enables the update_install command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_list_orphans command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-list-orphans",
+          "markdownDescription": "Enables the update_list_orphans command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_restart command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-restart",
           "markdownDescription": "Enables the update_restart command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_reveal_checkpoint command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-reveal-checkpoint",
+          "markdownDescription": "Enables the update_reveal_checkpoint command without any pre-configured scope."
         },
         {
           "description": "Enables the update_status command without any pre-configured scope.",
@@ -333,10 +345,22 @@
           "markdownDescription": "Denies the update_install command without any pre-configured scope."
         },
         {
+          "description": "Denies the update_list_orphans command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-list-orphans",
+          "markdownDescription": "Denies the update_list_orphans command without any pre-configured scope."
+        },
+        {
           "description": "Denies the update_restart command without any pre-configured scope.",
           "type": "string",
           "const": "deny-update-restart",
           "markdownDescription": "Denies the update_restart command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_reveal_checkpoint command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-reveal-checkpoint",
+          "markdownDescription": "Denies the update_reveal_checkpoint command without any pre-configured scope."
         },
         {
           "description": "Denies the update_status command without any pre-configured scope.",

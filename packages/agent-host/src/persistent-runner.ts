@@ -175,7 +175,7 @@ interface Runtime {
   startMcpOAuth?(id:string,serverName:string,signal?:AbortSignal):Promise<NativeMcpOAuthResult>;
   interruptCurrent?(signal?: AbortSignal): Promise<{ status: 'stopped' | 'unconfirmed' | 'unsupported' | 'idle';
     reusable: boolean; sessionId: string | null; cancelledMessageIds: string[]; reason?: string }>;
-  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive' }, signal: AbortSignal): Promise<boolean>;
+  configureTurn?(settings: { model?: string; reasoningEffort?: string; subagentPolicy?: 'off' | 'balanced' | 'aggressive'; webSearch?: 'disabled' | 'live' }, signal: AbortSignal): Promise<boolean>;
   readonly alive: boolean;
   readonly idleForRetirement?: boolean;
   readonly modelCatalog?: ModelCatalog;
@@ -1571,6 +1571,7 @@ async function execute(command: Command): Promise<void> {
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
         subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        webSearch: command.input.runtime?.web_search === 'live' ? 'live' : 'disabled',
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1804,7 +1805,7 @@ async function execute(command: Command): Promise<void> {
     // Claude confirms the actual stdin boundary after image/permission preflight.
     // Other adapters retain their conservative delivery accounting until they
     // expose the same boundary; no accepted user prompt is automatically replayed.
-    submitted = !['claude', 'codex', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(command.input.provider);
+    submitted = !['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi'].includes(command.input.provider);
     // Ensure a reused resident CLI has observed the refreshed MCP tool catalog
     // before admitting the next prompt (bounded by a short timeout fallback).
     if (reusedRuntime && !command.input.control && command.input.provider !== 'codex') {

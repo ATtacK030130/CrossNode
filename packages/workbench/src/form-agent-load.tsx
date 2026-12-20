@@ -49,7 +49,10 @@ function connectionProfile(
       node_id,
       executable_args: [],
       environment_keys: [],
-      web_search: "disabled",
+      web_search:
+        provider === "antigravity" || provider === "claude" || provider === "codex"
+          ? "live"
+          : "disabled",
     };
   const {
     id,

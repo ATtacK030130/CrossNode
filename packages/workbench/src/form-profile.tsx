@@ -92,20 +92,29 @@ const SHA = /^sha256:[a-f0-9]{64}$/;
 
 type InitialProfile = Params<"agent_profiles.load">["profile"];
 
+function supportsNativeWebSearch(provider: Provider): boolean {
+  return provider === "antigravity" || provider === "claude" || provider === "codex";
+}
+
+function defaultWebSearchForProvider(provider: Provider): WebSearch {
+  return supportsNativeWebSearch(provider) ? "live" : "disabled";
+}
+
 function fromProfile(p: Profile | InitialProfile | null): Draft {
   const native = p?.native_config;
+  const provider = (p?.provider as Provider) ?? "claude";
   return {
     id: p?.id ?? "",
     name: p?.name ?? "",
     node_id: p?.node_id ?? "local",
-    provider: (p?.provider as Provider) ?? "claude",
+    provider,
     executable: p?.executable ?? "",
     executable_arg: p?.executable_args?.[0] ?? "",
     model: p?.model ?? "",
     model_provider: p?.model_provider ?? "",
     reasoning_effort: p?.reasoning_effort ?? "",
     subagent_policy: p?.subagent_policy ?? "",
-    web_search: (p?.web_search as WebSearch) ?? "disabled",
+    web_search: (p?.web_search as WebSearch) ?? defaultWebSearchForProvider(provider),
     max_turns: p?.max_turns ? String(p.max_turns) : "",
     environment_keys: (p?.environment_keys ?? []).join("\n"),
     native: !!native,
@@ -445,6 +454,8 @@ function AdvancedProfileEditor({
   const [draft, setDraft] = useState<Draft>(() => fromProfile(profile ?? initial));
   const action = useAction();
   const remote = draft.node_id !== "local";
+  // DSH launched as `node <entry>.js`: the two fields are the Node runtime and the DSH script.
+  const dshNodeEntry = draft.provider === "dsh" && /\.(?:js|mjs|cjs)$/i.test(draft.executable_arg.trim());
   const node = remote ? nodes.data?.find((n) => n.id === draft.node_id) : null;
   const binding = useDshDirectory(draft);
   const resolved = binding.resolved;
@@ -468,11 +479,12 @@ function AdvancedProfileEditor({
   const switchProvider = (provider: Provider, base: Draft = draft): Draft => ({
     ...base,
     provider,
-    web_search:
-      provider === "dsh" || provider === 'minimax' || provider === 'zcode' || provider === 'pi'
-        ? "disabled"
-        : (provider === "claude" || provider === 'antigravity' || provider === 'grok') && base.web_search === "cached"
-          ? "disabled"
+    web_search: !supportsNativeWebSearch(provider)
+      ? "disabled"
+      : !supportsNativeWebSearch(base.provider)
+        ? "live"
+        : (provider === "claude" || provider === "antigravity") && base.web_search === "cached"
+          ? "live"
           : base.web_search,
     max_turns: provider === "claude" ? base.max_turns : "",
     ...(provider !== base.provider
@@ -490,6 +502,7 @@ function AdvancedProfileEditor({
     if (!d) return;
     setDraft({
       ...switchProvider(d.provider, draft),
+      ...(!profile && d.web_search ? { web_search: d.web_search } : {}),
       node_id: d.node_id,
       executable: d.executable,
       executable_arg: d.executable_args[0] ?? "",
@@ -645,7 +658,7 @@ function AdvancedProfileEditor({
         />
       <div className="form-grid">
         <Field
-          label={agentT("可执行文件", "Executable") + (remote ? agentT("（可选）", "(optional)") : "")}
+          label={(dshNodeEntry ? agentT("Node 运行时", "Node runtime") : agentT("可执行文件", "Executable")) + (remote ? agentT("（可选）", "(optional)") : "")}
           hint={remote ? agentT("留空使用节点设置", "Leave blank to use node settings") : undefined}
         >
           <div className="row">
@@ -664,7 +677,7 @@ function AdvancedProfileEditor({
             )}
           </div>
         </Field>
-        <Field label={agentT("Node 入口脚本（可选）", "Node entry script (optional)")}>
+        <Field label={dshNodeEntry ? agentT("DSH 入口脚本", "DSH entry script") : agentT("Node 入口脚本（可选）", "Node entry script (optional)")}>
           <div className="row">
             <input
               className="input mono"

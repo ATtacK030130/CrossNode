@@ -24,6 +24,9 @@ import { canonical, hash } from '../../p0-host/src/hash.ts';
 import { Nodes, nodeRuntimeHash, sameRemoteExecutionUser, shellQuote, remoteCommand } from './nodes.ts';
 import { alignSavedCodexPin, type ResumeCompatibility } from './runtime-compatibility.ts';
 import { managedAgentInstallation } from '../../agent-host/src/agent-executable-update.ts';
+import { launchPlanToDiagnostic, resolveDshLaunchPlan } from '../../agent-host/src/dsh-launch-plan.ts';
+import { resolveDshProfileBootstrap } from '../../agent-host/src/dsh-startup.ts';
+import type { RuntimeDiagnostic } from '../../agent-host/src/runtime-diagnostic.ts';
 import {
   providerCapabilities,
   providerSupportsPlatform,
@@ -202,7 +205,16 @@ function liveInferenceRuntimeHash(snapshot: AgentRuntimeSnapshot): string | unde
     const verified = verifiedRuntimeBinding(snapshot);
     if (!verified) return undefined;
     const { model: _model, ...binding } = verified;
-    const { reasoning_effort: _effort, subagent_policy: _subagentPolicy, ...runtime } = binding.runtime;
+    const {
+      reasoning_effort: _effort,
+      subagent_policy: _subagentPolicy,
+      web_search: _webSearch,
+      ...restRuntime
+    } = binding.runtime;
+    const runtime =
+      snapshot.provider === 'antigravity'
+        ? restRuntime
+        : { ...restRuntime, web_search: _webSearch };
     return hash(canonical({ ...binding, profile_id: snapshot.profile_id, runtime }));
   } catch { return undefined; }
 }
@@ -245,8 +257,18 @@ export async function diagnoseAgentProfile(profile: AgentProfileRecord, nodes: N
   } = profile;
   const resolved = agentProfileSchema.parse({ ...input, executable: preview.executable });
   const node = profile.node_id === 'local' ? null : nodes.config(profile.node_id);
+  const dshDiag: RuntimeDiagnostic | undefined =
+    profile.provider === 'dsh' && !node
+      ? launchPlanToDiagnostic(
+          resolveDshLaunchPlan(preview.executable, preview.executable_args, {
+            hasEmbeddedBootstrap: Boolean(resolveDshProfileBootstrap(preview.executable, preview.executable_args)),
+          }),
+          { phase: 'checking_configuration', submission_state: 'not_submitted' },
+        )
+      : undefined;
   const wrap = (result: NativeDiagnosticResult) => ({
     ...result,
+    ...(dshDiag ? { runtime_diagnostic: dshDiag } : {}),
     profile_id: profile.id,
     profile_revision: profile.revision,
     runtime_hash: preview.runtime_hash,
@@ -443,7 +465,25 @@ export async function probeAgentProfile(
       agentProfileSchema.parse({ ...definition, executable: preview.executable }),
       { environment, timeoutMs, signal },
     );
-    return { ...base, ...result, missing_environment_keys: [] };
+    const runtimeDiagnostic: RuntimeDiagnostic | undefined =
+      profile.provider === 'dsh'
+        ? launchPlanToDiagnostic(
+            resolveDshLaunchPlan(preview.executable, preview.executable_args, {
+              hasEmbeddedBootstrap: Boolean(resolveDshProfileBootstrap(preview.executable, preview.executable_args)),
+            }),
+            {
+              phase: 'checking_configuration',
+              ...(result.version ? { dsh_version: result.version } : {}),
+              submission_state: 'not_submitted',
+            },
+          )
+        : undefined;
+    return {
+      ...base,
+      ...result,
+      ...(runtimeDiagnostic ? { runtime_diagnostic: runtimeDiagnostic } : {}),
+      missing_environment_keys: [],
+    };
   }
   try {
     await nodes.ensureConnected(profile.node_id, signal);

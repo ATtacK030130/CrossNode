@@ -624,7 +624,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         .manage(timing)
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![startup::startup_phase,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke,native_browser::set_browser_view,native_browser::release_browser_view,native_browser::focus_browser_view])
+        .invoke_handler(tauri::generate_handler![startup::startup_phase,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,updater::update_reveal_checkpoint,updater::update_list_orphans,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke,native_browser::set_browser_view,native_browser::release_browser_view,native_browser::focus_browser_view])
         .setup(move |app| {
         let _ = wake_app.set(app.handle().clone());
         let window_state_file = match &explicit_config {

@@ -74,7 +74,8 @@ export class BrowserStreams {
       blocked = false,
       pending: string | undefined,
       unsubscribe: (() => Promise<void>) | undefined,
-      unsubscribeState: (() => void) | undefined;
+      unsubscribeState: (() => void) | undefined,
+      unsubscribeClipboard: (() => void) | undefined;
     let firstFrame = false;
     const write = (value: unknown) => {
       if (closed || res.destroyed || res.writableEnded) return;
@@ -120,6 +121,12 @@ export class BrowserStreams {
           /* ignore */
         }
         unsubscribeState = undefined;
+        try {
+          unsubscribeClipboard?.();
+        } catch {
+          /* ignore */
+        }
+        unsubscribeClipboard = undefined;
         const stopFrames = unsubscribe;
         unsubscribe = undefined;
         try {
@@ -161,6 +168,11 @@ export class BrowserStreams {
       unsubscribeState = backend.browsers.subscribeState(host, browserId, (nextState) => {
         if (!blocked) write({ type: 'state', state: nextState });
       });
+      unsubscribeClipboard = backend.browsers.subscribeClipboard(host, browserId, (clip) => {
+        if (!closed && !res.destroyed && !res.writableEnded) {
+          res.write(JSON.stringify(clip) + '\n');
+        }
+      });
       unsubscribe = await backend.browsers.subscribeFrames(host, browserId, (frame) => {
         firstFrame = true;
         clearTimeout(firstDeadline);
@@ -173,6 +185,12 @@ export class BrowserStreams {
           /* ignore */
         }
         unsubscribeState = undefined;
+        try {
+          unsubscribeClipboard?.();
+        } catch {
+          /* ignore */
+        }
+        unsubscribeClipboard = undefined;
         const stopFrames = unsubscribe;
         unsubscribe = undefined;
         await stopFrames?.().catch(() => {});
@@ -256,6 +274,7 @@ export class BrowserStreams {
     let flushTimer: ReturnType<typeof setInterval> | undefined;
     let unsubscribe: (() => Promise<void>) | undefined;
     let unsubscribeState: (() => void) | undefined;
+    let unsubscribeClipboard: (() => void) | undefined;
 
     const sendRawFrame = (payload: Buffer | string) => {
       if (Buffer.isBuffer(payload)) ws.send(payload, { binary: true });
@@ -429,6 +448,12 @@ export class BrowserStreams {
           /* ignore */
         }
         unsubscribeState = undefined;
+        try {
+          unsubscribeClipboard?.();
+        } catch {
+          /* ignore */
+        }
+        unsubscribeClipboard = undefined;
         const stopFrames = unsubscribe;
         unsubscribe = undefined;
         try {
@@ -500,6 +525,10 @@ export class BrowserStreams {
       unsubscribeState = backend.browsers.subscribeState(host, browserId, (nextState) => {
         sendState(nextState);
       });
+      unsubscribeClipboard = backend.browsers.subscribeClipboard(host, browserId, (clip) => {
+        if (closed || ws.readyState !== wsOpen) return;
+        ws.send(JSON.stringify(clip));
+      });
       unsubscribe = await backend.browsers.subscribeFrames(host, browserId, (frame) => {
         firstFrame = true;
         clearTimeout(firstDeadline);
@@ -512,6 +541,12 @@ export class BrowserStreams {
           /* ignore */
         }
         unsubscribeState = undefined;
+        try {
+          unsubscribeClipboard?.();
+        } catch {
+          /* ignore */
+        }
+        unsubscribeClipboard = undefined;
         const stopFrames = unsubscribe;
         unsubscribe = undefined;
         await stopFrames?.().catch(() => {});

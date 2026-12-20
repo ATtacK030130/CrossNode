@@ -17,6 +17,9 @@ export interface DshControlModules {
   compaction: string;
   llm?: string;
   nativeToolExecutor?: string;
+  toolRegistryNative?: string;
+  sessionStore?: string;
+  sessionDataPersisted?: string;
   nativeState?: {plan:string;permission:string;goal:string;goalDriver:string;goalCommand:string;goalTool:string};
   nativeStateVerified?: true;
   queryCommands?: { registry: string; compact: string };
@@ -68,6 +71,15 @@ export function resolveDshControlModules(executable: string, args: string[] = []
       catch { /* Older SDK installations retain direct manual-compaction controls. */ }
       try { nativeToolExecutor = resolve('@deepseek-ai/dsh-tool-executor-native'); }
       catch { /* Older SDKs select native execution through the tools mode. */ }
+      let toolRegistryNative: string | undefined;
+      try { toolRegistryNative = resolve('@deepseek-ai/dsh-tool-registry-native'); }
+      catch { /* DSH <0.2.3-alpha.4 uses dsh-tool-executor-native or tools mode. */ }
+      let sessionStore: string | undefined;
+      try { sessionStore = resolve('@deepseek-ai/dsh-session-store'); }
+      catch { /* DSH <0.2.3-alpha.4 provides ctx.sessions from dsh-session. */ }
+      let sessionDataPersisted: string | undefined;
+      try { sessionDataPersisted = resolve('@deepseek-ai/dsh-session-data-persisted'); }
+      catch { /* DSH <0.2.3-alpha.4 does not split out session-data-persisted. */ }
       try {
         const plugin = (id:string, config?:Record<string,unknown>, entry=id) => ({id:'native-'+id,
           name:pathToFileURL(resolve('@deepseek-ai/dsh-'+entry)).href,...(config?{config}:{})});
@@ -86,6 +98,9 @@ export function resolveDshControlModules(executable: string, args: string[] = []
         llm: serverRequire.resolve('@deepseek-ai/dsh-llm'),
         userQuestions,
         nativeToolExecutor,
+        toolRegistryNative,
+        sessionStore,
+        sessionDataPersisted,
         nativeState,
         queryCommands,
         subagents,

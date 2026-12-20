@@ -38,6 +38,8 @@ export type QuickPatch = {
   effort?: string | null;
   /** Antigravity per-conversation subagent strategy override (`null` reverts to profile default). */
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
+  /** Per-conversation native web search override (`null` reverts to profile default). */
+  webSearch?: 'disabled' | 'cached' | 'live' | null;
 };
 
 export type QuickKind = 'modes' | 'model' | 'permission' | 'claude_modes' | 'codex_modes';
@@ -74,6 +76,9 @@ export function enqueueQuickEntry(queue: QuickEntry[], next: QuickEntry): QuickE
     }
     if (next.patch.subagentPolicy !== undefined) {
       merged.subagentPolicy = next.patch.subagentPolicy;
+    }
+    if (next.patch.webSearch !== undefined) {
+      merged.webSearch = next.patch.webSearch;
     }
     return [...queue.slice(0, -1), { kind: next.kind, patch: merged }];
   }
@@ -118,14 +123,19 @@ export function buildConversationUpdateParams(
     patch.subagentPolicy !== undefined
       ? patch.subagentPolicy
       : c.runtime_options.subagent_policy;
+  const preservedWebSearch =
+    patch.webSearch !== undefined
+      ? patch.webSearch
+      : c.runtime_options.web_search;
   const runtimeOptions = patch.runtime
     ? {
         model: patch.runtime.model,
         model_provider: patch.runtime.provider,
         reasoning_effort: patch.runtime.effort,
         ...(preservedSubagentPolicy !== undefined ? { subagent_policy: preservedSubagentPolicy } : {}),
+        ...(preservedWebSearch !== undefined ? { web_search: preservedWebSearch } : {}),
       }
-    : patch.effort !== undefined || patch.subagentPolicy !== undefined
+    : patch.effort !== undefined || patch.subagentPolicy !== undefined || patch.webSearch !== undefined
       ? {
           ...(c.runtime_options.model !== undefined ? { model: c.runtime_options.model } : {}),
           ...(c.runtime_options.model_provider !== undefined
@@ -137,6 +147,7 @@ export function buildConversationUpdateParams(
               ? { reasoning_effort: c.runtime_options.reasoning_effort }
               : {}),
           ...(preservedSubagentPolicy !== undefined ? { subagent_policy: preservedSubagentPolicy } : {}),
+          ...(preservedWebSearch !== undefined ? { web_search: preservedWebSearch } : {}),
         }
       : undefined;
   let settings: Params<'conversations.update'>['settings'];
