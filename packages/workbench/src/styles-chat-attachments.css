@@ -5,7 +5,7 @@
 .chat-attach-button:hover { background: var(--paper); }
 .chat-attach-button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
 .chat-attach-button:disabled { cursor: default; opacity: .45; }
-.chat-attachments { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 12px 12px 0; max-height: 210px; overflow: auto; }
+.chat-attachments { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 12px 12px 0; max-height: 210px; overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: contain; }
 .chat-attachment { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 310px; padding: 7px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .chat-attachment[data-state='failed'] { border-color: var(--persimmon); }
 .chat-attachment > img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }

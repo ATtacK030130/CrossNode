@@ -355,7 +355,6 @@ summary {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scroll-behavior: smooth;
 }
 .page {
   padding: 26px 32px 64px;
@@ -873,6 +872,8 @@ summary {
   border-bottom: 1px solid var(--line);
   padding: 0 10px;
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 .tabs button {
@@ -1457,6 +1458,8 @@ summary {
   gap: 14px;
   padding: 16px 18px;
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
   scrollbar-width: thin;
   background-image: radial-gradient(circle, var(--line-2) 1px, transparent 1.4px);
@@ -2257,6 +2260,8 @@ summary {
     z-index: 35;
     display: flex;
     overflow-x: auto;
+    overflow-y: clip;
+    overscroll-behavior-x: contain;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
     background: var(--paper-2);
     border-top: 1px solid var(--line);
