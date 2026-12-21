@@ -2,15 +2,10 @@ import type { Data } from './lib-api.ts';
 
 type TaskBrowserTab = Data<'task_browsers.list'>['tabs'][number];
 
-/** Matches `webKinds` in packages/coordinator/src/file-preview-read.ts. */
+/** Matches `webKinds` in packages/coordinator/src/file-preview-read.ts (active HTML only; PDF/media/SVG/DOCX preview inline in Files). */
 export const WEB_PREVIEW_EXTENSIONS = new Set([
   '.html',
   '.htm',
-  '.pdf',
-  '.mp4',
-  '.webm',
-  '.mp3',
-  '.wav',
 ]);
 
 export function pathExtension(filePath: string): string {

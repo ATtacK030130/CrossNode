@@ -13,7 +13,7 @@ import { attachmentTransportLimits } from '../agent-host/src/image-input.ts';
 import { maxAttachmentBytes, sanitizeAttachmentMime } from '../coordinator/src/artifacts.ts';
 import { LocalControl } from '../p0-host/src/control.ts';
 import { Files } from '../p0-host/src/files.ts';
-import { projectRelativePath } from '../coordinator/src/file-preview-read.ts';
+import { projectRelativePath, resolveOwnerFilePath } from '../coordinator/src/file-preview-read.ts';
 import type { Host } from '../p0-host/src/host.ts';
 import { Backend, requestErrorOutcome } from '../coordinator/src/backend.ts';
 import { apiSchema, rpcSchema } from '../coordinator/src/contracts.ts';
@@ -317,7 +317,7 @@ export class WorkbenchServer {
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader(
         'Content-Security-Policy',
-        `default-src 'none'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+        `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'nonce-${styleNonce}'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
       );
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -465,10 +465,12 @@ export class WorkbenchServer {
             project_id: z.string().min(1).max(100),
             path: z.string().trim().min(1).max(4096),
             workspace_id: z.string().min(1).max(100).optional(),
+            external: z.enum(['1']).optional(),
           }).parse({
             project_id: url.searchParams.get('project_id'),
             path: url.searchParams.get('path'),
             ...(url.searchParams.get('workspace_id') ? { workspace_id: url.searchParams.get('workspace_id') } : {}),
+            ...(url.searchParams.get('external') ? { external: url.searchParams.get('external') } : {}),
           });
           this.rpcGuard?.('files.preview', mediaQuery);
           const host = this.backend.requireOpen(mediaQuery.project_id);
@@ -480,16 +482,35 @@ export class WorkbenchServer {
                 return Files.open(ws.code_root);
               })()
             : host.files;
-          const relative = projectRelativePath(targetFiles.root, mediaQuery.path);
           const mediaMimes: Record<string, string> = {
             '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
             '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+            '.ico': 'image/x-icon', '.bmp': 'image/bmp', '.svg': 'image/svg+xml',
+            '.pdf': 'application/pdf',
             '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
             '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
           };
-          const mime = mediaMimes[path.extname(relative).toLowerCase()];
-          if (!mime) fail('PATH_UNSUPPORTED', 'Unsupported project media file type.');
-          const filename = await targetFiles.resolve(relative, false, false, { allowInWorkspaceSymlink: false });
+          let filename: string;
+          let ext: string;
+          if (mediaQuery.external === '1') {
+            const raw = mediaQuery.path.trim();
+            if (!(path.win32.isAbsolute(raw) || path.posix.isAbsolute(raw) || /^file:\/\//i.test(raw))) {
+              fail('SCOPE_DENIED', 'External media previews require an explicit absolute path.');
+            }
+            const resolved = await resolveOwnerFilePath(targetFiles.root, raw);
+            ext = path.extname(resolved.displayPath).toLowerCase();
+            if (!mediaMimes[ext]) fail('PATH_UNSUPPORTED', 'Unsupported project media file type.');
+            // Never bypass project sensitive-file / symlink policies if an absolute path points inside the workspace.
+            filename = resolved.external
+              ? resolved.filename
+              : await targetFiles.resolve(resolved.displayPath, false, false, { allowInWorkspaceSymlink: false });
+          } else {
+            const relative = projectRelativePath(targetFiles.root, mediaQuery.path);
+            ext = path.extname(relative).toLowerCase();
+            if (!mediaMimes[ext]) fail('PATH_UNSUPPORTED', 'Unsupported project media file type.');
+            filename = await targetFiles.resolve(relative, false, false, { allowInWorkspaceSymlink: false });
+          }
+          const mime = mediaMimes[ext]!;
           const before = await fs.lstat(filename);
           if (!before.isFile() || before.isSymbolicLink()) fail('PATH_UNSUPPORTED', 'Media preview requires a regular file.');
           const handle = await fs.open(filename, 'r');
@@ -507,6 +528,11 @@ export class WorkbenchServer {
             res.setHeader('Accept-Ranges', 'bytes');
             res.setHeader('Cache-Control', 'no-store');
             res.setHeader('X-Content-Type-Options', 'nosniff');
+            if (ext === '.svg') {
+              res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+            } else if (ext === '.pdf') {
+              res.setHeader('Content-Disposition', 'inline');
+            }
             if (req.headers.range && req.method !== 'HEAD') {
               const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
               if (!range || (!range[1] && !range[2]) || totalSize === 0) {
@@ -565,7 +591,8 @@ export class WorkbenchServer {
           const webp = header.length >= 12 && header.subarray(0,4).toString('ascii') === 'RIFF' && header.subarray(8,12).toString('ascii') === 'WEBP';
           const mp4 = header.length >= 8 && header.subarray(4,8).toString('ascii') === 'ftyp';
           const webm = header.length >= 4 && header.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3]));
-          const mime = png ? 'image/png' : jpeg ? 'image/jpeg' : gif ? 'image/gif' : webp ? 'image/webp' : mp4 ? 'video/mp4' : webm ? 'video/webm' : 'application/octet-stream';
+          const pdf = header.length >= 5 && header.subarray(0,5).equals(Buffer.from('%PDF-'));
+          const mime = png ? 'image/png' : jpeg ? 'image/jpeg' : gif ? 'image/gif' : webp ? 'image/webp' : mp4 ? 'video/mp4' : webm ? 'video/webm' : pdf ? 'application/pdf' : 'application/octet-stream';
           const etag = '"' + info.hash + '"';
           res.setHeader('Content-Type', mime);
           res.setHeader('Content-Disposition', (mime === 'application/octet-stream' || url.searchParams.get('download') === '1' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(info.name));
@@ -1429,6 +1456,8 @@ export class WorkbenchServer {
         const mime: Record<string, string> = {
           '.html': 'text/html; charset=utf-8',
           '.js': 'text/javascript; charset=utf-8',
+          '.mjs': 'text/javascript; charset=utf-8',
+          '.wasm': 'application/wasm',
           '.css': 'text/css; charset=utf-8',
           '.svg': 'image/svg+xml',
           '.png': 'image/png',
@@ -1440,6 +1469,10 @@ export class WorkbenchServer {
           '.ico': 'image/x-icon',
           '.woff': 'font/woff',
           '.woff2': 'font/woff2',
+          '.ttf': 'font/ttf',
+          '.pfb': 'application/octet-stream',
+          '.bcmap': 'application/octet-stream',
+          '.icc': 'application/vnd.iccprofile',
         };
         const name =
           url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
