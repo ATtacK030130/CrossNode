@@ -681,6 +681,12 @@ button.swarm-card { cursor: pointer; }
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
 }
+.swarm-board-visibility-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
 .swarm-board-search {
   display: flex;
   align-items: center;

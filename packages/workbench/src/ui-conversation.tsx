@@ -1342,6 +1342,7 @@ export function ChatComposer({
   const slashTooltip = useRef<HTMLDivElement>(null);
   const slashItems = useRef(new Map<string, HTMLButtonElement>());
   const submittingRef = useRef(false);
+  const textareaComposeStartRef = useRef<string | null>(null);
   const keys = useRef(createComposerKeys(undefined, { altEnter: true, arrowUp: true }));
   const attachments = useChatAttachments(attachmentProjectId, attachmentLimits, draftKey);
   const attachMenu = useMenu();
@@ -1492,6 +1493,7 @@ export function ChatComposer({
       }
     : undefined;
   const chipSummon = useCallMention(chipMentionSource, null);
+  const textareaSummon = chipMentionSource ? chipSummon : slashChipActive ? null : summon;
   const [openMentionId, setOpenMentionId] = useState<string | null>(null);
   const openMentionQuote = useMemo(() => {
     if (!openMentionId || !activeInlineMention) return null;
@@ -2281,7 +2283,7 @@ export function ChatComposer({
                   syncSlashSelection(null);
                 }
               }}
-              onTextEdited={({ element, previousPlain, nextPlain, caret, hasQuotes }) => {
+              onTextEdited={({ element, previousPlain, nextPlain, caret, hasQuotes, inserted }) => {
                 if (!hasQuotes && chipMentionSource) {
                   chipSummon.handleTextChange(
                     element,
@@ -2290,6 +2292,7 @@ export function ChatComposer({
                     caret,
                     () => composerSegmentsModelText(segmentsRef.current).slice(activeInlinePrefix.length),
                     () => richInputRef.current?.getSelectionRange().start ?? nextPlain.length,
+                    inserted,
                   );
                   return;
                 }
@@ -2301,6 +2304,7 @@ export function ChatComposer({
                   caret,
                   () => composerSegmentsPlainText(segmentsRef.current),
                   () => richInputRef.current?.getSelectionRange().start ?? nextPlain.length,
+                  inserted,
                 );
               }}
               onPasteFiles={(data) => Boolean(attachmentProjectId && receiveFiles(data))}
@@ -2415,21 +2419,14 @@ export function ChatComposer({
                   syncSlashSelection(
                     liveSel ? { start: prefix.length + liveSel.start, end: prefix.length + liveSel.end } : null,
                   );
-                  setDismissedSlash(false);
-                  setSlashIndex(0);
-                  setHoveredSlash(null);
-                  if (chipMentionSource) chipSummon.handleChange(target, slashChipArgs);
-                  return;
-                }
-                const previous = text;
-                const nextValue = value;
-                updateText(nextValue);
-                syncSlashSelection(hasLeadingSlash(nextValue) ? liveSel : null);
-                setDismissedSlash(false); setSlashIndex(0); setHoveredSlash(null);
-                if (chipMentionSource) {
-                  chipSummon.handleChange(target, previous);
                 } else {
-                  summon.handleChange(target, previous);
+                  updateText(value);
+                  syncSlashSelection(hasLeadingSlash(value) ? liveSel : null);
+                }
+                setDismissedSlash(false); setSlashIndex(0); setHoveredSlash(null);
+                const inputEvent = event.nativeEvent as InputEvent;
+                if (textareaComposeStartRef.current === null && !inputEvent.isComposing) {
+                  textareaSummon?.handleChange(target, slashChipActive ? slashChipArgs : text, inputEvent.data);
                 }
               }}
               onSelect={(event) => {
@@ -2450,10 +2447,18 @@ export function ChatComposer({
                 }
                 scheduleTextareaScrollToCaretEnd(event.currentTarget);
               }}
-              onCompositionStart={() => keys.current.compositionStart()}
-              onCompositionEnd={() => keys.current.compositionEnd()}
+              onCompositionStart={(event) => {
+                textareaComposeStartRef.current = event.currentTarget.value;
+                keys.current.compositionStart();
+              }}
+              onCompositionEnd={(event) => {
+                keys.current.compositionEnd();
+                const before = textareaComposeStartRef.current;
+                textareaComposeStartRef.current = null;
+                if (before !== null) textareaSummon?.handleChange(event.currentTarget, before, event.data);
+              }}
               onKeyUp={(event) => keys.current.keyUp(event)}
-              onBlur={() => { keys.current.reset(); setDismissedSlash(true); summon.close(); chipSummon.close(); }}
+              onBlur={() => { textareaComposeStartRef.current = null; keys.current.reset(); setDismissedSlash(true); summon.close(); chipSummon.close(); }}
               onKeyDown={(event) => {
                 if (summon.handleKeyDown(event) || chipSummon.handleKeyDown(event)) return;
                 if (slashChipActive && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {

@@ -312,6 +312,119 @@ async function raceWithDialog(
   }
 }
 
+type ActionableDomTarget = Extract<ResolvedTarget, { kind: 'element' | 'locator' }>;
+
+async function isContentEditableTarget(target: ActionableDomTarget): Promise<boolean> {
+  const check = (el: Element): boolean =>
+    el instanceof HTMLElement &&
+    el.isContentEditable &&
+    el.tagName !== 'INPUT' &&
+    el.tagName !== 'TEXTAREA';
+  try {
+    if (target.kind === 'element') {
+      return typeof target.handle.evaluate === 'function' ? await target.handle.evaluate(check) : false;
+    }
+    return typeof target.locator.evaluate === 'function' ? await target.locator.evaluate(check) : false;
+  } catch {
+    return false;
+  }
+}
+
+async function readEditableText(target: ActionableDomTarget): Promise<string> {
+  const read = (el: Element): string =>
+    (el instanceof HTMLElement ? el.innerText : el.textContent ?? '').replace(/\u200B/g, '');
+  return target.kind === 'element' ? target.handle.evaluate(read) : target.locator.evaluate(read);
+}
+
+async function selectAllInEditable(target: ActionableDomTarget): Promise<void> {
+  const selectAll = (el: Element) => {
+    if (el instanceof HTMLElement) el.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  if (target.kind === 'element') await target.handle.evaluate(selectAll);
+  else await target.locator.evaluate(selectAll);
+}
+
+async function clearContentEditable(
+  ctx: BrowserActionExecutionContext,
+  target: ActionableDomTarget,
+): Promise<void> {
+  const existing = await readEditableText(target);
+  if (existing.replace(/\r?\n/g, '').length === 0) return;
+  await ctx.page.keyboard.press('ControlOrMeta+a');
+  await ctx.page.keyboard.press('Backspace');
+  const remaining = await readEditableText(target);
+  if (remaining.replace(/\r?\n/g, '').length > 0) {
+    await selectAllInEditable(target);
+    await ctx.page.keyboard.press('Backspace');
+  }
+}
+
+async function fillContentEditable(
+  ctx: BrowserActionExecutionContext,
+  target: ActionableDomTarget,
+  text: string,
+  timeout: number,
+): Promise<void> {
+  if (target.kind === 'element') {
+    await target.handle.click({ timeout });
+  } else {
+    await target.locator.click({ timeout });
+  }
+  await clearContentEditable(ctx, target);
+  if (!text) return;
+
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let firedRealKeyAfterLastInsert = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i > 0) {
+      await ctx.page.keyboard.press('Shift+Enter');
+      firedRealKeyAfterLastInsert = true;
+    }
+    const line = lines[i]!;
+    if (!line) continue;
+    const isLastLine = i === lines.length - 1;
+    if (isLastLine) {
+      const chars = Array.from(line);
+      const lastChar = chars[chars.length - 1]!;
+      if (/^[\x20-\x7e]$/.test(lastChar)) {
+        const prefix = chars.slice(0, -1).join('');
+        if (prefix) await ctx.page.keyboard.insertText(prefix);
+        await ctx.page.keyboard.type(lastChar);
+        firedRealKeyAfterLastInsert = true;
+        continue;
+      }
+    }
+    await ctx.page.keyboard.insertText(line);
+    firedRealKeyAfterLastInsert = false;
+  }
+
+  if (!firedRealKeyAfterLastInsert) {
+    // Non-ASCII tails use Input.insertText without keydown/keyup in Chromium; some rich-text
+    // frameworks only reconcile send-button state after a real keystroke.
+    const beforeProbe = (await readEditableText(target)).replace(/\r?\n/g, '');
+    await ctx.page.keyboard.type('a');
+    const afterProbe = (await readEditableText(target)).replace(/\r?\n/g, '');
+    if (afterProbe !== beforeProbe && afterProbe.endsWith('a')) {
+      await ctx.page.keyboard.press('Backspace');
+    }
+  }
+}
+
+function canUseRichKeyboardFill(ctx: BrowserActionExecutionContext): boolean {
+  const keyboard = ctx.page.keyboard as Partial<Page['keyboard']> | undefined;
+  return (
+    typeof keyboard?.insertText === 'function' &&
+    typeof keyboard?.press === 'function' &&
+    typeof keyboard?.type === 'function'
+  );
+}
+
 export async function executeBrowserStep(
   ctx: BrowserActionExecutionContext,
   step: BrowserActionStepInput,
@@ -490,11 +603,21 @@ export async function executeBrowserStep(
       const text = step.value ?? '';
       if (target.kind === 'element') {
         handleToDispose = target.handle;
+        const rich = canUseRichKeyboardFill(ctx) && (await isContentEditableTarget(target));
         dispatched = true;
-        await raceWithDialog(ctx.observer, () => target.handle.fill(text, { timeout }), timeout);
+        await raceWithDialog(
+          ctx.observer,
+          () => (rich ? fillContentEditable(ctx, target, text, timeout) : target.handle.fill(text, { timeout })),
+          timeout,
+        );
       } else if (target.kind === 'locator') {
+        const rich = canUseRichKeyboardFill(ctx) && (await isContentEditableTarget(target));
         dispatched = true;
-        await raceWithDialog(ctx.observer, () => target.locator.fill(text, { timeout }), timeout);
+        await raceWithDialog(
+          ctx.observer,
+          () => (rich ? fillContentEditable(ctx, target, text, timeout) : target.locator.fill(text, { timeout })),
+          timeout,
+        );
       }
       return;
     }
@@ -505,23 +628,31 @@ export async function executeBrowserStep(
         const target = await resolveTarget(ctx, step, false);
         if (target.kind === 'element') {
           handleToDispose = target.handle;
+          const richClear = Boolean(step.clear) && canUseRichKeyboardFill(ctx) && (await isContentEditableTarget(target));
           dispatched = true;
           await raceWithDialog(
             ctx.observer,
             async () => {
               await target.handle.click({ timeout });
-              if (step.clear) await target.handle.fill('', { timeout });
+              if (step.clear) {
+                if (richClear) await clearContentEditable(ctx, target);
+                else await target.handle.fill('', { timeout });
+              }
               if (text) await ctx.page.keyboard.type(text);
             },
             timeout,
           );
         } else if (target.kind === 'locator') {
+          const richClear = Boolean(step.clear) && canUseRichKeyboardFill(ctx) && (await isContentEditableTarget(target));
           dispatched = true;
           await raceWithDialog(
             ctx.observer,
             async () => {
               await target.locator.click({ timeout });
-              if (step.clear) await target.locator.fill('', { timeout });
+              if (step.clear) {
+                if (richClear) await clearContentEditable(ctx, target);
+                else await target.locator.fill('', { timeout });
+              }
               if (text) await ctx.page.keyboard.type(text);
             },
             timeout,

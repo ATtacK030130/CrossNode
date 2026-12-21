@@ -637,6 +637,7 @@ export interface InlineQuoteInputProps {
     element: HTMLDivElement;
     previousPlain: string;
     nextPlain: string;
+    inserted?: string | null;
     caret: number;
     hasQuotes: boolean;
   }) => void;
@@ -695,9 +696,14 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     const pendingFocusRef = useRef(false);
     const keepHistoryOnSyncRef = useRef(false);
     const isComposingRef = useRef(false);
+    const compositionStartPlainRef = useRef<string | null>(null);
     const undoStackRef = useRef<HistorySnapshot[]>([]);
     const redoStackRef = useRef<HistorySnapshot[]>([]);
     const lastTypingSnapshotAtRef = useRef(0);
+    const observerRef = useRef<MutationObserver | null>(null);
+    const syncFromDomInputRef = useRef<
+      ((allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => void) | null
+    >(null);
 
     const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
     const [peekCoords, setPeekCoords] = useState<{ left: number; top: number; width: number } | null>(
@@ -850,7 +856,9 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           mentionInteractive,
           activeMentionId,
         );
+        observerRef.current?.takeRecords();
         lastEmittedRef.current = segments;
+        compositionStartPlainRef.current = null;
         const keepHistory = keepHistoryOnSyncRef.current;
         keepHistoryOnSyncRef.current = false;
         if (!segments.length) {
@@ -1017,7 +1025,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     }, [openQuote]);
 
     const syncFromDomInput = useCallback(
-      (allowSentinelCleanup: boolean) => {
+      (allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => {
         const root = editorRef.current;
         if (!root) return;
         const preservedSelection = cleanStrayArrowCharsInDom(root);
@@ -1029,7 +1037,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         }
         const prevSegments = segmentsRef.current;
         // Model text keeps character positions aligned with caret offsets (atoms count as one).
-        const prevPlain = composerSegmentsModelText(prevSegments);
+        const prevPlain = previousPlainOverride ?? composerSegmentsModelText(prevSegments);
         let nextSegments = readSegmentsFromDom(root, quoteMapRef.current);
 
         // Enforce plain-text maxLength if exceeded via typing.
@@ -1054,10 +1062,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
         const liveRange = readDomSelectionRange(root);
         const nextLen = composerSegmentsLength(nextSegments);
-        const caret = liveRange?.end ?? nextLen;
-        const nextSelection = liveRange
-          ? { start: liveRange.start, end: liveRange.end }
-          : { start: caret, end: caret };
+        const caret = Math.min(liveRange?.end ?? nextLen, nextLen);
+        const nextSelection = { start: Math.min(liveRange?.start ?? caret, caret), end: caret };
         if (liveRange) {
           lastSelectionRef.current = nextSelection;
         }
@@ -1067,7 +1073,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
         // Record periodic typing undo checkpoints so Ctrl+Z spans typing + quote edits cleanly.
         const now = Date.now();
-        if (allowSentinelCleanup && !composerSegmentsEqual(prevSegments, nextSegments)) {
+        const segmentsChanged = !composerSegmentsEqual(prevSegments, nextSegments);
+        if (allowSentinelCleanup && segmentsChanged) {
           if (now - lastTypingSnapshotAtRef.current > 650) {
             const prevLen = composerSegmentsLength(prevSegments);
             pushUndo(
@@ -1083,31 +1090,56 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           lastTypingSnapshotAtRef.current = now;
         }
 
-        if (!exceededMax) {
-          lastEmittedRef.current = nextSegments;
-        } else {
-          lastEmittedRef.current = null;
-          pendingSelectionRef.current = { start: caret, end: caret };
+        // At the limit the model may be unchanged, so there may be no React render to
+        // remove the rejected input. Reconcile the DOM once the IME has committed.
+        if (exceededMax && allowSentinelCleanup) {
+          renderSegmentsToDom(root, nextSegments, openQuoteId, quoteTitle, Boolean(onMentionClick), activeMentionId);
+          if (document.activeElement === root) applyDomSelection(root, caret, caret);
         }
-
-        if (!composerSegmentsEqual(prevSegments, nextSegments)) {
+        observerRef.current?.takeRecords();
+        lastEmittedRef.current = nextSegments;
+        if (segmentsChanged) {
           onChange(nextSegments, nextSelection);
         }
 
         if (allowSentinelCleanup && onTextEdited) {
-          const hasQuotes = composerSegmentsQuotes(nextSegments).length > 0;
+          // Comparing model text also drops cancelled composition and unchanged trailing input.
           const nextPlain = composerSegmentsModelText(nextSegments);
-          onTextEdited({
-            element: root,
-            previousPlain: prevPlain,
-            nextPlain,
-            caret,
-            hasQuotes,
-          });
+          if (nextPlain !== prevPlain) {
+            onTextEdited({
+              element: root,
+              previousPlain: prevPlain,
+              nextPlain,
+              inserted,
+              caret,
+              hasQuotes: composerSegmentsQuotes(nextSegments).length > 0,
+            });
+          }
         }
       },
-      [maxLength, maxQuotes, onChange, onTextEdited, pushUndo],
+      [maxLength, maxQuotes, onChange, onTextEdited, pushUndo, openQuoteId, quoteTitle, onMentionClick, activeMentionId],
     );
+    syncFromDomInputRef.current = syncFromDomInput;
+
+    // Reconcile external DOM mutations (e.g. UIA or automation scripts mutating contentEditable
+    // without dispatching an input event) so React state and send-button visibility stay in sync.
+    useEffect(() => {
+      const root = editorRef.current;
+      if (!root || disabled || typeof MutationObserver === 'undefined') return;
+      const observer = new MutationObserver(() => {
+        if (isComposingRef.current) return;
+        const currentModel = lastEmittedRef.current ?? segmentsRef.current;
+        const domSegments = readSegmentsFromDom(root, quoteMapRef.current);
+        if (composerSegmentsEqual(currentModel, domSegments)) return;
+        syncFromDomInputRef.current?.(true, null);
+      });
+      observer.observe(root, { childList: true, characterData: true, subtree: true });
+      observerRef.current = observer;
+      return () => {
+        observer.disconnect();
+        if (observerRef.current === observer) observerRef.current = null;
+      };
+    }, [disabled]);
 
     const removeQuoteById = useCallback(
       (quoteId: string) => {
@@ -1426,9 +1458,11 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
       const plain = event.clipboardData.getData('text/plain');
       if (!plain) return;
+      const prevSegments = segmentsRef.current;
+      const prevPlain = composerSegmentsModelText(prevSegments);
       lastTypingSnapshotAtRef.current = 0;
       const result = insertSegmentsAtRange(
-        segmentsRef.current,
+        prevSegments,
         [{ type: 'text', text: plain.replace(/\r\n?/g, '\n') }],
         range,
         { maxLength, maxQuotes },
@@ -1438,6 +1472,18 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         { start: result.caret, end: result.caret },
         { focus: true, recordUndo: true, prevSelection: range },
       );
+      const root = editorRef.current;
+      if (root && onTextEdited && !composerSegmentsEqual(prevSegments, result.segments)) {
+        const nextPlain = composerSegmentsModelText(result.segments);
+        onTextEdited({
+          element: root,
+          previousPlain: prevPlain,
+          nextPlain,
+          inserted: plain,
+          caret: result.caret,
+          hasQuotes: composerSegmentsQuotes(result.segments).length > 0,
+        });
+      }
     };
 
     const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -1494,7 +1540,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           data-has-quote={composerSegmentsQuotes(segments).length > 0 ? '1' : '0'}
           data-placeholder={isEmpty && placeholder ? placeholder : undefined}
           spellCheck={true}
-          onInput={() => syncFromDomInput(!isComposingRef.current)}
+          onInput={(event) => syncFromDomInput(!isComposingRef.current, (event.nativeEvent as InputEvent).data)}
           onKeyDown={handleKeyDown}
           onKeyUp={(event) => {
             const root = editorRef.current;
@@ -1518,16 +1564,20 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           onPaste={handlePaste}
           onCompositionStart={() => {
             isComposingRef.current = true;
+            compositionStartPlainRef.current = composerSegmentsModelText(segmentsRef.current);
             if (editorRef.current) editorRef.current.dataset.empty = '0';
             onCompositionStart?.();
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(event) => {
             isComposingRef.current = false;
+            const startPlain = compositionStartPlainRef.current;
+            compositionStartPlainRef.current = null;
             onCompositionEnd?.();
-            syncFromDomInput(true);
+            syncFromDomInput(true, event.data, startPlain ?? undefined);
           }}
           onBlur={() => {
             isComposingRef.current = false;
+            compositionStartPlainRef.current = null;
             onBlur?.();
           }}
         />

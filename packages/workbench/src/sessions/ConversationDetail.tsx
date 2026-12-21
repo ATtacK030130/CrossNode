@@ -89,8 +89,10 @@ import {
   type SwarmSlotInput,
 } from '../lib-swarm.ts';
 import {
+  countSwarmAttentionItems,
   countWorkstreamProgress,
   conversationPlanLive,
+  deriveSwarmIdleUnfinished,
   isCoordinatorCalmStandby,
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
@@ -498,82 +500,42 @@ export function ConversationDetail({
     label: string;
   } | null>(() => {
     void chatLocale;
-    const snap = swarmStatusSnapshot.data;
-    if (snap && snap.swarm.id === swarmHostId) {
-      const failed = snap.members.filter((m) => m.member_state === 'failed').length;
-      const unknown = snap.members.filter((m) => m.member_state === 'unknown').length;
-      const held = snap.landings.filter((l) => l.status === 'held_for_user').length;
-      const conflicts = snap.landings.filter((l) => l.status === 'conflict').length;
-      const pausedEdges = snap.active_loop_edges.filter((e) => e.paused).length;
-      const budgetOut =
-        snap.budget.exhausted || snap.swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
-      const attention = failed + unknown + held + conflicts + pausedEdges + (budgetOut ? 1 : 0);
-      const ws = countWorkstreamProgress(snap.swarm.overview.workstreams);
-      const live = snap.members.filter(
-        (m) => m.member_state !== 'killed' && memberTone(m) === 'live',
-      ).length;
-      if (snap.swarm.status === 'needs_attention' || (isSwarmOpen(snap.swarm) && attention > 0)) {
-        return { tone: 'attention', label: tr('需处理', 'Needs attention') };
-      }
-      if (isSwarmRoundStandby(snap)) {
-        return {
-          tone: 'done',
-          label:
-            ws.total > 0
-              ? tr(`已完成 · ${ws.done}/${ws.total}`, `Done · ${ws.done}/${ws.total}`)
-              : tr('已完成 · 待命', 'Done · Standby'),
-        };
-      }
-      if (snap.swarm.status === 'active') {
-        return {
-          tone: 'live',
-          label:
-            live > 0
-              ? tr(`进行中 · ${live} 位工作中`, `Running · ${live} working`)
-              : ws.total > 0
-                ? tr(`进行中 · ${ws.done}/${ws.total}`, `Running · ${ws.done}/${ws.total}`)
-                : tr('进行中', 'Running'),
-        };
-      }
-      if (snap.swarm.status === 'paused') {
-        return { tone: 'paused', label: tr('已暂停', 'Paused') };
-      }
-      if (snap.swarm.status === 'completed') {
-        return {
-          tone: 'done',
-          label:
-            ws.total > 0
-              ? tr(`已完成 · ${ws.done}/${ws.total}`, `Completed · ${ws.done}/${ws.total}`)
-              : tr('已完成', 'Completed'),
-        };
-      }
-      return { tone: 'muted', label: swarmStatusLabel(snap.swarm.status) };
-    }
-    const rec = conversationSwarm.swarm;
+    const snap = swarmStatusSnapshot.data?.swarm.id === swarmHostId ? swarmStatusSnapshot.data : null;
+    const rec = snap?.swarm ?? conversationSwarm.swarm;
     if (!rec) return null;
-    const ws = countWorkstreamProgress(rec.overview.workstreams);
-    if (rec.status === 'needs_attention') {
+    const attention = snap ? countSwarmAttentionItems(snap) : rec.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
+    if (rec.status === 'needs_attention' || (isSwarmOpen(rec) && attention)) {
       return { tone: 'attention', label: tr('需处理', 'Needs attention') };
-    }
-    if (rec.status === 'active') {
-      return {
-        tone: 'live',
-        label:
-          ws.total > 0
-            ? tr(`进行中 · ${ws.done}/${ws.total}`, `Running · ${ws.done}/${ws.total}`)
-            : tr('进行中', 'Running'),
-      };
     }
     if (rec.status === 'paused') {
       return { tone: 'paused', label: tr('已暂停', 'Paused') };
     }
+    const ws = countWorkstreamProgress(rec.overview.workstreams);
+    const progress = ws.total ? ` · ${ws.done}/${ws.total}` : '';
+    const cancelled = ws.cancelled ? tr(`（${ws.cancelled} 取消）`, ` (${ws.cancelled} cancelled)`) : '';
     if (rec.status === 'completed') {
+      const completed = ws.done === ws.total;
+      const label = completed ? tr('已完成', 'Completed') : tr('已结束', 'Ended');
+      return { tone: completed ? 'done' : 'muted', label: label + progress + cancelled };
+    }
+    if (rec.status === 'active') {
+      // The lightweight record has no roster, so cannot establish running or standby.
+      if (!snap) return { tone: 'muted', label: 'Swarm' + progress + cancelled };
+      if (isSwarmRoundStandby(snap)) {
+        const completed = ws.total > 0 && !ws.cancelled;
+        const label = completed ? tr('已完成', 'Done') : tr('待命', 'Standby');
+        return { tone: completed ? 'done' : 'muted', label: label + progress + cancelled };
+      }
+      const idle = deriveSwarmIdleUnfinished(snap);
+      if (idle) {
+        return { tone: 'paused', label: tr(`无人执行 · ${idle.count} 项未结`, `Idle · ${idle.count} unfinished`) };
+      }
+      const live = snap.members.filter((m) => m.member_state !== 'killed' && memberTone(m) === 'live').length;
       return {
-        tone: 'done',
-        label:
-          ws.total > 0
-            ? tr(`已完成 · ${ws.done}/${ws.total}`, `Completed · ${ws.done}/${ws.total}`)
-            : tr('已完成', 'Completed'),
+        tone: 'live',
+        label: live > 0
+          ? tr(`进行中 · ${live} 位工作中`, `Running · ${live} working`)
+          : tr('进行中', 'Running') + progress + cancelled,
       };
     }
     return { tone: 'muted', label: swarmStatusLabel(rec.status) };

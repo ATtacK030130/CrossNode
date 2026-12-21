@@ -633,11 +633,38 @@ export interface SwarmBudgetSummary {
   exhausted: boolean;
 }
 
+export interface SwarmMemberAccessScope {
+  /** Effective Crossnode filesystem boundary: workers are jailed to project scope. */
+  filesystem_scope: 'project' | 'execution_node';
+  write_access: boolean;
+  command_execution: boolean;
+  external_dirs: 'denied' | 'host_policy';
+  task_browser: 'unavailable' | 'host_policy';
+  task_browser_reason: 'swarm_worker_isolated' | 'read_only' | null;
+}
+
+/** Single-source capability summary derived from Swarm role/permission isolation rules. */
+export function deriveSwarmMemberAccessScope(
+  member: Pick<SwarmMemberRecord, 'role' | 'permission'>,
+): SwarmMemberAccessScope {
+  const isWorker = member.role === 'worker';
+  const canWrite = member.permission === 'workspace_full';
+  return {
+    filesystem_scope: isWorker || !canWrite ? 'project' : 'execution_node',
+    write_access: canWrite,
+    command_execution: canWrite,
+    external_dirs: isWorker || !canWrite ? 'denied' : 'host_policy',
+    task_browser: isWorker ? 'unavailable' : 'host_policy',
+    task_browser_reason: isWorker ? 'swarm_worker_isolated' : !canWrite ? 'read_only' : null,
+  };
+}
+
 export interface SwarmMemberActivitySummary {
   brief_excerpt: string | null;
   active_workstream_id: string | null;
   active_workstream_title: string | null;
   last_activity_at: string;
+  access_scope: SwarmMemberAccessScope;
 }
 
 export interface SwarmSnapshot {

@@ -20,11 +20,13 @@ import {
 } from './lib-dashboard-reading.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import {
+  formatSwarmAccessScope,
   memberStateLabel,
   memberTone,
   runtimeStateLabel,
   swarmMemberPresence,
   type SwarmMember,
+  type SwarmMemberSummary,
 } from './lib-swarm.ts';
 import { Avatar } from './ui-avatar.tsx';
 import {
@@ -232,6 +234,7 @@ export interface SwarmMemberTelemetryPopoverProps {
   conversationId: string;
   swarmId: string;
   member: SwarmMember;
+  accessScope?: SwarmMemberSummary['access_scope'];
   anchorEl: HTMLElement | null;
   onClose: () => void;
   onOpenChat?: (memberName: string) => void;
@@ -316,6 +319,7 @@ export function SwarmMemberTelemetryPopover(
   } = props;
 
   useLocale();
+  const scopeDisplay = formatSwarmAccessScope(member, props.accessScope);
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const quotaRefreshCapability = useFeature('dashboard_quota_refresh');
@@ -848,6 +852,9 @@ export function SwarmMemberTelemetryPopover(
                 <span>{worktreeBadge.label}</span>
               </span>
             )}
+            <span className="swarm-telemetry-chip" title={scopeDisplay.title}>
+              {scopeDisplay.label}
+            </span>
           </div>
         </div>
 

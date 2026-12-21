@@ -1257,20 +1257,33 @@ export class Sessions {
    * turns. Only the final owned goal receipt may finish its Host interval. */
   private codexSessionEvent(request:Pick<SessionInput,'native_goal'|'native_goal_id'>,native:Record<string,any>) {
     const normalized=normalizeCodexEvent(native);
-    if(!request.native_goal)return normalized;
+    // Startup disarms a persisted objective before the new Host goal is submitted.
+    if (!request.native_goal || native.method === 'crossnode/nativeGoalGuard') return normalized;
     if(native.method==='turn/completed')return {...normalized,kind:'native.goal.turn.finished',codex_goal_id:request.native_goal_id};
     if(native.method==='crossnode/nativeGoalState'){
       const parsed=codexNativeGoalStateSchema.safeParse(native.params);
       if(!parsed.success||parsed.data.goal_id!==request.native_goal_id)
         fail('NATIVE_SESSION_MISMATCH','The native goal state belongs to another owner request.');
-      return {kind:'native.event',native_type:native.method,native_session_id:parsed.data.native_session_id,codex_goal_id:parsed.data.goal_id};
+      return {
+        kind:'native.event',
+        native_type:native.method,
+        native_session_id:parsed.data.native_session_id,
+        codex_goal_id:parsed.data.goal_id,
+        ...(parsed.data.pause_origin?{pause_origin:parsed.data.pause_origin}:{}),
+      };
     }
     if(native.method==='crossnode/nativeGoalResult'){
       const parsed=codexNativeGoalResultSchema.safeParse(native.params);
       if(!parsed.success||parsed.data.goal_id!==request.native_goal_id)
         fail('NATIVE_SESSION_MISMATCH','The native goal result belongs to another owner request.');
-      return {kind:'turn.finished',status:parsed.data.status,native_session_id:parsed.data.native_session_id,
-        codex_goal_id:parsed.data.goal_id,...(parsed.data.error?{error:parsed.data.error}:{})};
+      return {
+        kind:'turn.finished',
+        status:parsed.data.status,
+        native_session_id:parsed.data.native_session_id,
+        codex_goal_id:parsed.data.goal_id,
+        ...(parsed.data.pause_origin?{pause_origin:parsed.data.pause_origin}:{}),
+        ...(parsed.data.error?{error:parsed.data.error}:{}),
+      };
     }
     return {...normalized,codex_goal_id:request.native_goal_id};
   }

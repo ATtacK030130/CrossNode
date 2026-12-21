@@ -17,7 +17,8 @@ import { modelCatalogLookupProfile } from './lib-model-catalog-profile.ts';
 import { modelOptionDescription, modelOptionLabel } from './lib-model-display.ts';
 import {
   computeSwarmBoardOlderPageQuery,
-  countWorkstreamProgress,
+  countSwarmAttentionItems,
+  deriveSwarmIdleUnfinished,
   filterSwarmBoardMessages,
   isCoordinatorCalmStandby,
   isSwarmRoundStandby,
@@ -27,9 +28,12 @@ import {
   sortSwarmBoardMessagesNewestFirst,
   summarizeSwarmWorkstreams,
   type PartitionedSwarmMembers,
+  type SwarmIdleUnfinishedSummary,
+  type SwarmWorkstreamSummary,
 } from './lib-swarm-core.ts';
 import {
   boardKindLabel,
+  formatSwarmAccessScope,
   isSwarmOpen,
   landingStatusLabel,
   memberStateLabel,
@@ -354,16 +358,6 @@ export function buildMemberSwitchModelPayload(
 }
 // --- swarm-model-switch-helpers:end ---
 
-function countAttentionItems(data: SwarmSnapshot): number {
-  const failed = data.members.filter((m) => m.member_state === 'failed').length;
-  const unknown = data.members.filter((m) => m.member_state === 'unknown').length;
-  const held = data.landings.filter((l) => l.status === 'held_for_user').length;
-  const conflicts = data.landings.filter((l) => l.status === 'conflict').length;
-  const pausedEdges = data.active_loop_edges.filter((e) => e.paused).length;
-  const budgetOut = data.budget.exhausted || data.swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
-  return failed + unknown + held + conflicts + pausedEdges + (budgetOut ? 1 : 0);
-}
-
 function MemberFigure({
   member,
   swarmStatus,
@@ -490,9 +484,10 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const title = swarm.title || excerpt(swarm.overview.goal || swarm.goal, 60) || 'Swarm';
   const budget = data.budget;
   const live = memberTiers.current.filter((m) => memberTone(m) === 'live').length;
-  const attentionCount = countAttentionItems(data);
-  const standby = !attentionCount && isSwarmRoundStandby(data);
-  const wsProgress = countWorkstreamProgress(swarm.overview.workstreams);
+  const attentionCount = countSwarmAttentionItems(data);
+  const wsSummary = summarizeSwarmWorkstreams(swarm.overview.workstreams, data.members);
+  const standby = isSwarmRoundStandby(data);
+  const idleUnfinished = deriveSwarmIdleUnfinished(data, wsSummary);
   const visibleBoardCount = data.recent_messages.filter((m) => !(m.sender_name === null && m.kind === 'directive')).length;
 
   const budgetTooltip = tr(
@@ -508,7 +503,18 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     headerStatusText = attentionCount > 0 ? tr(`需处理 · ${attentionCount}`, `Needs attention · ${attentionCount}`) : tr('需处理', 'Needs attention');
   } else if (standby) {
     headerStatusTone = 'standby';
-    headerStatusText = tr('已完成 · 待命', 'Done · Standby');
+    headerStatusText =
+      wsSummary.total === 0
+        ? tr('协作组待命', 'Standby')
+        : wsSummary.cancelled > 0
+          ? tr('本轮已结束 · 待命', 'Round ended · Standby')
+          : tr('本轮已完成 · 待命', 'Done · Standby');
+  } else if (idleUnfinished) {
+    headerStatusTone = 'paused';
+    headerStatusText = tr(
+      `当前无人执行 · ${idleUnfinished.count} 项未结`,
+      `Idle · ${idleUnfinished.count} unfinished`,
+    );
   } else if (swarm.status === 'active') {
     headerStatusTone = 'active';
     headerStatusText = live > 0
@@ -518,8 +524,8 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     headerStatusTone = 'paused';
     headerStatusText = tr('已暂停', 'Paused');
   } else if (swarm.status === 'completed') {
-    headerStatusTone = 'completed';
-    headerStatusText = tr('已完成', 'Completed');
+    headerStatusTone = wsSummary.done === wsSummary.total ? 'completed' : 'ended';
+    headerStatusText = headerStatusTone === 'completed' ? tr('已完成', 'Completed') : tr('已结束', 'Ended');
   } else {
     headerStatusTone = 'ended';
     headerStatusText = swarmStatusLabel(swarm.status);
@@ -532,16 +538,21 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <span className="swarm-head-title" title={swarm.overview.goal || swarm.goal || undefined}>{title}</span>
           <span className="swarm-head-meta">
             <span className="swarm-status" data-status={headerStatusTone} title={budgetTooltip}>
-              {headerStatusTone === 'standby' || headerStatusTone === 'completed' ? (
+              {headerStatusTone === 'completed' || (standby && wsSummary.total > 0 && !wsSummary.cancelled) ? (
                 <Icon name="check" size={12} className="swarm-status-check" />
               ) : (
                 <i aria-hidden="true" />
               )}
               {headerStatusText}
             </span>
-            {wsProgress.total > 0 ? (
+            {wsSummary.total > 0 ? (
               <span className="swarm-head-progress" title={budgetTooltip}>
-                {tr(`${wsProgress.done}/${wsProgress.total} 已完成`, `${wsProgress.done}/${wsProgress.total} done`)}
+                {wsSummary.cancelled > 0
+                  ? tr(
+                      `${wsSummary.done}/${wsSummary.total} 已完成 · ${wsSummary.cancelled} 已取消`,
+                      `${wsSummary.done}/${wsSummary.total} done · ${wsSummary.cancelled} cancelled`,
+                    )
+                  : tr(`${wsSummary.done}/${wsSummary.total} 已完成`, `${wsSummary.done}/${wsSummary.total} done`)}
               </span>
             ) : null}
             {memberTiers.standby.length > 0 ? (
@@ -551,7 +562,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
                   `Round ${memberTiers.current.length} · Standby ${memberTiers.standby.length}`,
                 )}
               </span>
-            ) : wsProgress.total === 0 ? (
+            ) : wsSummary.total === 0 ? (
               <span className="swarm-head-progress" title={budgetTooltip}>
                 {tr(`${memberTiers.current.length} 位成员`, `${memberTiers.current.length} members`)}
               </span>
@@ -595,6 +606,8 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         {tab === 'overview' ? (
           <OverviewTab
             data={data}
+            wsSummary={wsSummary}
+            idle={idleUnfinished}
             tiers={memberTiers}
             host={host}
             onChanged={snapshot.reload}
@@ -671,6 +684,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             conversationId={host.conversationId}
             swarmId={data.swarm.id}
             member={telemetryMember}
+            accessScope={data.member_summaries[telemetryMember.name]?.access_scope}
             anchorEl={telemetryTarget.anchorEl}
             onClose={() => setTelemetryTarget(null)}
             onOpenChat={(memberName) => openMemberChat(memberName)}
@@ -745,6 +759,8 @@ function GoalCard({ title, goal }: { title: string; goal: string }) {
 
 function OverviewTab({
   data,
+  wsSummary,
+  idle,
   tiers,
   host,
   onChanged,
@@ -754,6 +770,8 @@ function OverviewTab({
   onSwitchModel,
 }: {
   data: SwarmSnapshot;
+  wsSummary: SwarmWorkstreamSummary<SwarmSnapshot['swarm']['overview']['workstreams'][number], SwarmMember>;
+  idle: SwarmIdleUnfinishedSummary | null;
   tiers: PartitionedSwarmMembers<SwarmMember>;
   host: SwarmHostConfig;
   onChanged: () => void;
@@ -788,10 +806,6 @@ function OverviewTab({
   const conflicts = data.landings.filter((l) => l.status === 'conflict');
   const pausedEdges = data.active_loop_edges.filter((e) => e.paused);
   const workstreams = swarm.overview.workstreams;
-  const wsSummary = useMemo(
-    () => summarizeSwarmWorkstreams(workstreams, data.members),
-    [workstreams, data.members],
-  );
   const budgetOut = data.budget.exhausted || swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
   const attentionCount = failed.length + unknown.length + held.length + conflicts.length + pausedEdges.length + (budgetOut ? 1 : 0);
 
@@ -818,16 +832,35 @@ function OverviewTab({
     : null;
 
   const wsPct = wsSummary.total > 0 ? Math.round((wsSummary.done / wsSummary.total) * 100) : 0;
-  const wsAllDone = wsSummary.total > 0 && wsSummary.done === wsSummary.total;
+  const wsAllTerminal = wsSummary.total > 0 && wsSummary.unfinished === 0;
+  const wsAllDone = wsAllTerminal && wsSummary.cancelled === 0;
   const wsHasFailed = wsSummary.items.some((item) => item.effectiveStatus === 'failed');
 
   let wsProgressLabel: string;
   let wsProgressDotTone: 'live' | 'attention' | 'bad' | 'idle' = 'live';
-  if (wsAllDone) {
-    wsProgressLabel = tr(
-      `${wsSummary.done} / ${wsSummary.total} 项任务已完成`,
-      `${wsSummary.done} / ${wsSummary.total} tasks completed`,
-    );
+  if (wsAllTerminal) {
+    wsProgressDotTone = 'idle';
+    wsProgressLabel =
+      wsSummary.cancelled > 0
+        ? tr(
+            `${wsSummary.done} / ${wsSummary.total} 项已完成（${wsSummary.cancelled} 项已取消）`,
+            `${wsSummary.done} / ${wsSummary.total} completed (${wsSummary.cancelled} cancelled)`,
+          )
+        : tr(
+            `${wsSummary.done} / ${wsSummary.total} 项任务已完成`,
+            `${wsSummary.done} / ${wsSummary.total} tasks completed`,
+          );
+  } else if (idle) {
+    wsProgressLabel = [
+      tr(`当前无人执行 · ${idle.count} 项未结`, `Idle · ${idle.count} unfinished`),
+      idle.blocked && tr(`${idle.blocked} 项受阻`, `${idle.blocked} blocked`),
+      idle.review && tr(`${idle.review} 项待验收`, `${idle.review} awaiting review`),
+    ].filter(Boolean).join(' · ');
+    wsProgressDotTone = wsHasFailed ? 'bad' : idle.blocked ? 'attention' : 'idle';
+  } else if (swarm.status !== 'active') {
+    const label = swarm.status === 'completed' ? tr('已结束', 'Ended') : swarmStatusLabel(swarm.status);
+    wsProgressLabel = label + tr(` · ${wsSummary.unfinished} 项未结`, ` · ${wsSummary.unfinished} unfinished`);
+    wsProgressDotTone = wsHasFailed ? 'bad' : wsSummary.attention ? 'attention' : 'idle';
   } else if (wsSummary.attention > 0 && wsSummary.active > 0) {
     wsProgressLabel = tr(
       `${wsSummary.attention} 项需处理 · 另有 ${wsSummary.active} 项进行中`,
@@ -852,6 +885,12 @@ function OverviewTab({
       `Stopped · ${wsSummary.done} / ${wsSummary.total} completed`,
     );
     wsProgressDotTone = 'idle';
+  } else if (attentionCount > 0 && wsSummary.active === 0) {
+    wsProgressLabel = tr(
+      `需处理 · ${wsSummary.unfinished} 项未结`,
+      `Needs attention · ${wsSummary.unfinished} unfinished`,
+    );
+    wsProgressDotTone = 'attention';
   } else {
     wsProgressLabel = tr(
       `进行中 · ${wsSummary.done} / ${wsSummary.total} 项已完成`,
@@ -860,15 +899,14 @@ function OverviewTab({
     wsProgressDotTone = wsSummary.active > 0 ? 'live' : 'idle';
   }
 
-  // A manual toggle sticks only until the all-done state flips: finishing the last task
-  // folds the list away again, and a new round of work re-opens it.
-  const prevWsAllDoneRef = useRef(wsAllDone);
+  // A cancelled task closes the round too, but never earns a completion checkmark.
+  const prevTerminalRef = useRef(wsAllTerminal);
   useEffect(() => {
-    if (prevWsAllDoneRef.current === wsAllDone) return;
-    prevWsAllDoneRef.current = wsAllDone;
+    if (prevTerminalRef.current === wsAllTerminal) return;
+    prevTerminalRef.current = wsAllTerminal;
     setWorkstreamsOpenOverride(null);
-  }, [wsAllDone]);
-  const workstreamsOpen = workstreamsOpenOverride ?? !wsAllDone;
+  }, [wsAllTerminal]);
+  const workstreamsOpen = workstreamsOpenOverride ?? !wsAllTerminal;
 
   return (
     <div className="swarm-overview">
@@ -1796,6 +1834,13 @@ function BoardTab({
         </div>
       </div>
 
+      <p className="swarm-board-visibility-note">
+        {tr(
+          '看板消息和附件全组可见，请勿发送凭证。需要外部资料时，可请主控在授权范围内核对并转交可公开的摘录。',
+          'Board posts and attachments are visible to all Swarm members—avoid secrets; ask @coordinator to relay public external excerpts.',
+        )}
+      </p>
+
       {shown.length ? (
         <div className="swarm-timeline">
           {shown.map((message) => {
@@ -1884,6 +1929,7 @@ function MembersTab({
 
   const renderMemberCard = (member: SwarmMember) => {
     const summary = data.member_summaries[member.name];
+    const scopeDisplay = formatSwarmAccessScope(member, summary?.access_scope);
     const busy = member.member_state === 'working' || member.member_state === 'queued';
     const isFailed = member.member_state === 'failed';
     const calmStandby = isCoordinatorCalmStandby(member, data);
@@ -1926,7 +1972,7 @@ function MembersTab({
           {summary?.brief_excerpt ? <span className="swarm-progress-brief">{summary.brief_excerpt}</span> : null}
           <span className="swarm-member-facts">
             <span title={member.workspace_mode}>{member.workspace_mode === 'worktree' ? tr('独立工作树', 'Own worktree') : member.workspace_mode === 'target_checkout' ? tr('指定工作区', 'Target checkout') : tr('共用工作区', 'Shared workspace')}</span>
-            <span title={member.permission}>{member.permission === 'read_only' ? tr('只读', 'Read-only') : tr('可写', 'Can write')}</span>
+            <span title={scopeDisplay.title}>{scopeDisplay.label}</span>
             {member.spawned_by ? <span>{tr('由', 'by')} @{member.spawned_by}</span> : null}
           </span>
         </div>

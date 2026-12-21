@@ -13,7 +13,8 @@ async function fixture(t:TestContext,behavior='ok'){
   if(process.argv.includes('generate-json-schema')){
     const dir=process.argv[process.argv.indexOf('--out')+1];
     fs.mkdirSync(path.join(dir,'v2'),{recursive:true});
-    fs.writeFileSync(path.join(dir,'ClientRequest.json'),JSON.stringify(['thread/goal/set','thread/goal/get','thread/goal/clear']));
+    fs.writeFileSync(path.join(dir,'ClientRequest.json'),JSON.stringify(['thread/goal/set','thread/goal/get','thread/goal/clear','thread/fork']));
+    fs.writeFileSync(path.join(dir,'v2/ThreadForkParams.json'),JSON.stringify({properties:{beforeTurnId:{},deferGoalContinuation:{}}}));
     fs.writeFileSync(path.join(dir,'v2/ThreadGoalSetParams.json'),JSON.stringify({properties:{origin:{},status:{}}}));
     process.exit(0);
   }
@@ -32,8 +33,9 @@ async function fixture(t:TestContext,behavior='ok'){
     if(m.method==='hooks/list')return reply({data:[{cwd,errors:[],warnings:[],hooks:scenario==='hook'?[{eventName:'sessionStart',enabled:true}]:[]}]});
     if(m.method==='thread/read')return reply({thread:{id:m.params.threadId,status:{type:'notLoaded'},cwd}});
     if(m.method==='thread/goal/get')return reply(scenario==='unknown'?{}:{goal:scenario==='active'?{status:'active'}:null});
-    if(m.method==='thread/start'||m.method==='thread/resume'){
-      const id=scenario==='wrong'?'foreign':m.params.threadId??'new';
+    if(m.method==='thread/goal/set')return reply({goal:{threadId:m.params.threadId,status:m.params.status}});
+    if(m.method==='thread/start'||m.method==='thread/resume'||m.method==='thread/fork'){
+      const id=m.method==='thread/fork'?'branch':scenario==='wrong'?'foreign':m.params.threadId??'new';
       if(scenario==='hang'&&first)return;
       if(scenario==='early')send({method:'turn/started',params:{threadId:id,turn:{id:'unsolicited'}}});
       return reply({thread:{id,status:{type:'idle'}},cwd,model:'model',reasoningEffort:'medium',
@@ -80,8 +82,24 @@ for(const resume of [false,true])test('native standby preopens exactly one '+(re
   assert.equal(methods.filter(m=>m===method).length,1);
   assert.equal(methods.filter(m=>m==='turn/start').length,1);
   assert.ok(methods.filter(m=>m==='config/read').length>=2);
+  assert.equal(events.some(e=>e.method==='crossnode/nativeGoalGuard'),false);
   assert.equal(events.filter(e=>e.method==='thread/started').length,1);
   assert.equal(events.filter(e=>e.method==='crossnode/promptAnchor').length,1);
+});
+for (const fork of [false, true]) test(`#47 foreground ${fork ? 'fork' : 'resume'} audits only the disarmed thread`, async t => {
+  const f = await fixture(t, 'active');
+  const runtime = await f.starter.activateSession({
+    ...f.options,
+    ...(fork ? { fork: { source_native_session_id: 'owned', before_turn_id: 'previous' } } : { resume: 'owned' }),
+  });
+  const events: any[] = [];
+  await runtime.prompt({ prompt: 'fixture', signal: AbortSignal.timeout(3000), emit: event => events.push(event) });
+  assert.deepEqual(events.filter(e => e.method === 'crossnode/nativeGoalGuard').map(e => e.params), [{
+    provider: 'codex', native_session_id: fork ? 'branch' : 'owned', pause_origin: fork ? 'fork_guard' : 'resume_guard',
+    previous_status: 'active', resulting_status: 'paused',
+  }]);
+  assert.equal(events.some(e => e.method === 'crossnode/nativeGoalResult'), false);
+  assert.equal((await f.methods()).filter(method => method === 'thread/goal/set').length, 1);
 });
 for(const scenario of ['active','unknown','hook'])test('speculation leaves '+scenario+' state untouched',async t=>{
   const f=await fixture(t,scenario);f.begin();

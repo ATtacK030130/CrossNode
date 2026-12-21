@@ -672,9 +672,28 @@ function merge(prev: SessionEvent[], next: SessionEvent[]) {
   for (const event of next) map.set(event.sequence, event);
   return [...map.values()].sort((a, b) => a.sequence - b.sequence).slice(-400);
 }
+function pauseOriginLabel(origin: string): string {
+  switch (origin) {
+    case 'user_pause': return tr('用户暂停目标', 'Paused by user');
+    case 'user_stop': return tr('用户停止目标', 'Stopped by user');
+    case 'turn_error': return tr('回合异常自动暂停', 'Auto-paused after turn error');
+    case 'runtime_shutdown': return tr('运行环境关闭自动暂停', 'Auto-paused on runtime shutdown');
+    case 'resume_guard': return tr('恢复线程保护自动暂停', 'Auto-paused by thread resume guard');
+    case 'fork_guard': return tr('分支保护自动暂停', 'Auto-paused by branch fork guard');
+    case 'agent_or_unknown': return tr('来源未确认', 'Source unconfirmed');
+    default: return origin;
+  }
+}
 function summarize(payload: unknown) {
   if (payload === null || payload === undefined) return '';
   const record = payload as Record<string, unknown>;
+  const pauseOrigin = field<string>(record, 'pause_origin');
+  const nativeType = field<string>(record, 'native_type');
+  if (pauseOrigin && (nativeType === 'crossnode/nativeGoalGuard' || nativeType === 'crossnode/nativeGoalState' || field<string>(record, 'codex_goal_id'))) {
+    const label = tr(`目标变更：${pauseOriginLabel(pauseOrigin)}`, `Goal change: ${pauseOriginLabel(pauseOrigin)}`);
+    const error = field<{ message?: string }>(record, 'error');
+    return error?.message ? `${label} · ${error.message}`.slice(0, 600) : label;
+  }
   const text = field<string>(record, 'text') ?? field<string>(record, 'message');
   if (typeof text === 'string') return text.length > 600 ? text.slice(0, 600) + '…' : text;
   const { native: _native, ...rest } = record;

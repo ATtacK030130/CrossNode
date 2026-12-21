@@ -531,6 +531,7 @@ function CallSeatSegment({
   const [dragging, setDragging] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const summon = useCallMention(mention, seat.key);
+  const composingStartRef = useRef<string | null>(null);
   const update = useRef(onUpdate);
   update.current = onUpdate;
   const attachmentIdsKey = attachments.ids.join('\n');
@@ -645,15 +646,27 @@ function CallSeatSegment({
             }
           }
           onUpdate({ text: value });
-          summon.handleChange(target, previous);
+          const input = event.nativeEvent as InputEvent;
+          if (composingStartRef.current === null && !input.isComposing) {
+            summon.handleChange(target, previous, input.data);
+          }
         }}
         onPaste={(event) => {
           if (receive(event.clipboardData)) event.preventDefault();
         }}
-        onCompositionStart={() => keys.compositionStart()}
-        onCompositionEnd={() => keys.compositionEnd()}
+        onCompositionStart={(event) => {
+          composingStartRef.current = event.currentTarget.value;
+          keys.compositionStart();
+        }}
+        onCompositionEnd={(event) => {
+          keys.compositionEnd();
+          const before = composingStartRef.current;
+          composingStartRef.current = null;
+          if (before !== null) summon.handleChange(event.currentTarget, before, event.data);
+        }}
         onKeyUp={(event) => keys.keyUp(event)}
         onBlur={() => {
+          composingStartRef.current = null;
           keys.reset();
           summon.close();
           if (armed) onDisarm();

@@ -33,6 +33,7 @@ import { toolCatalogVersion } from './tool-catalog-version.ts';
 import { CodexDashboardCollector } from './dashboard-codex.ts';
 import { codexModels, isCodexFastTier, type ModelCatalog } from './model-catalog.ts';
 import { codexConfigurationEvidence, type CodexConfigurationEvidence } from './codex-config-scope.ts';
+import { codexGoalGuardEventSchema } from '../../contracts/src/codex-native-goal.ts';
 import { CodexMcpControl } from './codex-mcp-control.ts';
 import { CodexMcpOAuth } from './codex-mcp-oauth.ts';
 import { codexNativeTurnError } from './codex-native-error.ts';
@@ -139,6 +140,17 @@ export function normalizeCodexEvent(message: Record<string, any>) {
     return { kind: 'message.delta', text: message.params?.delta ?? '' };
   if (message.method === 'item/tool/call')
     return { kind: 'tool.requested', tool: message.params?.tool ?? null };
+  if (message.method === 'crossnode/nativeGoalGuard') {
+    const parsed = codexGoalGuardEventSchema.safeParse(message.params);
+    if (parsed.success) {
+      return {
+        kind: 'native.event',
+        native_type: message.method,
+        native_session_id: parsed.data.native_session_id,
+        pause_origin: parsed.data.pause_origin,
+      };
+    }
+  }
   return { kind: 'native.event', native_type: message.method ?? 'response' };
 }
 
@@ -666,7 +678,7 @@ async function bootCodexRuntime(
     closing = (async () => {
       // Persist the disarmed state before owned process shutdown. The helper's
       // first RPC is issued synchronously before this closing promise is set.
-      if(active?.goal?.active)await active.goal.pauseBeforeClose().catch(()=>{});
+      if(active?.goal?.active)await active.goal.pauseBeforeClose('runtime_shutdown').catch(()=>{});
       const error = new Error('Codex runtime closed.');
       stopOutputs(active?.options.signal.aborted ? 'cancelled' : 'unknown');
       rejectPending(error);
@@ -1976,6 +1988,16 @@ async function bootCodexRuntime(
         if(persisted.goal?.status==='active'){
           const paused=await rpc('thread/goal/set',{threadId:options.resume,status:'paused',origin:'automatic'},8000);
           if(paused.goal?.threadId!==options.resume||paused.goal?.status!=='paused')throw Error('Codex did not disarm the persisted goal before restoring its thread.');
+          startupEvents.push({
+            method: 'crossnode/nativeGoalGuard',
+            params: {
+              provider: 'codex',
+              native_session_id: options.resume,
+              pause_origin: 'resume_guard',
+              previous_status: 'active',
+              resulting_status: 'paused',
+            },
+          });
         }
       }
       if(speculative && options.resume){
@@ -2077,6 +2099,16 @@ async function bootCodexRuntime(
         if(inherited.goal?.status==='active'){
           const paused=await rpc('thread/goal/set',{threadId,status:'paused',origin:'automatic'},8000);
           if(paused.goal?.threadId!==threadId||paused.goal?.status!=='paused')throw Error('Codex did not disarm the inherited branch goal.');
+          startupEvents.push({
+            method: 'crossnode/nativeGoalGuard',
+            params: {
+              provider: 'codex',
+              native_session_id: threadId,
+              pause_origin: 'fork_guard',
+              previous_status: 'active',
+              resulting_status: 'paused',
+            },
+          });
         }
         goalActive=false;
       }

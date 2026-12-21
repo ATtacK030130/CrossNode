@@ -1156,27 +1156,27 @@ export async function dispatchManagementProcedure(
   if (method === 'conversations.branch.select') {
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
-    backend.conversationGoals.pauseForUser(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id, 'branch_switched');
     return backend.conversations.selectBranch(p);
   }
   if (method === 'conversations.rewind_preview') return backend.conversations.rewindPreview(p);
   if (method === 'conversations.rewind') {
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
-    backend.conversationGoals.pauseForUser(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id, 'conversation_rewound');
     return backend.conversations.rewind(p);
   }
   if (method === 'conversations.resend') {
-    backend.conversationGoals.pauseForUser(p.conversation_id);
     if (backend.conversationPermissionChanges.has(p.conversation_id))
       fail('BUSY', 'A permission change is stopping this conversation.');
     if (backend.conversationForksInFlight.has(p.conversation_id))
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
+    backend.conversationGoals.pauseForUser(p.conversation_id, 'turn_resent');
     await backend.refreshOwnerConversationConfiguration(p);
     return backend.conversations.resend(p);
   }
   if (method === 'conversations.cancel') {
-    backend.conversationGoals.pauseForUser(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id, 'user_stopped_turn');
     const cancelled = backend.conversations.cancel(p.conversation_id, { nativeInterrupt: true });
     backend.cancelUnpublishedSends(p.conversation_id);
     backend.swarmService.cancelActiveMembersForConversation(

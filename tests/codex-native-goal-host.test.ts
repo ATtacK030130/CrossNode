@@ -59,6 +59,8 @@ test('one Host goal execution preserves the same grant across native turns and w
   t.mock.method(backend.sessions.conversationRuntimes,'run',async(options:any)=>{
     runs++;options.onDispatch(false);assert.equal(options.args.native_goal_id,'goal-identity');
     const emit=(native:unknown)=>options.collect('stdout',Buffer.from(JSON.stringify(native)+'\n'));
+    emit({method:'crossnode/nativeGoalGuard',params:{provider:'codex',native_session_id:'native-goal',
+      pause_origin:'resume_guard',previous_status:'active',resulting_status:'paused'}});
     emit({method:'thread/started',params:{thread:{id:'native-goal'}}});
     for(const native of [state(),start('one'),message('one','answer-one','First round'),done('one'),start('two'),message('two','answer-two','Final round'),state('complete',2)])emit(native);
     observed=true;await new Promise<void>(resolve=>{release=resolve;});
@@ -69,6 +71,13 @@ test('one Host goal execution preserves the same grant across native turns and w
   const wait=async(predicate:()=>boolean)=>{const end=Date.now()+7000;while(!predicate()){if(Date.now()>end)throw Error('Goal fixture did not advance');await delay(10);}};
   await wait(()=>observed);
   assert.equal(backend.sessions.get('goal-turn').status,'running');assert.equal(backend.sessions.live.get('goal-turn')?.responseEnded,false);
+  const audit = backend.db.prepare(`SELECT payload_json FROM session_events WHERE session_id='goal-turn'
+    AND kind='native.event' AND json_extract(payload_json,'$.native_type')='crossnode/nativeGoalGuard'`).all();
+  assert.equal(audit.length, 1);
+  const guard = JSON.parse(String(audit[0].payload_json));
+  assert.equal(guard.pause_origin, 'resume_guard');
+  assert.equal(guard.native.params.native_session_id, 'native-goal');
+  assert.equal(guard.codex_goal_id, undefined, 'a guard describes the prior objective, not the newly submitted goal');
   const grant=backend.sessions.get('goal-turn').grant_id;assert.equal(host.store.revoked(grant),false);
   const partial=backend.conversations.getTurn('goal-turn');assert.equal(partial.assistant_output?.status,'streaming');
   assert.deepEqual(partial.assistant_output?.messages.map(m=>m.text),['First round','Final round']);

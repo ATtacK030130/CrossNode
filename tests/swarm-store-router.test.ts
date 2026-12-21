@@ -53,6 +53,25 @@ function setupSwarm(options?: {
   return { db, store, router, created };
 }
 
+test('#48 snapshot reports execution policy even before a turn has an active grant', (t) => {
+  const { store, db, created } = setupSwarm();
+  t.after(() => db.close());
+  const id = created.swarm.id;
+  for (const permission of ['workspace_full', 'read_only'] as const) {
+    store.spawnMembers(id, SWARM_COORDINATOR_NAME, {
+      idempotency_key: 'spawn_' + permission, name: permission, brief: 'Check scope', permission, workspace: 'inherit',
+    });
+  }
+  const { members, member_summaries: summaries } = store.snapshot(id);
+  assert.ok(members.every((m) => m.active_grant_id === null));
+  assert.equal(summaries.coordinator.access_scope.filesystem_scope, 'execution_node');
+  assert.equal(summaries.workspace_full.access_scope.filesystem_scope, 'project');
+  assert.equal(summaries.workspace_full.access_scope.task_browser, 'unavailable');
+  assert.equal(summaries.workspace_full.access_scope.command_execution, true);
+  assert.equal(summaries.read_only.access_scope.command_execution, false);
+  assert.equal(summaries.read_only.access_scope.write_access, false);
+});
+
 test('SwarmStore initializes all 8 core tables and enforces write_ceiling_confirmed', (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

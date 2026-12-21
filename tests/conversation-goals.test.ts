@@ -757,6 +757,55 @@ function codexGoalEvent(f:ReturnType<typeof fixture>,method:'crossnode/nativeGoa
   f.db.prepare('INSERT INTO session_events(session_id,kind,payload_json) VALUES(?,?,?)').run(turn.id,method==='crossnode/nativeGoalResult'?'turn.finished':'native.event',JSON.stringify(payload));
   f.goals.observeNativeState(turn.id,payload);
 }
+for (const [origin, resultStatus, expectedStatus, expectedReason] of [
+  ['turn_error', 'failed', 'blocked', 'native_goal_paused_turn_error'],
+  ['runtime_shutdown', 'cancelled', 'paused', 'native_goal_paused_runtime_shutdown'],
+  ['user_pause', 'cancelled', 'paused', 'user_paused'],
+  ['user_stop', 'failed', 'stopped', 'user_stopped'],
+  ['agent_or_unknown', 'cancelled', 'paused', 'native_goal_paused'],
+] as const) test(`#47 Codex settles ${origin} without launching another turn`, async t => {
+  const f = fixture(t);
+  Object.assign(f.chat.agent_profile!, {provider:'codex'});
+  f.nativeGoalSupported(true); f.set(); await f.goals.tick();
+  codexGoalEvent(f, 'crossnode/nativeGoalState');
+  const cleared = origin === 'user_stop';
+  codexGoalEvent(f, 'crossnode/nativeGoalState', {
+    goal: cleared ? null : codexGoalView('paused'), source:'control', pause_origin: origin,
+  });
+  codexGoalEvent(f, 'crossnode/nativeGoalResult', {status:resultStatus, goal_status:cleared ? 'cleared' : 'paused'});
+  codexGoalEvent(f, 'crossnode/nativeGoalState', {goal:codexGoalView('paused'), source:'update', pause_origin:'agent_or_unknown'});
+  f.finish(null, resultStatus); await f.goals.tick();
+  const actual = f.goals.get(f.chat.id)!;
+  assert.equal(actual.status, expectedStatus);
+  assert.equal(actual.reason, expectedReason);
+  assert.equal(f.sends.length, 1);
+});
+
+test('#47 a reactivated Codex goal does not inherit an earlier pause origin', async t => {
+  const f = fixture(t);
+  Object.assign(f.chat.agent_profile!, {provider:'codex'});
+  f.nativeGoalSupported(true); f.set(); await f.goals.tick();
+  codexGoalEvent(f, 'crossnode/nativeGoalState', {goal:codexGoalView('paused'), pause_origin:'user_pause'});
+  codexGoalEvent(f, 'crossnode/nativeGoalState', {source:'resume'});
+  codexGoalEvent(f, 'crossnode/nativeGoalResult', {status:'cancelled', goal_status:'paused'});
+  f.finish(null, 'cancelled'); await f.goals.tick();
+  assert.equal(f.goals.get(f.chat.id)!.reason, 'native_goal_paused');
+});
+
+for (const stop of [false, true]) test(`#47 late Codex events leave a ${stop ? 'stopped' : 'completed'} goal unchanged`, async t => {
+  const f = fixture(t);
+  Object.assign(f.chat.agent_profile!, {provider:'codex'});
+  f.nativeGoalSupported(true); f.set(); await f.goals.tick();
+  codexGoalEvent(f, 'crossnode/nativeGoalState');
+  if (stop) f.update('stop');
+  else { codexGoalEvent(f, 'crossnode/nativeGoalResult'); f.finish(null); await f.goals.tick(); }
+  const terminal = f.goals.get(f.chat.id)!;
+  assert.equal(terminal.status, stop ? 'stopped' : 'completed');
+  codexGoalEvent(f, 'crossnode/nativeGoalState', {source:'update', goal:codexGoalView('paused'), iterations:99});
+  await f.goals.tick();
+  assert.deepEqual(f.goals.get(f.chat.id), terminal);
+});
+
 test('Codex native goal records its original owner, waits through completed metadata, and finishes one Host execution',async t=>{
   const f=fixture(t);Object.assign(f.chat.agent_profile!,{provider:'codex'});f.nativeGoalSupported(true);
   assert.equal(f.set().engine,'native');await f.goals.tick();

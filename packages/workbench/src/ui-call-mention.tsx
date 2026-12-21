@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
+import { stripStrayCharsWithOffset } from './lib-composer-keys.ts';
 import { providerLabel } from './lib-labels.ts';
 import type { Profile } from './lib-types.ts';
 import { AgentFace } from './ui-pixel-mascot.tsx';
@@ -64,10 +65,14 @@ const ADDRESS_CHARACTER = /[A-Za-z0-9._%+-]/;
 const isAt = (character: string | undefined) => character === '@' || character === '＠';
 
 /** Index of an "@" that was just typed as a summons, or null. */
-export function mentionTriggerAt(previous: string, next: string, caret: number): number | null {
-  if (next.length !== previous.length + 1 || caret < 1) return null;
+export function mentionTriggerAt(previous: string, next: string, caret: number, inserted?: string | null): number | null {
   const at = caret - 1;
-  if (!isAt(next[at]) || next.slice(0, at) + next.slice(caret) !== previous) return null;
+  if (!isAt(next[at]) || previous === next) return null;
+  // A selection replacement need not increase length. Require explicit single-character
+  // input in that case: deleting text after an existing @ must not open the menu.
+  if (inserted && inserted !== next[at]) return null;
+  if (next.length > previous.length + 1 || (!inserted && next.length !== previous.length + 1)) return null;
+  if (!previous.startsWith(next.slice(0, at)) || !previous.endsWith(next.slice(caret))) return null;
   if (at > 0 && ADDRESS_CHARACTER.test(next[at - 1])) return null;
   return at;
 }
@@ -108,27 +113,25 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
     caret: number,
     readValue: () => string = () => next,
     readCaret: () => number = () => caret,
+    inserted?: string | null,
   ) => {
-    if (!source) return;
+    if (!source || previous === next) return;
     if (state) {
       const query = next.slice(state.at + 1, caret);
       if (caret <= state.at || !isAt(next[state.at]) || /\s/.test(query)) setState(null);
       else setState({ ...state, query: query.toLowerCase(), index: 0, anchor, readValue, readCaret });
       return;
     }
-    const at = mentionTriggerAt(previous, next, caret);
+    const at = mentionTriggerAt(previous, next, caret, inserted);
     if (at !== null) setState({ at, query: '', index: 0, anchor, readValue, readCaret });
   };
   /** Call after the textarea's value changed; `previous` is the value before this edit. */
-  const handleChange = (element: HTMLTextAreaElement, previous: string) => {
-    handleTextChange(
-      element,
-      previous,
-      element.value,
-      element.selectionStart ?? element.value.length,
-      () => element.value,
-      () => element.selectionStart ?? element.value.length,
-    );
+  const handleChange = (element: HTMLTextAreaElement, previous: string, inserted?: string | null) => {
+    if (!source) return;
+    // compositionend can arrive before onChange normalizes the DOM selection.
+    const read = () => stripStrayCharsWithOffset(element.value, element.selectionStart);
+    const { text, offset } = read();
+    handleTextChange(element, previous, text, offset, () => read().text, () => read().offset, inserted);
   };
   /** Returns true when the open menu handled the key. */
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {

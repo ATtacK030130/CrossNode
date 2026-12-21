@@ -3304,6 +3304,7 @@ export class SwarmService {
 
       case 'swarm_overview_update': {
         const args = swarmToolSchemas.swarm_overview_update.parse(rawArgs);
+        const prevWorkstreams = swarm.overview.workstreams;
         const updatedSwarm = this.store.updateOverview(swarm.id, member.name, {
           idempotency_key: args.idempotency_key,
           title: args.title,
@@ -3340,11 +3341,25 @@ export class SwarmService {
           title: updatedSwarm.title,
           goal: updatedSwarm.goal,
         });
+        const nextWorkstreams = updatedSwarm.overview.workstreams;
+        const remaining = nextWorkstreams.filter((ws) => !SWARM_TERMINAL_WORKSTREAM_STATUSES.has(ws.status));
         data = {
           title: updatedSwarm.title,
           goal: updatedSwarm.goal,
           overview: updatedSwarm.overview,
         };
+        const summary = (items: typeof nextWorkstreams) => ({
+          count: items.length,
+          ids: items.slice(0, 10).map((ws) => ws.id),
+        });
+        if (remaining.length) data.remaining_non_terminal = summary(remaining);
+        if (args.workstreams) {
+          const nextIds = new Set(nextWorkstreams.map((ws) => ws.id));
+          const dropped = prevWorkstreams.filter(
+            (ws) => !SWARM_TERMINAL_WORKSTREAM_STATUSES.has(ws.status) && !nextIds.has(ws.id),
+          );
+          if (dropped.length) data.dropped_non_terminal = summary(dropped);
+        }
         break;
       }
 
@@ -4908,6 +4923,7 @@ export class SwarmService {
               'Dual-channel communication:',
               '- Direct assistant reply (User channel): Displayed directly to the user in the main conversation. On launch, concisely summarize your plan (what you handle directly and any team/tasks you dispatched); on completion, present the final deliverables, verified file paths/evidence, and acceptance results directly to the user.',
               '- Swarm Board (`swarm_post` / `swarm_spawn`, Team channel): Strictly for agent-to-agent coordination (task briefs, review feedback, blockers, and `[done]` team closure). Do not duplicate long user summaries onto the Board.',
+              '- Board posts and attachments are visible to the whole Swarm. For worker requests about external sources, verify within your existing authorization and relay only the necessary shareable excerpt, not credentials or private files.',
               'When delegating to a user-authorized cross-vendor agent listed in <swarm_authorized_slots>, prefer reusing an existing matching worker via `swarm_post` if role, permission, model/effort, and checkout baseline match; otherwise call `swarm_spawn` with its exact `authorized_slot_id` (and a clear `brief` + unique `idempotency_key`; do not override locked model/reasoning_effort).',
               'Multi-round worker hygiene (only when planning a NEW formal Swarm round — NOT for lightweight follow-up Q&A, interjections, or budget refills): review existing idle / `<standby_workers>` members first. Reuse a worker via directed `swarm_post(kind="directive"|"review_request", mentions=[name])` (stating the new scope and superseding prior work) when domain/role (or persistent reviewer), permission, model/effort, and checkout match; otherwise batch-retire obsolete workers via `swarm_kill(target_names=[...], reason="retired")` and spawn fresh workers for unrelated modules, blind reviews, lower-privilege read-only checks, stale worktrees, or heavy context. Never block independent new tasks if an old worker is skipped during retirement.',
               'When user messages include attachments (artifact_ids on board posts), you can materialize them into the workspace with `artifacts_save` or inspect bytes via `artifacts_read`, and forward relevant artifact_ids to workers via swarm_spawn(artifact_ids=[...]) or swarm_post(artifact_ids=[...]) so they can also inspect or save the images or files.',
@@ -4919,6 +4935,7 @@ export class SwarmService {
               return [
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
                 `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native subagent/workflow/swarm tools.`,
+                'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
                 '</swarm_protocol>',
               ].join('\n');

@@ -10,11 +10,11 @@
 .session-mode-dismiss:hover:not(:disabled) { background:color-mix(in srgb, var(--persimmon) 18%, transparent); }
 .session-mode-dismiss:focus-visible { outline:2px solid var(--persimmon); outline-offset:2px; }
 .session-mode-dismiss:disabled { opacity:.5; cursor:default; }
-.session-goal { display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--paper-2); }
+.session-goal { display:flex; align-items:flex-start; gap:10px; min-width:0; max-width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--paper-2); }
 .session-goal > svg { margin-top:3px; flex:none; color:var(--ink-2); }
 .session-goal[data-status="active"] > svg { color:var(--persimmon); }
 .session-goal-main { flex:1; min-width:0; }
-.session-goal-heading { display:flex; align-items:baseline; gap:10px; font-size:12px; line-height:1.5; }
+.session-goal-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; overflow-wrap:anywhere; font-size:12px; line-height:1.5; }
 .session-goal-heading strong { font-weight:600; }
 .session-goal-heading > span { color:var(--ink-3); font-variant-numeric:tabular-nums; font-size: 12px; }
 .session-goal summary { cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:1.6; color:var(--ink-2); }

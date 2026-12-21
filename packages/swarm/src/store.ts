@@ -9,6 +9,7 @@ import {
   SWARM_MAX_BODY_CHARS,
   SWARM_NON_WAKING_KINDS,
   authorizedSlotInputSchema,
+  deriveSwarmMemberAccessScope,
   isSwarmBroadcastDeliveredTo,
   partitionSwarmMembersByScope,
   swarmAttestedEvidenceSchema,
@@ -1074,6 +1075,7 @@ export class SwarmStore {
         active_workstream_id: activeWorkstream?.id ?? null,
         active_workstream_title: activeWorkstream?.title ?? null,
         last_activity_at: member.updated_at,
+        access_scope: deriveSwarmMemberAccessScope(member),
       };
     }
 

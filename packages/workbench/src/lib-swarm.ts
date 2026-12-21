@@ -6,6 +6,10 @@ import { t as tr } from './lib-i18n.ts';
 import { useSwarmTick } from './lib-store.ts';
 import type { PresenceState } from './lib-types.ts';
 import { isSwarmOpen, pickConversationSwarm, type EffectiveWorkstreamStatus } from './lib-swarm-core.ts';
+import {
+  deriveSwarmMemberAccessScope,
+  type SwarmMemberAccessScope,
+} from '../../swarm/src/contracts.ts';
 
 export {
   extractSwarmSlots,
@@ -173,4 +177,40 @@ export function memberTone(
   if (member.member_state === 'killed' || member.member_state === 'killing') return 'off';
   if (member.member_state === 'working' || member.member_state === 'spawning' || member.member_state === 'queued') return 'live';
   return 'idle';
+}
+
+export function formatSwarmAccessScope(
+  member: Pick<SwarmMember, 'role' | 'permission' | 'active_grant_id'>,
+  scope?: SwarmMemberAccessScope | null,
+): { label: string; title: string } {
+  const effective = scope ?? deriveSwarmMemberAccessScope(member);
+  const label =
+    member.role === 'coordinator'
+      ? effective.write_access
+        ? tr('主控可写', 'Lead write')
+        : tr('主控只读', 'Lead read-only')
+      : effective.write_access
+        ? tr('项目内可写', 'Project write')
+        : tr('项目内只读', 'Project read-only');
+  const fsText =
+    effective.filesystem_scope === 'execution_node'
+      ? tr('文件范围：执行节点', 'Files: execution node')
+      : tr('文件范围：仅项目内', 'Files: project only');
+  const cmdText = effective.command_execution
+    ? tr('命令执行：允许', 'Commands: allowed')
+    : tr('命令执行：禁止', 'Commands: disabled');
+  const extText =
+    effective.external_dirs === 'host_policy'
+      ? tr('外部目录：按节点策略', 'External dirs: node policy')
+      : tr('外部目录：不可读', 'External dirs: denied');
+  const browserText =
+    effective.task_browser === 'unavailable'
+      ? tr('任务浏览器：未开放（成员隔离）', 'Task browser: unavailable (worker isolation)')
+      : effective.task_browser_reason === 'read_only'
+        ? tr('任务浏览器：仅可查看主会话已授权页面', 'Task browser: view authorized host tabs only')
+        : tr('任务浏览器：取决于本轮主会话绑定和浏览器设置', 'Task browser: subject to host turn binding and browser settings');
+  const policy = member.active_grant_id
+    ? tr('本轮访问策略', 'Turn access policy')
+    : tr('执行时访问策略（当前无活动授权）', 'Execution policy (no active grant)');
+  return { label, title: [policy, fsText, cmdText, extText, browserText].join(' · ') };
 }

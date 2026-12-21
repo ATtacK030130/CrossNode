@@ -61,4 +61,65 @@ test('clear confirms the native absence and unfinished child work before reporti
   for(let i=0;i<6;i++)await Promise.resolve();assert.equal(settled,false);
   f.quiet(true);await f.run.settle();await control;
   assert.equal(f.results[0].goal_status,'cleared');assert.equal(f.results[0].status,'cancelled');assert.equal(f.results[0].iterations,0);
+  assert.equal(f.results[0].pause_origin, 'user_stop');
+});
+
+test('#47 only a provably older active notification is ignored after a confirmed pause', async () => {
+  const f = fixture();
+  await f.run.begin(false);
+  f.run.started('a');
+  await f.run.control('pause', undefined, false);
+  const update = event('active');
+  update.params.goal.updatedAt = 1;
+  await f.run.observe(update);
+  assert.equal(f.run.active, false);
+  assert.equal(f.states.at(-1).pause_origin, 'user_pause');
+  update.params.goal.updatedAt = 3;
+  await f.run.observe(update);
+  assert.equal(f.run.active, true);
+  assert.equal(f.states.at(-1).pause_origin, undefined);
+});
+
+test('#47 repeated pause keeps the user origin, but clear and reactivation do not inherit it', async () => {
+  const f = fixture();
+  await f.run.begin(false);
+  f.run.started('a');
+  await f.run.control('pause', undefined, false);
+  await f.run.observe(event('paused'));
+  assert.equal(f.states.at(-1).pause_origin, 'user_pause');
+  await f.run.observe({method:'thread/goal/cleared',params:{threadId:'thread'}});
+  assert.equal(f.states.at(-1).pause_origin, 'agent_or_unknown');
+  await f.run.observe(event('active'));
+  assert.equal(f.states.at(-1).pause_origin, undefined);
+  await f.run.observe(event('paused'));
+  await f.run.completed(complete('a'));
+  assert.equal(f.results[0].pause_origin, 'agent_or_unknown');
+});
+
+for (const stop of [false, true]) test(`#47 automatic pause racing ${stop ? 'user stop' : 'native notification'} settles once`, async () => {
+  const results: any[] = [];
+  let acknowledge!: () => void;
+  const run = new CodexGoalExecution({
+    id: 'goal-one', objective: 'Fixture goal', session: 'thread',
+    rpc: async (method, params: any) => {
+      if (method === 'thread/goal/clear') return {cleared:true};
+      if (method === 'thread/goal/get') return {goal:null};
+      if (params.origin === 'automatic') await new Promise<void>(resolve => { acknowledge = resolve; });
+      return {goal:snapshot(params.status)};
+    },
+    state: () => {}, quiescent: () => true, interrupt: async () => {},
+    finish: async value => { results.push(value); },
+  });
+  await run.begin(false);
+  run.started('a');
+  const failure = run.completed(complete('a', 'failed'));
+  if (stop) await run.control('clear', undefined, false);
+  await run.observe(event('paused'));
+  assert.equal(results.length, 0);
+  acknowledge();
+  await failure;
+  assert.equal(results.length, 1);
+  assert.equal(results[0].goal_status, stop ? 'cleared' : 'paused');
+  assert.equal(results[0].pause_origin, stop ? 'user_stop' : 'turn_error');
+  assert.equal(results[0].status, 'failed');
 });

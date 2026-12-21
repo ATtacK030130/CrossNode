@@ -7,7 +7,24 @@ import { canonical, hash } from '../../p0-host/src/hash.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import { conversationProcedures } from './conversation-contracts.ts';
 import type { Conversation, Conversations, ConversationTurn } from './conversations.ts';
-import {codexNativeGoalStateSchema,codexNativeGoalResultSchema,type CodexNativeGoalState} from '../../contracts/src/codex-native-goal.ts';
+import {codexNativeGoalStateSchema,codexNativeGoalResultSchema,type CodexGoalPauseOrigin,type CodexNativeGoalState} from '../../contracts/src/codex-native-goal.ts';
+
+type NativeGoalOutcome = {
+  state: 'complete' | 'paused' | 'blocked' | 'cleared' | 'budgetLimited' | 'usageLimited' | 'active' | undefined;
+  pauseOrigin?: CodexGoalPauseOrigin;
+};
+
+function codexPauseReason(origin?: CodexGoalPauseOrigin): string {
+  switch (origin) {
+    case 'user_pause': return 'user_paused';
+    case 'user_stop': return 'user_stopped';
+    case 'runtime_shutdown': return 'native_goal_paused_runtime_shutdown';
+    case 'turn_error': return 'native_goal_paused_turn_error';
+    case 'resume_guard': return 'native_goal_paused_resume_guard';
+    case 'fork_guard': return 'native_goal_paused_fork_guard';
+    default: return 'native_goal_paused';
+  }
+}
 
 type Row = Record<string, SQLOutputValue>;
 export interface ConversationGoal {
@@ -158,7 +175,7 @@ export class ConversationGoals {
   private change(id: string, status: ConversationGoal['status'], reason: string | null) {
     this.db
       .prepare(
-        'UPDATE conversation_goals SET status=?,reason=?,revision=revision+1,updated_at=? WHERE id=? AND (status<>? OR reason IS NOT ?)',
+        "UPDATE conversation_goals SET status=?,reason=?,revision=revision+1,updated_at=? WHERE id=? AND status NOT IN ('completed','stopped') AND (status<>? OR reason IS NOT ?)",
       )
       .run(status, reason, new Date().toISOString(), id, status, reason);
   }
@@ -410,7 +427,7 @@ export class ConversationGoals {
       const current=this.row(args.goal_id);
       if(['completed','stopped'].includes(String(current.status)))return this.dto(current);
       const last=this.last(chat.id);
-      const state=last?.id===sessionId?this.nativeState(current,last):undefined;
+      const state=last?.id===sessionId?this.nativeOutcome(current,last).state:undefined;
       if(result.status!=='accepted'&&state!==(action==='pause'?'paused':'cleared'))
         fail(result.status==='unknown'?'GOAL_CONTROL_UNCONFIRMED':'GOAL_CONTROL_REJECTED',
           'Native goal control was not confirmed; no command was replayed and the runtime was not terminated.');
@@ -552,16 +569,18 @@ export class ConversationGoals {
   }
   /** Structured native telemetry is authoritative about activity, not proof of completion.
    * Claude active_goal:null also means clear/impossible, so it must never imply success. */
-  private nativeState(row: Row, turn: ConversationTurn | undefined) {
+  private nativeOutcome(row: Row, turn: ConversationTurn | undefined): NativeGoalOutcome {
     if (
       !turn ||
       !this.db
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_events'")
         .get()
     )
-      return undefined;
-    if (turn.session?.provider === 'dsh') return this.dshNativeState(row, turn);
-    if (turn.session?.provider === 'codex') return this.codexNativeState(row,turn);
+      return {state: undefined};
+    if (turn.session?.provider === 'codex') return this.codexNativeOutcome(row, turn);
+    return {state: turn.session?.provider === 'dsh' ? this.dshNativeState(row, turn) : this.claudeNativeState(row, turn)};
+  }
+  private claudeNativeState(row: Row, turn: ConversationTurn) {
     const event = this.db
       .prepare(
         `SELECT payload_json FROM session_events WHERE session_id=? AND kind='native.event'
@@ -626,6 +645,7 @@ export class ConversationGoals {
     return terminal ?? 'active';
   }
   private recordCodexState(row:Row,value:CodexNativeGoalState):boolean {
+    if (row.status === 'completed' || row.status === 'stopped') return false;
     if(value.goal_id!==row.id||value.source==='restore')return false;
     const goal=value.goal;
     if(goal){
@@ -647,25 +667,38 @@ export class ConversationGoals {
     // observed progress only; final result/owned worker completion settles it.
     return true;
   }
-  private codexNativeState(row:Row,turn:ConversationTurn){
-    if(!turn.session?.native_session_id)return undefined;
+  private codexNativeOutcome(row: Row, turn: ConversationTurn): NativeGoalOutcome {
+    if(!turn.session?.native_session_id)return {state:undefined};
     const events=this.db.prepare(`SELECT payload_json FROM session_events WHERE session_id=?
       AND json_extract(payload_json,'$.native.method') IN ('crossnode/nativeGoalState','crossnode/nativeGoalResult') ORDER BY seq`).all(turn.session_id??turn.id);
-    let observed=false,terminal:'complete'|'paused'|'blocked'|'cleared'|'budgetLimited'|'usageLimited'|undefined;
+    let observed: CodexNativeGoalState | undefined;
     for(const item of events){
       let native:Record<string,any>;try{native=JSON.parse(String(item.payload_json)).native;}catch{continue;}
       if(native?.method==='crossnode/nativeGoalState'){
         const state=codexNativeGoalStateSchema.safeParse(native.params);
-        if(state.success&&state.data.native_session_id===turn.session.native_session_id&&this.recordCodexState(row,state.data))observed=true;
+        if(state.success&&state.data.native_session_id===turn.session.native_session_id&&this.recordCodexState(row,state.data)){
+          observed = state.data;
+        }
       }else{
         const result=codexNativeGoalResultSchema.safeParse(native?.params);
         if(!result.success||!observed||result.data.goal_id!==row.id||result.data.native_session_id!==turn.session.native_session_id)continue;
-        terminal=result.data.goal_status==='complete'&&result.data.status==='completed'?'complete':
-          result.data.goal_status==='budgetLimited'?'budgetLimited':result.data.goal_status==='usageLimited'?'usageLimited':
-          result.data.status==='failed'?'blocked':result.data.goal_status==='paused'?'paused':result.data.goal_status==='cleared'?'cleared':'blocked';
+        // The owned receipt ends this interval. Never borrow an earlier pause after reactivation.
+        const { status, goal_status } = result.data;
+        if (goal_status === 'budgetLimited' || goal_status === 'usageLimited') return { state: goal_status };
+        if (goal_status === 'complete') return { state: status === 'completed' ? 'complete' : 'blocked' };
+        if (goal_status === 'blocked') return { state: 'blocked' };
+        const sameState = goal_status === (observed.goal?.status ?? 'cleared');
+        const pauseOrigin = result.data.pause_origin ?? (sameState ? observed.pause_origin : undefined);
+        if (goal_status === 'cleared' && pauseOrigin === 'user_stop') return { state: 'cleared', pauseOrigin };
+        return { state: status === 'failed' ? 'blocked' : goal_status, pauseOrigin };
       }
     }
-    return terminal??(observed?'active':undefined);
+    // Shutdown may persist a pause without publishing a final receipt. This is diagnostic
+    // evidence, never confirmation of a pending control operation or goal completion.
+    return {
+      state: observed ? 'active' : undefined,
+      pauseOrigin: observed?.goal?.status === 'paused' ? observed.pause_origin : undefined,
+    };
   }
   tick(): Promise<void> {
     if (this.ticking) return this.ticking;
@@ -711,7 +744,8 @@ export class ConversationGoals {
     // Live Codex state is already mirrored by observeNativeState. Re-read the
     // authoritative log at settlement/recovery, not every second during generation.
     if (chat.active_session_id && last?.session?.provider === 'codex') return;
-    const nativeState = row.engine === 'native' && owned ? this.nativeState(row, last) : undefined;
+    const outcome = row.engine === 'native' && owned ? this.nativeOutcome(row, last) : undefined;
+    const nativeState = outcome?.state;
     if (chat.active_session_id) return;
     const host = this.ports.host(chat.project_id);
     if (host.closed || host.maintenance) return;
@@ -776,9 +810,16 @@ export class ConversationGoals {
             Date.parse(last.updated_at) < decision)
         )
           return;
+        const origin = outcome?.pauseOrigin;
+        const nativePauseReason = codexPauseReason(origin);
+        if (origin === 'user_stop' && nativeState === 'cleared') {
+          this.change(id, 'stopped', 'user_stopped');
+          return;
+        }
         if (!['succeeded', 'completed'].includes(last.status)) {
           this.change(id, nativeState === 'paused' ? 'paused' : 'blocked',
-            nativeState === 'paused' ? 'native_goal_paused' : nativeState === 'blocked' ? 'agent_reported_blocked' :
+            nativeState === 'paused' || origin === 'turn_error' || origin === 'runtime_shutdown'
+              ? nativePauseReason : nativeState === 'blocked' ? 'agent_reported_blocked' :
               nativeState==='usageLimited'||nativeState==='budgetLimited'?'native_goal_'+nativeState:'turn_' + last.status);
           return;
         }
@@ -797,7 +838,7 @@ export class ConversationGoals {
             id,
             'paused',
             nativeState === 'active' || nativeState === 'paused'
-              ? 'native_goal_paused'
+              ? nativePauseReason
               : nativeState === 'cleared'
                 ? 'native_goal_ended_unverified'
                 : 'native_goal_status_unavailable',

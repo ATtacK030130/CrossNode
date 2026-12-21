@@ -244,6 +244,40 @@ function createMockHarness(options: {
   };
 }
 
+test('#47 overview reports remaining and omitted non-terminal workstreams without blocking replacement', async (t) => {
+  const h = createMockHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_1', host_conversation_id: 'conv_overview', title: 'Overview',
+    goal: 'Review', prompt: 'Review', permission_ceiling: 'workspace_full',
+    write_ceiling_confirmed: true, idempotency_key: 'start_overview',
+  })) as SwarmSnapshot;
+  await h.service.dispatchMemberTurn(snap.swarm.id, SWARM_COORDINATOR_NAME);
+  const grant = h.getGrant(h.store.getMember(snap.swarm.id, SWARM_COORDINATOR_NAME).active_grant_id!);
+  const update = (key: string, patch: Record<string, unknown>) =>
+    h.service.invoke(grant, 'swarm_overview_update', { idempotency_key: key, ...patch });
+  const workstreams = ['pending', 'review', 'blocked', 'failed', 'verified', 'cancelled', 'landed']
+    .map((status) => ({ id: status, title: status, status }));
+  const initial = await update('overview_initial', { workstreams });
+  assert.deepEqual(initial.remaining_non_terminal, { count: 4, ids: ['pending', 'review', 'blocked', 'failed'] });
+  assert.ok(!('dropped_non_terminal' in initial));
+  const patch = await update('overview_title', { title: 'Review again' });
+  assert.deepEqual(patch.remaining_non_terminal, initial.remaining_non_terminal);
+  assert.ok(!('dropped_non_terminal' in patch));
+  const replaced = await update('overview_replace', {
+    workstreams: [{ id: 'review', title: 'Review', status: 'verified' }, workstreams[0]],
+  });
+  assert.deepEqual(replaced.remaining_non_terminal, { count: 1, ids: ['pending'] });
+  assert.deepEqual(replaced.dropped_non_terminal, { count: 2, ids: ['blocked', 'failed'] });
+  const cleared = await update('overview_clear', { workstreams: [] });
+  assert.ok(!('remaining_non_terminal' in cleared));
+  assert.deepEqual(cleared.dropped_non_terminal, { count: 1, ids: ['pending'] });
+  assert.deepEqual(h.store.getSwarm(snap.swarm.id).overview.workstreams, []);
+});
+
 test('Real-time event push: all Swarm lifecycle & member state transitions include project_id and forward to host.store.event', async (t) => {
   const h = createMockHarness();
   t.after(async () => {
