@@ -35,6 +35,8 @@ import {
   formatBrowserStreamSize,
   matchBrowserViewportPreset,
   MAX_BROWSER_FRAME_BYTES,
+  resolveBrowserCanvasResize,
+  selectBrowserSmoothingQuality,
   viaBrowserStream,
   type BrowserViewportPresetId,
 } from './lib-browser-stream.ts';
@@ -419,30 +421,38 @@ export function LiveBrowser({
         if (disposed || currentSession !== frameSession.current || !canvas.current) return;
         if (frame.viewport_epoch < (stateRef.current?.viewport_epoch ?? 0)) return;
         const previousRevision = lastFrame.current?.page_revision;
-        const viewportSizeChanged =
-          frame.viewport_width !== canvasViewportWidth ||
-          frame.viewport_height !== canvasViewportHeight;
-        // Reallocate backing store only on empty canvas, actual CSS viewport dimension changes,
-        // or higher-resolution frames (e.g. JPEG -> HiDPI PNG). Same-size navigations keep the
-        // existing backing store so they never trigger an intermediate canvas clear.
-        const needsResize =
-          canvas.current.width === 0 ||
-          canvas.current.height === 0 ||
-          viewportSizeChanged ||
-          bitmap.width > canvas.current.width ||
-          bitmap.height > canvas.current.height;
+        const needsResize = resolveBrowserCanvasResize(
+          {
+            width: canvas.current.width,
+            height: canvas.current.height,
+            viewportWidth: canvasViewportWidth,
+            viewportHeight: canvasViewportHeight,
+          },
+          {
+            bitmapWidth: bitmap.width,
+            bitmapHeight: bitmap.height,
+            viewportWidth: frame.viewport_width,
+            viewportHeight: frame.viewport_height,
+          },
+        );
         if (needsResize) {
-          if (canvas.current.width !== bitmap.width) canvas.current.width = bitmap.width;
-          if (canvas.current.height !== bitmap.height) canvas.current.height = bitmap.height;
-          canvasViewportWidth = frame.viewport_width;
-          canvasViewportHeight = frame.viewport_height;
+          canvas.current.width = bitmap.width;
+          canvas.current.height = bitmap.height;
         }
+        canvasViewportWidth = frame.viewport_width;
+        canvasViewportHeight = frame.viewport_height;
         canvasViewportEpoch = frame.viewport_epoch;
         const ctx = canvas.current.getContext('2d');
         if (ctx) {
-          if (bitmap.width !== canvas.current.width || bitmap.height !== canvas.current.height) {
+          const smoothing = selectBrowserSmoothingQuality(
+            bitmap.width,
+            bitmap.height,
+            canvas.current.width,
+            canvas.current.height,
+          );
+          if (smoothing) {
             ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'low';
+            ctx.imageSmoothingQuality = smoothing;
             ctx.drawImage(bitmap, 0, 0, canvas.current.width, canvas.current.height);
           } else {
             ctx.drawImage(bitmap, 0, 0);
@@ -490,7 +500,13 @@ export function LiveBrowser({
               for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
             }
           }
-          const bitmap = await createImageBitmap(new Blob([bytes], { type: frame.mime_type ?? 'image/jpeg' }));
+          let bitmap: ImageBitmap;
+          try {
+            bitmap = await createImageBitmap(new Blob([bytes], { type: frame.mime_type ?? 'image/jpeg' }));
+          } catch {
+            // Ignore a single undecodable frame so the live decode loop never stalls.
+            continue;
+          }
           if (disposed || currentSession !== frameSession.current || !canvas.current
             || frame.viewport_epoch < (stateRef.current?.viewport_epoch ?? 0)) {
             bitmap.close();

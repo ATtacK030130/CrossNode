@@ -257,3 +257,33 @@ export function formatBrowserStreamSize(
   const scale = finite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
   return `${width}×${height} · ${String(Math.round(scale * 100) / 100)}x`;
 }
+
+/**
+ * Decide whether the canvas backing store should be reallocated before drawing `next`.
+ * - Always resize when empty, when the CSS viewport changed (allowing both grow and shrink),
+ *   or when a sharper frame arrives for the same CSS viewport.
+ * - Keep the existing sharper backing store if a smaller emergency fallback frame arrives
+ *   for the same CSS viewport so GPU textures never thrash.
+ */
+export function resolveBrowserCanvasResize(
+  current: { width: number; height: number; viewportWidth: number; viewportHeight: number },
+  next: { bitmapWidth: number; bitmapHeight: number; viewportWidth: number; viewportHeight: number },
+): boolean {
+  if (current.width === 0 || current.height === 0) return true;
+  const viewportSizeChanged =
+    next.viewportWidth !== current.viewportWidth || next.viewportHeight !== current.viewportHeight;
+  if (viewportSizeChanged) {
+    return next.bitmapWidth !== current.width || next.bitmapHeight !== current.height;
+  }
+  return next.bitmapWidth > current.width || next.bitmapHeight > current.height;
+}
+
+/** Use lossless 1:1 draw when sizes match, and high-quality smoothing whenever scaling. */
+export function selectBrowserSmoothingQuality(
+  bitmapWidth: number,
+  bitmapHeight: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): 'high' | null {
+  return bitmapWidth !== canvasWidth || bitmapHeight !== canvasHeight ? 'high' : null;
+}

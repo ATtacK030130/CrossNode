@@ -330,7 +330,116 @@ const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const OWNER_LEASE_MS = 30000;
 const AUTOMATIC_OWNER_IDLE_MS = 2500;
 const AGENT_LEASE_MS = 10000;
-const SHARP_CAPTURE_ECHO_WINDOW_MS = 120;
+export const SHARP_CAPTURE_ECHO_WINDOW_MS = 350;
+export const SHARP_ECHO_MAX_FRAMES = 4;
+export const FULL_DPR_JPEG_QUALITIES = [90, 82, 74] as const;
+
+export function isFullDprFrame(
+  frameWidth: number | undefined,
+  frameHeight: number | undefined,
+  viewportWidth: number,
+  viewportHeight: number,
+  deviceScaleFactor: number,
+): boolean {
+  if (!frameWidth || !frameHeight) return false;
+  const dpr = Math.max(1, Math.min(3, deviceScaleFactor));
+  return (
+    frameWidth >= Math.round(viewportWidth * dpr * 0.98) &&
+    frameHeight >= Math.round(viewportHeight * dpr * 0.98)
+  );
+}
+
+/**
+ * After a page already exceeded the lossless PNG transport budget, stay on full-DPR JPEG
+ * rather than re-triggering doomed PNG captures that bounce Chromium's DPR scale state.
+ */
+export function shouldScheduleSharpFrame(params: {
+  losslessPreview: boolean;
+  oversizedPng: boolean;
+  fullDprExceedsBudget?: boolean;
+  lastFrameWidth?: number;
+  lastFrameHeight?: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  deviceScaleFactor: number;
+}): boolean {
+  if (params.losslessPreview || params.fullDprExceedsBudget) return false;
+  if (
+    params.oversizedPng &&
+    isFullDprFrame(
+      params.lastFrameWidth,
+      params.lastFrameHeight,
+      params.viewportWidth,
+      params.viewportHeight,
+      params.deviceScaleFactor,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Suppress transient Chromium DPR-restore echo frames emitted by `Page.captureScreenshot`
+ * across all capture modes (PNG, JPEG, oversizedPng, lossless). Only frames strictly below
+ * full DPR arriving over an already full-DPR frame inside the echo window are suppressed;
+ * genuine full-DPR async paints and out-of-window frames always pass through immediately.
+ */
+export function shouldSuppressSharpEcho(params: {
+  sharpCaptureInFlight: boolean;
+  lastSharpCaptureStartAt: number;
+  lastSharpCaptureEndAt: number;
+  sharpEchoSuppressed: number;
+  now: number;
+  deviceScaleFactor: number;
+  loading: boolean;
+  hasLatestFrame: boolean;
+  hasLastDamage: boolean;
+  lastInteractionAt: number;
+  lastNavigationAt: number;
+  sameViewportMeta: boolean;
+  incomingWidth?: number;
+  incomingHeight?: number;
+  latestFrameWidth?: number;
+  latestFrameHeight?: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): boolean {
+  const withinEchoWindow =
+    params.sharpCaptureInFlight ||
+    (params.lastSharpCaptureEndAt > 0 &&
+      params.now - params.lastSharpCaptureEndAt <= SHARP_CAPTURE_ECHO_WINDOW_MS);
+  const dpr = Math.max(1, Math.min(3, params.deviceScaleFactor));
+  if (dpr <= 1) return false;
+  const latestIsFullDpr = isFullDprFrame(
+    params.latestFrameWidth,
+    params.latestFrameHeight,
+    params.viewportWidth,
+    params.viewportHeight,
+    dpr,
+  );
+  const incomingIsFullDpr = isFullDprFrame(
+    params.incomingWidth,
+    params.incomingHeight,
+    params.viewportWidth,
+    params.viewportHeight,
+    dpr,
+  );
+  return (
+    withinEchoWindow &&
+    latestIsFullDpr &&
+    !incomingIsFullDpr &&
+    params.incomingWidth !== undefined &&
+    params.incomingHeight !== undefined &&
+    params.sharpEchoSuppressed < SHARP_ECHO_MAX_FRAMES &&
+    !params.loading &&
+    params.hasLatestFrame &&
+    params.hasLastDamage &&
+    params.lastInteractionAt < params.lastSharpCaptureStartAt &&
+    params.lastNavigationAt < params.lastSharpCaptureStartAt &&
+    params.sameViewportMeta
+  );
+}
 const MAX_QUEUE = 64;
 
 /**
@@ -341,6 +450,7 @@ export class BrowserLive {
   private readonly page: Page;
   private readonly preferLossless: boolean;
   private oversizedPng = false;
+  private fullDprExceedsBudget = false;
   private readonly native?: NativeBrowserControl;
   private offNative?: () => void;
   private nativeViewport?: { width: number; height: number; device_scale_factor: number };
@@ -892,6 +1002,7 @@ export class BrowserLive {
   private documentCommitted = () => {
     this.docEpoch++;
     // A photo-heavy document must not force the next page to stream JPEG.
+    this.fullDprExceedsBudget = false;
     if (this.oversizedPng) {
       this.oversizedPng = false;
       void this.restartCdpScreencast();
@@ -1701,6 +1812,7 @@ export class BrowserLive {
         this.lastDamage = undefined;
         this.lastDamageMeta = undefined;
         this.oversizedPng = false;
+        this.fullDprExceedsBudget = false;
         this.directFrame = undefined;
         try {
           await this.serializeCapture(async () => {
@@ -1773,6 +1885,7 @@ export class BrowserLive {
     this.lastDamage = undefined;
     this.lastDamageMeta = undefined;
     this.oversizedPng = false;
+    this.fullDprExceedsBudget = false;
     this.directFrame = undefined;
     try {
       // Chromium capture temporarily applies and restores metrics. A resize must
@@ -2174,6 +2287,12 @@ export class BrowserLive {
         // Immediately acknowledge every compositor frame so Chromium never stalls the screencast pipeline.
         void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
         if (generation !== this.streamGeneration || this.closed || !this.streamRunning) return;
+        // If captureFrame() already flipped this page out of lossless PNG mode while this
+        // handler was active, restart immediately so CDP stops emitting oversized PNG frames.
+        if (lossless && !this.losslessPreview()) {
+          void this.restartCdpScreencast();
+          return;
+        }
         const now = Date.now();
         // While a DPR override takes effect Chromium can emit a frame for the
         // old CSS surface, even with the requested output pixel dimensions.
@@ -2196,27 +2315,30 @@ export class BrowserLive {
         }
         if (this.lastDamage?.equals(bytes) && sameScreencastViewport(this.lastDamageMeta, params.metadata)) return;
         const cur = this.state();
-        const withinSharpEchoWindow =
-          this.sharpCaptureInFlight ||
-          (this.lastSharpCaptureEndAt > 0 && now - this.lastSharpCaptureEndAt <= SHARP_CAPTURE_ECHO_WINDOW_MS);
-        // Suppress ONLY Chromium's transient DPR metric-restore echo triggered by Page.captureScreenshot:
-        // - At DPR=1, static-page echoes are byte-identical to lastDamage (already deduplicated above),
-        //   so any non-identical frame after sharpCaptureInFlight ends is a real paint and never dropped.
-        // - At DPR>1, Page.captureScreenshot emits at most one scale-transition echo before restoring to
-        //   a byte-identical frame; do NOT overwrite lastDamage when suppressing so the restored frame
-        //   still matches lastDamage.equals(bytes).
-        // - Never suppress while loading, before first frame, when lastDamage is unset (first paint after
-        //   nav/resize), or when scroll/viewport metadata changed.
-        const isDprSharpEcho =
-          !lossless && withinSharpEchoWindow &&
-          (this.sharpCaptureInFlight || cur.device_scale_factor > 1) &&
-          this.sharpEchoSuppressed < 1 &&
-          !this.loading &&
-          Boolean(this.latestFrame) &&
-          this.lastDamage !== undefined &&
-          this.lastInteractionAt < this.lastSharpCaptureStartAt &&
-          this.lastNavigationAt < this.lastSharpCaptureStartAt &&
-          sameScreencastViewport(this.lastDamageMeta, params.metadata);
+        const incomingSize = imageDimensions(bytes, lossless ? 'image/png' : 'image/jpeg');
+        // Suppress Chromium's transient below-DPR metric-restore echoes triggered by
+        // Page.captureScreenshot while always passing full-DPR async paints straight through.
+        // Do NOT overwrite lastDamage when suppressing so the restored frame still matches.
+        const isDprSharpEcho = shouldSuppressSharpEcho({
+          sharpCaptureInFlight: this.sharpCaptureInFlight,
+          lastSharpCaptureStartAt: this.lastSharpCaptureStartAt,
+          lastSharpCaptureEndAt: this.lastSharpCaptureEndAt,
+          sharpEchoSuppressed: this.sharpEchoSuppressed,
+          now,
+          deviceScaleFactor: cur.device_scale_factor,
+          loading: this.loading,
+          hasLatestFrame: Boolean(this.latestFrame),
+          hasLastDamage: this.lastDamage !== undefined,
+          lastInteractionAt: this.lastInteractionAt,
+          lastNavigationAt: this.lastNavigationAt,
+          sameViewportMeta: sameScreencastViewport(this.lastDamageMeta, params.metadata),
+          incomingWidth: incomingSize?.width,
+          incomingHeight: incomingSize?.height,
+          latestFrameWidth: this.latestFrame?.width,
+          latestFrameHeight: this.latestFrame?.height,
+          viewportWidth: cur.width,
+          viewportHeight: cur.height,
+        });
         if (isDprSharpEcho) {
           this.sharpEchoSuppressed++;
           return;
@@ -2247,7 +2369,7 @@ export class BrowserLive {
       this.cdpScreencastHandler = handler;
       cdp.on('Page.screencastFrame', handler);
       await cdp.send('Page.startScreencast', {
-        ...(lossless ? { format: 'png' as const } : { format: 'jpeg' as const, quality: this.preferLossless ? 94 : 82 }),
+        ...(lossless ? { format: 'png' as const } : { format: 'jpeg' as const, quality: this.preferLossless ? 90 : 84 }),
         maxWidth,
         maxHeight,
         everyNthFrame: 1,
@@ -2300,6 +2422,7 @@ export class BrowserLive {
         const generation = ++this.streamGeneration;
         this.streamRunning = true;
         this.oversizedPng = false;
+        this.fullDprExceedsBudget = false;
         this.lastFrameAt = 0;
         try {
           if (this.isRealPage()) {
@@ -2333,7 +2456,21 @@ export class BrowserLive {
   }
 
   private scheduleSharpFrame() {
-    if (this.losslessPreview()) return;
+    const state = this.state();
+    if (
+      !shouldScheduleSharpFrame({
+        losslessPreview: this.losslessPreview(),
+        oversizedPng: this.oversizedPng,
+        fullDprExceedsBudget: this.fullDprExceedsBudget,
+        lastFrameWidth: this.latestFrame?.width,
+        lastFrameHeight: this.latestFrame?.height,
+        viewportWidth: state.width,
+        viewportHeight: state.height,
+        deviceScaleFactor: state.device_scale_factor,
+      })
+    ) {
+      return;
+    }
     if (this.sharpFrameTimer) clearTimeout(this.sharpFrameTimer);
     this.sharpFrameTimer = setTimeout(() => {
       this.sharpFrameTimer = undefined;
@@ -2367,10 +2504,11 @@ export class BrowserLive {
   private queueDirectFrame(raw: CompositorFrame): boolean {
     const state = this.state();
     const size = imageDimensions(raw.data, raw.mime ?? 'image/jpeg');
+    const dpr = Math.min(3, Math.max(1, state.device_scale_factor));
     const minCssWidth = Math.round(state.width * 0.98);
     const minCssHeight = Math.round(state.height * 0.98);
-    const maxPhysicalWidth = Math.ceil(state.width * Math.max(1, state.device_scale_factor) * 1.02);
-    const maxPhysicalHeight = Math.ceil(state.height * Math.max(1, state.device_scale_factor) * 1.02);
+    const maxPhysicalWidth = Math.ceil(state.width * dpr * 1.02);
+    const maxPhysicalHeight = Math.ceil(state.height * dpr * 1.02);
     const aspectMismatch =
       !size ||
       size.width <= 0 ||
@@ -2523,32 +2661,49 @@ export class BrowserLive {
       const observed = this.state();
       const startedAt = Date.now();
       const moving = !this.losslessPreview() && Date.now() - this.lastInteractionAt < SHARP_FRAME_IDLE_MS;
-      let mime: BrowserLiveFrame['mime_type'] = moving ? 'image/jpeg' : 'image/png';
-      if (!moving) {
-        this.lastSharpCaptureStartAt = startedAt;
-        this.lastSharpCaptureEndAt = 0;
-        this.sharpCaptureInFlight = true;
-        this.sharpEchoSuppressed = 0;
-      }
+      const preferJpeg = moving || this.oversizedPng;
+      let mime: BrowserLiveFrame['mime_type'] = preferJpeg ? 'image/jpeg' : 'image/png';
+      // Track ALL Page.captureScreenshot calls (PNG, JPEG, oversizedPng, lossless) so any
+      // transient below-DPR metric-restore echo emitted afterwards is cleanly suppressed.
+      this.lastSharpCaptureStartAt = startedAt;
+      this.lastSharpCaptureEndAt = 0;
+      this.sharpCaptureInFlight = true;
+      this.sharpEchoSuppressed = 0;
+      let usedCssFallback = false;
+      let flippedOversizedPng = false;
       let data: Buffer;
       try {
-        data = await this.captureImage(moving ? 'jpeg' : 'png', false);
-        // Photo/video-heavy views can exceed the transport budget. Prefer retaining
-        // device resolution, with a final CSS-resolution fallback rather than freezing.
+        data = await this.captureImage(preferJpeg ? 'jpeg' : 'png', false, FULL_DPR_JPEG_QUALITIES[0]);
+        // Photo/video-heavy Retina views can exceed the transport budget. Step down full-DPR
+        // JPEG quality before ever falling back to 1x CSS pixels so sharpness never ping-pongs.
         if (mime === 'image/png' && data.length > MAX_FRAME_BYTES) {
-          data = await this.captureImage('jpeg', false);
+          if (!this.oversizedPng) {
+            this.oversizedPng = true;
+            flippedOversizedPng = true;
+          }
+          data = await this.captureImage('jpeg', false, FULL_DPR_JPEG_QUALITIES[0]);
+          mime = 'image/jpeg';
+        }
+        for (const quality of FULL_DPR_JPEG_QUALITIES.slice(1)) {
+          if (data.length <= MAX_FRAME_BYTES) break;
+          data = await this.captureImage('jpeg', false, quality);
           mime = 'image/jpeg';
         }
         if (data.length > MAX_FRAME_BYTES) {
-          data = await this.captureImage('jpeg', true, 80);
+          usedCssFallback = true;
+          data = await this.captureImage('jpeg', true, 76);
           mime = 'image/jpeg';
         }
         if (data.length > MAX_FRAME_BYTES) {
+          usedCssFallback = true;
           data = await this.captureImage('jpeg', true, 60);
           mime = 'image/jpeg';
         }
       } finally {
-        if (!moving) this.sharpCaptureInFlight = false;
+        this.sharpCaptureInFlight = false;
+      }
+      if (flippedOversizedPng && this.streamRunning && !this.closed && this.isRealPage()) {
+        void this.restartCdpScreencast();
       }
       if (this.closed || generation !== this.streamGeneration || !this.streamRunning) return;
       if (this.lastDirectFrameAt >= startedAt) {
@@ -2566,10 +2721,9 @@ export class BrowserLive {
       if (data.length > MAX_FRAME_BYTES) return;
       const size = imageDimensions(data, mime);
       if (!size) return;
-      if (mime === 'image/png') {
-        this.lastSharpCaptureStartAt = startedAt;
-        this.lastSharpCaptureEndAt = Date.now();
-      }
+      this.fullDprExceedsBudget = usedCssFallback;
+      this.lastSharpCaptureStartAt = startedAt;
+      this.lastSharpCaptureEndAt = Date.now();
       const frame: BrowserLiveFrame = {
         type: 'frame', browser_id: this.browserId, sequence: ++this.frameSequence,
         data, mime_type: mime, quality: mime === 'image/png' ? 'lossless' : 'compressed',
