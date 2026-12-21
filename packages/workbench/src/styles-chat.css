@@ -300,6 +300,8 @@
 .md-table {
   margin: 0 0 0.8em;
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   overflow-wrap: break-word;
   word-break: normal;
   border: 1px solid var(--line);
@@ -346,13 +348,16 @@
   display: inline-block;
   max-width: 100%;
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   vertical-align: middle;
 }
 .md-math-block {
   margin: 0.65em 0 0.85em;
   padding: 0.35em 0.5em;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   max-width: 100%;
   text-align: center;
   font-size: 1.06em;
@@ -468,6 +473,8 @@
   margin: 0;
   padding: 11px 14px;
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   font: 12.5px/1.6 var(--mono);
   tab-size: 4;
   white-space: pre;

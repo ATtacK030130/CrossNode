@@ -200,7 +200,8 @@
 
 .ext-matrix-scroll {
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
 }
 
@@ -541,8 +542,6 @@
 .ext-import-list {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
-  overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--paper);
@@ -688,6 +687,7 @@
 
   .ext-matrix-scroll {
     overflow-x: visible;
+    overflow-y: visible;
   }
 
   .ext-matrix-inner {

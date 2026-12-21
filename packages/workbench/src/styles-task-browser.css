@@ -32,19 +32,19 @@
 .task-browser-panel { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; border: 1px solid var(--line); border-radius: var(--r-l, 12px); background: var(--paper); overflow: hidden; }
 .task-browser-panel-head { display: flex; align-items: center; gap: 6px; padding: 7px 10px 7px 12px; min-height: 44px; border-bottom: 1px solid var(--line); background: var(--paper); flex: none; }
 .task-browser-dock-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px 7px 12px; min-height: 44px; border-bottom: 1px solid var(--line); background: var(--paper); flex: none; }
-.task-browser-dock-bar-tools { display: flex; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.task-browser-dock-bar-tools { display: flex; align-items: center; min-width: 0; overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-dock-bar-tools::-webkit-scrollbar { display: none; }
 .task-browser-dock-bar .btn.icon { width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 7px; color: var(--ink-3); }
 .task-browser-dock-bar .btn.icon:hover { color: var(--ink); }
 .task-browser-subhead { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 12px; min-height: 36px; border-bottom: 1px solid var(--line); background: var(--paper); flex: none; }
 .task-browser-subhead .btn { min-height: 26px; font-size: 12px; padding: 3px 7px; white-space: nowrap; }
 .task-browser-panel[data-active-tool='side_questions'] .task-browser-panel-head { min-height: 38px; padding: 5px 10px 5px 12px; }
-.task-browser-panel-head .conversation-tool-tabs { overflow-x: auto; scrollbar-width: none; }
+.task-browser-panel-head .conversation-tool-tabs { overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-panel-head .conversation-tool-tabs::-webkit-scrollbar { display: none; }
 .task-browser-panel-head .conversation-tool-tabs > button { flex: none; white-space: nowrap; }
 .task-browser-panel-title { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding-left: 4px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
 .task-browser-panel-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.task-browser-pills { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.task-browser-pills { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: 4px; overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-pills::-webkit-scrollbar { display: none; }
 .task-browser-pill { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 240px; height: 28px; border-radius: 7px; padding-right: 4px; background: transparent; transition: background 120ms ease; }
 .task-browser-pill:hover { background: var(--hover); }
@@ -67,7 +67,7 @@
 .task-browser-panel-actions .btn.icon { width: 26px; min-width: 26px; height: 26px; padding: 4px; flex: none; }
 .task-browser-panel .btn[aria-pressed='true'] { background: var(--paper-3); color: var(--ink); }
 .task-browser-panel .btn > svg { flex: none; }
-.task-browser-tabs { display: flex; gap: 3px; min-height: 36px; padding: 5px 5px 0; overflow-x: auto; overflow-y: hidden; background: var(--paper-2); border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin; }
+.task-browser-tabs { display: flex; gap: 3px; min-height: 36px; padding: 5px 5px 0; overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; background: var(--paper-2); border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin; }
 .task-browser-tab { display: flex; align-items: center; flex: 1 0 85px; min-width: 0; max-width: 190px; border: 1px solid transparent; border-radius: 6px 6px 0 0; padding-right: 2px; }
 .task-browser-tab[data-selected='true'] { background: var(--paper); border-color: var(--line); border-bottom-color: var(--paper); }
 .task-browser-tab > button { border: none; color: var(--ink-2); background: transparent; font: inherit; cursor: pointer; }
@@ -149,7 +149,7 @@
 .task-browser-stream-size { flex: none; font: 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-3); white-space: nowrap; }
 .task-browser-footer-hint { flex: none; white-space: nowrap; }
 /* Viewport presets: a quiet segmented control; the active size is the only filled segment. */
-.task-browser-viewport-presets { display: inline-flex; align-items: center; gap: 1px; min-width: 0; padding: 2px; border-radius: 7px; background: var(--paper-2); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; scrollbar-width: none; }
+.task-browser-viewport-presets { display: inline-flex; align-items: center; gap: 1px; min-width: 0; padding: 2px; border-radius: 7px; background: var(--paper-2); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-viewport-presets::-webkit-scrollbar { display: none; }
 .task-browser-viewport-presets > button { flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-3); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
 .task-browser-viewport-presets > button:hover:not(:disabled) { color: var(--ink); background: var(--hover); }

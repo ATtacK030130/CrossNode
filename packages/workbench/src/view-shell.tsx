@@ -48,6 +48,12 @@ import {
   writeStoredTypography,
 } from './lib-typography.ts';
 import {
+  applyWheelScrollPlan,
+  isForwardableWheelGesture,
+  resolveWheelScroll,
+  type WheelNodeMetrics,
+} from './lib-wheel-scroll.ts';
+import {
   bumpMemorySignal,
   bumpProjectSignal,
   bumpSubagentSignal,
@@ -591,49 +597,44 @@ export function App() {
     requestNativeAttention();
   }, [unreadCounts.data, unreadTotal, lastPosition.data?.notify_mode]);
   useEffect(() => {
-    // A horizontal-only markdown table or fenced code block still computes
-    // overflow-y:auto. WebView2 can trap vertical wheel gestures inside that
-    // non-scrollable box (in chat logs, file preview markdown panes, diffs, dialogs, etc.);
-    // forward vertical wheel events to the nearest real vertical scroller.
+    // A horizontal-only box (table, code block, chart, matrix, tab strip) can still
+    // compute overflow-y:auto. WebKit/WebView2 can latch a vertical wheel gesture
+    // inside that non-scrolling box instead of scrolling the page underneath it;
+    // forward it to the nearest real vertical scroller. Horizontal swipes and
+    // Shift+wheel stay with the native horizontal scroller.
     const forwardWheel = (event: WheelEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      ) {
-        return;
-      }
+      if (!isForwardableWheelGesture(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
-      let trapped = false;
-      let scroller: HTMLElement | null = null;
-      let node: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+      const nodes: HTMLElement[] = [];
+      let node: Element | null = target instanceof HTMLElement ? target : target.parentElement;
       while (node && node !== document.documentElement) {
-        const overflowY = getComputedStyle(node).overflowY;
-        if (overflowY === 'auto' || overflowY === 'scroll') {
-          const horizontalOnly = node.matches('.md-table, .md-math-block, .md-pre > pre');
-          const canScrollVertically = !horizontalOnly && node.scrollHeight > node.clientHeight + 1;
-          if (canScrollVertically) {
-            scroller = node;
-            break;
-          }
-          trapped = true;
-        }
+        if (node instanceof HTMLElement) nodes.push(node);
         node = node.parentElement;
       }
-      if (!trapped || !scroller) return;
-      const dy =
-        event.deltaMode === 1
-          ? event.deltaY * 16
-          : event.deltaMode === 2
-            ? event.deltaY * (scroller.clientHeight || window.innerHeight)
-            : event.deltaY;
-      const before = scroller.scrollTop;
-      scroller.scrollTop = before + dy;
-      if (scroller.scrollTop !== before) event.preventDefault();
+      if (!nodes.length) return;
+      const chain: WheelNodeMetrics[] = nodes.map((element) => {
+        const style = getComputedStyle(element);
+        return {
+          overflowY: style.overflowY,
+          overscrollBehaviorY: style.overscrollBehaviorY,
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          scrollTop: element.scrollTop,
+        };
+      });
+      const resolution = resolveWheelScroll({
+        chain,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        pageHeight: window.innerHeight,
+      });
+      if (!resolution.handled) return;
+      applyWheelScrollPlan(nodes, resolution);
+      if (resolution.preventDefault) event.preventDefault();
     };
     document.addEventListener('wheel', forwardWheel, { passive: false });
     return () => document.removeEventListener('wheel', forwardWheel);

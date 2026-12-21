@@ -156,6 +156,8 @@
 /* ---- charts ---- */
 .um-scroll {
   overflow-x: auto;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
 }
 
 .um-chart {
@@ -163,7 +165,7 @@
   width: 100%;
   min-width: 600px;
   height: auto;
-  overflow: visible;
+  overflow: hidden;
   touch-action: pan-y;
 }
 
