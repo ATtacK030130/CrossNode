@@ -549,6 +549,105 @@
   max-height: 100%;
   object-fit: contain;
 }
+.file-pane-media {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  place-items: center;
+  overflow: auto;
+  padding: 20px;
+  background: var(--paper-2);
+}
+.file-pane-media video {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  background: #000;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.12);
+}
+.file-pane-audio {
+  align-content: center;
+  gap: 14px;
+}
+.file-pane-audio-name {
+  max-width: 480px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.file-pane-audio audio {
+  width: min(440px, 100%);
+}
+.file-pane-pdf {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--paper-2);
+}
+.pdf-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+.pdf-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pdf-toolbar-label {
+  min-width: 56px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.pdf-zoom-btn {
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 28px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.pdf-page {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
+}
+.pdf-page-error {
+  display: grid;
+  min-height: 160px;
+  place-items: center;
+  padding: 20px;
+  color: var(--ink-3);
+  font-size: 13px;
+  text-align: center;
+}
+.pdf-page canvas {
+  display: block;
+}
 
 /* ---------- CCD-aligned code viewport: Geist Mono, soft-wrap rows, quiet indent guides ---------- */
 .file-code {

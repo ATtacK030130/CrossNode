@@ -1,5 +1,5 @@
 import { useWordWrap } from './ui-word-wrap.tsx';
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t, useLocale } from './lib-i18n.ts';
 import { read, toApiError, type ApiError, type Data } from './lib-api.ts';
@@ -22,10 +22,28 @@ import { Tip } from './ui-tip.tsx';
 import { StepImageViewer } from './ui-step-image-viewer.tsx';
 import './styles-file-viewer.css';
 
+const LazyPdfViewer = lazy(() =>
+  import('./ui-pdf-viewer.tsx').then((mod) => ({ default: mod.PdfViewer })),
+);
+
 type Preview = Data<'files.preview'>;
 type DirectoryEntry = Data<'files.list'>['entries'][number];
 const MARKDOWN = /\.(md|mdx|markdown)$/i;
+const SVG_FILE = /\.svg$/i;
+const STREAMABLE_IMAGE = /\.(png|jpe?g|gif|webp|avif|ico|bmp|svg)$/i;
 const DEFAULT_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+
+function projectMediaUrl(
+  projectId: string,
+  filePath: string,
+  workspaceId?: string | null,
+  external?: boolean,
+) {
+  const params = new URLSearchParams({ project_id: projectId, path: filePath });
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  if (external) params.set('external', '1');
+  return `/api/v1/project-media?${params.toString()}`;
+}
 // Rendered Markdown mounts rich DOM trees; oversized Markdown previews slice leading text
 // while Source view uses virtualized CodeView to display the entire file up to 10 MiB.
 const MARKDOWN_PREVIEW_MAX_LINES = 4_000;
@@ -395,11 +413,20 @@ export function FilePane({
   const normalizedPath = path.replaceAll('\\', '/');
   const directory = normalizedPath.includes('/') ? normalizedPath.slice(0, normalizedPath.lastIndexOf('/')) : '';
   const markdown = preview?.kind === 'text' && MARKDOWN.test(path);
+  const svgFile = preview?.kind === 'text' && SVG_FILE.test(path);
+  const hasPreviewToggle = markdown || svgFile;
+  const streamedImage =
+    preview?.kind === 'unsupported' &&
+    preview.reason === 'too_large' &&
+    STREAMABLE_IMAGE.test(path);
+  const mediaUrl = projectMediaUrl(projectId, path, workspaceId, externalFile);
   const markdownDisplay = useMemo(
     () =>
       preview?.kind === 'text' && markdown && !source
         ? truncatePreviewText(preview.content, MARKDOWN_PREVIEW_MAX_LINES, MARKDOWN_PREVIEW_MAX_CHARS)
-        : null,
+        : preview?.kind === 'docx'
+          ? truncatePreviewText(preview.content, MARKDOWN_PREVIEW_MAX_LINES, MARKDOWN_PREVIEW_MAX_CHARS)
+          : null,
     [preview, markdown, source],
   );
   const [copiedFull, setCopiedFull] = useState(false);
@@ -474,7 +501,7 @@ export function FilePane({
   ];
   const menuGroups = externalItems.length ? [externalItems, utilityItems] : [utilityItems];
 
-  return <section {...(preview?.kind === 'text' && (!markdown || source) ? wrap.props : {})} className="file-pane" aria-label={t('文件预览', 'File preview')} data-external-file={externalFile ? 'true' : undefined}>
+  return <section {...(preview?.kind === 'text' && (!hasPreviewToggle || source) ? wrap.props : {})} className="file-pane" aria-label={t('文件预览', 'File preview')} data-external-file={externalFile ? 'true' : undefined}>
     <header className="file-pane-head">
       <FileBreadcrumb
         projectId={projectId}
@@ -491,11 +518,11 @@ export function FilePane({
         </Tip>
       ) : null}
       <div className="file-pane-tools">
-        {markdown ? <div className="file-pane-switch" role="group" aria-label={t('显示方式', 'View')}>
+        {hasPreviewToggle ? <div className="file-pane-switch" role="group" aria-label={t('显示方式', 'View')}>
           <button type="button" aria-pressed={!source} onClick={() => setSource(false)}>{t('预览', 'Preview')}</button>
           <button type="button" aria-pressed={source} onClick={() => setSource(true)}>{t('源码', 'Source')}</button>
         </div> : null}
-        {preview?.kind === 'text' && (!markdown || source) ? wrap.button : null}
+        {preview?.kind === 'text' && (!hasPreviewToggle || source) ? wrap.button : null}
         <button
           ref={menuBtnRef}
           type="button"
@@ -543,10 +570,75 @@ export function FilePane({
               downloadUrl={preview.data_url} downloadName={fileName(path)} index={0} total={1}
               onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
           </div>
-            : preview.kind === 'web' ? <div className="file-pane-note">
-              <p>{t('此类文件在浏览器标签中显示。', 'This file type is shown in a browser tab.')}</p>
-              <Button small icon="eye" onClick={() => onOpenWeb(preview.file_url, preview.path)}>{t('在浏览器中打开', 'Open in browser')}</Button>
-            </div>
+            : preview.kind === 'pdf' ? (
+              <Suspense fallback={<div className="file-pane-note" aria-live="polite">{t('正在加载 PDF 预览组件…', 'Loading PDF viewer…')}</div>}>
+                <LazyPdfViewer
+                  key={`${mediaUrl}:${attempt}`}
+                  url={mediaUrl}
+                  name={fileName(path)}
+                  onOpenDefault={actions.openExternal && capabilities?.default_app ? () => external('default') : undefined}
+                />
+              </Suspense>
+            )
+              : preview.kind === 'media' && preview.media_kind === 'video' ? (
+                <div className="file-pane-media">
+                  <video controls preload="metadata" src={mediaUrl} aria-label={fileName(path)} />
+                </div>
+              )
+                : preview.kind === 'media' && preview.media_kind === 'audio' ? (
+                  <div className="file-pane-media file-pane-audio">
+                    <div className="file-pane-audio-name">{fileName(path)}</div>
+                    <audio controls preload="metadata" src={mediaUrl} aria-label={fileName(path)} />
+                  </div>
+                )
+                  : preview.kind === 'docx' ? <>
+                    <div className="file-pane-truncated" role="status">
+                      <span>
+                        {preview.truncated
+                          ? t(
+                              `DOCX 文本过长，仅预览前 512 KB${preview.image_count > 0 ? `（已省略 ${preview.image_count} 张内嵌图片）` : ''}。`,
+                              `DOCX text truncated to first 512 KB${preview.image_count > 0 ? ` (${preview.image_count} embedded image(s) omitted)` : ''}.`,
+                            )
+                          : preview.image_count > 0
+                            ? t(`DOCX 文档文本预览（已省略 ${preview.image_count} 张内嵌图片）。`, `DOCX text preview (${preview.image_count} embedded image(s) omitted).`)
+                            : t('DOCX 文档文本预览。', 'DOCX text preview.')}
+                      </span>
+                      {actions.openExternal && capabilities?.default_app ? (
+                        <span className="file-pane-truncated-actions">
+                          <Button small variant="quiet" icon="external" onClick={() => external('default')}>
+                            {t('用默认应用打开', 'Open with default app')}
+                          </Button>
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="file-pane-md">
+                      <ReplyActionsContext.Provider value={nested}>
+                        <ReplyImageContext.Provider value={filePreviewImageContext}>
+                          <Markdown text={markdownDisplay?.text ?? preview.content} />
+                        </ReplyImageContext.Provider>
+                      </ReplyActionsContext.Provider>
+                    </div>
+                  </>
+                    : svgFile && !source ? <div className="file-pane-image">
+                      <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
+                        <img src={mediaUrl} alt={fileName(path)} />
+                      </button>
+                      {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
+                        downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
+                        onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
+                    </div>
+                      : streamedImage ? <div className="file-pane-image">
+                        <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
+                          <img src={mediaUrl} alt={fileName(path)} />
+                        </button>
+                        {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
+                          downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
+                          onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
+                      </div>
+                        : preview.kind === 'web' ? <div className="file-pane-note">
+                          <p>{t('此类文件在浏览器标签中显示。', 'This file type is shown in a browser tab.')}</p>
+                          <Button small icon="eye" onClick={() => onOpenWeb(preview.file_url, preview.path)}>{t('在浏览器中打开', 'Open in browser')}</Button>
+                        </div>
               : preview.kind === 'unsupported' ? <div className="file-pane-note">
                 <p>
                   {preview.reason === 'too_large'
@@ -608,7 +700,8 @@ export function FilePane({
                     </ReplyActionsContext.Provider>
                   </div>
                 </>
-                  : <CodeView key={path} code={preview.content} path={path} line={fileRef.line} endLine={fileRef.endLine} wrapped={wrapped} />}
+                  : preview.kind === 'text' ? <CodeView key={path} code={preview.content} path={path} line={fileRef.line} endLine={fileRef.endLine} wrapped={wrapped} />
+                  : null}
     </div>
   </section>;
 }

@@ -9,6 +9,7 @@ import { hash } from '../../p0-host/src/hash.ts';
 const images: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.ico': 'image/x-icon', '.bmp': 'image/bmp',
 };
 const mediaMimeTypes: Record<string, { kind: 'video' | 'audio'; mime: string }> = {
   '.mp4': { kind: 'video', mime: 'video/mp4' },
@@ -21,18 +22,63 @@ const mediaMimeTypes: Record<string, { kind: 'video' | 'audio'; mime: string }> 
   '.m4a': { kind: 'audio', mime: 'audio/mp4' },
   '.flac': { kind: 'audio', mime: 'audio/flac' },
 };
-/** Rendered by the conversation browser panel through the project file preview server. */
-const webKinds = new Set([
-  '.html', '.htm', '.pdf', '.mp4', '.webm', '.mov', '.m4v', '.mp3', '.wav', '.ogg', '.m4a', '.flac',
-]);
+/** Only active HTML documents stay isolated in the conversation browser panel (XSS boundary). */
+const webKinds = new Set(['.html', '.htm']);
 
 /** Aligned with Claude Code Desktop's SESSION_FILE_MAX_BYTES / SESSION_IMAGE_MAX_BYTES (10 MiB). */
 export const PREVIEW_TEXT_MAX_BYTES = 10 * 1024 * 1024;
 export const PREVIEW_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const PREVIEW_DOCX_MAX_BYTES = 10 * 1024 * 1024;
+export const PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+export const PREVIEW_DOCX_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+export const PREVIEW_DOCX_MAX_ENTRIES = 2_000;
+export const PREVIEW_DOCX_MAX_OUTPUT_CHARS = 512 * 1024;
+
+/**
+ * Inspect ZIP Central Directory uncompressed sizes before handing a `.docx` buffer to `mammoth`,
+ * rejecting deflate bombs and malformed/ZIP64 archives without allocating decompressed payloads.
+ */
+function checkDocxZipBounds(bytes: Buffer): 'ok' | 'too_large' | 'invalid' {
+  const minEocd = 22;
+  if (bytes.length < minEocd) return 'invalid';
+  const searchStart = Math.max(0, bytes.length - 0xffff - minEocd);
+  let eocdOffset = -1;
+  for (let i = bytes.length - minEocd; i >= searchStart; i -= 1) {
+    if (bytes.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return 'invalid';
+  const entryCount = bytes.readUInt16LE(eocdOffset + 10);
+  const cdSize = bytes.readUInt32LE(eocdOffset + 12);
+  const cdOffset = bytes.readUInt32LE(eocdOffset + 16);
+  // Fail closed on ZIP64 sentinel values or absurd entry counts.
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return 'too_large';
+  if (entryCount > PREVIEW_DOCX_MAX_ENTRIES) return 'too_large';
+  if (cdOffset + cdSize > eocdOffset) return 'invalid';
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+  for (let i = 0; i < entryCount; i += 1) {
+    if (cursor + 46 > bytes.length || bytes.readUInt32LE(cursor) !== 0x02014b50) return 'invalid';
+    const uncompressed = bytes.readUInt32LE(cursor + 24);
+    const nameLen = bytes.readUInt16LE(cursor + 28);
+    const extraLen = bytes.readUInt16LE(cursor + 30);
+    const commentLen = bytes.readUInt16LE(cursor + 32);
+    if (uncompressed === 0xffffffff || uncompressed > PREVIEW_DOCX_MAX_ENTRY_BYTES) return 'too_large';
+    totalUncompressed += uncompressed;
+    if (totalUncompressed > PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES) return 'too_large';
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return 'ok';
+}
 
 export type ProjectFilePreview =
   | { kind: 'text'; path: string; bytes: number; content: string; sha256: string; external?: true }
   | { kind: 'image'; path: string; bytes: number; data_url: string; sha256: string; media_kind: 'image'; mime_type: string; external?: true }
+  | { kind: 'pdf'; path: string; bytes: number; mime_type: 'application/pdf'; external?: true }
+  | { kind: 'media'; path: string; bytes: number; media_kind: 'video' | 'audio'; mime_type: string; external?: true }
+  | { kind: 'docx'; path: string; bytes: number; content: string; sha256: string; image_count: number; truncated?: true; external?: true }
   | { kind: 'web'; path: string; bytes: number; file_url: string; media_kind?: 'video' | 'audio'; mime_type?: string; external?: true }
   | { kind: 'unsupported'; path: string; bytes: number; reason: 'binary' | 'too_large'; max_bytes?: number; external?: true };
 
@@ -423,17 +469,84 @@ export async function previewProjectFile(files: Files, input: string): Promise<P
     bytes: stat.size,
     ...(resolved.external ? { external: true as const } : {}),
   };
-  // Only regular project files allowed by the project HTTP preview server open in the browser tab.
+  // Only regular project HTML files open in the isolated browser tab.
   if (!resolved.external && webKinds.has(extension)) {
     const canServeInBrowser = await files.resolve(resolved.displayPath).then(() => true, () => false);
     if (canServeInBrowser) {
-      const media = mediaMimeTypes[extension];
       return {
         kind: 'web',
         ...base,
         file_url: pathToFileURL(resolved.filename).href,
-        ...(media ? { media_kind: media.kind, mime_type: media.mime } : {}),
       };
+    }
+  }
+  // PDFs and audio/video stream inline through `/api/v1/project-media` (Range 206, no size cap).
+  if (extension === '.pdf') {
+    if (!resolved.external) {
+      const canRead = await files.resolve(resolved.displayPath).then(() => true, () => false);
+      if (!canRead) return { kind: 'unsupported', ...base, reason: 'binary' };
+    }
+    return { kind: 'pdf', ...base, mime_type: 'application/pdf' };
+  }
+  const media = mediaMimeTypes[extension];
+  if (media) {
+    if (!resolved.external) {
+      const canRead = await files.resolve(resolved.displayPath).then(() => true, () => false);
+      if (!canRead) return { kind: 'unsupported', ...base, reason: 'binary' };
+    }
+    return { kind: 'media', ...base, media_kind: media.kind, mime_type: media.mime };
+  }
+  if (extension === '.docx') {
+    if (stat.size > PREVIEW_DOCX_MAX_BYTES) {
+      return { kind: 'unsupported', ...base, reason: 'too_large', max_bytes: PREVIEW_DOCX_MAX_BYTES };
+    }
+    if (!resolved.external) {
+      const canRead = await files.resolve(resolved.displayPath).then(() => true, () => false);
+      if (!canRead) return { kind: 'unsupported', ...base, reason: 'binary' };
+    }
+    const bytes = await fs.readFile(resolved.filename);
+    const zipState = checkDocxZipBounds(bytes);
+    if (zipState === 'too_large') {
+      return { kind: 'unsupported', ...base, reason: 'too_large', max_bytes: PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES };
+    }
+    if (zipState === 'invalid') {
+      return { kind: 'unsupported', ...base, reason: 'binary' };
+    }
+    const sha256 = hash(bytes);
+    try {
+      const mammothModule = await import('mammoth');
+      const mammoth = (mammothModule.default ?? mammothModule) as unknown as {
+        convertToMarkdown(input: { buffer: Buffer }, options?: Record<string, unknown>): Promise<{ value: string }>;
+        images: { imgElement(fn: () => Promise<{ src: string; alt: string }>): unknown };
+      };
+      let imageCount = 0;
+      const converted = await mammoth.convertToMarkdown(
+        { buffer: bytes },
+        {
+          externalFileAccess: false,
+          convertImage: mammoth.images.imgElement(async () => ({
+            src: '',
+            alt: `Image ${++imageCount}`,
+          })),
+        },
+      );
+      // Strip empty-src markdown image tokens so the Markdown renderer never emits broken <img> tags.
+      const cleaned = converted.value.replace(/!\[([^\]]*)\]\(\s*\)/g, (_m, alt: string) =>
+        alt ? `*[${alt}]*` : '',
+      );
+      const truncated = cleaned.length > PREVIEW_DOCX_MAX_OUTPUT_CHARS;
+      const content = truncated ? cleaned.slice(0, PREVIEW_DOCX_MAX_OUTPUT_CHARS) : cleaned;
+      return {
+        kind: 'docx',
+        ...base,
+        bytes: bytes.length,
+        sha256,
+        content,
+        image_count: imageCount,
+        ...(truncated ? { truncated: true as const } : {}),
+      };
+    } catch {
+      return { kind: 'unsupported', ...base, reason: 'binary' };
     }
   }
   const maxBytes = images[extension] ? PREVIEW_IMAGE_MAX_BYTES : PREVIEW_TEXT_MAX_BYTES;

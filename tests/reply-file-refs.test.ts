@@ -746,10 +746,10 @@ test('code virtualizer computes bounded windows and accurate offsets for 65k-lin
 });
 
 test('browser preview routing and canonical project-file matching enforce document, directory and session identity', () => {
-  for (const webPath of ['demo/pelican-bike.html', 'PAGE.HTM', 'docs/report.pdf', 'clip.mp4', 'demo/a.webm', 'a.mp3', 'b.wav']) {
+  for (const webPath of ['demo/pelican-bike.html', 'PAGE.HTM']) {
     assert.equal(isBrowserPreviewFilePath(webPath), true, webPath);
   }
-  for (const nonWeb of ['src/app.tsx', 'docs/readme.md', 'pic.png', 'demo/.html', 'Makefile', 'demo/index.html.bak']) {
+  for (const nonWeb of ['docs/report.pdf', 'clip.mp4', 'demo/a.webm', 'a.mp3', 'b.wav', 'src/app.tsx', 'docs/readme.md', 'pic.png', 'demo/.html', 'Makefile', 'demo/index.html.bak']) {
     assert.equal(isBrowserPreviewFilePath(nonWeb), false, nonWeb);
   }
 

@@ -84,13 +84,13 @@ test('files.preview exposes sha256/media_kind/mime_type and files.write enforces
 
   const videoPreview = await f.call('files.preview', { project_id: f.project_id, path: 'clip.mp4' });
   assert.equal(videoPreview.ok, true);
-  assert.equal(videoPreview.data.kind, 'web');
+  assert.equal(videoPreview.data.kind, 'media');
   assert.equal(videoPreview.data.media_kind, 'video');
   assert.equal(videoPreview.data.mime_type, 'video/mp4');
 
   const audioPreview = await f.call('files.preview', { project_id: f.project_id, path: 'track.mp3' });
   assert.equal(audioPreview.ok, true);
-  assert.equal(audioPreview.data.kind, 'web');
+  assert.equal(audioPreview.data.kind, 'media');
   assert.equal(audioPreview.data.media_kind, 'audio');
   assert.equal(audioPreview.data.mime_type, 'audio/mpeg');
 
@@ -241,12 +241,15 @@ test('/api/v1/project-media streams Range requests safely, guards XSS/auth/trave
   });
   assert.equal(oob.status, 416);
 
-  // Non-media HTML and SVG files refused (XSS guard)
+  // Active HTML files remain refused (XSS guard); SVG is allowed only with sandbox CSP + nosniff.
   const html = await fetch(`${base}&path=${encodeURIComponent('page.html')}`, { headers: authHeaders });
   assert.ok(html.status >= 400);
 
   const svg = await fetch(`${base}&path=${encodeURIComponent('vector.svg')}`, { headers: authHeaders });
-  assert.ok(svg.status >= 400);
+  assert.equal(svg.status, 200);
+  assert.equal(svg.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(svg.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(svg.headers.get('content-security-policy') ?? '', /\bsandbox\b/);
 
   // Traversal refused
   const escape = await fetch(`${base}&path=${encodeURIComponent('../outside.mp4')}`, { headers: authHeaders });

@@ -96,6 +96,25 @@ async function publish(result: Awaited<ReturnType<typeof build>>) {
   }
   extraFiles.push({path:path.join(outdir,'mobile.html'),contents:await fs.readFile(path.join(mobileSource,'mobile.html'))});
   extraFiles.push(...await mobileAppFiles(outdir));
+  // Bundle pdf.js worker and offline CJK/font/WASM/ICC assets into dist/workbench so PDF previews work offline in dev, macOS .dmg, and Windows installers.
+  const pdfjsRoot = path.resolve('node_modules/pdfjs-dist');
+  extraFiles.push({
+    path: path.join(outputDir, 'pdf.worker.mjs'),
+    contents: await fs.readFile(path.join(pdfjsRoot, 'build/pdf.worker.min.mjs')),
+  });
+  const pdfAssetExts = new Set(['.bcmap', '.pfb', '.ttf', '.wasm', '.js', '.icc']);
+  for (const subdir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+    const srcDir = path.join(pdfjsRoot, subdir);
+    const entries = await fs.readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!pdfAssetExts.has(path.extname(entry.name).toLowerCase())) continue;
+      extraFiles.push({
+        path: path.join(outputDir, 'pdfjs', subdir, entry.name),
+        contents: await fs.readFile(path.join(srcDir, entry.name)),
+      });
+    }
+  }
   await publishWorkbench(result, outputDir, await fs.readFile(htmlSource), { extraFiles });
 }
 
