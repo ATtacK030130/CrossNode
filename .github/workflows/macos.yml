@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional existing GitHub Release tag (e.g. v0.1.0) to attach the built macOS .app.zip files to'
+        description: 'Optional existing GitHub Release tag (e.g. v0.1.0) to attach the built macOS .dmg files to'
         required: false
         default: ''
         type: string
@@ -77,7 +77,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: macos-arm64-${{ inputs.arm64_mode }}-cargo-${{ hashFiles('native/**/Cargo.lock') }}
-      - name: Build ad-hoc signed macOS preview app (.app.zip)
+      - name: Build ad-hoc signed macOS preview app (.dmg)
         run: npm run build:macos -- --arch arm64 --out "$RUNNER_TEMP/crossnode-macos"
       - uses: actions/cache/save@v4
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -90,7 +90,7 @@ jobs:
         with:
           name: macos-preview-arm64
           path: |
-            ${{ runner.temp }}/crossnode-macos/*.zip
+            ${{ runner.temp }}/crossnode-macos/*.dmg
             ${{ runner.temp }}/crossnode-macos/build-report.json
           if-no-files-found: error
 
@@ -128,7 +128,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: macos-x64-cargo-${{ hashFiles('native/**/Cargo.lock') }}
-      - name: Build ad-hoc signed macOS preview app (.app.zip)
+      - name: Build ad-hoc signed macOS preview app (.dmg)
         run: npm run build:macos -- --arch x64 --out "$RUNNER_TEMP/crossnode-macos"
       - uses: actions/cache/save@v4
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -141,7 +141,7 @@ jobs:
         with:
           name: macos-preview-x64
           path: |
-            ${{ runner.temp }}/crossnode-macos/*.zip
+            ${{ runner.temp }}/crossnode-macos/*.dmg
             ${{ runner.temp }}/crossnode-macos/build-report.json
           if-no-files-found: error
 
@@ -168,17 +168,17 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "$FROM_RUN_ID" -R "$GITHUB_REPOSITORY" -p "macos-preview-*" -D macos-assets
-      - name: Attach macOS .app.zip packages to GitHub Release
+      - name: Attach macOS .dmg packages to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t zips < <(find macos-assets -type f -name '*.zip' | sort)
-          if [ "${#zips[@]}" -eq 0 ]; then
-            echo "No macOS .zip assets found" >&2
+          mapfile -t images < <(find macos-assets -type f -name 'Crossnode_*.dmg' | sort)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "No macOS .dmg assets found" >&2
             exit 1
           fi
-          ls -lh "${zips[@]}"
-          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "${zips[@]}" --clobber
+          ls -lh "${images[@]}"
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "${images[@]}" --clobber
