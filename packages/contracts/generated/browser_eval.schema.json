@@ -23,7 +23,8 @@
     },
     "idempotency_key": {
       "type": "string",
-      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+      "description": "1-100 ASCII letters, digits, _ or - only (no dots or spaces), e.g. cmd_001."
     }
   },
   "required": [

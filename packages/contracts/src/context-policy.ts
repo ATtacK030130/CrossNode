@@ -8,7 +8,7 @@ export const nativeCommandPolicy =
 export const executionPermissionPolicy =
   nativeCommandPolicy +
   ' ' +
-  'Call workspace_info at turn start for the current execution node, project_name, workspace_root, permission_mode, and node_command policy. Verify what files exist in the current workspace using files_list or files_search instead of inspecting the Agent runtime directory or inferring from screenshots. When node_command.available is true, run task commands directly via commands_exec without asking for chat approval; empty command_profiles does not disable commands_exec (use node_command.default_shell and workspace cwd). Reuse idempotency_key after transport uncertainty and keep whole-file expected_hash for edits.';
+  'Call workspace_info at turn start for the current execution node, project_name, workspace_root, permission_mode, and node_command policy. Verify what files exist in the current workspace using files_list or files_search instead of inspecting the Agent runtime directory or inferring from screenshots. When node_command.available is true, run task commands directly via commands_exec without asking for chat approval; empty command_profiles does not disable commands_exec (use node_command.default_shell and workspace cwd). Format idempotency_key with 1-100 ASCII letters, digits, _ or - only (no dots or spaces, e.g. cmd_001); use a fresh key for each distinct operation, and reuse the original key when retrying after transport uncertainty or calling operations_lookup. Keep whole-file expected_hash for edits.';
 
 /** Image bytes travel through native image blocks, never through model-authored shell text. */
 export const mediaInspectionPolicy =

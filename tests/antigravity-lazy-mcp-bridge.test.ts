@@ -13,6 +13,7 @@ import { assertAntigravityMcpIsolation, createAntigravityRuntime } from '../pack
 import {
   ANTIGRAVITY_ALWAYS_LOAD_META_KEY,
   ANTIGRAVITY_MAX_EAGER_EXTENSION_TOOLS,
+  ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES,
   ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV,
   buildToolInputError,
   buildUnknownToolError,
@@ -275,6 +276,20 @@ test('V1: Antigravity alwaysLoad _meta is strictly gated by launch env and leave
   assert.equal(agyList.length, expectedBuiltins.length + 1);
   assert.equal(nonAgyList.length, agyList.length);
 
+  // Budget the eager input schemas, not the larger transport envelope with annotations and _meta.
+  const builtins = agyList.filter(tool => !tool.name.startsWith('ext_'));
+  const schemaBytes = Buffer.byteLength(JSON.stringify(builtins.map(tool => tool.inputSchema)));
+  t.diagnostic(`Coordinator: ${schemaBytes} built-in schema bytes; ${Buffer.byteLength(JSON.stringify(agyList))} bytes on tools/list (one alias)`);
+  assert.ok(schemaBytes + ANTIGRAVITY_MAX_EAGER_EXTENSION_SCHEMA_BYTES <= 57 * 1024);
+  const alias = agyList.find(tool => tool.name.startsWith('ext_'))!;
+  for (const name of ['commands_exec', 'operations_lookup', 'mcp_call', alias.name]) {
+    const schema = agyList.find(tool => tool.name === name)!.inputSchema;
+    assert.ok(schema.required?.includes('idempotency_key'), name);
+    const key = schema.properties?.idempotency_key as { pattern: string; description: string };
+    assert.equal(key.pattern, '^[a-zA-Z0-9_-]{1,100}$', name);
+    assert.match(key.description, /no dots or spaces.*cmd_001/i, name);
+  }
+
   // Non-Antigravity clients receive zero _meta on both built-in and extension tools.
   for (const tool of nonAgyList) {
     assert.equal(tool._meta, undefined, `non-Antigravity tool ${tool.name} must not carry _meta`);
@@ -343,8 +358,33 @@ test('V2 mock-host lazy simulator: valid forwarding, sanitized 1-round recovery,
   const coordNotified = agy.waitForListChanged();
   await agy.gate.activate(agy.mcpConfigPath, new AbortController().signal);
   await coordNotified;
-  await agy.client.listTools();
+  const alias = (await agy.client.listTools()).tools.find(tool => tool.name.startsWith('ext_'))!;
   agy.hostCalls.length = 0;
+
+  // Both the built-in and the authorized alias must reject before a Host invocation.
+  const invalidKey = 'PRIVATE.1221.0958';
+  for (const [name, args] of [
+    ['commands_exec', { executable: 'node' }],
+    [alias.name, { arguments: { city: 'Paris' } }],
+  ] as const) {
+    const result = await agy.client.callTool({ name, arguments: { ...args, idempotency_key: invalidKey } });
+    const error = parseToolError(result);
+    assert.equal(error.code, 'INVALID_REQUEST');
+    assert.equal(error.executed, false);
+    assert.equal(error.phase, 'input_validation');
+    assert.equal(error.tool, name);
+    assert.match(error.message, /idempotency_key.*cmd_001/);
+    assert.ok(!JSON.stringify(result).includes(invalidKey));
+    assert.equal(agy.hostCalls.length, 0);
+  }
+  const corrected = await agy.client.callTool({
+    name: alias.name, arguments: { arguments: { city: 'Paris' }, idempotency_key: 'weather_001' },
+  });
+  assert.notEqual(corrected.isError, true);
+  assert.deepEqual(agy.hostCalls.splice(0), [{
+    tool: 'mcp_call',
+    arguments: { extension_id: 'weather', tool: 'forecast', arguments: { city: 'Paris' }, idempotency_key: 'weather_001' },
+  }]);
 
   // 1. Misnamed tool with Antigravity prefix -> UNKNOWN_TOOL + authorized did_you_mean, zero host calls, zero sentinel echo.
   const sentinelToolName = 'mcp_crossnode_swarm_spawn';

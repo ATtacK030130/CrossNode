@@ -1,6 +1,5 @@
 import { z } from 'zod';
-
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+import { id, idempotencyKeySchema } from './ids.ts';
 
 export const MEMORY_SCOPE_KINDS = ['project', 'profile', 'global'] as const;
 export type MemoryScopeKind = (typeof MEMORY_SCOPE_KINDS)[number];
@@ -68,7 +67,7 @@ export const historyMemoryToolSchemas = {
     .strict(),
   memory_upsert: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       scope_kind: memoryScopeKindSchema.default('project'),
       slug: memorySlugSchema,
       title: z.string().trim().min(1).max(160),
@@ -80,7 +79,7 @@ export const historyMemoryToolSchemas = {
     .strict(),
   memory_revert: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       scope_kind: memoryScopeKindSchema.default('project'),
       slug: memorySlugSchema,
       target_rev: z.number().int().min(1).optional(),

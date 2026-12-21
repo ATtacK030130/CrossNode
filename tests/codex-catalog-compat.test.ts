@@ -18,9 +18,11 @@ test('Codex browser actions and navigation advertise the same revision schema as
   }
 });
 
-for (const resumed of [false, true])
+for (const mode of ['start', 'resume', 'legacy resume']) {
+  const resumed = mode !== 'start';
+  const refresh = mode !== 'legacy resume';
   test(
-    `Codex ${resumed ? 'native resume refreshes the current browser tool schema when supported' : 'new thread installs the current browser tool schema'}`,
+    `Codex ${mode}: browser catalog compatibility and idempotency key correction before dispatch`,
     { timeout: 15000 },
     async (t) => {
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-codex-catalog-'));
@@ -33,10 +35,12 @@ for (const resumed of [false, true])
       await fs.writeFile(
         source,
         `import {createInterface} from 'node:readline';import assert from 'node:assert/strict';
-const send=m=>console.log(JSON.stringify(m)), resumed=${resumed};
+const send=m=>console.log(JSON.stringify(m)), resumed=${resumed}, refresh=${refresh};
+const threadId=resumed?'native-history':'new-thread';
+const command=(id,key)=>send({id,method:'item/tool/call',params:{threadId,turnId:'turn-1',tool:'crossnode_commands_exec',arguments:{executable:'node',args:['--version'],idempotency_key:key}}});
 if(process.argv.includes('generate-json-schema')){
  const out=process.argv[process.argv.indexOf('--out')+1];
- await import('node:fs/promises').then(async fs=>{await fs.mkdir(out+'/v2',{recursive:true});await fs.writeFile(out+'/v2/ThreadResumeParams.json',JSON.stringify({properties:{dynamicTools:{type:'array'}}}));await fs.writeFile(out+'/v2/ThreadForkParams.json',JSON.stringify({properties:{beforeTurnId:{},deferGoalContinuation:{},dynamicTools:{type:'array'}}}));await fs.writeFile(out+'/ClientRequest.json',JSON.stringify({method:'thread/fork'}));});process.exit(0);
+ await import('node:fs/promises').then(async fs=>{await fs.mkdir(out+'/v2',{recursive:true});await fs.writeFile(out+'/v2/ThreadResumeParams.json',JSON.stringify({properties:refresh?{dynamicTools:{type:'array'}}:{}}));await fs.writeFile(out+'/v2/ThreadForkParams.json',JSON.stringify({properties:{beforeTurnId:{},deferGoalContinuation:{},dynamicTools:{type:'array'}}}));await fs.writeFile(out+'/ClientRequest.json',JSON.stringify({method:'thread/fork'}));});process.exit(0);
 }
 createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);
@@ -44,16 +48,33 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='config/read')send({id:m.id,result:{config:{}}});
  if(m.method==='thread/start'||m.method==='thread/resume'){
   assert.equal(m.method,resumed?'thread/resume':'thread/start');
-  if(resumed){assert.equal(m.params.threadId,'native-history');assert.ok(Array.isArray(m.params.dynamicTools));assert.ok(m.params.dynamicTools.some(t=>t.name==='crossnode_browser_open'));}
-  else{const tool=m.params.dynamicTools.find(t=>t.name==='crossnode_browser_open');assert.ok(tool);assert.equal(tool.inputSchema.required?.includes('service_id')??false,false);}
-  send({id:m.id,result:{thread:{id:resumed?'native-history':'new-thread'}}});
+  if(resumed)assert.equal(m.params.threadId,threadId);
+  assert.match(m.params.developerInstructions,/idempotency_key.*no dots or spaces.*cmd_001.*operations_lookup/i);
+  if(refresh){
+   assert.ok(Array.isArray(m.params.dynamicTools));
+   const tool=m.params.dynamicTools.find(t=>t.name==='crossnode_browser_open');assert.ok(tool);assert.equal(tool.inputSchema.required?.includes('service_id')??false,false);
+   const schema=m.params.dynamicTools.find(t=>t.name==='crossnode_commands_exec').inputSchema;
+   assert.ok(schema.required.includes('idempotency_key'));
+   assert.equal(schema.properties.idempotency_key.pattern,'^[a-zA-Z0-9_-]{1,100}$');
+   assert.match(schema.properties.idempotency_key.description,/no dots or spaces.*cmd_001/i);
+  }else assert.equal(m.params.dynamicTools,undefined);
+  send({id:m.id,result:{thread:{id:threadId}}});
  }
  if(m.method==='turn/start'){
-  const threadId=resumed?'native-history':'new-thread';assert.equal(m.params.threadId,threadId);
+  assert.equal(m.params.threadId,threadId);
   send({id:m.id,result:{turn:{id:'turn-1'}}});
   send({id:900,method:'item/tool/call',params:{threadId,turnId:'turn-1',tool:'crossnode_browser_open',arguments:{url:'https://example.com/',idempotency_key:'public-compat'}}});
  }
- if(m.id===900){assert.equal(m.result.success,true);send({method:'turn/completed',params:{threadId:resumed?'native-history':'new-thread',turn:{id:'turn-1',status:'completed'}}});}
+ if(m.id===900){assert.equal(m.result.success,true);command(901,'check.1221.0958');}
+ if(m.id===901){
+  assert.equal(m.result.success,false);
+  const failure=JSON.parse(m.result.contentItems[0].text);
+  assert.equal(failure.executed,false);assert.equal(failure.phase,'input_validation');
+  assert.equal(failure.error.code,'INVALID_REQUEST');assert.match(failure.error.message,/idempotency_key.*cmd_001/);
+  assert.ok(!JSON.stringify(m.result).includes('check.1221.0958'));
+  command(902,'check-1221-0958');
+ }
+ if(m.id===902){assert.equal(m.result.success,true);send({method:'turn/completed',params:{threadId,turn:{id:'turn-1',status:'completed'}}});}
 });`,
       );
       const calls: Array<{ name: string; args: unknown }> = [];
@@ -75,8 +96,10 @@ createInterface({input:process.stdin}).on('line',line=>{
         } as unknown as BridgeClient,
       });
       assert.equal(result.status, 'completed');
-      assert.equal(calls.length, 1);
-      assert.equal(calls[0].name, 'browser_open');
+      assert.deepEqual(calls.map(call => call.name), ['browser_open', 'commands_exec']);
+      assert.partialDeepStrictEqual(calls[1].args, {
+        executable: 'node', args: ['--version'], idempotency_key: 'check-1221-0958',
+      });
       assert.deepEqual(calls[0].args, {
         url: 'https://example.com/',
         idempotency_key: 'public-compat',
@@ -85,8 +108,9 @@ createInterface({input:process.stdin}).on('line',line=>{
         (event) => event.method === 'crossnode/sessionConfigured',
       ).params;
       assert.equal(configured.adapter_tool_catalog_version, toolCatalogVersion);
-      assert.equal(configured.tool_catalog_refreshed, true);
-      assert.equal(configured.tool_catalog_source, 'current_adapter');
-      assert.equal(configured.dynamic_tool_count, codexDynamicTools().length);
+      assert.equal(configured.tool_catalog_refreshed, refresh);
+      assert.equal(configured.tool_catalog_source, refresh ? 'current_adapter' : 'native_thread');
+      assert.equal(configured.dynamic_tool_count, refresh ? codexDynamicTools().length : null);
     },
   );
+}

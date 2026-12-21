@@ -34,6 +34,34 @@ test('legacy PATH approval freezes the executable and replay never resolves or r
  await assert.rejects(f.invoke('commands_exec',{...args,args:['-e','throw 1']}),{code:'IDEMPOTENCY_CONFLICT'});
 });
 
+test('commands_exec retries recover one receipt while a distinct key executes independently', async t => {
+  const f = await setup(t);
+  const args = {
+    executable: process.execPath,
+    args: ['-e', `require('node:fs').appendFileSync('runs.txt', 'x')`],
+    idempotency_key: 'check-1221-0958', wait_ms: 10000, response_detail: 'full',
+  };
+  const runs = () => fs.readFile(path.join(f.root, 'runs.txt'), 'utf8');
+  const first = await f.invoke('commands_exec', args);
+  assert.equal(first.status, 'succeeded');
+  const replay = await f.invoke('commands_exec', { ...args, wait_ms: 0, response_detail: 'compact' });
+  assert.equal(replay.id, first.id);
+  await assert.rejects(f.invoke('commands_exec', { ...args, args: ['--version'] }), { code: 'IDEMPOTENCY_CONFLICT' });
+  assert.equal(await runs(), 'x');
+
+  const otherKey = 'check_1221_0958';
+  const second = await f.invoke('commands_exec', { ...args, idempotency_key: otherKey });
+  assert.equal(second.status, 'succeeded');
+  assert.notEqual(second.id, first.id);
+  for (const [key, id] of [[args.idempotency_key, first.id], [otherKey, second.id]]) {
+    const receipt = await f.invoke('operations_lookup', { idempotency_key: key });
+    assert.equal(receipt.found, true);
+    assert.equal(receipt.operation.id, id);
+    assert.equal(receipt.operation.status, 'succeeded');
+  }
+  assert.equal(await runs(), 'xx');
+});
+
 test('legacy parent creation remains unexecuted until continuation and revoked approval creates nothing',async t=>{
  const f=await setup(t);const args={files:[{path:'created/parents/new.txt',expected_hash:null,content:'authorized'}],idempotency_key:'new-file'};
  await f.invoke('changes_preview',{files:args.files});

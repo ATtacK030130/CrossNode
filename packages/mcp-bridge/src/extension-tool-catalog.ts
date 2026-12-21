@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {canonical} from '../../p0-host/src/hash.ts';
 import {fail} from '../../contracts/src/index.ts';
+import {ID_REGEX, IDEMPOTENCY_KEY_HINT} from '../../contracts/src/ids.ts';
 import type {Tool} from '@modelcontextprotocol/sdk/types.js';
 
 export interface ExtensionToolAlias {definition:Tool; extension_id:string; tool:string}
@@ -22,7 +23,7 @@ export function extensionToolAlias(extension:Record<string,any>,tool:Tool):Exten
     name:extensionToolPrefix+label+'_'+digest.slice(0,20),
     description:`${extension.name??extension.id} / ${tool.name}. ${tool.description??''} Executes through the current Crossnode authorization; reuse the same idempotency_key for the same intent.`,
     inputSchema:{type:'object',...(typeof schema.$schema==='string'?{$schema:schema.$schema}:{}),
-      properties:{arguments:schema,idempotency_key:{type:'string',minLength:1,maxLength:100,pattern:'^[a-zA-Z0-9_-]{1,100}$'}},
+      properties:{arguments:schema,idempotency_key:{type:'string',minLength:1,maxLength:100,pattern:ID_REGEX.source,description:IDEMPOTENCY_KEY_HINT}},
       required:['arguments','idempotency_key'],additionalProperties:false},
     // Third-party hints never grant authority. Host policy decides every call.
     annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:true},

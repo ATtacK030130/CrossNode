@@ -1,5 +1,6 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
+import { ID_REGEX, IDEMPOTENCY_KEY_HINT } from '../../contracts/src/ids.ts';
 import { extensionToolPrefix } from './extension-tool-catalog.ts';
 
 export const ANTIGRAVITY_MCP_ALWAYS_LOAD_ENV = 'CROSSNODE_MCP_ANTIGRAVITY_ALWAYS_LOAD';
@@ -535,19 +536,26 @@ function sanitizeZodIssues(
       }
 
       if (code === 'invalid_format') {
+        const isIdempotencyKeyPattern =
+          safePath === 'idempotency_key' &&
+          targetSchema !== null &&
+          targetSchema.pattern === ID_REGEX.source;
         const fmt =
           typeof issueRecord.format === 'string' && /^[a-z0-9_-]{1,32}$/i.test(issueRecord.format)
             ? issueRecord.format
             : undefined;
+        const expected = isIdempotencyKeyPattern ? IDEMPOTENCY_KEY_HINT : fmt;
         issues.push({
           path: safePath,
           code: 'invalid_format',
-          ...(fmt ? { expected: fmt } : {}),
+          ...(expected ? { expected } : {}),
         });
         summaries.push(
-          fmt
-            ? `Invalid format at "${safePath}" (expected ${fmt}).`
-            : `Invalid format at "${safePath}".`,
+          isIdempotencyKeyPattern
+            ? `Invalid format at "${safePath}": ${IDEMPOTENCY_KEY_HINT}`
+            : fmt
+              ? `Invalid format at "${safePath}" (expected ${fmt}).`
+              : `Invalid format at "${safePath}".`,
         );
         continue;
       }

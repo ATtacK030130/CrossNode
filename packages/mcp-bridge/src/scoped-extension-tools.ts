@@ -5,7 +5,8 @@ import type {Tool} from '@modelcontextprotocol/sdk/types.js';
 import {BridgeClient} from './client.ts';
 import {readToolHttpResponse} from './response-body.ts';
 import {readExtensionTools,type ExtensionToolAlias} from './extension-tool-catalog.ts';
-import {CrossnodeError,fail} from '../../contracts/src/index.ts';
+import {BridgeToolDiagnosticError} from './tool-diagnostics.ts';
+import {CrossnodeError,fail,idempotencyKeySchema,IDEMPOTENCY_KEY_HINT} from '../../contracts/src/index.ts';
 import {filterAgentToolNames,parseToolScope} from '../../contracts/src/tool-scope.ts';
 import type {NativeAgentSource} from '../../contracts/src/native-subagents.ts';
 
@@ -20,6 +21,16 @@ export type AuthorizedBuiltinScope =
   | { status: 'scoped'; names: ReadonlySet<string> }
   | { status: 'unscoped' }
   | { status: 'unknown' };
+
+/** Only after alias authorization. The nested arguments belong to the third party. */
+function checkAliasKey(name:string,key:unknown){
+  const parsed=idempotencyKeySchema.safeParse(key);
+  if(!parsed.success)throw new BridgeToolDiagnosticError({
+    code:'INVALID_REQUEST',executed:false,phase:'input_validation',tool:name,
+    message:`Invalid arguments for ${name}: idempotency_key: ${IDEMPOTENCY_KEY_HINT}`,
+    details:{issues:[{path:'idempotency_key',code:parsed.error.issues[0].code,expected:IDEMPOTENCY_KEY_HINT}]},
+  });
+}
 
 /** Catalog state is local to this MCP connection and its owned gate epoch. */
 export class ScopedExtensionTools {
@@ -258,11 +269,13 @@ export class ScopedExtensionTools {
       const current=await this.request('/v1/tool-alias',{name},signal,true);
       if(current?.active!==true)fail('GRANT_REVOKED','No active turn owns this tool.');
       if(!Number.isSafeInteger(current.generation)||current.name!==name)fail('INVALID_RESPONSE','Invalid scoped tool validation.');
+      checkAliasKey(name,input.idempotency_key);
       return this.request('/v1/extension-tool',{name,arguments:input,generation:current.generation,...(source?{source}:{})},signal);
     }
     if(!this.advertised.has(name))fail('SCOPE_DENIED','This tool was not advertised in the current scope; refresh the tool list.');
     const item=this.aliases.get(name)!;
     if(Object.keys(input).some(key=>!['arguments','idempotency_key'].includes(key)))fail('INVALID_INPUT','Expected arguments and idempotency_key.');
+    checkAliasKey(name,input.idempotency_key);
     return this.client.call('mcp_call',{extension_id:item.extension_id,tool:item.tool,arguments:input.arguments,
       idempotency_key:input.idempotency_key},{signal,...(source?{source}:{})});
   }

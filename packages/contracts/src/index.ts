@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ID_REGEX, id, IDEMPOTENCY_KEY_HINT, idempotencyKeySchema } from './ids.ts';
 import { nativeAgentSourceSchema } from './native-subagents.ts';
 import { responsibilitiesSchema } from '../../teams/src/responsibilities.ts';
 import {
@@ -45,7 +46,7 @@ export type {
 } from './history-memory-tools.ts';
 
 export const PROTOCOL_VERSION = '0.1';
-export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+export { ID_REGEX, id, IDEMPOTENCY_KEY_HINT, idempotencyKeySchema };
 export const toolNames = [
   'agent_native_approval',
   'agent_user_input',
@@ -256,7 +257,7 @@ const changeApplyArgs = z
       .array(z.union([fileChange, fileOverwrite, fileReplacements, fileDelete]))
       .min(1)
       .max(30),
-    idempotency_key: id,
+    idempotency_key: idempotencyKeySchema,
     response_detail: responseDetailSchema.optional(),
   })
   .strict();
@@ -295,7 +296,7 @@ export const toolSchemas = {
       supersedes_job_id: id.optional(),
       responsibilities: responsibilitiesSchema.optional(),
       allocation_reason: z.string().trim().min(1).max(2000).optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_messages: z
@@ -316,7 +317,7 @@ export const toolSchemas = {
     .object({
       to_member_id: id.optional(),
       text: z.string().trim().min(1).max(8000),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_interjection_confirm: z
@@ -324,14 +325,14 @@ export const toolSchemas = {
       interjection_id: id,
       status: z.enum(['confirmed', 'rejected', 'unknown']),
       note: z.string().trim().max(2000).default(''),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_interjection_acknowledge: z
     .object({
       interjection_id: id,
       phase: z.enum(['notification', 'report']),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_report: z
@@ -341,14 +342,14 @@ export const toolSchemas = {
       interjection_id: id.optional(),
       operation_ids: z.array(id).max(100).default([]),
       risks: z.array(z.string().max(1000)).max(50).default([]),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_request_review: z
     .object({
       expected_revision: z.number().int().positive(),
       supervisor_term: z.number().int().positive(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   team_cancel_job: z
@@ -357,7 +358,7 @@ export const toolSchemas = {
       expected_revision: z.number().int().positive(),
       supervisor_term: z.number().int().positive(),
       reason: z.string().trim().min(1).max(2000),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   extensions_list: z
@@ -376,16 +377,16 @@ export const toolSchemas = {
     .strict(),
   skills_install: z.object({
     source: z.string().trim().min(1).max(2048),
-    idempotency_key: id,
+    idempotency_key: idempotencyKeySchema,
   }).strict(),
   skills_install_status: z.object({ install_id: id }).strict(),
-  skills_install_cancel: z.object({ install_id: id, idempotency_key: id }).strict(),
+  skills_install_cancel: z.object({ install_id: id, idempotency_key: idempotencyKeySchema }).strict(),
   mcp_call: z
     .object({
       extension_id: id,
       tool: z.string().min(1).max(200),
       arguments: z.record(z.string(), z.unknown()),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   images_read: z.object({
@@ -442,7 +443,7 @@ export const toolSchemas = {
         })
         .strict()
         .optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict()
     .refine(
@@ -457,7 +458,7 @@ export const toolSchemas = {
       browser_id: id,
       url: z.string().min(1).max(2000),
       expected_revision: z.number().int().nonnegative().describe('Optional page_revision from a prior browser_snapshot. When supplied, rejects if the control or document epoch changed.').optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       snapshot: browserSnapshotOptionsSchema.optional(),
       response_detail: responseDetailSchema.optional(),
     })
@@ -467,7 +468,7 @@ export const toolSchemas = {
       browser_id: id,
       ...browserActionStepFields,
       expected_revision: z.number().int().nonnegative().describe('Optional page_revision from a prior browser_snapshot. Prefer element ref from browser_snapshot (automatically validated against doc_epoch).').optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       snapshot: browserSnapshotOptionsSchema.optional(),
       response_detail: responseDetailSchema.optional(),
     })
@@ -478,7 +479,7 @@ export const toolSchemas = {
       steps: z.array(browserBatchStepSchema).min(1).max(15),
       stop_on_error: z.boolean().default(true),
       expected_revision: z.number().int().nonnegative().optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       snapshot: browserSnapshotOptionsSchema.optional(),
       response_detail: responseDetailSchema.optional(),
     })
@@ -489,7 +490,7 @@ export const toolSchemas = {
       expression: z.string().min(1).max(20000),
       await_promise: z.boolean().default(true),
       timeout_ms: z.number().int().min(100).max(10000).default(5000),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   browser_emulate: z
@@ -501,7 +502,7 @@ export const toolSchemas = {
       device_scale_factor: z.number().min(1).max(3).optional(),
       is_mobile: z.boolean().optional(),
       color_scheme: z.enum(['light', 'dark', 'system']).optional(),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   browser_screenshot: z
@@ -527,7 +528,7 @@ export const toolSchemas = {
       artifact_id: id,
       path: z.string().trim().min(1).max(4096),
       overwrite: z.boolean().default(false),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
     })
     .strict(),
   host_conversation_read: z
@@ -644,14 +645,14 @@ export const toolSchemas = {
   changes_restore: z
     .object({
       operation_id: id,
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       response_detail: responseDetailSchema.optional(),
     })
     .strict(),
   commands_start: z
     .object({
       profile_id: id,
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       wait_ms: z.number().int().min(0).max(30000).default(0),
       response_detail: responseDetailSchema.optional(),
     })
@@ -664,7 +665,7 @@ export const toolSchemas = {
       timeout_ms: z.number().int().min(100).max(86400000).nullable().default(120000),
       max_output_bytes: z.number().int().min(1024).max(1048576).default(262144),
       wait_ms: z.number().int().min(0).max(30000).default(0),
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       response_detail: responseDetailSchema.optional(),
     })
     .strict(),
@@ -675,7 +676,7 @@ export const toolSchemas = {
     .object({ operation_id: id, response_detail: responseDetailSchema.optional() })
     .strict(),
   operations_lookup: z
-    .object({ idempotency_key: id, response_detail: responseDetailSchema.optional() })
+    .object({ idempotency_key: idempotencyKeySchema, response_detail: responseDetailSchema.optional() })
     .strict(),
   events_list: z
     .object({

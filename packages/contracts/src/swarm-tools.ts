@@ -1,7 +1,6 @@
 import { z } from 'zod';
+import { id, idempotencyKeySchema } from './ids.ts';
 import { modelIdentifierSchema } from './model-identifier.ts';
-
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 
 export const SWARM_LIMIT_MAX_SPAWN_BATCH = 8;
 export const SWARM_LIMIT_MAX_BODY_CHARS = 16_000;
@@ -104,7 +103,7 @@ export const swarmToolSchemas = {
   swarm_status: z.object({}).strict(),
   swarm_post: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       kind: swarmPostKindSchema,
       body: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BODY_CHARS),
       mentions: z.array(swarmMemberNameSchema).max(32).default([]),
@@ -148,7 +147,7 @@ export const swarmToolSchemas = {
     .strict(),
   swarm_spawn: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       name: swarmMemberNameSchema,
       brief: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BRIEF_CHARS),
       permission: swarmPermissionSchema,
@@ -176,7 +175,7 @@ export const swarmToolSchemas = {
     }),
   swarm_switch_model: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       target_name: swarmMemberNameSchema,
       model: modelIdentifierSchema.optional(),
       reasoning_effort: swarmReasoningEffortSchema.nullable().optional(),
@@ -189,14 +188,14 @@ export const swarmToolSchemas = {
     }),
   swarm_cancel_turn: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       target_name: swarmMemberNameSchema,
       reason: z.string().trim().min(1).max(2000),
     })
     .strict(),
   swarm_kill: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       target_name: swarmMemberNameSchema.optional(),
       target_names: z.array(swarmMemberNameSchema).min(1).max(32).optional(),
       worktree_action: swarmWorktreeActionSchema.default('require_landed'),
@@ -208,7 +207,7 @@ export const swarmToolSchemas = {
     }),
   swarm_overview_update: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       title: z.string().trim().min(1).max(200).optional(),
       goal: z.string().trim().min(1).max(4000).optional(),
       workstreams: z.array(swarmWorkstreamSchema).max(SWARM_LIMIT_MAX_WORKSTREAMS).optional(),
@@ -225,7 +224,7 @@ export const swarmToolSchemas = {
     .strict(),
   swarm_land_execute: z
     .object({
-      idempotency_key: id,
+      idempotency_key: idempotencyKeySchema,
       member_names: z.array(swarmMemberNameSchema).min(1).max(32),
       stage_only: z.boolean().default(false),
       allow_stale_verification: z.boolean().default(false),
