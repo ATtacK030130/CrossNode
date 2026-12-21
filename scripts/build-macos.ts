@@ -136,8 +136,44 @@ async function adHocSignRuntime(runtime: string, target: ReturnType<typeof insta
   await writeRuntimeManifest(runtime, await releaseConfig(), target);
 }
 
+/** Image the finalized app, then verify the actual copy users will install. */
+export async function createMacosDiskImage(app: string, image: string, staging: string) {
+  const contents = await fs.mkdtemp(path.join(staging, 'dmg-contents-'));
+  const mount = await fs.mkdtemp(path.join(staging, 'dmg-mount-'));
+  const appName = path.basename(app);
+  try {
+    await run('/usr/bin/ditto', [app, path.join(contents, appName)]);
+    await fs.symlink('/Applications', path.join(contents, 'Applications'));
+    await run('/usr/bin/hdiutil', ['create', '-volname', 'Crossnode', '-srcfolder', contents,
+      '-fs', 'HFS+', '-format', 'UDZO', image]);
+    await run('/usr/bin/hdiutil', ['verify', image]);
+    await run('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, image]);
+    try {
+      if (await fs.readlink(path.join(mount, 'Applications')) !== '/Applications') {
+        throw new Error('Mac disk image is missing its Applications shortcut.');
+      }
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.join(mount, appName)]);
+    } finally {
+      await run('/usr/bin/hdiutil', ['detach', mount]);
+    }
+  } finally {
+    // Never recursively remove a mount point, including when detach fails.
+    await fs.rm(contents, { recursive: true, force: true });
+  }
+}
+
+// Package labels identify distributions independently of the signed runtime's release version.
+export function macosPackageNames(release: string, arch: string, isProtected: boolean, packageVersion?: string) {
+  const version = packageVersion ?? release;
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error('Expected --package-version <semver>, e.g. 0.4.1-alpha1 or 0.4.0+halloo.1.');
+  }
+  const defaultName = packageVersion ?? `${release}-${arch}-${isProtected ? 'protected' : 'experimental'}`;
+  return { version, defaultName, archive: `Crossnode_${version}_${arch}.dmg` };
+}
+
 export async function buildMacosApp(
-  options: ({ runtime?: string; output?: string; keyFile?: string; arch?: string } & ProtectedBuildOptions) = {},
+  options: ({ runtime?: string; output?: string; keyFile?: string; arch?: string; packageVersion?: string } & ProtectedBuildOptions) = {},
 ) {
   if (process.platform !== 'darwin') throw new Error('Build the macOS app on a Mac; Windows cannot produce a verified Mac application.');
   const targetArch = options.arch?.trim() || process.env.CROSSNODE_TARGET_ARCH?.trim() || process.arch;
@@ -148,7 +184,7 @@ export async function buildMacosApp(
   if (isProtected && crossArch) {
     throw new Error('Protected macOS builds compile V8 bytecode via bundled Node and require matching host architecture.');
   }
-  const defaultName = `${release.version}-${targetArch}-${isProtected ? 'protected' : 'experimental'}`;
+  const { version, defaultName, archive } = macosPackageNames(release.version, targetArch, isProtected, options.packageVersion);
   const output = path.resolve(options.output ?? path.join(sourceRoot, 'dist/macos', defaultName));
   if (await fs.lstat(output).then(() => true, () => false)) throw new Error('Choose a new macOS output directory.');
   const staging = path.join(sourceRoot, '.crossnode/installer-builds', randomUUID());
@@ -212,13 +248,17 @@ export async function buildMacosApp(
     await run(path.join(bundledRuntime, 'node'), [path.join(bundledRuntime, 'scripts/verify-installed-runtime.mjs'), release.version], app,
       { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' });
   }
+  if (options.packageVersion) {
+    // Keep Apple's numeric version fields aligned with Tauri and the runtime manifest.
+    await run('/usr/bin/plutil', ['-insert', 'CrossnodePackageVersion', '-string', version, path.join(app, 'Contents/Info.plist')]);
+  }
   await run('/usr/bin/codesign', ['--force', '--sign', '-', app]);
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   await fs.mkdir(output, { recursive: true });
-  const archive = `Crossnode_${release.version}_${targetArch}.app.zip`;
-  await run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, path.join(output, archive)]);
+  await createMacosDiskImage(app, path.join(output, archive), staging);
   const bytes = await fs.readFile(path.join(output, archive));
-  await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify({ version: release.version,
+  await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify({ version,
+    ...(options.packageVersion && { release_version: release.version }),
     platform: target.platform, host_arch: process.arch, target_arch: targetArch, cross_compiled: crossArch,
     smoke_verified: !crossArch, macho_verified_count: verifiedMachOCount,
     protected: isProtected, archive, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -233,6 +273,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   await buildMacosApp({
     runtime: arg('--runtime'),
     output: arg('--out'),
+    packageVersion: process.argv.includes('--package-version') ? arg('--package-version') ?? '' : undefined,
     arch: arg('--arch'),
     protected: process.argv.includes('--protected') || process.env.CROSSNODE_PROTECTED === '1',
     keyFile: arg('--key-file'),
