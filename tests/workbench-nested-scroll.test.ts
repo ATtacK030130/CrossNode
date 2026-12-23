@@ -502,9 +502,46 @@ test('shell page scroll is instant and the wheel listener no longer uses a class
   const shell = source('view-shell.tsx');
   assert.match(shell, /isForwardableWheelGesture\(event\)/);
   assert.match(shell, /resolveWheelScroll\(/);
+  assert.match(shell, /overflowX: style\.overflowX/);
   assert.match(shell, /overscrollBehaviorY: style\.overscrollBehaviorY/);
   assert.match(shell, /deltaX: event\.deltaX/);
   assert.match(shell, /if \(!resolution\.handled\) return;\s*applyWheelScrollPlan\(nodes, resolution\);\s*if \(resolution\.preventDefault\) event\.preventDefault\(\);/);
   assert.doesNotMatch(shell, /\.matches\('\.md-table/);
   assert.match(shell, /addEventListener\('wheel', forwardWheel, \{ passive: false \}\)/);
+});
+
+test('horizontal-only overflow-x:auto with overflow-y:hidden (e.g. .md-table) forwards vertical wheel and is not blocked by overscroll-behavior:contain', () => {
+  const mdTable = metrics({ overflowX: 'auto', overflowY: 'hidden', scrollWidth: 900, clientWidth: 500, scrollHeight: 240, clientHeight: 240 });
+  const chatScroll = metrics({ overflowY: 'auto', scrollHeight: 2400, clientHeight: 700, scrollTop: 300 });
+  assert.equal(classifyWheelNode(mdTable), 'trap');
+  const res = resolveWheelScroll({
+    chain: [metrics({ overflowY: 'visible' }), mdTable, chatScroll],
+    deltaX: 0,
+    deltaY: 90,
+    deltaMode: 0,
+    pageHeight: 700,
+  });
+  assert.deepEqual(res, {
+    handled: true,
+    trapped: true,
+    moves: [{ index: 2, top: 390 }],
+    preventDefault: true,
+  });
+
+  const redesign = source('styles-redesign.css');
+  for (const selector of ['.md-table', '.md-math-block', '.md-pre pre']) {
+    const bodies = ruleBodies(redesign, selector);
+    assert.ok(bodies.length > 0, `${selector} rule missing from styles-redesign.css`);
+    for (const body of bodies) {
+      assert.notEqual(
+        declaration(body, 'overscroll-behavior'),
+        'contain',
+        `${selector} in styles-redesign.css must not set vertical overscroll-behavior:contain`,
+      );
+    }
+    assert.ok(
+      bodies.some((body) => declaration(body, 'overscroll-behavior-y') === 'auto'),
+      `${selector} in styles-redesign.css must keep overscroll-behavior-y:auto`,
+    );
+  }
 });

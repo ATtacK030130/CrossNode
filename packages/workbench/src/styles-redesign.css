@@ -1370,9 +1370,6 @@ body {
 
 /* ---------- quiet inner scrollbars ---------- */
 .chat-list-body,
-.md-table,
-.md-math-block,
-.md-pre pre,
 .menu-pop,
 .dashboard-popover {
   scrollbar-gutter: stable;
@@ -1385,6 +1382,7 @@ body {
 .md-pre pre {
   /* A reserved vertical gutter only cut the row lines short of the right border. */
   scrollbar-gutter: auto;
+  overscroll-behavior-x: contain;
   overscroll-behavior-y: auto;
 }
 
