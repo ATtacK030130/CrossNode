@@ -674,5 +674,7 @@
   }
   .onboarding-dialog .ob-hero-t .steps {
     overflow-x: auto;
+    overflow-y: clip;
+    overscroll-behavior-x: contain;
   }
 }

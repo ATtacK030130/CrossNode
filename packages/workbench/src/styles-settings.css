@@ -957,6 +957,8 @@ html[lang='en'] .settings-tabs {
 
   .settings-tabs {
     overflow-x: auto;
+    overflow-y: clip;
+    overscroll-behavior-x: contain;
     gap: 16px;
     margin-bottom: 18px;
     scrollbar-width: thin;
