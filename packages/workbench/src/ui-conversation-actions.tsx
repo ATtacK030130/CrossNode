@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, intents, mutate, read, replayIntent, toApiError, type Data, type Intent } from './lib-api.ts';
 import { toast, useStore } from './lib-store.ts';
 import { Button, Dialog, ErrorNote, Field, Notice, useAction } from './ui-kit.tsx';
+import { deleteWorktree } from './sessions/worktree-delete.ts';
 import './styles-conversation-lifecycle.css';
 
 export interface ConversationLifecycleChange {
@@ -101,43 +102,22 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
           checkoutId !== 'primary'
         ) {
           const projectId = result.project_id;
-          const cleanup = async (force: boolean): Promise<boolean> => {
-            try {
-              await mutate(
-                'workspaces.remove',
-                { project_id: projectId, workspace_id: checkoutId, force, delete_branch: true },
-                tr('清理关联工作树', 'Remove linked worktree'),
-                { project_id: projectId },
+          const cleaned = await deleteWorktree(
+            { project_id: projectId, workspace_id: checkoutId, delete_branch: true },
+            tr('清理关联工作树', 'Remove linked worktree'),
+          ).catch((err) => {
+            const apiErr = toApiError(err);
+            if (apiErr.code !== 'NOT_FOUND') {
+              toast(
+                tr(
+                  `会话操作已完成，但工作树暂未删除（${apiErr.message}），可稍后在「环境 → 工作区」手动清理。`,
+                  `Conversation updated, but worktree was not removed (${apiErr.message}). Clean it up under Environment → Workspaces.`,
+                ),
+                'bad',
               );
-              return true;
-            } catch (err) {
-              const apiErr = toApiError(err);
-              if (!force && apiErr.code === 'VERSION_CONFLICT' && /uncommitted changes/i.test(apiErr.message)) {
-                if (
-                  window.confirm(
-                    tr(
-                      '关联的工作树仍有未提交的改动，确认强制删除并丢弃未提交内容吗？',
-                      'The linked worktree has uncommitted changes. Force remove and discard them?',
-                    ),
-                  )
-                ) {
-                  return cleanup(true);
-                }
-                return false;
-              }
-              if (apiErr.code !== 'NOT_FOUND') {
-                toast(
-                  tr(
-                    `会话操作已完成，但工作树暂未删除（${apiErr.message}），可稍后在「环境 → 工作区」手动清理。`,
-                    `Conversation updated, but worktree was not removed (${apiErr.message}). Clean it up under Environment → Workspaces.`,
-                  ),
-                  'bad',
-                );
-              }
-              return false;
             }
-          };
-          const cleaned = await cleanup(false);
+            return null;
+          });
           finish(
             result,
             result.deleted

@@ -351,6 +351,7 @@ export async function dispatchProjectProcedure(
       const removed = await backend.workspaces.remove(host, p.workspace_id, {
         force: p.force,
         delete_branch: p.delete_branch,
+        keep_unmerged: true,
       });
       if (wsCodeRoot) invalidateProjectIndex(wsCodeRoot);
       backend.checkoutStatusCache.markStale(p.project_id);
@@ -399,30 +400,34 @@ export async function dispatchProjectProcedure(
         host.checkouts.getOptional(PRIMARY_CHECKOUT_ID) ?? (await host.checkouts.ensurePrimary());
       const wtRecord = host.checkouts.getOptional(p.workspace_id);
 
-      // 1. Guard target worktree: any running session, active/draining lease, or in-progress host write.
-      for (const [sessionId, live] of backend.sessions.live.entries()) {
-        if (live.host?.config?.workspace?.id !== p.project_id) continue;
-        const grant = live.host?.config?.grants?.find((g) => g.id === live.grant_id);
-        const liveCheckout = grant?.checkout?.id ?? PRIMARY_CHECKOUT_ID;
-        if (liveCheckout === p.workspace_id) {
+      // 1. A merge only reads the worktree's commits, so work going on there matters only when the
+      //    worktree is removed afterwards.
+      if (p.delete_after) {
+        for (const [sessionId, live] of backend.sessions.live.entries()) {
+          if (live.host?.config?.workspace?.id !== p.project_id) continue;
+          const grant = live.host?.config?.grants?.find((g) => g.id === live.grant_id);
+          const liveCheckout = grant?.checkout?.id ?? PRIMARY_CHECKOUT_ID;
+          if (liveCheckout === p.workspace_id) {
+            rejectBusy(
+              `Not merged. Worktree "${p.workspace_id}" is currently used by running ${describeSessionBlocker(backend, sessionId)}. Wait for it to finish or stop that session, or merge without removing the worktree.`,
+            );
+          }
+        }
+        const wtLease =
+          backend.checkoutLeases.activeForCheckout(p.project_id, p.workspace_id) ??
+          (wtRecord ? backend.checkoutLeases.byPhysicalKey(wtRecord.physical_key) : null);
+        if (wtLease) {
+          rejectBusy(formatMergeLeaseBlocker(backend, `Worktree "${p.workspace_id}"`, wtLease));
+        }
+        if (host.isCheckoutBusy(p.workspace_id)) {
           rejectBusy(
-            `Not merged. Worktree "${p.workspace_id}" is currently used by running ${describeSessionBlocker(backend, sessionId)}. Wait for it to finish or stop that session, then retry merging.`,
+            `Not merged. Worktree "${p.workspace_id}" currently has an in-progress file write operation on the host. Wait for it to finish, then retry merging.`,
           );
         }
       }
-      const wtLease =
-        backend.checkoutLeases.activeForCheckout(p.project_id, p.workspace_id) ??
-        (wtRecord ? backend.checkoutLeases.byPhysicalKey(wtRecord.physical_key) : null);
-      if (wtLease) {
-        rejectBusy(formatMergeLeaseBlocker(backend, `Worktree "${p.workspace_id}"`, wtLease));
-      }
-      if (host.isCheckoutBusy(p.workspace_id)) {
-        rejectBusy(
-          `Not merged. Worktree "${p.workspace_id}" currently has an in-progress file write operation on the host. Wait for it to finish, then retry merging.`,
-        );
-      }
 
-      // 2. Guard primary directory: only block on real write risks, never read-only or idle Q&A sessions.
+      // 2. Guard primary directory: only block on writes Crossnode knows about. A running command
+      //    does not block; Git refuses to overwrite uncommitted edits.
       const primaryLease =
         backend.checkoutLeases.activeForCheckout(p.project_id, PRIMARY_CHECKOUT_ID) ??
         backend.checkoutLeases.byPhysicalKey(primaryRecord.physical_key);
@@ -433,26 +438,6 @@ export async function dispatchProjectProcedure(
         rejectBusy(
           'Not merged. Primary directory currently has an in-progress file write operation on the host. Wait for it to finish, then retry merging.',
         );
-      }
-      for (const [sessionId, live] of backend.sessions.live.entries()) {
-        if (live.host?.config?.workspace?.id !== p.project_id) continue;
-        const grant = live.host?.config?.grants?.find((g) => g.id === live.grant_id);
-        const liveCheckout = grant?.checkout?.id ?? PRIMARY_CHECKOUT_ID;
-        if (liveCheckout !== PRIMARY_CHECKOUT_ID) continue;
-        const isReadOnly =
-          grant != null &&
-          (grant.permission_mode === 'read_only' || !grant.modes.some((m) => m !== 'read'));
-        if (isReadOnly) continue;
-        const cmdHost = live.host ?? host;
-        const cmdActivity =
-          typeof cmdHost.runningCommandActivity === 'function'
-            ? cmdHost.runningCommandActivity(live.grant_id)
-            : { count: 0, lastOutputMs: 0 };
-        if (cmdActivity.count > 0) {
-          rejectBusy(
-            `Not merged. Primary directory has ${cmdActivity.count} running command(s) from ${describeSessionBlocker(backend, sessionId)}. Wait for the command to finish or stop that session, then retry merging.`,
-          );
-        }
       }
 
       // 3. Hold a short-lived git_op lease for the duration of the merge so concurrent merges serialize cleanly.
@@ -466,7 +451,7 @@ export async function dispatchProjectProcedure(
           owner_kind: 'git_op' as const,
           owner_id: leaseOwnerId,
         },
-        ...(wtRecord
+        ...(p.delete_after && wtRecord
           ? [
               {
                 physical_checkout_key: wtRecord.physical_key,

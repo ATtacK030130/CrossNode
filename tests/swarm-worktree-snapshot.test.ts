@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -465,6 +466,31 @@ test('removing a worktree leaves a directory it links to in primary alone', asyn
     await assert.rejects(fs.access(root), { code: 'ENOENT' }, id);
     assert.equal(await h.read('ignored/dep/index.js'), 'dep\n', id);
   }
+});
+
+test('a rollback stops when it cannot detach a link, so what the link points to survives', { skip: process.platform !== 'win32' }, async (t) => {
+  const h = await createHarness(t);
+  await fs.mkdir(path.join(h.root, 'ignored', 'dep'), { recursive: true });
+  await h.write('ignored/dep/index.js', 'dep\n');
+  const created = await h.workspaces.create(h.host, { id: 'wt_stuck' });
+  await fs.mkdir(path.join(created.code_root, 'ignored'));
+  await fs.symlink(path.join(h.root, 'ignored', 'dep'), path.join(created.code_root, 'ignored', 'dep'), 'junction');
+
+  const unlink = t.mock.method((await import('node:fs/promises')).default, 'unlink', async () => {
+    throw Object.assign(new Error('in use'), { code: 'EBUSY' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(h.workspaces.rollbackCreated(h.host, 'wt_stuck'), { code: 'EBUSY' });
+  } finally {
+    unlink.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await h.read('ignored/dep/index.js'), 'dep\n');
+
+  // The worktree is still listed, so it can be removed once the link is free.
+  await h.workspaces.remove(h.host, 'wt_stuck', { force: true });
+  assert.equal(await h.read('ignored/dep/index.js'), 'dep\n');
 });
 
 /** The setup script logs each run, waits for `release` when asked to, then does `body`. */

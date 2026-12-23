@@ -14,7 +14,7 @@ import { Nodes } from '../packages/coordinator/src/nodes.ts';
 import { Sessions, requiresExclusiveCheckoutLease } from '../packages/coordinator/src/sessions.ts';
 import { CheckoutLeases } from '../packages/coordinator/src/checkout-leases.ts';
 import { dispatchProjectProcedure } from '../packages/coordinator/src/backend-dispatch-project.ts';
-import { parseUntrackedOverwriteFiles } from '../packages/coordinator/src/workspaces.ts';
+import { parseOverwriteFiles } from '../packages/coordinator/src/workspaces.ts';
 import { BASE_NODE_WINDOW, ExecutionScheduler } from '../packages/coordinator/src/execution-scheduler.ts';
 import { requestErrorOutcome } from '../packages/contracts/src/request-outcome.ts';
 import { inside } from '../packages/p0-host/src/files.ts';
@@ -478,7 +478,8 @@ test('workspaces.changes auto-discovers committed, uncommitted, untracked and de
       return true;
     },
   );
-  // With force=true and delete_branch=true, disk, branch and DB records are all cleaned up.
+  // Forcing discards the uncommitted files, but the branch is all that still holds 'wt commit'.
+  const ownCommit = (await runGit(wt.code_root, ['rev-parse', 'HEAD'])).stdout.trim();
   const removed = await call('workspaces.remove', {
     project_id: 'p0-workspace',
     workspace_id: 'wt-life',
@@ -486,9 +487,23 @@ test('workspaces.changes auto-discovers committed, uncommitted, untracked and de
     delete_branch: true,
   });
   assert.equal(removed.removed, true);
-  assert.equal(removed.branch_deleted, true);
+  assert.equal(removed.branch_deleted, false);
+  assert.equal((await runGit(f.root, ['rev-parse', removed.branch_ref])).stdout.trim(), ownCommit);
   assert.deepEqual(await call('workspaces.list', { project_id: 'p0-workspace' }), []);
   assert.equal(await fs.lstat(wt.root).then(() => true, () => false), false);
+
+  // A branch goes with its worktree when it adds nothing, or when another branch has its commits.
+  for (const id of ['wt-empty', 'wt-kept-elsewhere']) {
+    const created = await call('workspaces.create', { project_id: 'p0-workspace', id, create_branch: true });
+    if (id === 'wt-kept-elsewhere') {
+      await fs.writeFile(path.join(created.code_root, 'more.txt'), 'more\n', 'utf8');
+      await runGit(created.code_root, ['add', 'more.txt']);
+      await runGit(created.code_root, ['commit', '-m', 'more']);
+      await runGit(f.root, ['branch', 'elsewhere', created.branch_ref]);
+    }
+    const gone = await call('workspaces.remove', { project_id: 'p0-workspace', workspace_id: id });
+    assert.equal(gone.branch_deleted, true, id);
+  }
 });
 
 test('conversations.send lazily binds a fresh worktree on the first message when work_location is set', async (t) => {
@@ -845,7 +860,122 @@ test('workspaces.commit and workspaces.merge deliver changes via squash/merge, a
   assert.equal(await fs.readFile(path.join(f.root, 'app.txt'), 'utf8'), 'main-change\n');
 });
 
-test('workspaces.merge guard allows read-only/idle primary sessions and blocks real write risks with actionable details', async (t) => {
+test('merges leave uncommitted primary edits alone and refuse only what would lose them', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-wt-merge-edits-'));
+  const f = await createFixture(path.join(directory, 'fixture'));
+  const primary = (name: string) => path.join(f.root, name);
+  const git = async (...args: string[]) => (await runGit(f.root, args)).stdout.trim();
+  await fs.writeFile(primary('app.txt'), 'v1\n');
+  await fs.writeFile(primary('notes.txt'), 'v1\n');
+  await fs.writeFile(primary('.gitignore'), 'local.env\n');
+  await git('init', '-b', 'main');
+  await git('config', 'user.name', 'Crossnode Test');
+  await git('config', 'user.email', 'test@example.invalid');
+  await git('config', 'core.autocrlf', 'false');
+  await git('add', '.');
+  await git('commit', '-m', 'init');
+
+  const host = await Host.open(f.config);
+  await host.listen();
+  const backend = new Backend(host);
+  t.after(async () => {
+    await backend.close();
+    await host.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const call = async (method: Procedure, params: Record<string, unknown> = {}) =>
+    ((await backend.invoke({
+      api_version: '1',
+      request_id: randomUUID(),
+      method,
+      params: { project_id: 'p0-workspace', ...params },
+    })) as { data: any }).data;
+  const branchWith = async (id: string, name: string, text: string) => {
+    const created = await call('workspaces.create', { id, create_branch: true });
+    await fs.writeFile(path.join(created.code_root, name), text);
+    await runGit(created.code_root, ['add', '-f', name]);
+    await runGit(created.code_root, ['commit', '-m', id]);
+    return created;
+  };
+  const merge = (id: string, mode: string, delete_after = false) =>
+    call('workspaces.merge', { workspace_id: id, mode, delete_after, idempotency_key: randomUUID() });
+  const refused = async (attempt: Promise<unknown>, message: RegExp) => {
+    const before = [await git('rev-parse', 'HEAD'), await git('status', '--porcelain')];
+    await assert.rejects(attempt, (error: any) => {
+      assert.equal(error.code, 'VERSION_CONFLICT', error.message);
+      assert.equal(requestErrorOutcome(error), 'rejected');
+      assert.match(error.message, message);
+      return true;
+    });
+    assert.deepEqual([await git('rev-parse', 'HEAD'), await git('status', '--porcelain')], before);
+  };
+
+  for (const mode of ['ff-only', 'merge', 'squash']) {
+    const [ok, overlap, conflict] = [`ok-${mode}`, `overlap-${mode}`, `conflict-${mode}`];
+    await branchWith(ok, `${mode}.txt`, 'new\n');
+    if (mode !== 'ff-only') await git('commit', '--allow-empty', '-m', 'main moved');
+    await fs.writeFile(primary('notes.txt'), 'my edit\n');
+    assert.equal((await merge(ok, mode)).merged, true, mode);
+    assert.equal(await fs.readFile(primary(`${mode}.txt`), 'utf8'), 'new\n');
+    assert.equal(await git('status', '--porcelain'), 'M notes.txt', mode);
+
+    await branchWith(overlap, 'notes.txt', 'from the worktree\n');
+    if (mode !== 'ff-only') await git('commit', '--allow-empty', '-m', 'main moved');
+    await refused(merge(overlap, mode), /^Not merged\. .*uncommitted file\(s\).*notes\.txt/);
+
+    if (mode !== 'ff-only') {
+      await branchWith(conflict, 'app.txt', `worktree ${mode}\n`);
+      await fs.writeFile(primary('app.txt'), `main ${mode}\n`);
+      await git('commit', '-m', 'main edits app', '--', 'app.txt');
+      await refused(merge(conflict, mode), /conflicted on app\.txt/);
+
+      await git('add', 'notes.txt');
+      await refused(merge(conflict, mode), /staged changes/);
+      await git('reset', '-q');
+    }
+    assert.equal(await fs.readFile(primary('notes.txt'), 'utf8'), 'my edit\n', mode);
+    await git('checkout', '--', 'notes.txt');
+  }
+
+  await fs.writeFile(primary('local.env'), 'mine\n');
+  await branchWith('ignored-file', 'local.env', 'from the worktree\n');
+  await refused(merge('ignored-file', 'ff-only'), /local\.env/);
+  assert.equal(await fs.readFile(primary('local.env'), 'utf8'), 'mine\n');
+
+  // Without a branch to move, the merged commits would belong to nothing.
+  const detached = await branchWith('no-branch', 'detached.txt', 'new\n');
+  await git('checkout', '-q', '--detach');
+  for (const mode of ['ff-only', 'merge', 'squash'])
+    await refused(merge('no-branch', mode, true), /not on a branch/);
+  await fs.access(detached.code_root);
+  await git('rev-parse', '--verify', detached.branch_ref);
+});
+
+test('a merge cut off by a restart does not keep its write leases', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const nodes = new Nodes(db);
+  const sessions = new Sessions(db, nodes);
+  t.after(async () => {
+    await sessions.close();
+    nodes.close();
+  });
+  const leases = new CheckoutLeases(db);
+  sessions.checkoutLeases = leases;
+  const lease = (key: string, owner_kind: 'git_op' | 'session') => ({
+    physical_checkout_key: key,
+    project_id: 'p',
+    checkout_id: key,
+    checkout_generation: 1,
+    owner_kind,
+    owner_id: `${owner_kind}-owner`,
+  });
+  leases.tryAcquireMultiple([lease('primary', 'git_op'), lease('wt', 'git_op')]);
+  leases.tryAcquire(lease('wt-session', 'session'));
+  sessions.restoreRecoveredCheckoutLeases();
+  assert.deepEqual(leases.list().map((held) => held.checkout_id), ['wt-session']);
+});
+
+test('workspaces.merge guard blocks known writes to primary, and work in the worktree only when removing it', async (t) => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE agent_sessions(id TEXT PRIMARY KEY, status TEXT NOT NULL)');
   const checkoutLeases = new CheckoutLeases(db);
@@ -895,7 +1025,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
 
   const live = new Map<string, { host: typeof fakeHost; grant_id: string }>();
   let mergeCalls = 0;
-  let leaseHeldDuringMerge = false;
+  let leasesDuringMerge: unknown[] = [];
   let wakeCalls = 0;
   const fakeBackend = {
     db,
@@ -916,7 +1046,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
         mergeCalls++;
         const heldPrimary = checkoutLeases.activeForCheckout(projectId, 'primary');
         const heldWt = checkoutLeases.activeForCheckout(projectId, workspaceId);
-        leaseHeldDuringMerge = heldPrimary?.owner_kind === 'git_op' && heldWt?.owner_kind === 'git_op';
+        leasesDuringMerge = [heldPrimary?.owner_kind, heldWt?.owner_kind];
         return {
           merged: true,
           mode: input.mode,
@@ -931,7 +1061,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
     },
   };
 
-  const invokeMerge = (key: string) =>
+  const invokeMerge = (key: string, delete_after = false) =>
     dispatchProjectProcedure(
       fakeBackend as unknown as Backend,
       'workspaces.merge',
@@ -939,7 +1069,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
         project_id: projectId,
         workspace_id: targetWt,
         mode: 'ff-only',
-        delete_after: false,
+        delete_after,
         idempotency_key: key,
       },
     );
@@ -949,7 +1079,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
   const res1 = (await invokeMerge('k-allow-ro')) as { merged: boolean; mode: string };
   assert.equal(res1.merged, true);
   assert.equal(res1.mode, 'ff-only');
-  assert.equal(leaseHeldDuringMerge, true);
+  assert.deepEqual(leasesDuringMerge, ['git_op', undefined]);
   assert.equal(checkoutLeases.activeForCheckout(projectId, 'primary'), null);
   assert.equal(checkoutLeases.activeForCheckout(projectId, targetWt), null);
   assert.ok(wakeCalls >= 1);
@@ -963,20 +1093,25 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
   assert.equal(res2.merged, true);
   assert.equal(mergeCalls, 2);
 
-  // 3. Block: target worktree has a running session (even read-only).
+  // 3. A running session in the target worktree only matters when the worktree is removed afterwards.
   live.set('sess-wt-ro', { host: fakeHost, grant_id: 'g-wt-target-ro' });
-  await assert.rejects(invokeMerge('k-block-wt-live'), (err: any) => {
+  await assert.rejects(invokeMerge('k-block-wt-live', true), (err: any) => {
     assert.equal(err.code, 'BUSY');
     assert.equal(requestErrorOutcome(err), 'rejected');
     assert.match(err.message, /Not merged/i);
     assert.match(err.message, /sess-wt-ro/);
     assert.match(err.message, /Title\(conv-for-sess-wt-ro\)/);
-    assert.match(err.message, /Wait|stop|retry/i);
+    assert.match(err.message, /merge without removing the worktree/);
     return true;
   });
+  await invokeMerge('k-allow-wt-live');
+  assert.equal(mergeCalls, 3);
   live.delete('sess-wt-ro');
+  await invokeMerge('k-allow-remove', true);
+  assert.deepEqual(leasesDuringMerge, ['git_op', 'git_op']);
+  assert.equal(mergeCalls, 4);
 
-  // 4. Block: target worktree has an active or draining lease.
+  // 4. Same for an active or draining lease on the target worktree.
   checkoutLeases.tryAcquire({
     physical_checkout_key: wtRecord.physical_key,
     project_id: projectId,
@@ -985,7 +1120,9 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
     owner_kind: 'session',
     owner_id: 'sess-wt-lease',
   });
-  await assert.rejects(invokeMerge('k-block-wt-active-lease'), (err: any) => {
+  await invokeMerge('k-allow-wt-lease');
+  assert.equal(mergeCalls, 5);
+  await assert.rejects(invokeMerge('k-block-wt-active-lease', true), (err: any) => {
     assert.equal(err.code, 'BUSY');
     assert.equal(requestErrorOutcome(err), 'rejected');
     assert.match(err.message, /Not merged/i);
@@ -994,7 +1131,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
     return true;
   });
   checkoutLeases.beginDrain(wtRecord.physical_key, 'sess-wt-lease', 'awaiting:host_quiescent');
-  await assert.rejects(invokeMerge('k-block-wt-draining-lease'), (err: any) => {
+  await assert.rejects(invokeMerge('k-block-wt-draining-lease', true), (err: any) => {
     assert.equal(err.code, 'BUSY');
     assert.match(err.message, /Not merged/i);
     assert.match(err.message, /draining write lease/i);
@@ -1004,9 +1141,9 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
   });
   checkoutLeases.forceReleaseByOwnerReconcile(projectId, targetWt, 'cleanup');
 
-  // 5. Block: target worktree has isCheckoutBusy true.
+  // 5. Block removing a target worktree that has isCheckoutBusy true.
   busyCheckouts.add(targetWt);
-  await assert.rejects(invokeMerge('k-block-wt-busy'), (err: any) => {
+  await assert.rejects(invokeMerge('k-block-wt-busy', true), (err: any) => {
     assert.equal(err.code, 'BUSY');
     assert.equal(requestErrorOutcome(err), 'rejected');
     assert.match(err.message, /Not merged/i);
@@ -1057,25 +1194,17 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
   });
   busyCheckouts.delete('primary');
 
-  // 8. Block: primary has a non-read-only session actively executing a command.
-  runningCmds.set('g-primary-rw', 1);
-  await assert.rejects(invokeMerge('k-block-primary-cmd'), (err: any) => {
-    assert.equal(err.code, 'BUSY');
-    assert.equal(requestErrorOutcome(err), 'rejected');
-    assert.match(err.message, /Not merged/i);
-    assert.match(err.message, /running command/i);
-    assert.match(err.message, /sess-qa/);
-    assert.match(err.message, /Title\(conv-for-sess-qa\)/);
-    return true;
-  });
-  runningCmds.delete('g-primary-rw');
-
   // None of the blocked attempts should have invoked workspaces.merge.
-  assert.equal(mergeCalls, 2);
+  assert.equal(mergeCalls, 5);
 
-  // Verify Git untracked-overwrite stderr parser handles multi-file output cleanly.
+  // 8. Allow: a command running in primary, such as a dev server, is not a reason to wait.
+  runningCmds.set('g-primary-rw', 1);
+  await invokeMerge('k-allow-primary-cmd');
+  assert.equal(mergeCalls, 6);
+
+  // Verify the parser for Git's list of files it refused to overwrite.
   assert.deepEqual(
-    parseUntrackedOverwriteFiles(
+    parseOverwriteFiles(
       [
         'error: The following untracked working tree files would be overwritten by merge:',
         '\tcollide-a.txt',
@@ -1086,7 +1215,7 @@ test('workspaces.merge guard allows read-only/idle primary sessions and blocks r
     ),
     ['collide-a.txt', 'nested/collide-b.txt'],
   );
-  assert.deepEqual(parseUntrackedOverwriteFiles('fatal: Not possible to fast-forward, aborting.\n'), []);
+  assert.deepEqual(parseOverwriteFiles('fatal: Not possible to fast-forward, aborting.\n'), []);
 });
 
 test('workspaces.merge ff-only fast-forwards clean branches, rejects behind branches, and rejects colliding untracked files without touching primary', async (t) => {
@@ -1237,7 +1366,7 @@ test('workspaces.merge ff-only fast-forwards clean branches, rejects behind bran
   assert.equal(await fs.readFile(path.join(f.root, 'nested', 'collide-b.txt'), 'utf8'), 'branch-b\n');
 });
 
-test('workspaces.merge through Backend allows read-only/idle primary sessions and blocks unknown-session leases and live primary commands', async (t) => {
+test('workspaces.merge through Backend allows idle primary sessions and running commands, and blocks unknown-session leases', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-wt-merge-concurrency-'));
   const f = await createFixture(path.join(directory, 'fixture'));
   // commands_exec needs an explicit execution permission mode on the grant.
@@ -1332,7 +1461,7 @@ test('workspaces.merge through Backend allows read-only/idle primary sessions an
   assert.equal(mergedWhileIdle.merged, true);
   assert.equal(await fs.readFile(path.join(f.root, 'step1.txt'), 'utf8'), 's1\n');
 
-  // 3. Block when that non-read-only primary session is actively running a command, then allow once finished.
+  // 3. Allow while that session has a command running in primary.
   await fs.writeFile(path.join(wt.code_root, 'step2.txt'), 's2\n', 'utf8');
   await call('workspaces.commit', {
     project_id: 'p0-workspace',
@@ -1351,22 +1480,16 @@ test('workspaces.merge through Backend allows read-only/idle primary sessions an
     },
   })) as { data: { id: string } };
   try {
-    await assert.rejects(
-      call('workspaces.merge', {
-        project_id: 'p0-workspace',
-        workspace_id: 'wt-conc',
-        mode: 'ff-only',
-        idempotency_key: 'conc-m-running-cmd',
-      }),
-      (error: any) => {
-        assert.equal(error.code, 'BUSY');
-        assert.equal(requestErrorOutcome(error), 'rejected');
-        assert.match(error.message, /Not merged/i);
-        assert.match(error.message, /running command/i);
-        assert.match(error.message, /sess-primary-idle/);
-        return true;
-      },
-    );
+    const merged = await call('workspaces.merge', {
+      project_id: 'p0-workspace',
+      workspace_id: 'wt-conc',
+      mode: 'ff-only',
+      delete_after: true,
+      idempotency_key: 'conc-m-running-cmd',
+    });
+    assert.equal(merged.removed, true);
+    assert.ok(host.commands.running.has(cmdStart.data.id), 'the command was still running');
+    assert.equal(await fs.readFile(path.join(f.root, 'step2.txt'), 'utf8'), 's2\n');
   } finally {
     await host
       .invoke(f.token, {
@@ -1377,14 +1500,4 @@ test('workspaces.merge through Backend allows read-only/idle primary sessions an
       .catch(() => undefined);
     await host.commands.running.get(cmdStart.data.id)?.done.catch(() => undefined);
   }
-
-  const mergedAfterCmd = await call('workspaces.merge', {
-    project_id: 'p0-workspace',
-    workspace_id: 'wt-conc',
-    mode: 'ff-only',
-    delete_after: true,
-    idempotency_key: 'conc-m-after-cmd',
-  });
-  assert.equal(mergedAfterCmd.merged, true);
-  assert.equal(await fs.readFile(path.join(f.root, 'step2.txt'), 'utf8'), 's2\n');
 });

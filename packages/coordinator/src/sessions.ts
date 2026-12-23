@@ -4838,12 +4838,21 @@ export class Sessions {
   /**
    * Idempotently restore durable checkout write leases and re-attach them onto
    * restart-recovered scheduler slots so surviving durable turns retain their
-   * physical checkout exclusion after Coordinator restart.
+   * physical checkout exclusion after Coordinator restart. A merge ends with the
+   * process that ran it, so its leases are released instead.
    */
   restoreRecoveredCheckoutLeases(): number {
     if (!this.checkoutLeases) return 0;
     let restoredCount = 0;
     for (const lease of this.checkoutLeases.list()) {
+      if (lease.owner_kind === 'git_op') {
+        this.checkoutLeases.completeRelease(lease.physical_checkout_key, lease.owner_id, {
+          grant_revoked: true,
+          host_quiescent: true,
+          worker_stopped_or_reconciled: true,
+        });
+        continue;
+      }
       if (lease.owner_kind !== 'session') continue;
       if (!this.recoveredSlots.has(lease.owner_id)) continue;
       const restored = this.checkoutLeases.restoreRecovered({

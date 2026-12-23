@@ -111,7 +111,7 @@ async function fastForward(primary: string, base: string, commit: string): Promi
       throw new LandStop(
         `Nothing was landed. ${primary} is on "${branch}"; switch it back to ${MAIN}, then land again.`,
       );
-    const result = await run(primary, ['merge', '--ff-only', commit]);
+    const result = await run(primary, ['merge', '--ff-only', '--no-overwrite-ignore', commit]);
     if (result.code === 0) return true;
     if ((await git(primary, 'rev-parse', MAIN)) !== base) return false;
     // Another Git command holds the index for a moment.
@@ -202,6 +202,14 @@ export async function land(options: LandOptions) {
     // A newer landing contains this one, and building this one now would take its changes offline.
     const head = await git(primary, 'rev-parse', MAIN);
     if (head !== commit) return { state: 'superseded' as const, notes: [] };
+    // The build reads this worktree's files, which may have changed while waiting for the lock.
+    if (
+      (await git(worktree, 'rev-parse', 'HEAD')) !== commit ||
+      (await git(worktree, 'status', '--porcelain'))
+    )
+      throw new LandStop(
+        `${commit.slice(0, 7)} is on main but not live yet: this worktree changed while it waited to build. Commit the changes or remove them, then land again.`,
+      );
     const changed =
       previous && (await isAncestor(worktree, previous, commit))
         ? lines(await git(worktree, 'diff', '--name-only', '--no-renames', previous, commit))

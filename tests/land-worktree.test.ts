@@ -154,6 +154,35 @@ test('an older landing never replaces a newer build', async (t) => {
   assert.deepEqual(repo.live, [repo.head()]);
 });
 
+test('a worktree edited while it waits to build is not published as the landed commit', async (t) => {
+  const repo = await repository(t);
+  const a = repo.tree('a');
+  const landed = await repo.commit(a, 'a.txt', 'a');
+  let started = () => {};
+  const holding = new Promise<void>((resolve) => (started = resolve));
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const slot = repo.run(repo.tree('c'), {
+    publish: async () => {
+      started();
+      await released;
+      return [];
+    },
+  });
+  await holding;
+  const waiting = assert.rejects(repo.run(a), stops(/is on main but not live yet/));
+  while (repo.head() !== landed) await new Promise((resolve) => setTimeout(resolve, 20));
+  await repo.write(a, 'a.txt', 'unchecked');
+  release();
+  await slot;
+  await waiting;
+  assert.deepEqual(repo.live, []);
+
+  git(a, 'checkout', '--', 'a.txt');
+  assert.equal((await repo.run(a)).state, 'published');
+  assert.deepEqual(repo.live, [landed]);
+});
+
 test('unrelated edits in the main checkout do not block landing and are kept', async (t) => {
   const repo = await repository(t);
   const a = repo.tree('a');
@@ -232,6 +261,15 @@ test('landing never overwrites uncommitted files in the main checkout', async (t
   await repo.write(repo.primary, 'new.txt', 'untracked work\n');
   await assert.rejects(repo.run(b), stops(/main is unchanged[^]*new\.txt/));
   assert.equal(await fs.readFile(path.join(repo.primary, 'new.txt'), 'utf8'), 'untracked work\n');
+
+  const c = repo.tree('c');
+  await repo.write(c, '.gitignore', '/.crossnode/\n');
+  await fs.mkdir(path.join(c, 'dist'));
+  await repo.commit(c, 'dist/local.txt', 'from c\n');
+  await fs.mkdir(path.join(repo.primary, 'dist'), { recursive: true });
+  await repo.write(repo.primary, 'dist/local.txt', 'ignored work\n');
+  await assert.rejects(repo.run(c), stops(/main is unchanged[^]*dist\/local\.txt/));
+  assert.equal(await fs.readFile(path.join(repo.primary, 'dist/local.txt'), 'utf8'), 'ignored work\n');
   assert.equal(repo.head(), before);
 });
 

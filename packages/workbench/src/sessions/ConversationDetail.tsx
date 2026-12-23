@@ -2537,13 +2537,14 @@ export function ConversationDetail({
     if (boundCheckoutId && boundWorkspace) boundWorktreeChanges.reload();
   }, [managementTick, projectTick, currentConversation?.last_session_id, currentConversation?.status]);
   const [worktreeDialogOpen, setWorktreeDialogOpen] = useState(false);
-  const [pickedWantWorktree, setPickedWantWorktree] = useState<boolean | undefined>(undefined);
+  // Creating the conversation already applied the project's default location or the owner's choice.
+  const [pickedWantWorktree, setPickedWantWorktree] = useState(false);
   const [worktreeOptions, setWorktreeOptions] = useState<PendingWorktreeOptions>({
     branchName: '',
     baseRef: '',
   });
   useEffect(() => {
-    setPickedWantWorktree(undefined);
+    setPickedWantWorktree(false);
     setWorktreeOptions({ branchName: '', baseRef: '' });
     setWorktreeDialogOpen(false);
   }, [conversationId]);
@@ -2553,19 +2554,12 @@ export function ConversationDetail({
     !active &&
     !currentConversation?.archived &&
     !currentConversation?.deleted;
-  const worktreePolicy = useResource(
-    canToggleWorktree ? 'worktree-policy:' + project.id : null,
-    (signal) => read('workspaces.policy.get', { project_id: project.id }, signal),
-  );
   const gitSummary = useResource(
     canToggleWorktree ? 'git-summary:' + project.id : null,
     (signal) => read('git.summary', { project_id: project.id, refresh: false }, signal),
   );
   const wtAvailability = worktreeAvailability(gitSummary.data);
-  const wantWorktree =
-    canToggleWorktree && wtAvailability.available
-      ? (pickedWantWorktree ?? worktreePolicy.data?.default_work_location === 'new_worktree')
-      : false;
+  const wantWorktree = canToggleWorktree && wtAvailability.available && pickedWantWorktree;
   const registerOverviewHost = browserTools?.registerOverviewHost;
   const openOverviewWorktreeDialog = useCallback(() => setWorktreeDialogOpen(true), []);
   // The sidebar's compact button runs the same /compact command the composer offers.
@@ -3490,7 +3484,7 @@ export function ConversationDetail({
     }
     setConfirmedVersion(sent.conversation);
     setOptimisticActive(sent.conversation.active_session_id);
-    setPickedWantWorktree(undefined);
+    setPickedWantWorktree(false);
     setWorktreeOptions({ branchName: '', baseRef: '' });
     if (sent.conversation.checkout_id !== 'primary') boundWorkspaces.reload();
     setNewContext(false);
@@ -5513,7 +5507,7 @@ export function ConversationDetail({
                     unavailableReason={wtAvailability.reason}
                     options={worktreeOptions}
                     onChangeOptions={setWorktreeOptions}
-                    onToggle={() => setPickedWantWorktree((prev) => !(prev ?? wantWorktree))}
+                    onToggle={() => setPickedWantWorktree((prev) => !prev)}
                   />
                 ) : null}
                 attachmentLimits={attachmentLimitsForProvider(

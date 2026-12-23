@@ -368,18 +368,19 @@ function summarizeGitStderr(stderr: Buffer): string {
   return summary.length > 240 ? summary.slice(0, 237) + '...' : summary;
 }
 
-export function parseUntrackedOverwriteFiles(stderr: string): string[] {
+/** The uncommitted files (edited or untracked) that Git refused to overwrite in a merge. */
+export function parseOverwriteFiles(stderr: string): string[] {
   const lines = stderr.split(/\r?\n/);
   const files: string[] = [];
   let collecting = false;
   for (const line of lines) {
     if (!collecting) {
-      if (/untracked working tree files would be overwritten by merge:/i.test(line)) {
+      if (/files would be overwritten by merge:/i.test(line)) {
         collecting = true;
       }
       continue;
     }
-    if (/^\s*Please move or remove them|^Aborting\b/i.test(line)) break;
+    if (/^\s*Please |^Aborting\b/i.test(line)) break;
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (/^\s+/.test(line)) {
@@ -389,6 +390,16 @@ export function parseUntrackedOverwriteFiles(stderr: string): string[] {
     }
   }
   return files;
+}
+
+function failIfMergeBlocked(files: string[]): void {
+  if (!files.length) return;
+  const preview =
+    files.slice(0, 20).join(', ') + (files.length > 20 ? ` (+${files.length - 20} more)` : '');
+  fail(
+    'VERSION_CONFLICT',
+    `Not merged. The merge would overwrite uncommitted file(s) in the primary directory: ${preview}. They were left untouched; commit, move, or remove them, then retry.`,
+  );
 }
 
 async function findUntrackedMergeCollisions(
@@ -1243,7 +1254,10 @@ export class Workspaces {
       .catch(() => '');
     const gitCwd = repoRaw || host.files.root;
     await this.stopSetup(host, id);
-    await detachDirectoryLinks(record.root).catch(() => undefined);
+    // Continuing past a link that could not be detached would let Git empty its target.
+    await detachDirectoryLinks(record.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
     await git(gitCwd, ['worktree', 'remove', '--force', '--', record.root], false, safeConfig).catch(
       async () => {
         await fs.rm(record.root, { recursive: true, force: true }).catch(() => {});
@@ -2216,6 +2230,18 @@ export class Workspaces {
         .trim();
       const gitCwd = repoRaw || host.files.root;
 
+      const primaryBranch = (
+        await git(gitCwd, ['symbolic-ref', '--short', '-q', 'HEAD'], true, safeConfig)
+      )
+        .toString('utf8')
+        .trim();
+      if (!primaryBranch) {
+        fail(
+          'VERSION_CONFLICT',
+          'Not merged. The primary directory is not on a branch (detached HEAD), so no branch would receive the merge. Switch it to a branch, then retry.',
+        );
+      }
+
       if (isSwarmBranch(workspace.branch_ref)) {
         const baseInHistory = await git(
           gitCwd,
@@ -2247,28 +2273,29 @@ export class Workspaces {
         );
       }
 
-      const primaryDirty = (
-        await git(gitCwd, ['status', '--porcelain=v1', '--untracked-files=no'], false, safeConfig)
-      )
-        .toString('utf8')
-        .trim();
-      if (primaryDirty) {
-        fail(
-          'VERSION_CONFLICT',
-          'Primary directory has uncommitted tracked changes. Commit or stash them before merging a worktree branch.',
-        );
-      }
-
-      const shortBranch = workspace.branch_ref.replace(/^refs\/heads\//, '');
-      const readPrimaryTargetLabel = async () => {
-        const primaryBranch = (
-          await git(gitCwd, ['symbolic-ref', '--short', 'HEAD'], true, safeConfig).catch(() =>
-            Buffer.alloc(0),
-          )
+      // Git itself refuses to overwrite uncommitted edits and leaves unrelated ones alone. Staged
+      // edits need this check: a squash would commit them, and undoing a failed merge drops them.
+      if (mode !== 'ff-only') {
+        const staged = (
+          await git(gitCwd, ['diff', '--cached', '--name-only'], false, safeConfig)
         )
           .toString('utf8')
           .trim();
-        return primaryBranch || 'HEAD';
+        if (staged) {
+          fail(
+            'VERSION_CONFLICT',
+            'Not merged. The primary directory has staged changes, which this merge could commit or discard. Commit or unstage them, then retry.',
+          );
+        }
+      }
+
+      const shortBranch = workspace.branch_ref.replace(/^refs\/heads\//, '');
+      let mergeStderr = '';
+      const mergeOptions = {
+        timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
+        onStderr: (raw: string) => {
+          mergeStderr = raw;
+        },
       };
 
       if (mode === 'ff-only') {
@@ -2282,10 +2309,9 @@ export class Workspaces {
           () => false,
         );
         if (!canFastForward) {
-          const targetLabel = await readPrimaryTargetLabel();
           fail(
             'VERSION_CONFLICT',
-            `Not merged. Worktree branch "${shortBranch}" is behind "${targetLabel}" and cannot be fast-forwarded. Rebase the worktree onto "${targetLabel}" first, re-verify, and retry fast-forward merge.`,
+            `Not merged. Worktree branch "${shortBranch}" is behind "${primaryBranch}" and cannot be fast-forwarded. Rebase the worktree onto "${primaryBranch}" first, re-verify, and retry fast-forward merge.`,
           );
         }
       }
@@ -2296,36 +2322,23 @@ export class Workspaces {
       progress.effects = true;
 
       if (mode === 'ff-only') {
-        let mergeStderr = '';
         try {
-          await git(gitCwd, ['merge', '--ff-only', workspace.branch_ref], false, safeConfig, {
-            timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
-            onStderr: (raw) => {
-              mergeStderr = raw;
-            },
-          });
+          await git(
+            gitCwd,
+            ['merge', '--ff-only', '--no-overwrite-ignore', workspace.branch_ref],
+            false,
+            safeConfig,
+            mergeOptions,
+          );
         } catch (err) {
           this.db
             .prepare('DELETE FROM workspace_git_ops WHERE project_id=? AND key=?')
             .run(projectId, input.idempotency_key);
           progress.effects = false;
-          let overwritten = parseUntrackedOverwriteFiles(mergeStderr);
-          if (overwritten.length === 0) {
-            overwritten = await findUntrackedMergeCollisions(
-              gitCwd,
-              workspace.branch_ref,
-              safeConfig,
-            );
-          }
-          if (overwritten.length > 0) {
-            const preview =
-              overwritten.slice(0, 20).join(', ') +
-              (overwritten.length > 20 ? ` (+${overwritten.length - 20} more)` : '');
-            fail(
-              'VERSION_CONFLICT',
-              `Not merged. Fast-forward merge would overwrite untracked file(s) in the primary directory: ${preview}. Primary was left untouched; move, commit, or remove these files before retrying.`,
-            );
-          }
+          failIfMergeBlocked(parseOverwriteFiles(mergeStderr));
+          failIfMergeBlocked(
+            await findUntrackedMergeCollisions(gitCwd, workspace.branch_ref, safeConfig),
+          );
           const stillAncestor = await git(
             gitCwd,
             ['merge-base', '--is-ancestor', 'HEAD', workspace.branch_ref],
@@ -2336,10 +2349,9 @@ export class Workspaces {
             () => false,
           );
           if (!stillAncestor || /Not possible to fast-forward/i.test(mergeStderr)) {
-            const targetLabel = await readPrimaryTargetLabel();
             fail(
               'VERSION_CONFLICT',
-              `Not merged. Worktree branch "${shortBranch}" is behind "${targetLabel}" and cannot be fast-forwarded. Rebase the worktree onto "${targetLabel}" first, re-verify, and retry fast-forward merge.`,
+              `Not merged. Worktree branch "${shortBranch}" is behind "${primaryBranch}" and cannot be fast-forwarded. Rebase the worktree onto "${primaryBranch}" first, re-verify, and retry fast-forward merge.`,
             );
           }
           throw err;
@@ -2351,7 +2363,7 @@ export class Workspaces {
             ['merge', '--no-edit', ...(commitMessage ? ['-m', commitMessage] : []), workspace.branch_ref],
             false,
             safeConfig,
-            { timeoutMs: CHECKOUT_GIT_TIMEOUT_MS },
+            mergeOptions,
           );
         } catch (err) {
           const conflicts = (
@@ -2374,13 +2386,18 @@ export class Workspaces {
               `Git merge conflicted on ${conflicts.slice(0, 8).join(', ')}. Merge was aborted cleanly.`,
             );
           }
+          failIfMergeBlocked(parseOverwriteFiles(mergeStderr));
           throw err;
         }
       } else {
         try {
-          await git(gitCwd, ['merge', '--squash', workspace.branch_ref], false, safeConfig, {
-            timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
-          });
+          await git(
+            gitCwd,
+            ['merge', '--squash', workspace.branch_ref],
+            false,
+            safeConfig,
+            mergeOptions,
+          );
         } catch (err) {
           const conflicts = (
             await git(gitCwd, ['diff', '--name-only', '--diff-filter=U'], false, safeConfig).catch(
@@ -2402,6 +2419,7 @@ export class Workspaces {
               `Git squash merge conflicted on ${conflicts.slice(0, 8).join(', ')}. Merge was aborted cleanly.`,
             );
           }
+          failIfMergeBlocked(parseOverwriteFiles(mergeStderr));
           throw err;
         }
         const finalMsg = commitMessage || `Merge worktree branch ${shortBranch}`;
@@ -2466,12 +2484,13 @@ export class Workspaces {
   /**
    * Remove a managed Git worktree, optionally deleting its managed `crossnode/*`
    * branch via compare-and-swap (`git update-ref -d <ref> <oid>`), and clean up
-   * both Host and Coordinator records.
+   * both Host and Coordinator records. `keep_unmerged` keeps a branch that is the
+   * only thing still pointing at some of its commits.
    */
   async remove(
     host: Host,
     id: string,
-    options: { force?: boolean; delete_branch?: boolean } = {},
+    options: { force?: boolean; delete_branch?: boolean; keep_unmerged?: boolean } = {},
   ): Promise<{
     removed: true;
     workspace_id: string;
@@ -2544,7 +2563,20 @@ export class Workspaces {
         )
           .toString('utf8')
           .trim();
-        if (currentOid) {
+        const shortBranch = workspace.branch_ref.replace(/^refs\/heads\//, '');
+        const hasOwnCommits =
+          !!currentOid &&
+          !!options.keep_unmerged &&
+          (await git(
+            gitCwd,
+            ['rev-list', '--max-count=1', currentOid, '--not', 'HEAD', `--exclude=${shortBranch}`, '--branches', '--tags', '--remotes'],
+            false,
+            safeConfig,
+          ).then(
+            (own) => own.length > 0,
+            () => true,
+          ));
+        if (currentOid && !hasOwnCommits) {
           branchDeleted = await git(
             gitCwd,
             ['update-ref', '-d', workspace.branch_ref, currentOid],

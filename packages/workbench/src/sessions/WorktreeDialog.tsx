@@ -10,6 +10,7 @@ import { Button, Dialog, ErrorNote, Loading, Notice, Pill, useAction } from '../
 import { Segmented } from '../ui-forms.tsx';
 import { Icon } from '../ui-icons.tsx';
 import type { WorkspaceSummary } from './WorktreeControl.tsx';
+import { deleteWorktree } from './worktree-delete.ts';
 
 function DiffPreview({ text }: { text: string }) {
   useLocale();
@@ -135,7 +136,6 @@ export function WorktreeDialog({
   const uncommittedCount = changes.data?.uncommitted_count ?? 0;
   const aheadCommits = changes.data?.ahead_commits ?? 0;
   const primaryBranch = changes.data?.primary_branch ?? null;
-  const primaryDirty = changes.data?.primary_dirty ?? false;
 
   const isRemoved = !!removed || changes.error?.code === 'NOT_FOUND';
 
@@ -334,14 +334,13 @@ export function WorktreeDialog({
     }
   };
 
-  const runRemove = async (force = false) => {
+  const runRemove = async () => {
     if (
-      !force &&
       !confirm(
         isManagedBranch && deleteBranch
           ? tr(
-              `删除工作树「${branchName || workspaceId}」及其分支？已带回主目录的改动不会受影响。`,
-              `Remove worktree "${branchName || workspaceId}" and its managed branch? Changes already integrated into primary are kept.`,
+              `删除工作树「${branchName || workspaceId}」及其分支？已带回主目录的改动不会受影响；分支上还有未合入的提交时，会保留分支。`,
+              `Remove worktree "${branchName || workspaceId}" and its managed branch? Changes already integrated into primary are kept, and so is a branch with unmerged commits.`,
             )
           : tr(
               `删除工作树「${branchName || workspaceId}」的本地目录？`,
@@ -351,42 +350,21 @@ export function WorktreeDialog({
     ) {
       return;
     }
-    try {
-      const removedRes = await action.run(
-        'remove',
-        () =>
-          mutate(
-            'workspaces.remove',
-            {
-              project_id: projectId,
-              workspace_id: workspaceId,
-              force,
-              delete_branch: isManagedBranch ? deleteBranch : false,
-            },
-            tr('删除工作树', 'Remove worktree'),
-            { project_id: projectId },
-          ),
-        tr('工作树已删除', 'Worktree removed'),
-      );
-      if (removedRes) {
-        onRemoved?.();
-        onChanged?.();
-        onClose();
-      }
-    } catch (error) {
-      const apiErr = toApiError(error);
-      if (!force && apiErr.code === 'VERSION_CONFLICT' && /uncommitted changes/i.test(apiErr.message)) {
-        if (
-          confirm(
-            tr(
-              '该工作树中仍有未提交的改动，确认强制删除并丢弃未提交内容吗？',
-              'This worktree still has uncommitted changes. Force remove and discard them?',
-            ),
-          )
-        ) {
-          void runRemove(true);
-        }
-      }
+    const removedRes = await action.run('remove', () =>
+      deleteWorktree(
+        {
+          project_id: projectId,
+          workspace_id: workspaceId,
+          delete_branch: isManagedBranch && deleteBranch,
+        },
+        tr('删除工作树', 'Remove worktree'),
+      ),
+    );
+    if (removedRes) {
+      toast(tr('工作树已删除', 'Worktree removed'), 'ok');
+      onRemoved?.();
+      onChanged?.();
+      onClose();
     }
   };
 
@@ -470,7 +448,7 @@ export function WorktreeDialog({
               icon="trash"
               busy={action.busy === 'remove'}
               disabled={!!action.busy && action.busy !== 'remove'}
-              onClick={() => void runRemove(false)}
+              onClick={() => void runRemove()}
             >
               {tr('删除工作树', 'Remove worktree')}
             </Button>
@@ -821,14 +799,6 @@ export function WorktreeDialog({
                   {tr(`领先主分支 ${aheadCommits} 个提交`, `${aheadCommits} commit(s) ahead`)}
                 </Pill>
               </div>
-              {primaryDirty ? (
-                <Notice tone="wait" title={tr('主目录存在未提交的已跟踪改动', 'Primary has uncommitted tracked changes')}>
-                  {tr(
-                    'Git 合并要求主目录的已跟踪文件保持干净，请先在主目录提交或暂存改动后再执行合并（或改用「带回主目录」直接复制文件）。',
-                    'Git merge requires a clean primary working tree. Commit or stash primary edits first, or use "Apply to primary".',
-                  )}
-                </Notice>
-              ) : null}
               {mergeResult ? (
                 <Notice tone="accepted" title={tr('分支已合并回主分支', 'Branch merged into primary')}>
                   {tr('最新提交 ', 'New HEAD ')}
@@ -872,7 +842,7 @@ export function WorktreeDialog({
                 </label>
                 <Button
                   variant="primary"
-                  disabled={!branchRef || aheadCommits === 0 || primaryDirty || !!action.busy}
+                  disabled={!branchRef || aheadCommits === 0 || !!action.busy}
                   busy={action.busy === 'merge'}
                   onClick={() => void runMerge()}
                 >
