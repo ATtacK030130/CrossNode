@@ -1339,13 +1339,17 @@ body {
 
 /* ---------- quiet inner scrollbars ---------- */
 .chat-list-body,
-.md-table,
-.md-math-block,
-.md-pre pre,
 .menu-pop,
 .dashboard-popover {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+}
+
+.md-table,
+.md-math-block,
+.md-pre pre {
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
 }
 
 .chat-input {

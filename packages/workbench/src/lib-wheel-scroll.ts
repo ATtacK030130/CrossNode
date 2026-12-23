@@ -15,6 +15,7 @@ export const TRAP_VERTICAL_RANGE_MAX_PX = 16;
 export const WHEEL_SCROLL_BEHAVIOR = 'instant' as const;
 
 export interface WheelNodeMetrics {
+  overflowX?: string;
   overflowY: string;
   /** Computed `overscroll-behavior-y`; `contain`/`none` stops chaining into outer scrollers. */
   overscrollBehaviorY?: string;
@@ -53,10 +54,18 @@ export function isForwardableWheelGesture(gesture: WheelGesture): boolean {
 export function classifyWheelNode(
   node: Pick<
     WheelNodeMetrics,
-    'overflowY' | 'scrollHeight' | 'clientHeight' | 'scrollWidth' | 'clientWidth'
+    'overflowX' | 'overflowY' | 'scrollHeight' | 'clientHeight' | 'scrollWidth' | 'clientWidth'
   >,
 ): WheelNodeRole {
-  if (node.overflowY !== 'auto' && node.overflowY !== 'scroll') return 'other';
+  const scrollableX = node.overflowX === 'auto' || node.overflowX === 'scroll';
+  if (node.overflowY !== 'auto' && node.overflowY !== 'scroll') {
+    // A horizontal-only scroll container (overflow-x:auto with overflow-y:hidden/clip,
+    // such as .md-table, .md-pre pre, .ext-matrix-scroll, or .um-scroll) still latches
+    // vertical trackpad wheel gestures in WebKit (macOS WKWebView) unless forwarded.
+    return scrollableX && (node.overflowY === 'hidden' || node.overflowY === 'clip')
+      ? 'trap'
+      : 'other';
+  }
   const verticalRange = Math.max(0, node.scrollHeight - node.clientHeight);
   const horizontalRange = Math.max(0, node.scrollWidth - node.clientWidth);
   if (verticalRange <= 1) return 'trap';

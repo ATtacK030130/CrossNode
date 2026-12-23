@@ -616,6 +616,7 @@ export function App() {
       const chain: WheelNodeMetrics[] = nodes.map((element) => {
         const style = getComputedStyle(element);
         return {
+          overflowX: style.overflowX,
           overflowY: style.overflowY,
           overscrollBehaviorY: style.overscrollBehaviorY,
           scrollHeight: element.scrollHeight,
