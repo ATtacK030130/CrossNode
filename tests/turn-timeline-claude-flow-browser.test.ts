@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { build } from 'esbuild';
 import { testBrowser } from './helpers/browser.ts';
 
-test('turn timeline follows Claude CLI flow: thinking stays one line, operations stay folded and open only on demand', { timeout: 45000 }, async t => {
+test('a running Claude turn has one live row that names the work and settles where it stands', { timeout: 45000 }, async t => {
   const browser = await testBrowser(t);
   if (!browser) return;
   const source = path.resolve('packages/workbench/src').replaceAll('\\', '/');
@@ -159,25 +159,32 @@ test('turn timeline follows Claude CLI flow: thinking stays one line, operations
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
 
-  // Stage 1: Active thinking stays a single line (its first line), so folding it later never moves
-  // the conversation; the full thought opens only on demand.
-  await page.evaluate(() => (window as any).setStage('thinking'));
-  await page.locator('.timeline-thinking[data-active="1"][data-open="0"]').waitFor();
-  assert.equal(await page.locator('.timeline-thinking-body').count(), 0, 'active thinking does not auto-expand');
-  assert.match(await page.locator('.timeline-thinking-preview').innerText(), /scan the backend module structure/);
+  const live = page.locator('.turn-steps[data-live="1"]');
+  const words = live.locator('.live-text:not(.live-ghost)');
 
-  // Stage 2: Narrative + running command arrives -> thinking folds to 1 line; the live group stays
-  // folded, its heading naming the running action, and details open only on demand.
+  // Stage 1: while Claude only thinks, the turn is one row: its mark, a verb and the elapsed time.
+  await page.evaluate(() => (window as any).setStage('thinking'));
+  await live.locator('.claude-mark').waitFor();
+  assert.equal(await live.count(), 1);
+  assert.match((await words.textContent())!, /^\w\S*\.{3}$/);
+  assert.deepEqual(await words.locator('.live-dots > i').evaluateAll(dots => dots.map(dot => [getComputedStyle(dot).animationName, getComputedStyle(dot).animationDelay])),
+    [['live-dot-hop', '0s'], ['live-dot-hop', '0.14s'], ['live-dot-hop', '0.28s']], 'the dots hop one after the other');
+  assert.match(await live.locator('.live-meta').innerText(), /^\d+s/);
+  assert.equal(await page.locator('.timeline-thinking, .status-dot').count(), 0, 'the thought itself waits until it is over');
+
+  // Stage 2: narrative + running command arrives -> the thought becomes a settled line above the text;
+  // the one live row, now below the text, names the command, and details open only on demand.
   await page.evaluate(() => (window as any).setStage('running-cmd'));
-  await page.locator('.turn-steps[data-live="1"][data-open="0"] .steps-heading > .status-dot[data-state="running"]').waitFor();
-  assert.equal(await page.locator('.timeline-thinking .status-dot').count(), 0, 'a settled thought carries no dot');
+  await words.getByText('python scripts/extract_docs.py --all').waitFor();
+  assert.match(await words.innerText(), /^Running/);
+  assert.equal(await live.count(), 1);
+  assert.equal(await page.locator('.turn-timeline > .turn-steps').last().getAttribute('data-live'), '1', 'the live row closes the turn');
+  assert.match(await page.locator('.timeline-thinking-preview').innerText(), /scan the backend module structure/);
   assert.equal(await page.locator('.timeline-thinking').getAttribute('data-open'), '0', 'settled thinking folds once work moves on');
   assert.equal(await page.locator('.timeline-thinking-body').count(), 0);
   assert.equal(await page.locator('.turn-steps .steps-body, .turn-steps .step-detail').count(), 0, 'live operations stay folded');
   await page.locator('.turn-steps .steps-head').click();
-  assert.match(await page.locator('.turn-steps[data-live="1"] .steps-head').innerText(), /Running 1 command/);
-  assert.equal(await page.locator('.turn-steps .step :is(.status-dot, .step-dot)').count(), 0,
-    'rows carry no dot of their own; only the block heading breathes');
+  assert.match(await words.innerText(), /^Running\s+python/, 'opening the list does not change the words');
   assert.equal(await page.locator('.step-detail').count(), 0, 'opening the group does not open its rows');
   await page.locator('.step[data-status="running"] .step-line').click();
   assert.match(await page.locator('.step[data-status="running"] .step-detail .step-code').innerText(), /python scripts\/extract_docs\.py --all/);
@@ -187,7 +194,10 @@ test('turn timeline follows Claude CLI flow: thinking stays one line, operations
   // Stage 3: Command finishes while search + write start running -> everything stays folded;
   // opened on demand, the running search shows its query (NOT "No matches").
   await page.evaluate(() => (window as any).setStage('running-search-and-write'));
-  assert.equal(await page.locator('.turn-steps').getAttribute('data-open'), '0');
+  await words.getByText('DIRECTORY_STATS.md').waitFor();
+  assert.match(await words.innerText(), /^Writing/);
+  assert.equal(await live.getAttribute('data-open'), '0');
+  await live.evaluate(node => { (window as any).liveRow = node; });
   await page.locator('.turn-steps .steps-head').click();
   await page.locator('.step[data-kind="change"][data-status="running"]').waitFor();
   assert.equal(await page.locator('.step-detail').count(), 0, 'running steps never auto-expand');
@@ -203,16 +213,19 @@ test('turn timeline follows Claude CLI flow: thinking stays one line, operations
   // thinking stays collapsed to 1 line (and still expands on click), final answer renders cleanly.
   await page.evaluate(() => (window as any).setStage('beat-two-and-done'));
   await page.locator('.timeline-message[data-final="1"]').waitFor();
-  assert.equal(await page.locator('.turn-steps').getAttribute('data-open'), '0');
+  const settled = page.locator('.turn-steps:has(.steps-head)');
+  assert.equal(await live.count(), 0);
+  assert.equal(await settled.evaluate(node => node === (window as any).liveRow), true, 'the live row settles as the same element');
+  assert.equal(await settled.getAttribute('data-open'), '0');
   assert.equal(await page.locator('.turn-steps .steps-body').count(), 0, 'finished step group stays folded');
-  assert.match(await page.locator('.turn-steps .steps-head').innerText(), /Ran 1 command, changed 1 file, searched once/);
-  assert.equal(await page.locator('.turn-steps .status-dot').count(), 0, 'finished work carries no dot');
+  assert.match(await page.locator('.turn-steps .steps-head').innerText(), /Wrote DIRECTORY_STATS\.md, ran 1 command, searched once/);
+  await page.locator('.live-icon').waitFor({ state: 'detached' });
 
   // Clicking collapsed thinking or collapsed step group still opens full detail on demand.
   await page.locator('.timeline-thinking-toggle').click();
   assert.equal(await page.locator('.timeline-thinking').getAttribute('data-open'), '1');
   await page.locator('.turn-steps .steps-head').click();
-  assert.equal(await page.locator('.turn-steps').getAttribute('data-open'), '1');
+  assert.equal(await settled.getAttribute('data-open'), '1');
   assert.equal(await page.locator('.turn-steps .step').count(), 3);
 
   assert.deepEqual(errors, []);

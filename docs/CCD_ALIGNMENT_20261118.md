@@ -64,6 +64,8 @@
 
 ## 5. 操作组标题：运行中显示当前操作
 
+> 会话已改为第 8 节的运行行（所有 Agent）；本节只适用于仍使用 `StepGroup` 的地方，如 Swarm 成员抽屉。
+
 **问题**：回复运行时，操作组标题显示的就是汇总，如“运行 1 条命令，1 个其他操作，1项失败”。CCD 运行中只显示当前正在执行的操作，汇总等完成后才出现。
 
 **改动**
@@ -130,7 +132,7 @@
   - 读取失败时退回成文件芯片。
   - 网络图片仍显示为卡片：工作台 CSP 是 `img-src 'self' data: blob:`，放开它会让远程服务器知道回复被打开过。
 - Files 面板里的图片可点击放大；Markdown 预览中的相对路径图片按文档所在目录解析。
-- 不带目录的文件名：行内代码里只有文件名、没有目录（如 `ui-file-refs.tsx`、`main.rs:40`）时也会识别。条件是扩展名属于已知文件类型（`bareFileRefFromCode`），并且新增的只读接口 `files.locate` 能在项目里找到同名文件。找到后才显示芯片，同名有多个时取目录层级最浅的那个；找不到时保持普通代码（所以 `Node.js` 不会变成芯片）。`files.locate` 在后端保留 30 秒的文件名索引，最多 5 万个文件，跳过以 `.` 开头的目录和 node_modules、dist、build、target、out、coverage、vendor 等生成目录，匹配结果同样经过 `Files` 的敏感路径策略。
+- 不带目录的文件名：行内代码里只有文件名、没有目录（如 `ui-file-refs.tsx`、`main.rs:40`）时也会识别。条件是扩展名属于已知文件类型（`bareFileRefFromCode`），并且新增的只读接口 `files.locate` 能在项目里找到同名文件。找到后才显示芯片，同名有多个时取目录层级最浅的那个；找不到时保持普通代码（所以 `Node.js` 不会变成芯片）。没加反引号、直接写在正文或列表里的文件名（如“- 封面-16x9.jpg”）按同样的条件识别（`splitProseFileNames`），找不到时保持普通文字；链接文字里不识别。`files.locate` 在后端保留 30 秒的文件名索引，最多 5 万个文件，跳过以 `.` 开头的目录和 node_modules、dist、build、target、out、coverage、vendor 等生成目录，匹配结果同样经过 `Files` 的敏感路径策略。
 
 **文件**：`packages/coordinator/src/file-preview-read.ts`（`locateProjectFile`）、`contracts.ts`、`backend.ts`、`frontend-preview.ts`、`packages/client/src/types.ts`；`packages/workbench/src/ui-file-icons.tsx`、`ui-reply-image.tsx`（均为新增）、`lib-file-refs.ts`、`ui-file-refs.tsx`、`ui-file-viewer.tsx`、`ui-markdown.tsx`、`ui-task-browser.tsx`、`ui-step-image-viewer.tsx`、`ui-icons.tsx`、`styles-file-viewer.css`、`styles-chat.css`、`styles-redesign.css`；`tests/reply-file-refs.test.ts`
 
@@ -150,6 +152,36 @@
 - 修复：快照属于正在进行的流时，写入这条流；那条只含不可见内容的旧条目被合并后移除，它的记录 UUID 转到流上，撤回仍然有效。同一条消息里有两个文字块时，两段各保留一份（修复前第一段会被第二段覆盖）。Claude 等非 Codex 的显示缓存版本从 7 升到 9，已有会话在下次读取时会从原始事件重建，历史里的重复也会消失。
 
 **文件**：`packages/coordinator/src/assistant-output.ts`、`assistant-output-store.ts`；`tests/assistant-output.test.ts`（新增 2 项）及 4 个断言缓存版本的测试
+
+## 7. 会话消息排版（2026-12-22）
+
+- **一条左边线、一种字号**：过程说明和最终回答同为 15px / 1.65，去掉过程说明前的圆点和操作行的缩进；思考和操作行为 14px，只用较浅的墨色区分。各段间距统一由 `.turn-timeline` 的间隙决定，正文首尾不再自带外边距。
+- **标题**：一、二级为正文加 2px，三至六级与正文同字号，只靠字重区分。
+- **用户气泡**：最宽 85%，圆角 12px，底色按墨色 7% 与纸色混合。时间、复制、编辑、回退在气泡下方一行（24px），悬停或聚焦时出现（2026-12-23 从气泡左侧移回下方，所有 Agent 一致）。
+- **回复操作**：历史轮次的操作放进与下一条消息之间的空隙（该轮自己的下内边距），不占高度；有变更卡时位于卡片下方。最后一轮保持常显。
+- **运行圆点**：放在正文左侧的页边，出现和消失都不推动文字（会话中已由第 8 节的运行行取代）。
+- **字体**：回复正文默认改为无衬线，已明确保存过衬线体的用户不受影响。默认值由 Host 返回，更新 Host 并重启后生效。
+- **顺带修复**：会话标题少 6px 被提前截断；150% 缩放时顶部和底部边缘漏出一行文字；表格横线右侧短 12px；只有 1 个文件时变更卡底部的重复统计。
+- **未改**：头像条、右键菜单、轮次导航、输入框。
+
+**文件**：`styles-redesign.css`、`styles-conversation-motion.css`、`styles-conversation-edit.css`、`styles-step-detail.css`、`styles-chat.css`、`styles-theme.css` 等；`ui-conversation.tsx`、`ui-turn-timeline.tsx`、`ui-changes-card.tsx`、`lib-typography.ts`；`packages/coordinator/src/preferences.ts`
+
+## 8. 运行行（2026-12-23，所有 Agent）
+
+**问题**：运行中的操作标题和底部状态行是两行，图标与文字不对齐，说的又是同一件事。
+
+**改动**
+- **一行**：每轮只有一行运行状态，固定在最下面：图标 + 正在执行的操作 + 用时 · token。图标和文字取自同一个步骤，优先取正在运行的那一步。空间不够时只截断操作文字。
+- **就地收尾**：正文开始输出时，这一行在原位变成汇总，新的运行行出现在正文下面。
+- **汇总**：先写改动的文件名，再写命令和搜索次数，并显示增删行数。改过的文件不再重复列为“读取”。
+- **展开列表**：细线分隔的卡片，不带图标和竖线。
+- **图标**：各 Agent 沿用自己的图标，没有专属图标的（如 ZCode）显示圆点；形态随当前操作变化，每种至少停留 0.6 秒。等待审批时文字不闪光；系统开启“减少动态效果”时图标静止。
+- **Claude 专属**：思考、读取、搜索网页、编辑、写文档、运行命令、等待审批各有一种形态的图标动画，只用于 Claude。图形为自行绘制，没有使用 Anthropic 的素材。
+- **Antigravity 专属**：沿用原来的像素水晶，思考、回复、读取、搜索网页、编辑、写文档、运行命令、等待审批各有一种形态。水晶的像素不重画，各形态由它的碎片移动或分开得到；新增部件用同一套色阶、像素大小和棱面。
+- **文字**：状态词（动词、思考和等待文字）用各 Agent 的品牌色（`--live-tone`；Codex 和没有专属配色的 Agent 为灰色），操作对象用正文色，“用时 · token”为灰色；思考时仍用各自的动词。Claude 和 Antigravity 动词后的三个点依次跳动，其他 Agent 为静止的“…”。
+- **未改**：Swarm 成员抽屉、执行记录里的操作列表。
+
+**文件**：共用部分 `lib-live-row.ts`、`ui-live-row.tsx`、`ui-turn-work.tsx`、`styles-live-row.css`、`ui-thinking.tsx`；Claude 图标 `lib-claude-mark.ts`、`ui-claude-mark.tsx`；Antigravity 图标 `lib-antigravity-crystal.ts`、`ui-antigravity-crystal.tsx`（与 Claude 图标共用 `lib-motion.ts`）；其他 Agent 图标 `ui-provider-spinner.tsx` 及其样式（只保留图标）；修改 `ui-turn-timeline.tsx`、`ui-steps.tsx`（仅导出）、`lib-steps.ts`、`lib-step-presentation.ts`、`ui-conversation.tsx`、`ui-assistant-output.tsx`、`styles-conversation-edit.css`；测试 `tests/live-row.test.ts`、`tests/turn-timeline-claude-flow-browser.test.ts`、`tests/pi-live-ui-browser.test.ts`
 
 ---
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { claudeInlineToolImage, imageToolPreviews, stepImageIdentity } from '../packages/workbench/src/lib-media-tools.ts';
 import { buildSteps } from '../packages/workbench/src/lib-steps.ts';
+import { announcesMotion } from '../packages/workbench/src/lib-step-image-motion.ts';
 import { buildClaudeUserToolReceipt, isClaudeNativeImageReadTool } from '../packages/agent-host/src/claude-runtime.ts';
 import { sanitizeToolEvent } from '../packages/mcp-bridge/src/content.ts';
 
@@ -14,6 +15,19 @@ test('image references preserve order and crop without embedding image data', ()
   }
   assert.deepEqual(imageToolPreviews('Read', { file_path: 'D:\\project\\a.PNG' }), [{path:'D:\\project\\a.PNG'}]);
   assert.deepEqual(imageToolPreviews('view_image', { path: 'review.webp' }), [{path:'review.webp'}]);
+  assert.deepEqual(imageToolPreviews('Read', { file_path: 'loading.gif' }), [{path:'loading.gif'}]);
+});
+
+test('animation is read from the file header, not from the extension', () => {
+  const webp = (chunk: string, flags: number) => Buffer.concat([
+    Buffer.from('RIFF\0\0\0\0WEBP' + chunk, 'latin1'), Buffer.from([10, 0, 0, 0, flags, 0, 0, 0]),
+  ]);
+  assert.equal(announcesMotion(webp('VP8X', 0x12)), true);
+  assert.equal(announcesMotion(webp('VP8X', 0x10)), false);
+  assert.equal(announcesMotion(webp('VP8 ', 0x02)), false);
+  assert.equal(announcesMotion(Buffer.from('GIF89a')), true);
+  assert.equal(announcesMotion(Buffer.from([0x89, 0x50, 0x4e, 0x47])), false);
+  assert.equal(announcesMotion(new Uint8Array()), false);
 });
 
 test('only explicit image tool input becomes a preview reference', () => {
@@ -186,6 +200,7 @@ test('Claude native Read preserves inline images across parallel calls and >1 Mi
 
   assert.equal(isClaudeNativeImageReadTool('Read', { file_path: '/tmp/shot-a.png' }), true);
   assert.equal(isClaudeNativeImageReadTool('view_image', { path: 'review/shot-b.jpg' }), true);
+  assert.equal(isClaudeNativeImageReadTool('Read', { file_path: 'loading.gif' }), true);
   assert.equal(isClaudeNativeImageReadTool('mcp__crossnode__images_read', { paths: ['a.png'] }), false);
   assert.equal(isClaudeNativeImageReadTool('Read', { file_path: 'notes.md' }), false);
 

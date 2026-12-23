@@ -1,31 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useLocale } from './lib-i18n.ts';
-import { formatClaudeDuration, formatClaudeTokens } from './lib-claude-spinner.ts';
-import {
-  CODEX_SPINNER_VERBS,
-  DSH_SPINNER_VERBS,
-  GROK_SPINNER_VERBS,
-  MINIMAX_SPINNER_VERBS,
-  resolveProviderSpinnerText,
-  spinnerShape,
-  type ProviderTurnTokens,
-  type SpinnerShape,
-} from './lib-provider-spinner.ts';
-import type { SpinnerActivityLike } from './lib-agent-activity.ts';
-import { useAnimatedTokens, useReducedMotion } from './ui-claude-spinner.tsx';
+import { useEffect, useId, useRef, type CSSProperties } from 'react';
+import type { PiSpinnerShape, SpinnerShape } from './lib-provider-spinner.ts';
 import { DS_FISH } from './member-card-deepseek-marks.ts';
 import './styles-provider-spinner.css';
 
-type SpinnerProps = {
-  seed: string;
-  startedAt?: string | null;
-  tokens?: ProviderTurnTokens;
-  activity?: SpinnerActivityLike | null;
-  hideElapsed?: boolean;
-};
-
 /** Codex: one breathing ink dot whose three parts open into the shape of the work. */
-function InkPoint({ shape }: { shape: SpinnerShape }) {
+export function InkPoint({ shape }: { shape: SpinnerShape }) {
   return (
     <span className="pv-point" data-shape={shape} aria-hidden="true">
       <i />
@@ -125,7 +104,7 @@ function drawWhale(canvas: HTMLCanvasElement, tones: Rgb[], shape: SpinnerShape,
 }
 
 /** DeepSeek: the Harness home page's dotted whale, with light travelling through it. */
-function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+export function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const shapeRef = useRef(shape);
   shapeRef.current = shape;
@@ -157,30 +136,6 @@ function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape; reducedM
   return <canvas ref={ref} className="pv-whale" data-shape={shape} aria-hidden="true" />;
 }
 
-function useElapsedSeconds(startedAt?: string | null): number {
-  const [mountTime] = useState(() => Date.now());
-  const startMs = useMemo(() => {
-    const parsed = startedAt ? Date.parse(startedAt) : Number.NaN;
-    return Number.isFinite(parsed) ? parsed : mountTime;
-  }, [startedAt, mountTime]);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [startMs]);
-  return Math.max(0, Math.floor((now - startMs) / 1000));
-}
-
-/** Output tokens once there are any, otherwise what went in. */
-function useTokenReadout(tokens: ProviderTurnTokens | undefined, seed: string, reducedMotion: boolean) {
-  const output = tokens?.outputTokens ?? 0;
-  const input = tokens?.inputTokens ?? 0;
-  const arrow = output > 0 ? '↓' : input > 0 ? '↑' : null;
-  const { displayed } = useAnimatedTokens(output > 0 ? output : input, `${seed}:${arrow ?? 'none'}`, reducedMotion);
-  return arrow ? `${arrow} ${formatClaudeTokens(displayed)}` : null;
-}
-
 const MINIMAX_WAVE_BARS: ReadonlyArray<{ x: number; y: number; h: number }> = [
   { x: 1.6, y: 7.0, h: 6.0 },
   { x: 5.0, y: 4.0, h: 12.0 },
@@ -193,7 +148,7 @@ const MINIMAX_WAVE_BARS: ReadonlyArray<{ x: number; y: number; h: number }> = [
 
 /** MiniMax: a 7-bar coral-magenta-to-orange waveform emblem echoing the official M wave,
  *  animated distinctly across think / read / run / edit / reply phases. */
-function MinimaxWaveGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+export function MinimaxWaveGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
   const gradId = `pv-mm-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <svg
@@ -231,7 +186,7 @@ function MinimaxWaveGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reduc
 
 /** Grok: the slash through an event horizon. The slash and ring stay put; only a short arc of light travels
  *  the ring (stroke-dashoffset, never a transform), its pace and length set by the phase. */
-function GrokOrbitGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+export function GrokOrbitGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
   return (
     <svg
       className="pv-grok-orbit"
@@ -251,78 +206,59 @@ function GrokOrbitGlyph({ shape, reducedMotion }: { shape: SpinnerShape; reduced
   );
 }
 
-function SpinnerLine({ provider, glyph, text, meta }: { provider: 'codex' | 'dsh' | 'minimax' | 'grok'; glyph: ReactNode; text: string; meta: string | null }) {
-  return (
-    <div className="pv-spinner" data-provider={provider} role="status" aria-live="polite">
-      {glyph}
-      {/* Keyed by its text, so a new status rises into place. */}
-      <span key={text} className="pv-label">{text}…</span>
-      {meta ? <span className="pv-meta">{meta}</span> : null}
-    </div>
-  );
-}
+type Cell = readonly [x: number, y: number];
+/** The ten cells of the Pi mark on its 4x4 grid: four coral, four blue, two gold. Every pose lists them in this order. */
+const PI_HOME: readonly Cell[] = [[0, 0], [1, 0], [2, 0], [2, 1], [0, 1], [0, 2], [1, 2], [0, 3], [3, 2], [3, 3]];
+const PI_POSES: Record<PiSpinnerShape, readonly Cell[]> = {
+  think: PI_HOME,
+  // Three lines of text, the last one short.
+  read: [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1.6], [1, 1.6], [2, 1.6], [3, 1.6], [0, 3], [1, 3]],
+  // >_
+  run: [[0, 0], [1, 0], [1, 1], [2, 1], [1, 2], [2, 2], [0, 3], [1, 3], [3, 3], [3, 3]],
+  // A finished line, a line being typed, and the caret after it.
+  edit: [[0, 0], [1, 0], [2, 0], [3, 0], [0, 2], [1, 2], [2, 2], [2, 2], [3, 2], [3, 3]],
+  // Three level meters, filled from the bottom.
+  reply: [[0, 3], [0, 2], [0, 1], [0, 0], [1.6, 3], [1.6, 2], [1.6, 1], [1.6, 0], [3, 3], [3, 2]],
+  pack: PI_HOME,
+  retry: PI_HOME,
+};
+/** The mark pressed flat into the two and a half bottom rows. */
+const PI_PACKED: readonly Cell[] = [[0, 1], [1, 1], [2, 2], [3, 2], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [3, 3]];
+const PI_TURNS = [0, 1, 2, 3].map((turns) =>
+  PI_HOME.map((cell) => {
+    let [x, y] = cell;
+    for (let i = 0; i < turns; i++) [x, y] = [3 - y, x];
+    return [x, y] as const;
+  }),
+);
+const piTone = (index: number) => (index < 4 ? 0 : index < 8 ? 1 : 2);
 
-export function CodexLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
-  useLocale();
-  const reducedMotion = useReducedMotion();
-  const elapsed = useElapsedSeconds(startedAt);
-  const readout = useTokenReadout(tokens, seed, reducedMotion);
-  const meta = [hideElapsed ? null : formatClaudeDuration(elapsed), readout].filter(Boolean).join(' · ');
+/** Pi: the ten cells of its three-colour mark, rebuilt into the shape of the work. The cells move by their
+ *  x/y geometry on a whole-pixel grid (never a transform), so they stay sharp. */
+export function PiBlocksGlyph({ shape, reducedMotion }: { shape: PiSpinnerShape; reducedMotion: boolean }) {
   return (
-    <SpinnerLine
-      provider="codex"
-      glyph={<InkPoint shape={spinnerShape(activity)} />}
-      text={resolveProviderSpinnerText(CODEX_SPINNER_VERBS, seed, activity)}
-      meta={meta || null}
-    />
-  );
-}
-
-export function DshLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
-  useLocale();
-  const reducedMotion = useReducedMotion();
-  const elapsed = useElapsedSeconds(startedAt);
-  const readout = useTokenReadout(tokens, seed, reducedMotion);
-  const spent = readout ? `${readout} tokens` : null;
-  const meta = hideElapsed ? spent : `(${[formatClaudeDuration(elapsed), spent].filter(Boolean).join(' · ')})`;
-  return (
-    <SpinnerLine
-      provider="dsh"
-      glyph={<HalftoneWhale shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
-      text={resolveProviderSpinnerText(DSH_SPINNER_VERBS, seed, activity)}
-      meta={meta}
-    />
-  );
-}
-
-export function GrokLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
-  useLocale();
-  const reducedMotion = useReducedMotion();
-  const elapsed = useElapsedSeconds(startedAt);
-  const readout = useTokenReadout(tokens, seed, reducedMotion);
-  const meta = [hideElapsed ? null : formatClaudeDuration(elapsed), readout].filter(Boolean).join(' · ');
-  return (
-    <SpinnerLine
-      provider="grok"
-      glyph={<GrokOrbitGlyph shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
-      text={resolveProviderSpinnerText(GROK_SPINNER_VERBS, seed, activity)}
-      meta={meta || null}
-    />
-  );
-}
-
-export function MinimaxLiveSpinner({ seed, startedAt, tokens, activity, hideElapsed = false }: SpinnerProps) {
-  useLocale();
-  const reducedMotion = useReducedMotion();
-  const elapsed = useElapsedSeconds(startedAt);
-  const readout = useTokenReadout(tokens, seed, reducedMotion);
-  const meta = [hideElapsed ? null : formatClaudeDuration(elapsed), readout].filter(Boolean).join(' · ');
-  return (
-    <SpinnerLine
-      provider="minimax"
-      glyph={<MinimaxWaveGlyph shape={spinnerShape(activity)} reducedMotion={reducedMotion} />}
-      text={resolveProviderSpinnerText(MINIMAX_SPINNER_VERBS, seed, activity)}
-      meta={meta || null}
-    />
+    <svg
+      className="pv-pi-blocks"
+      data-shape={shape}
+      data-reduced={reducedMotion ? '1' : undefined}
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {PI_POSES[shape].map(([x, y], index) => {
+        const style: Record<string, string | number> = { '--i': index, '--tone': piTone(index), '--x0': `${x * 5}px`, '--y0': `${y * 5}px` };
+        const later = shape === 'think' ? PI_TURNS.slice(1) : shape === 'pack' ? [PI_PACKED] : [];
+        later.forEach((pose, at) => {
+          style[`--x${at + 1}`] = `${pose[index]![0] * 5}px`;
+          style[`--y${at + 1}`] = `${pose[index]![1] * 5}px`;
+        });
+        return (
+          <rect key={index} className="pv-pi-cell" data-tone={piTone(index)} data-level={shape === 'reply' ? index % 4 : undefined}
+            width="5" height="5" style={style as CSSProperties} />
+        );
+      })}
+    </svg>
   );
 }

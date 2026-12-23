@@ -1,5 +1,6 @@
 import { subagentTerminal } from '../../contracts/src/native-subagents-terminal.ts';
 import type { NativeSubagentRecord } from '../../contracts/src/native-subagents.ts';
+import type { AssistantOutput, AssistantOutputMessage } from '../../contracts/src/assistant-output.ts';
 
 export type SubagentFilter = 'all' | 'running' | 'attention' | 'ended';
 export const subagentNeedsAttention = (item: NativeSubagentRecord) =>
@@ -146,6 +147,88 @@ export function subagentStepEvents<T extends {sequence: number; kind: string; pa
       ? {method:'session.event', params:{event:child}} : nested ?? native;
     return {...event, payload: {native: normalized}};
   });
+}
+
+type Fields = Record<string, unknown>;
+const fields = (value: unknown): Fields | null => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Fields : null;
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+const textBlocks = (content: unknown): string[] => typeof content === 'string' ? [content]
+  : Array.isArray(content) ? content.flatMap(block => fields(block)?.type === 'text' ? [text(fields(block)!.text)] : []) : [];
+const squash = (value: string) => value.replace(/\s+/g, '');
+
+/**
+ * What the subagent said, in the shape the chat timeline renders. Takes events unwrapped by
+ * `subagentStepEvents`. Runtimes that report no text of their own (Antigravity) leave only the
+ * recorded output, which then stands as the last message.
+ */
+export function subagentTranscript(events: readonly {sequence: number; payload: unknown}[],
+  record: {output: string; finished: boolean}): AssistantOutput {
+  const messages = new Map<string, AssistantOutputMessage>();
+  const put = (id: string, value: string, sequence: number, status: AssistantOutputMessage['status'] = 'complete') => {
+    const known = messages.get(id);
+    if (known) Object.assign(known, {text: value, status});
+    else messages.set(id, {id, text: value, channel: 'progress', status, basis: 'protocol', event_sequence: sequence});
+  };
+  for (const {sequence, payload} of events) {
+    const native = fields(fields(payload)?.native);
+    const params = fields(native?.params);
+    if (native?.type === 'assistant') {
+      textBlocks(fields(native.message)?.content).forEach((value, index) => put(sequence + ':' + index, value, sequence));
+    } else if (native?.method === 'item/agentMessage/delta') {
+      const id = text(params?.itemId) || 'message';
+      put(id, (messages.get(id)?.text ?? '') + text(params?.delta), sequence, record.finished ? 'partial' : 'streaming');
+    } else if (native?.method === 'item/completed') {
+      const item = fields(params?.item);
+      if (item?.type === 'agentMessage') put(text(item.id) || 'message', text(item.text), sequence);
+    } else if (native?.method === 'session.event') {
+      const event = fields(params?.event), data = fields(event?.data);
+      if (event?.type === 'assistant/message')
+        textBlocks(fields(data?.message)?.content ?? data?.content).forEach((value, index) => put(sequence + ':' + index, value, sequence));
+    }
+  }
+  const list = [...messages.values()].filter(message => message.text.trim());
+  const said = squash(list.map(message => message.text).join('')), output = squash(record.output);
+  // The output repeats the last text, or joins all of them; events before the loaded page may be missing here.
+  const repeated = list.length > 0 && (said.includes(output) || output.includes(squash(list.at(-1)!.text)));
+  if (output && !repeated && (record.finished || !list.length))
+    list.push({id: 'output', text: record.output, channel: 'progress', status: record.finished ? 'complete' : 'streaming', basis: 'legacy'});
+  const last = record.finished ? list.at(-1) : undefined;
+  if (last) last.channel = 'answer';
+  return {version: 1, messages: list, final_message_id: last?.id ?? null, status: record.finished ? 'completed' : 'streaming', truncated: false};
+}
+
+/** The model named by the subagent's own replies, for records that never learned it. */
+export function subagentModel(events: readonly {payload: unknown}[]): string | null {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const model = text(fields(fields(fields(events[index]!.payload)?.native)?.message)?.model);
+    if (model && model !== '<synthetic>') return model;
+  }
+  return null;
+}
+
+/**
+ * Names each block of work so it stays the same element while operations join it, while earlier pages
+ * load above it, and when the live row at the end receives its first operation.
+ */
+export function createWorkKeys() {
+  const byStep = new Map<string, string>();
+  let next = 0, waiting: string | null = null;
+  return (segments: readonly {kind: string; steps?: readonly {id: string}[]}[]): (string | undefined)[] => {
+    const used = new Set<string>();
+    return segments.map((segment, index) => {
+      if (!segment.steps) return undefined;
+      if (!segment.steps.length) return waiting ??= 'work:' + next++;
+      let key = segment.steps.map(step => byStep.get(step.id)).find(known => known !== undefined && !used.has(known));
+      if (key === undefined && waiting !== null && index === segments.length - 1) {
+        key = waiting;
+        waiting = null;
+      }
+      key ??= 'work:' + next++;
+      used.add(key);
+      for (const step of segment.steps) byStep.set(step.id, key);
+      return key;
+    });
+  };
 }
 
 export function subagentGroups(records: NativeSubagentRecord[], team: boolean) {

@@ -430,6 +430,35 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   const sqReply = await sqPane.locator('.sq-turn .md').textContent();
   assert.match(sqReply ?? '', /这是独立旁路回复，不计入主上下文。/);
 
+  // Right-click: the side panel's messages have menus like the main log's.
+  const menuLabels = async (target: ReturnType<typeof page.locator>) => {
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    // Scrolling the source closes its menu, so settle the scroll before the click.
+    await target.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await target.click({ button: 'right' });
+    await page.locator('.context-menu').waitFor();
+    const labels = await page.locator('.context-menu-label').allInnerTexts();
+    await page.keyboard.press('Escape');
+    await page.locator('.context-menu').waitFor({ state: 'detached' });
+    return labels;
+  };
+  assert.deepEqual(await menuLabels(sqPane.locator('.sq-turn .md p').first()), ['引用到输入框', '复制回复']);
+  assert.deepEqual(await menuLabels(sqPane.locator('.sq-turn .msg-user-bubble').first()), ['引用到输入框', '复制']);
+  const mainReplyLabels = await menuLabels(page.locator('.chat-turn .md p').first());
+  assert.deepEqual(mainReplyLabels.slice(0, 3), ['引用到输入框', '复制回复', '从这里分支']);
+  assert.deepEqual(await menuLabels(page.locator('.chat-turn .msg-user-bubble').first()),
+    ['引用到输入框', '复制', '编辑并重发', '回退到这里…']);
+  // Beside a message bubble is the log's own empty space.
+  await page.locator('.chat-turn .msg-user').first().click({ button: 'right', position: { x: 4, y: 6 } });
+  assert.deepEqual(await page.locator('.context-menu-label').allInnerTexts(), ['跳到最新', '回到顶部', '复制会话链接', '重新加载']);
+  await page.keyboard.press('Escape');
+  await sqPane.locator('.sq-turn .md p').first().selectText();
+  await sqPane.locator('.sq-turn .md p').first().click({ button: 'right', position: { x: 12, y: 8 } });
+  assert.deepEqual(await page.locator('.context-menu-label').allInnerTexts(), ['引用到输入框', '旁路提问', '复制']);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
   // Verify source_role was captured accurately from TurnTimeline assistant output
   const createdSqRpc = await page.evaluate(() =>
     (window as any).recordedRpcs.find((r: any) => r.method === 'conversations.side_questions.create'),

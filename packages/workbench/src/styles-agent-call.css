@@ -184,12 +184,21 @@
 :root[data-theme='dark'] .call-seg[data-provider='grok'] {
   --seg-tint: #e8e9ec;
 }
+.call-seg[data-provider='pi'] {
+  --seg-tint: #4d9abf;
+}
+:root[data-theme='dark'] .call-seg[data-provider='pi'] {
+  --seg-tint: #7cc0e0;
+}
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .call-seg[data-provider='minimax'] {
     --seg-tint: #ff5c93;
   }
   :root[data-theme='auto'] .call-seg[data-provider='grok'] {
     --seg-tint: #e8e9ec;
+  }
+  :root[data-theme='auto'] .call-seg[data-provider='pi'] {
+    --seg-tint: #7cc0e0;
   }
 }
 /* The segment being written to: a faint wash in the agent's colour. */

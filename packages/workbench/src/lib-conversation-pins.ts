@@ -78,7 +78,9 @@ export function usePinnedConversations(projectId: string, enabled = true): Pinne
   const data = list.error ? undefined : list.data;
   useEffect(() => {
     if (!data) return;
-    const next = new Map(data.map((item) => [item.id, item.pinned_at ?? '']));
+    const next = new Map(
+      data.flatMap((item) => (item.pinned_at ? [[item.id, item.pinned_at] as const] : [])),
+    );
     const current = pinnedByProject.get(projectId);
     if (current && current.size === next.size && [...next].every(([id, at]) => current.get(id) === at)) return;
     pinnedByProject.set(projectId, next);

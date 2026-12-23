@@ -52,41 +52,26 @@ export function worktreeAvailability(summary: GitSummaryData | undefined): {
 }
 
 /**
- * Compact CCD-inspired bottom-bar Worktree control.
- * - For a fresh conversation before its first message: renders a clean
- *   checkbox pill (`Worktree`) that lazily binds a worktree on first send,
- *   plus a discreet expandable popover when checked for optional branch/base config.
- * - For a conversation already bound to a worktree: renders a subtle clickable
- *   branch trigger (with live changed-file count badge or removed indicator).
+ * Worktree choice for a fresh conversation, on the composer's top left corner: a checkbox pill
+ * that binds a worktree on the first send, plus a popover for the optional branch and base once
+ * it is checked. A conversation already bound to a worktree shows WorktreeHeaderChip instead.
  */
 export function WorktreeComposerToggle({
   projectId,
-  boundCheckoutId,
-  workspace,
-  removed,
-  changeCount,
-  canToggle,
   checked,
   disabled,
   unavailableReason,
   options,
   onChangeOptions,
   onToggle,
-  onOpenDialog,
 }: {
   projectId: string;
-  boundCheckoutId: string | null;
-  workspace: WorkspaceSummary | null;
-  removed?: boolean;
-  changeCount?: number;
-  canToggle: boolean;
   checked: boolean;
   disabled?: boolean;
   unavailableReason?: string | null;
   options?: PendingWorktreeOptions;
   onChangeOptions?: (next: PendingWorktreeOptions) => void;
   onToggle: () => void;
-  onOpenDialog: () => void;
 }) {
   useLocale();
   const [popOpen, setPopOpen] = useState(false);
@@ -95,8 +80,8 @@ export function WorktreeComposerToggle({
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!checked || boundCheckoutId || !canToggle) setPopOpen(false);
-  }, [checked, boundCheckoutId, canToggle]);
+    if (!checked) setPopOpen(false);
+  }, [checked]);
 
   useEffect(() => {
     if (!popOpen) return;
@@ -134,43 +119,6 @@ export function WorktreeComposerToggle({
     return () => controller.abort();
   }, [popOpen, branchesLoaded, projectId]);
 
-  if (boundCheckoutId) {
-    if (removed) {
-      return (
-        <button
-          type="button"
-          className="worktree-toggle"
-          data-bound="1"
-          data-removed="1"
-          title={tr('该会话绑定的工作树已被移除', 'The worktree bound to this conversation has been removed')}
-          onClick={onOpenDialog}
-        >
-          <Icon name="branch" size={14} />
-          <span className="worktree-toggle-label">{tr('工作树已移除', 'Worktree removed')}</span>
-        </button>
-      );
-    }
-    const label = shortWorktreeBranch(workspace?.branch_ref, boundCheckoutId);
-    const fullTitle = workspace
-      ? `${workspace.branch_ref ? workspace.branch_ref.replace(/^refs\/heads\//, '') + ' · ' : ''}${workspace.code_root}`
-      : boundCheckoutId;
-    return (
-      <button
-        type="button"
-        className="worktree-toggle"
-        data-bound="1"
-        title={tr(`工作树：${fullTitle}（点击管理改动或清理）`, `Worktree: ${fullTitle} (click to manage changes or remove)`)}
-        onClick={onOpenDialog}
-      >
-        <Icon name="branch" size={14} />
-        <span className="worktree-toggle-label">{label}</span>
-        {typeof changeCount === 'number' && changeCount > 0 ? (
-          <span className="worktree-chip-count">{changeCount}</span>
-        ) : null}
-      </button>
-    );
-  }
-  if (!canToggle) return null;
   const isDisabled = !!disabled || !!unavailableReason;
   const activeChecked = checked && !isDisabled;
   const hasCustomOptions = !!(options?.branchName.trim() || options?.baseRef.trim());
@@ -200,7 +148,7 @@ export function WorktreeComposerToggle({
         <span className="worktree-checkbox" aria-hidden="true">
           {activeChecked ? <Icon name="check" size={10} strokeWidth={2.4} /> : null}
         </span>
-        <span className="worktree-toggle-label">
+        <span>
           {activeChecked && options?.branchName.trim()
             ? options.branchName.trim()
             : tr('工作树', 'Worktree')}
@@ -213,17 +161,10 @@ export function WorktreeComposerToggle({
           data-active={popOpen || hasCustomOptions ? '1' : '0'}
           aria-expanded={popOpen}
           title={tr('自定义工作树分支名或基准分支', 'Customize worktree branch name or base ref')}
+          aria-label={tr('工作树分支设置', 'Worktree branch options')}
           onClick={() => setPopOpen((open) => !open)}
         >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path
-              d="M2.25 3.75 5 6.5l2.75-2.75"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <Icon name="manage" size={14} />
         </button>
       ) : null}
       {popOpen && activeChecked && options && onChangeOptions ? (

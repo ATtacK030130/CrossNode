@@ -1,0 +1,164 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CrystalMotion, type CrystalState } from '../packages/workbench/src/lib-antigravity-crystal.ts';
+import { MarkMotion, type MarkState } from '../packages/workbench/src/lib-claude-mark.ts';
+import { liveLine, runningStep, stepState } from '../packages/workbench/src/lib-live-row.ts';
+import { CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS } from '../packages/workbench/src/lib-provider-spinner.ts';
+import { buildSteps, summarizeSteps, type StepEvent } from '../packages/workbench/src/lib-steps.ts';
+
+type Call = { name: string; input: Record<string, unknown>; done?: boolean };
+
+function claudeSteps(calls: Call[]) {
+  const events = [
+    { sequence: 1, kind: 'native.event', payload: { native: { type: 'assistant', message: { id: 'm1',
+      content: calls.map((call, index) => ({ type: 'tool_use', id: 't' + index, name: call.name, input: call.input })) } } } },
+    { sequence: 2, kind: 'native.event', payload: { native: { type: 'user', message: {
+      content: calls.flatMap((call, index) => (call.done === false ? [] : [{ type: 'tool_result', tool_use_id: 't' + index, content: 'ok' }])) } } } },
+  ] as unknown as StepEvent[];
+  return buildSteps('claude', events, false);
+}
+
+test('the live row takes its words and its shape from the running operation first', () => {
+  const steps = claudeSteps([
+    { name: 'Read', input: { file_path: 'src/app.tsx' } },
+    { name: 'Grep', input: { pattern: 'StepGroup', path: 'tests' }, done: false },
+  ]);
+  const step = runningStep(steps);
+  const line = liveLine({ provider: 'claude', seed: 's', activity: { phase: 'editing' } }, step);
+  assert.deepEqual({ state: line.state, verb: line.verb, target: line.target }, { state: 'read', verb: 'Searching', target: '"StepGroup" in tests' });
+});
+
+test('with nothing running it falls back to the reported phase, or to one stable verb', () => {
+  assert.equal(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'editing' } }).state, 'edit');
+  const idle = liveLine({ provider: 'claude', seed: 's' });
+  assert.equal(idle.state, 'think');
+  assert.match(idle.verb, /^\S+…$/);
+  assert.equal(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'thinking' } }).verb, idle.verb);
+});
+
+test('waiting for the reader outranks the operation that is still open', () => {
+  const [step] = claudeSteps([{ name: 'Bash', input: { command: 'npm test' }, done: false }]);
+  assert.deepEqual(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'waiting_approval' } }, step), { state: 'wait', verb: 'Waiting for your approval' });
+  assert.equal(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'waiting_input' } }, step).verb, 'Waiting for your answer');
+});
+
+test('documents are written, code is edited, commands run and the web is searched', () => {
+  const states = claudeSteps([
+    { name: 'Write', input: { file_path: 'docs/a.md', content: 'x' } },
+    { name: 'Edit', input: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' } },
+    { name: 'Bash', input: { command: 'npm test' } },
+    { name: 'WebSearch', input: { query: 'x' } },
+  ]).map(stepState);
+  assert.deepEqual(states, ['compose', 'edit', 'run', 'search']);
+});
+
+test('the named summary leads with the changed files; the plain one is unchanged', () => {
+  const steps = claudeSteps([
+    { name: 'Read', input: { file_path: 'src/a.ts' } },
+    { name: 'Read', input: { file_path: 'src/c.ts' } },
+    { name: 'Edit', input: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' } },
+    { name: 'Edit', input: { file_path: 'src/b.css', old_string: 'a', new_string: 'b' } },
+    { name: 'Bash', input: { command: 'npm test' } },
+  ]);
+  const named = summarizeSteps(steps, true), plain = summarizeSteps(steps);
+  assert.equal(named.text, 'Edited a.ts and b.css, read c.ts, ran 1 command', 'a file that was then edited is not listed as read');
+  assert.deepEqual(named.stats, { additions: 2, deletions: 2 });
+  assert.equal(plain.text, 'Ran 1 command, read 2 files, changed 2 files');
+  assert.equal(plain.stats, null);
+});
+
+test('three files are counted, and names that repeat keep their folder', () => {
+  const edit = (file_path: string) => ({ name: 'Edit', input: { file_path, old_string: 'a', new_string: 'b' } });
+  assert.equal(summarizeSteps(claudeSteps([edit('a.ts'), edit('b.ts'), edit('c.ts')]), true).text, 'Edited 3 files');
+  assert.equal(summarizeSteps(claudeSteps([edit('x/index.ts'), edit('y/index.ts')]), true).text, 'Edited x/index.ts and y/index.ts');
+});
+
+const native = (sequence: number, value: unknown) => ({ sequence, kind: 'native.event', payload: { native: value } }) as unknown as StepEvent;
+const search = { query: 'StepGroup', path: 'tests' };
+const acpCall = (status: string) => native(1, { method: 'session/update', params: { sessionId: 's', update: {
+  sessionUpdate: 'tool_call', toolCallId: 'a', title: 'mcp__crossnode__files_search', rawInput: search, status } } });
+
+test('every agent names its running operation in the same words', () => {
+  const running: Record<string, StepEvent> = {
+    codex: native(1, { method: 'item/started', params: { threadId: 't', turnId: 'u', item: { id: 'a', type: 'dynamicToolCall', tool: 'crossnode_files_search', arguments: search, status: 'inProgress' } } }),
+    dsh: native(1, { method: 'session.event', params: { event: { type: 'tool/call', data: { callId: 'a', name: 'mcp__crossnode__files_search', arguments: JSON.stringify(search) } } } }),
+    // Some ACP agents report a call as pending until it is done.
+    grok: acpCall('pending'), minimax: acpCall('in_progress'), pi: acpCall('in_progress'), antigravity: acpCall('in_progress'), zcode: acpCall('pending'),
+  };
+  for (const [provider, event] of Object.entries(running)) {
+    const line = liveLine({ provider, seed: 's' }, runningStep(buildSteps(provider, [event], false)));
+    assert.deepEqual([line.state, line.verb, line.target], ['read', 'Searching', '"StepGroup" in tests'], provider);
+  }
+});
+
+test('a pending call stops counting once something has come after it', () => {
+  const later = native(2, { method: 'session/update', params: { sessionId: 's', update: {
+    sessionUpdate: 'tool_call', toolCallId: 'b', title: 'mcp__crossnode__files_list', rawInput: { path: '.' }, status: 'completed' } } });
+  assert.equal(runningStep(buildSteps('grok', [acpCall('pending'), later], false)), undefined);
+});
+
+test('while it only thinks, each agent keeps its own verb; one without any says Thinking', () => {
+  const own: Record<string, readonly string[]> = { codex: CODEX_SPINNER_VERBS, dsh: DSH_SPINNER_VERBS, grok: GROK_SPINNER_VERBS, minimax: MINIMAX_SPINNER_VERBS, pi: PI_SPINNER_VERBS, zcode: ['Thinking'] };
+  for (const [provider, verbs] of Object.entries(own)) {
+    const { state, verb } = liveLine({ provider, seed: 's', activity: { phase: 'thinking' } });
+    assert.equal(state, 'think');
+    assert.ok(verbs.includes(verb.replace(/…$/, '')), `${provider}: ${verb}`);
+  }
+});
+
+test('only the ellipsis of Claude and Antigravity waves, and never behind an operation', () => {
+  const waves = (provider: string) => !!liveLine({ provider, seed: 's' }).wave;
+  assert.deepEqual(['claude', 'antigravity', 'codex', 'dsh', 'grok', 'minimax', 'pi', 'zcode'].filter(waves), ['claude', 'antigravity']);
+  const [step] = claudeSteps([{ name: 'Bash', input: { command: 'npm test' }, done: false }]);
+  assert.equal(liveLine({ provider: 'claude', seed: 's' }, step).wave, undefined);
+});
+
+test('the crystal keeps every shard finite, near its field and whole through every change of state', () => {
+  const states: CrystalState[] = ['think', 'reply', 'read', 'search', 'edit', 'run', 'compose', 'wait'];
+  const motion = new CrystalMotion('think'), count = motion.slots.length;
+  const check = (what: string) => {
+    assert.equal(motion.slots.length, count, what);
+    for (const { cx, cy, a, s, al, cells } of motion.slots) {
+      assert.ok([cx, cy, a, s, al].every(Number.isFinite) && cells.length > 0, what);
+      assert.ok(cells.every((cell) => cell.c.every(Number.isFinite)), what);
+      assert.ok(al < 0.02 || (Math.abs(cx - 15) < 24 && Math.abs(cy - 15) < 24), `${what} leaves the row`);
+    }
+  };
+  for (const from of states) for (const to of states) for (const early of [0.1, 0.9]) {
+    motion.go(from);
+    motion.advance(early);
+    motion.go(to);
+    for (let frame = 0; frame < 60; frame++) {
+      motion.advance(1 / 30);
+      check(`${from} to ${to}`);
+    }
+  }
+  for (const state of states) {
+    motion.hold(state);
+    check(`${state} held`);
+    assert.equal(motion.motes.length, 0);
+  }
+  motion.go('gone');
+  motion.advance(1);
+  assert.ok(motion.slots.every((slot) => slot.al < 0.02), 'it leaves completely');
+});
+
+test('the mark stays finite and inside its row through every change of state', () => {
+  const states: MarkState[] = ['think', 'read', 'search', 'edit', 'run', 'compose', 'wait'];
+  const motion = new MarkMotion('think');
+  for (const from of states) for (const to of states) {
+    motion.go(from);
+    motion.advance(0.3);
+    motion.go(to);
+    for (let frame = 0; frame < 60; frame++) {
+      motion.advance(1 / 60);
+      for (const body of motion.bodies) {
+        assert.ok([body.x, body.y, body.w, body.qx, body.qy].every(Number.isFinite), `${from} to ${to}`);
+        assert.ok(Math.abs(body.x - 10) < 16 && Math.abs(body.y - 10) < 16, `${from} to ${to} leaves the row`);
+      }
+    }
+  }
+  motion.go('gone');
+  motion.advance(1);
+  assert.ok(motion.bodies.every((body) => Math.abs(body.w) < 0.2), 'it folds away completely');
+});

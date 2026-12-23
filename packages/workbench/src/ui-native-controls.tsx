@@ -259,7 +259,7 @@ export function NativePermissionPicker({capabilities, value, workMode, onChange,
         if(event.key==='ArrowDown' || event.key==='ArrowUp'){event.preventDefault();show(event.key==='ArrowUp'?'last':'first');}
         else if(event.key==='Escape' && open){event.preventDefault();event.stopPropagation();close(true);}
       }}>
-      <span className="native-permission-label">{selected?.controls.codex_permissions?.mode==='default'?tr('跟随原生配置','Follow native configuration'):selected?.label ?? tr('选择权限','Select permissions')}{pending?tr(' · 下轮应用',' · Next turn'):''}</span><Icon name="chev" size={12}/>
+      <span className="native-permission-label">{selected?.controls.codex_permissions?.mode==='default'?tr('跟随原生配置','Follow native configuration'):selected?.label ?? tr('选择权限','Select permissions')}{pending?tr(' · 下轮应用',' · Next turn'):''}</span>
     </button>:<div className="native-permission-inline">{content}</div>}
     {compact && open && createPortal(<div ref={panel} className="native-permission-popover" style={position}
       onSubmit={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>{content}</div>,document.body)}

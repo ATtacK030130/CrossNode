@@ -59,12 +59,18 @@ test('new conversation shows initialization then real initial usage without a us
   await overview.getByText('正在建立 Claude 会话并读取初始上下文…',{exact:true}).waitFor();
   assert.equal(await overview.locator('.overview-context-pct').count(),0,'no fabricated 0% while initializing');
   assert.equal(await page.locator('.session-dashboard .dashboard-context-ring').count(),1);
-  // While initializing the bar says so instead of a fabricated 0%.
-  assert.equal(await page.locator('.session-dashboard .dashboard-context-percent').innerText(),'初始化中');
+  // Initializing is not a reading: the bar stays folded to its icons and the tooltip says why.
+  const bar=page.locator('.session-dashboard .dashboard-usage');
+  assert.equal(await bar.getAttribute('data-compact-empty'),'true');
+  assert.equal((await bar.innerText()).trim(),'');
+  assert.match(await bar.locator('.dashboard-compact-context').getAttribute('title')??'',/正在建立 Claude 会话并读取初始上下文/);
   const ready=sample();ready.context_phase='initial';ready.context={used_tokens:12345,window_tokens:1000000,used_percent:1.2345,quality:'estimated',observed_at:'2026-11-11T00:00:01Z',stale:false};
   await page.evaluate(value=>{(window as any).sample=value;},ready);
   await page.waitForFunction(()=>document.querySelector('#overview .overview-context-pct')?.textContent==='1.2%');
   assert.match(await overview.locator('.overview-context-tokens').innerText(),/12\.3K.*1M/);
+  // The first reading unfolds it; a speed nobody has measured yet leaves no dash behind.
+  assert.equal(await bar.getAttribute('data-compact-empty'),null);
+  assert.doesNotMatch(await bar.innerText(),/—/);
   assert.equal(await page.getByText('估算',{exact:true}).count(),0);
   const changed=sample();changed.model='model-b';
   await page.evaluate(value=>{(window as any).sample=value;},changed);

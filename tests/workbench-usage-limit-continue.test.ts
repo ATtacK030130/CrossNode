@@ -198,6 +198,8 @@ test('live overrides: newer reading wins, stale cards never linger', () => {
 test('turn and preference helpers', () => {
   assert.equal(isUsageLimitTurnError({ code: 'CLAUDE_RATE_LIMITED' }), true);
   assert.equal(isUsageLimitTurnError({ code: 'CODEX_USAGE_LIMIT' }), true);
+  for (const code of ['MINIMAX_RATE_LIMITED', 'ZCODE_RATE_LIMITED', 'PI_RATE_LIMITED'])
+    assert.equal(isUsageLimitTurnError({ code }), true, code);
   assert.equal(isUsageLimitTurnError({ code: 'OTHER', usage_limit: { window: 'weekly' } }), true);
   assert.equal(isUsageLimitTurnError({ code: 'AUTH_REQUIRED' }), false);
   assert.equal(isUsageLimitTurnError(null), false);

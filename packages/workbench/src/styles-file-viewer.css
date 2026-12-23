@@ -361,6 +361,8 @@
   text-align: left;
   cursor: pointer;
 }
+.file-pane-crumb[data-menu-open],
+.breadcrumb-tree-row[data-menu-open],
 .breadcrumb-tree-row:hover,
 .breadcrumb-tree-row:focus-visible {
   background: var(--paper-2);

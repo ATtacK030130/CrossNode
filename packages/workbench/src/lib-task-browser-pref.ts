@@ -7,7 +7,8 @@ export type TaskBrowserTool =
   | 'files'
   | 'changes'
   | 'side_questions'
-  | 'swarm';
+  | 'swarm'
+  | 'subagents';
 
 export interface TaskBrowserPreference {
   open: boolean;
@@ -62,6 +63,7 @@ const VALID_TOOLS: ReadonlySet<string> = new Set<TaskBrowserTool>([
   'changes',
   'side_questions',
   'swarm',
+  'subagents',
 ]);
 
 const ACTIVE_SWARM_STATUSES: ReadonlySet<string> = new Set(['active', 'needs_attention']);
@@ -114,7 +116,7 @@ export function isActiveSwarmStatus(status: string | null | undefined): boolean 
 /**
  * Compute initial dock open/tool state on mount.
  * - `initiallyOpen` always opens the Browser tab.
- * - Detached `viewer` always opens, mapping host-bound tabs (`overview`, `side_questions`, `swarm`) to `browser`.
+ * - Detached `viewer` always opens, mapping host-bound tabs (`overview`, `side_questions`, `swarm`, `subagents`) to `browser`.
  * - For normal conversations, an open Swarm or Browser panel restores immediately with zero flicker
  *   when switching back to that conversation; other saved tools (`terminal`, etc.) still do not
  *   auto-open solely from an old preference.
@@ -129,6 +131,7 @@ export function resolveInitialTaskBrowserState(options: InitialTaskBrowserOption
       saved.tool === 'overview' ||
       saved.tool === 'side_questions' ||
       saved.tool === 'swarm' ||
+      saved.tool === 'subagents' ||
       (saved.tool === 'changes' && !hasChangesScope)
     ) {
       return { open: true, tool: 'browser' };
@@ -141,6 +144,7 @@ export function resolveInitialTaskBrowserState(options: InitialTaskBrowserOption
   const fallbackTool: TaskBrowserTool =
     saved.tool === 'overview' ||
     saved.tool === 'side_questions' ||
+    saved.tool === 'subagents' ||
     (saved.tool === 'changes' && !hasChangesScope)
       ? 'browser'
       : saved.tool;

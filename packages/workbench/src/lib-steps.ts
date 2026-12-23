@@ -1,6 +1,7 @@
 import { createTwoFilesPatch, parsePatch } from 'diff';
 // Operation rows read in English regardless of the app language; see `opT`.
 import { opT as tr, inLocale, useLocale } from './lib-i18n.ts';
+import { codexContextUnreadable } from '../../agent-host/src/codex-native-error.ts';
 import {
   claudeInlineToolImage,
   mediaTimestamp,
@@ -12,6 +13,7 @@ import {
 import { browserToolFailure, parseToolResultJson } from './lib-browser-tool-error.ts';
 import { errorPresentation, toolFailurePresentation, type FailurePresentation } from './lib-failure-presentation.ts';
 import { readRuntimeDiagnostic, runtimePhaseLabel, type RuntimeDiagnostic } from './lib-runtime-diagnostic.ts';
+import { ambiguousNames, conciseStep, fileLabel } from './lib-step-presentation.ts';
 /**
  * Turn a session's stored events into the steps shown above a reply: tool calls (read,
  * search, change, command, browser, other), thinking summaries, declined native actions and
@@ -1509,7 +1511,9 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           target: '',
           status: 'failed',
           files: [],
-          detail: clip(str(params.error.message), 300),
+          detail: codexContextUnreadable(params.error)
+            ? tr('当前账号或服务商无法读取这段会话中的加密内容。', 'The current account or provider cannot read the encrypted content in this session.')
+            : clip(str(params.error.message), 300),
         });
       continue;
     }
@@ -1598,8 +1602,26 @@ function foldPolls(steps: Step[], finished: boolean) {
   return kept;
 }
 
-/** One-line natural summary: "运行 2 条命令，读取 3 个文件，修改 1 个文件". */
-export function summarizeSteps(steps: Step[]) {
+/** "Edited a.tsx and b.css"; from three files on, "Edited 4 files". */
+function namedChanges(steps: Step[], changed: ReadonlySet<string>, ambiguous: ReadonlySet<string>) {
+  const verbs = new Set(steps
+    .filter((s) => s.kind === 'change' && s.status === 'ok' && s.files.some((file) => changed.has(file)))
+    .map((s) => conciseStep(s)?.verb));
+  const [verb] = verbs;
+  const what = changed.size > 2 ? `${changed.size} files` : [...changed].map((file) => fileLabel(file, ambiguous)).join(' and ');
+  return `${verbs.size === 1 && verb && /^(Created|Wrote|Edited)$/.test(verb) ? verb : 'Edited'} ${what}`;
+}
+
+function namedRead(steps: Step[], file: string, ambiguous: ReadonlySet<string>) {
+  const viewed = steps.some((s) => s.kind === 'read' && s.files.includes(file) && conciseStep(s)?.verb === 'Viewed');
+  return `${viewed ? 'Viewed' : 'Read'} ${fileLabel(file, ambiguous)}`;
+}
+
+/**
+ * One-line natural summary: "运行 2 条命令，读取 3 个文件，修改 1 个文件". With `named` it leads with the
+ * changed files and calls them by name: "Edited app.tsx, read 3 files, ran 2 commands".
+ */
+export function summarizeSteps(steps: Step[], named = false) {
   const actions = steps.filter((s) => s.kind !== 'thinking');
   const notExecuted = steps.filter((s) => s.failure?.notExecuted).length;
   const attempted = steps.filter((s) => !s.failure?.notExecuted);
@@ -1622,11 +1644,14 @@ export function summarizeSteps(steps: Step[]) {
   const commandText = commands
     ? tr('运行 {0} 条命令', commands === 1 ? 'Ran 1 command' : 'Ran {0} commands', { 0: commands })
     : '';
-  const readText = readFiles.size
+  const ambiguous = named ? ambiguousNames(steps) : new Set<string>();
+  // "Edited a.ts, read a.ts" says nothing the first half does not.
+  if (named) for (const file of changed) readFiles.delete(file);
+  const readText = named && readFiles.size === 1 ? namedRead(attempted, [...readFiles][0], ambiguous) : readFiles.size
     ? tr('读取 {0} 个文件', readFiles.size === 1 ? 'Read 1 file' : 'Read {0} files', { 0: readFiles.size })
     : '';
   const writes = steps.filter(
-    (s) => s.action === 'changes_apply' && s.status === 'ok' && s.stats,
+    (s) => (s.action === 'changes_apply' || (named && s.kind === 'change')) && s.status === 'ok' && s.stats,
   );
   const stats = writes.reduce(
     (total, step) => ({
@@ -1636,13 +1661,16 @@ export function summarizeSteps(steps: Step[]) {
     { additions: 0, deletions: 0 },
   );
   // Line counts are shown at the end of the summary line, not inside the sentence.
-  const changeText = changed.size
+  const changeText = named && changed.size ? namedChanges(steps, changed, ambiguous) : changed.size
     ? tr('修改 {0} 个文件', changed.size === 1 ? 'Changed 1 file' : 'Changed {0} files', { 0: changed.size })
     : '';
-  const clauses = [
+  const work = [
     { text: commandText, count: commands },
     { text: readText, count: readFiles.size },
     { text: changeText, count: changed.size },
+  ];
+  const clauses = [
+    ...(named ? work.reverse() : work),
     { text: tr('搜索 {0} 次', searches === 1 ? 'Searched once' : 'Searched {0} times', { 0: searches }), count: searches },
     { text: tr('列出 {0} 个目录', listings === 1 ? 'Listed 1 folder' : 'Listed {0} folders', { 0: listings }), count: listings },
     { text: tr('{0} 个浏览器操作', browsing === 1 ? '1 browser action' : '{0} browser actions', { 0: browsing }), count: browsing },

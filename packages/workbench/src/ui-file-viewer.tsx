@@ -1,5 +1,5 @@
 import { useWordWrap } from './ui-word-wrap.tsx';
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t, useLocale } from './lib-i18n.ts';
 import { read, toApiError, type ApiError, type Data } from './lib-api.ts';
@@ -11,9 +11,10 @@ import {
   visibleLineWindow,
 } from './lib-code-virtual.ts';
 import { fileName, lineSuffix, resolveFrom, truncatePreviewText, type FileRef } from './lib-file-refs.ts';
-import { copyText, ReplyActionsContext, revealLabel, type ReplyActions } from './ui-file-refs.tsx';
+import { copyText, ReplyActionsContext, type ReplyActions } from './ui-file-refs.tsx';
 import { ReplyImageContext, type ReplyImageContextValue } from './ui-reply-image.tsx';
-import { ContextMenu, type ContextMenuItem } from './ui-context-menu.tsx';
+import { useContextMenuState, type ContextMenuSpec } from './ui-context-menu.tsx';
+import { copyPathItem, fileMenu, menuIcon, revealLabel } from './ui-menu-items.tsx';
 import { Markdown } from './ui-markdown.tsx';
 import { Button, ErrorNote } from './ui-kit.tsx';
 import { Icon } from './ui-icons.tsx';
@@ -54,6 +55,15 @@ export function fullDisplayPath(root: string | undefined, relative: string, suff
   return base + sep + relative.replaceAll('/', sep) + suffix;
 }
 
+/** A folder can only be copied: the file actions do not take directories. */
+const folderMenu = (path: string): ContextMenuSpec => ({
+  label: t('文件夹', 'Folder'),
+  header: { title: t('文件夹', 'Folder'), preview: fileName(path) },
+  groups: [[copyPathItem(path)]],
+});
+
+const inContextMenu = (target: EventTarget | null) => target instanceof Element && !!target.closest('.context-menu-layer');
+
 function BreadcrumbTreePopover({
   projectId,
   workspaceId,
@@ -61,6 +71,7 @@ function BreadcrumbTreePopover({
   currentPath,
   anchorRect,
   triggerEl,
+  actions,
   onOpenFile,
   onClose,
 }: {
@@ -70,10 +81,12 @@ function BreadcrumbTreePopover({
   currentPath: string;
   anchorRect: DOMRect;
   triggerEl: HTMLElement | null;
+  actions: ReplyActions;
   onOpenFile: (ref: FileRef) => void;
   onClose: () => void;
 }) {
   useLocale();
+  const menu = useContextMenuState();
   const [entriesByDir, setEntriesByDir] = useState<Record<string, DirectoryEntry[]>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [errorByDir, setErrorByDir] = useState<Record<string, ApiError | null>>({});
@@ -122,8 +135,9 @@ function BreadcrumbTreePopover({
   }, [rootDir, fetchDir, bumpGen]);
 
   useEffect(() => {
+    // A row's context menu sits outside the popover: using or dismissing it leaves the tree open.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || inContextMenu(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       onCloseRef.current();
@@ -132,7 +146,7 @@ function BreadcrumbTreePopover({
     const onPointerDown = (event: PointerEvent) => {
       const node = event.target as Node | null;
       if (!node) return;
-      if (popoverRef.current?.contains(node) || triggerEl?.contains(node)) return;
+      if (popoverRef.current?.contains(node) || triggerEl?.contains(node) || inContextMenu(node)) return;
       onCloseRef.current();
     };
     const onResize = () => onCloseRef.current();
@@ -151,6 +165,16 @@ function BreadcrumbTreePopover({
     setExpanded((prev) => ({ ...prev, [dirPath]: nextOpen }));
     if (nextOpen) void fetchDir(dirPath, genRef.current);
   };
+
+  const openEntry = (path: string) => {
+    onOpenFile({ path });
+    onClose();
+  };
+  const entryMenu = (path: string) => fileMenu({ path }, {
+    ...actions,
+    // Attaching moves on to the message box, so the tree gets out of its way.
+    ...(actions.attach ? { attach: (ref: FileRef) => { onClose(); actions.attach!(ref); } } : {}),
+  }, { open: () => openEntry(path) });
 
   const renderEntries = (dir: string, depth: number): ReactNode => {
     const entries = entriesByDir[dir];
@@ -182,6 +206,7 @@ function BreadcrumbTreePopover({
               data-entry-path={entry.path}
               style={{ paddingLeft: pad }}
               onClick={() => toggleDir(entry.path)}
+              onContextMenu={(event) => menu.show(event, folderMenu(entry.path), { highlight: event.currentTarget })}
             >
               <span className="breadcrumb-tree-chev" aria-hidden="true"><Icon name="chev" size={13} /></span>
               <span className="breadcrumb-tree-name"><bdi>{entry.name}</bdi></span>
@@ -203,10 +228,8 @@ function BreadcrumbTreePopover({
           data-entry-path={entry.path}
           data-current={isCurrent ? 'true' : undefined}
           style={{ paddingLeft: pad }}
-          onClick={() => {
-            onOpenFile({ path: entry.path });
-            onClose();
-          }}
+          onClick={() => openEntry(entry.path)}
+          onContextMenu={(event) => menu.show(event, entryMenu(entry.path), { highlight: event.currentTarget })}
         >
           <span className="breadcrumb-tree-icon" aria-hidden="true"><FileTypeIcon path={entry.path} size={14} /></span>
           <span className="breadcrumb-tree-name"><bdi>{entry.name}</bdi></span>
@@ -220,7 +243,7 @@ function BreadcrumbTreePopover({
   const top = Math.min(anchorRect.bottom + 6, window.innerHeight - 160);
   const maxHeight = Math.max(140, Math.min(380, window.innerHeight - top - 16));
 
-  return createPortal(
+  return <>{createPortal(
     <div
       ref={popoverRef}
       className="breadcrumb-popover"
@@ -231,7 +254,7 @@ function BreadcrumbTreePopover({
       </div>
     </div>,
     document.body,
-  );
+  )}{menu.element}</>;
 }
 
 function FileBreadcrumb({
@@ -241,6 +264,8 @@ function FileBreadcrumb({
   lineSuffixText = '',
   root,
   external = false,
+  actions,
+  fileSpec,
   onOpenFile,
 }: {
   projectId: string;
@@ -249,9 +274,13 @@ function FileBreadcrumb({
   lineSuffixText?: string;
   root?: string;
   external?: boolean;
+  actions: ReplyActions;
+  /** The pane's own file menu, for the crumb of the open file. */
+  fileSpec: ContextMenuSpec;
   onOpenFile: (ref: FileRef) => void;
 }) {
   useLocale();
+  const menu = useContextMenuState();
   const externalView = external || isAbsoluteDisplayPath(path);
   const windowsPath = /^[A-Za-z]:[\\/]/.test(path);
   const posixAbsolute = !windowsPath && path.startsWith('/');
@@ -289,9 +318,14 @@ function FileBreadcrumb({
         const label = (index === 0 && posixAbsolute ? '/' : '') + (isFile ? part + lineSuffixText : part);
         const isExpanded = !externalView && popover?.key === segmentKey;
         return (
-          <span key={segmentKey} className="file-pane-crumb-group">
+          <span key={segmentKey} className="file-pane-crumb-group"
+            onContextMenu={(event) => {
+              const crumb = event.currentTarget.querySelector<HTMLElement>('.file-pane-crumb');
+              if (menu.show(event, isFile ? fileSpec : folderMenu(externalView ? externalSegmentPath : dirPath), { origin: crumb, highlight: crumb }))
+                setPopover(null);
+            }}>
             {index > 0 ? separator : null}
-            <Tip label={fullPath} align="start" wide disabled={!!popover}>
+            <Tip label={fullPath} align="start" wide disabled={!!popover || menu.isOpen}>
               {externalView ? (
                 <span
                   className={isFile ? 'file-pane-crumb file-pane-crumb-file file-pane-crumb-static' : 'file-pane-crumb file-pane-crumb-dir file-pane-crumb-static'}
@@ -321,6 +355,7 @@ function FileBreadcrumb({
         );
       })}
     </nav>
+    {menu.element}
     {!externalView && popover ? (
       <BreadcrumbTreePopover
         projectId={projectId}
@@ -329,6 +364,7 @@ function FileBreadcrumb({
         currentPath={clean}
         anchorRect={popover.rect}
         triggerEl={popover.triggerEl}
+        actions={actions}
         onOpenFile={onOpenFile}
         onClose={() => setPopover(null)}
       />
@@ -431,48 +467,31 @@ export function FilePane({
   );
   const [zoomed, setZoomed] = useState(false);
   const zoomOpener = useRef<HTMLButtonElement>(null);
-  const menuBtnRef = useRef<HTMLButtonElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+  const menu = useContextMenuState();
   const viewerId = useId();
   const capabilities = actions.capabilities;
   const external = (action: 'default' | 'reveal' | 'editor') =>
     void actions.openExternal?.({ path, ...(fileRef.line ? { line: fileRef.line } : {}) }, action);
 
-  const externalItems: ContextMenuItem[] = [
-    ...(actions.openExternal && capabilities?.editor ? [{
-      id: 'editor',
-      label: t(`在 ${capabilities.editor.label} 中打开`, `Open in ${capabilities.editor.label}`),
-      icon: <Icon name="code" size={14} />,
-      onSelect: () => external('editor'),
-    }] : []),
-    ...(actions.openExternal && capabilities?.default_app ? [{
-      id: 'default',
-      label: t('用默认应用打开', 'Open with default app'),
-      icon: <Icon name="external" size={14} />,
-      onSelect: () => external('default'),
-    }] : []),
-    ...(actions.openExternal && capabilities?.reveal ? [{
-      id: 'reveal',
-      label: revealLabel(capabilities),
-      icon: <Icon name="folder" size={14} />,
-      onSelect: () => external('reveal'),
-    }] : []),
-  ];
-  const utilityItems: ContextMenuItem[] = [
+  // One menu for the file, from its “⋯” button, its breadcrumb and a right-click in its body.
+  const fileSpec = fileMenu(
+    { path, ...(fileRef.line ? { line: fileRef.line } : {}), ...(fileRef.endLine ? { endLine: fileRef.endLine } : {}) },
+    actions,
     {
-      id: 'copy',
-      label: t('复制路径', 'Copy path'),
-      icon: <Icon name="copy" size={14} />,
-      onSelect: () => void copyText(path + lineSuffix(fileRef)),
+      open: false,
+      extra: [[{
+        id: 'refresh',
+        label: t('重新读取', 'Reload'),
+        icon: menuIcon('refresh'),
+        onSelect: () => setAttempt((value) => value + 1),
+      }]],
     },
-    {
-      id: 'refresh',
-      label: t('重新读取', 'Reload'),
-      icon: <Icon name="refresh" size={14} />,
-      onSelect: () => setAttempt((value) => value + 1),
-    },
-  ];
-  const menuGroups = externalItems.length ? [externalItems, utilityItems] : [utilityItems];
+  );
+  const openBodyMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // The full-size image viewer is a child in React but opens over the page. Selected text is
+    // left to the page-wide menu, which offers Copy.
+    if (event.currentTarget.contains(event.target as Node)) menu.show(event, fileSpec);
+  };
 
   return <section {...(preview?.kind === 'text' && (!markdown || source) ? wrap.props : {})} className="file-pane" aria-label={t('文件预览', 'File preview')} data-external-file={externalFile ? 'true' : undefined}>
     <header className="file-pane-head">
@@ -483,6 +502,8 @@ export function FilePane({
         lineSuffixText={lineSuffix(fileRef)}
         root={preview?.root || projectRoot}
         external={externalFile}
+        actions={actions}
+        fileSpec={fileSpec}
         onOpenFile={actions.openFile}
       />
       {externalFile ? (
@@ -497,33 +518,20 @@ export function FilePane({
         </div> : null}
         {preview?.kind === 'text' && (!markdown || source) ? wrap.button : null}
         <button
-          ref={menuBtnRef}
           type="button"
           className="btn quiet sm icon"
           title={t('更多操作', 'More actions')}
           aria-label={t('更多操作', 'More actions')}
           aria-haspopup="menu"
-          aria-expanded={!!menuAnchor}
-          onClick={() => {
-            if (menuAnchor) { setMenuAnchor(null); return; }
-            const rect = menuBtnRef.current?.getBoundingClientRect();
-            if (rect) setMenuAnchor({ x: rect.right, y: rect.bottom + 4 });
-          }}
+          aria-expanded={menu.isOpen}
+          onClick={(event) => menu.openFrom(event.currentTarget, fileSpec, 'end')}
         >
           <Icon name="more" size={16} />
         </button>
       </div>
-      {menuAnchor ? (
-        <ContextMenu
-          anchor={menuAnchor}
-          label={t('文件操作', 'File actions')}
-          groups={menuGroups}
-          returnFocus={menuBtnRef.current}
-          onClose={() => setMenuAnchor(null)}
-        />
-      ) : null}
+      {menu.element}
     </header>
-    <div className="file-pane-body">
+    <div className="file-pane-body" onContextMenu={openBodyMenu}>
       {error ? (error.code === 'NOT_FOUND' ? (
         <div className="file-pane-empty" data-file-missing="true">
           <Icon name="file" size={24} />

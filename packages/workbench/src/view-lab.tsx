@@ -728,7 +728,13 @@ function Workspaces({ project }: { project: Project }) {
               </span>
               <span className="sub">
                 <span className="mono">{w.code_root || w.root}</span>{tr(" · 基于 ", " · Based on ")}<span className="mono">{w.base_commit.slice(0, 10)}</span> · {ago(w.created_at)}
+                {w.bootstrap_status === 'running' ? tr(' · 正在运行准备命令', ' · Running the setup command') : null}
               </span>
+              {w.bootstrap_error ? (
+                <span className="sub mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: 'var(--saffron-ink)' }}>
+                  {w.bootstrap_error}
+                </span>
+              ) : null}
             </div>
           ))}
         </div>
@@ -770,6 +776,7 @@ function WorktreePolicySettings({ project }: { project: Project }) {
   const save = (patch: {
     primary_write_policy?: 'parallel' | 'exclusive';
     default_work_location?: 'primary' | 'new_worktree';
+    bootstrap_command?: string | null;
   }) =>
     void action
       .run(
@@ -783,7 +790,7 @@ function WorktreePolicySettings({ project }: { project: Project }) {
       .then(() => policy.reload());
   if (!policy.data) return <ErrorNote error={policy.error} onRetry={policy.reload} />;
   return (
-    <div className="panel stack">
+    <div className="panel pad stack">
       <ErrorNote error={action.error} />
       <div className="form-grid">
         <Field
@@ -819,6 +826,30 @@ function WorktreePolicySettings({ project }: { project: Project }) {
           </Select>
         </Field>
       </div>
+      <Field
+        label={tr('新工作树的准备命令', 'Setup command for new worktrees')}
+        hint={tr(
+          '工作树里没有 node_modules 等被 Git 忽略的文件。填写后，每个新工作树建好会先用系统默认 shell 运行一次，成员或新会话等它结束再开始；失败不影响使用，原因会显示在下方列表并告诉成员。留空则不运行。',
+          'A worktree has no Git-ignored files such as node_modules. This command runs once in every new worktree with the default system shell, and the worker or conversation starts after it ends. If it fails, the worktree stays usable, and the reason is shown in the list below and given to the worker. Leave empty to run nothing.',
+        )}
+      >
+        <input
+          key={policy.data.bootstrap_command ?? ''}
+          className="input mono"
+          defaultValue={policy.data.bootstrap_command ?? ''}
+          placeholder="npm ci"
+          maxLength={4000}
+          spellCheck={false}
+          disabled={!!action.busy}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+          }}
+          onBlur={(e) => {
+            const command = e.target.value.trim() || null;
+            if (command !== (policy.data?.bootstrap_command ?? null)) save({ bootstrap_command: command });
+          }}
+        />
+      </Field>
     </div>
   );
 }

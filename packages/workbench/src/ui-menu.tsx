@@ -83,6 +83,8 @@ export function MenuButton({
   className,
   menuClassName,
   onOpen,
+  quiet,
+  chevron = true,
 }: {
   label: ReactNode;
   title: string;
@@ -90,6 +92,10 @@ export function MenuButton({
   sections: MenuSection[];
   disabled?: boolean;
   busy?: boolean;
+  /** Says it is busy without the dots, which would widen the trigger and move its neighbours. */
+  quiet?: boolean;
+  /** Off where the trigger sits among other plain controls, as in the composer toolbar. */
+  chevron?: boolean;
   align?: "start" | "end";
   className?: string;
   menuClassName?: string;
@@ -394,7 +400,7 @@ export function MenuButton({
           }
         }}
       >
-        {busy ? (
+        {busy && !quiet ? (
           <span className="dots" aria-hidden="true">
             <i />
             <i />
@@ -404,7 +410,7 @@ export function MenuButton({
           <Icon name={icon} size={14} />
         ) : null}
         <span className="menu-trigger-label">{label}</span>
-        <Icon name="chev" size={12} className="menu-trigger-chev" />
+        {chevron ? <Icon name="chev" size={12} className="menu-trigger-chev" /> : null}
       </button>
       {open
         ? createPortal(

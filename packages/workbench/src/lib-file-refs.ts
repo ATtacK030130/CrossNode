@@ -51,6 +51,43 @@ export function bareFileRefFromCode(text: string): BareFileRef | null {
   return { name: match[1], ...lines(match[2], match[3]) };
 }
 
+/** A run of ordinary reply text, or a possible file name inside it. */
+export type ProsePart = string | { text: string; bare: BareFileRef };
+
+// Not part of a path, an e-mail address or a longer dotted name.
+const proseName = (word: string) => new RegExp(
+  String.raw`(?<![${word}.~+@/\\)\]-])[${word}][${word}.~+-]*\.[A-Za-z0-9]{1,10}${LINES}(?![A-Za-z0-9_@/\\-]|\.[A-Za-z0-9])`,
+  'gu',
+);
+const PROSE_NAME = proseName(WORD);
+const PROSE_ASCII_NAME = proseName('A-Za-z0-9_');
+
+/**
+ * Finds file names written without backticks, e.g. a plain list of delivered files. As with
+ * `bareFileRefFromCode`, the caller must find the file in the project before showing a chip.
+ * Chinese text often touches a name (`改cover.js开头`, `a.ts和b.ts`), so a name that is not found
+ * can be split again with `ascii`, which leaves the surrounding characters out.
+ */
+export function splitProseFileNames(text: string, ascii = false): ProsePart[] {
+  const parts: ProsePart[] = [];
+  const push = (part: ProsePart) => {
+    const last = parts.length - 1;
+    if (typeof part === 'string' && typeof parts[last] === 'string') parts[last] += part;
+    else if (part !== '') parts.push(part);
+  };
+  let end = 0;
+  for (const match of text.matchAll(ascii ? PROSE_ASCII_NAME : PROSE_NAME)) {
+    push(text.slice(end, match.index));
+    end = match.index + match[0].length;
+    const bare = bareFileRefFromCode(match[0]);
+    if (bare) push({ text: match[0], bare });
+    else if (ascii) push(match[0]);
+    else splitProseFileNames(match[0], true).forEach(push);
+  }
+  push(text.slice(end));
+  return parts;
+}
+
 export function fileRefFromHref(href: string): FileRef | null {
   let value = href.trim();
   if (!value || value.startsWith('#') || value.length > 2000) return null;

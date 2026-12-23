@@ -227,10 +227,13 @@ button.app-titlebar-brand:hover {
 /* Titlebar typography & menu stacking for portaled conversation controls */
 .app-titlebar .conversation-title {
   min-width: 0;
-  max-width: min(440px, 100%);
+  max-width: min(560px, 100%);
 }
 
 .app-titlebar .conversation-title-button {
+  /* The negative margin below shrinks the box around the button; give those 6px back, or every
+     title is cut short by one character. */
+  max-width: calc(100% + 6px);
   height: 28px;
   padding: 0 6px;
   margin-left: -6px;

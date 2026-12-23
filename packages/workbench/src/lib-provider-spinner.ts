@@ -8,6 +8,8 @@ export const DSH_SPINNER_VERBS: readonly string[] = ['Surfacing', 'Plankton-sift
 export const MINIMAX_SPINNER_VERBS: readonly string[] = ['Resonating', 'Harmonizing', 'Modulating', 'Synthesizing'];
 export const GROK_SPINNER_VERBS: readonly string[] = ['Grokking', 'Orbiting', 'Reasoning', 'Computing'];
 
+export const PI_SPINNER_VERBS: readonly string[] = ['Assembling', 'Stacking', 'Slotting', 'Tinkering'];
+
 /** What the glyph draws. Only recorded phases pick a shape; anything else reads as thinking. */
 export type SpinnerShape = 'think' | 'read' | 'run' | 'edit' | 'reply';
 
@@ -25,6 +27,14 @@ const SHAPES: Record<string, SpinnerShape> = {
 
 export function spinnerShape(activity?: SpinnerActivityLike | null): SpinnerShape {
   return SHAPES[activity?.phase?.trim() ?? ''] ?? 'think';
+}
+
+/** Pi's blocks also show the two waits Pi reports itself: packing the context down, and trying a request again. */
+export type PiSpinnerShape = SpinnerShape | 'pack' | 'retry';
+
+export function piSpinnerShape(activity?: SpinnerActivityLike | null): PiSpinnerShape {
+  if (activity?.transport === 'retry') return 'retry';
+  return activity?.phase === 'compacting_context' ? 'pack' : spinnerShape(activity);
 }
 
 const PLAYFUL_PHASES = new Set(['thinking', 'waiting_model', 'working', '']);
@@ -281,6 +291,21 @@ export function extractGrokTurnTokens(events: readonly StepEvent[], sessionId?: 
     if (!usage) continue;
     if (usage.inputTokens > inputTokens) inputTokens = usage.inputTokens;
     if (usage.outputTokens > outputTokens) outputTokens = usage.outputTokens;
+  }
+  return { inputTokens, outputTokens };
+}
+
+/** Pi reports one `message_usage` receipt per model request; the turn's output is their sum. */
+export function extractPiTurnTokens(events: readonly StepEvent[]): ProviderTurnTokens {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const event of events) {
+    const native = record(record(event.payload)?.native);
+    const params = record(native?.params);
+    if (native?.method !== 'crossnode/pi' || params?.event !== 'message_usage') continue;
+    const usage = readUsageCounts(record(params.counts));
+    inputTokens = Math.max(inputTokens, usage.inputTokens);
+    outputTokens += usage.outputTokens;
   }
   return { inputTokens, outputTokens };
 }

@@ -6,7 +6,7 @@ const projects = [{ id: 'first', is_primary: false }, { id: 'primary', is_primar
 const empty = { project: null, view: 'sessions' as const, item: null };
 
 test('startup restores ordinary conversations and clears retired targets in the same project', () => {
-  for (const item of ['chat-ordinary', 'teamchat-squad', 'teamrun-legacy']) {
+  for (const item of ['chat-ordinary', 'teamchat-squad', 'teamrun-legacy', 'session-legacy']) {
     assert.deepEqual(startupNavigation(empty, projects, { project_id: 'last', view: 'sessions', item }, 'first', false),
       { project: 'last', view: 'sessions', item: item === 'chat-ordinary' ? item : null });
   }

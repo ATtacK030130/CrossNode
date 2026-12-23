@@ -56,7 +56,7 @@
 .native-subagent-card button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
 .native-subagent-card button:disabled { cursor: default; color: var(--ink-3); }
 .native-subagent-card button:focus-visible,
-.native-subagent-detail button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: -2px; border-radius: 5px; }
+
 .native-subagent-card [hidden] { display: none; }
 .native-subagent-heading { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 39px; padding: 10px 12px 7px; text-align: left; }
 .native-subagent-heading > span:first-child { font-weight: 550; }
@@ -125,32 +125,6 @@
 .native-subagent-empty { padding: 7px 6px; margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .native-subagent-refresh-error { padding: 5px 12px 10px; color: var(--saffron-ink); font-size: 10px; }
 .native-subagent-refresh-error button { color: var(--persimmon-ink); text-decoration: underline; margin-left: 5px; padding: 0; }
-.native-subagent-detail { font-size: 13px; min-width: 0; }
-.native-subagent-detail-state { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; font-size: 12px; }
-.native-subagent-attempt { color: var(--ink-3); font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--paper-2); }
-.native-subagent-detail-state[data-status='waiting_input'],
-.native-subagent-detail-state[data-status='waiting_approval'] { color: var(--saffron-ink); }
-.native-subagent-detail-stop { display: inline-flex; align-items: center; gap: 5px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 9px; color: var(--ink-2); font: inherit; font-size: 11px; cursor: pointer; }
-.native-subagent-detail-stop:disabled { opacity: .55; cursor: default; }
-.native-subagent-load { padding: 5px 0; margin: 0 0 8px; border: 0; background: none; color: var(--persimmon-ink); font: inherit; font-size: 11px; cursor: pointer; }
-.native-subagent-meta { display: grid; gap: 8px; padding: 14px 0; border-block: 1px solid var(--line); margin: 0 0 20px; font-size: 11px; }
-.native-subagent-meta > div { display: grid; grid-template-columns: 75px minmax(0,1fr); gap: 10px; }
-.native-subagent-meta dt { color: var(--ink-3); }
-.native-subagent-meta dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
-.native-subagent-detail section { margin-top: 22px; }
-.native-subagent-detail h3 { font-size: 12px; font-weight: 600; margin: 0 0 10px; }
-.native-subagent-detail h3 > span { color: var(--ink-3); font-weight: 400; margin-left: 5px; }
-.native-subagent-task { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: 0; }
-.native-subagent-activity { color: var(--ink-2); margin: 16px 0; overflow-wrap: anywhere; }
-.native-subagent-detail-note { color: var(--saffron-ink); font-size: 12px; }
-.native-subagent-detail-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--ink-3); font-size: 10px; margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line); }
-.native-subagent-steps { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.native-subagent-steps details + details { border-top: 1px solid var(--line); }
-.native-subagent-steps summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; padding: 9px 11px; font-size: 11px; }
-.native-subagent-steps summary > span:first-child { flex: none; color: var(--ink-2); }
-.native-subagent-steps summary > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.native-subagent-steps details > p, .native-subagent-steps details > pre { margin: 0; padding: 0 11px 11px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.6; }
-.native-subagent-steps details[data-status='failed'] summary { color: var(--brick); }
 /* Claude Code running glyph: six dots, each brightening in turn around the cell (0.9s loop). */
 .native-subagent-mark[data-provider='claude'] { color: #d97757; }
 .native-subagent-mark > svg.native-subagent-spinner { stroke: none; fill: currentColor; overflow: visible; }

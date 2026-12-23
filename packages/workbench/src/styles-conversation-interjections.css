@@ -1,18 +1,23 @@
 .conversation-interjections { display: grid; gap: 16px; min-width: 0; }
 .conversation-interjection { display: grid; gap: 6px; min-width: 0; }
-/* The row sits in a one-track grid so it can fold to zero height without measuring. */
-.conversation-interjection-state { display: grid; grid-template-rows: 1fr; min-width: 0; }
-.conversation-interjection-state-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-height: 0; overflow: hidden; }
+/* Gray text is the "not read yet" state; it takes no extra space. */
+.conversation-interjection[data-status='dispatching'] .msg-user-bubble { color: var(--ink-3); }
+/* Only states that wait on something or need the owner get a row of their own. */
+.conversation-interjection-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }
 .conversation-interjection-pill { display: inline-flex; }
 .conversation-interjection-error { margin: 0; color: var(--ink-3); text-align: right; font-size: 12px; overflow-wrap: anywhere; }
 
 /* ---------- queue tray above the composer ---------- */
+/* Contains the tray's margins, so its measured height is all the space the tray takes. */
+.chat-queue-fold { display: flow-root; min-width: 0; overflow: clip; }
+.chat-queue-rest { grid-template-columns: minmax(0, 1fr); }
 .interjection-queue-wrap { display: grid; gap: 4px; min-width: 0; }
 .interjection-queue { display: grid; gap: 2px; width: 100%; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
 /* A row plus its in-place editor: the item is a grid so the editor can unfold underneath. */
 .interjection-queue-item { display: grid; gap: 0; min-width: 0; border-radius: 8px; }
 .interjection-queue-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; padding: 6px 4px 6px 10px; border-radius: 8px; }
 .interjection-queue-item:hover .interjection-queue-row,
+.interjection-queue-item[data-menu-open] .interjection-queue-row,
 .interjection-queue-item:focus-within .interjection-queue-row { background: color-mix(in srgb, var(--paper-3) 60%, transparent); }
 .interjection-queue-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .interjection-queue-item[data-status='dispatching'] .interjection-queue-dot { background: var(--persimmon); }
@@ -82,10 +87,9 @@
   .interjection-queue-state { animation: interjection-pill-swap 200ms var(--ease) both; }
   .conversation-interjection[data-enter='1'] { animation: interjection-enter 260ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both; }
   .conversation-interjection-pill { animation: interjection-pill-swap 200ms var(--ease) both; }
-  .conversation-interjection-state[data-settle='1'] { animation: interjection-settle 360ms var(--ease) 1.8s both; }
+  .conversation-interjection[data-read='1'] .msg-user-bubble { animation: interjection-read 320ms var(--ease) backwards; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .conversation-interjection-state[data-settle='1'] { display: none; }
   .interjection-queue-quick { transition: none; }
 }
 @keyframes interjection-dot { 50% { opacity: .35; } }
@@ -93,4 +97,4 @@
 @keyframes interjection-queue-enter { from { opacity: 0; transform: translateY(8px); } }
 @keyframes interjection-queue-leave { to { opacity: 0; transform: scale(.96); } }
 @keyframes interjection-pill-swap { from { opacity: 0; transform: translateY(2px); } }
-@keyframes interjection-settle { to { grid-template-rows: 0fr; opacity: 0; margin-top: -6px; } }
+@keyframes interjection-read { from { color: var(--ink-3); } }

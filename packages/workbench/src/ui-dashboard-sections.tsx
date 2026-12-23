@@ -319,11 +319,8 @@ export function useDashboardDerived(
         ? ''
         : rawQuotaNote;
 
-  const hasContextBarReading =
-    contextPercent !== null ||
-    contextCompaction !== null ||
-    initialContextPhase === 'initializing' ||
-    initialContextPhase === 'unavailable';
+  // Initializing is not a reading: there is nothing to show yet, and the tooltip says why.
+  const hasContextBarReading = contextPercent !== null || contextCompaction !== null;
   const hasSpeedBarReading = latestSpeed !== null;
   const hasUrgentQuotaAlert =
     Boolean(quotaCompactFallback) || quotaSegments.some((segment) => segment.level === 'full');

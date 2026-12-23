@@ -279,6 +279,8 @@ const ZH_DYNAMIC_PREFIX_TO_EN: ReadonlyArray<readonly [string, string]> = [
   ['提取视频帧', 'Extract video frames'],
   ['等待新活动', 'Waiting for activity'],
   ['Codex 正在重连', 'Codex reconnecting'],
+  ['Claude 正在重试', 'Claude retrying'],
+  ['Pi 正在重试', 'Pi retrying'],
   ['已切换到 HTTPS，等待回复', 'Switched to HTTPS, waiting for reply'],
   ['等待主管处理', 'Waiting for supervisor'],
   ['主管正在处理', 'Supervisor working'],
@@ -290,6 +292,10 @@ function translateDynamicZhLabel(label: string): string | null {
     if (label.startsWith(`${zh} · `)) {
       const suffix = label.slice(zh.length + 3).replace(/^已接收\s+/u, 'Received ');
       return `${en} · ${suffix}`;
+    }
+    if (label.startsWith(`${zh} (`)) {
+      const suffix = label.slice(zh.length + 1);
+      if (!CJK_RE.test(suffix)) return `${en} ${suffix}`;
     }
   }
   return null;
@@ -310,8 +316,62 @@ export function resolveEnglishSpinnerLabel(activity?: SpinnerActivityLike | null
     const dynamic = translateDynamicZhLabel(label);
     if (dynamic) return dynamic;
   }
+  if (activity?.transport === 'retry') return 'Retrying request';
   if (stage && ENGLISH_PREPARATION_LABELS[stage]) return ENGLISH_PREPARATION_LABELS[stage];
   if (phase && ENGLISH_PHASE_LABELS[phase]) return ENGLISH_PHASE_LABELS[phase];
+  return null;
+}
+
+export type ClaudeRetryNotice = {
+  kind: 'retry';
+  attempt?: number;
+  maxRetries?: number;
+  errorStatus?: number | null;
+  /** Set when another CLI reports through the same progress frame; absent means Claude. */
+  provider?: 'pi';
+};
+
+function parseClaudeRetryFields(source: Record<string, unknown>): ClaudeRetryNotice {
+  const notice: ClaudeRetryNotice = { kind: 'retry' };
+  if (typeof source.attempt === 'number' && Number.isSafeInteger(source.attempt) && source.attempt >= 0) {
+    notice.attempt = source.attempt;
+  }
+  if (typeof source.max_retries === 'number' && Number.isSafeInteger(source.max_retries) && source.max_retries >= 0) {
+    notice.maxRetries = source.max_retries;
+  }
+  if (
+    source.error_status === null ||
+    (typeof source.error_status === 'number' &&
+      Number.isSafeInteger(source.error_status) &&
+      source.error_status >= 100 &&
+      source.error_status <= 599)
+  ) {
+    notice.errorStatus = source.error_status;
+  }
+  return notice;
+}
+
+/** Matches top-level Claude CLI `system/api_retry` and `crossnode/runtimeProgress` retry notices (Claude, Pi). */
+export function claudeRetryNotice(
+  event: Pick<StartupEvent, 'kind' | 'payload'>,
+): ClaudeRetryNotice | null {
+  if (event.kind !== 'native.event') return null;
+  const native = record(record(event.payload).native);
+  if (
+    native.type === 'system' &&
+    native.subtype === 'api_retry' &&
+    !native.parent_tool_use_id &&
+    !native.agent_id
+  ) {
+    return parseClaudeRetryFields(native);
+  }
+  if (native.method === 'crossnode/runtimeProgress') {
+    const params = record(native.params);
+    if (params.api_retry && typeof params.api_retry === 'object' && !Array.isArray(params.api_retry)) {
+      const notice = parseClaudeRetryFields(params.api_retry as Record<string, unknown>);
+      return params.provider === 'pi' ? { ...notice, provider: 'pi' } : notice;
+    }
+  }
   return null;
 }
 
@@ -352,23 +412,48 @@ export function conversationActivity(turn: Turn, queueLabel = tr("等待资源",
     const notice = events.filter(e => e.session_id === turn.session?.id && e.sequence > (latest?.sequence ?? 0) &&
       e.kind === 'native.event' && validTimestamp(e.created_at) &&
       (!validTimestamp(activity.updated_at) || Date.parse(e.created_at) >= Date.parse(activity.updated_at as string)) &&
-      codexTransportNotice(e)).sort((a,b)=>b.sequence-a.sequence)[0];
+      (codexTransportNotice(e) || claudeRetryNotice(e))).sort((a,b)=>b.sequence-a.sequence)[0];
     if (notice) {
-      const transport = codexTransportNotice(notice)!;
-      if (transport.kind === 'retry') {
-        const label = tr('Codex 正在重连','Codex reconnecting');
-        return { ...observed, transport: 'retry', label, short: tr('正在重连','Reconnecting'), pending: label };
+      const transport = codexTransportNotice(notice);
+      if (transport) {
+        if (transport.kind === 'retry') {
+          const label = tr('Codex 正在重连','Codex reconnecting');
+          return { ...observed, transport: 'retry', label, short: tr('正在重连','Reconnecting'), pending: label };
+        }
+        const label = tr('已切换到 HTTPS，等待回复','Switched to HTTPS, waiting for reply');
+        const detail = transport.sizeLimit
+          ? tr('请求超过 WebSocket 消息大小限制，已改用 HTTPS。若频繁出现，可在本轮结束后用 /compact 压缩上下文。',
+               'The request exceeded the WebSocket message size limit and switched to HTTPS. If this recurs, use /compact after the turn ends.')
+          : label;
+        // Expire only the banner. Replaying this warning must not restart it or expose an older retry.
+        const noticeExpiresAt = Date.parse(notice.created_at) + HTTPS_NOTICE_MS;
+        const waiting: ActivityView = { ...observed, transport: 'https', detail };
+        return now >= noticeExpiresAt ? waiting
+          : { ...waiting, label, short: tr('已切换 HTTPS','Using HTTPS'), pending: label, noticeExpiresAt };
       }
-      const label = tr('已切换到 HTTPS，等待回复','Switched to HTTPS, waiting for reply');
-      const detail = transport.sizeLimit
-        ? tr('请求超过 WebSocket 消息大小限制，已改用 HTTPS。若频繁出现，可在本轮结束后用 /compact 压缩上下文。',
-             'The request exceeded the WebSocket message size limit and switched to HTTPS. If this recurs, use /compact after the turn ends.')
-        : label;
-      // Expire only the banner. Replaying this warning must not restart it or expose an older retry.
-      const noticeExpiresAt = Date.parse(notice.created_at) + HTTPS_NOTICE_MS;
-      const waiting: ActivityView = { ...observed, transport: 'https', detail };
-      return now >= noticeExpiresAt ? waiting
-        : { ...waiting, label, short: tr('已切换 HTTPS','Using HTTPS'), pending: label, noticeExpiresAt };
+      const claudeRetry = claudeRetryNotice(notice);
+      if (claudeRetry) {
+        const count =
+          claudeRetry.attempt !== undefined && claudeRetry.maxRetries !== undefined && claudeRetry.maxRetries > 0
+            ? ` (${claudeRetry.attempt}/${claudeRetry.maxRetries})`
+            : claudeRetry.attempt !== undefined && claudeRetry.attempt > 0
+              ? ` (#${claudeRetry.attempt})`
+              : '';
+        const agent = claudeRetry.provider === 'pi' ? 'Pi' : 'Claude';
+        const label = tr(`${agent} 正在重试${count}`, `${agent} retrying${count}`);
+        const detail =
+          typeof claudeRetry.errorStatus === 'number'
+            ? `${label} · HTTP ${claudeRetry.errorStatus}`
+            : label;
+        return {
+          ...observed,
+          transport: 'retry',
+          label,
+          short: tr('正在重试', 'Retrying'),
+          pending: label,
+          detail,
+        };
+      }
     }
   }
   const profile = typeof activity.command_profile === 'string'

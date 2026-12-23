@@ -487,7 +487,7 @@
 .chat-folder-head:hover .chat-folder-toggle,
 .chat-folder-head:focus-within .chat-folder-toggle,
 .chat-folder[data-menu-open='1'] > .chat-folder-head .chat-folder-toggle {
-  padding-inline-end: 74px;
+  padding-inline-end: 51px;
   color: var(--ink-2);
 }
 
@@ -575,7 +575,7 @@
 
 .chat-folder-act:hover:not(:disabled),
 .chat-folder-actions .project-more:hover:not(:disabled),
-.chat-folder-act[aria-expanded='true'] {
+.chat-folder-actions .project-more[aria-expanded='true'] {
   background: color-mix(in srgb, var(--ink) 9%, transparent);
   color: var(--ink);
 }
@@ -618,7 +618,7 @@
 
 @media (hover: none) {
   .chat-folder-toggle {
-    padding-inline-end: 74px;
+    padding-inline-end: 51px;
   }
 
   .chat-folder-actions {

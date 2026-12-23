@@ -16,7 +16,7 @@ import { QueueBlockerNotice } from './QueueBlockerNotice.tsx';
 import { useAgentProfiles } from '../lib-catalog-resources.ts';
 import { BridgeStartupDetails } from '../ui-bridge-startup.tsx';
 import { ExecutionAuthorizationDiagnostic } from '../ui-execution-authorization.tsx';
-import { ACTIVE, PAGE, RESUMABLE, mergeSessions, profileName, type Conversation } from './session-helpers.tsx';
+import { ACTIVE, PAGE, RESUMABLE, chatFocus, mergeSessions, profileName, type Conversation } from './session-helpers.tsx';
 import { HandoffDialog, LinkTaskDialog, NewSessionDialog } from './SessionDialogs.tsx';
 import { resultRuntimeDiagnostic } from '../lib-runtime-diagnostic.ts';
 import { RuntimeDiagnosticDetail } from '../ui-runtime-diagnostic.tsx';
@@ -24,16 +24,14 @@ import { RuntimeDiagnosticDetail } from '../ui-runtime-diagnostic.tsx';
 export function ExecutionSessionsView({
   project,
   focus,
-  executions = false,
   onNew,
 }: {
   project: Project;
   focus: string | null;
-  executions?: boolean;
   onNew: () => void;
 }) {
   useChatLocale();
-  const { projectTick: appProjectTick, systemTick: appSystemTick, go } = useApp();
+  const { projectTick: appProjectTick, systemTick: appSystemTick, go, returnToConversation } = useApp();
   const projectTick = useProjectTick(project.id, appProjectTick);
   const systemTick = useSystemTick(appSystemTick);
   const list = useResource('sessions:' + project.id, (signal) =>
@@ -100,15 +98,27 @@ export function ExecutionSessionsView({
           <div className="eyebrow">{project.name}</div>
           <h1 className="h1">{tr('执行记录', 'Execution records')}</h1>
         </div>
-        <div className="hstat">
-          <span>
-            <b>{active}</b>
-            {tr('运行中', ' running')}
-          </span>
-          <span>
-            <b>{sessions.length}</b>
-            {tr('已载入', ' loaded')}
-          </span>
+        <div className="execution-sessions-head-actions">
+          <div className="hstat">
+            <span>
+              <b>{active}</b>
+              {tr('运行中', ' running')}
+            </span>
+            <span>
+              <b>{sessions.length}</b>
+              {tr('已载入', ' loaded')}
+            </span>
+          </div>
+          <Button
+            small
+            icon="back"
+            onClick={() => {
+              if (returnToConversation) void returnToConversation(project.id);
+              else go({ project: project.id, view: 'sessions', item: null });
+            }}
+          >
+            {tr('返回对话', 'Back to chat')}
+          </Button>
         </div>
       </header>
       <ErrorNote error={list.error} onRetry={list.reload} />
@@ -147,7 +157,7 @@ export function ExecutionSessionsView({
                     className="li"
                     role="option"
                     aria-selected={current?.id === session.id}
-                    onClick={() => go({ view: executions ? 'executions' : 'sessions', item: session.id })}
+                    onClick={() => go({ view: 'executions', item: session.id })}
                   >
                     <span className="top">
                       <Avatar
@@ -239,7 +249,7 @@ export function ExecutionSessionsView({
           onCreated={(session) => {
             setCreating(null);
             list.reload();
-            go({ view: 'sessions', item: session.id });
+            go({ view: 'executions', item: session.id });
           }}
         />
       ) : null}
@@ -267,6 +277,13 @@ export function SessionDetail({
   const session = useResource('session:' + sessionId, (signal) =>
     read('sessions.get', { session_id: sessionId }, signal),
   );
+  const linkedConversationId = session.data?.conversation_id ?? null;
+  const linkedConversation = useResource(
+    linkedConversationId && chatFocus(linkedConversationId)
+      ? 'execution-conversation:' + linkedConversationId
+      : null,
+    (signal) => read('conversations.get', { conversation_id: linkedConversationId! }, signal),
+  );
   const tasks = useResource('tasks:' + project.id, (signal) =>
     read('tasks.list', { project_id: project.id }, signal),
   );
@@ -291,7 +308,7 @@ export function SessionDetail({
       ),
     (event) => {
       setEvents((prev) => merge(prev, [event]));
-      if (event.kind.startsWith('session.')) refresh();
+      if (event.kind.startsWith('session.') && event.kind !== 'session.runtime_stopped') refresh();
     },
     () => {
       history.reload();
@@ -421,18 +438,22 @@ export function SessionDetail({
               {tr('停止会话', 'Stop session')}
             </Button>
           ) : null}
-          {s.conversation_id ? (
-            <a
-              className="btn"
-              href={href({
-                project: project.id,
-                view: 'sessions',
-                item: s.conversation_id,
-              })}
-            >
-              {tr('返回对话', 'Back to chat')}
-            </a>
-          ) : RESUMABLE.has(s.status) && s.native_session_id && s.agent_profile ? (
+          {s.conversation_id && chatFocus(s.conversation_id) ? (
+            linkedConversation.data?.deleted || linkedConversation.error?.code === 'NOT_FOUND' ? (
+              <Pill tone="muted">{tr('原对话已删除', 'Original chat deleted')}</Pill>
+            ) : (
+              <a
+                className="btn"
+                href={href({
+                  project: project.id,
+                  view: 'sessions',
+                  item: s.conversation_id,
+                })}
+              >
+                {tr('返回对话', 'Back to chat')}
+              </a>
+            )
+          ) : !s.conversation_id && RESUMABLE.has(s.status) && s.native_session_id && s.agent_profile ? (
             <Button icon="send" onClick={() => onResume(s)}>
               {tr('接着这个会话再发一轮', 'Continue with another turn')}
             </Button>

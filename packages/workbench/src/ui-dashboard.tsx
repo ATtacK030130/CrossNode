@@ -10,6 +10,7 @@ import {
   retainedDashboardReading,
 } from './lib-dashboard-share.ts';
 import { useFeature } from './lib-caps.ts';
+import { TOOLBAR_PENDING } from './lib-toolbar-fit.ts';
 import { MascotBadge } from './ui-dashboard-speed.tsx';
 import {
   dashboardQuotaScopeChanged,
@@ -56,6 +57,8 @@ type DashboardRequest = { project_id: string } & (
   | { session_id: string }
 );
 type Reading = { key: string; data?: DashboardReading; error?: string; loading: boolean };
+/** How long a kept reading may wait for its first refresh before it is shown as old. */
+const CONFIRM_MS = 1200;
 type QuotaReading = {
   key: string;
   busy: boolean;
@@ -208,6 +211,8 @@ function DashboardSurface({
   const usageOpenRef = useRef(false);
   const idleWarmPollsRef = useRef(1);
   const reschedulePollRef = useRef<(() => void) | null>(null);
+  /** The reading on screen is from before the conversation or the window was last in view. */
+  const unconfirmed = useRef(true);
   const choices = [...new Map(members.map((member) => [member.profileId, member])).values()];
   const member =
     choices.find((item) => item.profileId === selected) ??
@@ -264,20 +269,19 @@ function DashboardSurface({
 
   useEffect(() => {
     if (!visible || !onScreen || !requestKey) {
+      unconfirmed.current = true;
       setReading((previous) =>
         previous.key === requestKey
-          ? {
-              ...previous,
-              loading: false,
-              ...(previous.data ? { data: staleDashboardReading(previous.data) } : {}),
-            }
+          ? { ...previous, loading: false }
           : { key: requestKey, loading: false },
       );
       return;
     }
     if (latestSnapshot.current?.key !== requestKey) {
-      const previous = retainedDashboardReading(requestKey);
-      const retained = previous ? staleDashboardReading(previous) : undefined;
+      // Shown as it was: the refresh below normally confirms it within a blink, and dimming it for
+      // just that long would flash the whole bar on every switch.
+      const retained = retainedDashboardReading(requestKey);
+      unconfirmed.current = true;
       latestSnapshot.current = retained ? { key: requestKey, data: retained } : null;
       if (retained) setReading({ key: requestKey, data: retained, loading: false });
     }
@@ -340,9 +344,21 @@ function DashboardSurface({
             },
       );
       const timeout = window.setTimeout(() => controller.abort(), 15000);
+      const overdue = unconfirmed.current
+        ? window.setTimeout(
+            () =>
+              setReading((previous) =>
+                previous.key === requestKey && previous.data
+                  ? { ...previous, data: staleDashboardReading(previous.data) }
+                  : previous,
+              ),
+            CONFIRM_MS,
+          )
+        : undefined;
       try {
         const data = await read('dashboard.get', query, controller.signal);
         if (!disposed) {
+          unconfirmed.current = false;
           const previousData =
             latestSnapshot.current?.key === requestKey ? latestSnapshot.current.data : undefined;
           let receivedData = mergeDashboardReading(previousData, data);
@@ -387,6 +403,7 @@ function DashboardSurface({
           }));
       } finally {
         window.clearTimeout(timeout);
+        window.clearTimeout(overdue);
         inFlight = null;
         lastPollCompletedAt = Date.now();
         scheduleNext(false, true);
@@ -406,12 +423,14 @@ function DashboardSurface({
     reading.key === requestKey
       ? reading
       : retained
-        ? { key: requestKey, data: staleDashboardReading(retained), loading: true }
+        ? { key: requestKey, data: retained, loading: true }
         : undefined;
   const data = current?.data;
   const quotaStatus = quotaReading.key === requestKey ? quotaReading : undefined;
   const quota = data?.quota ?? quotaStatus?.quota;
-  const stale = !!current?.error || !visible || !onScreen;
+  const stale = !!current?.error;
+  /** Nothing is known about this conversation yet, not even that there is nothing. */
+  const pending = !!requestKey && !data && !current?.error;
 
   const now = Date.now();
   const derived = useDashboardDerived(data, {
@@ -428,7 +447,6 @@ function DashboardSurface({
 
   const {
     effectiveProvider,
-    isAntigravity,
     previousSpeed,
     speedCompact,
     recentSpeedDetail,
@@ -456,7 +474,9 @@ function DashboardSurface({
   // The ring is context usage; the prompt-cache hit rate lives in the expanded panel.
   const contextTitle = hasContextBarReading
     ? [tr('上下文占用', 'Context usage'), contextTokenText, contextNote].filter(Boolean).join('\n')
-    : tr('上下文占用：完成一轮后显示', 'Context usage: shows after the first completed turn');
+    : contextNote && (data?.context_phase === 'initializing' || data?.context_phase === 'unavailable')
+      ? [tr('上下文占用', 'Context usage'), contextNote].join('\n')
+      : tr('上下文占用：完成一轮后显示', 'Context usage: shows after the first completed turn');
 
   const [springExpanding, setSpringExpanding] = useState(false);
   const expandTracker = useRef({
@@ -686,6 +706,7 @@ function DashboardSurface({
     <div
       ref={root}
       className="session-dashboard"
+      {...{ [TOOLBAR_PENDING]: pending ? '' : undefined }}
       aria-label={tr('会话用量', 'Conversation usage')}
     >
       <>
@@ -695,12 +716,9 @@ function DashboardSurface({
               0: member?.name ?? tr('成员', 'Member'),
             })}
             trigger={
-              <>
-                <span className="dashboard-member-name">
-                  {member?.name ?? tr('成员', 'Member')}
-                </span>
-                <Chevron />
-              </>
+              <span className="dashboard-member-name">
+                {member?.name ?? tr('成员', 'Member')}
+              </span>
             }
             className="dashboard-member"
           >
@@ -765,9 +783,6 @@ function DashboardSurface({
                     </span>
                   )}
                 </span>
-                {(quotaSegments.length > 0 || showQuota) && (
-                  <span className="dashboard-usage-sep" data-after="context" aria-hidden="true" />
-                )}
                 {quotaCompactFallback ? (
                   <span className="dashboard-usage-quota" data-stale="true">
                     {quotaCompactFallback}
@@ -805,20 +820,16 @@ function DashboardSurface({
                     aria-hidden="true"
                   />
                 )}
-                <span className="dashboard-usage-sep" data-after="quota" aria-hidden="true" />
                 <span
                   className="dashboard-usage-speed"
-                  data-empty={speedCompact === '—' ? 'true' : undefined}
+                  data-empty={hasSpeedBarReading ? undefined : 'true'}
                   data-stale={previousSpeed ? 'true' : undefined}
                   title={recentSpeedDetail}
                 >
                   <MascotBadge mascot={clawd.mascot} mood={clawd.mood} stride={clawd.stride} />
-                  {(!isAntigravity || hasSpeedBarReading) && (
+                  {hasSpeedBarReading && (
                     <span className="dashboard-speed-value">{speedCompact}</span>
                   )}
-                </span>
-                <span className="dashboard-usage-chevron">
-                  <Chevron />
                 </span>
               </>
             )
@@ -880,13 +891,6 @@ function ContextRing({
           transform="rotate(-90 12 12)"
         />
       ) : null}
-    </svg>
-  );
-}
-function Chevron() {
-  return (
-    <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-      <path d="m2 4 3 3 3-3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   );
 }

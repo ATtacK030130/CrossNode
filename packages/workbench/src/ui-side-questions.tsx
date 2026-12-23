@@ -16,6 +16,7 @@ import {
   type ChatAttachment,
 } from './lib-chat-attachments.ts';
 import { createComposerKeys } from './lib-composer-keys.ts';
+import { clock } from './lib-format.ts';
 import { appendDirectoryRefs, resolveDroppedDirectoryPaths } from './lib-directory-refs.ts';
 import { useEventStream, useResource } from './lib-hooks.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
@@ -43,10 +44,10 @@ import {
   PendingAttachments,
   useChatAttachments,
 } from './ui-chat-attachments.tsx';
-import { ChatMessage, CopyAction, extensionStopNotice } from './ui-conversation.tsx';
+import { useContextMenuState } from './ui-context-menu.tsx';
+import { ChatMessage, CopyAction, extensionStopNotice, openAttachMenu } from './ui-conversation.tsx';
 import {
   ReplyActionsContext,
-  useMenu,
   useReplyActions,
   type ReplyActions,
 } from './ui-file-refs.tsx';
@@ -54,10 +55,12 @@ import { Icon } from './ui-icons.tsx';
 import { InterleavedReply } from './ui-interleaved-reply.tsx';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
 import {
+  captureMessageSelection,
   InlineQuoteInput,
   TextSelectionQuotePopover,
   type InlineQuoteInputHandle,
 } from './ui-quote-composer.tsx';
+import { messageMenu, useTranscriptMenu } from './ui-transcript-menu.tsx';
 import { useApp } from './view-shell.tsx';
 import './styles-side-questions.css';
 
@@ -264,7 +267,7 @@ export function SideQuestionsPane({
     attachmentLimits,
     attachmentDraftKey,
   );
-  const attachMenu = useMenu();
+  const attachMenu = useContextMenuState();
   const pickerRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const folderRefsLocal = host.directoryRefs === 'local';
@@ -744,6 +747,64 @@ export function SideQuestionsPane({
     createDraftTab({ quotedText: text, sourceRole: capture.role });
   });
 
+  /** The first question also shows the passage it was asked about. */
+  const userTextOf = (turn: (typeof turns)[number], index: number) =>
+    index === 0 && activePersisted?.quoted_text
+      && !parseQuotedMessageSegments(turn.text).some((segment) => segment.type === 'quote')
+      ? formatQuotedMessage([{ text: activePersisted.quoted_text }], turn.text)
+      : turn.text;
+
+  const transcriptMenu = useTranscriptMenu({
+    selection: (log) => {
+      const capture = host.readOnly ? undefined : captureMessageSelection(log)?.capture;
+      return capture
+        ? {
+            onQuote: () => handleQuoteSelection(capture),
+            onSideQuestion: () => handleSideQuestionSelection(capture),
+          }
+        : {};
+    },
+    message: (target) => {
+      const turnId = target.closest<HTMLElement>('[data-turn-id]')?.dataset.turnId;
+      const index = turns.findIndex((item) => item.id === turnId);
+      const turn = turns[index];
+      if (!turn || !activePersisted) return null;
+      const user = target.closest('.msg-user-bubble')?.closest<HTMLElement>('.msg-user');
+      if (user) {
+        const text = userTextOf(turn, index);
+        return {
+          element: user,
+          spec: messageMenu({
+            title: tr('你的消息', 'Your message'),
+            meta: clock(turn.created_at),
+            text,
+            onQuote: host.readOnly
+              ? undefined
+              : () => handleQuoteSelection({ text, turnId: turn.id, role: 'user' }),
+          }),
+        };
+      }
+      const reply =
+        target.closest<HTMLElement>('.turn-timeline') ?? target.closest<HTMLElement>('.msg-agent');
+      if (!reply) return null;
+      const text = turn.assistant_text;
+      return {
+        element: reply,
+        spec: messageMenu({
+          title: tr('{0} 的回复', 'Reply from {0}', { 0: activePersisted.agent_name }),
+          meta: clock(turn.created_at),
+          text,
+          copyLabel: tr('复制回复', 'Copy reply'),
+          copied: tr('已复制回复', 'Reply copied'),
+          onQuote:
+            host.readOnly || ACTIVE_STATUSES.has(turn.status)
+              ? undefined
+              : () => handleQuoteSelection({ text, turnId: turn.id, role: 'assistant' }),
+        }),
+      };
+    },
+  });
+
   const parentReplyActions = useReplyActions();
   const replyActions = useMemo<ReplyActions | null>(
     () =>
@@ -892,19 +953,13 @@ export function SideQuestionsPane({
       </div>
 
       <ReplyActionsContext.Provider value={replyActions}>
-        <div ref={logRef} className="sq-log">
+        <div ref={logRef} className="sq-log" onContextMenu={transcriptMenu.onContextMenu}>
           <ErrorNote error={list.error ?? messages.error ?? error ?? action.error} onRetry={reloadAll} />
           {activePersisted && turns.length > 0 ? (
             turns.map((turn, index) => {
               const running = ACTIVE_STATUSES.has(turn.status);
               const streaming = running && !turn.timing?.response_completed_at;
-              const turnHasQuote = parseQuotedMessageSegments(turn.text).some(
-                (seg) => seg.type === 'quote',
-              );
-              const userText =
-                index === 0 && activePersisted.quoted_text && !turnHasQuote
-                  ? formatQuotedMessage([{ text: activePersisted.quoted_text }], turn.text)
-                  : turn.text;
+              const userText = userTextOf(turn, index);
               const stopNotice = extensionStopNotice(turn, host.projectId);
               const output =
                 turn.assistant_output?.version === 1 ? turn.assistant_output : undefined;
@@ -983,6 +1038,7 @@ export function SideQuestionsPane({
         )}
         </div>
       </ReplyActionsContext.Provider>
+      {transcriptMenu.element}
       <TextSelectionQuotePopover
         containerRef={logRef}
         enabled={!host.readOnly}
@@ -1016,36 +1072,17 @@ export function SideQuestionsPane({
                 disabled={composerDisabled}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
-                  if (host.directoryRefs !== undefined) attachMenu.show(event);
-                  else pickerRef.current?.click();
+                  if (host.directoryRefs === undefined) pickerRef.current?.click();
+                  else openAttachMenu(attachMenu, event.currentTarget, {
+                    folderRefsLocal,
+                    onFiles: () => pickerRef.current?.click(),
+                    onFolder: () => void pickFolder(),
+                  });
                 }}
               >
                 <Icon name="plus" size={16} strokeWidth={1.6} />
               </button>
-              {host.directoryRefs !== undefined
-                ? attachMenu.render(tr('添加', 'Add'), [
-                    [
-                      {
-                        id: 'files',
-                        label: tr('添加图片或文件', 'Add images or files'),
-                        icon: <Icon name="image" size={14} />,
-                        onSelect: () => pickerRef.current?.click(),
-                      },
-                      {
-                        id: 'folder',
-                        label: tr('添加文件夹', 'Add folder'),
-                        icon: <Icon name="folder" size={14} />,
-                        description: folderRefsLocal
-                          ? tr('只发送路径，Agent 直接读取，不上传内容', 'Sends the path only; the Agent reads it in place')
-                          : tr('项目在远程节点上，访问不到本机文件夹', 'The project runs on a remote node and cannot reach this computer'),
-                        disabled: !folderRefsLocal,
-                        onSelect: () => {
-                          void pickFolder();
-                        },
-                      },
-                    ],
-                  ])
-                : null}
+              {attachMenu.element}
               <InlineQuoteInput
                 key={activeTab.key}
                 ref={inputRef}

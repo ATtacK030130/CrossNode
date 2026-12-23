@@ -215,6 +215,16 @@ test(
     page.on('pageerror', (error) => errors.push(error.message));
     const baseUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
     await page.goto(baseUrl);
+    const menu = page.locator('.context-menu');
+    const menuItems = async (target: ReturnType<typeof page.locator>) => {
+      await target.click({ button: 'right' });
+      await menu.waitFor();
+      return menu.locator('.context-menu-label').allInnerTexts();
+    };
+    const dismissMenu = async () => {
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+    };
 
     // 1. Inside TaskBrowserWorkspace, ChangesSummary merges into the single Changes toolbar button (no duplicate pill)
     const changesToolBtn = page.locator('.chat-header-tool[data-tool="changes"]');
@@ -273,6 +283,16 @@ test(
     await panel.getByRole('button', { name: '全部收起', exact: true }).click();
     assert.equal(await panel.locator('.changes-pane-item[data-expanded="true"]').count(), 0);
 
+    // A changed file's menu: its diff, then the actions the "在 Files 中打开" button implies
+    const changeItems = ['查看差异', '打开文件', '添加到输入框', '复制路径'];
+    assert.deepEqual(await menuItems(panel.locator('.changes-pane-item[data-change-file-id="f-app"] .changes-pane-row')), changeItems);
+    await menu.getByRole('menuitem', { name: '查看差异', exact: true }).click();
+    assert.equal(await panel.locator('.changes-pane-item[data-change-file-id="f-app"]').getAttribute('data-expanded'), 'true');
+    assert.equal((await menuItems(panel.locator('.changes-pane-item[data-change-file-id="f-app"] .changes-pane-row')))[0], '收起差异');
+    await dismissMenu();
+    assert.deepEqual(await menuItems(page.locator('#chat-body .conversation-change-row').first()), changeItems);
+    await dismissMenu();
+
     // 7. Clicking "在 Files 中打开" switches panel to Files tab (interactive breadcrumb + directory browser + overflow menu)
     await panel.locator('.changes-pane-item[data-change-file-id="f-app"] .changes-pane-open-file').click();
     assert.equal(await panel.getAttribute('data-active-tool'), 'files');
@@ -319,7 +339,17 @@ test(
     await panel.getByRole('button', { name: '更多操作', exact: true }).click();
     await page.getByRole('menuitem', { name: '复制路径', exact: true }).waitFor();
     await page.getByRole('menuitem', { name: '重新读取', exact: true }).waitFor();
-    await page.keyboard.press('Escape');
+    const paneItems = await menu.locator('.context-menu-label').allInnerTexts();
+    await dismissMenu();
+    // The body and the file's breadcrumb open the same menu as the button; a folder can only be copied
+    assert.deepEqual(await menuItems(panel.locator('.file-pane-body')), paneItems);
+    await dismissMenu();
+    assert.deepEqual(await menuItems(panel.locator('.file-pane-crumb-file')), paneItems);
+    await dismissMenu();
+    assert.deepEqual(await menuItems(panel.locator('.file-pane-crumb-dir').first()), ['复制路径']);
+    await dismissMenu();
+    assert.deepEqual(await menuItems(panel.locator('.task-browser-pill')), ['添加到输入框', '复制路径', '关闭文件']);
+    await dismissMenu();
 
     // Clicking a directory breadcrumb opens CCD-style floating tree popover without adding a directory tab
     await panel.locator('.file-pane-crumb-dir[data-dir-path="packages/workbench"]').click();
@@ -336,6 +366,18 @@ test(
       'true',
     );
     await popover.locator('.breadcrumb-tree-row[data-entry-path="packages/workbench/src/styles-redesign.css"]').waitFor();
+
+    // A row's context menu lies outside the popover: using or dismissing it keeps the tree open
+    assert.deepEqual(await menuItems(popover.locator('.breadcrumb-tree-row[data-entry-path="packages/workbench/src"]')), ['复制路径']);
+    await dismissMenu();
+    assert.equal(await popover.isVisible(), true);
+    assert.deepEqual(
+      await menuItems(popover.locator('.breadcrumb-tree-row[data-entry-path="packages/workbench/src/styles-redesign.css"]')),
+      ['打开文件', '添加到输入框', '复制路径'],
+    );
+    await menu.getByRole('menuitem', { name: '复制路径', exact: true }).click();
+    await menu.waitFor({ state: 'detached' });
+    assert.equal(await popover.isVisible(), true);
 
     // Clicking a file row inside the tree popover opens it in FilePane and closes the popover
     await popover.locator('.breadcrumb-tree-row[data-entry-path="packages/workbench/src/styles-redesign.css"]').click();
@@ -380,6 +422,8 @@ test(
     assert.equal(await page.locator('.chat-header-tool[data-tool="files"]').getAttribute('aria-expanded'), 'false');
 
     // 8. Standalone ConversationChangesCard outside TaskBrowserWorkspace still uses Dialog fallback
+    assert.deepEqual(await menuItems(page.locator('#standalone-fallback .conversation-change-row').first()), ['查看差异', '复制路径']);
+    await dismissMenu();
     await page.locator('#standalone-fallback .conversation-change-row').first().click();
     await page.locator('dialog[open] .conversation-changes-detail').waitFor();
     await page.keyboard.press('Escape');

@@ -102,9 +102,11 @@ test('DSH submitted and consumed positions keep one user bubble stable through s
   await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
   await assertTimeline();
   // One finished call is its own row (no group heading); it starts closed and marks the failure.
+  // The only heading is the live row at the foot of the running turn.
   const steps = page.locator('main .turn-steps .step-line');
   await steps.waitFor();
-  assert.equal(await page.locator('main .steps-head').count(), 0);
+  assert.equal(await page.locator('main .turn-steps:not([data-live]) .steps-head').count(), 0);
+  assert.equal(await page.locator('main .turn-steps[data-live="1"] .steps-head').count(), 1);
   assert.equal(await steps.getAttribute('aria-expanded'), 'false', 'tools start collapsed during execution');
   assert.equal(await page.locator('main .step').getAttribute('data-status'), 'failed');
   assert.equal(await page.locator('main .assistant-process, main .step-detail').count(), 0);
@@ -132,7 +134,16 @@ test('DSH submitted and consumed positions keep one user bubble stable through s
   await assertTimeline();
   assert.equal(await steps.getAttribute('aria-expanded'), 'false', 'history reopens with steps collapsed');
   await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port + '?submission=1');
-  await page.getByText('正在送达', { exact: true }).waitFor();
+  // Delivery is told by the text colour and the always-reserved time line, never by an extra row.
+  const time = page.locator('main .conversation-interjection .msg-time');
+  await time.filter({ hasText: '正在送达' }).waitFor({ state: 'attached' });
+  const bubble = () => page.locator('main .conversation-interjection').evaluate(node => ({
+    height: node.getBoundingClientRect().height,
+    color: getComputedStyle(node.querySelector('.msg-user-bubble')!).color,
+    rows: node.querySelectorAll('.conversation-interjection-state').length,
+  }));
+  const sending = await bubble();
+  assert.equal(sending.rows, 0);
   const assertSubmission = async (rows: number) => {
     await page.waitForFunction(expected => document.querySelectorAll('main tbody tr').length === expected, rows);
     assert.equal(await page.locator('main .msg-user').count(), 1);
@@ -147,7 +158,14 @@ test('DSH submitted and consumed positions keep one user bubble stable through s
   };
   await assertSubmission(8);
   await page.getByRole('button', { name: 'Continue output', exact: true }).click();
-  await page.getByText('已送入当前回合', { exact: true }).waitFor();
+  await time.filter({ hasText: '已送入当前回合' }).waitFor({ state: 'attached' });
+  for (let sample = 0; sample < 6; sample += 1) {
+    const current = await bubble();
+    assert.equal(current.height, sending.height, 'delivery never changes the height of the message');
+    assert.equal(current.rows, 0);
+    await page.waitForTimeout(100);
+  }
+  assert.notEqual((await bubble()).color, sending.color, 'the text turns from gray to normal once read');
   await assertSubmission(60);
   await page.getByRole('button', { name: 'Complete', exact: true }).click();
   await page.getByText('Light interface confirmed.', { exact: true }).waitFor();

@@ -38,7 +38,7 @@ export function useProjectPointerDrag({
 
   const begin = (event: ReactPointerEvent<HTMLElement>, id: string, name: string) => {
     if (event.button !== 0 || event.pointerType === 'touch' || cleanup.current) return;
-    // The hover actions (sort, new, project menu) and checkboxes stay ordinary buttons.
+    // The hover actions (new, project menu) and checkboxes stay ordinary buttons.
     if ((event.target as HTMLElement).closest('.chat-folder-actions, .chat-folder-select')) return;
     const startX = event.clientX;
     const startY = event.clientY;

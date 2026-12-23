@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import type { Data } from './lib-api.ts';
 import { ChatMessage } from './ui-conversation.tsx';
 import { MessageAttachments } from './ui-chat-attachments.tsx';
+import { useContextMenuState } from './ui-context-menu.tsx';
+import { copyItem, menuIcon } from './ui-menu-items.tsx';
 import { Button, Pill } from './ui-kit.tsx';
 import { clock } from './lib-format.ts';
-import { href } from './lib-hooks.ts';
+import { href, useReducedMotion } from './lib-hooks.ts';
 import { parseQuotedMessageSegments } from './lib-quote.ts';
 import { directoryBaseName, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { attachmentUrl } from './lib-chat-attachments.ts';
@@ -30,13 +32,9 @@ export function isInterjectionEditable(item: Pick<Interjection, 'status'>): bool
   return EDITABLE.has(item.status);
 }
 
-export function findLastEditableInterjection(
-  items: readonly Interjection[],
-): Interjection | undefined {
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    if (EDITABLE.has(items[i].status)) return items[i];
-  }
-  return undefined;
+/** Withdrawn into the composer before delivery, so the transcript has nothing to show for it. */
+export function isTakenBackInterjection(item: Pick<Interjection, 'status' | 'error'>): boolean {
+  return item.status === 'cancelled' && item.error?.code === 'TAKEN_BACK';
 }
 
 export function interjectionLabel(
@@ -80,7 +78,9 @@ export function interjectionErrorText(
  */
 const firstSeen = new Map<string, Interjection['status']>();
 const deliveredAt = new Map<string, number>();
-const SETTLE_MS = 2400;
+/** How long a fresh delivery may still play its gray-to-ink change, including after a remount. */
+const READ_MS = 600;
+const TRAY_FOLD_MS = 200;
 /** "Send now" plays a short leave animation before dispatching. */
 const LEAVE_MS = 140;
 
@@ -131,8 +131,6 @@ type Props = {
   onSendNow?: (id: string) => void;
   /** Hand a draft back to the main composer when the message was already delivered. */
   onReturnToComposer?: (text: string) => void;
-  /** The composer asked to edit a queued message (empty box + ArrowUp). */
-  editRequest?: { id: string; nonce: number } | null;
 };
 
 function actionsFor(
@@ -299,7 +297,6 @@ function InterjectionQueue(props: Props) {
   const [editing, setEditing] = useState<{ id: string; wasQueued: boolean } | null>(null);
   const [leavingId, setLeavingId] = useState<string | null>(null);
   const [note, setNote] = useState('');
-  const handledNonce = useRef(0);
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
@@ -315,9 +312,7 @@ function InterjectionQueue(props: Props) {
     [],
   );
 
-  // The editor needs a stable handle: the ArrowUp request effect must not re-run on every render.
-  const beginEditRef = useRef<(item: Interjection) => void>(() => {});
-  beginEditRef.current = (item: Interjection) => {
+  const beginEdit = (item: Interjection) => {
     if (props.disabled || props.busyId || !props.onPause) return;
     setNote('');
     if (item.status === 'queued') {
@@ -339,13 +334,6 @@ function InterjectionQueue(props: Props) {
     setEditing({ id: item.id, wasQueued: false });
   };
 
-  useEffect(() => {
-    const request = props.editRequest;
-    if (!request || request.nonce === handledNonce.current) return;
-    handledNonce.current = request.nonce;
-    const target = items.find((item) => item.id === request.id);
-    if (target && EDITABLE.has(target.status)) beginEditRef.current(target);
-  }, [props.editRequest, items]);
 
   const pauseQueued = (item: Interjection) => {
     if (props.disabled || props.busyId || !props.onPause || item.status !== 'queued') return;
@@ -392,6 +380,35 @@ function InterjectionQueue(props: Props) {
     }, LEAVE_MS);
   };
 
+  const menu = useContextMenuState();
+  /** The row's buttons as a menu, each under the same conditions, plus Copy. */
+  const openMenu = (event: ReactMouseEvent<HTMLLIElement>, item: Interjection) => {
+    const editable = EDITABLE.has(item.status);
+    const isEditing = editing?.id === item.id;
+    const locked = props.disabled || !!props.busyId;
+    const label = tr('排队消息', 'Queued message');
+    menu.show(event, {
+      label,
+      header: { title: label, meta: interjectionLabel(item), preview: interjectionPreview(item.text) || undefined },
+      groups: [
+        editable ? [
+          ...(props.onSendNow ? [{ id: 'send-now', label: tr('立即发送', 'Send now'), icon: menuIcon('bolt'),
+            description: tr('若无法无损插话将中断当前回复', 'Interrupts the current reply if it cannot be steered'),
+            disabled: locked || isEditing, onSelect: () => sendNow(item.id) }] : []),
+          { id: 'edit', label: tr('编辑', 'Edit'), icon: menuIcon('rename'),
+            disabled: locked || !props.onPause || isEditing, onSelect: () => beginEdit(item) },
+          ...(item.status === 'queued' && !isEditing && props.onPause ? [{ id: 'pause', label: tr('暂停排队', 'Pause'),
+            icon: menuIcon('pause'), disabled: locked, onSelect: () => pauseQueued(item) }] : []),
+          ...(item.status === 'paused' && !isEditing ? [{ id: 'resume', label: tr('继续发送', 'Continue sending'),
+            icon: menuIcon('play'), disabled: locked, onSelect: () => props.onResume(item.id) }] : []),
+        ] : [],
+        [copyItem(item.text, { disabled: !item.text.trim() })],
+        editable ? [{ id: 'cancel', label: tr('取消这条消息', 'Cancel message'), icon: menuIcon('close'),
+          danger: true, disabled: locked, onSelect: () => props.onCancel(item.id) }] : [],
+      ],
+    }, { highlight: event.currentTarget });
+  };
+
   return (
     <div className="interjection-queue-wrap">
       <ul className="interjection-queue" aria-label={tr('补充消息', 'Follow-up message')}>
@@ -412,6 +429,7 @@ function InterjectionQueue(props: Props) {
               data-editing={isEditPaused ? '1' : undefined}
               data-leaving={leavingId === item.id ? '1' : undefined}
               data-enter={!seen && PENDING.has(item.status) ? '1' : undefined}
+              onContextMenu={(event) => openMenu(event, item)}
             >
               <div className="interjection-queue-row">
                 <span className="interjection-queue-dot" aria-hidden="true" />
@@ -472,7 +490,7 @@ function InterjectionQueue(props: Props) {
                       disabled={locked || !props.onPause || isEditing}
                       title={tr('编辑', 'Edit')}
                       aria-label={tr('编辑这条排队消息', 'Edit this queued message')}
-                      onClick={() => beginEditRef.current(item)}
+                      onClick={() => beginEdit(item)}
                     >
                       <Icon name="rename" size={13} />
                     </button>
@@ -512,8 +530,51 @@ function InterjectionQueue(props: Props) {
           {note}
         </p>
       ) : null}
+      {menu.element}
     </div>
   );
+}
+
+/**
+ * Holds the queue tray above the composer. The last message leaving takes the tray with it, so the
+ * space it held eases shut. Its spacing must live inside this box: a grid gap or a negative margin
+ * outside it would remain after the height reaches zero and then disappear in one jump.
+ */
+export function QueueTrayFold({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const height = useRef(0);
+  const open = !!children;
+  const reducedMotion = useReducedMotion();
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    if (open) {
+      const observer = new ResizeObserver(() => {
+        height.current = element.offsetHeight;
+      });
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    const from = height.current;
+    height.current = 0;
+    if (!from || reducedMotion || !element.animate) return;
+    // Hold the old height until the animation paints its first frame.
+    element.style.height = from + 'px';
+    const animation = element.animate([{ height: from + 'px' }, { height: '0px' }], {
+      duration: TRAY_FOLD_MS,
+      easing: 'cubic-bezier(.2, .8, .2, 1)',
+    });
+    const release = () => {
+      element.style.height = '';
+    };
+    animation.onfinish = release;
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+      release();
+    };
+  }, [open, reducedMotion]);
+  return <div ref={box} className="chat-queue-fold">{children}</div>;
 }
 
 export function ConversationInterjections(props: Props) {
@@ -528,13 +589,15 @@ export function ConversationInterjections(props: Props) {
         if (!seen) firstSeen.set(item.id, item.status);
         // Only a message just sent from this page slides in; history and remounts stay put.
         const entering = !seen && PENDING.has(item.status);
-        // Delivery into the running reply needs no lasting badge: the bubble's place in the
-        // reply already says it was read. A delivery watched live confirms briefly, then folds.
+        // Like Claude Code, the text itself shows delivery: gray until the message is read, then
+        // normal ink. Neither state adds a row, so delivery never moves the transcript; the
+        // wording joins the time line under the bubble, whose height is always reserved.
         const delivered = item.status === 'accepted' && item.delivery !== 'next_turn';
         if (delivered && seen && PENDING.has(seen) && !deliveredAt.has(item.id)) {
           deliveredAt.set(item.id, Date.now());
         }
-        const settle = delivered && Date.now() - (deliveredAt.get(item.id) ?? -Infinity) < SETTLE_MS;
+        const justRead = delivered && Date.now() - (deliveredAt.get(item.id) ?? -Infinity) < READ_MS;
+        const quiet = delivered || item.status === 'dispatching';
         const errorText = interjectionErrorText(item);
         return (
           <div
@@ -542,41 +605,37 @@ export function ConversationInterjections(props: Props) {
             key={item.id}
             data-status={item.status}
             data-enter={entering ? '1' : undefined}
+            data-read={justRead ? '1' : undefined}
           >
             <ChatMessage
               role="user"
               text={item.text}
               agentName=""
               provider={props.provider}
-              at={clock(item.created_at)}
+              at={clock(item.created_at) + (quiet ? ' · ' + interjectionLabel(item) : '')}
               attachments={<MessageAttachments projectId={projectId} attachments={item.attachments} />}
             />
-            {delivered && !settle ? null : (
-              <div
-                className="conversation-interjection-state"
-                data-settle={settle ? '1' : undefined}
-              >
-                <div className="conversation-interjection-state-row">
-                  <span
-                    className="conversation-interjection-pill"
-                    key={item.status + ':' + (item.delivery ?? '') + ':' + (item.error?.code ?? '')}
+            {quiet ? null : (
+              <div className="conversation-interjection-state">
+                <span
+                  className="conversation-interjection-pill"
+                  key={item.status + ':' + (item.delivery ?? '') + ':' + (item.error?.code ?? '')}
+                >
+                  <Pill
+                    tone={
+                      item.status === 'unknown'
+                        ? 'unknown'
+                        : item.status === 'rejected'
+                          ? 'bad'
+                          : item.status === 'accepted'
+                            ? 'ended'
+                            : 'muted'
+                    }
                   >
-                    <Pill
-                      tone={
-                        item.status === 'unknown'
-                          ? 'unknown'
-                          : item.status === 'rejected'
-                            ? 'bad'
-                            : item.status === 'accepted'
-                              ? 'ended'
-                              : 'muted'
-                      }
-                    >
-                      {interjectionLabel(item)}
-                    </Pill>
-                  </span>
-                  {actionsFor(item, props)}
-                </div>
+                    {interjectionLabel(item)}
+                  </Pill>
+                </span>
+                {actionsFor(item, props)}
               </div>
             )}
             {errorText && <p className="conversation-interjection-error">{errorText}</p>}

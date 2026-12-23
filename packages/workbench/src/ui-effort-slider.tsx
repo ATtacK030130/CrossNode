@@ -920,11 +920,8 @@ export function EffortControl({
             />
           ))}
         </span>
-        {/* The active Fast indicator shares the chevron's space as capabilities load or change. */}
+        {/* Always takes its column, so neither a mode nor a late capability widens the chip. */}
         <span className="effort-chip-status" data-fast={fastOn || ultracodeOn ? '' : undefined} aria-hidden="true">
-          <svg className="effort-chip-chev" width="10" height="10" viewBox="0 0 10 10">
-            <path d="M2.5 3.8 5 6.3l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
           {fast && (
             <svg
               className="effort-chip-fast"

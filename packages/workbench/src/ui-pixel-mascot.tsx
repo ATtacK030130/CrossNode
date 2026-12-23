@@ -3,8 +3,8 @@ import { GROK_MARK } from './ui-provider-mark.tsx';
 
 /**
  * Pixel-art faces for called agents: Clawd (Claude), the Codex cloud, the Antigravity arch,
- * the DeepSeek whale, the MiniMax waveform M and the Grok black hole. Each sprite is a square colour grid rasterised
- * once into a hard-edged 320px PNG, so it stays crisp when shown large and downsamples cleanly at 20px.
+ * the DeepSeek whale, the MiniMax waveform M, the Grok black hole and the Pi block mark. Each sprite is a square
+ * colour grid rasterised once into a hard-edged 320px PNG, so it stays crisp when shown large and downsamples cleanly at 20px.
  */
 
 type Grid = (string | null)[][];
@@ -167,6 +167,18 @@ const SPRITES: Record<string, () => Grid> = {
     paint(32, (s) => {
       const mark = pathMask(GROK_MARK, 32, 25, 0.45, 'evenodd');
       s.shape((x, y) => Math.hypot(x - 16, y - 16) <= 15.7, (x, y) => (mark(x, y) ? '#ffffff' : '#0a0a0a'));
+    }),
+  // Pi: the official block mark with two eyes in its coral bar; the mark's own hole is the mouth.
+  pi: () =>
+    paint(20, (s) => {
+      s.block('#f09082', 2, 2, 12, 4);
+      s.block('#f09082', 10, 6, 4, 4);
+      s.block('#4d9abf', 2, 6, 4, 12);
+      s.block('#4d9abf', 6, 10, 4, 4);
+      s.block('#f1be58', 14, 10, 4, 8);
+      s.block('#1f2430', 4, 3, 2, 2);
+      s.block('#1f2430', 10, 3, 2, 2);
+      s.px('#fff4ee', [[4, 3], [10, 3]]);
     }),
 };
 

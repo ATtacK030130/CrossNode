@@ -35,6 +35,9 @@ function runtimePresentation(code: string): FailurePresentation | undefined {
     DSH_NODE_VERSION_UNSUPPORTED: [t('Node 版本过低', 'Node version unsupported'), t('当前 DSH 需要更新的 Node.js', 'This DSH version needs a newer Node.js')],
     DSH_VERSION_UNSUPPORTED: [t('DSH 版本不受支持', 'DSH version unsupported'), t('当前 DSH 版本不在支持范围内', 'This DSH version is outside the supported range')],
     DSH_INITIALIZE_TIMEOUT: [t('DSH 初始化超时', 'DSH initialization timed out'), t('DSH 未在时限内完成初始化', 'DSH did not finish initializing in time')],
+    NATIVE_CONTEXT_UNREADABLE: [t('会话加密内容无法读取', 'Encrypted session content unreadable'),
+      t('当前账号或服务商无法读取这段会话中的加密内容，本轮未完成。原会话仍保留，可以切回原来的账号或服务商后重试，或改用新上下文。',
+        'The current account or provider cannot read the encrypted content in this session, so this turn did not finish. The session is kept. Switch back to the original account or provider and retry, or start a new context.')],
     DSH_TRANSPORT_CLOSED: [t('DSH 连接中断', 'DSH connection closed'), t('与 DSH 进程的通信意外断开', 'Communication with the DSH process closed unexpectedly')],
   };
   const entry = runtime[code];
@@ -54,7 +57,7 @@ export function errorPresentation(error: { code: string; message: string }, opti
       reason: error.message,
       ...(options.rejected && !options.uncertain ? { notExecuted: true } : {}),
     };
-  if (['AUTH_REQUIRED', 'AUTHENTICATION_FAILED', 'SSH_AUTH_FAILED', 'CLAUDE_AUTHENTICATION_FAILED', 'CLAUDE_CLOUD_CREDENTIAL_ERROR'].includes(error.code))
+  if (['AUTH_REQUIRED', 'AUTHENTICATION_REQUIRED', 'AUTHENTICATION_FAILED', 'SSH_AUTH_FAILED', 'CLAUDE_AUTHENTICATION_FAILED', 'CLAUDE_CLOUD_CREDENTIAL_ERROR', 'CODEX_AUTHENTICATION_FAILED'].includes(error.code))
     return { category: 'authentication', label: t('认证失败', 'Authentication failed'), reason: error.message };
   if (permissionCodes.has(error.code))
     return { category: 'permission_denied', label: options.uncertain

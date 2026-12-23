@@ -115,7 +115,7 @@ export function imageToolPreviews(name: string | undefined, input: unknown): Ste
   const paths = candidates.filter((entry): entry is string => typeof entry === 'string' &&
     entry.length > 0 && entry.length <= 4096 && !entry.includes('\0') &&
     !/^(?:https?:|data:|file:|blob:)/i.test(entry) &&
-    (tool === 'images_read' || /\.(png|jpe?g|webp)$/i.test(entry)));
+    (tool === 'images_read' || /\.(png|jpe?g|webp|gif)$/i.test(entry)));
   return [...new Set(paths)].map(path => ({ path, ...(crop ? { crop } : {}) }));
 }
 

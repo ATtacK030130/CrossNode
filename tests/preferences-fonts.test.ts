@@ -22,19 +22,19 @@ test('WorkbenchPreferences persists font preferences, normalizes empty strings, 
   try {
     const prefs = new WorkbenchPreferences(db);
     const defaults = prefs.get();
-    assert.equal(defaults.reply_font_style, 'serif');
+    assert.equal(defaults.reply_font_style, 'sans');
     assert.equal(defaults.local_font_family, null);
     assert.equal(defaults.ui_font_family, null);
     assert.equal(defaults.mono_font_family, null);
 
     const updated = prefs.set('en', undefined, undefined, undefined, undefined, undefined, {
-      reply_font_style: 'sans',
+      reply_font_style: 'serif',
       local_font_family: '  JetBrains Mono  ',
       ui_font_family: '  SF Pro Text  ',
       mono_font_family: '  Fira Code  ',
     });
     assert.equal(updated.locale, 'en');
-    assert.equal(updated.reply_font_style, 'sans');
+    assert.equal(updated.reply_font_style, 'serif');
     assert.equal(updated.local_font_family, 'JetBrains Mono');
     assert.equal(updated.ui_font_family, 'SF Pro Text');
     assert.equal(updated.mono_font_family, 'Fira Code');
@@ -42,7 +42,7 @@ test('WorkbenchPreferences persists font preferences, normalizes empty strings, 
     // Legacy 1-arg / 6-arg calls preserve typography settings.
     const afterLocale = prefs.set('zh-TW');
     assert.equal(afterLocale.locale, 'zh-TW');
-    assert.equal(afterLocale.reply_font_style, 'sans');
+    assert.equal(afterLocale.reply_font_style, 'serif');
     assert.equal(afterLocale.local_font_family, 'JetBrains Mono');
     assert.equal(afterLocale.ui_font_family, 'SF Pro Text');
     assert.equal(afterLocale.mono_font_family, 'Fira Code');
@@ -51,7 +51,7 @@ test('WorkbenchPreferences persists font preferences, normalizes empty strings, 
     const uiOnly = prefs.set('zh-TW', undefined, undefined, undefined, undefined, undefined, {
       ui_font_family: 'Inter',
     });
-    assert.equal(uiOnly.reply_font_style, 'sans');
+    assert.equal(uiOnly.reply_font_style, 'serif');
     assert.equal(uiOnly.local_font_family, 'JetBrains Mono');
     assert.equal(uiOnly.ui_font_family, 'Inter');
     assert.equal(uiOnly.mono_font_family, 'Fira Code');
@@ -361,13 +361,13 @@ test('backend-dispatch forwards typography preferences on system.preferences.set
       ui_font_family: string | null;
       mono_font_family: string | null;
     };
-    assert.equal(initial.reply_font_style, 'serif');
+    assert.equal(initial.reply_font_style, 'sans');
     assert.equal(initial.local_font_family, null);
     assert.equal(initial.ui_font_family, null);
     assert.equal(initial.mono_font_family, null);
 
     const updated = (await dispatchManagementProcedure(mockBackend, 'system.preferences.set', {
-      reply_font_style: 'sans',
+      reply_font_style: 'serif',
       local_font_family: 'Source Sans 3',
       ui_font_family: 'Inter',
       mono_font_family: 'JetBrains Mono',
@@ -377,7 +377,7 @@ test('backend-dispatch forwards typography preferences on system.preferences.set
       ui_font_family: string | null;
       mono_font_family: string | null;
     };
-    assert.equal(updated.reply_font_style, 'sans');
+    assert.equal(updated.reply_font_style, 'serif');
     assert.equal(updated.local_font_family, 'Source Sans 3');
     assert.equal(updated.ui_font_family, 'Inter');
     assert.equal(updated.mono_font_family, 'JetBrains Mono');

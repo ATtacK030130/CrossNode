@@ -8,6 +8,7 @@ import {
   SUBAGENT_RAIL_GAP, SUBAGENT_RAIL_WIDTH,
   subagentAncestors, subagentCounts, subagentElapsed,
   subagentGroups, subagentNeedsAttention, indexSubagents, subagentStepEvents,
+  createWorkKeys, subagentModel, subagentTranscript,
   mergeSubagentEvents, subagentPollIntervalMs, subagentRefreshErrorCode, subagentStopKey,
 } from '../packages/workbench/src/lib-native-subagents.ts';
 
@@ -207,4 +208,48 @@ test('subagent rail layout anchors at fixed gap with zero wide-screen shift and 
 
   // Narrowest non-compact width caps reserve at maxReserve so left padding stays at chatPad.
   assert.equal(resolveSubagentRailLayout({ width: 961, hasTasks: true, chatPad, scrollbar }).reserve, maxReserve);
+});
+
+const child = (sequence: number, event: unknown) => ({sequence, kind: 'native.event', payload: {native: {method: 'crossnode/subagentEvent', params: {native_id: 'child', event}}}});
+const transcript = (events: ReturnType<typeof child>[], output = '', finished = true) =>
+  subagentTranscript(subagentStepEvents(events), {output, finished});
+const claudeText = (sequence: number, text: string) => child(sequence, {type: 'assistant', message: {model: 'claude-opus-5-6', content: [{type: 'text', text}]}});
+
+test('a subagent transcript keeps every text in place and ends in its answer, without repeating the recorded output', () => {
+  const claude = transcript([claudeText(3, 'Looking.'), child(4, {type: 'user', message: {content: [{type: 'text', text: 'summary'}]}}), claudeText(9, 'Found **it**.')], 'Found **it**.');
+  assert.deepEqual(claude.messages.map(m => [m.text, m.event_sequence, m.channel]), [['Looking.', 3, 'progress'], ['Found **it**.', 9, 'answer']]);
+  assert.equal(claude.final_message_id, claude.messages[1]!.id);
+  // Outputs that join every message, seen when only the last page is loaded.
+  assert.equal(transcript([claudeText(9, 'Second')], 'First\n\nSecond').messages.length, 1);
+  // Status snapshots from an older Host are not text.
+  assert.equal(transcript([{sequence: 1, kind: 'native.event', payload: {native: {method: 'crossnode/subagent', params: {native_id: 'child', output: 'x'}}}} as any]).messages.length, 0);
+
+  const codex = [child(1, {method: 'item/agentMessage/delta', params: {itemId: 'm', delta: 'Hel'}}), child(2, {method: 'item/agentMessage/delta', params: {itemId: 'm', delta: 'lo'}})];
+  assert.deepEqual(transcript(codex, '', false).messages.map(m => [m.text, m.status, m.event_sequence]), [['Hello', 'streaming', 1]]);
+  codex.push(child(3, {method: 'item/completed', params: {item: {type: 'agentMessage', id: 'm', text: 'Hello.'}}}));
+  assert.deepEqual(transcript(codex, 'Hello.', false).messages.map(m => [m.text, m.status, m.event_sequence]), [['Hello.', 'complete', 1]]);
+
+  const dsh = transcript([child(5, {type: 'assistant/message', data: {message: {content: [{type: 'reasoning', text: 'hidden'}, {type: 'text', text: 'Done'}]}}})], 'Done');
+  assert.deepEqual(dsh.messages.map(m => m.text), ['Done']);
+});
+
+test('a runtime that reports no text of its own shows its recorded output as the reply', () => {
+  const tool = child(1, {method: 'session/update', params: {update: {sessionUpdate: 'tool_call', toolCallId: 't', name: 'x', status: 'completed'}}});
+  assert.deepEqual(transcript([tool], 'Report').messages.map(m => [m.text, m.event_sequence]), [['Report', undefined]]);
+  assert.deepEqual(transcript([tool]).messages, []);
+});
+
+test('the model comes from the replies when the record never learned it', () => {
+  assert.equal(subagentModel(subagentStepEvents([claudeText(1, 'a')])), 'claude-opus-5-6');
+  assert.equal(subagentModel([]), null);
+});
+
+test('work blocks keep their identity through first operations, settling and earlier pages', () => {
+  const keys = createWorkKeys(), work = (...ids: string[]) => ({kind: 'steps', steps: ids.map(id => ({id}))}), message = {kind: 'message'};
+  const [first, , waiting] = keys([work('c'), message, work()]);
+  assert.deepEqual(keys([work('c'), message, work('d')]), [first, undefined, waiting], 'the live row receives its first operation in place');
+  const older = keys([work('a'), message, work('b', 'c'), message, work('d', 'e'), message, work()]);
+  assert.equal(older[2], first);
+  assert.equal(older[4], waiting);
+  assert.equal(new Set(older.filter(Boolean)).size, 4);
 });

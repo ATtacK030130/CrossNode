@@ -169,7 +169,9 @@ test('dashboard retains readings through turns, visibility, failed refresh and r
   await pending();
   assert.equal(await page.locator('.dashboard-usage-speed').innerText(), '90 tok/s');
   assert.match(await compactQuota(), /50%/);
-  assert.equal(await page.locator('.dashboard-usage-speed').getAttribute('data-stale'), 'true');
+  // Dimmed at once, the whole bar would flash on every switch; a refresh that stays away dims it.
+  assert.equal(await page.locator('.dashboard-usage-speed').getAttribute('data-stale'), null);
+  await page.waitForFunction(() => document.querySelector('.dashboard-usage-speed')?.getAttribute('data-stale') === 'true');
 
   await page.evaluate(() => (window as any).scope('another-chat'));
   await page.waitForFunction(() => (window as any).pending.some((item: any) => !item.done && item.params.conversation_id === 'another-chat'));

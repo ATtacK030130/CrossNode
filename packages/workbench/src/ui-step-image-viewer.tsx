@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { t, useLocale } from './lib-i18n.ts';
 import { toast } from './lib-store.ts';
+import { selectionAt, useContextMenuState } from './ui-context-menu.tsx';
+import { copyImageItem, menuIcon, saveImageItem, selectionMenu } from './ui-menu-items.tsx';
 import { Icon } from './ui-icons.tsx';
 import './styles-step-image-viewer.css';
 
@@ -17,6 +19,15 @@ export async function copyImageToClipboard(image: HTMLImageElement) {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('encode');
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+}
+
+/** Copies a picture and says how it went. */
+export function copyImageWithToast(image: HTMLImageElement | null | undefined) {
+  if (!image) return;
+  void copyImageToClipboard(image).then(
+    () => toast(t('已复制图片', 'Image copied'), 'ok'),
+    () => toast(t('无法复制图片', 'Could not copy the image'), 'bad'),
+  );
 }
 
 export function StepImageViewer({ id, src, name, index, total, onIndexChange, onClose, returnFocus, downloadUrl, downloadName, subtitle }: {
@@ -95,8 +106,26 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
     ? `${subtitle ?? t('当前文件', 'Current file')} · ${index + 1}/${total}`
     : subtitle ?? null;
 
+  const menu = useContextMenuState();
+  const openMenu = (event: ReactMouseEvent<HTMLDialogElement>) => {
+    // The viewer sits inside the message or step that opened it; their menus are not for it.
+    event.stopPropagation();
+    const hit = selectionAt(event.clientX, event.clientY, event.currentTarget);
+    menu.show(event, hit ? selectionMenu(hit.text) : {
+      label: t('图片', 'Image'),
+      header: { title: t('图片', 'Image'), preview: name },
+      groups: [
+        [
+          ...(status === 'ready' ? [copyImageItem(() => copyImageWithToast(imageRef.current))] : []),
+          ...(downloadUrl ? [saveImageItem(downloadUrl, downloadName ?? name)] : []),
+        ],
+        [{ id: 'close', label: t('关闭大图', 'Close image viewer'), icon: menuIcon('close'), onSelect: onClose }],
+      ],
+    }, { overSelection: true, origin: viewport.current });
+  };
+
   return <dialog ref={dialog} id={id} className="step-image-viewer" aria-modal="true" aria-label={t('查看大图', 'Image viewer')}
-    onContextMenu={event => event.stopPropagation()}
+    onContextMenu={openMenu}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => {
       if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); onIndexChange(index - 1); }
@@ -109,15 +138,9 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
       <div><strong title={name}>{name}</strong>{headerSubtitle ? <span>{headerSubtitle}</span> : null}</div>
       <div className="step-image-viewer-actions">
         <button type="button" disabled={status !== 'ready'} title={t('复制图片', 'Copy image')} aria-label={t('复制图片', 'Copy image')}
-          onClick={() => {
-            if (!imageRef.current) return;
-            copyImageToClipboard(imageRef.current).then(
-              () => toast(t('已复制图片', 'Image copied'), 'ok'),
-              () => toast(t('无法复制图片', 'Could not copy the image'), 'bad'),
-            );
-          }}><Icon name="copy" size={17} /></button>
+          onClick={() => copyImageWithToast(imageRef.current)}><Icon name="copy" size={17} /></button>
         {downloadUrl ? <a className="step-image-viewer-action" href={downloadUrl} download={downloadName ?? name}
-          title={t('下载图片', 'Download image')} aria-label={t('下载图片', 'Download image')}><Icon name="download" size={17} /></a> : null}
+          title={t('保存图片', 'Save image')} aria-label={t('保存图片', 'Save image')}><Icon name="download" size={17} /></a> : null}
         <button type="button" className="step-image-viewer-close" autoFocus aria-label={t('关闭大图', 'Close image viewer')}
           onClick={onClose}><Icon name="close" size={21} /></button>
       </div>
@@ -173,5 +196,6 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
       </div>
       <span className="step-image-viewer-size">{natural.width ? `${natural.width} × ${natural.height}` : ''}</span>
     </footer>
+    {menu.element}
   </dialog>;
 }

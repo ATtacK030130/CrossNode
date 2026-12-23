@@ -22,4 +22,8 @@ test('Retired team bookmarks return to the same project conversation list', () =
   assert.deepEqual(startup, { project: 'work', view: 'sessions', item: null });
   assert.equal(href({ project: 'work', view: 'sessions', item: 'chat-current' }), '#/p/work/sessions/chat-current');
   assert.equal(href({ project: 'work', view: 'executions', item: 'session-current' }), '#/p/work/executions/session-current');
+  assert.equal(href({ project: 'work', view: 'sessions', item: 'session-legacy' }), '#/p/work/executions/session-legacy');
+  assert.deepEqual(conversationRoute({ project: 'work', view: 'sessions', item: 'session-legacy' }), {
+    project: 'work', view: 'executions', item: 'session-legacy',
+  });
 });

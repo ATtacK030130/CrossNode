@@ -404,12 +404,18 @@ export interface Route {
   view: View;
   item: string | null;
 }
+/** Single source of truth for conversation item IDs under the `sessions` view. */
+export const isConversationItemId = (id: string | null | undefined): id is string =>
+  !!id && id.startsWith('chat-');
 export function conversationRoute(route: Route): Route {
   if (['squads', 'squad-run', 'team', 'tasks'].includes(route.view)) {
     return { ...route, view: 'sessions', item: null };
   }
   if (route.view === 'sessions' && /^(teamchat|teamrun)-/.test(route.item ?? '')) {
     return { ...route, item: null };
+  }
+  if (route.view === 'sessions' && route.item && !isConversationItemId(route.item)) {
+    return { ...route, view: 'executions', item: route.item };
   }
   return route;
 }

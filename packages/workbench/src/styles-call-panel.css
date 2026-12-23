@@ -74,7 +74,6 @@
 .call-panel-calls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .call-panel-call { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .call-panel-call + .call-panel-call { padding-top: 16px; border-top: 1px solid var(--line); }
-.call-panel .msg-user-bubble { max-width: 92%; }
 .call-panel-call-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
 .call-panel-call-foot .msg-actions { opacity: 1; }
 .call-panel-include {

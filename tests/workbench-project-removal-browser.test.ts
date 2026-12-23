@@ -80,8 +80,9 @@ test('Project overflow menus and one-step removal preserve files, keyboard focus
   await firstMenu.click();
   const menu = page.getByRole('menu', { name: '项目操作：Crossnode', exact: true });
   await menu.waitFor();
-  assert.equal(await menu.getByRole('separator').count(), 0);
-  assert.equal(await menu.getByRole('menuitem').count(), 1);
+  // One line under the header and one before the group of its own that removing has.
+  assert.equal(await menu.getByRole('separator').count(), 2);
+  assert.deepEqual(await menu.getByRole('menuitem').allInnerTexts(), ['项目设置…', '移除项目…']);
   assert.equal(await menu.getByRole('menuitem', { name: /关闭项目|Close project/ }).count(), 0);
   assert.equal(await menu.getByRole('menuitem', { name: '移除项目…', exact: true }).getAttribute('data-danger'), 'true');
   const screenshots = path.resolve(process.env.CROSSNODE_TEST_SCREENSHOT_DIR ?? '.scratch/project-removal-20261101');
@@ -91,6 +92,13 @@ test('Project overflow menus and one-step removal preserve files, keyboard focus
   assert.equal(await page.getByRole('menuitem', { name: '移除项目…', exact: true }).evaluate(el => el === document.activeElement), true);
   await page.keyboard.press('Escape');
   assert.equal(await firstMenu.evaluate(el => el === document.activeElement), true);
+  assert.equal(await page.getByRole('menu').count(), 0);
+  // A right-click on the card opens the same menu; Shift leaves the browser's.
+  await first.locator('h2').click({ button: 'right' });
+  assert.deepEqual(await menu.getByRole('menuitem').allInnerTexts(), ['项目设置…', '移除项目…']);
+  await page.keyboard.press('Escape');
+  assert.equal(await firstMenu.evaluate(el => el === document.activeElement), true);
+  await first.locator('h2').click({ button: 'right', modifiers: ['Shift'] });
   assert.equal(await page.getByRole('menu').count(), 0);
 
   const removeFromRow = async (name: string) => {
@@ -141,7 +149,7 @@ test('Project overflow menus and one-step removal preserve files, keyboard focus
   await page.getByRole('article', { name: 'Research notes', exact: true }).getByRole('button', { name: '项目操作：Research notes', exact: true }).click();
   await page.getByRole('menuitem', { name: '打开项目', exact: true }).waitFor();
   assert.equal(await page.getByRole('menuitem', { name: /关闭项目|Close project/ }).count(), 0);
-  assert.equal(await page.getByRole('menu').getByRole('separator').count(), 1);
+  assert.equal(await page.getByRole('menu').getByRole('separator').count(), 2);
   const bounds = await page.getByRole('menu').boundingBox();
   assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 380);
   await page.getByRole('menuitem', { name: '移除项目…', exact: true }).click();

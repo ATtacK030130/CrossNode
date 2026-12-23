@@ -1,5 +1,17 @@
 /** Pure Swarm helpers (no API client or React), shared by the chat, the dock and tests. */
 
+import {
+  FINISHED_WORKSTREAM_STATUSES,
+  TERMINAL_WORKSTREAM_STATUSES,
+  isSwarmRoundStandby,
+  isSwarmSettled,
+  isSwarmWrapped,
+  type SwarmStandbySnapshotLike,
+} from '../../swarm/src/standby.ts';
+
+export { countSwarmAttentionItems, isSwarmRoundStandby, isSwarmWrapped } from '../../swarm/src/standby.ts';
+export type { SwarmStandbySnapshotLike } from '../../swarm/src/standby.ts';
+
 export interface SwarmSlotInput {
   agent_profile_id: string;
   provider: 'claude' | 'codex' | 'antigravity' | 'dsh' | 'minimax' | 'zcode' | 'grok' | 'pi';
@@ -544,72 +556,24 @@ export function shouldHideSwarmUserBubble(turn: {
   return !hasText && !hasAttachments;
 }
 
-const FINISHED_WORKSTREAM_STATUSES = new Set<string>(['verified', 'landed', 'completed']);
-const TERMINAL_WORKSTREAM_STATUSES = new Set([...FINISHED_WORKSTREAM_STATUSES, 'cancelled']);
-const ACTIVE_MEMBER_STATES = new Set(['spawning', 'queued', 'working']);
-const PROBLEM_MEMBER_STATES = new Set(['failed', 'unknown']);
-
-export interface SwarmStandbySnapshotLike {
-  swarm: {
-    status: string;
-    attention_reason?: string | null;
-    overview?: { workstreams?: ReadonlyArray<{ status: string; owner?: string | null }> } | null;
-  };
-  members: ReadonlyArray<{
-    name?: string;
-    role?: string;
-    member_state: string;
-    runtime_state?: string | null;
-    pending_wake_seq?: number;
-    delivered_seq?: number;
-  }>;
-  landings?: ReadonlyArray<{ status: string }>;
-  active_loop_edges?: ReadonlyArray<{ paused: boolean }>;
-  budget?: { exhausted?: boolean };
-}
-
-function hasUndeliveredWake(member: { pending_wake_seq?: number; delivered_seq?: number }): boolean {
-  return (
-    typeof member.pending_wake_seq === 'number' &&
-    typeof member.delivered_seq === 'number' &&
-    member.pending_wake_seq > member.delivered_seq
-  );
-}
-
-export function countSwarmAttentionItems(snapshot: SwarmStandbySnapshotLike): number {
-  const budgetOut = snapshot.budget?.exhausted || snapshot.swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
-  return snapshot.members.filter((m) => PROBLEM_MEMBER_STATES.has(m.member_state)).length
-    + (snapshot.landings?.filter((l) => l.status === 'held_for_user' || l.status === 'conflict').length ?? 0)
-    + (snapshot.active_loop_edges?.filter((e) => e.paused).length ?? 0)
-    + (budgetOut ? 1 : 0);
-}
-
-function isSwarmSettled(snapshot: SwarmStandbySnapshotLike): boolean {
-  if (snapshot.swarm.status !== 'active' || countSwarmAttentionItems(snapshot)) return false;
-  let hasMember = false;
-  for (const member of snapshot.members) {
-    if (member.member_state === 'killed') continue;
-    hasMember = true;
-    if (ACTIVE_MEMBER_STATES.has(member.member_state) || member.member_state === 'killing' ||
-        member.runtime_state === 'active' || member.runtime_state === 'reconnecting' || hasUndeliveredWake(member)) {
-      return false;
-    }
+/** True when `turn` is the main-chat turn a pending Swarm bubble stands in for, so the bubble can go. */
+export function isPendingSwarmDispatchTurn(
+  turn: { id: string; text?: string | null },
+  pending: { swarmId: string; text: string; seq?: number; starts?: boolean; knownTurnIds: ReadonlySet<string> },
+  coordinatorDeliveredSeq?: number,
+): boolean {
+  const meta = turnSwarmMeta(turn);
+  if (!meta || pending.knownTurnIds.has(turn.id)) return false;
+  if (meta.swarm_id !== pending.swarmId || meta.phase !== 'dispatch') return false;
+  // A new Swarm's first dispatch turn always carries the prompt that started it. Do not wait for
+  // the status snapshot, which may still predate the dispatch.
+  if (pending.starts) return true;
+  if (pending.seq !== undefined && coordinatorDeliveredSeq !== undefined) {
+    return coordinatorDeliveredSeq >= pending.seq;
   }
-  return hasMember;
-}
-
-/**
- * True when an active Swarm has completed its current round and is standing by for the owner:
- * no member is working/queued/spawning/reconnecting/waking, none is failed/unknown, no attention
- * blocker is active, and every tracked workstream is terminal (or no workstreams are tracked and
- * the coordinator settled into `waiting_for_user`).
- */
-export function isSwarmRoundStandby(snapshot: SwarmStandbySnapshotLike | null | undefined): boolean {
-  if (!snapshot || !isSwarmSettled(snapshot)) return false;
-  const workstreams = snapshot.swarm.overview?.workstreams ?? [];
-  return workstreams.length > 0
-    ? workstreams.every((ws) => TERMINAL_WORKSTREAM_STATUSES.has(ws.status))
-    : snapshot.members.some((m) => m.role === 'coordinator' && m.member_state === 'waiting_for_user');
+  const wanted = pending.text.trim();
+  const text = (turn.text ?? '').trim();
+  return wanted.length > 0 && (text === wanted || (wanted.length >= 16 && text.includes(wanted)));
 }
 
 export interface SwarmIdleUnfinishedSummary {
@@ -653,7 +617,8 @@ export function isCoordinatorCalmStandby(
   member: SwarmStandbyMemberLike,
   snapshot: SwarmStandbySnapshotLike | null | undefined,
 ): boolean {
-  return member.role === 'coordinator' && member.member_state === 'waiting_for_user' && isSwarmRoundStandby(snapshot);
+  return member.role === 'coordinator' && member.member_state === 'waiting_for_user' &&
+    (isSwarmRoundStandby(snapshot) || isSwarmWrapped(snapshot?.swarm));
 }
 
 /** Summarizes workstream completion progress for the Overview bar and inline Swarm status chip. */

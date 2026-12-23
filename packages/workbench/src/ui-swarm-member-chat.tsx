@@ -28,6 +28,7 @@ import { Icon } from './ui-icons.tsx';
 import { Button, ErrorNote, Loading, useAction } from './ui-kit.tsx';
 import { Markdown } from './ui-markdown.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
+import { messageMenu, useTranscriptMenu } from './ui-transcript-menu.tsx';
 
 export interface SwarmMemberChatDrawerProps {
   projectId: string;
@@ -380,6 +381,12 @@ function SessionTurnBody({
     const err = field<{ code?: string; message?: string }>(asRec(session.data?.result), 'error');
     return err?.message ? (err.code ? `${err.code}: ${err.message}` : err.message) : null;
   }, [session.data]);
+  const replyMenu = useTranscriptMenu({
+    message: (target) => {
+      const element = target.closest<HTMLElement>('.swarm-mc-reply');
+      return element ? { element, spec: messageMenu({ title: tr('回复', 'Reply'), text: replyText }) } : null;
+    },
+  });
 
   return (
     <div ref={root} className="swarm-mc-turn-body">
@@ -401,7 +408,7 @@ function SessionTurnBody({
         />
       ) : null}
       {replyText ? (
-        <div className="swarm-mc-reply"><Markdown text={replyText} streaming={live} /></div>
+        <div className="swarm-mc-reply" onContextMenu={replyMenu.onContextMenu}><Markdown text={replyText} streaming={live} />{replyMenu.element}</div>
       ) : !live && events && steps.length === 0 && !sessionError ? (
         <p className="swarm-mc-turn-empty">{tr('本轮未产生可展示的文本输出或步骤。', 'No text output or tool steps recorded for this turn.')}</p>
       ) : null}
@@ -542,6 +549,19 @@ export function SwarmMemberChatDrawer({
   }, [canSubmit, swarmId, member.name, text, attachments, priority, showInterruptToggle, interruptIfUnsteerable, sendAction, projectId, refreshSessions, onChanged]);
 
   const modelEffort = [member.model, member.reasoning_effort].filter(Boolean).join(' · ');
+  const transcriptMenu = useTranscriptMenu({
+    message: (target) => {
+      const brief = fullBrief ? target.closest<HTMLElement>('.swarm-mc-brief-content') : null;
+      if (brief) return { element: brief, spec: messageMenu({ title: tr('任务说明', 'Assignment brief'), text: fullBrief! }) };
+      const element = target.closest<HTMLElement>('.swarm-mc-directive');
+      const directive = element && recentDirectives.find((msg) => String(msg.seq) === element.dataset.seq);
+      return directive ? { element, spec: messageMenu({
+        title: tr('定向指令', 'Directive'),
+        meta: directive.sender_name ? '@' + directive.sender_name : tr('你', 'You'),
+        text: directive.body,
+      }) } : null;
+    },
+  });
 
   return (
     <aside
@@ -592,7 +612,8 @@ export function SwarmMemberChatDrawer({
         </div>
       </header>
 
-      <div className="swarm-mc-body">
+      <div className="swarm-mc-body" onContextMenu={transcriptMenu.onContextMenu}>
+        {transcriptMenu.element}
         {fullBrief ? (
           <section className="swarm-mc-brief" data-open={briefOpen ? '1' : '0'}>
             <button type="button" className="swarm-mc-brief-toggle" aria-expanded={briefOpen} onClick={() => setBriefOpen((o) => !o)}>
@@ -609,7 +630,7 @@ export function SwarmMemberChatDrawer({
             <h4 className="swarm-mc-section-label">{tr('近期定向指令', 'Recent directives')}<small>{recentDirectives.length}</small></h4>
             <div className="swarm-mc-directive-list">
               {recentDirectives.map((msg) => (
-                <article key={msg.seq} className="swarm-mc-directive">
+                <article key={msg.seq} className="swarm-mc-directive" data-seq={msg.seq}>
                   <div className="swarm-mc-directive-meta">
                     <b>{msg.sender_name ? '@' + msg.sender_name : tr('你', 'You')}</b>
                     <span>{boardKindLabel(msg.kind)}</span>

@@ -77,15 +77,18 @@ export function ambiguousNames(steps: Step[]): Set<string> {
   return new Set([...seen].filter(([, paths]) => paths.size > 1).map(([name]) => name));
 }
 
+/** A file by its name, with its folder when the name alone is not enough. */
+export function fileLabel(path: string, ambiguous: ReadonlySet<string>): string {
+  const name = baseName(path);
+  return ambiguous.has(name) ? parentAndBase(path) : name;
+}
+
 const MAX_FILES = 3;
 function files(paths: string[], ambiguous: ReadonlySet<string>): StepObject | undefined {
   if (!paths.length) return undefined;
   return {
     kind: 'files',
-    items: paths.slice(0, MAX_FILES).map((full) => {
-      const name = baseName(full);
-      return { label: ambiguous.has(name) ? parentAndBase(full) : name, full };
-    }),
+    items: paths.slice(0, MAX_FILES).map((full) => ({ label: fileLabel(full, ambiguous), full })),
     more: Math.max(0, paths.length - MAX_FILES),
   };
 }

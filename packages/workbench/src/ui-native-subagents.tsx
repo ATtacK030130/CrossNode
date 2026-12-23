@@ -1,16 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNow } from './lib-hooks.ts';
 import { subagentTerminal } from '../../contracts/src/native-subagents-terminal.ts';
 import type { NativeSubagentRecord } from '../../contracts/src/native-subagents.ts';
 import { mutate, read, toApiError, type ApiError } from './lib-api.ts';
 import { useLiveResource } from './lib-live-resource.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
-import { getLocale, t as tr, useLocale } from './lib-i18n.ts';
-import { buildSteps } from './lib-steps.ts';
-import { useSubagentItemTick, useSubagentScopeTick } from './lib-store.ts';
+import { t as tr, useLocale } from './lib-i18n.ts';
+import { useSubagentScopeTick } from './lib-store.ts';
 import { useApp } from './view-shell.tsx';
 
-function useProjectStreamSafe() {
+export function useProjectStreamSafe() {
   try {
     return useApp().projectStream;
   } catch {
@@ -18,20 +17,22 @@ function useProjectStreamSafe() {
   }
 }
 import {
-  filterSubagents, indexSubagents, mergeSubagentEvents, resolveSubagentRailLayout,
+  filterSubagents, indexSubagents, resolveSubagentRailLayout,
   SUBAGENT_RAIL_EDGE, SUBAGENT_RAIL_GAP, SUBAGENT_RAIL_WIDTH,
-  subagentAncestors, subagentCounts, subagentElapsed,
-  subagentGroups, subagentPollIntervalMs, subagentRefreshErrorCode, subagentStepEvents, subagentStopKey,
+  subagentCounts, subagentElapsed,
+  subagentGroups, subagentPollIntervalMs, subagentRefreshErrorCode, subagentStopKey,
   type SubagentFilter,
 } from './lib-native-subagents.ts';
-import { Dialog, ErrorNote } from './ui-kit.tsx';
+import { Dialog } from './ui-kit.tsx';
 import { Icon } from './ui-icons.tsx';
-import { Markdown } from './ui-markdown.tsx';
+import { lazyView } from './ui-lazy-view.tsx';
 import './styles-native-subagents.css';
 import { Select } from './ui-select.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { useTaskBrowserTools } from './ui-task-browser.tsx';
 import { Tip } from './ui-tip.tsx';
+import { SubagentLinkContext, useSubagentLinks } from './ui-subagent-link.tsx';
+const SubagentChat = lazyView(async () => ({ default: (await import('./ui-subagent-chat.tsx')).SubagentChat }));
 
 export type SubagentStopState = { state: 'sending' | 'accepted' | 'unknown' | 'rejected'; message?: string };
 type StopState = SubagentStopState;
@@ -46,7 +47,6 @@ export type OverviewSubagentsState = {
   onRefresh: () => void;
 };
 type ViewState = { open: boolean; ended: boolean; filter: SubagentFilter; query: string; scroll: number };
-type DetailEventRow = { sequence: number; kind: string; payload: unknown; created_at: string };
 const views = new Map<string, ViewState>();
 const freshView = (): ViewState => ({open: true, ended: false, filter: 'all', query: '', scroll: 0});
 const providers = {codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity: 'Antigravity', minimax: 'MiniMax', zcode: 'ZCode', grok: 'Grok', pi: 'Pi'};
@@ -76,7 +76,7 @@ export function nativeSubagentStatus(status: NativeSubagentRecord['status']) {
   }
 }
 
-function observationNote(item: NativeSubagentRecord): string | null {
+export function observationNote(item: NativeSubagentRecord): string | null {
   if (item.observation_reason === 'IMAGE_WAIT_STOPPED')
     return tr('已停止等待生图，子任务结果未知。', 'Stopped waiting for image output. Subagent outcome is unknown.');
   if (item.observation_reason === 'IMAGE_WAIT_TIMEOUT')
@@ -107,7 +107,7 @@ function stopStateMessage(status: 'accepted' | 'unknown' | 'rejected', reason?: 
   return tr('未能停止此子任务。', 'This subagent could not be stopped.') + (reason ? ' ' + reason : '');
 }
 
-function resolvedStopState(
+export function resolvedStopState(
   item: NativeSubagentRecord,
   localStates: Record<string, StopState>,
 ): StopState | undefined {
@@ -153,6 +153,7 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
   const dockTools = useTaskBrowserTools();
   const hostedInOverview = Boolean(dockTools?.hasOverview);
   const registerSubagentHost = dockTools?.registerSubagentHost;
+  const openInDock = hostedInOverview ? dockTools?.openSubagent : undefined;
   const subagentTick = useSubagentScopeTick(projectId, conversationId, teamId);
   const source = useLiveResource(scope + ':subagents', signal => teamId || conversationId ? read('subagents.list', {
     project_id: projectId, ...(teamId ? {team_id: teamId} : {conversation_id: conversationId}),
@@ -160,6 +161,12 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
   const records: NativeSubagentRecord[] = source.data ?? EMPTY_SUBAGENTS;
   const hasTasks = records.length > 0;
   const [selected, setSelected] = useState<NativeSubagentRecord | null>(null);
+  // The dock shows the transcript beside the chat; without one it opens in a drawer.
+  const openRecord = useCallback((item: NativeSubagentRecord) => {
+    if (openInDock) openInDock(item.id);
+    else setSelected(item);
+  }, [openInDock]);
+  const links = useSubagentLinks(records, openRecord);
   const layout = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(true);
   useLayoutEffect(() => {
@@ -215,7 +222,7 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
     };
   }, [hasTasks, hostedInOverview]);
   const hasActive = useMemo(() => records.some(item => !subagentTerminal(item.status)), [records]);
-  const overviewVisible = Boolean(dockTools?.open && dockTools.tool === 'overview');
+  const overviewVisible = Boolean(dockTools?.open && (dockTools.tool === 'overview' || dockTools.tool === 'subagents'));
   const hidden = hostedInOverview
     ? (!overviewVisible && !hasActive && !selected)
     : (compact && !selected);
@@ -279,11 +286,11 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
       team: !!teamId,
       stopStates,
       error: source.error,
-      onSelect: setSelected,
+      onSelect: openRecord,
       onStop: readOnly ? undefined : (item) => void stopRef.current(item),
       onRefresh: () => reloadRef.current(true),
     });
-  }, [hostedInOverview, registerSubagentHost, records, scope, teamId, stopStates, source.error, readOnly]);
+  }, [hostedInOverview, registerSubagentHost, records, scope, teamId, stopStates, source.error, readOnly, openRecord]);
   useEffect(() => {
     if (!hostedInOverview || !registerSubagentHost) return;
     return () => registerSubagentHost(null);
@@ -292,15 +299,17 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
     data-compact={hostedInOverview || compact}
     data-hosted={hostedInOverview ? 'overview' : undefined}
     data-has-tasks={records.length > 0}>
-    <div className="native-subagent-main">{children}</div>
+    <div className="native-subagent-main"><SubagentLinkContext.Provider value={links}>{children}</SubagentLinkContext.Provider></div>
     {!hostedInOverview && records.length > 0 && <aside className="native-subagent-rail" hidden={compact} aria-label={tr('子任务', 'Subagents')}>
-      <NativeSubagentCard records={records} scope={scope} team={!!teamId} onSelect={setSelected}
+      <NativeSubagentCard records={records} scope={scope} team={!!teamId} onSelect={openRecord}
         onStop={readOnly ? undefined : item => void stop(item)} stopStates={stopStates}
         error={source.error} onRefresh={() => source.reload(true)} />
     </aside>}
-    {current && <NativeSubagentDetail key={current.id} record={current} records={records} projectId={projectId}
-      onClose={() => setSelected(null)} onStop={readOnly ? undefined : () => void stop(current)}
-      stopState={resolvedStopState(current, stopStates)} />}
+    {current && <Dialog open layout="drawer" className="subagent-chat-dialog" onClose={() => setSelected(null)}
+      title={current.title || (current.kind === 'workflow' ? tr('工作流详情', 'Workflow details') : tr('子任务详情', 'Subagent details'))}>
+      <SubagentChat key={current.id} record={current} records={records} projectId={projectId} onOpen={setSelected}
+        onStop={readOnly ? undefined : () => void stop(current)} stopState={resolvedStopState(current, stopStates)} />
+    </Dialog>}
   </div>;
 }
 
@@ -773,125 +782,4 @@ function SubagentMark({status, provider}: {status: NativeSubagentRecord['status'
     {status === 'completed' ? <Icon name="check" size={13} /> : status === 'failed' || status === 'unknown' ? <Icon name="alert" size={13} />
       : status === 'cancelled' ? <Icon name="stop" size={12} /> : <svg viewBox="0 0 18 18" fill="none"><path d="m7 4-5 5 5 5 5-5-5-5Z" /><path d="m11 4 5 5-5 5" /></svg>}
   </span>;
-}
-
-function NativeSubagentDetail({record, records, projectId, onClose, onStop, stopState}: {
-  record: NativeSubagentRecord; records: NativeSubagentRecord[]; projectId: string;
-  onClose: () => void; onStop?: () => void; stopState?: StopState;
-}) {
-  useLocale();
-  const projectStream = useProjectStreamSafe();
-  const itemTick = useSubagentItemTick(record.id);
-  const detail = useLiveResource('subagent-detail:' + projectId + ':' + record.id,
-    signal => read('subagents.get', {project_id: projectId, subagent_id: record.id}, signal));
-  const [loadedEvents, setLoadedEvents] = useState<DetailEventRow[]>([]);
-  const [olderNext, setOlderNext] = useState<number | null | undefined>(undefined);
-  const [olderBusy, setOlderBusy] = useState(false);
-  const [olderError, setOlderError] = useState<ApiError>();
-  const gapFetching = useRef(false);
-
-  const finishedRecord = subagentTerminal(record.status);
-  const detailPollMs = subagentPollIntervalMs({
-    hidden: finishedRecord && !detail.error,
-    hasActive: !finishedRecord,
-    streamLive: projectStream === 'live',
-    hasError: Boolean(detail.error),
-  });
-  useVisiblePoll(() => { if (detailPollMs !== null) detail.reload(false); }, detailPollMs ?? 60_000);
-  useOnChange(() => detail.reload(false), [record.updated_at, itemTick]);
-
-  // Monotonically retain every loaded event interval so refreshing the latest page never drops boundary rows (e.g. #201).
-  useEffect(() => {
-    const incoming = detail.data?.events;
-    if (!incoming) return;
-    let missingRange: { after: number; before: number } | null = null;
-    setLoadedEvents(previous => {
-      const merged = mergeSubagentEvents(previous, incoming);
-      if (merged.gapAfter !== null && merged.gapBefore !== null) {
-        missingRange = { after: merged.gapAfter, before: merged.gapBefore };
-      }
-      return merged.events;
-    });
-    setOlderNext(previous => {
-      if (previous === null) return null;
-      if (previous === undefined) return detail.data?.next_before ?? null;
-      const latestBefore = detail.data?.next_before;
-      return latestBefore != null ? Math.min(previous, latestBefore) : previous;
-    });
-    if (missingRange && !gapFetching.current) {
-      const range: { after: number; before: number } = missingRange;
-      gapFetching.current = true;
-      void read('subagents.get', {
-        project_id: projectId,
-        subagent_id: record.id,
-        after: range.after,
-        limit: Math.min(1000, Math.max(200, range.before - range.after)),
-      })
-        .then(page => {
-          setLoadedEvents(previous => mergeSubagentEvents(previous, page.events).events);
-        })
-        .catch(() => { /* Keep already-loaded events; next refresh or manual retry can bridge. */ })
-        .finally(() => { gapFetching.current = false; });
-    }
-  }, [detail.data?.events, detail.data?.next_before, projectId, record.id]);
-
-  const current = {...record, ...(detail.data && detail.data.updated_at >= record.updated_at ? detail.data : {}),
-    task: detail.data?.task ?? record.task, output: detail.data?.output ?? record.output};
-  const finished = subagentTerminal(current.status);
-  const nextBefore = olderNext === undefined ? detail.data?.next_before : olderNext;
-  const loadOlder = async () => {
-    if (olderBusy || nextBefore == null) return;
-    setOlderBusy(true); setOlderError(undefined);
-    try {
-      const page = await read('subagents.get', {project_id: projectId, subagent_id: record.id, before: nextBefore});
-      setLoadedEvents(previous => mergeSubagentEvents(page.events, previous).events);
-      setOlderNext(page.next_before);
-    } catch (error) { setOlderError(toApiError(error)); }
-    finally { setOlderBusy(false); }
-  };
-  const steps = useMemo(
-    () => buildSteps(record.provider, subagentStepEvents(loadedEvents), finished),
-    [loadedEvents, record.provider, finished],
-  );
-  const ancestors = subagentAncestors(record, records);
-  const note = observationNote(current);
-  return <Dialog open layout="drawer" onClose={onClose} title={record.title || (current.kind === 'workflow' ? tr('工作流详情', 'Workflow details') : tr('子任务详情', 'Subagent details'))}>
-    <div className="native-subagent-detail">
-      <div className="native-subagent-detail-state" data-status={current.status}><SubagentMark status={current.status} provider={current.provider} />
-        <span>{nativeSubagentStatus(current.status)}</span>
-        {current.kind === 'workflow' && <span className="native-subagent-kind">{tr('工作流', 'Workflow')}</span>}
-        {(current.attempt_seq ?? 1) > 1 && <span className="native-subagent-attempt">{tr('第 ', 'Attempt #')}{current.attempt_seq}{tr(' 轮', '')}</span>}
-        <span className="grow" />
-        {onStop && current.can_stop && !finished && <button type="button" className="native-subagent-detail-stop"
-          disabled={!!stopState && stopState.state !== 'rejected'} onClick={onStop}><Icon name="stop" size={13} />
-          {stopState?.state === 'sending' || stopState?.state === 'accepted' ? tr('停止中…', 'Stopping…') : current.kind === 'workflow' ? tr('停止此工作流', 'Stop workflow') : tr('停止此任务', 'Stop task')}</button>}
-      </div>
-      {note && <p className="native-subagent-detail-note" role="status">{note}</p>}
-      {stopState && !finished && <p className="native-subagent-detail-note" role="status">{stopState.message ?? tr('正在发送停止请求…', 'Sending stop request…')}</p>}
-      {stopState?.state === 'unknown' && !finished && <button type="button" className="native-subagent-load" onClick={() => detail.reload(true)}>{tr('核对最新状态', 'Check latest state')}</button>}
-      <dl className="native-subagent-meta">
-        <div><dt>{tr('所属 Agent', 'Parent Agent')}</dt><dd>{[record.owner_name, ...ancestors.map(item => item.title)].join(' → ')}</dd></div>
-        {current.kind === 'workflow' && <div><dt>{tr('工作流', 'Workflow')}</dt><dd>{current.workflow_name || tr('动态工作流', 'Dynamic workflow')}</dd></div>}
-        <div><dt>{tr('模型', 'Model')}</dt><dd>{current.model || tr('原生运行时未提供', 'Not reported by runtime')}</dd></div>
-        <div><dt>{tr('执行节点', 'Execution node')}</dt><dd>{record.execution_node}</dd></div>
-        <div><dt>{tr('权限来源', 'Permission source')}</dt><dd>{tr('父 Agent 授权范围内，由原生运行时管理', 'Managed natively within the parent Agent’s authorization')}</dd></div>
-      </dl>
-      {current.task && <section><h3>{tr('任务要求', 'Task')}</h3><p className="native-subagent-task">{current.task}</p></section>}
-      {current.activity && <p className="native-subagent-activity">{current.activity}</p>}
-      <section><h3>{tr('输出', 'Output')}</h3>{current.output ? <Markdown text={current.output} streaming={!finished} />
-        : <p className="native-subagent-empty">{finished ? tr('原生运行时未返回文本结果。', 'The native runtime did not return a text result.') : tr('等待子 Agent 输出…', 'Waiting for subagent output…')}</p>}</section>
-      {(steps.length > 0 || nextBefore != null) && <section><h3>{tr('执行记录', 'Execution history')} <span>{steps.length}</span></h3>
-        {nextBefore != null && <button type="button" className="native-subagent-load" disabled={olderBusy} onClick={() => void loadOlder()}>
-          {olderBusy ? tr('正在加载…', 'Loading…') : tr('加载更早记录', 'Load earlier events')}</button>}
-        <ErrorNote error={olderError} onRetry={() => void loadOlder()} /><div className="native-subagent-steps">
-        {steps.map(step => <details key={step.id} data-status={step.status}><summary><span>{step.verb}</span><span>{step.target}</span></summary>
-          {step.detail && <p>{step.detail}</p>}{step.output && <pre>{step.output}</pre>}
-          {!step.detail && !step.output && step.result !== undefined && <pre>{typeof step.result === 'string' ? step.result : JSON.stringify(step.result, null, 2)}</pre>}
-          {!step.detail && !step.output && step.result === undefined && <pre>{step.input ? JSON.stringify(step.input, null, 2) : step.toolName ?? step.kind}</pre>}
-        </details>)}
-      </div></section>}
-      <ErrorNote error={detail.error} onRetry={() => detail.reload(true)} />
-      <div className="native-subagent-detail-footer">{providers[record.provider]}<span>{current.updated_at ? new Date(current.updated_at).toLocaleString(getLocale()) : ''}</span></div>
-    </div>
-  </Dialog>;
 }

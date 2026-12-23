@@ -1,42 +1,51 @@
 .steps-heading,
-.step-row-heading { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
+.step-row-heading { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
 .steps-heading > .steps-head { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .step-row-heading > .step-line { flex: 1 1 auto; min-width: 0; }
 .step-row-heading > .step-line .step-status { overflow: hidden; text-overflow: ellipsis; max-width: 34vw; }
-.step-images { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+/* As in Claude Code: the tiles close the row at the message's right edge, so they form one column
+   down the conversation and never crowd the sentence. */
+.step-images { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-inline-start: auto; }
 .step-image-trigger,
-.step-image-more { display: grid; place-items: center; flex: none; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--paper-2); color: var(--ink-2); cursor: pointer; }
-.step-image-trigger { width: 40px; overflow: hidden; }
-.step-image-more { min-width: 28px; padding: 0 5px; font: 500 11px/1 var(--sans); font-variant-numeric: tabular-nums; }
+.step-image-more { flex: none; height: 24px; padding: 0; box-sizing: border-box; cursor: pointer; }
+/* A square crop stays a recognisable patch of colour even for a very wide or tall screenshot. */
+.step-image-trigger { display: block; width: 24px; overflow: hidden; border: 1px solid var(--line-2); border-radius: 5px; background: var(--paper-2); color: var(--ink-2); }
+.step-image-more { min-width: 24px; padding: 0 4px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-3); font: 400 13px/24px var(--sans); font-variant-numeric: tabular-nums; }
+.step-image-tile,
 .step-image-mini { display: block; position: relative; width: 100%; height: 100%; }
-.step-image-mini img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.step-image-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.step-image-mini > .step-image-motion { position: absolute; inset: 0; }
 .step-image-placeholder { display: flex; align-items: center; justify-content: center; gap: 8px; position: absolute; inset: 0; color: var(--ink-3); font: 12px var(--sans); }
-.step-image-stage .step-image-placeholder { flex-direction: column; }
+.step-image-stage .step-image-placeholder { flex-direction: column; animation: step-image-late 1ms linear 160ms both; }
 .step-image-open-large { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 [data-image-state='loading'] > img { opacity: 0; }
 .step-images[data-probing='1'],
 .step-image-trigger[data-probing='1'] { opacity: 0; pointer-events: none; }
 .step-image-trigger:focus-visible,
-.step-image-more:focus-visible,
-.step-image-preview button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
-.step-image-trigger[aria-expanded='true'],
-.step-image-more[aria-expanded='true'] { border-color: var(--persimmon); }
-.step-image-trigger:active,
-.step-image-more:active { transform: scale(.97); }
-.step-image-preview { position: fixed; z-index: 1500; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: hidden; border: 1px solid var(--line-2); border-radius: 10px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow-lift); outline: none; }
-.step-image-stage { display: grid; place-items: center; position: relative; min-height: min(64px, max(24px, calc(100vh - 90px))); background: var(--paper-2); }
-.step-image-stage[data-image-state='loading'], .step-image-stage[data-image-state='failed'] { min-height: min(128px, max(48px, calc(100vh - 90px))); }
-.step-image-stage img { width: auto; height: auto; max-width: 100%; max-height: min(220px, max(24px, calc(100vh - 90px))); min-height: 0; object-fit: contain; display: block; }
-.step-image-caption { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-width: 0; border-top: 1px solid var(--line); font-family: var(--sans); }
-.step-image-name { display: grid; gap: 3px; min-width: 0; flex: 1; }
-.step-image-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; line-height: 1.3; }
-.step-image-name > span { font-size: 10px; color: var(--ink-3); white-space: nowrap; }
-.step-image-pager { display: flex; align-items: center; gap: 3px; flex: none; color: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.step-image-more:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
+.step-image-preview button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: -2px; }
+.step-image-trigger[aria-expanded='true'] { border-color: var(--ink-3); }
+.step-image-more[aria-expanded='true'] { color: var(--ink); }
+.step-image-preview { position: fixed; z-index: 1500; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: hidden; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow-lift); outline: none; }
+/* One stage size for every picture, so moving along the tiles changes the picture and nothing else. */
+.step-image-stage { display: grid; place-items: center; position: relative; box-sizing: border-box; height: min(240px, max(48px, calc(100vh - 60px))); padding: 12px; background: var(--paper-2); }
+.step-image-stage img { grid-area: 1 / 1; width: auto; height: auto; max-width: 100%; max-height: min(216px, max(24px, calc(100vh - 84px))); min-height: 0; object-fit: contain; display: block; border-radius: 4px; }
+[data-image-state]:not([data-playing='1']) > .step-image-motion,
+[data-image-state][data-playing='1'] > img:not(.step-image-motion) { visibility: hidden; }
+.step-image-caption { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 12px; min-width: 0; font: 13px/1.3 var(--sans); }
+.step-image-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-image-note,
+.step-image-count { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@keyframes step-image-late { from { opacity: 0; } }
 @media (hover: hover) and (pointer: fine) {
-  .step-image-trigger:hover, .step-image-more:hover { border-color: var(--line-2); background: var(--paper-3); }
+  .step-image-trigger:hover { border-color: var(--ink-3); }
+  .step-image-more:hover { color: var(--ink); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .step-image-preview { animation: step-image-open 140ms var(--ease); }
+  .step-image-preview[data-gliding='1'] { transition: left 160ms var(--ease), top 160ms var(--ease); }
+  @keyframes step-image-open { from { opacity: 0; transform: translateY(4px); } }
 }
 @media (max-width: 520px) {
-  .step-image-trigger { width: 32px; height: 25px; }
-  .step-image-more { height: 25px; min-width: 25px; }
-  .steps-heading, .step-row-heading { gap: 4px; }
+  .steps-heading, .step-row-heading { gap: 6px; }
 }

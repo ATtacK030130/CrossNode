@@ -50,7 +50,8 @@ async function restart(t: TestContext) {
   const fixture = await createFixture(path.join(dir, 'fixture'));
   const assetsRoot = path.join(dir, 'assets');
   await fs.mkdir(assetsRoot);
-  await fs.copyFile('packages/workbench/src/index.html', path.join(assetsRoot, 'index.html'));
+  for (const name of ['index.html', 'boot.js'])
+    await fs.copyFile('packages/workbench/src/' + name, path.join(assetsRoot, name));
   const options = { assetsRoot, connectionServiceDirectory: path.join(dir, 'service'), allowQuotaReads: false };
   const start = async () => {
     const host = await Host.open(fixture.config);
@@ -197,7 +198,6 @@ test('a slow saved project opens once while its real composer accepts drafts and
     const readText = () => input.evaluate(e => e instanceof HTMLTextAreaElement ? e.value : e.textContent);
     await input.waitFor();
     assert.equal(await readText(), 'old draft');
-    await page.getByText('正在打开项目，可先写草稿', { exact: true }).first().waitFor();
     await page.getByText('answer-latest-chat-saved', { exact: true }).first().waitFor();
     assert.equal(await page.getByText('answer-older-chat-saved', { exact: true }).count(), 0);
     assert.equal(b.hosts.has(second), false);
@@ -212,14 +212,19 @@ test('a slow saved project opens once while its real composer accepts drafts and
     const handle = await input.elementHandle();
     await input.fill('draft edited while opening');
     await input.press('Enter');
-    const send = page.locator('button.chat-send').first();
-    assert.ok(await send.isDisabled());
-    assert.equal(await readText(), 'draft edited while opening');
+    const held = page.getByText('项目打开后自动发送，修改内容可取消', { exact: true }).first();
+    await held.waitFor();
+    assert.ok(await page.locator('button.chat-send').first().isDisabled(), 'a remembered send cannot be queued twice');
+    // Typing on takes the send back: nothing half-written may go out by itself.
+    await input.fill('draft changed after Enter');
+    await held.waitFor({ state: 'detached' });
+    assert.equal(await readText(), 'draft changed after Enter');
+    await page.getByText('项目还在打开，现在发送会在打开后送出', { exact: true }).first().waitFor();
     release();
     await page.getByText('answer-older-chat-saved', { exact: true }).first().waitFor();
     await page.locator('button.chat-send:enabled').first().waitFor();
-    assert.equal(await page.getByText('正在打开项目，可先写草稿', { exact: true }).count(), 0);
-    assert.equal(await readText(), 'draft edited while opening');
+    await page.getByText('项目还在打开，现在发送会在打开后送出', { exact: true }).first().waitFor({ state: 'detached' });
+    assert.equal(await readText(), 'draft changed after Enter');
     assert.ok(await handle!.evaluate(e => document.activeElement === e), 'same editor and keyboard focus');
     assert.equal(methods.filter(m => m === 'projects.open').length, 1);
     assert.equal(methods.includes('conversations.send'), false);
@@ -232,6 +237,112 @@ test('a slow saved project opens once while its real composer accepts drafts and
     assert.deepEqual(errors, []);
   } finally {
     release();
+    await browser.close();
+  }
+});
+
+test('a send confirmed while the project opens goes out once, unchanged, after it is open', {
+  timeout: 60000, skip: process.platform !== 'win32',
+}, async t => {
+  const { server, assetsRoot } = await restart(t);
+  await compileWorkbench(assetsRoot);
+  const b = server.backend;
+  const realOpen = b.openNew.bind(b);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(b, 'openNew', async (id: string) => {
+    if (id === second) await hold;
+    return realOpen(id);
+  });
+  const sends: { params: { text?: string }; open: boolean }[] = [];
+  const invoke = b.invoke.bind(b);
+  t.mock.method(b, 'invoke', async (input: {method: string; params: {text?: string}}) => {
+    if (input.method === 'conversations.send') {
+      sends.push({ params: input.params, open: b.hosts.has(second) });
+      throw new CrossnodeError('BUSY', 'Fixture never reaches an agent');
+    }
+    return invoke(input);
+  });
+  const browser = await chromium.launch({ executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 768 } });
+    page.setDefaultTimeout(9000);
+    await page.goto(server.issueLaunchLink(), {waitUntil: 'domcontentloaded'});
+    const input = page.locator('.chat-composer .chat-input:visible').first();
+    await input.fill('remembered message');
+    await page.locator('button.chat-send').first().click();
+    await page.getByText('项目打开后自动发送，修改内容可取消', { exact: true }).first().waitFor();
+    assert.equal(sends.length, 0);
+    release();
+    for (let i = 0; i < 80 && !sends.length; i++) await page.waitForTimeout(100);
+    // Long enough for a second, unwanted send to show up.
+    await page.waitForTimeout(1500);
+    assert.deepEqual(sends.map(row => [row.params.text, row.open]), [['remembered message', true]]);
+    assert.equal(await input.evaluate(e => e instanceof HTMLTextAreaElement ? e.value : e.textContent), 'remembered message');
+  } finally {
+    release();
+    await browser.close();
+  }
+});
+
+test('startup reads as one wait: saved look before scripts run, one label, a still emblem', {
+  timeout: 60000, skip: process.platform !== 'win32',
+}, async t => {
+  const { server, primary, assetsRoot } = await restart(t);
+  await compileWorkbench(assetsRoot);
+  const b = server.backend;
+  const invoke = b.invoke.bind(b);
+  t.mock.method(b, 'invoke', async (input: {method: string}) => {
+    // Long enough for each stage to be painted, short of the slow-step wording.
+    if (['conversations.get', 'conversations.list', 'projects.list'].includes(input.method))
+      await new Promise(resolve => setTimeout(resolve, 250));
+    return invoke(input);
+  });
+  const browser = await chromium.launch({ executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true });
+  try {
+    for (const look of [
+      { theme: 'dark', palette: 'ivory', rail: true, paper: 'rgb(17, 17, 17)' },
+      { theme: 'light', palette: 'classic', rail: false, paper: 'rgb(255, 255, 255)' },
+    ]) for (const hash of ['', '#/p/' + primary + '/sessions/chat-default']) {
+      const page = await browser.newPage({ viewport: { width: 1360, height: 768 } });
+      page.setDefaultTimeout(9000);
+      await page.addInitScript(({ theme, palette, rail }) => {
+        localStorage.setItem('crossnode.theme', JSON.stringify(theme));
+        localStorage.setItem('crossnode.lightPalette', JSON.stringify(palette));
+        localStorage.setItem('crossnode.sidebar.open.v1', String(rail));
+        const seen = { labels: [] as string[], emblems: [] as string[], stages: [] as string[] };
+        const add = (list: string[], value: string) => { if (list.at(-1) !== value) list.push(value); };
+        const sample = () => {
+          const emblem = document.querySelector<HTMLElement>('.boot-emblem');
+          if (emblem?.getClientRects().length) {
+            const box = emblem.getBoundingClientRect();
+            add(seen.emblems, [box.x, box.y, box.width].map(Math.round).join());
+            add(seen.labels, document.querySelector<HTMLElement>('.boot-label')!.innerText);
+            add(seen.stages, document.querySelector('#root > .boot-shell') ? 'shell' : emblem.closest('.chat-pane') ? 'pane' : 'main');
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+        Object.assign(window, { bootSeen: seen });
+      }, look);
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/app.js', async route => { await hold; await route.continue(); });
+      await page.goto(server.issueLaunchLink() + hash, { waitUntil: 'commit' });
+      await page.locator('.boot-label:visible').waitFor();
+      assert.equal(await page.locator('.boot-label').innerText(), '正在启动');
+      assert.equal(await page.locator('.boot-main').evaluate(e => getComputedStyle(e).backgroundColor), look.paper);
+      assert.equal(await page.locator('.boot-rail').isVisible(), look.rail);
+      release();
+      await page.locator('.chat-composer .chat-input:visible').first().waitFor();
+      assert.equal(await page.locator('.boot-stage').count(), 0, 'nothing keeps covering the chat');
+      const seen = await page.evaluate(() => (window as unknown as { bootSeen: Record<string, string[]> }).bootSeen);
+      t.diagnostic(JSON.stringify({ ...look, hash: !!hash, ...seen }));
+      assert.deepEqual(seen.labels, ['正在启动']);
+      assert.equal(seen.emblems.length, 1, 'the emblem never moves or resizes: ' + seen.emblems.join(' | '));
+      await page.close();
+    }
+  } finally {
     await browser.close();
   }
 });

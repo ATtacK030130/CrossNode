@@ -22,20 +22,19 @@ import { useStreamText } from "./lib-stream-text.ts";
 import type { AssistantOutput } from "../../contracts/src/assistant-output.ts";
 import { AssistantOutputBody } from "./ui-assistant-output.tsx";
 import { ReplyImageContext, type ReplyImageContextValue } from "./ui-reply-image.tsx";
-import { ClaudeLiveSpinner } from "./ui-claude-spinner.tsx";
-import { AntigravityLiveSpinner } from "./ui-antigravity-spinner.tsx";
-import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner } from "./ui-provider-spinner.tsx";
+import { LiveSpinner } from "./ui-live-row.tsx";
 import { englishPendingLabel, type SpinnerActivityLike } from "./lib-agent-activity.ts";
 import './styles-conversation-motion.css';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import {
   alternateDeliveryMode,
   createComposerKeys,
+  hasOpenOverlay,
   hasStrayArrowControlChars,
   scheduleTextareaScrollToCaretEnd,
-  shouldEditLastQueued,
   stripStrayCharsWithSelection,
   type ComposerDeliveryMode,
+  type ComposerKeyAction,
 } from "./lib-composer-keys.ts";
 import {
   analyzeComposerSlash,
@@ -94,8 +93,9 @@ import { Tip } from './ui-tip.tsx';
 import { toast, useEventCallback } from './lib-store.ts';
 import { attachmentLimitsForProvider, type AttachmentLimits } from './lib-chat-attachments.ts';
 import { acceptsAttachmentDrag, hasFileTransfer, readAttachmentTransfer } from './lib-attachment-drop.ts';
-import { appendDirectoryRefs, resolveDroppedDirectoryPaths } from './lib-directory-refs.ts';
-import { useMenu } from './ui-file-refs.tsx';
+import { appendDirectoryRefs, resolveDroppedDirectoryPaths, splitDirectoryRefs } from './lib-directory-refs.ts';
+import { useContextMenuState, type ContextMenuSpec } from './ui-context-menu.tsx';
+import { menuIcon } from './ui-menu-items.tsx';
 import { readChatDraft, writeChatDraft } from './lib-chat-storage.ts';
 import { useStartupComposer } from './lib-startup.ts';
 import {
@@ -626,6 +626,27 @@ export function ReplyTiming({ timing }: { timing: ConversationResponseTiming }) 
   );
 }
 
+/** The menu of a composer's "+" button: upload files, or refer to a folder by its path. */
+export function openAttachMenu(menu: ReturnType<typeof useContextMenuState>, button: HTMLElement,
+  { folderRefsLocal, onFiles, onFolder }: { folderRefsLocal: boolean; onFiles: () => void; onFolder: () => void }) {
+  const spec: ContextMenuSpec = {
+    label: tr("添加", "Add"),
+    groups: [[
+      { id: 'files', label: tr("添加图片或文件", "Add images or files"), icon: menuIcon('image'), onSelect: onFiles },
+      { id: 'folder', label: tr("添加文件夹", "Add folder"), icon: menuIcon('folder'),
+        description: folderRefsLocal
+          ? tr("只发送路径，Agent 直接读取，不上传内容", "Sends the path only; the Agent reads it in place")
+          : tr("项目在远程节点上，访问不到本机文件夹", "The project runs on a remote node and cannot reach this computer"),
+        disabled: !folderRefsLocal,
+        onSelect: onFolder },
+    ]],
+  };
+  const rect = button.getBoundingClientRect();
+  // A docked composer leaves no room below its button: open above it, not over it.
+  if (window.innerHeight - rect.bottom < 80) menu.open({ x: rect.left, y: rect.top - 4 }, button, spec);
+  else menu.openFrom(button, spec);
+}
+
 export function CopyAction({ text }: { text: string }) {
   useChatLocale();
   const [copied, setCopied] = useState(false);
@@ -898,21 +919,23 @@ export function ChatMessage({
   if (role === "user")
     return (
       <article className="msg-user" data-provider={provider || undefined} aria-label={tr("你的消息", "Your message")}>
-        <SmoothHeight enabled={userLong}>
-          <div className={'msg-user-bubble' + (userLong && !userExpanded ? ' is-clipped' : '')}>
-            {attachments}
-            <UserQuotedMessage text={text} provider={provider} slashCommands={slashCommands} mentions={mentions} />
-            {children}
-          </div>
-        </SmoothHeight>
+        <div className="msg-user-row">
+          <SmoothHeight enabled={userLong}>
+            <div className={'msg-user-bubble' + (userLong && !userExpanded ? ' is-clipped' : '')}>
+              {attachments}
+              <UserQuotedMessage text={text} provider={provider} slashCommands={slashCommands} mentions={mentions} />
+              {children}
+            </div>
+          </SmoothHeight>
+        </div>
         {userLong ? (
           <button type="button" className="msg-expand msg-user-expand" onClick={() => setUserExpanded((value) => !value)}>
             {userExpanded ? tr('收起', 'Collapse') : tr('展开', 'Show more')}
           </button>
         ) : null}
-        {actions ? <div className="msg-user-meta">
+        {at || actions ? <div className="msg-user-meta">
           {at ? <time className="msg-time">{at}</time> : null}{actions}
-        </div> : at ? <time className="msg-time">{at}</time> : null}
+        </div> : null}
       </article>
     );
   return (
@@ -946,18 +969,8 @@ export function ChatMessage({
           <ReplyBody text={text} streaming={!!streaming} />
         )
       ) : pending ? (
-        provider === 'claude' ? (
-          <ClaudeLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
-        ) : provider === 'antigravity' ? (
-          <AntigravityLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
-        ) : provider === 'codex' ? (
-          <CodexLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
-        ) : provider === 'dsh' ? (
-          <DshLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
-        ) : provider === 'minimax' ? (
-          <MinimaxLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
-        ) : provider === 'grok' ? (
-          <GrokLiveSpinner seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
+        provider ? (
+          <LiveSpinner provider={provider} seed={seedId ?? agentName} startedAt={pendingStartedAt} activity={pendingActivity} />
         ) : (
           <p className="msg-pending">
             {englishPendingLabel(pendingActivity ?? { label: pendingLabel })}
@@ -1028,6 +1041,20 @@ export function seedComposerDraft(projectId: string, draftKey: string, value: st
   writeChatDraft('crossnode.chat-doc.v1.' + encodedSuffix, null);
   writeTextDraft('crossnode.chat-text.v1.' + encodedSuffix, value);
 }
+/** Confirms a remembered send at once; otherwise stays quiet unless opening is slow. */
+function OpeningNotice({ held, holds }: { held: boolean; holds: boolean }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (held) return <Notice tone="wait" title={tr("项目打开后自动发送，修改内容可取消", "Sends once the project opens. Edit the message to cancel.")} />;
+  if (!slow) return null;
+  return <Notice tone="wait" title={holds
+    ? tr("项目还在打开，现在发送会在打开后送出", "The project is still opening. Messages go out once it is ready.")
+    : tr("正在打开项目，可先写草稿", "Opening project. You can draft a message.")} />;
+}
+
 /** How a follow-up message sent while a reply is still running is delivered. */
 export type DeliveryMode = ComposerDeliveryMode;
 
@@ -1047,7 +1074,10 @@ export function ChatComposer({
   canStop,
   allowWhileActive = false,
   activeSendBehavior = 'queue',
-  onEditLastQueued,
+  waitingCount = 0,
+  onTakeBackQueued,
+  onSendAll,
+  onInterrupt,
   stopping,
   onStop,
   attachmentProjectId,
@@ -1056,6 +1086,7 @@ export function ChatComposer({
   slashCommands = [],
   modeIndicator,
   mascot,
+  corner,
   topBanner,
   attachmentLimits,
   terminalTarget,
@@ -1063,6 +1094,7 @@ export function ChatComposer({
   aboveBox,
   externalCanSend,
   externalSendBlocked,
+  awaitingOpen = false,
   submitTriggerRef,
   targets,
   onLeaveDown,
@@ -1122,6 +1154,8 @@ export function ChatComposer({
   modeIndicator?: ReactNode;
   /** Decoration anchored to the box's top edge, outside its focus and drag behaviour. */
   mascot?: ReactNode;
+  /** A small control standing on the box's top left corner, opposite the mascot. */
+  corner?: ReactNode;
   /** Compact Claude-Code-style status banner attached flush inside the composer's top edge. */
   topBanner?: ReactNode;
   attachmentLimits?: AttachmentLimits;
@@ -1138,13 +1172,21 @@ export function ChatComposer({
   allowWhileActive?: boolean;
   /** What plain Enter does while a reply runs; Alt+Enter alternates between queue and steer. */
   activeSendBehavior?: DeliveryMode;
-  /** Empty composer + ArrowUp: pull the latest queued/paused interjection for inline editing. */
-  onEditLastQueued?: () => void;
+  /** Messages waiting for the running reply; only affects hints. */
+  waitingCount?: number;
+  /** ArrowUp on the first row: withdraw the queued messages and return them, oldest first. */
+  onTakeBackQueued?: () => Promise<Array<{ text: string; attachments: ChatAttachment[] }>>;
+  /** Ctrl/Cmd+Enter: deliver everything queued now. The draft has already joined the queue. */
+  onSendAll?: () => Promise<unknown>;
+  /** Escape while typing: interrupt the reply; queued messages go out right after it. */
+  onInterrupt?: () => void;
   stopping?: boolean;
   onStop?: () => void;
   aboveBox?: ReactNode;
   externalCanSend?: boolean;
   externalSendBlocked?: boolean;
+  /** The project is still opening: a send is remembered and goes out once it is open. */
+  awaitingOpen?: boolean;
   submitTriggerRef?: { current: (() => void) | null };
   /** Called-agent segments inside the box, below the main line. */
   targets?: ReactNode;
@@ -1343,9 +1385,9 @@ export function ChatComposer({
   const slashItems = useRef(new Map<string, HTMLButtonElement>());
   const submittingRef = useRef(false);
   const textareaComposeStartRef = useRef<string | null>(null);
-  const keys = useRef(createComposerKeys(undefined, { altEnter: true, arrowUp: true }));
+  const keys = useRef(createComposerKeys(undefined, { altEnter: true, ctrlEnter: true, arrowUp: true, escape: true }));
   const attachments = useChatAttachments(attachmentProjectId, attachmentLimits, draftKey);
-  const attachMenu = useMenu();
+  const attachMenu = useContextMenuState();
   const folderRefsLocal = directoryRefs === 'local';
   const pickFolder = async () => {
     try {
@@ -1694,7 +1736,7 @@ export function ChatComposer({
     requestAnimationFrame(() => focusComposerInput(0));
   };
   const runSlash = async (command: SlashCommand) => {
-    if (command.disabled || blocked || externalSendBlocked || submittingRef.current) return;
+    if (command.disabled || blocked || externalSendBlocked || awaitingOpen || submittingRef.current) return;
     if (commandRejectsArgs(command)) return;
     const nativeEmptyAllowed = typeof command.nativeInput === 'function' && command.nativeInput(slashArgs);
     if (slashOpen && slashState.hasTrailingContent && slashCommandSupportsChip(command)) {
@@ -1865,12 +1907,13 @@ export function ChatComposer({
   const alternateMode: DeliveryMode | undefined = followUpActive
     ? alternateDeliveryMode(activeSendBehavior)
     : undefined;
-  const activeHint = activeSendBehavior === 'steer'
+  const activeHint = waitingCount > 0 && onSendAll
+    ? tr("↑ 取回排队消息 · Ctrl+Enter 全部立即发出 · Esc 打断并发出", "↑ edits queued messages · Ctrl+Enter sends all now · Esc interrupts and sends")
+    : activeSendBehavior === 'steer'
     ? tr("补充信息将立即插队发送（Alt+Enter 排队）…", "Your note steers the running reply (Alt+Enter queues it)…")
     : activeSendBehavior === 'auto'
-      ? tr("补充信息会优先送入当前回合，无法插话时自动排队（Alt+Enter 立即插队）…", "Your note joins the running turn or queues automatically (Alt+Enter steers now)…")
+      ? tr("补充信息会送入当前回合，无法插话时自动排队…", "Your note joins the running turn, or queues if it cannot…")
       : tr("补充信息将排队发送（Alt+Enter 立即插队）…", "Your note queues until the turn ends (Alt+Enter steers now)…");
-  const composerIsEmpty = () => !hasContent;
   const lastQuoteInsertIdRef = useRef<string | null>(null);
   const applyQuoteInsert = useEventCallback((request: { id: string; capture: SelectionQuoteCapture }) => {
     if (lastQuoteInsertIdRef.current === request.id) return;
@@ -1900,9 +1943,15 @@ export function ChatComposer({
     if (!quoteFocusNonce) return;
     requestAnimationFrame(() => focusComposerInputEvent());
   }, [quoteFocusNonce, focusComposerInputEvent]);
-  const attachmentBlocked = (attachments.items.length > 0 && !attachments.ready) || !!externalSendBlocked;
+  // Called-agent segments keep their own text, which a remembered send could not watch for edits.
+  const holdsSend = awaitingOpen && !targets;
+  const attachmentBlocked = (attachments.items.length > 0 && !attachments.ready) || !!externalSendBlocked ||
+    (awaitingOpen && !holdsSend);
+  const [heldSend, setHeldSend] = useState<{ content: string; alternate: boolean } | null>(null);
+  const sendContent = JSON.stringify([effectiveText, attachments.items.map(item => item.key), quotes.map(quote => quote.id)]);
+  const openingNotice = awaitingOpen ? <OpeningNotice held={!!heldSend} holds={holdsSend} /> : null;
   useStartupComposer(composer, startupTarget && isFocused && !unfocusedHidden,
-    !inputBlocked, !blocked && !attachmentBlocked, !!hasContent, !!followUpActive);
+    !inputBlocked, !blocked && !attachmentBlocked && !awaitingOpen, !!hasContent, !!followUpActive);
   const reportAttachmentError = attachments.reportError;
   const clearAcknowledgedSubmission = useEventCallback(
     (submission: NonNullable<typeof acknowledgedSubmission>) => {
@@ -1980,22 +2029,29 @@ export function ChatComposer({
     }
     return true;
   };
-  const submit = async (deliveryMode?: DeliveryMode) => {
+  /** Resolves to true only once the draft has actually gone out. */
+  const submit = async (deliveryMode?: DeliveryMode): Promise<boolean> => {
     const submittedAt = performance.now();
     const canSubmitText = useRichQuotes
       ? composerSegmentsHasContent(segmentsRef.current)
       : !!text.trim() || quotes.length > 0;
-    if (blocked || attachmentBlocked || submittingRef.current || (!canSubmitText && !attachments.items.length && !externalCanSend)) return;
+    if (blocked || attachmentBlocked || submittingRef.current || (!canSubmitText && !attachments.items.length && !externalCanSend)) return false;
     const exact = slashChipCommand ?? (
       slashState.matched && (!slashState.hasTrailingContent || slashState.matchMode === 'full')
         ? slashCommands.find(command => slashMatchesCommand(command, slashQuery, true))
         : undefined
     );
+    if (awaitingOpen) {
+      // An open command menu is still a choice in progress, not a finished message.
+      if (!slashOpen && !exact?.disabled)
+        setHeldSend({ content: sendContent, alternate: !!deliveryMode && deliveryMode === alternateMode });
+      return false;
+    }
     if (slashOpen || exact) {
       const command = slashOpen ? selected : exact;
       if (command) await runSlash(command);
       if (command && commandRejectsArgs(command)) setDismissedSlash(false);
-      return;
+      return false;
     }
     submittingRef.current = true;
     setSubmitting(true);
@@ -2063,12 +2119,88 @@ export function ChatComposer({
       setSubmitting(false);
       focusComposerInput();
     }
+    return sent;
+  };
+  const onSendAllRef = useRef(onSendAll);
+  onSendAllRef.current = onSendAll;
+  /** The draft joins the end of the queue first, so everything leaves in the order it was written. */
+  const sendAll = async () => {
+    if (!onSendAll || awaitingOpen) { await submit(primaryMode); return; }
+    if (blocked || (!hasContent && !waitingCount)) return;
+    if (hasContent && !(await submit('queue'))) return;
+    await onSendAllRef.current?.();
+  };
+  const takingBackRef = useRef(false);
+  const takeBackQueued = async () => {
+    if (!onTakeBackQueued || takingBackRef.current || submittingRef.current) return;
+    takingBackRef.current = true;
+    try {
+      const items = await onTakeBackQueued();
+      if (!items.length) return;
+      const parts = items.map(item => splitDirectoryRefs(item.text));
+      const texts = parts.map(part => part.text).filter(value => value.trim());
+      // One message per line, ahead of whatever is already typed.
+      if (texts.length && useRichQuotes) {
+        updateSegments((current) => {
+          const restored = texts.flatMap((value, index): ComposerSegment[] => [
+            ...(index ? [{ type: 'text' as const, text: '\n' }] : []),
+            ...segmentsFromTextOrMarkdown(value, () => newId('quote')),
+          ]);
+          return composerSegmentsHasContent(current) ? [...restored, { type: 'text', text: '\n' }, ...current] : restored;
+        });
+      } else if (texts.length) {
+        updateText(current => [...texts, ...(current.trim() ? [current] : [])].join('\n'));
+      }
+      setDismissedSlash(true);
+      attachments.restoreReady(items.flatMap(item => item.attachments));
+      attachments.restoreDirectories(parts.flatMap(part => part.paths));
+      focusComposerInput();
+    } finally {
+      takingBackRef.current = false;
+    }
+  };
+  const isQueueKey = (action: ComposerKeyAction) => action === 'send-all' || action === 'take-back' || action === 'interrupt';
+  /** True when the key was used; otherwise it keeps its normal meaning. */
+  const runQueueKey = (action: ComposerKeyAction, event: ReactKeyboardEvent, onFirstRow: () => boolean): boolean => {
+    if (action === 'take-back') {
+      if (!onTakeBackQueued || (hasContent && !onFirstRow())) return false;
+      event.preventDefault();
+      void takeBackQueued();
+      return true;
+    }
+    if (action === 'interrupt') {
+      if (!onInterrupt || stopping || event.defaultPrevented || hasOpenOverlay()) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      onInterrupt();
+      return true;
+    }
+    event.preventDefault();
+    void sendAll();
+    return true;
   };
   useEffect(() => {
     if (!submitTriggerRef) return;
     submitTriggerRef.current = () => { void submit(primaryMode); };
     return () => { submitTriggerRef.current = null; };
   });
+  // Send the remembered message exactly as it was confirmed. Any edit takes it back.
+  useEffect(() => {
+    if (!heldSend) return;
+    if (heldSend.content !== sendContent || targets) {
+      setHeldSend(null);
+      return;
+    }
+    if (awaitingOpen || blocked || attachmentBlocked) return;
+    setHeldSend(null);
+    void submit(heldSend.alternate ? alternateMode : primaryMode);
+  });
+  // If something else still blocks sending after the project opened, leave the draft to the user.
+  useEffect(() => {
+    if (!heldSend || awaitingOpen) return;
+    const timer = window.setTimeout(() => setHeldSend(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [heldSend, awaitingOpen]);
   const pendingGhostFocusRef = useRef(false);
   useEffect(() => {
     if (unfocusedHidden || !pendingGhostFocusRef.current) return;
@@ -2085,6 +2217,7 @@ export function ChatComposer({
       data-disabled={inputBlocked ? "1" : "0"}
       data-dragging={dragging ? '1' : '0'}
       data-unfocused-hidden={unfocusedHidden ? '1' : undefined}
+      data-corner={corner && !unfocusedHidden ? '1' : undefined}
       onDragOver={(event) => {
         if (isSplitDragTransfer(event.dataTransfer)) return;
         if (!acceptsAttachmentDrag(event.dataTransfer)) return;
@@ -2110,7 +2243,7 @@ export function ChatComposer({
       {unfocusedHidden ? (
         hasUnfocusedChrome ? (
           <div className="chat-composer-box chat-composer-box-compact">
-            <SmoothHeight className="chat-composer-top">{topBanner}</SmoothHeight>
+            <SmoothHeight className="chat-composer-top">{openingNotice}{topBanner}</SmoothHeight>
           </div>
         ) : (
           <div
@@ -2135,7 +2268,7 @@ export function ChatComposer({
         onMouseLeave={() => setHoveredSlash(null)}
         style={{left:slashPosition?.left ?? 0,top:slashPosition?.top ?? 0,width:slashPosition?.width ?? 0,visibility:slashPosition ? 'visible' : 'hidden'}}>
         {slashFiltered.length ? slashFiltered.map(command => {
-          const itemDisabled = command.disabled || !!blocked || externalSendBlocked || commandRejectsArgs(command);
+          const itemDisabled = command.disabled || !!blocked || externalSendBlocked || awaitingOpen || commandRejectsArgs(command);
           return <button
             type="button"
             role="option"
@@ -2166,6 +2299,7 @@ export function ChatComposer({
         {tooltipHint ? <span className="chat-slash-tooltip-hint">{tooltipHint}</span> : null}
       </div>, document.body)}
       {mascot}
+      {corner ? <div className="chat-composer-corner">{corner}</div> : null}
       {summon.menu}
       {chipSummon.menu}
       {openMentionQuote?.mention && openMentionProfile ? (
@@ -2186,7 +2320,7 @@ export function ChatComposer({
       {modeIndicator}
       {aboveBox}
       <div className="chat-composer-box" data-actions={(active ? 1 : 0) + (followUpActive && hasContent ? 2 : (!active || allowWhileActive) && hasContent ? 1 : 0)}>
-        <SmoothHeight className="chat-composer-top">{topBanner}</SmoothHeight>
+        <SmoothHeight className="chat-composer-top">{openingNotice}{topBanner}</SmoothHeight>
         {attachmentProjectId && <SmoothHeight><PendingAttachments value={attachments} disabled={busy || submitting} /></SmoothHeight>}
         <div
           ref={inputRowRef}
@@ -2357,14 +2491,7 @@ export function ChatComposer({
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
                 });
-                if (action === 'edit-last') {
-                  if (!shouldEditLastQueued({ action, isEmpty: composerIsEmpty(), hasHandler: !!onEditLastQueued })) {
-                    return false;
-                  }
-                  event.preventDefault();
-                  onEditLastQueued?.();
-                  return true;
-                }
+                if (isQueueKey(action)) return runQueueKey(action, event, meta.onFirstRow);
                 if (action === 'native' || (action === 'alt-send' && !alternateMode)) return false;
                 event.preventDefault();
                 if (action === 'send') void submit(primaryMode);
@@ -2511,12 +2638,10 @@ export function ChatComposer({
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
                 });
-                if (action === 'edit-last') {
-                  if (!shouldEditLastQueued({ action, isEmpty: composerIsEmpty(), hasHandler: !!onEditLastQueued })) {
-                    return;
-                  }
-                  event.preventDefault();
-                  onEditLastQueued?.();
+                if (isQueueKey(action)) {
+                  // A textarea does not expose its visual rows, so only the very start counts here.
+                  const { selectionStart, selectionEnd } = event.currentTarget;
+                  runQueueKey(action, event, () => selectionStart === 0 && selectionEnd === 0);
                   return;
                 }
                 if (action === "native" || (action === 'alt-send' && !alternateMode)) {
@@ -2544,22 +2669,15 @@ export function ChatComposer({
               const own = owner && composer.current?.contains(owner) ? owner.querySelector<HTMLInputElement>('input[data-attach-picker]') : null;
               // A Call segment's own picker takes files only; the main box also offers folders.
               if (own && !own.disabled) own.click();
-              else if (directoryRefs !== undefined) attachMenu.show(event);
+              else if (directoryRefs !== undefined) openAttachMenu(attachMenu, event.currentTarget, {
+                folderRefsLocal, onFiles: () => picker.current?.click(), onFolder: () => { void pickFolder(); },
+              });
               else picker.current?.click();
             }}>
             <Icon name="plus" size={16} strokeWidth={1.6} />
           </button>
         )}
-        {attachmentProjectId && directoryRefs !== undefined ? attachMenu.render(tr("添加", "Add"), [[
-          { id: 'files', label: tr("添加图片或文件", "Add images or files"), icon: <Icon name="image" size={14} />,
-            onSelect: () => picker.current?.click() },
-          { id: 'folder', label: tr("添加文件夹", "Add folder"), icon: <Icon name="folder" size={14} />,
-            description: folderRefsLocal
-              ? tr("只发送路径，Agent 直接读取，不上传内容", "Sends the path only; the Agent reads it in place")
-              : tr("项目在远程节点上，访问不到本机文件夹", "The project runs on a remote node and cannot reach this computer"),
-            disabled: !folderRefsLocal,
-            onSelect: () => { void pickFolder(); } },
-        ]]) : null}
+        {attachMenu.element}
         <div className="chat-composer-actions">
           {canStop ?? active ? (
             <Button
@@ -2569,7 +2687,9 @@ export function ChatComposer({
               iconOnly
               busy={stopping}
               disabled={stopping}
-              title={tr("停止回复", "Stop response")}
+              title={waitingCount > 0
+                ? tr("停止回复，排队消息会暂停", "Stop response and pause queued messages")
+                : tr("停止回复", "Stop response")}
               onClick={onStop}
             >
               {tr("停止回复", "Stop response")}</Button>
@@ -2582,7 +2702,7 @@ export function ChatComposer({
                 variant="primary"
                 icon={activeSendBehavior === 'steer' ? 'bolt' : 'send'}
                 iconOnly
-                busy={busy || submitting}
+                busy={busy || submitting || !!heldSend}
                 disabled={blocked || attachmentBlocked}
                 title={activeSendBehavior === 'steer'
                   ? tr("立即插队（Enter）· 优先送入当前回合或排在队首", "Steer now (Enter) · sends into running turn or jumps to front of queue")
@@ -2605,15 +2725,19 @@ export function ChatComposer({
                 icon={activeSendBehavior === 'steer' ? 'send' : 'bolt'}
                 iconOnly
                 disabled={blocked || attachmentBlocked}
-                title={activeSendBehavior === 'steer'
+                title={onSendAll
+                  ? tr("立即发出（Ctrl+Enter）· 连同排队消息一起，无法插话时会打断当前回复", "Send now (Ctrl+Enter) · together with queued messages; interrupts the reply if it cannot be steered")
+                  : activeSendBehavior === 'steer'
                   ? tr("排队发送（Alt+Enter）· 等待当前回复结束后发送", "Queue message (Alt+Enter) · waits for the current reply to finish")
                   : tr("立即插队（Alt+Enter）· 优先送入当前回合或排在队首（不打断当前回复）", "Steer now (Alt+Enter) · sends into running turn or jumps to front of queue without interrupting")}
-                aria-label={activeSendBehavior === 'steer'
+                aria-label={onSendAll
+                  ? tr("立即发出（Ctrl+Enter）", "Send now (Ctrl+Enter)")
+                  : activeSendBehavior === 'steer'
                   ? tr("排队发送（Alt+Enter）", "Queue message (Alt+Enter)")
                   : tr("立即插队（Alt+Enter）", "Steer now (Alt+Enter)")}
-                onClick={() => void submit(alternateMode)}
+                onClick={() => void (onSendAll ? sendAll() : submit(alternateMode))}
               >
-                {activeSendBehavior === 'steer' ? tr("排队发送", "Queue") : tr("立即插队", "Steer now")}
+                {onSendAll ? tr("立即发出", "Send now") : activeSendBehavior === 'steer' ? tr("排队发送", "Queue") : tr("立即插队", "Steer now")}
               </Button>
             </div>
           ) : (!active || allowWhileActive) && hasContent ? (
@@ -2623,7 +2747,7 @@ export function ChatComposer({
               variant="primary"
               icon="send"
               iconOnly
-              busy={busy || submitting}
+              busy={busy || submitting || !!heldSend}
               disabled={blocked || attachmentBlocked}
               title={active ? tr("补充消息（Enter）· Shift+Enter 换行", "Send follow-up (Enter) · Shift+Enter for a new line") : tr("发送（Enter）· Shift+Enter 换行", "Send (Enter) · Shift+Enter for a new line")}
             >

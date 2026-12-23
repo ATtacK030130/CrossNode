@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import type { Project } from './lib-types.ts';
 import { Pebble } from './ui-avatar.tsx';
 import { useProjectColors } from './lib-project-colors.ts';
+import { claimContextMenu } from './ui-context-menu.tsx';
 import { Icon } from './ui-icons.tsx';
 import { ProjectRowMenu, type ProjectAction } from './ui-project-actions.tsx';
 import './styles-projects.css';
@@ -232,6 +233,11 @@ export function ProjectSwitcher({
                     onPointerMove={() => index !== active && setActive(index)}
                     onFocus={() => index !== active && setActive(index)}
                     onClick={() => choose(index)}
+                    onContextMenu={event => {
+                      // The row's “⋯” button owns the menu; a right-click on the row presses it.
+                      const more = event.currentTarget.querySelector<HTMLButtonElement>('.project-more:not(:disabled)');
+                      if (more && event.currentTarget.contains(event.target as Node) && claimContextMenu(event)) more.click();
+                    }}
                   >
                     <div role="gridcell" className="psw-select-cell">
                     <button type="button" className="psw-row-select" tabIndex={-1}
@@ -256,7 +262,7 @@ export function ProjectSwitcher({
                     <div role="gridcell" className="psw-action-cell">
                       {onProjectAction && <ProjectRowMenu project={project} disabled={actionsBusy}
                         onOpenChange={value => { menuOpen.current = value; }} onBack={() => list.current?.focus()}
-                        onAction={(target, action) => { hide(); onProjectAction(target, action); }}/>}
+                        menu={{ onAction: (target, action) => { hide(); onProjectAction(target, action); } }}/>}
                     </div>
                   </li>
                 );

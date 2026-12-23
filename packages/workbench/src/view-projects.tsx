@@ -9,7 +9,8 @@ import { useProjectColors } from './lib-project-colors.ts';
 import { Button, Dialog, Empty, ErrorNote, Field, useAction } from './ui-kit.tsx';
 import { useApp } from './view-shell.tsx';
 import { useScratchChat } from './ui-scratch-chat.ts';
-import { ProjectActionDialog, ProjectRowMenu, ProjectSettingsDialog, type ProjectAction } from './ui-project-actions.tsx';
+import { useContextMenuState } from './ui-context-menu.tsx';
+import { projectMenu, ProjectActionDialog, ProjectRowMenu, ProjectSettingsDialog, type ProjectAction } from './ui-project-actions.tsx';
 import './styles-projects.css';
 
 const folderName = (value: string) => value.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.slice(0, 100) ?? '';
@@ -22,6 +23,8 @@ export function ProjectsView() {
   const scratch = useScratchChat();
   const [management, setManagement] = useState<Project | null>(null);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
+  const cardMenu = useContextMenuState();
+  const menuBusy = !!action.busy || !!management || !!settingsProject;
   const showOpen = route.item === 'new';
   const openDialog = () => go({ view: 'projects', item: 'new' });
   const enter = async (target: Project) => {
@@ -53,7 +56,11 @@ export function ProjectsView() {
     </header>
     <ErrorNote error={action.error} />
     {projects.length ? <section className="project-catalog" aria-label={t("项目列表", "Project list")}>
-      {projects.map(target => <article className="project-catalog-item" key={target.id} aria-label={target.name} data-current={target.id === project?.id || undefined}>
+      {projects.map(target => <article className="project-catalog-item" key={target.id} aria-label={target.name} data-current={target.id === project?.id || undefined}
+        onContextMenu={event => {
+          const more = event.currentTarget.querySelector<HTMLElement>('.project-more');
+          cardMenu.show(event, projectMenu(target, { onAction: manage, busy: menuBusy }), { origin: more });
+        }}>
         <span className="project-catalog-avatar" aria-hidden="true"><Pebble seedId={target.id} tone={projectColors[target.id]} state={target.open ? 'standby' : 'paused'} size={40} /></span>
         <div className="project-catalog-info">
           <div className="project-catalog-title"><h2>{target.name}</h2>{target.id === project?.id && <span className="tag">{t("当前项目", "Current")}</span>}</div>
@@ -62,10 +69,11 @@ export function ProjectsView() {
         </div>
         <div className="project-catalog-actions">
           <Button small variant={target.open ? 'quiet' : 'primary'} icon={target.open ? 'chev' : 'play'} busy={action.busy === target.id} disabled={!!action.busy} onClick={() => void enter(target)}>{target.open ? t("进入项目", "Go to project") : t("打开项目", "Open project")}</Button>
-          <ProjectRowMenu project={target} onAction={manage} disabled={!!action.busy || !!management || !!settingsProject}/>
+          <ProjectRowMenu project={target} menu={{ onAction: manage }} disabled={menuBusy}/>
         </div>
       </article>)}
     </section> : <div className="panel pad"><Empty title={t("还没有项目", "No projects yet")} action={<div className="row" style={{ justifyContent: 'center' }}><Button variant="primary" icon="plus" onClick={openDialog}>{t("打开项目", "Open project")}</Button><Button busy={scratch.busy} disabled={!scratch.available} onClick={scratch.start}>{t("直接开始对话", "Start a chat")}</Button></div>}>{t("选择一个项目文件夹，开始工作；也可以不选文件夹，直接在「No folder」里聊。", "Choose a project folder to get started, or start a chat without one in No folder.")}</Empty><ErrorNote error={scratch.error} /></div>}
+    {cardMenu.element}
     {showOpen && <OpenProjectDialog onClose={() => go({ view: 'projects', item: null })} onDone={(id) => { projectLifecycle?.restored(id); reloadProjects(); go({ project: id, view: 'sessions', item: null }); }} />}
     {management && <ProjectActionDialog key={management.id}
       project={management} onClose={() => setManagement(null)} onSuccess={managed}

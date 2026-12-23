@@ -972,11 +972,11 @@
 .ge-chip > span {
   grid-area: 1 / 1;
 }
-/* The longest name, plus room for the orbital (16 + 6) before it and the chevron (6 + 10) after. */
+/* The longest name, plus room for the orbital (16 + 6) before it. */
 .ge-chip-size {
   display: grid;
   height: 0;
-  padding: 0 16px 0 22px;
+  padding: 0 0 0 22px;
   overflow: hidden;
   visibility: hidden;
 }
@@ -1008,28 +1008,24 @@
   display: inline-block;
   animation: ge-rise calc(200ms * var(--ge-tempo, 1)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-.ge-chip-chev {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  fill: none;
-  stroke: var(--ge-ink-3);
-  stroke-width: 1.3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: rotate 220ms;
-}
-.ge-chip[aria-expanded='true'] .ge-chip-chev {
-  rotate: 180deg;
+/* What the chip already shows when a conversation opens stands still; see useStill. */
+.ge-chip-orbital[data-still],
+.ge-chip-name[data-still] {
+  animation: none;
 }
 
 /* ---------- in the app's composer ---------- */
 .model-effort-pair > .ge-chip {
   margin-left: 4px;
 }
-/* Short of room, the chip gives up its glyph before the toolbar gives up any reading. */
+/* Short of room, the chip gives up its glyph before the toolbar gives up any reading. Still
+   rendered, because display: none would restart its animation whenever the toolbar is measured. */
 .chat-composer-toolbar[data-slim] .ge-chip .ge-chip-orbital {
-  display: none;
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 .chat-composer-toolbar[data-slim] .ge-chip .ge-chip-size {
   padding-left: 0;

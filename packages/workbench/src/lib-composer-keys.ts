@@ -10,12 +10,13 @@ export type ComposerKey = {
 };
 
 /**
- * `send` is plain Enter, `alt-send` is Alt+Enter alternate delivery mode, and `edit-last`
- * offers to pull the latest queued/paused interjection into inline edit.
- * Callers that do not opt in preserve the legacy behaviour: Alt+Enter stays a newline
- * and ArrowUp stays a caret move.
+ * `send` is plain Enter and `alt-send` is Alt+Enter alternate delivery mode. The queue keys match
+ * Claude Code: `send-all` is Ctrl/Cmd+Enter, `take-back` offers ArrowUp to pull queued messages
+ * back into the composer, and `interrupt` is Escape.
+ * Callers that do not opt in preserve the legacy behaviour: Alt+Enter stays a newline, Ctrl+Enter
+ * sends, and ArrowUp and Escape stay with the browser.
  */
-export type ComposerKeyAction = 'native' | 'ignore' | 'send' | 'alt-send' | 'edit-last';
+export type ComposerKeyAction = 'native' | 'ignore' | 'send' | 'alt-send' | 'send-all' | 'take-back' | 'interrupt';
 
 /** Delivery mode for follow-up messages submitted while an active turn is running. */
 export type ComposerDeliveryMode = 'auto' | 'queue' | 'steer';
@@ -23,8 +24,12 @@ export type ComposerDeliveryMode = 'auto' | 'queue' | 'steer';
 export interface ComposerKeysOptions {
   /** Alt+Enter triggers the alternate send mode instead of inserting a newline. */
   altEnter?: boolean;
-  /** An unmodified ArrowUp offers to edit the last queued/paused interjection. */
+  /** Ctrl/Cmd+Enter sends the draft together with everything queued. */
+  ctrlEnter?: boolean;
+  /** An unmodified ArrowUp offers to take queued messages back into the composer. */
   arrowUp?: boolean;
+  /** Escape offers to interrupt the running reply. */
+  escape?: boolean;
 }
 
 /** Alternates between `queue` and `steer` when Alt+Enter or the secondary action is triggered. */
@@ -32,13 +37,10 @@ export function alternateDeliveryMode(primary: ComposerDeliveryMode): 'queue' | 
   return primary === 'steer' ? 'queue' : 'steer';
 }
 
-/** Only an unmodified ArrowUp on an empty composer with a handler pulls the latest queued item. */
-export function shouldEditLastQueued(params: {
-  action: ComposerKeyAction;
-  isEmpty: boolean;
-  hasHandler: boolean;
-}): boolean {
-  return params.action === 'edit-last' && params.isEmpty && params.hasHandler;
+/** Popups that close on Escape themselves, so the key must not also interrupt the reply. */
+const OVERLAYS = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="menu"], .turn-nav-card, [aria-haspopup][aria-expanded="true"]';
+export function hasOpenOverlay(root: ParentNode = document): boolean {
+  return [...root.querySelectorAll(OVERLAYS)].some(element => element.getClientRects().length > 0);
 }
 
 /** An IME's candidate-confirming Enter must never submit the chat. */
@@ -63,7 +65,13 @@ export function createComposerKeys(
         if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.repeat) {
           return 'native';
         }
-        return 'edit-last';
+        return 'take-back';
+      }
+      if (event.key === 'Escape') {
+        if (!options.escape || composing || event.isComposing || event.keyCode === 229) return 'native';
+        if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return 'native';
+        // Escape may also have just closed an IME candidate window.
+        return event.repeat || now() - compositionEndedAt < 80 ? 'ignore' : 'interrupt';
       }
       if (event.key !== 'Enter') return 'native';
       if (composing || event.isComposing || event.keyCode === 229) return 'native';
@@ -76,6 +84,7 @@ export function createComposerKeys(
         if (!options.altEnter) return 'native';
         return event.repeat ? 'ignore' : 'alt-send';
       }
+      if (options.ctrlEnter && (event.ctrlKey || event.metaKey)) return event.repeat ? 'ignore' : 'send-all';
       return event.repeat ? 'ignore' : 'send';
     },
     keyUp(event: Pick<ComposerKey, 'key'>) {

@@ -1048,14 +1048,43 @@ body {
   }
 }
 
+/* Settled turns show their actions in the gap before the next message, so hidden buttons never
+   add blank height. The gap is the turn's own padding (offscreen turns clip their overflow),
+   and the negative margin hands it back to the list. The 8px at the sides are the same trick
+   for the hover background of operation rows. */
+.chat-log .chat-turn {
+  position: relative;
+  box-sizing: border-box;
+  width: calc(100% + 16px);
+  max-width: none;
+  margin-inline: -8px;
+  padding-inline: 8px;
+}
+.chat-log .chat-turn:not(:last-child) {
+  margin-bottom: -26px;
+  padding-bottom: 26px;
+}
+.chat-log .chat-turn:not(:last-child) > .turn-timeline > .msg-agent > .msg-agent-actions {
+  position: absolute;
+  bottom: 0;
+  left: 8px;
+  margin-top: 0;
+}
+.chat-log .chat-turn:not(:last-child) > .turn-timeline > .msg-agent:has(> .msg-agent-actions:only-child) {
+  margin-top: -10px;
+}
+.chat-turn:has(> .conversation-changes-card:hover) > .turn-timeline > .msg-agent > .msg-agent-actions {
+  opacity: 1;
+}
+
 .chat-page .steps-head {
   height: 28px;
   padding: 0 2px;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--ink-2);
-  font: 400 12.5px var(--sans);
+  color: var(--ink-3);
+  font: 400 14px var(--sans);
 }
 
 /* Like CCD: hovering only darkens the text; the line never gets a box. */
@@ -1280,7 +1309,8 @@ body {
 .chat-foot {
   position: absolute;
   right: var(--chat-scrollbar);
-  bottom: 0;
+  /* One pixel past the edge: at 150% scaling the pane ends on a fraction and text showed through. */
+  bottom: -1px;
   left: 0;
   z-index: 3;
   max-height: none;
@@ -1302,7 +1332,7 @@ body {
 
 .chat-page .chat-pane > .solo-chat-header {
   position: absolute;
-  top: 0;
+  top: -1px;
   right: var(--chat-scrollbar);
   left: 0;
   z-index: 3;
@@ -1331,7 +1361,8 @@ body {
   display: flex;
   flex-direction: column;
   max-height: 150px;
-  margin-bottom: 6px;
+  /* Includes the column's 12px gap, so the whole space folds away with the tray. */
+  margin-bottom: 18px;
   padding-top: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1346,6 +1377,15 @@ body {
 .dashboard-popover {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+}
+
+/* These only scroll sideways: let a vertical wheel pass through to the transcript. */
+.md-table,
+.md-math-block,
+.md-pre pre {
+  /* A reserved vertical gutter only cut the row lines short of the right border. */
+  scrollbar-gutter: auto;
+  overscroll-behavior-y: auto;
 }
 
 .chat-input {
@@ -1541,33 +1581,19 @@ body {
 
 /* ---------- messages ---------- */
 .chat-page .msg-user-bubble {
-  padding: 8px 14px;
-  border-radius: 14px;
+  padding: 9px 16px;
+  border-radius: 12px;
 }
 
-.chat-page .msg-user > .msg-time,
-.chat-page .msg-user > .msg-user-meta {
-  min-height: 16px;
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
+/* Like CCD: the transcript reads at 15px. Progress text and the final answer share one face,
+   size and colour; only the operation lines between them are quieter. */
+.chat-page .chat-log .msg-user-bubble {
+  font-size: 15px;
+  line-height: 1.6;
 }
-
-.chat-page .msg-user .msg-time {
-  font-size: 12px;
-}
-
-.chat-page .msg-user:hover > .msg-time,
-.chat-page .msg-user:hover > .msg-user-meta,
-.chat-page .msg-user:focus-within > .msg-time,
-.chat-page .msg-user:focus-within > .msg-user-meta {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .chat-page .msg-user > .msg-time,
-  .chat-page .msg-user > .msg-user-meta {
-    opacity: 1;
-  }
+.chat-page .chat-log :is(.timeline-message, .msg-body) .md {
+  font-size: 15px;
+  line-height: 1.65;
 }
 
 .chat-page .md {
@@ -1579,27 +1605,31 @@ body {
 }
 
 .chat-page .md-h {
-  margin: 1.2em 0 0.45em;
+  margin: 1.5em 0 0.5em;
+  color: var(--ink);
   font-weight: 600;
   letter-spacing: 0;
 }
 
-.chat-page .md-h1 {
-  font-size: 16px;
-}
-
+/* Like CCD: the top two levels sit two pixels above the body, the rest stand on weight alone. */
+.chat-page .md-h1,
 .chat-page .md-h2 {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: calc(1em + 2px);
 }
 
 .chat-page .md-h3,
 .chat-page .md-h4,
 .chat-page .md-h5,
 .chat-page .md-h6 {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink-2);
+  font-size: 1em;
+}
+
+/* The timeline's own gap sets the distance between parts; text adds none at its edges. */
+.chat-page .md > :first-child {
+  margin-top: 0;
+}
+.chat-page .md > :last-child {
+  margin-bottom: 0;
 }
 
 .chat-page .md ul,
@@ -1626,7 +1656,7 @@ body {
 }
 
 .chat-page .md-table table {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -1638,7 +1668,7 @@ body {
 .chat-page .md-table th {
   background: transparent;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -1655,6 +1685,19 @@ body {
 .chat-composer-split {
   border: 0;
   background: transparent;
+}
+
+/* A control on the box's top left corner, opposite the mascot. The margin keeps notices stacked
+   above the composer clear of it; the composer itself hangs from the bottom and does not move. */
+.chat-composer-split[data-corner] {
+  margin-top: 28px;
+}
+.chat-composer-corner {
+  position: absolute;
+  bottom: 100%;
+  left: 4px;
+  z-index: 2;
+  padding-bottom: 4px;
 }
 
 .chat-composer-box {
@@ -1881,6 +1924,11 @@ body {
   --cmd-ink: #1d1f23;
   --cmd-grad: linear-gradient(100deg, #000000 0%, #2b2e33 50%, #8b9099 100%);
 }
+/* Pi: the blue of its block mark, deepened so the text stays readable. */
+.chat-composer[data-provider='pi'] {
+  --cmd-ink: #2f7698;
+  --cmd-grad: linear-gradient(100deg, #23627f 0%, #3a87ab 55%, #4d9abf 100%);
+}
 
 :root[data-theme='dark'],
 :root[data-theme='dark'] .chat-composer[data-provider='antigravity'] {
@@ -1907,6 +1955,10 @@ body {
   --cmd-ink: #e8e9ec;
   --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8dd 50%, #9aa0a6 100%);
 }
+:root[data-theme='dark'] .chat-composer[data-provider='pi'] {
+  --cmd-ink: #7cc0e0;
+  --cmd-grad: linear-gradient(100deg, #6bb4d6 0%, #8fcde8 55%, #b5e0f2 100%);
+}
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .chat-composer[data-provider='minimax'] {
     --cmd-ink: #ff6b98;
@@ -1915,6 +1967,10 @@ body {
   :root[data-theme='auto'] .chat-composer[data-provider='grok'] {
     --cmd-ink: #e8e9ec;
     --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8dd 50%, #9aa0a6 100%);
+  }
+  :root[data-theme='auto'] .chat-composer[data-provider='pi'] {
+    --cmd-ink: #7cc0e0;
+    --cmd-grad: linear-gradient(100deg, #6bb4d6 0%, #8fcde8 55%, #b5e0f2 100%);
   }
 }
 

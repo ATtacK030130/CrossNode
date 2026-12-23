@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {build} from 'esbuild';
 import {chromium} from 'playwright-core';
 
-test('terminal defaults local, acknowledges rendered output, keeps shells across tool switches, and never replays input',{timeout:45000},async t=>{
+test('terminal defaults local, acknowledges rendered output, keeps shells across tool switches, and never replays input',{timeout:60000},async t=>{
   const src=path.resolve('packages/workbench/src').replaceAll('\\','/');
   const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
     import React from 'react';import{createRoot}from'react-dom/client';
@@ -102,5 +102,30 @@ test('terminal defaults local, acknowledges rendered output, keeps shells across
   await page.getByRole('button',{name:'连接并打开终端',exact:true}).click();
   await page.waitForFunction(()=>(window as any).terminals.some((terminal:any)=>terminal.node_id==='remote'));
   assert.equal(await page.evaluate(()=>(window as any).calls.filter((call:any)=>call.method==='terminals.create').at(-1).params.node_id),'remote');
+  // Right-click: attach and copy need a selection, paste goes through xterm, and focus stays in the terminal.
+  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  const canvas=page.locator('.terminal-session:not([hidden]) .terminal-canvas'),menu=page.locator('.context-menu');
+  await page.waitForFunction(()=>(window as any).sockets.at(-1).url.includes('/'+encodeURIComponent((window as any).terminals.at(-1).id)+'/')&&(window as any).sockets.at(-1).sent.length>0);
+  await page.evaluate(()=>{const ws=(window as any).sockets.at(-1),terminal=(window as any).terminals.at(-1);ws.receive({type:'output',epoch:terminal.epoch,seq:9,data:'menu text'});});
+  await page.waitForFunction(()=>(window as any).sockets.at(-1).sent.some((message:any)=>message.type==='ack'&&message.seq===9));
+  const focused=()=>canvas.locator('.xterm-helper-textarea').evaluate(el=>el===document.activeElement);
+  await canvas.click({button:'right'});await menu.waitFor();
+  assert.deepEqual(await menu.locator('.context-menu-label').allInnerTexts(),['附加到对话','复制','粘贴','全选']);
+  assert.deepEqual(await menu.locator('.context-menu-item:disabled .context-menu-label').allInnerTexts(),['附加到对话','复制']);
+  await menu.getByRole('menuitem',{name:'全选'}).click();
+  assert.equal(await focused(),true);
+  await canvas.click({button:'right'});await menu.waitFor();
+  assert.equal(await menu.locator('.context-menu-item:disabled').count(),0);
+  await menu.getByRole('menuitem',{name:'复制'}).click();
+  await page.waitForFunction(async()=>(await navigator.clipboard.readText()).includes('menu text'));
+  await page.evaluate(()=>navigator.clipboard.writeText('from clipboard'));
+  await canvas.click({button:'right'});await menu.getByRole('menuitem',{name:'粘贴'}).click();
+  await page.waitForFunction(()=>(window as any).sockets.at(-1).sent.some((message:any)=>message.type==='input'&&message.data==='from clipboard'));
+  assert.equal(await focused(),true);
+  await canvas.click({button:'right'});await menu.waitFor();await page.keyboard.press('Escape');
+  assert.equal(await focused(),true);
+  await page.locator('.terminal-tabs [role=tab]').click({button:'right'});
+  assert.deepEqual(await menu.locator('.context-menu-label').allInnerTexts(),['结束终端']);
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors,[]);
 });

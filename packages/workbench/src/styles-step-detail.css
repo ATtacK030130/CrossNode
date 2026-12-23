@@ -11,7 +11,7 @@
 .turn-timeline .turn-steps .steps-body,
 .turn-steps .steps-body {
   margin: 4px 0 2px;
-  margin-inline-start: -6px;
+  margin-inline-start: -8px;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -23,7 +23,7 @@
 }
 /* A group of one row stands in for its heading, on the same inset as an expanded row. */
 .turn-steps > .steps-single {
-  margin-inline-start: -6px;
+  margin-inline-start: -8px;
 }
 .turn-steps .step {
   position: relative;
@@ -100,6 +100,13 @@
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
   --agent-dot: #e8e9ec;
 }
+/* Pi: the blue block of its three-colour mark. */
+:is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+  --agent-dot: #4d9abf;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+  --agent-dot: #7cc0e0;
+}
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
   --agent-dot: #3fcf9f;
 }
@@ -128,13 +135,15 @@
   :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
     --agent-dot: #e8e9ec;
   }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+    --agent-dot: #7cc0e0;
+  }
 }
 .status-dot {
   /* A slow, calm breath; one place to tune the rhythm. */
   --status-dot-period: 2s;
   display: inline-block;
   flex: none;
-  /* The size of the narrative dot before progress text, so the rail reads as one column. */
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -144,8 +153,8 @@
   /* Unknown agents fall back to a neutral ink rather than borrowing Claude's orange. */
   background: var(--agent-dot, var(--ink-2));
 }
-/* In a turn the live dot sits on the left rail, in the column of the narrative dots
-   (styles-conversation-motion.css), so the line never moves when the dot comes or goes. */
+/* In a turn the live dot hangs in the margin left of the text column, so the line never moves
+   when the dot comes or goes. */
 .turn-timeline > .turn-steps > .steps-heading,
 .turn-timeline > .timeline-thinking {
   position: relative;
@@ -158,8 +167,8 @@
 }
 .turn-timeline > .timeline-thinking > .status-dot {
   position: absolute;
-  inset-inline-start: 2px;
-  top: 9px;
+  inset-inline-start: -14px;
+  top: 10px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .status-dot[data-state='running'] {

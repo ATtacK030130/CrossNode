@@ -13,6 +13,9 @@ import {FileTypeIcon} from './ui-file-icons.tsx';
 import {DiffStats} from './ui-steps.tsx';
 import {SmoothHeight} from './ui-smooth-height.tsx';
 import {useTaskBrowserTools, type ChangesPaneRequest} from './ui-task-browser.tsx';
+import {useContextMenuState} from './ui-context-menu.tsx';
+import {fileMenu, menuIcon} from './ui-menu-items.tsx';
+import {useReplyActions, type ReplyActions} from './ui-file-refs.tsx';
 import './styles-changes-summary.css';
 
 type Summary = Data<'conversations.changes_summary'>;
@@ -130,6 +133,11 @@ function FileName({file}: {file: ChangeFile}) {
   </span>;
 }
 
+/** A changed file's menu: its diff, then the file's own actions where the list can open files. */
+const changeMenu = (file: ChangeFile, toggleDiff: () => void, actions?: ReplyActions | null, shown = false) => fileMenu({path: file.path}, actions, {
+  first: [{id: 'diff', label: shown ? t('收起差异', 'Hide diff') : t('查看差异', 'View diff'), icon: menuIcon('diff'), onSelect: toggleDiff}],
+});
+
 function ChangeFileDiffBody({
   conversationId,
   team = false,
@@ -204,6 +212,8 @@ function ChangeFileDiffBody({
 export function ConversationChangesCard(props: ConversationChangesProps) {
   useLocale();
   const tools = useTaskBrowserTools();
+  const actions = useReplyActions();
+  const menu = useContextMenuState();
   const summary = useConversationChanges(props);
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -235,17 +245,20 @@ export function ConversationChangesCard(props: ConversationChangesProps) {
       <strong>{t(`已更改 ${data.files.length} 个文件`, `Changed ${data.files.length} files`)}</strong>
     </div>
     <SmoothHeight><div className="conversation-changes-files" id={listId}>
-      {visible.map(file => <button type="button" className="conversation-change-row" key={file.id} onClick={() => openDiff(file.id)} aria-label={t('查看差异：', 'View diff: ') + file.path}>
+      {visible.map(file => <button type="button" className="conversation-change-row" key={file.id} onClick={() => openDiff(file.id)} aria-label={t('查看差异：', 'View diff: ') + file.path}
+        onContextMenu={event => menu.show(event, changeMenu(file, () => openDiff(file.id), tools ? actions : null), {highlight: event.currentTarget})}>
         <FileTypeIcon path={file.path} size={15} /><FileName file={file} />{file.restored && <span className="conversation-change-restored">{t('已撤销', 'Undone')}</span>}<DiffStats additions={file.additions} deletions={file.deletions} />
       </button>)}
     </div></SmoothHeight>
-    <div className="conversation-changes-footer">
+    {/* One file: its own row already opens the diff and carries the same totals. */}
+    {data.files.length > 1 && <div className="conversation-changes-footer">
       {data.files.length > 3 ? <button type="button" className="conversation-changes-more" aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(value => !value)}>
         {expanded ? t('收起', 'Show fewer') : t(`再显示 ${data.files.length - 3} 个文件`, `Show ${data.files.length - 3} more files`)}<Icon name="chev" size={12} />
       </button> : <button type="button" className="conversation-changes-more" onClick={() => openDiff(data.files[0].id)}>{t('查看全部', 'See all')}</button>}
       <DiffStats additions={data.additions} deletions={data.deletions} />
-    </div>
+    </div>}
     {summary.error && <div className="conversation-changes-error"><ErrorNote error={summary.error} onRetry={summary.reload} /></div>}
+    {menu.element}
     {selected && !tools && <ConversationChangesDetail {...props} files={data.files} selected={selected} onSelect={setSelected} onClose={() => setSelected(null)} onChanged={summary.reload} />}
   </section>;
 }
@@ -295,6 +308,8 @@ export function ConversationChangesPane({
   const data = summary.data;
   const files = useMemo(() => data?.files ?? [], [data?.files]);
   const scopeKey = `${Boolean(request.team)}:${request.conversationId}:${request.sessionId ?? 'all'}`;
+  const actions = useReplyActions();
+  const menu = useContextMenuState();
   const detailCache = useRef(new Map<string, Detail>());
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -432,7 +447,11 @@ export function ConversationChangesPane({
           const cacheKey = `${scopeKey}:${file.id}`;
           return (
             <section className="changes-pane-item" key={file.id} data-expanded={isExpanded ? 'true' : 'false'} data-change-file-id={file.id}>
-              <div className="changes-pane-row">
+              <div className="changes-pane-row" onContextMenu={event => {
+                const row = event.currentTarget;
+                menu.show(event, changeMenu(file, () => toggleFile(file.id), onOpenFile ? actions : null, isExpanded),
+                  {highlight: row, origin: row.querySelector<HTMLElement>('.changes-pane-toggle')});
+              }}>
                 <button type="button" className="changes-pane-toggle" aria-expanded={isExpanded} onClick={() => toggleFile(file.id)} title={file.path}>
                   <Icon name="chev" size={13} className="changes-pane-chev" />
                   <FileTypeIcon path={file.path} size={15} />
@@ -472,17 +491,20 @@ export function ConversationChangesPane({
         })
       )}
     </div>
+    {menu.element}
   </section>;
 }
 
 export function ConversationChangesDetail({files, selected, onSelect, onClose, onChanged, ...props}: ConversationChangesProps & {
   files: ChangeFile[]; selected: string; onSelect: (id: string) => void; onClose: () => void; onChanged: () => void;
 }) {
+  const menu = useContextMenuState();
   const file = files.find(entry => entry.id === selected);
   return <Dialog open onClose={onClose} title={t('文件变更', 'File changes')} layout="drawer" wide className="conversation-changes-dialog">
     <div className="conversation-changes-detail">
       <nav className="conversation-changes-nav" aria-label={t('改动文件', 'Changed files')}>
-        {files.map(entry => <button key={entry.id} type="button" className="conversation-change-row" aria-current={entry.id === selected ? 'true' : undefined} onClick={() => onSelect(entry.id)} title={entry.path}>
+        {files.map(entry => <button key={entry.id} type="button" className="conversation-change-row" aria-current={entry.id === selected ? 'true' : undefined} onClick={() => onSelect(entry.id)} title={entry.path}
+          onContextMenu={event => menu.show(event, changeMenu(entry, () => onSelect(entry.id)), {highlight: event.currentTarget})}>
           <FileTypeIcon path={entry.path} size={15} /><FileName file={entry} /><DiffStats additions={entry.additions} deletions={entry.deletions} />
         </button>)}
       </nav>
@@ -499,6 +521,7 @@ export function ConversationChangesDetail({files, selected, onSelect, onClose, o
         />
       </div>
     </div>
+    {menu.element}
   </Dialog>;
 }
 

@@ -180,12 +180,13 @@ test('live execution plan docks above composer while thinking joins its operatio
   // 1. Live turn: plan is docked above composer, NOT duplicated inside timeline, and contiguous Read steps merge into 1 group.
   await page.locator('.chat-plan-dock .turn-plan[data-docked="1"]').waitFor();
   assert.equal(await page.locator('.turn-timeline .turn-plan').count(), 0, 'live plan is not duplicated inside timeline');
-  assert.equal(await page.locator('.turn-timeline .turn-steps').count(), 1, 'contiguous steps around TodoWrite stay merged in one group');
+  assert.equal(await page.locator('.turn-timeline .turn-steps:not([data-live])').count(), 1, 'contiguous steps around TodoWrite stay merged in one group');
+  assert.equal(await page.locator('.turn-timeline .turn-steps[data-live="1"]').count(), 1, 'the live row follows the text');
   assert.equal(await page.locator('.turn-timeline .timeline-thinking').count(), 0, 'the thought joins its operations in one work block');
 
   // 2. Geometry: docked plan sits above composer and below jump button; opening the work block
   // (its thought and operations) does not move/break docked plan.
-  await page.locator('.turn-timeline .steps-head').click();
+  await page.locator('.turn-timeline .turn-steps:not([data-live]) .steps-head').click();
   await page.locator('.turn-timeline .step[data-kind="thinking"]').waitFor();
   await page.locator('.chat-log').evaluate(log => { log.scrollTop = 0; });
   await page.waitForTimeout(50);

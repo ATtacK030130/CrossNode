@@ -211,10 +211,11 @@ test('Clawd paces his stride by the newest call against the recent window', () =
   assert.equal(clawdMood({ active: false, relative: 1, observedAt: null, now }), 'idle', 'no reading is not a long rest');
 });
 
-test('DeepSeek swims with the whale, Antigravity walks the prism cat, Codex flies the white dragon, everything else keeps Clawd', () => {
+test('DeepSeek swims with the whale, Antigravity walks the prism cat, Codex flies the white dragon, Pi runs as its block mark, everything else keeps Clawd', () => {
   assert.equal(speedMascot('dsh'), 'whale');
   assert.equal(speedMascot('antigravity'), 'cat');
   assert.equal(speedMascot('codex'), 'dragon');
+  assert.equal(speedMascot('pi'), 'pi');
   for (const provider of ['claude', null, undefined]) assert.equal(speedMascot(provider), 'clawd');
 });
 

@@ -47,7 +47,7 @@
   min-width: 0;
 }
 
-/* ---------- chip: one signal bar per level + chevron on a quiet grey pill ---------- */
+/* ---------- chip: one signal bar per level on a quiet grey pill ---------- */
 .effort-chip {
   display: inline-flex;
   flex: none;
@@ -81,6 +81,7 @@
   align-items: flex-end;
   gap: 1.5px;
   height: 11px;
+  transition: translate 160ms ease;
 }
 .effort-bars i {
   width: 2.5px;
@@ -90,7 +91,9 @@
 }
 /* Bar heights are set inline: they rise evenly from 5px to 11px across the model's levels. */
 .effort-bars i[data-on] { background: var(--es-accent); }
-/* The bolt and chevron occupy one column even before the Host's Fast capability arrives. */
+/* The mode mark keeps its column even before the Host's Fast capability arrives. With no mark in
+   it, the bars move over to the middle of the pill: half of the 5px gap, 10px column and 2px less padding. */
+.effort-chip:has(> .effort-chip-status:not([data-fast])) > .effort-bars { translate: 6.5px; }
 .effort-chip-status {
   display: inline-grid;
   place-items: center;
@@ -99,7 +102,6 @@
   height: 11px;
 }
 .effort-chip-status > svg { grid-area: 1 / 1; }
-.effort-chip-status[data-fast] .effort-chip-chev { opacity: 0; }
 .effort-chip-fast {
   flex: none;
   opacity: 0;
@@ -158,14 +160,6 @@
     transform: none;
     filter: drop-shadow(0 0 2px color-mix(in srgb, var(--es-blue) 45%, transparent));
   }
-}
-.effort-chip-chev {
-  flex: none;
-  color: var(--ink-3);
-  transition: opacity 160ms ease, transform 240ms ease;
-}
-.effort-chip[aria-expanded='true'] .effort-chip-chev {
-  transform: rotate(180deg);
 }
 .effort-chip .dots {
   display: inline-flex;

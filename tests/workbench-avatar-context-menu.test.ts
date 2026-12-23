@@ -24,18 +24,24 @@ test('session video layer lets callers override the default context-menu guard',
   assert.ok(tag.indexOf('onContextMenu') < tag.indexOf('{...props}'), 'guard precedes the prop spread');
 });
 
-test('right-clicking a Swarm member portrait opens its status popover', async () => {
+test('right-clicking anywhere on a Swarm member opens its one menu', async () => {
   const pane = await src('ui-swarm-pane.tsx');
-  const roster = pane.slice(pane.indexOf('className="swarm-roster-tile"'), pane.indexOf('className="swarm-roster-avatar"'));
-  assert.match(roster, /onContextMenu=\{\(e\) => \{[\s\S]*e\.preventDefault\(\);[\s\S]*onOpenTelemetry\(member\.name, e\.currentTarget\)/);
-  // Peeking must not re-focus the spotlight or otherwise rearrange the side pane.
-  const handler = roster.slice(roster.indexOf('onContextMenu'));
-  assert.doesNotMatch(handler, /setSelectedMemberName/);
-  for (const anchor of ['className="swarm-spotlight"', 'className="swarm-member"']) {
+  for (const [anchor, member] of [
+    ['className="swarm-spotlight"', 'focusedMember'],
+    ['className="swarm-roster-tile"', 'member'],
+    ['className="swarm-member"', 'member'],
+    ['className="swarm-member swarm-member-retired"', 'member, true'],
+  ]) {
     const start = pane.indexOf(anchor);
     assert.ok(start > 0, anchor);
-    const block = pane.slice(start, start + 600);
-    assert.match(block, /closest\('\.swarm-figure'\)/, `${anchor}: only the portrait is a trigger`);
-    assert.match(block, /onOpenTelemetry\(/, `${anchor}: opens telemetry`);
+    assert.ok(pane.slice(start, start + 600).includes(`onContextMenu={(e) => memberMenu.open(e, ${member})}`), `${anchor}: opens the member menu`);
   }
+  const menu = pane.slice(pane.indexOf('function useMemberMenu('), pane.indexOf('function OverviewTab('));
+  assert.deepEqual([...menu.matchAll(/\{ id: '([^']+)'/g)].map((m) => m[1]), ['chat', 'status', 'model', 'messages']);
+  assert.match(menu, /canSwitchModel && !retired/, 'switching the model follows the button');
+  // The status popover keeps its anchor: the portrait on a card, the tile itself in the roster.
+  assert.match(menu, /querySelector<HTMLElement>\('\.swarm-figure'\) \?\? card/);
+  assert.match(menu, /onOpenTelemetry\(member\.name, anchor\)/);
+  // The menu must not re-focus the spotlight or otherwise rearrange the side pane.
+  assert.doesNotMatch(menu, /setSelectedMemberName/);
 });

@@ -1,11 +1,9 @@
-.native-permission-trigger { gap:5px; }
+.native-permission-trigger[aria-expanded="true"] { --b-bg:var(--hover); }
 /* A model/effort save briefly disables this; only dim it if the save is actually slow, and undim at once. */
 .chat-composer-toolbar .native-permission-trigger:disabled { transition:all 120ms ease 350ms; }
-.native-permission-trigger > svg { color:var(--ink-3); }
 /* Plan mode: refined gradient lettering instead of a tinted pill. */
 .native-permission-trigger[data-mode="plan"] { color:var(--cmd-ink); font-weight:600; letter-spacing:.01em; }
 .native-permission-trigger[data-mode="plan"] > .native-permission-label { background:var(--cmd-grad); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
-.native-permission-trigger[data-mode="plan"] > svg { color:var(--cmd-ink); opacity:.75; }
 .native-permission-popover { position:fixed; z-index:180; box-sizing:border-box; width:304px; max-width:calc(100vw - 16px); padding:6px; overflow-y:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:12px; background:var(--paper); color:var(--ink); box-shadow:0 12px 32px -12px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.05); }
 .native-permission-inline { max-width:480px; }
 .native-permission-heading { padding:4px 9px 5px; color:var(--ink-3); font-size: 12px; font-weight:500; line-height:1.5; }

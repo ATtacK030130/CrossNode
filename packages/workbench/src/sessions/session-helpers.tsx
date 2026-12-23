@@ -1,6 +1,7 @@
 import { t as tr } from '../lib-i18n.ts';
 import { liveLabels } from '../lib-chat-i18n.ts';
 import type { Data } from '../lib-api.ts';
+import { isConversationItemId } from '../lib-hooks.ts';
 import { providerLabel } from '../lib-labels.ts';
 import type { Profile, Session } from '../lib-types.ts';
 import type { ConversationActionTarget } from '../ui-conversation-actions.tsx';
@@ -61,7 +62,7 @@ export function actionTarget(entry: ConversationActionSource): ConversationActio
 }
 /** A folder's "+" in another project switches project first, then opens the new-conversation dialog there. */
 export { PENDING_NEW } from '../lib-scratch.ts';
-export const chatFocus = (id: string | null) => !!id && id.startsWith('chat-');
+export const chatFocus = (id: string | null) => isConversationItemId(id);
 
 
 export function mergeConversations<T extends { id: string; created_at: string; revision: number }>(

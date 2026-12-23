@@ -25,7 +25,7 @@ const PROVIDER_COLORS: Record<string, string> = {
   zcode: '#3b82f6',
   // Space silver: Grok's brand is monochrome, and ink would read as Codex.
   grok: '#8b9099',
-  pi: '#0d9488',
+  pi: '#4d9abf',
 };
 
 function providerColor(provider: string) {

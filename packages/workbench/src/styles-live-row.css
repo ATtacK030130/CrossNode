@@ -1,0 +1,378 @@
+/*
+ * An agent's work in a turn. Every agent uses this row; the glyph in front of it and the colour of its
+ * status words (--live-tone) are its own.
+ *
+ * The live row is one line at the foot of the turn: the glyph, what is running, the time and the tokens.
+ * Its words change in place, so the line never moves. When text follows it, it settles where it stands:
+ * the glyph leaves and the summary slides to the text edge.
+ *
+ * Geometry: 26px, the same as a settled heading. The words follow 8px after the glyph, whose width is --live-icon.
+ */
+.turn-work {
+  --live-icon: 20px;
+  --live-inset: calc(var(--live-icon) + 8px);
+  /* The status words, and the same colour a step stronger for beneath the sweep, which dims it. */
+  --live-tone: var(--ink-3);
+  --live-tone-lit: var(--ink-2);
+  position: relative;
+}
+/* Codex is monochrome and keeps the plain greys, as does an agent without colours of its own. */
+.turn-work:is([data-provider='claude'], [data-provider='antigravity'], [data-provider='dsh'], [data-provider='minimax'], [data-provider='grok'], [data-provider='pi']) {
+  --live-tone-lit: color-mix(in srgb, var(--live-tone) 82%, var(--ink));
+}
+.turn-work[data-provider='claude'] {
+  --live-tone: #c96442;
+}
+.turn-work[data-provider='antigravity'] {
+  --live-tone: #3466e8;
+}
+.turn-work[data-provider='dsh'] {
+  --live-tone: #4d6bfe;
+}
+.turn-work[data-provider='minimax'] {
+  --live-tone: #d92662;
+}
+.turn-work[data-provider='grok'] {
+  --live-tone: #6b7078;
+}
+.turn-work[data-provider='pi'] {
+  --live-tone: #2f7698;
+}
+:root[data-theme='dark'] .turn-work[data-provider='claude'] {
+  --live-tone: #de7c5a;
+}
+:root[data-theme='dark'] .turn-work[data-provider='antigravity'] {
+  --live-tone: #7ea8ff;
+}
+:root[data-theme='dark'] .turn-work[data-provider='dsh'] {
+  --live-tone: #7b93ff;
+}
+:root[data-theme='dark'] .turn-work[data-provider='minimax'] {
+  --live-tone: #ff6b98;
+}
+:root[data-theme='dark'] .turn-work[data-provider='grok'] {
+  --live-tone: #9aa0a6;
+}
+:root[data-theme='dark'] .turn-work[data-provider='pi'] {
+  --live-tone: #7cc0e0;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .turn-work[data-provider='claude'] {
+    --live-tone: #de7c5a;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='antigravity'] {
+    --live-tone: #7ea8ff;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='dsh'] {
+    --live-tone: #7b93ff;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='minimax'] {
+    --live-tone: #ff6b98;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='grok'] {
+    --live-tone: #9aa0a6;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='pi'] {
+    --live-tone: #7cc0e0;
+  }
+}
+.turn-work[data-provider='codex'] {
+  --live-icon: 18px;
+}
+.turn-work[data-provider='antigravity'] {
+  --live-icon: 21px;
+}
+.turn-work[data-provider='minimax'] {
+  --live-icon: 26px;
+}
+.turn-work[data-provider='dsh'] {
+  --live-icon: 27px;
+}
+/* An agent without a glyph of its own shows the plain running dot. */
+.turn-work:has(> .live-icon > .status-dot) {
+  --live-icon: 6px;
+}
+.turn-work > .live-icon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: var(--live-icon);
+  height: 26px;
+  pointer-events: none;
+}
+.claude-mark {
+  display: block;
+  overflow: visible;
+  color: #c96442;
+}
+:root[data-theme='dark'] .claude-mark {
+  color: #de7c5a;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .claude-mark {
+    color: #de7c5a;
+  }
+}
+/* The canvas is larger than the glyph, so its light and shards are not cut off. */
+.ag-crystal {
+  position: relative;
+  display: block;
+  width: 21px;
+  height: 21px;
+}
+.ag-crystal > canvas {
+  position: absolute;
+  display: block;
+  max-width: none;
+}
+
+.turn-work[data-live='1'] > .steps-heading {
+  padding-inline-start: var(--live-inset);
+}
+/* The repeated attribute outranks the shared heading rules, which name the timeline around it. */
+.turn-steps.turn-work[data-provider][data-live='1'] > .steps-heading > .steps-head {
+  gap: 0;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 14px/26px var(--sans);
+  text-align: start;
+}
+.turn-steps.turn-work[data-live='1'] > .steps-heading > .steps-head:not(button:enabled) {
+  cursor: default;
+}
+.live-words {
+  position: relative;
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.live-text {
+  display: flex;
+  gap: 0.4em;
+  min-width: 0;
+  white-space: nowrap;
+}
+.live-verb {
+  flex: none;
+  color: var(--live-tone);
+}
+.live-dots {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5px;
+  margin-inline-start: 0.5px;
+  font-weight: 600;
+}
+.live-dots > i {
+  display: inline-block;
+  font-style: normal;
+  opacity: 0.85;
+}
+/* Only the operation gives way when the row is narrow; the verb, the time and the tokens stay whole. */
+.live-target {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+.live-target[data-code='1'] {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.live-ghost {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: var(--ghost-width, auto);
+  pointer-events: none;
+}
+.live-ghost > .live-verb[data-same='1'] {
+  visibility: hidden;
+}
+.live-meta {
+  flex: none;
+  margin-inline-start: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turn-work[data-live='1'] > .steps-heading > .steps-head > .steps-chev {
+  margin-inline-start: 6px;
+}
+.turn-work .steps-badge[data-tone='rest'] {
+  margin-inline-start: -7px;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* ---------- the open list: one card, a hairline between rows, no icons and no thread ---------- */
+.turn-timeline .turn-steps.turn-work .steps-body {
+  margin: 6px 0 2px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+.turn-steps.turn-work .steps-list > .step:not(:last-child)::before,
+.turn-steps.turn-work .step-icon {
+  display: none;
+}
+.turn-work .steps-body .step + .step,
+.turn-work .steps-body .step-cluster-list,
+.turn-work .steps-body > .steps-foot {
+  border-top: 1px solid var(--line);
+}
+.turn-steps.turn-work .step-target.step-thought {
+  color: var(--ink-2);
+  font: 13px/20px var(--sans);
+}
+.turn-steps.turn-work .steps-body .step-line {
+  min-height: 34px;
+  padding: 7px 12px;
+  border-radius: 0;
+}
+.turn-steps.turn-work .steps-body > .steps-list > .step:first-child > .step-row-heading > .step-line {
+  border-radius: 9px 9px 0 0;
+}
+.turn-steps.turn-work .steps-body > .steps-list > .step:last-child > .step-row-heading > .step-line {
+  border-end-start-radius: 9px;
+  border-end-end-radius: 9px;
+}
+.turn-work .steps-body .step-row-heading > .step-images {
+  margin-inline-end: 12px;
+}
+.turn-steps.turn-work .step-detail {
+  padding: 2px 12px 12px;
+}
+.turn-steps.turn-work .step-cluster-list {
+  padding-inline-start: 12px;
+}
+.turn-steps.turn-work .step-record {
+  margin: 0 12px 10px;
+}
+.turn-work .steps-body > .steps-foot {
+  margin: 0;
+  padding: 8px 12px;
+}
+/* A block of one row is as tall as the live row it settled from. */
+.turn-steps.turn-work > .steps-single .step-line {
+  min-height: 26px;
+  padding-block: 3px;
+}
+.turn-steps.turn-work > .steps-single .step-detail {
+  padding-inline: 8px;
+}
+
+/* The same name in both states, so a turn that ends does not fade its finished blocks in again. */
+.turn-timeline[data-provider] > .turn-steps.turn-work {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-ghost {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .turn-timeline[data-provider] > .turn-steps.turn-work {
+    animation: conversation-fade 220ms var(--ease) both;
+  }
+  /* The sweep is a mask, so the verb and the dark target keep their own colours beneath it. The verb is a
+     step stronger here, and reads as its usual colour while the light is elsewhere. */
+  .live-text[data-shine='1'] {
+    -webkit-mask: linear-gradient(120deg, rgb(0 0 0 / 0.78) 37.5%, #000 50%, rgb(0 0 0 / 0.78) 62.5%) 100% 0 / 300% 100%;
+    mask: linear-gradient(120deg, rgb(0 0 0 / 0.78) 37.5%, #000 50%, rgb(0 0 0 / 0.78) 62.5%) 100% 0 / 300% 100%;
+    animation: live-shine 3s infinite;
+  }
+  .live-text[data-shine='1'] > .live-verb {
+    color: var(--live-tone-lit);
+  }
+  .live-dots > i {
+    animation: live-dot-hop 2.1s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+  }
+  .live-dots > i:nth-child(2) {
+    animation-delay: 0.14s;
+  }
+  .live-dots > i:nth-child(3) {
+    animation-delay: 0.28s;
+  }
+  .live-ghost {
+    animation: live-word-out 170ms ease-out forwards;
+  }
+  :is(.live-verb, .live-target)[data-swapped='1'] {
+    animation: live-word-in 320ms cubic-bezier(0.2, 0.9, 0.25, 1) 40ms backwards;
+  }
+  .live-verb + .live-target[data-swapped='1'] {
+    animation-delay: 75ms;
+  }
+  .turn-work[data-leaving='1'] > .live-icon {
+    animation: live-fade-out 200ms ease-out forwards;
+  }
+  .turn-work[data-leaving='1'] > .live-icon ~ * {
+    animation: live-settle 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+@keyframes live-shine {
+  0%,
+  15% {
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+    animation-timing-function: cubic-bezier(0.7, 0.1, 0.2, 0.9);
+  }
+  85%,
+  100% {
+    -webkit-mask-position: 0% 0;
+    mask-position: 0% 0;
+  }
+}
+@keyframes live-dot-hop {
+  0%,
+  56%,
+  100% {
+    opacity: 0.72;
+    transform: translateY(0);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(-2.8px);
+  }
+  80% {
+    opacity: 0.92;
+    transform: translateY(0.3px);
+  }
+  86% {
+    opacity: 0.78;
+    transform: translateY(0);
+  }
+}
+@keyframes live-word-out {
+  to {
+    opacity: 0;
+    transform: translateY(-5px);
+    filter: blur(1.5px);
+  }
+}
+@keyframes live-word-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(1.5px);
+  }
+}
+@keyframes live-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes live-settle {
+  from {
+    opacity: 0.4;
+    transform: translateX(var(--live-inset));
+  }
+}

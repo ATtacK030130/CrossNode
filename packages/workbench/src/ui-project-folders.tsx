@@ -15,23 +15,24 @@ import {
   toggleFolderExpanded,
 } from './lib-conversation-tree.ts';
 import type { Profile, Project } from './lib-types.ts';
-import { ContextMenu, type ContextMenuItem } from './ui-context-menu.tsx';
+import { useContextMenuState, type ContextMenuItem } from './ui-context-menu.tsx';
 import type { ConversationLifecycleChange } from './ui-conversation-actions.tsx';
 import { ConversationTree } from './ui-conversation-tree.tsx';
+import { conversationPageSize as PAGE } from '../bootstrap-contract.ts';
+import { useConversationAncestors } from './lib-conversation-ancestors.ts';
 import { effectivePinnedAt, usePinnedConversations, usePinVersion } from './lib-conversation-pins.ts';
 import type { DropPosition } from './lib-project-order.ts';
 import { SelectBox, type FolderSelectState, type SidebarSelection } from './sessions/SidebarSelection.tsx';
 import { ConversationStatus } from './ui-conversation-status.tsx';
 import { Icon } from './ui-icons.tsx';
 import { ErrorNote, Loading } from './ui-kit.tsx';
-import { ProjectRowMenu, type ProjectAction } from './ui-project-actions.tsx';
+import { projectMenu, ProjectRowMenu, type ProjectAction, type ProjectMenuOptions } from './ui-project-actions.tsx';
 import { ProviderMark } from './ui-provider-mark.tsx';
 import { ScrollingTitle } from './ui-scrolling-title.tsx';
 import './styles-project-folders.css';
 
 const SORTS: ConversationSort[] = ['updated', 'created', 'title'];
 /** Same keys and parameters as the current project's list in view-sessions, so both share one cache entry. */
-const PAGE = 100;
 const agentList = (projectId: string) => ({
   key: 'conversations:' + projectId,
   load: (signal: AbortSignal) => read('conversations.list', { project_id: projectId, limit: PAGE }, signal),
@@ -40,8 +41,6 @@ function prefetchFolder(project: Project) {
   const agents = agentList(project.id);
   prefetchList(agents.key, agents.load);
 }
-const sortLabel = (sort: ConversationSort) =>
-  sort === 'updated' ? tr('最近更新', 'Last updated') : sort === 'created' ? tr('创建时间', 'Created') : tr('名称', 'Name');
 
 /** Sidebar preferences shared by every project folder: conversation order, folder expansion and See all/See less. */
 export function useFolderPreferences(currentProjectId: string) {
@@ -69,12 +68,12 @@ export function useProjectOrder() {
   return useLocal<string[]>('crossnode.sidebar.projectOrder', []);
 }
 
-function SortGlyph() {
-  return <Icon name="sort" size={14} />;
-}
-
-/** One project folder row: name, hover actions (sort, new conversation, project menu) and its conversations. */
-export function ProjectFolder({ project, current, expanded, unread, sort, onToggle, onSort, onNew, onProjectAction, actionsBusy, selectState, onSelectAll, onHeadPointerDown, dragging = false, dropMark, onMove, children }: {
+/**
+ * One project folder row: name, hover actions (new conversation, project menu) and its conversations.
+ * A right-click on the row opens the same project menu. Sorting covers every folder, so it lives in
+ * the list's own menu.
+ */
+export function ProjectFolder({ project, current, expanded, unread, onToggle, onNew, onProjectAction, actionsBusy, selectState, onSelectAll, onHeadPointerDown, dragging = false, dropMark, onMove, children }: {
   project: Project;
   current: boolean;
   /** Starts a pointer drag of this folder (the sidebar owns the drag, the wheel keeps working). */
@@ -90,43 +89,35 @@ export function ProjectFolder({ project, current, expanded, unread, sort, onTogg
   onSelectAll?: (on: boolean) => void;
   expanded: boolean;
   unread?: number;
-  sort: ConversationSort;
   onToggle: () => void;
-  onSort: (sort: ConversationSort) => void;
   onNew: () => void;
   onProjectAction?: (project: Project, action: ProjectAction) => void;
   actionsBusy?: boolean;
   children: ReactNode;
 }) {
   useLocale();
-  const [menu, setMenu] = useState<{ anchor: { x: number; y: number }; origin: HTMLElement } | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const menu = useContextMenuState();
+  const [buttonMenuOpen, setButtonMenuOpen] = useState(false);
   const moveItems: ContextMenuItem[] = [
-    ...(onMove?.up ? [{ id: 'move-up', label: tr('上移项目', 'Move project up'), icon: <Icon name="back" size={15} className="chat-folder-move-up" />, onSelect: onMove.up }] : []),
-    ...(onMove?.down ? [{ id: 'move-down', label: tr('下移项目', 'Move project down'), icon: <Icon name="back" size={15} className="chat-folder-move-down" />, onSelect: onMove.down }] : []),
+    ...(onMove?.up ? [{ id: 'move-up', label: tr('上移项目', 'Move project up'), icon: <Icon name="back" size={16} className="chat-folder-move-up" />, onSelect: onMove.up }] : []),
+    ...(onMove?.down ? [{ id: 'move-down', label: tr('下移项目', 'Move project down'), icon: <Icon name="back" size={16} className="chat-folder-move-down" />, onSelect: onMove.down }] : []),
   ];
-  const groups: ContextMenuItem[][] = [
-    SORTS.map((value) => ({
-      id: 'sort-' + value,
-      label: tr('排序：', 'Sort by: ') + sortLabel(value),
-      icon: value === sort ? <Icon name="check" size={15} /> : null,
-      onSelect: () => onSort(value),
-    })),
-    [{
-      id: 'new',
-      label: tr('在此项目新建会话', 'New conversation here'),
-      icon: <Icon name="plus" size={15} />,
-      onSelect: onNew,
-    }],
-    ...(moveItems.length ? [moveItems] : []),
-  ];
+  const menuOptions: ProjectMenuOptions = {
+    onAction: onProjectAction,
+    busy: actionsBusy,
+    first: [{ id: 'new', label: tr('在此项目新建会话', 'New conversation here'), icon: <Icon name="plus" size={16} />, onSelect: onNew }],
+    arrange: moveItems,
+  };
   const bodyId = 'chat-folder-' + project.id.replace(/[^a-zA-Z0-9_-]/g, '_');
   return <section className="chat-folder" data-current={current ? '1' : undefined} data-project-id={project.id}
-    data-expanded={expanded ? '1' : '0'} data-menu-open={menu || menuOpen ? '1' : undefined}
+    data-expanded={expanded ? '1' : '0'} data-menu-open={menu.isOpen || buttonMenuOpen ? '1' : undefined}
     data-drop={dropMark ?? undefined} data-dragging={dragging ? '1' : undefined}>
     <div className="chat-folder-head" onPointerEnter={() => { if (!current) prefetchFolder(project); }}
       title={onHeadPointerDown ? tr('拖动可调整项目顺序', 'Drag to reorder projects') : undefined}
-      onPointerDown={selectState ? undefined : onHeadPointerDown}>
+      onPointerDown={selectState ? undefined : onHeadPointerDown}
+      onContextMenu={(event) => menu.show(event, projectMenu(project, menuOptions), {
+        origin: event.currentTarget.querySelector<HTMLElement>('.chat-folder-toggle'),
+      })}>
       {selectState ? (
         <button type="button" className="chat-folder-select" role="checkbox"
           aria-checked={selectState === 'all' ? true : selectState === 'some' ? 'mixed' : false}
@@ -142,26 +133,16 @@ export function ProjectFolder({ project, current, expanded, unread, sort, onTogg
         {unread ? <span className="chat-folder-unread" aria-label={tr('未读', 'Unread')}>{unread}</span> : null}
       </button>
       <span className="chat-folder-actions">
-        <button type="button" className="chat-folder-act" title={tr('排序', 'Sort')}
-          aria-label={tr('排序：', 'Sort: ') + project.name} aria-haspopup="menu" aria-expanded={!!menu}
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenu(menu ? null : { anchor: { x: rect.left, y: rect.bottom + 4 }, origin: event.currentTarget });
-          }}>
-          <SortGlyph />
-        </button>
         <button type="button" className="chat-folder-act"
           title={tr('新建会话', 'New conversation')}
           aria-label={tr('新建会话：', 'New conversation: ') + project.name} onClick={onNew}>
           <Icon name="plus" size={15} />
         </button>
-        {onProjectAction ? <ProjectRowMenu project={project} disabled={actionsBusy} hideOpen
-          onOpenChange={setMenuOpen} onAction={onProjectAction} /> : null}
+        <ProjectRowMenu project={project} menu={menuOptions} onOpenChange={setButtonMenuOpen} />
       </span>
     </div>
     {expanded ? <div className="chat-folder-body" id={bodyId}>{children}</div> : null}
-    {menu ? <ContextMenu anchor={menu.anchor} label={tr('排序与操作：', 'Sort and actions: ') + project.name}
-      groups={groups} returnFocus={menu.origin} onClose={() => setMenu(null)} /> : null}
+    {menu.element}
   </section>;
 }
 
@@ -279,11 +260,6 @@ export function FolderConversations({
           'aria-haspopup': 'menu' as const,
           'aria-expanded': menuOpenId === entry.id,
           'data-menu-open': menuOpenId === entry.id ? 'true' : undefined,
-          onContextMenu: (event: MouseEvent<HTMLAnchorElement>) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onOpenMenu(project, entry, { x: event.clientX, y: event.clientY }, event.currentTarget);
-          },
           onKeyDown: (event: KeyboardEvent<HTMLAnchorElement>) => {
             if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
             event.preventDefault();
@@ -295,7 +271,11 @@ export function FolderConversations({
       : {};
   const loaded = (agents.data ?? []) as unknown as FolderConversation[];
   const loadedIds = new Set(loaded.map((item) => item.id));
-  const rows: FolderConversationEntry[] = [...loaded, ...pinned.filter((item) => !loadedIds.has(item.id))]
+  const combined = [...loaded, ...pinned.filter((item) => !loadedIds.has(item.id))];
+  const ancestors = useConversationAncestors(project.id, combined as unknown as Parameters<typeof useConversationAncestors>[1]);
+  const ancestorRows = (ancestors.data ?? []) as unknown as FolderConversation[];
+  const knownIds = new Set(combined.map((item) => item.id));
+  const rows: FolderConversationEntry[] = [...combined, ...ancestorRows.filter((item) => !knownIds.has(item.id))]
       .map((item) => {
         const change = visibilityChanges?.get(item.id);
         return change?.kind === 'agent' && change.revision >= item.revision
@@ -325,6 +305,7 @@ export function FolderConversations({
               }
             : undefined
         }
+        onRowMenu={onOpenMenu ? (entry, anchor, origin) => onOpenMenu(project, entry, anchor, origin) : undefined}
         onOpenInSplit={
           onOpenInSplit
             ? (entry) => onOpenInSplit(project, entry.id)

@@ -52,6 +52,9 @@ export type ClaudeTurnTokens = {
 export type ClaudeStreamUsageEntry = {
   inputTokens: number;
   outputTokens: number;
+  reportedOutputTokens?: number;
+  deltaChars?: number;
+  thinkingEstimatedTokens?: number;
 };
 
 export function pickClaudeVerbIndex(seed: string): number {
@@ -76,9 +79,15 @@ export function resolveClaudeSpinnerText(
   activity?: SpinnerActivityLike | null,
 ): string {
   const phase = activity?.phase?.trim() ?? '';
-  if (phase && !PLAYFUL_PHASES.has(phase)) {
-    const english = resolveEnglishSpinnerLabel(activity);
-    if (english) return english;
+  const english = resolveEnglishSpinnerLabel(activity);
+  // Transport retries and inactivity notices are not evidence of reasoning.
+  if (
+    english &&
+    (activity?.transport ||
+      (phase && !PLAYFUL_PHASES.has(phase)) ||
+      english === 'Waiting for activity')
+  ) {
+    return english;
   }
   return CLAUDE_SPINNER_VERBS[pickClaudeVerbIndex(seed)];
 }
@@ -124,9 +133,28 @@ function readUsageCounts(usage: unknown): ClaudeStreamUsageEntry | null {
   return { inputTokens: input, outputTokens: output };
 }
 
+const STREAM_FALLBACK_KEY = '__stream__';
+
+function computeEstimatedOutput(
+  reportedOutputTokens: number,
+  deltaChars: number,
+  thinkingEstimatedTokens: number,
+): number {
+  return Math.max(reportedOutputTokens, Math.round(deltaChars / 4) + thinkingEstimatedTokens);
+}
+
+/** Identifies Claude CLI 2.1.347 redacted-thinking token progress frames. */
+export function isClaudeThinkingTokensEvent(
+  event: Pick<StepEvent, 'kind' | 'payload'>,
+): boolean {
+  if (event.kind !== 'native.event') return false;
+  const native = asRecord(asRecord(event.payload)?.native);
+  return native?.type === 'system' && native?.subtype === 'thinking_tokens';
+}
+
 /**
- * Inspects a single Claude `stream.event` payload for live token counters without
- * retaining noisy text deltas in the step event list.
+ * Inspects a single Claude `stream.event` or `system/thinking_tokens` payload for live
+ * token counters without retaining noisy text/progress deltas in the step event list.
  */
 export function applyClaudeStreamUsage(
   payload: unknown,
@@ -135,7 +163,35 @@ export function applyClaudeStreamUsage(
 ): boolean {
   const root = asRecord(payload);
   const native = asRecord(root?.native);
-  if (!native || native.type !== 'stream_event') return false;
+  if (!native) return false;
+
+  if (native.type === 'system' && native.subtype === 'thinking_tokens') {
+    const estimatedTokens = finiteCount(native.estimated_tokens);
+    const estimatedDelta = finiteCount(native.estimated_tokens_delta);
+    if (estimatedTokens === 0 && estimatedDelta === 0) return false;
+    const id = currentMessageId.current ?? STREAM_FALLBACK_KEY;
+    const prev = byMessage.get(id);
+    const prevReported = prev?.reportedOutputTokens ?? prev?.outputTokens ?? 0;
+    const prevDeltaChars = prev?.deltaChars ?? 0;
+    const prevThinking = prev?.thinkingEstimatedTokens ?? 0;
+    const nextThinking =
+      estimatedDelta > 0
+        ? Math.max(prevThinking + estimatedDelta, estimatedTokens)
+        : Math.max(prevThinking, estimatedTokens);
+    const nextOutput = computeEstimatedOutput(prevReported, prevDeltaChars, nextThinking);
+    const prevOutput = prev?.outputTokens ?? 0;
+    const nextEntry: ClaudeStreamUsageEntry = {
+      inputTokens: prev?.inputTokens ?? 0,
+      outputTokens: Math.max(prevOutput, nextOutput),
+      reportedOutputTokens: prevReported,
+      deltaChars: prevDeltaChars,
+      thinkingEstimatedTokens: nextThinking,
+    };
+    byMessage.set(id, nextEntry);
+    return nextEntry.outputTokens > prevOutput;
+  }
+
+  if (native.type !== 'stream_event') return false;
   const event = asRecord(native.event);
   if (!event) return false;
 
@@ -145,32 +201,120 @@ export function applyClaudeStreamUsage(
     if (!id) return false;
     currentMessageId.current = id;
     const counts = readUsageCounts(message?.usage);
-    if (!counts) return false;
+    const fallback = byMessage.get(STREAM_FALLBACK_KEY);
+    if (fallback) byMessage.delete(STREAM_FALLBACK_KEY);
+    if (!counts && !fallback) return false;
     const prev = byMessage.get(id);
-    const next = {
-      inputTokens: Math.max(prev?.inputTokens ?? 0, counts.inputTokens),
-      outputTokens: Math.max(prev?.outputTokens ?? 0, counts.outputTokens),
+    const nextInput = Math.max(
+      prev?.inputTokens ?? 0,
+      fallback?.inputTokens ?? 0,
+      counts?.inputTokens ?? 0,
+    );
+    const nextReported = Math.max(
+      prev?.reportedOutputTokens ?? prev?.outputTokens ?? 0,
+      fallback?.reportedOutputTokens ?? fallback?.outputTokens ?? 0,
+      counts?.outputTokens ?? 0,
+    );
+    const nextDeltaChars = (prev?.deltaChars ?? 0) + (fallback?.deltaChars ?? 0);
+    const nextThinking =
+      (prev?.thinkingEstimatedTokens ?? 0) + (fallback?.thinkingEstimatedTokens ?? 0);
+    const nextOutput = computeEstimatedOutput(nextReported, nextDeltaChars, nextThinking);
+    const nextEntry: ClaudeStreamUsageEntry = {
+      inputTokens: nextInput,
+      outputTokens: Math.max(prev?.outputTokens ?? 0, fallback?.outputTokens ?? 0, nextOutput),
+      reportedOutputTokens: nextReported,
+      deltaChars: nextDeltaChars,
+      thinkingEstimatedTokens: nextThinking,
     };
-    if (prev && prev.inputTokens === next.inputTokens && prev.outputTokens === next.outputTokens)
+    byMessage.set(id, nextEntry);
+    if (
+      prev &&
+      !fallback &&
+      prev.inputTokens === nextEntry.inputTokens &&
+      prev.outputTokens === nextEntry.outputTokens
+    ) {
       return false;
-    byMessage.set(id, next);
-    return true;
+    }
+    return (
+      nextEntry.inputTokens !== (prev?.inputTokens ?? 0) ||
+      nextEntry.outputTokens !== (prev?.outputTokens ?? 0) ||
+      Boolean(fallback)
+    );
+  }
+
+  if (event.type === 'content_block_delta') {
+    const delta = asRecord(event.delta);
+    if (!delta) return false;
+    let addedChars = 0;
+    if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+      addedChars = delta.text.length;
+    } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+      addedChars = delta.thinking.length;
+    } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+      addedChars = delta.partial_json.length;
+    } else if (typeof delta.text === 'string') {
+      addedChars = delta.text.length;
+    } else if (typeof delta.thinking === 'string') {
+      addedChars = delta.thinking.length;
+    } else if (typeof delta.partial_json === 'string') {
+      addedChars = delta.partial_json.length;
+    }
+    if (addedChars <= 0) return false;
+    const id = currentMessageId.current ?? STREAM_FALLBACK_KEY;
+    const prev = byMessage.get(id);
+    const prevReported = prev?.reportedOutputTokens ?? prev?.outputTokens ?? 0;
+    const prevThinking = prev?.thinkingEstimatedTokens ?? 0;
+    const nextDeltaChars = (prev?.deltaChars ?? 0) + addedChars;
+    const nextOutput = computeEstimatedOutput(prevReported, nextDeltaChars, prevThinking);
+    const prevOutput = prev?.outputTokens ?? 0;
+    const nextEntry: ClaudeStreamUsageEntry = {
+      inputTokens: prev?.inputTokens ?? 0,
+      outputTokens: Math.max(prevOutput, nextOutput),
+      reportedOutputTokens: prevReported,
+      deltaChars: nextDeltaChars,
+      thinkingEstimatedTokens: prevThinking,
+    };
+    byMessage.set(id, nextEntry);
+    return nextEntry.outputTokens > prevOutput;
   }
 
   if (event.type === 'message_delta') {
-    const id = currentMessageId.current;
-    if (!id) return false;
+    const id = currentMessageId.current ?? STREAM_FALLBACK_KEY;
     const counts = readUsageCounts(event.usage);
     if (!counts) return false;
     const prev = byMessage.get(id);
-    const next = {
-      inputTokens: Math.max(prev?.inputTokens ?? 0, counts.inputTokens),
-      outputTokens: Math.max(prev?.outputTokens ?? 0, counts.outputTokens),
+    const prevReported = prev?.reportedOutputTokens ?? prev?.outputTokens ?? 0;
+    const prevDeltaChars = prev?.deltaChars ?? 0;
+    const prevThinking = prev?.thinkingEstimatedTokens ?? 0;
+    const nextInput = Math.max(prev?.inputTokens ?? 0, counts.inputTokens);
+    const nextReported = Math.max(prevReported, counts.outputTokens);
+    const deltaObj = asRecord(event.delta);
+    const settled = typeof deltaObj?.stop_reason === 'string' && deltaObj.stop_reason.length > 0;
+    const nextOutput =
+      settled && nextReported > 0
+        ? nextReported
+        : computeEstimatedOutput(nextReported, prevDeltaChars, prevThinking);
+    const nextEntry: ClaudeStreamUsageEntry = {
+      inputTokens: nextInput,
+      outputTokens: nextOutput,
+      reportedOutputTokens: nextReported,
+      deltaChars: prevDeltaChars,
+      thinkingEstimatedTokens: prevThinking,
     };
-    if (prev && prev.inputTokens === next.inputTokens && prev.outputTokens === next.outputTokens)
+    if (
+      prev &&
+      prev.inputTokens === nextEntry.inputTokens &&
+      prev.outputTokens === nextEntry.outputTokens &&
+      prev.reportedOutputTokens === nextEntry.reportedOutputTokens
+    ) {
       return false;
-    byMessage.set(id, next);
-    return true;
+    }
+    byMessage.set(id, nextEntry);
+    return (
+      !prev ||
+      prev.inputTokens !== nextEntry.inputTokens ||
+      prev.outputTokens !== nextEntry.outputTokens
+    );
   }
 
   if (event.type === 'message_stop') {
@@ -179,9 +323,41 @@ export function applyClaudeStreamUsage(
   return false;
 }
 
+type ClaudeSessionStreamState = {
+  currentMessageId: { current: string | null };
+  byMessage: Map<string, ClaudeStreamUsageEntry>;
+};
+
+/* Kept outside React so a remounted turn resuming from stepCache keeps live stream progress. */
+const claudeLiveStreamUsage = new Map<string, ClaudeSessionStreamState>();
+const CLAUDE_SESSION_LIMIT = 64;
+
+export function getClaudeLiveStreamUsage(
+  sessionId: string,
+): ReadonlyMap<string, ClaudeStreamUsageEntry> | undefined {
+  return claudeLiveStreamUsage.get(sessionId)?.byMessage;
+}
+
+export function captureClaudeLiveStreamUsage(sessionId: string, payload: unknown): boolean {
+  const existing = claudeLiveStreamUsage.get(sessionId);
+  const state: ClaudeSessionStreamState = existing ?? {
+    currentMessageId: { current: null },
+    byMessage: new Map(),
+  };
+  const changed = applyClaudeStreamUsage(payload, state.currentMessageId, state.byMessage);
+  if (!existing && (changed || state.currentMessageId.current !== null || state.byMessage.size > 0)) {
+    claudeLiveStreamUsage.set(sessionId, state);
+    if (claudeLiveStreamUsage.size > CLAUDE_SESSION_LIMIT) {
+      claudeLiveStreamUsage.delete(claudeLiveStreamUsage.keys().next().value!);
+    }
+  }
+  return changed;
+}
+
 /**
  * Extracts real token counters for the current Claude turn from settled `native.event`
- * records (`assistant` / `result`) merged with live `stream.event` usage snapshots.
+ * records (`assistant` / `result` / `system/thinking_tokens`) merged with live `stream.event`
+ * usage snapshots.
  */
 export function extractClaudeTurnTokens(
   events: readonly StepEvent[],
@@ -197,21 +373,48 @@ export function extractClaudeTurnTokens(
   let latestInput = 0;
   let resultOutput = 0;
   let resultInput = 0;
+  const currentMessageId = { current: null as string | null };
 
   for (const event of events) {
     const payload = asRecord(event.payload);
     const native = asRecord(payload?.native);
     if (!native) continue;
 
+    if (native.type === 'system' && native.subtype === 'thinking_tokens') {
+      applyClaudeStreamUsage(event.payload, currentMessageId, byMessage);
+      continue;
+    }
+
     if (native.type === 'assistant') {
       const message = asRecord(native.message);
       const id = typeof message?.id === 'string' && message.id ? message.id : `seq:${event.sequence}`;
       const counts = readUsageCounts(message?.usage);
+      const hasStopReason =
+        typeof message?.stop_reason === 'string' && message.stop_reason.length > 0;
+      if (hasStopReason) {
+        currentMessageId.current = null;
+      } else if (typeof message?.id === 'string' && message.id) {
+        currentMessageId.current = message.id;
+      }
       if (counts) {
-        const prev = byMessage.get(id);
+        const hadExplicit = byMessage.has(id);
+        let prev = byMessage.get(id);
+        if (!hadExplicit && byMessage.has(STREAM_FALLBACK_KEY)) {
+          prev = byMessage.get(STREAM_FALLBACK_KEY);
+          byMessage.delete(STREAM_FALLBACK_KEY);
+        }
+        const prevReported = prev?.reportedOutputTokens ?? prev?.outputTokens ?? 0;
+        const authoritativeOutput = Math.max(prevReported, counts.outputTokens);
+        const nextOutput =
+          hasStopReason && counts.outputTokens > 0
+            ? authoritativeOutput
+            : Math.max(prev?.outputTokens ?? 0, authoritativeOutput);
         byMessage.set(id, {
           inputTokens: Math.max(prev?.inputTokens ?? 0, counts.inputTokens),
-          outputTokens: Math.max(prev?.outputTokens ?? 0, counts.outputTokens),
+          outputTokens: nextOutput,
+          reportedOutputTokens: authoritativeOutput,
+          deltaChars: prev?.deltaChars ?? 0,
+          thinkingEstimatedTokens: prev?.thinkingEstimatedTokens ?? 0,
         });
         if (counts.inputTokens > 0) latestInput = counts.inputTokens;
       }

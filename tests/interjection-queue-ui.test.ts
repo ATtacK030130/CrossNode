@@ -11,7 +11,7 @@ import {
   createComposerKeys,
   hasStrayArrowControlChars,
   isStrayArrowControlInsert,
-  shouldEditLastQueued,
+
   stripStrayArrowControlChars,
   stripStrayCharsWithOffset,
   stripStrayCharsWithSelection,
@@ -154,12 +154,34 @@ test('composer keys: Alt+Enter triggers alt-send only when opted in and ignores 
   assert.equal(on.keyDown({ key: 'Enter', altKey: true, repeat: true }), 'ignore');
 });
 
-test('composer keys: unmodified ArrowUp triggers edit-last only when opted in', () => {
+test('composer keys: Ctrl+Enter and Escape act on the queue only when opted in', () => {
+  const off = createComposerKeys(manualClock().now);
+  assert.equal(off.keyDown({ key: 'Enter', ctrlKey: true }), 'send');
+  assert.equal(off.keyDown({ key: 'Escape' }), 'native');
+
+  const time = manualClock();
+  const on = createComposerKeys(time.now, { ctrlEnter: true, escape: true });
+  assert.equal(on.keyDown({ key: 'Enter' }), 'send');
+  assert.equal(on.keyDown({ key: 'Enter', ctrlKey: true }), 'send-all');
+  assert.equal(on.keyDown({ key: 'Enter', metaKey: true }), 'send-all');
+  assert.equal(on.keyDown({ key: 'Enter', ctrlKey: true, repeat: true }), 'ignore');
+  assert.equal(on.keyDown({ key: 'Escape' }), 'interrupt');
+  assert.equal(on.keyDown({ key: 'Escape', repeat: true }), 'ignore');
+  assert.equal(on.keyDown({ key: 'Escape', shiftKey: true }), 'native');
+  on.compositionStart();
+  assert.equal(on.keyDown({ key: 'Escape' }), 'native');
+  on.compositionEnd();
+  assert.equal(on.keyDown({ key: 'Escape' }), 'ignore');
+  time.advance(80);
+  assert.equal(on.keyDown({ key: 'Escape' }), 'interrupt');
+});
+
+test('composer keys: unmodified ArrowUp triggers take-back only when opted in', () => {
   const off = createComposerKeys(manualClock().now, { altEnter: true });
   assert.equal(off.keyDown({ key: 'ArrowUp' }), 'native');
 
   const on = createComposerKeys(manualClock().now, { arrowUp: true });
-  assert.equal(on.keyDown({ key: 'ArrowUp' }), 'edit-last');
+  assert.equal(on.keyDown({ key: 'ArrowUp' }), 'take-back');
   assert.equal(on.keyDown({ key: 'ArrowUp', shiftKey: true }), 'native');
   assert.equal(on.keyDown({ key: 'ArrowUp', altKey: true }), 'native');
   assert.equal(on.keyDown({ key: 'ArrowUp', ctrlKey: true }), 'native');
@@ -204,15 +226,10 @@ test('composer keys: IME composition guards Enter, Alt+Enter, and ArrowUp', () =
   assert.equal(keys.keyDown({ key: 'Enter' }), 'send');
 });
 
-test('composer key helpers alternate delivery modes and gate ArrowUp edit on empty composer', () => {
+test('composer key helpers alternate delivery modes', () => {
   assert.equal(alternateDeliveryMode('queue'), 'steer');
   assert.equal(alternateDeliveryMode('auto'), 'steer');
   assert.equal(alternateDeliveryMode('steer'), 'queue');
-
-  assert.equal(shouldEditLastQueued({ action: 'edit-last', isEmpty: true, hasHandler: true }), true);
-  assert.equal(shouldEditLastQueued({ action: 'edit-last', isEmpty: false, hasHandler: true }), false);
-  assert.equal(shouldEditLastQueued({ action: 'edit-last', isEmpty: true, hasHandler: false }), false);
-  assert.equal(shouldEditLastQueued({ action: 'send', isEmpty: true, hasHandler: true }), false);
 });
 
 test('interjection helpers distinguish edit-paused (EDITING) labels in Chinese and English', async () => {
@@ -260,20 +277,8 @@ test('interjection helpers distinguish edit-paused (EDITING) labels in Chinese a
     assert.equal(mod.isInterjectionEditable(makeInterjection({ status: 'dispatching' })), false);
     assert.equal(mod.isInterjectionEditable(deliveredCurrent), false);
 
-    assert.equal(
-      mod.findLastEditableInterjection([
-        makeInterjection({ id: 'ij-1', status: 'queued' }),
-        makeInterjection({ id: 'ij-2', status: 'paused' }),
-        makeInterjection({ id: 'ij-3', status: 'dispatching' }),
-      ])?.id,
-      'ij-2',
-    );
-    assert.equal(
-      mod.findLastEditableInterjection([
-        makeInterjection({ id: 'ij-3', status: 'dispatching' }),
-      ]),
-      undefined,
-    );
+    assert.equal(mod.isTakenBackInterjection(makeInterjection({ status: 'cancelled', error: { code: 'TAKEN_BACK', message: '' } })), true);
+    assert.equal(mod.isTakenBackInterjection(makeInterjection({ status: 'cancelled' })), false);
   } finally {
     setLocale(prevLocale);
   }
@@ -335,12 +340,12 @@ test('InterjectionQueue renders send-now, pause/resume, edit, cancel, unknown ch
   }
 });
 
-test('ChatComposer and ConversationDetail wire deliveryMode, ArrowUp edit, and preserve Swarm/backend safeguards', () => {
+test('ChatComposer and ConversationDetail wire deliveryMode, the queue keys, and preserve Swarm/backend safeguards', () => {
   // ChatComposer opt-in keys, optional deliveryMode, and split circular send + steer actions
-  assert.ok(composerSource.includes(`createComposerKeys(undefined, { altEnter: true, arrowUp: true })`));
+  assert.ok(composerSource.includes(`createComposerKeys(undefined, { altEnter: true, ctrlEnter: true, arrowUp: true, escape: true })`));
   assert.ok(composerSource.includes(`deliveryMode?: DeliveryMode`));
   assert.ok(composerSource.includes(`activeSendBehavior?: DeliveryMode`));
-  assert.ok(composerSource.includes(`onEditLastQueued?: () => void`));
+
   assert.match(composerSource, /action === ['"]native['"] \|\| \(action === ['"]alt-send['"] && !alternateMode\)/);
   assert.ok(composerSource.includes(`className="chat-send-split"`));
   assert.ok(composerSource.includes(`icon={activeSendBehavior === 'steer' ? 'send' : 'bolt'}`));
@@ -361,8 +366,11 @@ test('ChatComposer and ConversationDetail wire deliveryMode, ArrowUp edit, and p
   assert.ok(detailSource.includes(`'conversations.interjection.send_now'`));
   assert.ok(detailSource.includes(`interrupt_if_unsteerable: true`));
   assert.ok(detailSource.includes(`interrupt_if_unsteerable: false`));
-  assert.ok(detailSource.includes(`activeSendBehavior="queue"`));
-  assert.ok(detailSource.includes(`onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}`));
+  assert.ok(detailSource.includes(`activeSendBehavior="auto"`));
+  assert.ok(detailSource.includes(`'conversations.interjection.flush'`));
+  assert.ok(detailSource.includes(`'conversations.interjection.take_back'`));
+  assert.ok(detailSource.includes(`onInterrupt={!editing && active ? interruptReply : undefined}`));
+  assert.ok(detailSource.includes(`onStop={stopCurrentTurn}`));
   assert.ok(detailSource.includes(`PendingSwarmSend`));
   assert.ok(detailSource.includes(`classifySwarmSnapshotDelivery`));
 

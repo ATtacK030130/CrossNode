@@ -22,10 +22,12 @@ import { Avatar } from '../ui-avatar.tsx';
 import { ProviderMark } from '../ui-provider-mark.tsx';
 import { Button, Empty, ErrorNote, Loading, useAction } from '../ui-kit.tsx';
 import { useApp } from '../view-shell.tsx';
+import { clearWorkspaceTargetIfMatch } from '../lib-workspace-navigation.ts';
 import { useBootstrapSessionList } from '../lib-bootstrap.ts';
 import { useStartupPhase } from '../lib-startup.ts';
 import {
   closePane,
+  createEmptySplitWorkspaceState,
   ensurePrimaryPane,
   findPaneByConversation,
   focusPane,
@@ -57,11 +59,12 @@ import {
   type ConversationActionTarget,
   type ConversationLifecycleChange,
 } from '../ui-conversation-actions.tsx';
-import { ContextMenu, menuAnchor, useContextMenuState, type ContextMenuItem } from '../ui-context-menu.tsx';
+import { ContextMenu, nativeMenuHint, useContextMenuState, type ContextMenuItem, type ContextMenuSpec } from '../ui-context-menu.tsx';
+import { copyConversationLinkItem, copyItem, menuIcon, recordsItem } from '../ui-menu-items.tsx';
 import type { ConversationSort } from '../lib-conversation-tree.ts';
 
 /** The sidebar's own empty space, not a row, folder heading or control. */
-const SIDEBAR_BLANK = '.chat-list, .chat-list-top, .chat-list-body, .chat-folder, .chat-folder-body, .chat-conversation-tree, .chat-list-none, .chat-folder-none, .chat-list-divider, .chat-list-section, .chat-list-section-label';
+const SIDEBAR_BLANK = '.chat-list, .chat-list-top, .chat-list-new, .chat-list-body, .chat-list-shelf, .chat-tree-pin-sep, .chat-folder, .chat-folder-body, .chat-conversation-tree, .chat-list-none, .chat-folder-none, .chat-list-divider, .chat-list-section, .chat-list-section-label';
 import { Icon } from '../ui-icons.tsx';
 import { readSidebarWindow } from './sidebar-window.ts';
 import { SelectBox, SelectionBar, useSidebarSelection } from './SidebarSelection.tsx';
@@ -318,14 +321,22 @@ export function ConversationsView({
       setVisibilityChanges((previous) => new Map(previous).set(change.conversationId, change));
       const hidden = change.deleted || change.archived;
       if (hidden) {
+        clearWorkspaceTargetIfMatch(project.id, change.conversationId);
         const closedInSplit = findPaneByConversation(splitStateRef.current.panes, project.id, change.conversationId)
           ?? splitStateRef.current.panes.find((pane) => pane.conversationId === change.conversationId);
         if (closedInSplit && splitStateRef.current.panes.length > 1) {
           applySplitState((prev) => closePane(prev, closedInSplit.id), true);
         } else if (currentId === change.conversationId) {
+          const nextId = entries.find((entry) => entry.id !== change.conversationId)?.id ?? null;
+          if (!nextId && closedInSplit) {
+            const empty = createEmptySplitWorkspaceState();
+            splitStateRef.current = empty;
+            setSplitState(empty);
+            if (typeof window !== 'undefined') writeSplitWorkspaceState(window.localStorage, empty);
+          }
           go({
             view: 'sessions',
-            item: entries.find((entry) => entry.id !== change.conversationId)?.id ?? null,
+            item: nextId,
           });
         }
       }
@@ -340,10 +351,10 @@ export function ConversationsView({
   const layout = useRef<HTMLDivElement>(null);
   const action = useAction();
   const pagedAgents = mergeConversations(list.data ?? [], older);
-  const ancestors = useConversationAncestors(project.id, pagedAgents);
   // Pinned rows are read separately so they show beyond loaded pages; they never become cursors.
   const pinnedRows = usePinnedConversations(project.id);
   usePinVersion();
+  const ancestors = useConversationAncestors(project.id, mergeConversations(pagedAgents, pinnedRows));
   const conversations = mergeConversations(mergeConversations(pagedAgents, ancestors.data ?? []), pinnedRows)
     .map((item) => {
       const change = visibilityChanges.get(item.id);
@@ -467,6 +478,26 @@ export function ConversationsView({
       setSplitState(next);
     }
   }, [project.id, currentId, focus, creating, syncRouteToFocused]);
+
+  const handleLeaveDeletedPane = useEventCallback(
+    (paneId: string, paneProjectId: string, deletedConversationId: string) => {
+      clearWorkspaceTargetIfMatch(paneProjectId, deletedConversationId);
+      if (splitStateRef.current.panes.length > 1) {
+        applySplitState((prev) => closePane(prev, paneId), true);
+        return;
+      }
+      const fallback = entries.find((entry) => entry.id !== deletedConversationId)?.id ?? null;
+      if (fallback) {
+        applySplitState((prev) => replacePaneConversation(prev, paneId, project.id, fallback), true);
+        return;
+      }
+      const empty = createEmptySplitWorkspaceState();
+      splitStateRef.current = empty;
+      setSplitState(empty);
+      if (typeof window !== 'undefined') writeSplitWorkspaceState(window.localStorage, empty);
+      go({ project: project.id, view: 'sessions', item: null });
+    },
+  );
 
   const ensureProjectReady = useEventCallback(async (projectId: string): Promise<boolean> => {
     const target = projects.find((item) => item.id === projectId);
@@ -606,11 +637,6 @@ export function ConversationsView({
     'aria-haspopup': 'menu' as const,
     'aria-expanded': menu?.entry.id === entry.id,
     'data-menu-open': menu?.entry.id === entry.id ? 'true' : undefined,
-    onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openConversationMenu(project, entry, { x: event.clientX, y: event.clientY }, event.currentTarget);
-    },
     onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
       event.preventDefault();
@@ -623,60 +649,23 @@ export function ConversationsView({
   if (menu) {
     const menuProject = menu.project;
     const target = actionTarget(menu.entry);
-    const copy = async (text: string, label: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        toast(label + tr('已复制', ' copied'), 'ok');
-      } catch {
-        toast(tr('复制失败，请重试', 'Copy failed. Try again.'), 'bad');
-      }
-    };
     const alreadyInSplit = Boolean(findPaneByConversation(splitState.panes, menuProject.id, menu.entry.id));
     const pinned = !!effectivePinnedAt({ ...menu.entry.value, project_id: menuProject.id });
     const pinId = menu.entry.id;
+    const sessionId = menu.entry.value.active_session_id ?? menu.entry.value.last_session_id;
     menuGroups.push([
       {
         id: 'open-split',
         label: alreadyInSplit
           ? tr('聚焦到此分屏', 'Focus split pane')
           : tr('在分屏中打开', 'Open in split pane'),
-        icon: <Icon name="split" size={16} />,
+        icon: menuIcon('split'),
         onSelect: () => {
           handleOpenInSplit(menuProject, menu.entry.id);
         },
       },
-      {
-        id: 'pin',
-        label: pinned ? tr('取消置顶', 'Unpin') : tr('置顶会话', 'Pin conversation'),
-        icon: <Icon name="pin" size={16} />,
-        disabled: !pinned && target.archived,
-        onSelect: () =>
-          void setConversationPinned(pinId, !pinned).catch(() =>
-            toast(tr('置顶没有保存，请重试', 'Pin was not saved. Try again.'), 'bad'),
-          ),
-      },
-      {
-        id: 'select',
-        label: selection.isPicked(menu.entry.id) ? tr('取消选择', 'Deselect') : tr('选择…', 'Select…'),
-        icon: <Icon name="check" size={16} />,
-        onSelect: () => selection.toggle(pinId, menuProject.id, target.title),
-      },
-      {
-        id: 'rename',
-        label: tr('重命名', 'Rename'),
-        icon: <Icon name="rename" size={16} />,
-        disabled: target.archived,
-        onSelect: () => setManagement({ target, choice: 'rename' }),
-      },
-    ]);
-    const sessionId = menu.entry.value.active_session_id ?? menu.entry.value.last_session_id;
-    if (sessionId)
-      menuGroups.push([
-        {
-          id: 'records',
-          label: tr('查看执行记录', 'View execution records'),
-          icon: <Icon name="records" size={16} />,
-          onSelect: () => {
+      ...(sessionId
+        ? [recordsItem(() => {
             if (menuProject.id === project.id) {
               go({ view: 'sessions', item: sessionId });
               return;
@@ -685,43 +674,60 @@ export function ConversationsView({
               if (ensureProjectOpen && !(await ensureProjectOpen(menuProject))) return;
               go({ project: menuProject.id, view: 'sessions', item: sessionId });
             })();
-          },
-        },
-      ]);
+          })]
+        : []),
+    ]);
     menuGroups.push([
-      {
+      copyItem(target.title, {
         id: 'copy-title',
         label: tr('复制名称', 'Copy name'),
-        icon: <Icon name="copy" size={16} />,
-        onSelect: () => void copy(target.title, tr('会话名称', 'Conversation name')),
+        done: tr('会话名称已复制', 'Conversation name copied'),
+      }),
+      copyConversationLinkItem(
+        new URL(
+          href({ project: menuProject.id, view: 'sessions', item: target.routeId }),
+          location.origin + '/',
+        ).href,
+      ),
+    ]);
+    menuGroups.push([
+      {
+        id: 'pin',
+        label: pinned ? tr('取消置顶', 'Unpin') : tr('置顶会话', 'Pin conversation'),
+        icon: menuIcon('pin'),
+        disabled: !pinned && target.archived,
+        onSelect: () =>
+          void setConversationPinned(pinId, !pinned).catch(() =>
+            toast(tr('置顶没有保存，请重试', 'Pin was not saved. Try again.'), 'bad'),
+          ),
       },
       {
-        id: 'copy-link',
-        label: tr('复制会话链接', 'Copy conversation link'),
-        icon: <Icon name="link" size={16} />,
-        onSelect: () =>
-          void copy(
-            new URL(
-              href({ project: menuProject.id, view: 'sessions', item: target.routeId }),
-              location.origin + '/',
-            ).href,
-            tr('会话链接', 'Conversation link'),
-          ),
+        id: 'select',
+        label: selection.isPicked(menu.entry.id) ? tr('取消选择', 'Deselect') : tr('选择', 'Select'),
+        icon: menuIcon('check'),
+        onSelect: () => selection.toggle(pinId, menuProject.id, target.title),
+      },
+      {
+        id: 'rename',
+        label: tr('重命名…', 'Rename…'),
+        icon: menuIcon('rename'),
+        disabled: target.archived,
+        onSelect: () => setManagement({ target, choice: 'rename' }),
+      },
+      {
+        id: 'archive',
+        label: target.archived
+          ? tr('取消归档…', 'Unarchive conversation…')
+          : tr('归档会话…', 'Archive conversation…'),
+        icon: menuIcon(target.archived ? 'undo' : 'archive'),
+        onSelect: () => setManagement({ target, choice: 'archive' }),
       },
     ]);
     menuGroups.push([
       {
-        id: 'archive',
-        label: target.archived
-          ? tr('取消归档', 'Unarchive conversation')
-          : tr('归档会话', 'Archive conversation'),
-        icon: <Icon name={target.archived ? 'undo' : 'archive'} size={16} />,
-        onSelect: () => setManagement({ target, choice: 'archive' }),
-      },
-      {
         id: 'delete',
-        label: tr('删除会话', 'Delete conversation'),
-        icon: <Icon name="trash" size={16} />,
+        label: tr('删除会话…', 'Delete conversation…'),
+        icon: menuIcon('trash'),
         danger: true,
         onSelect: () => setManagement({ target, choice: 'delete' }),
       },
@@ -817,13 +823,9 @@ export function ConversationsView({
     : entries;
   const shortcutHint = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform) ? '⌘K' : 'Ctrl K';
   const openListMenu = (event: ReactMouseEvent<HTMLElement>) => {
-    if (event.defaultPrevented || event.shiftKey) return;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    if (!target || !target.matches(SIDEBAR_BLANK)) return;
-    event.preventDefault();
-    showListMenu(menuAnchor(event, target), event.currentTarget);
+    if (event.target instanceof Element && event.target.matches(SIDEBAR_BLANK)) listMenu.show(event, listMenuSpec());
   };
-  const showListMenu = (anchor: { x: number; y: number }, origin: HTMLElement) => {
+  const listMenuSpec = (): ContextMenuSpec => {
     const sorts: [ConversationSort, string][] = [
       ['updated', tr('最近更新', 'Last updated')],
       ['created', tr('创建时间', 'Created')],
@@ -831,7 +833,7 @@ export function ConversationsView({
     ];
     const open = folderProjects.filter((folder) => folders.expanded(folder.id));
     const collapse = open.length > 0;
-    listMenu.open(anchor, origin, {
+    return {
       label: tr('会话列表', 'Conversation list'),
       header: {
         title: tr('会话列表', 'Conversation list'),
@@ -860,8 +862,8 @@ export function ConversationsView({
             onSelect: () => { window.location.hash = href({ project: project.id, view: 'system', item: 'trash' }); } },
         ],
       ],
-      footer: tr('Shift + 右键：浏览器菜单', 'Shift + right-click: browser menu'),
-    });
+      footer: nativeMenuHint(),
+    };
   };
   const trashCounts = useResource('trash-count:' + project.id, (signal) =>
     read('trash.count', { project_id: project.id }, signal),
@@ -954,10 +956,7 @@ export function ConversationsView({
               aria-label={tr('列表选项', 'List options')}
               aria-haspopup="menu"
               aria-expanded={listMenu.isOpen}
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                showListMenu({ x: rect.left, y: rect.bottom + 4 }, event.currentTarget);
-              }}
+              onClick={(event) => listMenu.openFrom(event.currentTarget, listMenuSpec())}
             >
               <Icon name="more" size={14} />
             </button>
@@ -983,9 +982,7 @@ export function ConversationsView({
                 onSelectAll={(on) => selection.setFolder(folder.id, on)}
                 expanded={folders.expanded(folder.id)}
                 unread={unreadByProject?.[folder.id]}
-                sort={folders.sort}
                 onToggle={() => folders.toggle(folder.id)}
-                onSort={folders.setSort}
                 onNew={() => void newIn(folder)}
                 onProjectAction={onProjectAction}
                 actionsBusy={projectActionsBusy}
@@ -1037,9 +1034,7 @@ export function ConversationsView({
               onSelectAll={(on) => selection.setFolder(folder.id, on)}
               expanded={folders.expanded(folder.id)}
               unread={unreadByProject?.[folder.id]}
-              sort={folders.sort}
               onToggle={() => folders.toggle(folder.id)}
-              onSort={folders.setSort}
               onNew={() => void newIn(folder)}
               onProjectAction={onProjectAction}
               actionsBusy={projectActionsBusy}
@@ -1063,6 +1058,7 @@ export function ConversationsView({
                 hasMoreRemote={hasOlderAgents}
                 menuOpenId={menu?.entry.id ?? null}
                 onOpenMenu={(entry, origin) => openMenuAtButton(project, entry, origin)}
+                onRowMenu={(entry, anchor, origin) => openConversationMenu(project, entry, anchor, origin)}
                 onOpenInSplit={(entry) => handleOpenInSplit(project, entry.id)}
                 isPriority={(entry) => {
                   const item = entry.value;
@@ -1254,6 +1250,7 @@ export function ConversationsView({
             onReplacePaneConversation={(paneId, projectId, conversationId) =>
               applySplitState((prev) => replacePaneConversation(prev, paneId, projectId, conversationId), true)
             }
+            onLeaveDeletedPane={handleLeaveDeletedPane}
             onMaxPanesChange={setMaxSplitPanes}
           />
         ) : (

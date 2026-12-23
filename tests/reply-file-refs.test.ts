@@ -30,6 +30,7 @@ import {
   fileRefFromCode,
   fileRefFromHref,
   resolveFrom,
+  splitProseFileNames,
   truncatePreviewText,
 } from '../packages/workbench/src/lib-file-refs.ts';
 import { parseInline, parseMarkdown, parseMarkdownIncremental } from '../packages/workbench/src/lib-markdown.ts';
@@ -262,6 +263,35 @@ test('bare file names qualify only with a known file type', () => {
   assert.deepEqual(bareFileRefFromCode('index.d.ts'), { name: 'index.d.ts' });
   for (const text of ['a.b', 'v1.2', 'npm test', 'conversations.rewind', '.env', 'src/app.ts', 'x.unknownext', 'Makefile'])
     assert.equal(bareFileRefFromCode(text), null, text);
+});
+
+test('file names written without backticks are found in reply text', () => {
+  const names = (text: string, ascii = false) =>
+    splitProseFileNames(text, ascii).flatMap((part) => (typeof part === 'string' ? [] : [part.text]));
+  assert.deepEqual(splitProseFileNames('Claude-Opus-5.6-前端展示-封面-16x9.jpg'), [
+    { text: 'Claude-Opus-5.6-前端展示-封面-16x9.jpg', bare: { name: 'Claude-Opus-5.6-前端展示-封面-16x9.jpg' } },
+  ]);
+  assert.deepEqual(splitProseFileNames('See (main.rs:40-12), then README.md.'), [
+    'See (',
+    { text: 'main.rs:40-12', bare: { name: 'main.rs', line: 12, endLine: 40 } },
+    '), then ',
+    { text: 'README.md', bare: { name: 'README.md' } },
+    '.',
+  ]);
+  assert.deepEqual(names('封面.png、说明.md，index.d.ts'), ['封面.png', '说明.md', 'index.d.ts']);
+  // Touching Chinese text: the whole run is tried first, then the ASCII names inside it.
+  assert.deepEqual(names('改cover.js开头'), ['改cover.js']);
+  assert.deepEqual(names('改cover.js开头', true), ['cover.js']);
+  assert.deepEqual(names('a.ts和b.ts', true), ['a.ts', 'b.ts']);
+  assert.deepEqual(names('用app.ts跑v1.2'), ['app.ts']);
+  for (const text of [
+    '', 'v1.2', 'a.b', 'e.g. this', 'me.md@example.com', 'someone@mail.md', 'src/app.ts', 'D:\\测试\\a.html',
+    'app.ts/x', 'app.js.unknownext', '.env', '共 1.68 MB',
+  ]) assert.deepEqual(splitProseFileNames(text), text ? [text] : [], text);
+  // Long unbroken text stays linear.
+  const long = '文a.'.repeat(50_000), started = performance.now();
+  assert.deepEqual(splitProseFileNames(long), [long]);
+  assert.ok(performance.now() - started < 1000);
 });
 
 test('files.locate finds project files by name, shallowest first, skipping generated folders', async (t) => {

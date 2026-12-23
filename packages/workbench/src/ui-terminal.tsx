@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState,type MouseEvent as ReactMouseEvent} from 'react';
 import {Terminal} from '@xterm/xterm';
 import {FitAddon} from '@xterm/addon-fit';
 import {mutate,newId,read,toApiError,type Data} from './lib-api.ts';
@@ -11,6 +11,9 @@ import {attachTerminalSelection} from './lib-terminal-selection.ts';
 import {findTerminalPreviewLinks} from './lib-terminal-links.ts';
 import {terminalDocument,openTerminal} from './lib-terminal-document.ts';
 import {toast,useEventCallback} from './lib-store.ts';
+import {readClipboardText} from './lib-clipboard.ts';
+import {shortcut,useContextMenuState} from './ui-context-menu.tsx';
+import {copyItem,copyWithToast,menuIcon} from './ui-menu-items.tsx';
 import '@xterm/xterm/css/xterm.css';
 import './styles-terminal.css';
 import { Select } from './ui-select.tsx';
@@ -23,6 +26,8 @@ function preferences(key:string):Preferences{
   try{const p=JSON.parse(localStorage.getItem(key)??'{}');return {node_id:typeof p.node_id==='string'?p.node_id:'local',selected:typeof p.selected==='string'?p.selected:'',
     dismissed:Array.isArray(p.dismissed)?p.dismissed.filter((id:unknown)=>typeof id==='string'):[],...(p.pending&&typeof p.pending.id==='string'&&typeof p.pending.node_id==='string'?{pending:{id:p.pending.id,node_id:p.pending.node_id,method:p.pending.method==='terminals.ensure'?'terminals.ensure':'terminals.create',cols:Number.isInteger(p.pending.cols)?p.pending.cols:80,rows:Number.isInteger(p.pending.rows)?p.pending.rows:24}}:{})};}catch{return {node_id:'local',selected:''};}
 }
+// xterm sends Ctrl+V to the shell as a control character; only these keys reach the browser's paste.
+const pasteKeys=()=>shortcut('Mod+V')==='Ctrl+V'?'Ctrl+Shift+V':shortcut('Mod+V');
 const terminalAlive=(terminal:TerminalRecord)=>terminal.status==='running'||terminal.status==='starting';
 const terminalFont={fontSize:13,fontFamily:"'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Mono', Consolas, Menlo, monospace"};
 function measureTerminalViewport(pane:HTMLElement|null){
@@ -44,7 +49,9 @@ function terminalStatus(terminal:TerminalRecord){
     terminal.status==='exited'?tr('已结束','Exited'):terminal.status==='failed'?tr('启动失败','Failed'):tr('已断开','Disconnected');
 }
 
-function TerminalSurface({base,terminal,active,onState,onSelection,onPreview,onReopen,reopening}:{base:Scope;terminal:TerminalRecord;active:boolean;onState:(terminal:TerminalRecord)=>void;onSelection:(text:string)=>void;onPreview:(url:string)=>void;onReopen:()=>void;reopening:boolean}){
+function TerminalSurface({base,terminal,active,onState,onSelection,onAttach,onPreview,onReopen,reopening}:{base:Scope;terminal:TerminalRecord;active:boolean;onState:(terminal:TerminalRecord)=>void;onSelection:(text:string)=>void;
+  /** Attaches the selected text to the chat; absent while there is nothing to attach. */
+  onAttach?:()=>void;onPreview:(url:string)=>void;onReopen:()=>void;reopening:boolean}){
   useLocale();
   const surface=useRef<HTMLDivElement>(null);
   const emulator=useRef<Terminal|null>(null);
@@ -202,8 +209,28 @@ function TerminalSurface({base,terminal,active,onState,onSelection,onPreview,onR
     return()=>{disposed=true;clearTimeout(reconnect);if(discardInput())toast(discardedInputMessage());socket.current?.close();socket.current=null;sendResize.current=()=>{};drainInput.current=()=>{};};
   },[terminal.id,baseProjectId,baseTargetKind,baseTargetId,retry]);
   useEffect(()=>{if(active){fit.current?.fit();sendResize.current();emulator.current?.focus();callbacks.current.onSelection(emulator.current?.getSelection()??'');}else emulator.current?.blur();},[active]);
+  const menu=useContextMenuState();
+  const paste=async(term:Terminal)=>{
+    const text=await readClipboardText();
+    if(emulator.current!==term)return;
+    if(text===null)toast(tr('无法读取剪贴板，请按 {0} 粘贴','Could not read the clipboard. Press {0} to paste.',{0:pasteKeys()}),'info');
+    else if(text)term.paste(text);
+    term.focus();
+  };
+  const openMenu=(event:ReactMouseEvent<HTMLDivElement>)=>{
+    const term=emulator.current;if(!term)return;
+    const text=term.getSelection();
+    // xterm has already moved its input under the pointer, so this is a text field to the browser.
+    menu.show(event,{label:tr('终端','Terminal'),groups:[
+      [{id:'attach',label:tr('附加到对话','Attach to chat'),icon:menuIcon('plus'),disabled:!onAttach,onSelect:onAttach}],
+      [{...copyItem(text,{disabled:!text}),onSelect:()=>void copyWithToast(text).then(()=>term.focus())},
+        {id:'paste',label:tr('粘贴','Paste'),shortcut:pasteKeys(),disabled:terminal.status!=='running'||phase!=='connected',onSelect:()=>void paste(term)},
+        {id:'select-all',label:tr('全选','Select all'),onSelect:()=>term.selectAll()}],
+    ]},{editable:true,overSelection:true,origin:term.textarea??null,at:event.currentTarget});
+  };
   return <div className="terminal-session" hidden={!active}>
-    <div className="terminal-canvas" ref={surface} style={!terminalAlive(terminal)&&!hasOutput?{display:'none'}:undefined}/>
+    <div className="terminal-canvas" ref={surface} onContextMenu={openMenu} style={!terminalAlive(terminal)&&!hasOutput?{display:'none'}:undefined}/>
+    {menu.element}
     {!terminalAlive(terminal)&&!hasOutput?<div className="terminal-empty"><Icon name="terminal" size={26}/><strong>{terminalStatus(terminal)}</strong>
       {restartableLocal(terminal)?<span>{tr('上次终端已随应用关闭。','The previous terminal ended when the app closed.')}</span>:null}
       <Button busy={reopening} onClick={onReopen}>{tr('重新打开终端','Open a new terminal')}</Button></div>:null}
@@ -317,6 +344,13 @@ export function TerminalPane({base,active,focusRequest,onPreview,nativeView}:{ba
     }catch{if(alive.current)setSelectionNote(tr('附加结果未确认，请先检查输入框。','Attachment is unconfirmed. Check the chat draft before retrying.'));}
     finally{selectionBusy.current=false;if(alive.current)setAttaching(false);}
   };
+  const tabMenu=useContextMenuState();
+  const openTabMenu=(event:ReactMouseEvent<HTMLDivElement>,session:TerminalRecord,name:string)=>{
+    const tab=event.currentTarget;
+    tabMenu.show(event,{label:tr('终端','Terminal'),header:{title:tr('终端','Terminal'),meta:terminalStatus(session),preview:name},groups:[
+      [{id:'close',label:tr('结束终端','Close terminal'),icon:menuIcon('close'),danger:true,disabled:busy,onSelect:()=>void close(session.id)}],
+    ]},{highlight:tab,origin:tab.querySelector<HTMLElement>('[role=tab]')});
+  };
   return <section ref={pane} className="terminal-pane" hidden={!active} aria-label={tr('会话终端','Conversation terminal')}>
     <header className="terminal-toolbar">
       <Select aria-label={tr('终端运行位置','Terminal machine')} value={node} disabled={busy||!!pending.current} onChange={event=>{setNode(event.target.value);setSelected('');setSelection('');}}>
@@ -330,11 +364,12 @@ export function TerminalPane({base,active,focusRequest,onPreview,nativeView}:{ba
     <ErrorNote error={error??targets.error} onRetry={()=>{setError(undefined);void reload();targets.reload();}}/>
     {pending.current&&!busy?<Button small onClick={()=>void create()}>{tr('按原编号重试','Retry original request')}</Button>:null}
     {!loaded?<Loading label={tr('读取终端','Loading terminals')}/>:null}
-    {!!tabs.length&&<div className="terminal-tabs" role="tablist" aria-label={tr('终端会话','Terminal sessions')}>{tabs.map((session,index)=><div key={session.id} data-selected={session.id===current?.id}>
+    {!!tabs.length&&<div className="terminal-tabs" role="tablist" aria-label={tr('终端会话','Terminal sessions')}>{tabs.map((session,index)=><div key={session.id} data-selected={session.id===current?.id} onContextMenu={event=>openTabMenu(event,session,session.name||`Terminal ${index+1}`)}>
       <button type="button" role="tab" aria-selected={session.id===current?.id} onClick={()=>{setSelected(session.id);setSelection('');}}>{session.name||`Terminal ${index+1}`}{session.status!=='running'?<small>{terminalStatus(session)}</small>:null}</button>
       <button type="button" disabled={busy} aria-label={tr('结束终端','Close terminal')} title={tr('结束终端','Close terminal')} onClick={()=>void close(session.id)}><Icon name="close" size={12}/></button>
     </div>)}</div>}
-    {sessions.filter(session=>terminalAlive(session)||session.id===current?.id).map(session=><TerminalSurface key={session.id} base={base} terminal={session} active={active&&session.id===current?.id} onState={accept} onSelection={setSelection} onPreview={url=>void preview(url)} onReopen={()=>void create('terminals.ensure')} reopening={busy}/>)}
+    {tabMenu.element}
+    {sessions.filter(session=>terminalAlive(session)||session.id===current?.id).map(session=><TerminalSurface key={session.id} base={base} terminal={session} active={active&&session.id===current?.id} onState={accept} onSelection={setSelection} onAttach={selection&&!attaching?()=>void attachSelection():undefined} onPreview={url=>void preview(url)} onReopen={()=>void create('terminals.ensure')} reopening={busy}/>)}
     {loaded&&!sessions.length?<div className="terminal-empty"><Icon name="terminal" size={26}/><Button busy={busy} disabled={!available} onClick={()=>void create()}>{available?.connected===false?tr('连接并打开终端','Connect and open terminal'):tr('打开终端','Open terminal')}</Button></div>:null}
   </section>;
 }

@@ -509,6 +509,9 @@ function MemoryManager({
         } catch (caught) {
           const failure = toApiError(caught);
           if (!failure.uncertain) {
+            if (failure.code === 'VERSION_CONFLICT') {
+              bumpMemorySignal();
+            }
             toast(errText(failure), 'bad');
           }
           throw caught;
@@ -591,25 +594,40 @@ function MemoryManager({
     }
     setCreateValidationError(null);
 
-    const result = await runMutation('create', () =>
-      mutate(
-        'memory.upsert',
-        {
-          scope_kind: scopeKind,
-          ...(resolvedScopeId ? { scope_id: resolvedScopeId } : {}),
-          slug,
-          title,
-          summary,
-          content,
-          tags: parsedTags.tags,
-          ...(reason ? { reason } : {}),
-          source_kind: 'manual',
-          idempotency_key: crypto.randomUUID(),
-        },
-        t('新建记忆 ', 'Create memory ') + slug,
-        scopeKind === 'project' && resolvedScopeId ? { project_id: resolvedScopeId } : undefined,
-      ),
-    );
+    const result = await runMutation('create', async () => {
+      try {
+        return await mutate(
+          'memory.upsert',
+          {
+            scope_kind: scopeKind,
+            ...(resolvedScopeId ? { scope_id: resolvedScopeId } : {}),
+            slug,
+            title,
+            summary,
+            content,
+            tags: parsedTags.tags,
+            ...(reason ? { reason } : {}),
+            expected_rev: 0,
+            source_kind: 'manual',
+            idempotency_key: crypto.randomUUID(),
+          },
+          t('新建记忆 ', 'Create memory ') + slug,
+          scopeKind === 'project' && resolvedScopeId ? { project_id: resolvedScopeId } : undefined,
+        );
+      } catch (caught) {
+        const failure = toApiError(caught);
+        if (failure.code === 'VERSION_CONFLICT' && !failure.uncertain) {
+          const message = t(
+            '该标识已存在（可能已归档），请换一个标识，或打开原条目编辑',
+            'This slug already exists (it may be archived). Choose another slug or open the existing entry to edit it.',
+          );
+          setCreateValidationError(message);
+          toast(message, 'bad');
+          return null;
+        }
+        throw caught;
+      }
+    });
     if (!result) return;
 
     bumpMemorySignal();
@@ -625,12 +643,7 @@ function MemoryManager({
       }
     }
     toast(
-      result.created
-        ? t('已创建记忆「{title}」', 'Created memory "{title}"', { title: result.entry.title })
-        : t('已更新同标识记忆「{title}」（v{rev}）', 'Updated existing memory "{title}" (v{rev})', {
-            title: result.entry.title,
-            rev: result.entry.current_rev,
-          }),
+      t('已创建记忆「{title}」', 'Created memory "{title}"', { title: result.entry.title }),
       'ok',
     );
   };
@@ -693,6 +706,7 @@ function MemoryManager({
           content,
           tags: parsedTags.tags,
           ...(reason ? { reason } : {}),
+          expected_rev: editDraft.baseRev,
           source_kind: 'manual',
           idempotency_key: crypto.randomUUID(),
         },
@@ -717,6 +731,7 @@ function MemoryManager({
         'memory.revert',
         {
           entry_id: entry.id,
+          expected_rev: entry.current_rev,
           idempotency_key: crypto.randomUUID(),
         },
         t('撤销记忆上次变更 ', 'Undo last memory change ') + entry.slug,
@@ -755,6 +770,7 @@ function MemoryManager({
         {
           entry_id: entry.id,
           target_rev: targetRev,
+          expected_rev: entry.current_rev,
           idempotency_key: crypto.randomUUID(),
         },
         t('恢复记忆到 v{rev} ', 'Restore memory to v{rev} ', { rev: targetRev }) + entry.slug,
@@ -779,15 +795,26 @@ function MemoryManager({
   const handleArchiveToggle = async (entry: MemoryEntry) => {
     const archiving = entry.status === 'active';
     const result = await runMutation(archiving ? 'archive' : 'restore', () =>
-      mutate(
-        archiving ? 'memory.archive' : 'memory.restore',
-        {
-          entry_id: entry.id,
-          idempotency_key: crypto.randomUUID(),
-        },
-        (archiving ? t('归档记忆 ', 'Archive memory ') : t('恢复记忆 ', 'Restore memory ')) + entry.slug,
-        entry.scope_kind === 'project' ? { project_id: entry.scope_id } : undefined,
-      ),
+      archiving
+        ? mutate(
+            'memory.archive',
+            {
+              entry_id: entry.id,
+              expected_rev: entry.current_rev,
+              idempotency_key: crypto.randomUUID(),
+            },
+            t('归档记忆 ', 'Archive memory ') + entry.slug,
+            entry.scope_kind === 'project' ? { project_id: entry.scope_id } : undefined,
+          )
+        : mutate(
+            'memory.restore',
+            {
+              entry_id: entry.id,
+              idempotency_key: crypto.randomUUID(),
+            },
+            t('恢复记忆 ', 'Restore memory ') + entry.slug,
+            entry.scope_kind === 'project' ? { project_id: entry.scope_id } : undefined,
+          ),
     );
     if (!result) return;
 
@@ -1424,12 +1451,30 @@ function MemoryManager({
                         { rev: selected.current_rev },
                       )}
                       action={
-                        <Button small variant="quiet" icon="refresh" onClick={() => startEdit(selected)}>
-                          {t('载入最新内容', 'Load latest')}
-                        </Button>
+                        <div className="row wrap-row">
+                          <Button small variant="quiet" icon="refresh" onClick={() => startEdit(selected)}>
+                            {t('载入最新内容', 'Load latest')}
+                          </Button>
+                          <Button
+                            small
+                            variant="quiet"
+                            onClick={() => {
+                              clearAction();
+                              setEditDraft((prev) =>
+                                prev ? { ...prev, baseRev: selected.current_rev } : prev,
+                              );
+                            }}
+                          >
+                            {t('保留我的内容', 'Keep my draft')}
+                          </Button>
+                        </div>
                       }
                     >
-                      {t('直接保存会覆盖最新版本的正文，也可以先载入最新版本再修改。', 'Saving now will overwrite the latest version, or you can load the latest content first.')}
+                      {t(
+                        '直接保存会被拒绝以防覆盖最新版本。你可以载入最新内容再修改，或选择保留当前草稿并基于 v{rev} 保存覆盖（旧版本仍保留在修订历史中）。',
+                        'Saving now will be rejected to avoid overwriting the latest version. Load the latest content to merge, or keep your draft to save over v{rev} (the previous version remains in revision history).',
+                        { rev: selected.current_rev },
+                      )}
                     </Notice>
                   ) : null}
                   {editValidationError ? (

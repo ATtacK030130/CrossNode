@@ -181,7 +181,7 @@ export const attentionReason: Record<string, string> = liveMessages(() => ({
 export const errorHint: Record<string, string> = liveMessages(() => ({
   CONVERSATION_CONTEXT_UNAVAILABLE: t("原会话上下文不可用，请开启新上下文后继续。", "The previous native context is unavailable. Start a new context to continue."),
   CONVERSATION_RESULT_UNKNOWN: t("上一条消息结果尚未确认，请先核对结果或开启新上下文。", "The previous message outcome is unknown. Reconcile it or start a new context."),
-  AGENT_PROFILE_CHANGED: t("本轮未能通过配置兼容检查。可先重试续接，或选择新上下文。", "Configuration compatibility check failed. Retry resuming or start a new context."),
+  AGENT_PROFILE_CHANGED: t("本轮未能通过配置兼容检查。请按上方提示处理后重试，或选择新上下文。", "Configuration compatibility check failed. Follow the message above and retry, or start a new context."),
   VERSION_CONFLICT: t("数据已更新，请重新读取后再操作。", "Data changed. Refresh it before continuing."),
   IDEMPOTENCY_CONFLICT: t("这个编号已绑定不同内容，原记录未被覆盖。", "This ID is associated with different content. The original record was not overwritten."),
   SCOPE_DENIED: t("权限或绑定不匹配，未放宽权限。", "Permission or binding mismatch. Permissions were not expanded."),

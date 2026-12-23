@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import { useShown, useStill } from './lib-chip-entrance.ts';
 import {
   ART,
   CLAUDE_SCALE,
@@ -1004,11 +1005,33 @@ export function ClaudeEffortCard(props: ClaudeEffortProps) {
 }
 
 /** The chip's miniature path is written afresh whenever the level changes. */
-function ChipGlyph({ rank }: { rank: number }) {
+function ChipGlyph({ rank, shown }: { rank: number; shown: RefObject<boolean> }) {
   return (
     <svg className="ce-glyph" viewBox="0 0 30 14" aria-hidden="true">
-      <path key={rank} d={pathData(rank, GLYPH, 120)} pathLength={1} />
+      <ChipStroke key={rank} rank={rank} shown={shown} />
     </svg>
+  );
+}
+function ChipStroke({ rank, shown }: { rank: number; shown: RefObject<boolean> }) {
+  return <path data-still={useStill(shown)} d={pathData(rank, GLYPH, 120)} pathLength={1} />;
+}
+function ChipName({ name, shown }: { name: string; shown: RefObject<boolean> }) {
+  return (
+    <span className="ce-chip-name" data-still={useStill(shown)}>
+      {name}
+    </span>
+  );
+}
+/** Fast or Ultracode is on. */
+function ChipMode({ mode, shown }: { mode: 'fast' | 'ultracode'; shown: RefObject<boolean> }) {
+  return (
+    <span className="ce-chip-mode" data-still={useStill(shown)}>
+      {mode === 'fast' ? (
+        <Bolt className="ce-chip-mark ce-chip-bolt" />
+      ) : (
+        <WorkflowMark className="ce-chip-mark ce-chip-ultra" />
+      )}
+    </span>
   );
 }
 
@@ -1024,6 +1047,7 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
   const [place, setPlace] = useState<CSSProperties>(OFFSCREEN);
   const titleId = useId();
   const chip = useRef<HTMLButtonElement>(null);
+  const shown = useShown();
   const pop = useRef<HTMLDivElement>(null);
   const slider = useRef<HTMLDivElement>(null);
   // A running reply locks the choice but keeps the chip open for viewing.
@@ -1157,27 +1181,17 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
           ))}
         </span>
         <span className="ce-chip-face" aria-hidden="true">
-          <ChipGlyph rank={unknown ? 0 : claudeRank(stop.id, choice.index, stops.length)} />
-          <span key={chipName} className="ce-chip-name">
-            {chipName}
-          </span>
-          {/* Active mode indicator takes the chevron's 11px slot so the chip width never changes. */}
+          <ChipGlyph
+            rank={unknown ? 0 : claudeRank(stop.id, choice.index, stops.length)}
+            shown={shown}
+          />
+          <ChipName key={chipName} name={chipName} shown={shown} />
+          {/* The hidden names keep room for this mark, so turning a mode on never widens the chip. */}
           {choice.fastOn ? (
-            <Bolt className="ce-chip-mark ce-chip-bolt" />
+            <ChipMode key="fast" mode="fast" shown={shown} />
           ) : choice.ultracodeOn ? (
-            <WorkflowMark className="ce-chip-mark ce-chip-ultra" />
-          ) : (
-            <svg className="ce-chip-mark ce-chip-chev" viewBox="0 0 10 10">
-              <path
-                d="M2.5 6.2 5 3.7l2.5 2.5"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          )}
+            <ChipMode key="ultracode" mode="ultracode" shown={shown} />
+          ) : null}
         </span>
       </button>
       {open

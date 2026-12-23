@@ -13,7 +13,10 @@ coverage/
 /.scratch/
 /.test-output/
 /output/
+/outputs/
+/.preview/
 /previews/
+/鹈鹕/
 /delivery/
 /.agents/
 /.codex/

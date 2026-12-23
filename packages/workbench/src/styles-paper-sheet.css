@@ -66,11 +66,8 @@
 .chat-page .chat-composer-box {
   box-shadow: 0 8px 24px -16px rgb(0 0 0 / 0.22), 0 1px 2px rgb(0 0 0 / 0.04);
 }
-.chat-page .msg-user-bubble { background: var(--paper-2); }
-:root[data-theme='dark'] .chat-page .msg-user-bubble { background: var(--paper-3); }
-@media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .chat-page .msg-user-bubble { background: var(--paper-3); }
-}
+/* Mixed from the ink so the bubble keeps a visible edge on every palette, light or dark. */
+.chat-page .msg-user-bubble { background: color-mix(in srgb, var(--ink) 7%, var(--paper)); }
 /* Account cards keep their edge and brand colour; only the deep drop shadow goes.
    The dark theme's own selectors are more specific and stay as they are. */
 .chat-page .gx-account { --gx-lift: 0 1px 2px rgb(0 0 0 / 0.05); }

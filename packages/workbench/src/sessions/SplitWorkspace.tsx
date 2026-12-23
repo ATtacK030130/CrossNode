@@ -30,8 +30,10 @@ import {
 } from '../lib-split-workspace.ts';
 import { animatePaneCell, PANE_MOTION_ID, type PaneGeometry } from '../lib-split-motion.ts';
 import type { Profile, Project } from '../lib-types.ts';
+import { useContextMenuState } from '../ui-context-menu.tsx';
 import { Icon } from '../ui-icons.tsx';
 import { Loading } from '../ui-kit.tsx';
+import { menuIcon } from '../ui-menu-items.tsx';
 import { TaskBrowserWorkspace, type DockHostRect } from '../ui-task-browser.tsx';
 import { useApp } from '../view-shell.tsx';
 import { ConversationDetail } from './ConversationDetail.tsx';
@@ -242,6 +244,11 @@ export interface SplitWorkspaceProps {
     projectId: string,
     conversationId: string,
   ) => void;
+  onLeaveDeletedPane?: (
+    paneId: string,
+    projectId: string,
+    conversationId: string,
+  ) => void;
   onMaxPanesChange?: (maxPanes: 1 | 2 | 4) => void;
 }
 
@@ -265,6 +272,7 @@ export function SplitWorkspace({
   onDropConversation,
   onSwapPanes,
   onReplacePaneConversation,
+  onLeaveDeletedPane,
   onMaxPanesChange,
 }: SplitWorkspaceProps) {
   useChatLocale();
@@ -810,6 +818,7 @@ export function SplitWorkspace({
       else onSetRatios({ bottomColRatio: next });
     };
 
+  const paneMenu = useContextMenuState();
   const renderPaneCell = (pane: SplitPane, index: number) => {
     const isFocused = pane.id === focusedPaneId || (!focusedPaneId && index === 0);
     const isDockTarget = pane.id === dockTargetPaneId;
@@ -904,6 +913,33 @@ export function SplitWorkspace({
           if (!target || !target.matches(':focus-visible') || target.closest('.solo-agent-pane-actions')) return;
           onFocusPane(pane.id);
         }}
+        onContextMenu={(event) => {
+          if (!isSplit) return;
+          const target = event.target instanceof Element ? event.target : null;
+          const head = target?.closest<HTMLElement>('.solo-chat-header, .split-pane-placeholder-head');
+          // A dialog the pane opened bubbles here through React without being inside the pane.
+          if (!head || !event.currentTarget.contains(head)) return;
+          if (target?.closest('button, a, input, textarea, select, [role="button"]')) return;
+          const paneLabel = tr('分屏 {0}', 'Pane {0}', { 0: index + 1 });
+          paneMenu.show(event, {
+            label: paneLabel,
+            header: { title: paneLabel, preview: paneTitle },
+            groups: [[
+              {
+                id: 'maximize',
+                label: isMaximized ? tr('还原分屏布局', 'Restore split layout') : tr('临时放大此分屏', 'Maximize pane'),
+                icon: menuIcon(isMaximized ? 'shrink' : 'expand'),
+                onSelect: () => onToggleMaximizePane(pane.id),
+              },
+              {
+                id: 'close',
+                label: tr('关闭此分屏', 'Close split pane'),
+                icon: menuIcon('close'),
+                onSelect: () => onClosePane(pane.id),
+              },
+            ]],
+          }, { origin: head });
+        }}
       >
         {!paneProject || (!paneProject.open && !preview) ? (
           <section className="panel chat-pane chat-pane-empty">
@@ -952,6 +988,11 @@ export function SplitWorkspace({
               onNavigateConversation={(nextConversationId) => {
                 onReplacePaneConversation(pane.id, paneProject.id, nextConversationId);
               }}
+              onLeaveDeleted={
+                onLeaveDeletedPane
+                  ? () => onLeaveDeletedPane(pane.id, pane.projectId, pane.conversationId)
+                  : undefined
+              }
               onWorkspaceResolved={(resolvedId) => recordCheckout(pane.conversationId, resolvedId)}
               onAttentionChange={(flag) => recordAttention(pane.id, flag)}
               onHeaderDoubleClick={() => onToggleMaximizePane(pane.id)}
@@ -1137,6 +1178,7 @@ export function SplitWorkspace({
           }}
         />
       ) : null}
+      {paneMenu.element}
     </div>
   );
 }

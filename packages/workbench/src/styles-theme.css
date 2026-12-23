@@ -45,14 +45,15 @@
     'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   --sans: var(--sans-base);
   --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti SC', 'Noto Serif CJK SC',
-    'Source Han Serif SC', 'PingFang SC', 'Microsoft YaHei', serif;
+    'Source Han Serif SC', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', serif;
+  /* Name the Chinese faces: plain `monospace` hands CJK text to a thin bitmap-era Song face on Windows. */
   --mono-base: 'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'SF Mono',
-    Consolas, monospace;
+    Consolas, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
   --mono: var(--mono-base);
   --font-mono: var(--mono);
   /* Agent reply prose only; lib-typography.ts overrides it inline from Settings → Fonts.
      Brand/card serif stays on --serif. */
-  --reply-font: var(--serif);
+  --reply-font: var(--sans-base);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --control-h: 34px;
   --control-px: 10px;
@@ -68,6 +69,8 @@
   --sans-base: 'Figtree Variable', 'Segoe UI Variable Text', -apple-system, 'SF Pro Text', 'PingFang TC',
     'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TC', 'Microsoft JhengHei UI',
     'Microsoft JhengHei', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono-base: 'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'SF Mono',
+    Consolas, 'PingFang TC', 'Noto Sans CJK TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', monospace;
   --serif: 'Source Serif 4 Variable', Georgia, 'Times New Roman', 'Songti TC', 'Noto Serif CJK TC',
     'Noto Serif TC', 'Source Han Serif TC', 'PMingLiU', 'PingFang TC', 'Microsoft JhengHei', serif;
 }

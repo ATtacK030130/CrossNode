@@ -56,13 +56,14 @@ test('Antigravity Host receipt thumbnails survive refresh and open immutable too
     await trigger.hover();
     const preview = page.getByRole('dialog', { name: 'Image preview' });
     await preview.locator('[data-image-state="ready"]').waitFor();
-    assert.match(await preview.innerText(), /Tool-returned image/);
+    assert.equal((await preview.innerText()).trim(), 'red.png', 'a lone image needs no position');
     const src = await preview.locator('img').getAttribute('src');
     assert.match(src!, /^\/api\/v1\/attachments\/artifact_isolated\?project_id=fixture$/);
     if (!round) await page.screenshot({ path: path.join(evidence, 'image-hover-browser.png') });
     await trigger.click();
     await page.locator('.step-image-viewer').waitFor();
     assert.match(await page.locator('.step-image-viewer img').getAttribute('src') ?? '', /attachments\/artifact_isolated/);
+    assert.match(await page.locator('.step-image-viewer').innerText(), /工具返回图片|Tool-returned image/);
     await page.keyboard.press('Escape');
     if (!round) await page.reload();
   }

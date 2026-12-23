@@ -1,135 +1,61 @@
-/* Live status line for Codex (an ink point that reshapes with the work), DeepSeek (a halftone
-   whale in the deepseek.com blues), and MiniMax (a 7-bar coral-magenta-to-orange waveform emblem). */
-.pv-spinner {
-  --pv-lo: var(--ink-3);
-  --pv-hi: var(--ink);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 6px 0 4px;
-  line-height: 1.45;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.pv-spinner[data-provider='dsh'] {
+/* The glyphs of the live row: Codex (an ink point that reshapes with the work), DeepSeek (a halftone
+   whale in the deepseek.com blues), MiniMax (a 7-bar waveform emblem), Grok and Pi. */
+.live-icon[data-provider='dsh'] {
   --pv-d1: #4d6bfe;
   --pv-d2: #3982ff;
   --pv-d3: #2498ff;
-  --pv-lo: var(--pv-d1);
-  --pv-hi: #1c3ccf;
 }
 
-:root[data-theme='dark'] .pv-spinner[data-provider='dsh'] {
+:root[data-theme='dark'] .live-icon[data-provider='dsh'] {
   --pv-d1: #7b93ff;
   --pv-d2: #66a3ff;
   --pv-d3: #55bcff;
-  --pv-hi: #dbe6ff;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .pv-spinner[data-provider='dsh'] {
+  :root[data-theme='auto'] .live-icon[data-provider='dsh'] {
     --pv-d1: #7b93ff;
     --pv-d2: #66a3ff;
     --pv-d3: #55bcff;
-    --pv-hi: #dbe6ff;
   }
 }
 
-.pv-spinner[data-provider='minimax'] {
+.live-icon[data-provider='minimax'] {
   --pv-mm-1: #eb2c6b;
   --pv-mm-2: #f4425b;
   --pv-mm-3: #fb5a45;
-  --pv-lo: #d92662;
-  --pv-hi: #fb6a45;
 }
 
-:root[data-theme='dark'] .pv-spinner[data-provider='minimax'] {
+:root[data-theme='dark'] .live-icon[data-provider='minimax'] {
   --pv-mm-1: #ff5c93;
   --pv-mm-2: #ff717f;
   --pv-mm-3: #ff866b;
-  --pv-lo: #ff6b98;
-  --pv-hi: #ffd5c7;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .pv-spinner[data-provider='minimax'] {
+  :root[data-theme='auto'] .live-icon[data-provider='minimax'] {
     --pv-mm-1: #ff5c93;
     --pv-mm-2: #ff717f;
     --pv-mm-3: #ff866b;
-    --pv-lo: #ff6b98;
-    --pv-hi: #ffd5c7;
   }
 }
 
 /* Grok: strictly monochrome, obsidian ink by day and white by night, space silver for the track. */
-.pv-spinner[data-provider='grok'] {
+.live-icon[data-provider='grok'] {
   --pv-gk-ink: #0a0a0a;
   --pv-gk-track: #c9cdd3;
-  --pv-lo: #6b7078;
-  --pv-hi: #000000;
 }
 
-:root[data-theme='dark'] .pv-spinner[data-provider='grok'] {
+:root[data-theme='dark'] .live-icon[data-provider='grok'] {
   --pv-gk-ink: #f5f5f7;
   --pv-gk-track: #3a3e45;
-  --pv-lo: #9aa0a6;
-  --pv-hi: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .pv-spinner[data-provider='grok'] {
+  :root[data-theme='auto'] .live-icon[data-provider='grok'] {
     --pv-gk-ink: #f5f5f7;
     --pv-gk-track: #3a3e45;
-    --pv-lo: #9aa0a6;
-    --pv-hi: #ffffff;
   }
-}
-
-.pv-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 22px;
-  font-weight: 500;
-  color: transparent;
-  background-color: var(--pv-lo);
-  background-image: linear-gradient(100deg, transparent 38%, var(--pv-hi) 50%, transparent 62%);
-  background-size: 250% 100%;
-  background-repeat: no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: pv-label-in 340ms cubic-bezier(0.2, 0.9, 0.25, 1) both, pv-shimmer 2s linear infinite;
-}
-
-@keyframes pv-label-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-    filter: blur(3px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-    filter: none;
-  }
-}
-
-@keyframes pv-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0% 0;
-  }
-}
-
-.pv-meta {
-  flex: none;
-  color: var(--ink-3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 
 .pv-whale {
@@ -559,17 +485,202 @@
   }
 }
 
+/* ---------- Pi: ten cells of the three-colour mark, rebuilt into the shape of the work ---------- */
+/* Cells travel by x/y geometry, never a transform, so they keep their hard edges. */
+.pv-pi-blocks {
+  flex: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+  shape-rendering: crispEdges;
+}
+.pv-pi-cell {
+  x: var(--x0);
+  y: var(--y0);
+  fill: #f09082;
+  transition: x 280ms cubic-bezier(0.3, 1.2, 0.4, 1), y 280ms cubic-bezier(0.3, 1.2, 0.4, 1);
+}
+.pv-pi-cell[data-tone='1'] {
+  fill: #4d9abf;
+}
+.pv-pi-cell[data-tone='2'] {
+  fill: #f1be58;
+}
+
+/* think: the mark turns a quarter at a time, resting in between */
+.pv-pi-blocks[data-shape='think'] .pv-pi-cell {
+  animation: pv-pi-turn 3.6s cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+/* read: a light runs along the three lines */
+.pv-pi-blocks[data-shape='read'] .pv-pi-cell {
+  animation: pv-pi-scan 1.5s linear infinite;
+  animation-delay: calc(var(--i) * 110ms - 1.5s);
+}
+/* run: >_ with a blinking underscore, the chevron pulsing forward */
+.pv-pi-blocks[data-shape='run'] .pv-pi-cell {
+  animation: pv-pi-push 0.9s linear infinite;
+  animation-delay: calc(var(--x0) / 5px * 120ms - 0.9s);
+}
+.pv-pi-blocks[data-shape='run'] .pv-pi-cell[data-tone='2'] {
+  animation: pv-pi-caret 0.9s steps(1) infinite;
+}
+/* edit: the second line is typed cell by cell beside the caret */
+.pv-pi-blocks[data-shape='edit'] .pv-pi-cell[data-tone='1'] {
+  animation: pv-pi-type 1.6s steps(1) infinite;
+  animation-delay: calc((var(--i) - 4) * 220ms - 1.6s);
+}
+.pv-pi-blocks[data-shape='edit'] .pv-pi-cell[data-tone='2'] {
+  animation: pv-pi-caret 0.8s steps(1) infinite;
+}
+/* reply: three level meters */
+.pv-pi-blocks[data-shape='reply'] .pv-pi-cell {
+  animation-duration: 0.96s;
+  animation-timing-function: steps(1);
+  animation-iteration-count: infinite;
+  animation-delay: calc(var(--tone) * -340ms);
+}
+.pv-pi-blocks[data-shape='reply'] .pv-pi-cell[data-level='1'] {
+  animation-name: pv-pi-level-1;
+}
+.pv-pi-blocks[data-shape='reply'] .pv-pi-cell[data-level='2'] {
+  animation-name: pv-pi-level-2;
+}
+.pv-pi-blocks[data-shape='reply'] .pv-pi-cell[data-level='3'] {
+  animation-name: pv-pi-level-3;
+}
+/* pack: the mark is pressed flat, then springs back */
+.pv-pi-blocks[data-shape='pack'] .pv-pi-cell {
+  animation: pv-pi-pack 1.7s cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+/* retry: the three pieces go out and come back one after another */
+.pv-pi-blocks[data-shape='retry'] .pv-pi-cell {
+  animation: pv-pi-retry 1.8s steps(1) infinite;
+  animation-delay: calc(var(--tone) * 260ms - 1.8s);
+}
+.pv-pi-blocks[data-reduced='1'] .pv-pi-cell {
+  animation: none !important;
+  transition: none;
+}
+
+@keyframes pv-pi-turn {
+  0%,
+  13%,
+  100% {
+    x: var(--x0);
+    y: var(--y0);
+  }
+  25%,
+  38% {
+    x: var(--x1);
+    y: var(--y1);
+  }
+  50%,
+  63% {
+    x: var(--x2);
+    y: var(--y2);
+  }
+  75%,
+  88% {
+    x: var(--x3);
+    y: var(--y3);
+  }
+}
+@keyframes pv-pi-scan {
+  0%,
+  45%,
+  100% {
+    opacity: 0.4;
+  }
+  15% {
+    opacity: 1;
+  }
+}
+@keyframes pv-pi-push {
+  0%,
+  45%,
+  100% {
+    opacity: 1;
+  }
+  20% {
+    opacity: 0.62;
+  }
+}
+@keyframes pv-pi-caret {
+  50% {
+    opacity: 0.12;
+  }
+}
+@keyframes pv-pi-type {
+  0% {
+    opacity: 1;
+  }
+  52% {
+    opacity: 0.15;
+  }
+}
+@keyframes pv-pi-level-1 {
+  0% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.16;
+  }
+}
+@keyframes pv-pi-level-2 {
+  0% {
+    opacity: 0.16;
+  }
+  14% {
+    opacity: 1;
+  }
+  66% {
+    opacity: 0.16;
+  }
+}
+@keyframes pv-pi-level-3 {
+  0% {
+    opacity: 0.16;
+  }
+  28% {
+    opacity: 1;
+  }
+  52% {
+    opacity: 0.16;
+  }
+}
+@keyframes pv-pi-pack {
+  0%,
+  22%,
+  100% {
+    x: var(--x0);
+    y: var(--y0);
+  }
+  44%,
+  76% {
+    x: var(--x1);
+    y: var(--y1);
+  }
+}
+@keyframes pv-pi-retry {
+  0% {
+    opacity: 0.18;
+  }
+  34% {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pv-spinner .pv-grok-orbit .pv-gk-arc {
+  .live-icon .pv-pi-blocks .pv-pi-cell {
+    animation: none;
+    transition: none;
+  }
+  .live-icon .pv-grok-orbit .pv-gk-arc {
     animation: none;
   }
-  .pv-label {
-    color: var(--pv-lo);
-    background: none;
-    animation: none;
-  }
-  .pv-spinner .pv-point i,
-  .pv-spinner .pv-minimax-wave .pv-mm-bar {
+  .live-icon .pv-point i,
+  .live-icon .pv-minimax-wave .pv-mm-bar {
     animation: none;
     transition: none;
   }

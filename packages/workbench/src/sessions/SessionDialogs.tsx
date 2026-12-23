@@ -315,6 +315,8 @@ export function NewSessionDialog({
   const action = useAction();
 
   const profile = profiles.data?.find((p) => p.id === profileId) ?? null;
+  // Saved model choices belong to the profile that made them; another profile starts from its own.
+  const previousRun = resume?.agent_profile?.profile_id === profileId ? resume : undefined;
   const node =
     profile && profile.node_id !== 'local'
       ? nodes.data?.find((n) => n.id === profile.node_id)
@@ -594,7 +596,12 @@ export function NewSessionDialog({
                       type="button"
                       className="agent-card"
                       aria-pressed={profileId === p.id}
-                      disabled={locked || (!!resume && resume.agent_profile?.profile_id !== p.id)}
+                      disabled={
+                        locked ||
+                        (!!resume &&
+                          (resume.agent_profile?.provider !== p.provider ||
+                            resume.agent_profile?.node_id !== p.node_id))
+                      }
                       onClick={() => {
                         setProfileId(p.id);
                         setInference(null);
@@ -634,21 +641,21 @@ export function NewSessionDialog({
               modelProvider={
                 inference
                   ? inference.provider
-                  : resume?.next_options?.revision
-                    ? (resume.next_options.options.model_provider ?? undefined)
-                    : (resume?.agent_profile?.runtime.model_provider ?? profile.model_provider)
+                  : previousRun?.next_options?.revision
+                    ? (previousRun.next_options.options.model_provider ?? undefined)
+                    : (previousRun?.agent_profile?.runtime.model_provider ?? profile.model_provider)
               }
               model={
                 inference?.model ??
-                (resume?.next_options?.revision
-                  ? (resume.next_options.options.model ?? '')
-                  : (resume?.agent_profile?.model ?? profile.model ?? ''))
+                (previousRun?.next_options?.revision
+                  ? (previousRun.next_options.options.model ?? '')
+                  : (previousRun?.agent_profile?.model ?? profile.model ?? ''))
               }
               effort={
                 inference?.effort ??
-                (resume?.next_options?.revision
-                  ? (resume.next_options.options.reasoning_effort ?? '')
-                  : (resume?.agent_profile?.runtime.reasoning_effort ??
+                (previousRun?.next_options?.revision
+                  ? (previousRun.next_options.options.reasoning_effort ?? '')
+                  : (previousRun?.agent_profile?.runtime.reasoning_effort ??
                     profile.reasoning_effort ??
                     ''))
               }

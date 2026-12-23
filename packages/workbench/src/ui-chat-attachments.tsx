@@ -4,9 +4,10 @@ import { client, toApiError } from './lib-api.ts';
 import { readChatDraft, writeChatDraft } from './lib-chat-storage.ts';
 import { toast } from './lib-store.ts';
 import { attachmentSize, attachmentUploadUrl, attachmentUrl, canAutoConvertImage, fileBase64, imageAsPng, isImageAttachment, normalizeAttachmentName, sanitizeMimeType, validateAttachmentSelection, type AttachmentLimits, type ChatAttachment } from './lib-chat-attachments.ts';
-import { useMenu } from './ui-file-refs.tsx';
+import { useContextMenuState } from './ui-context-menu.tsx';
+import { copyImageItem, saveImageItem, viewImageItem } from './ui-menu-items.tsx';
 import { Icon } from './ui-icons.tsx';
-import { copyImageToClipboard, StepImageViewer } from './ui-step-image-viewer.tsx';
+import { copyImageWithToast, StepImageViewer } from './ui-step-image-viewer.tsx';
 import { directoryBaseName, directoryKey, isAbsoluteDirectoryPath, MAX_DIRECTORY_REFS } from './lib-directory-refs.ts';
 import './styles-chat-attachments.css';
 
@@ -333,12 +334,6 @@ export function useChatAttachments(projectId?: string, limits?: AttachmentLimits
     addDirectories:(paths:readonly string[])=>store.addDirectories(paths),restoreDirectories:(paths:readonly string[])=>store.restoreDirectories(paths),
     directories:store.items.flatMap(item=>item.directory?[item.directory]:[]),addReady:(artifact:ChatAttachment,overrideLimits?:AttachmentLimits)=>store.addReady(artifact,overrideLimits ?? limits),restoreReady:(artifacts:ChatAttachment[])=>store.restoreReady(artifacts),remove:(key:string)=>store.remove(key),removeMany:(keys:readonly string[],options?:{persist?:boolean})=>store.removeMany(keys,options),flushPersist:()=>store.flushPersist(),clear:()=>store.clear(),retry:(key:string)=>store.retry(key),ready:store.items.length>0 && store.items.every(item=>item.state==='ready'),ids:store.items.flatMap(item=>item.artifact?[item.artifact.artifact_id]:[]),artifacts:store.items.flatMap(item=>item.artifact?[item.artifact]:[]) };
 }
-function triggerDownload(url: string, name: string) {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.click();
-}
 
 export function PendingAttachments({ value, disabled }: { value: ReturnType<typeof useChatAttachments>; disabled?: boolean }) {
   useChatLocale();
@@ -391,10 +386,9 @@ function AttachmentImages({ images, compact, onOpen }: {
 }) {
   useChatLocale();
   const [active, setActive] = useState<number | null>(null);
-  const [menuIndex, setMenuIndex] = useState(0);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const pictures = useRef<(HTMLImageElement | null)[]>([]);
-  const menu = useMenu();
+  const menu = useContextMenuState();
   const count = images.length;
   const folded = count > FOLD_AFTER;
   const size = compact ? 28 : 60;
@@ -420,11 +414,24 @@ function AttachmentImages({ images, compact, onOpen }: {
     setActive(next);
     buttons.current[next]?.focus();
   };
-  const current = images[menuIndex];
+  const openMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    const index = indexOf(event);
+    const image = index === null ? undefined : images[index];
+    if (index === null || !image) return;
+    const opener = buttons.current[index];
+    menu.show(event, {
+      label: tr("图片", "Image"),
+      header: { title: tr("图片", "Image"), meta: count > 1 ? `${index + 1}/${count}` : undefined, preview: image.name },
+      groups: [
+        opener ? [viewImageItem(() => onOpen(index, opener))] : [],
+        [copyImageItem(() => copyImageWithToast(pictures.current[index])), saveImageItem(image.downloadUrl, image.name)],
+      ],
+    }, { highlight: event.currentTarget, origin: opener });
+  };
   return <>
     <div className="attachment-images" role="group" aria-label={tr("附件图片（{count} 张）", "Attached images ({count})", { count })}
       data-folded={folded ? '1' : undefined} data-size={compact ? 'compact' : undefined}
-      data-scrubbing={folded && active !== null ? '1' : undefined} data-menu-open={menu.open ? '' : undefined}
+      data-scrubbing={folded && active !== null ? '1' : undefined}
       style={folded ? { width: size + step * (count - 1) } as CSSProperties : undefined}
       onPointerMove={folded ? pick : undefined}
       onPointerDown={folded ? pick : undefined}
@@ -437,12 +444,7 @@ function AttachmentImages({ images, compact, onOpen }: {
         const opener = index === null ? null : buttons.current[index];
         if (index !== null && opener) onOpen(index, opener);
       }}
-      onContextMenu={event => {
-        const index = indexOf(event);
-        if (index === null) return;
-        setMenuIndex(index);
-        menu.show(event);
-      }}>
+      onContextMenu={openMenu}>
       {images.map((image, index) => {
         const distance = active === null ? null : Math.abs(index - active);
         return <button key={image.id + ':' + index} type="button" className="attachment-image" data-index={index}
@@ -462,25 +464,7 @@ function AttachmentImages({ images, compact, onOpen }: {
       {folded && !compact && active !== null ? <span className="attachment-images-label" aria-hidden="true"
         style={{ left: active * step + size / 2 }}>{images[active]!.name}<small>{active + 1}/{count}</small></span> : null}
     </div>
-    {current ? menu.render(tr("图片", "Image"), [
-      [
-        { id: 'view', label: tr("查看大图", "View image"), icon: <Icon name="eye" size={14} />,
-          onSelect: () => { const opener = buttons.current[menuIndex]; if (opener) onOpen(menuIndex, opener); } },
-      ],
-      [
-        { id: 'copy-image', label: tr("复制图片", "Copy image"), icon: <Icon name="image" size={14} />,
-          onSelect: () => {
-            const picture = pictures.current[menuIndex];
-            if (!picture) return;
-            copyImageToClipboard(picture).then(
-              () => toast(tr("已复制图片", "Image copied"), 'ok'),
-              () => toast(tr("无法复制图片", "Could not copy the image"), 'bad'),
-            );
-          } },
-        { id: 'download', label: tr("下载图片", "Download image"), icon: <Icon name="download" size={14} />,
-          onSelect: () => triggerDownload(current.downloadUrl, current.name) },
-      ],
-    ]) : null}
+    {menu.element}
   </>;
 }
 

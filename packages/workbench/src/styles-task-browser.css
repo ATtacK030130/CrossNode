@@ -47,7 +47,7 @@
 .task-browser-pills { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .task-browser-pills::-webkit-scrollbar { display: none; }
 .task-browser-pill { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 240px; height: 28px; border-radius: 7px; padding-right: 4px; background: transparent; transition: background 120ms ease; }
-.task-browser-pill:hover { background: var(--hover); }
+.task-browser-pill:hover, .task-browser-pill[data-menu-open] { background: var(--hover); }
 .task-browser-pill[data-selected='true'] { background: var(--paper-3); }
 .task-browser-pill > button { border: 0; background: transparent; color: var(--ink-2); font: inherit; cursor: pointer; }
 .task-browser-pill > [role='tab'] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; padding: 4px 6px 4px 10px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
@@ -70,6 +70,7 @@
 .task-browser-tabs { display: flex; gap: 3px; min-height: 36px; padding: 5px 5px 0; overflow-x: auto; overflow-y: hidden; background: var(--paper-2); border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin; }
 .task-browser-tab { display: flex; align-items: center; flex: 1 0 85px; min-width: 0; max-width: 190px; border: 1px solid transparent; border-radius: 6px 6px 0 0; padding-right: 2px; }
 .task-browser-tab[data-selected='true'] { background: var(--paper); border-color: var(--line); border-bottom-color: var(--paper); }
+.task-browser-tab[data-menu-open] { border-color: var(--line-2); }
 .task-browser-tab > button { border: none; color: var(--ink-2); background: transparent; font: inherit; cursor: pointer; }
 .task-browser-tab > [role='tab'] { min-width: 0; flex: 1; padding: 7px 7px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .task-browser-tab[data-selected='true'] > [role='tab'] { color: var(--ink); font-weight: 600; }

@@ -1,5 +1,13 @@
-.msg-user-meta { display:flex; align-items:center; justify-content:flex-end; gap:9px; min-height:28px; }
-.msg-user-meta .msg-edit,.msg-user-meta .msg-rewind { width:28px; height:28px; padding:4px; color:var(--ink-3); border:0; background:transparent; border-radius:7px; }
+/* Time and actions wait in a 24px row under the bubble and appear on hover. The row is part of the gap
+   before the reply, not added to it: what follows moves up by what the row takes. */
+.msg-user-row { width:fit-content; min-width:0; max-width:85%; }
+.msg-user-row .msg-user-bubble { max-width:100%; }
+article.msg-user:has(> .msg-user-meta) { margin-bottom:-12px; }
+.msg-user-meta { display:flex; align-items:center; justify-content:flex-end; gap:2px; height:24px; white-space:nowrap; opacity:0; transition:opacity 120ms var(--ease); }
+.msg-user-meta > .msg-time { margin-right:4px; font-size:12px; }
+.msg-user:hover > .msg-user-meta,.msg-user:focus-within > .msg-user-meta { opacity:1; }
+@media (hover:none) { .msg-user-meta { opacity:1; } }
+.msg-user-meta .msg-edit,.msg-user-meta .msg-rewind { width:24px; height:24px; padding:3px; color:var(--ink-3); border:0; background:transparent; border-radius:6px; }
 .msg-user-meta .msg-edit:hover,.msg-user-meta .msg-edit:focus-visible,
 .msg-user-meta .msg-rewind:hover,.msg-user-meta .msg-rewind:focus-visible { color:var(--ink); background:var(--paper-3); }
 .msg-user-meta .msg-edit:disabled,.msg-user-meta .msg-rewind:disabled { opacity:.4; }

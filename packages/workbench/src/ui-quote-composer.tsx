@@ -626,6 +626,8 @@ export interface InlineQuoteInputProps {
       collapsed: boolean;
       atStart: boolean;
       atEnd: boolean;
+      /** Whether the caret sits on the first visual row, where ArrowUp has nowhere left to go. */
+      onFirstRow: () => boolean;
     },
   ) => boolean | void;
   onKeyUp?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -1176,6 +1178,16 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         collapsed,
         atStart: collapsed && selStart === 0,
         atEnd: collapsed && selEnd === docLen,
+        onFirstRow: () => {
+          if (!collapsed || selStart === 0) return collapsed;
+          const selection = window.getSelection();
+          if (!root || !selection?.rangeCount) return false;
+          const all = document.createRange();
+          all.selectNodeContents(root);
+          const first = all.getClientRects()[0], caret = selection.getRangeAt(0).getClientRects()[0];
+          // A caret on an empty line has no box; it is never the first row once text precedes it.
+          return !!first && !!caret && caret.top + caret.height / 2 < first.bottom;
+        },
       });
       if (handledByParent || event.defaultPrevented || composing) return;
 

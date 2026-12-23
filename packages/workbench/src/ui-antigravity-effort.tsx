@@ -30,6 +30,7 @@ import {
   type Photon,
 } from './lib-antigravity-orbital.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import { useShown, useStill } from './lib-chip-entrance.ts';
 import type { EffortStop } from './ui-effort-slider.tsx';
 import './styles-antigravity-effort.css';
 
@@ -834,6 +835,22 @@ export function AntigravityEffortCard(props: AntigravityEffortProps) {
 /** Shown only while no level is known yet (the model list has not been read). */
 const UNKNOWN_NAME = () => tr('思考', 'Thinking');
 
+function ChipPart({
+  className,
+  shown,
+  children,
+}: {
+  className: string;
+  shown: RefObject<boolean>;
+  children: ReactNode;
+}) {
+  return (
+    <span className={className} data-still={useStill(shown)}>
+      {children}
+    </span>
+  );
+}
+
 /** Composer chip (the orbital in miniature + level name) and the popover that holds the module. */
 export function AntigravityEffortControl(props: AntigravityEffortProps) {
   useLocale();
@@ -843,6 +860,7 @@ export function AntigravityEffortControl(props: AntigravityEffortProps) {
   const [place, setPlace] = useState<CSSProperties>(OFFSCREEN);
   const titleId = useId();
   const chip = useRef<HTMLButtonElement>(null);
+  const shown = useShown();
   const pop = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
 
@@ -979,15 +997,12 @@ export function AntigravityEffortControl(props: AntigravityEffortProps) {
           ))}
         </span>
         <span className="ge-chip-face" aria-hidden="true">
-          <span key={glyph?.code ?? 'u'} className="ge-chip-orbital">
+          <ChipPart key={'glyph:' + (glyph?.code ?? 'u')} className="ge-chip-orbital" shown={shown}>
             <OrbitalGlyph l={glyph?.l ?? 0} />
-          </span>
-          <span key={chipName} className="ge-chip-name">
+          </ChipPart>
+          <ChipPart key={'name:' + chipName} className="ge-chip-name" shown={shown}>
             {chipName}
-          </span>
-          <svg className="ge-chip-chev" viewBox="0 0 10 10">
-            <path d="M2.5 6.2 5 3.7l2.5 2.5" />
-          </svg>
+          </ChipPart>
         </span>
       </button>
       {open

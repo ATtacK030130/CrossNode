@@ -10,7 +10,7 @@ export interface TypographyPreferences {
 }
 
 const DEFAULT_TYPOGRAPHY: TypographyPreferences = {
-  reply_font_style: 'serif',
+  reply_font_style: 'sans',
   local_font_family: null,
   ui_font_family: null,
   mono_font_family: null,
@@ -34,7 +34,7 @@ export function normalizeTypographyPreferences(raw: unknown): TypographyPreferen
   }
   const rec = raw as Record<string, unknown>;
   return {
-    reply_font_style: rec.reply_font_style === 'sans' ? 'sans' : 'serif',
+    reply_font_style: rec.reply_font_style === 'serif' ? 'serif' : 'sans',
     local_font_family: sanitizeLocalFontFamily(rec.local_font_family),
     ui_font_family: sanitizeLocalFontFamily(rec.ui_font_family),
     mono_font_family: sanitizeLocalFontFamily(rec.mono_font_family),

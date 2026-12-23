@@ -29,7 +29,7 @@ async function fixture(t: TestContext) {
   const project_id = f.config.workspace.id;
   await call('agent_profiles.create', { id: 'profile', name: 'Pin fixture', provider: 'claude', node_id: 'local', executable: process.execPath });
   const agent = (id: string) => call('conversations.create', { id, project_id, agent_profile_id: 'profile', expected_profile_revision: 1 });
-  return { call, project_id, agent };
+  return { call, project_id, agent, backend };
 }
 
 test('pinning is sidebar metadata: no revision bump, listed independently of pages, hidden when archived', async (t) => {
@@ -105,4 +105,72 @@ test('a pinned fork pins its whole group', () => {
   const tree = conversationTree(entries, 'updated', (item) => (item.id === 'a-fork' ? '2026-03-01' : null));
   assert.deepEqual(tree.roots.map((root) => root.entry.id), ['a', 'b']);
   assert.equal(tree.roots[0].pinnedAt, '2026-03-01');
+});
+
+test('list_pinned includes the live fork family of pinned roots and pinned forks beyond page 1', async (t) => {
+  const f = await fixture(t);
+  const root = await f.agent('root');
+  const fork1 = await f.agent('fork-1');
+  const fork2 = await f.agent('fork-2');
+  const archivedFork = await f.agent('fork-archived');
+  const newer = await f.agent('newer');
+  const now = new Date().toISOString();
+  for (const childId of [fork1.id, fork2.id, archivedFork.id]) {
+    f.backend.db
+      .prepare(
+        'INSERT INTO conversation_forks(conversation_id,source_conversation_id,source_turn_id,created_at,root_conversation_id) VALUES(?,?,?,?,?)',
+      )
+      .run(childId, root.id, 'turn-1', now, root.id);
+  }
+  await f.call('conversations.archive', {
+    conversation_id: archivedFork.id,
+    expected_revision: archivedFork.revision,
+    archived: true,
+  });
+
+  // Pinning the root returns the root plus its live unpinned forks (excluding archived ones).
+  await f.call('conversations.pin', { conversation_id: root.id, pinned: true });
+  const page = await f.call('conversations.list', { project_id: f.project_id, limit: 1 });
+  assert.deepEqual(page.map((item: { id: string }) => item.id), [newer.id]);
+
+  const byPinnedRoot = (await f.call('conversations.list_pinned', { project_id: f.project_id })) as Array<{
+    id: string;
+    pinned_at: string | null;
+    fork_root_id?: string | null;
+  }>;
+  assert.deepEqual(
+    new Set(byPinnedRoot.map((item) => item.id)),
+    new Set([root.id, fork1.id, fork2.id]),
+  );
+  assert.ok(byPinnedRoot.find((item) => item.id === root.id)?.pinned_at);
+  assert.equal(byPinnedRoot.find((item) => item.id === fork1.id)?.pinned_at, null);
+  assert.equal(byPinnedRoot.find((item) => item.id === fork2.id)?.pinned_at, null);
+  assert.equal(byPinnedRoot.find((item) => item.id === fork1.id)?.fork_root_id, root.id);
+
+  // Unpin the root and pin one fork instead: list_pinned returns the fork, its live root, and live sibling fork.
+  await f.call('conversations.pin', { conversation_id: root.id, pinned: false });
+  await f.call('conversations.pin', { conversation_id: fork1.id, pinned: true });
+  const byPinnedFork = (await f.call('conversations.list_pinned', { project_id: f.project_id })) as Array<{
+    id: string;
+    pinned_at: string | null;
+  }>;
+  assert.deepEqual(
+    new Set(byPinnedFork.map((item) => item.id)),
+    new Set([fork1.id, root.id, fork2.id]),
+  );
+  assert.ok(byPinnedFork.find((item) => item.id === fork1.id)?.pinned_at);
+  assert.equal(byPinnedFork.find((item) => item.id === root.id)?.pinned_at, null);
+  assert.equal(byPinnedFork.find((item) => item.id === fork2.id)?.pinned_at, null);
+
+  // If the root is archived, pinning one surviving fork must not resurrect the archived root or pull in unpinned siblings.
+  const latestRoot = await f.call('conversations.get', { conversation_id: root.id });
+  await f.call('conversations.archive', {
+    conversation_id: root.id,
+    expected_revision: latestRoot.revision,
+    archived: true,
+  });
+  const orphanPinnedFork = (await f.call('conversations.list_pinned', { project_id: f.project_id })) as Array<{
+    id: string;
+  }>;
+  assert.deepEqual(orphanPinnedFork.map((item) => item.id), [fork1.id]);
 });

@@ -6,6 +6,8 @@ import {
   DSH_SPINNER_VERBS,
   extractCodexTurnTokens,
   extractDshTurnTokens,
+  extractPiTurnTokens,
+  piSpinnerShape,
   resolveProviderSpinnerText,
   spinnerShape,
 } from '../packages/workbench/src/lib-provider-spinner.ts';
@@ -47,6 +49,22 @@ test('Codex turn tokens add each request once and skip another turn', () => {
       usage('now', 30, 3),
     )),
     { inputTokens: 900, outputTokens: 50 },
+  );
+});
+
+test('Pi blocks show compaction and retries, and turn tokens add every request', () => {
+  assert.equal(piSpinnerShape({ phase: 'compacting_context' }), 'pack');
+  assert.equal(piSpinnerShape({ phase: 'waiting_model', transport: 'retry' }), 'retry');
+  assert.equal(piSpinnerShape({ phase: 'reading' }), 'read');
+  assert.equal(piSpinnerShape(null), 'think');
+  const usage = (counts: unknown) => ({ method: 'crossnode/pi', params: { event: 'message_usage', counts } });
+  assert.deepEqual(
+    extractPiTurnTokens(events(
+      { method: 'crossnode/pi', params: { event: 'turn_started' } },
+      usage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 1 }),
+      usage({ inputTokens: 40, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 }),
+    )),
+    { inputTokens: 106, outputTokens: 50 },
   );
 });
 

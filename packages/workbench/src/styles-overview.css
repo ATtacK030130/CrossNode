@@ -1353,6 +1353,10 @@
     pointer-events: auto;
   }
 
+  .overview-subagent-stop:disabled {
+    opacity: 0.45;
+  }
+
   .overview-subagent-row[data-stoppable='true']:hover .overview-subagent-time,
   .overview-subagent-row[data-stoppable='true']:has(.overview-subagent-stop:focus-visible)
     .overview-subagent-time {
@@ -1371,7 +1375,6 @@
 }
 
 .overview-subagent-stop:disabled {
-  opacity: 0.45;
   cursor: default;
 }
 

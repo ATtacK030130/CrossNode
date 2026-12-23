@@ -675,6 +675,181 @@
 .composer-mascot-grok[data-reduced='1'] * {
   animation: none !important;
 }
+/* The Pi pair (ui-pi-mascot.tsx): the block mark come alive, a big P of coral and blue and a little gold i.
+   Square corners and flat brand colours in both themes; nothing animates at rest. */
+.chat-foot:has(.composer-mascot-pi),
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane > .chat-foot:has(.composer-mascot-pi) {
+  padding-top: 70px;
+}
+.composer-mascot-pi {
+  --pi-eye: #1f2430;
+  right: 4px;
+  bottom: 0;
+  width: 96px;
+  height: 70px;
+}
+/* Clipped at the bottom edge on purpose: little i ducks behind the composer. */
+.composer-mascot-pi-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.composer-pi-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.composer-pi-coral { fill: #f09082; }
+.composer-pi-blue { fill: #4d9abf; }
+.composer-pi-gold { fill: #f1be58; }
+.composer-mascot .composer-pi-eye {
+  display: none;
+  pointer-events: none;
+  fill: var(--pi-eye);
+}
+.composer-mascot .composer-pi-eye-happy {
+  fill: none;
+  stroke: var(--pi-eye);
+}
+.composer-mascot-pi[data-eyes='open'] .composer-pi-eye-open,
+.composer-mascot-pi[data-eyes='shut'] .composer-pi-eye-shut,
+.composer-mascot-pi[data-eyes='happy'] .composer-pi-eye-happy {
+  display: inline;
+}
+/* Pointer and typing gaze: a short ease that then holds still. */
+.composer-pi-gaze { transition: transform 200ms cubic-bezier(0.3, 0.7, 0.4, 1); }
+.composer-mascot-pi[data-reduced='1'] .composer-pi-gaze { transition: none; }
+.composer-pi-all { transform-origin: 48px 40px; }
+.composer-pi-big { transform-origin: 30px 64px; }
+.composer-pi-small { transform-origin: 66px 64px; }
+
+/* Arrival: blue, coral and gold drop in and lock; then the eyes open. */
+.composer-mascot-pi[data-phase='arrive'] :is(.composer-pi-blue, .composer-pi-top, .composer-pi-small) {
+  animation: composer-pi-drop 460ms both;
+}
+.composer-mascot-pi[data-phase='arrive'] .composer-pi-top { animation-delay: 160ms; }
+.composer-mascot-pi[data-phase='arrive'] .composer-pi-small { animation-delay: 340ms; }
+.composer-mascot-pi[data-phase='arrive'] .composer-pi-look { animation: composer-pi-appear 1ms linear 840ms both; }
+@keyframes composer-pi-drop {
+  0% { transform: translateY(-76px); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6); }
+  62% { transform: translateY(0); animation-timing-function: ease-out; }
+  80% { transform: translateY(-3px); animation-timing-function: ease-in; }
+  100% { transform: translateY(0); }
+}
+@keyframes composer-pi-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Glance: both look at what you are writing. */
+.composer-mascot-pi[data-action='glance'] .composer-pi-look { animation: composer-pi-glance 1800ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-pi-glance {
+  0%, 100% { transform: translate(0, 0); }
+  16%, 46% { transform: translate(-2px, 1.6px); }
+  58%, 82% { transform: translate(2px, 0); }
+}
+/* Bounce: little i jumps twice while big P watches. */
+.composer-mascot-pi[data-action='bounce'] .composer-pi-small { animation: composer-pi-bounce 1300ms both; }
+.composer-mascot-pi[data-action='bounce'] .composer-pi-big .composer-pi-look { animation: composer-pi-watch 1300ms ease-in-out both; }
+@keyframes composer-pi-bounce {
+  0%, 12% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  30% { transform: translateY(-14px); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  46% { transform: translateY(0); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  62% { transform: translateY(-9px); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  76%, 100% { transform: translateY(0); }
+}
+@keyframes composer-pi-watch {
+  0%, 100% { transform: translate(0, 0); }
+  14%, 80% { transform: translate(2px, 1.4px); }
+}
+/* Hide: little i ducks behind the composer, big P looks for it, and up it pops. */
+.composer-mascot-pi[data-action='hide'] .composer-pi-small { animation: composer-pi-hide 2400ms both; }
+.composer-mascot-pi[data-action='hide'] .composer-pi-big .composer-pi-look { animation: composer-pi-search 2400ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-pi-hide {
+  0%, 6% { transform: translateY(0); animation-timing-function: cubic-bezier(0.5, 0, 0.7, 0.4); }
+  18%, 70% { transform: translateY(26px); animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1); }
+  80% { transform: translateY(-7px); animation-timing-function: ease-in; }
+  88%, 100% { transform: translateY(0); }
+}
+@keyframes composer-pi-search {
+  0%, 18%, 100% { transform: translate(0, 0); }
+  26%, 38% { transform: translate(2px, 1.8px); }
+  48%, 60% { transform: translate(-2px, 0.6px); }
+  70%, 90% { transform: translate(2px, 1.2px); }
+}
+/* Stretch: the pieces ease apart and click back together. */
+.composer-mascot-pi[data-action='stretch'] .composer-pi-top { animation: composer-pi-part-up 1300ms both; }
+.composer-mascot-pi[data-action='stretch'] .composer-pi-small { animation: composer-pi-part-right 1300ms both; }
+@keyframes composer-pi-part-up {
+  0%, 100% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1); }
+  36%, 62% { transform: translate(0, -5px); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5); }
+  72% { transform: translate(0, 0); }
+}
+@keyframes composer-pi-part-right {
+  0%, 100% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1); }
+  36%, 62% { transform: translate(5px, 0); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5); }
+  72% { transform: translate(0, 0); }
+}
+/* Doze: eyes shut, two slow breaths, z's drift up. */
+.composer-mascot-pi[data-action='doze'] .composer-pi-top { animation: composer-pi-breathe 4200ms ease-in-out both; }
+.composer-pi-z {
+  fill: var(--ink-3);
+  opacity: 0;
+  animation: composer-pi-z 1500ms ease-out both;
+  animation-delay: calc(600ms + var(--i) * 620ms);
+}
+@keyframes composer-pi-breathe {
+  0%, 30%, 60%, 92%, 100% { transform: translateY(0); }
+  16%, 46%, 76% { transform: translateY(-1.5px); }
+}
+@keyframes composer-pi-z {
+  0% { opacity: 0; transform: translate(-3px, 5px); }
+  30%, 60% { opacity: 0.8; }
+  100% { opacity: 0; transform: translate(2px, -4px); }
+}
+/* Hop: big P jumps, little i a beat later. */
+.composer-mascot-pi[data-action='hop'] .composer-pi-big { animation: composer-pi-hop 720ms both; }
+.composer-mascot-pi[data-action='hop'] .composer-pi-small { animation: composer-pi-hop 720ms 140ms both; }
+@keyframes composer-pi-hop {
+  0% { transform: scale(1, 1); animation-timing-function: ease-out; }
+  14% { transform: scale(1.05, 0.92); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  44% { transform: translateY(-13px); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  70% { transform: scale(1.04, 0.95); animation-timing-function: ease-out; }
+  100% { transform: scale(1, 1); }
+}
+/* Turn: the whole mark turns a quarter at a time, like a falling block. */
+.composer-mascot-pi[data-action='turn'] .composer-pi-all { animation: composer-pi-turn 960ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes composer-pi-turn {
+  0% { transform: rotate(0); }
+  18%, 25% { transform: rotate(90deg); }
+  43%, 50% { transform: rotate(180deg); }
+  68%, 75% { transform: rotate(270deg); }
+  96%, 100% { transform: rotate(360deg); }
+}
+/* Swap: little i leaps over big P's head and comes back. */
+.composer-mascot-pi[data-action='swap'] .composer-pi-small { animation: composer-pi-leap 1050ms both; }
+@keyframes composer-pi-leap {
+  0% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  24% { transform: translate(-22px, -46px); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  44%, 54% { transform: translate(-50px, 0); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  76% { transform: translate(-22px, -46px); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  100% { transform: translate(0, 0); }
+}
+/* Scatter (four quick clicks): knocked to pieces, then they lock together again. */
+.composer-mascot-pi[data-action='scatter'] :is(.composer-pi-top, .composer-pi-blue, .composer-pi-small) {
+  animation: composer-pi-scatter 1050ms both;
+}
+.composer-mascot-pi[data-action='scatter'] .composer-pi-top { --fly: translate(-6px, -15px) rotate(-14deg); transform-origin: 42px 28px; }
+.composer-mascot-pi[data-action='scatter'] .composer-pi-blue { --fly: translate(-16px, -2px) rotate(-22deg); transform-origin: 36px 46px; }
+.composer-mascot-pi[data-action='scatter'] .composer-pi-small { --fly: translate(11px, -8px) rotate(24deg); }
+@keyframes composer-pi-scatter {
+  0% { transform: none; animation-timing-function: cubic-bezier(0.1, 0.8, 0.3, 1); }
+  26%, 52% { transform: var(--fly); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+  78%, 100% { transform: none; }
+}
+.composer-mascot-pi[data-reduced='1'] * {
+  animation: none !important;
+}
 .composer-mascot path:not([fill-opacity='0']) {
   pointer-events: auto;
 }
@@ -695,6 +870,7 @@
     animation: none;
   }
   .composer-mascot-minimax *,
+  .composer-mascot-pi *,
   .composer-mascot-grok * {
     animation: none !important;
   }

@@ -44,7 +44,7 @@
   --mono-base: 'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas,
     'Liberation Mono', monospace;
   --mono: var(--mono-base);
-  --reply-font: var(--serif);
+  --reply-font: var(--sans-base);
   --ease: cubic-bezier(0.3, 0.7, 0.2, 1);
   --spring: cubic-bezier(0.22, 1, 0.36, 1);
 }

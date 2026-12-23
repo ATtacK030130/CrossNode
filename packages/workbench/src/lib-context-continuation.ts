@@ -9,8 +9,22 @@ const NEW_CONTEXT_ERRORS = new Set([
   'NODE_CONFIG_CHANGED',
 ]);
 
+const RECOVERY_FALLBACK_ERRORS = new Set([
+  'SESSION_RECOVERY_PENDING',
+  'SESSION_RECOVERY_REQUIRES_REVIEW',
+]);
+
+/** The CLI looked and found no such session. Restoring its files can still bring it back, so retrying stays possible. */
+const MISSING_SESSION_ERRORS = new Set(['NATIVE_SESSION_NOT_FOUND', 'SESSION_UNAVAILABLE']);
+
+/** The session exists, but the current account or provider cannot read its encrypted content. Another sign-in may. */
+export const isUnreadableContextError = (code?: string) => code === 'NATIVE_CONTEXT_UNREADABLE';
+
 /** A rejected compatibility check says nothing about whether the old native context still exists. */
 export const requiresNewContextForError = (code?: string) => !!code && NEW_CONTEXT_ERRORS.has(code);
+
+/** Recovery rejections still allow retrying the same context, while offering a manual new-context opt-in. */
+export const isRecoveryFallbackError = (code?: string) => !!code && RECOVERY_FALLBACK_ERRORS.has(code);
 
 /** Display-only ancestry must not dictate whether this conversation can continue. */
 export function conversationContextError(conversationId: string, turn?: {
@@ -27,7 +41,7 @@ export function conversationContextError(conversationId: string, turn?: {
     ? error.code : undefined;
 }
 
-export function contextContinuationState({ status, unavailable, unavailableErrorCode, errorCode, latestErrorCode, nativeForkPending, contextRecovery }: {
+export function contextContinuationState({ status, unavailable, unavailableErrorCode, errorCode, latestErrorCode, nativeForkPending, contextRecovery, recoveryBlockedCode }: {
   status: string;
   unavailable: boolean;
   unavailableErrorCode?: string;
@@ -35,7 +49,12 @@ export function contextContinuationState({ status, unavailable, unavailableError
   latestErrorCode?: string;
   nativeForkPending?: boolean;
   contextRecovery?: { available: boolean; reason?: string };
-}) {
+  recoveryBlockedCode?: string;
+}): {
+  needsNewContext: boolean;
+  retryableConfiguration: boolean;
+  recoveryFallback?: boolean;
+} {
   const retryableForkError = (code?: string) => nativeForkPending && code === 'CONVERSATION_CONTEXT_UNAVAILABLE';
   const preserved = contextRecovery?.available || contextRecovery?.reason === 'uncertain_input' ||
     contextRecovery?.reason === 'later_turn_succeeded';
@@ -44,10 +63,15 @@ export function contextContinuationState({ status, unavailable, unavailableError
     (unavailable && !retryableForkError(unavailableErrorCode) && !recoverable(unavailableErrorCode)) ||
     (requiresNewContextForError(errorCode) && !retryableForkError(errorCode) && !recoverable(errorCode)) ||
     (requiresNewContextForError(latestErrorCode) && !retryableForkError(latestErrorCode) && !recoverable(latestErrorCode));
+  const recoveryFallback = !needsNewContext &&
+    (isRecoveryFallbackError(errorCode) || isRecoveryFallbackError(recoveryBlockedCode) ||
+      isUnreadableContextError(latestErrorCode) ||
+      (!!latestErrorCode && MISSING_SESSION_ERRORS.has(latestErrorCode)));
   return {
     needsNewContext,
     retryableConfiguration: !needsNewContext &&
       (errorCode === 'AGENT_PROFILE_CHANGED' || latestErrorCode === 'AGENT_PROFILE_CHANGED'),
+    ...(recoveryFallback ? { recoveryFallback: true } : {}),
   };
 }
 

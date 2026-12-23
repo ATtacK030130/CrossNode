@@ -2,8 +2,6 @@ import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { mutate } from './lib-api.ts';
 import type { Project } from './lib-types.ts';
-import { Segmented } from './ui-forms.tsx';
-import { Button } from './ui-kit.tsx';
 import { lazyView } from './ui-lazy-view.tsx';
 import { useApp } from './view-shell.tsx';
 import { useAgentProfiles } from './lib-catalog-resources.ts';
@@ -29,7 +27,7 @@ export function SessionsView({
   const { go, openScratch } = useApp();
   // Route changes must choose the view in this render. Mirroring them through
   // an effect leaves the chat mounted long enough to redirect back to its selection.
-  const records = executions || (!!focus && !chatFocus(focus) && !/^(teamchat|teamrun)-/.test(focus));
+  const records = executions || (!!focus && !chatFocus(focus));
   const [creatingProject, setCreatingProject] = useState<Project | null>(null);
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -47,20 +45,6 @@ export function SessionsView({
   }, [project.id]);
   const profiles = useAgentProfiles(true);
   const [tick, setTick] = useState(0);
-  // Keep this control mounted above both views so position and keyboard focus stay stable.
-  const tabs = (
-    <Segmented
-      label={tr('会话页面', 'Conversations page')}
-      value={records ? 'records' : 'chat'}
-      onChange={(value) => {
-        go({ view: value === 'records' ? 'executions' : 'sessions', item: null });
-      }}
-      options={[
-        ['chat', tr('对话', 'Chat')],
-        ['records', tr('执行记录', 'Execution records')],
-      ]}
-    />
-  );
   return (
     <>
       <section
@@ -68,26 +52,12 @@ export function SessionsView({
         data-records={records ? '1' : '0'}
         aria-label={tr('会话工作区', 'Conversation workspace')}
       >
-        {records && !executions ? (
-          <header className="sessions-toolbar">
-            {tabs}
-            <Button
-              small
-              icon="plus"
-              title={tr('新建会话', 'New conversation')}
-              onClick={() => setCreatingProject(project)}
-            >
-              {tr('新建会话', 'New conversation')}
-            </Button>
-          </header>
-        ) : null}
         <div className="sessions-body">
           {records ? (
             <ExecutionSessionsView
               key={project.id}
               project={project}
               focus={chatFocus(focus) ? null : focus}
-              executions={executions}
               onNew={() => setCreatingProject(project)}
             />
           ) : (

@@ -13,10 +13,7 @@
   display: flow-root;
   min-width: 0;
 }
-.msg-user > .smooth-height {
-  justify-self: stretch;
-}
-.msg-user > .smooth-height > .smooth-height-content {
+.msg-user-row > .smooth-height > .smooth-height-content {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -27,7 +24,7 @@
   margin: 8px 12px 0;
 }
 
-/* Keep the explanation on the reading line and indent the tool details beneath it. */
+/* Like CCD: text, thoughts and operations share one left edge and one even rhythm. */
 .turn-timeline {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -57,48 +54,12 @@
 .timeline-message .md {
   font-family: var(--reply-font, var(--serif));
 }
-/* Claude-CLI-inspired narrative beat: crisp primary-ink lead with a quiet anchor dot,
-   visually distinct from the indented operations beneath it and the serif final answer. */
-.timeline-message[data-progress='1'] {
-  position: relative;
-  padding-inline-start: 16px;
-}
-.timeline-message[data-progress='1']::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: 2px;
-  top: 0.68em;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ink-2);
-  opacity: 0.72;
-}
-.timeline-message[data-progress='1'] .md {
-  color: var(--ink);
-  font: 400 13.5px/1.62 var(--sans);
-}
-.timeline-message[data-progress='1'] .md > p:first-child {
-  margin-top: 0;
-}
-.timeline-message[data-progress='1'] .md > p:last-child {
-  margin-bottom: 0;
-}
-.turn-timeline > .turn-steps + .timeline-message[data-progress='1'],
-.turn-timeline > .timeline-thinking + .timeline-message[data-progress='1'] {
-  margin-top: 4px;
-}
-.turn-timeline > :is(.turn-steps, .timeline-thinking, .timeline-message[data-progress='1']) + .timeline-message[data-final='1'] {
-  margin-top: 6px;
-}
 
-/* Thinking block: expanded on an active left rail while live, then folded to one quiet
-   indented line once operations or narrative follow so the transcript stays scannable. */
+/* Thinking block: one quiet line, live or settled, that opens on demand. */
 .timeline-thinking {
   min-width: 0;
-  padding-inline-start: 16px;
   color: var(--ink-3);
-  font: 12.5px/1.55 var(--sans);
+  font: 14px/1.55 var(--sans);
 }
 .timeline-thinking-toggle,
 .timeline-thinking-static {
@@ -112,7 +73,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--ink-3);
-  font: 400 12.5px/1.5 var(--sans);
+  font: 400 14px/1.5 var(--sans);
   text-align: start;
 }
 .timeline-thinking-toggle {
@@ -123,8 +84,7 @@
 }
 .timeline-thinking-label {
   flex: none;
-  font-weight: 500;
-  color: var(--ink-2);
+  color: inherit;
 }
 .timeline-thinking[data-active='1'] .timeline-thinking-label {
   color: var(--persimmon-ink, var(--persimmon));
@@ -174,17 +134,11 @@
   outline-offset: 2px;
 }
 
-/* Subordinate operations track: indent operations beneath the narrative/thinking beat
-   so the reader scans beats along the left rail and operations sit calmly underneath. */
-.turn-timeline > .turn-steps {
-  padding-inline-start: 16px;
-}
-.turn-timeline > :is(.timeline-message[data-progress='1'], .timeline-thinking) + .turn-steps {
-  margin-top: -4px;
-}
+/* Operations are told apart by ink alone, never by indent or size. */
 .turn-timeline .steps-heading > .steps-head {
   height: auto;
   min-height: 26px;
+  padding-inline: 0;
   color: var(--ink-3);
   text-align: start;
 }
@@ -195,10 +149,17 @@
 }
 .turn-timeline .turn-steps[data-live='1'] > .steps-heading > .steps-head {
   color: var(--ink);
-  font-weight: 500;
 }
 .turn-timeline .turn-steps:not([data-live='1']) > .steps-single > .step > .step-row-heading > .step-line {
   color: var(--ink-3);
+}
+/* A group of one reads like any other settled heading. */
+.turn-timeline .turn-steps > .steps-single > .step > .step-row-heading > .step-line,
+.turn-timeline .turn-steps > .steps-single > .step > .step-row-heading > .step-line .step-target.step-obj:not(.step-obj-code) {
+  font-size: 14px;
+}
+.turn-timeline .turn-steps:not([data-live='1']) > .steps-single > .step > .step-row-heading > .step-line :is(.step-title, .step-target, .step-path-base) {
+  color: inherit;
 }
 .turn-timeline .turn-steps:not([data-live='1']) > .steps-single > .step > .step-row-heading > .step-line:hover:not(:disabled) {
   color: var(--ink);

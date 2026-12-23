@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {conversationActivity,recordedActivity,preparationActivity,startupActivityElapsed,type StartupEvent} from '../packages/workbench/src/lib-agent-activity.ts';
+import {claudeRetryNotice,conversationActivity,recordedActivity,preparationActivity,startupActivityElapsed,type StartupEvent} from '../packages/workbench/src/lib-agent-activity.ts';
 import {setLocale} from '../packages/workbench/src/lib-i18n.ts';
 import {animationSlotFor} from '../packages/workbench/src/lib-animation-player.ts';
 
@@ -214,5 +214,58 @@ test('native message validation and permission application have separate evidenc
     assert.equal(startupActivityElapsed(activity,Date.parse(start)+3000),3000);
     assert.equal(animationSlotFor({state:'working',activityPhase:phase}),'preparing_runtime');
     assert.equal(animationSlotFor({state:'failed',activityPhase:phase}),'failed');
+  }
+});
+
+test('Claude api_retry projects retry status while waiting_model and clears on newer activity',()=>{
+  setLocale('zh-CN');
+  const waiting=turn('waiting_model');
+  const systemRetry:StartupEvent={
+    sequence:2,session_id:'session-a',kind:'native.event',created_at:start,
+    payload:{native:{type:'system',subtype:'api_retry',attempt:2,max_retries:5,error_status:529}},
+  };
+  const progressRetry:StartupEvent={
+    sequence:3,session_id:'session-a',kind:'native.event',created_at:start,
+    payload:{native:{method:'crossnode/runtimeProgress',params:{phase:'waiting_model',provider:'claude',api_retry:{attempt:3,max_retries:5,error_status:429}}}},
+  };
+  const subagentRetry:StartupEvent={
+    sequence:4,session_id:'session-a',kind:'native.event',created_at:start,
+    payload:{native:{type:'system',subtype:'api_retry',attempt:1,max_retries:5,parent_tool_use_id:'toolu_sub'}},
+  };
+
+  assert.equal(claudeRetryNotice(subagentRetry),null);
+  const zhView=conversationActivity(waiting,undefined,[systemRetry]);
+  assert.equal(zhView.transport,'retry');
+  assert.equal(zhView.label,'Claude 正在重试 (2/5)');
+  assert.equal(zhView.short,'正在重试');
+  assert.equal(zhView.detail,'Claude 正在重试 (2/5) · HTTP 529');
+
+  const piRetry:StartupEvent={
+    sequence:3,session_id:'session-a',kind:'native.event',created_at:start,
+    payload:{native:{method:'crossnode/runtimeProgress',params:{phase:'waiting_model',provider:'pi',api_retry:{attempt:1,max_retries:3}}}},
+  };
+  const piView=conversationActivity(waiting,undefined,[piRetry]);
+  assert.equal(piView.transport,'retry');
+  assert.equal(piView.label,'Pi 正在重试 (1/3)');
+
+  const latestRetry=conversationActivity(waiting,undefined,[systemRetry,progressRetry,subagentRetry]);
+  assert.equal(latestRetry.label,'Claude 正在重试 (3/5)');
+  assert.equal(latestRetry.detail,'Claude 正在重试 (3/5) · HTTP 429');
+
+  const cleared=conversationActivity(waiting,undefined,[
+    progressRetry,
+    {sequence:5,session_id:'session-a',kind:'session.activity',created_at:start,payload:{phase:'thinking'}},
+  ]);
+  assert.equal(cleared.phase,'thinking');
+  assert.equal(cleared.transport,undefined);
+
+  setLocale('en');
+  try {
+    const enView=conversationActivity(waiting,undefined,[systemRetry]);
+    assert.equal(enView.transport,'retry');
+    assert.equal(enView.label,'Claude retrying (2/5)');
+    assert.equal(enView.short,'Retrying');
+  } finally {
+    setLocale('zh-CN');
   }
 });

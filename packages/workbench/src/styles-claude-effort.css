@@ -823,18 +823,20 @@
   color: var(--ce-clay-deep);
   animation: ce-pop calc(200ms * var(--ce-tempo, 1)) cubic-bezier(0.3, 1.4, 0.5, 1) both;
 }
+.ce-chip-mode {
+  display: contents;
+}
+/* What the chip already shows when a conversation opens stands still; see useStill. */
+.ce-glyph path[data-still],
+.ce-chip-name[data-still],
+.ce-chip-mode[data-still] > .ce-chip-mark {
+  animation: none;
+}
 @keyframes ce-pop {
   from {
     opacity: 0;
     scale: 0.4;
   }
-}
-.ce-chip-chev {
-  color: var(--ce-ink-3);
-  transition: rotate 220ms;
-}
-.ce-chip[aria-expanded='true'] .ce-chip-chev {
-  rotate: 180deg;
 }
 /* A reply is running: the path keeps writing itself, and the chip opens to watch it. */
 .ce-chip[data-running] .ce-glyph path {
@@ -863,9 +865,14 @@
   margin-left: 4px;
 }
 /* Short of room, the chip gives up its drawing (it only repeats the name) before the toolbar
-   gives up any reading; see useToolbarFit. */
+   gives up any reading; see useToolbarFit. Taken out of the layout but still rendered: measuring
+   flips this rule, and display: none would restart the drawing's animation every time. */
 .chat-composer-toolbar[data-slim] .ce-chip .ce-glyph {
-  display: none;
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 .chat-composer-toolbar[data-slim] .ce-chip .ce-chip-size {
   padding-left: 0;

@@ -35,10 +35,18 @@ import {
   useResource,
   useRoute,
   href,
+  isConversationItemId,
   type Route,
   type StreamStatus,
   type View,
 } from './lib-hooks.ts';
+import {
+  lastWorkspaceKey,
+  readManageView,
+  readWorkspaceTarget,
+  rememberManageView,
+  resolveReturnToConversationTarget,
+} from './lib-workspace-navigation.ts';
 import { ago } from './lib-format.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { errorHint } from './lib-labels.ts';
@@ -58,7 +66,7 @@ import {
   useEventCallback,
   useStore,
 } from './lib-store.ts';
-import { notifyNative, requestNativeAttention, setNativeTitle } from './lib-native.ts';
+import { notifyNative, reportStartupLook, requestNativeAttention, setNativeTitle } from './lib-native.ts';
 import type { Project } from './lib-types.ts';
 import { applyUsageLimitEvent, resetUsageLimitOverrides } from './lib-usage-limit-continue.ts';
 import { Button, Empty, ErrorNote, Notice, Toasts, useAction } from './ui-kit.tsx';
@@ -88,7 +96,7 @@ export function prepareInitialChat() {
   if (location.hash) return;
   SessionsView.preload();
   const saved = takeBootstrap('preferences', 'initial-route')?.last_route;
-  if (!saved || saved.view !== 'sessions') return;
+  if (!saved || saved.view !== 'sessions' || (saved.item && !isConversationItemId(saved.item))) return;
   const projects = takeBootstrap('projects', 'initial-route');
   if (!projects?.some(p => p.id === saved.project_id && p.open)) return;
   try {
@@ -138,6 +146,8 @@ export interface AppState {
   ensureProjectOpen?: (project: Project) => Promise<boolean>;
   /** Creates (or reopens) the shared scratch workspace for conversations without a folder; resolves its project id. */
   openScratch?: () => Promise<string>;
+  /** Returns from management/execution views to the last valid conversation, pruning deleted targets. */
+  returnToConversation?: (projectId?: string | null) => Promise<void>;
 }
 const AppContext = createContext<AppState | null>(null);
 export function useApp() {
@@ -167,10 +177,7 @@ const MANAGEMENT_NAV: Array<{ view: View; label: string; icon: IconName; group?:
 const NAV = [...WORKSPACE_NAV, ...MANAGEMENT_NAV];
 const shortcut = (index: number) => NAV[index]?.shortcut;
 const WORKSPACE_VIEWS = new Set<string>(['sessions']);
-const MANAGEMENT_VIEWS = new Set<string>(MANAGEMENT_NAV.map((item) => item.view));
-const LAST_MANAGE = 'crossnode.lastManage';
 const SIDEBAR_OPEN_KEY = 'crossnode.sidebar.open.v1';
-const lastWorkspaceKey = (projectId: string) => `crossnode.lastWorkspace.${projectId}`;
 /** Swarm lifecycle & member-activity events that affect sidebar working/attention state. */
 const SWARM_SIDEBAR_SYNC_EVENTS = new Set<string>([
   'swarm.started',
@@ -207,35 +214,6 @@ function readSidebarOpen(): boolean {
   } catch {
     return true;
   }
-}
-
-type WorkspaceTarget = { view: View; item: string | null };
-
-function readWorkspaceTarget(projectId: string | null | undefined): WorkspaceTarget | null {
-  if (!projectId) return null;
-  try {
-    const value = JSON.parse(localStorage.getItem(lastWorkspaceKey(projectId)) ?? 'null');
-    if (
-      value &&
-      typeof value === 'object' &&
-      WORKSPACE_VIEWS.has(String(value.view)) &&
-      (value.item == null || typeof value.item === 'string')
-    )
-      return { view: value.view as View, item: (value.item as string | null | undefined) ?? null };
-  } catch {
-    /* ignored malformed local state */
-  }
-  return null;
-}
-
-function readManageView(): View {
-  try {
-    const value = localStorage.getItem(LAST_MANAGE);
-    if (value && MANAGEMENT_VIEWS.has(value)) return value as View;
-  } catch {
-    /* ignored malformed local state */
-  }
-  return 'agents';
 }
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
@@ -282,7 +260,7 @@ function applyTheme(mode: ThemeMode) {
 }
 
 export function App() {
-  useLocale();
+  const locale = useLocale();
   const [route, go] = useRoute();
   useEffect(() => {
     if (route.view === 'sessions') SessionsView.preload();
@@ -315,7 +293,8 @@ export function App() {
   const palette = lightPalette(storedPalette);
   useEffect(() => {
     document.documentElement.dataset.lightPalette = palette;
-  }, [palette]);
+    reportStartupLook({ lightPalette: palette, railOpen, locale });
+  }, [palette, railOpen, locale]);
   useEffect(() => {
     const syncPalette = (event: StorageEvent) => {
       if (event.key !== LIGHT_PALETTE_KEY && event.key !== null) return;
@@ -685,6 +664,22 @@ export function App() {
   }, [go]);
 
   const projectActionsBusy = !!projectAction.busy || !!management || !!settingsProject;
+  const returnSeqRef = useRef(0);
+  const returnToConversation = useCallback(
+    async (targetProjectId?: string | null) => {
+      const seq = ++returnSeqRef.current;
+      const from = location.hash;
+      const resolvedProjectId = targetProjectId ?? project?.id ?? null;
+      const next = await resolveReturnToConversationTarget({
+        projectId: resolvedProjectId,
+        readConversation: (conversationId, signal) =>
+          read('conversations.get', { conversation_id: conversationId }, signal),
+      });
+      // The user may have opened another page while the target was being checked.
+      if (seq === returnSeqRef.current && location.hash === from) go(next);
+    },
+    [go, project?.id],
+  );
   const state: AppState = useMemo(
     () => ({
       route,
@@ -713,6 +708,7 @@ export function App() {
       projectActionsBusy,
       ensureProjectOpen,
       openScratch,
+      returnToConversation,
     }),
     [
       route,
@@ -736,6 +732,7 @@ export function App() {
       projectActionsBusy,
       ensureProjectOpen,
       openScratch,
+      returnToConversation,
     ],
   );
 
@@ -746,12 +743,15 @@ export function App() {
     if (!workspace || !project) return;
     localStorage.setItem(
       lastWorkspaceKey(project.id),
-      JSON.stringify({ view: route.view, item: route.item ?? null }),
+      JSON.stringify({
+        view: route.view,
+        item: route.view === 'sessions' && !isConversationItemId(route.item) ? null : (route.item ?? null),
+      }),
     );
   }, [workspace, project, route.view, route.item]);
   useEffect(() => {
-    if (workspace || !MANAGEMENT_VIEWS.has(route.view)) return;
-    localStorage.setItem(LAST_MANAGE, route.view);
+    if (workspace) return;
+    rememberManageView(route.view);
   }, [workspace, route.view]);
 
   if (!projects.data && projects.error)
@@ -766,7 +766,6 @@ export function App() {
     sessions: summary?.questions || null,
     records: null,
   };
-  const lastWorkspace = readWorkspaceTarget(project?.id);
   const manageView = readManageView();
   const navigation = (
     <nav
@@ -871,9 +870,9 @@ export function App() {
               <button
                 type="button"
                 className="nav-manage nav-back"
-                onClick={() =>
-                  go(lastWorkspace ?? { view: 'sessions', item: null })
-                }
+                onClick={() => {
+                  void returnToConversation(project?.id ?? null);
+                }}
               >
                 <Icon name="back" size={16} />
                 <span>{t('返回会话', 'Back to chats')}</span>

@@ -8,6 +8,7 @@ import {
   type ConversationTreeEntry,
 } from './lib-conversation-tree.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import { claimContextMenu, menuAnchor } from './ui-context-menu.tsx';
 import { Icon } from './ui-icons.tsx';
 import './styles-conversation-tree.css';
 
@@ -23,6 +24,7 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   isPriority,
   menuOpenId,
   onOpenMenu,
+  onRowMenu,
   onOpenInSplit,
   pinnedAt,
   children,
@@ -37,6 +39,8 @@ export function ConversationTree<T extends ConversationTreeEntry>({
   isPriority?: (entry: T) => boolean;
   menuOpenId?: string | null;
   onOpenMenu?: (entry: T, origin: HTMLButtonElement) => void;
+  /** The same menu for a right-click anywhere on the row; `origin` is the row itself. */
+  onRowMenu?: (entry: T, anchor: { x: number; y: number }, origin: HTMLElement) => void;
   onOpenInSplit?: (entry: T) => void;
   /** Pin time of a conversation; pinned groups lead the folder and skip the compact limit. */
   pinnedAt?: (entry: T) => string | null;
@@ -153,6 +157,11 @@ export function ConversationTree<T extends ConversationTreeEntry>({
       data-has-split={onOpenInSplit ? '1' : undefined}
       data-selected={selectedId === node.entry.id ? '1' : undefined}
       data-menu-open={menuOpenId === node.entry.id ? '1' : undefined}
+      onContextMenu={onRowMenu ? event => {
+        // The pin, the branch guide and the hover buttons belong to the row as much as its name.
+        const row = event.currentTarget.querySelector<HTMLElement>('[role="treeitem"]');
+        if (row && claimContextMenu(event)) onRowMenu(node.entry, menuAnchor(event, row), row);
+      } : undefined}
       style={depth ? { paddingInlineStart: depth * 14 } : undefined}>
       {depth ? <i aria-hidden="true" className="chat-tree-guide"
         data-continue={!last} data-branch="1" style={{ insetInlineStart: 14 }} /> : null}
@@ -178,8 +187,12 @@ export function ConversationTree<T extends ConversationTreeEntry>({
         <div className="chat-row-actions">
           {node.children.length ? <button type="button" className="chat-tree-toggle"
             aria-label={(collapsed.has(node.entry.id) ? tr('展开分支：', 'Expand branches: ') : tr('收起分支：', 'Collapse branches: ')) + (node.entry.value.title ?? '')}
+            title={collapsed.has(node.entry.id) ? tr('展开分支', 'Expand branches') : tr('收起分支', 'Collapse branches')}
             aria-expanded={!collapsed.has(node.entry.id)}
-            onClick={() => toggle(node.entry.id)}>
+            onClick={(event) => {
+              event.stopPropagation();
+              toggle(node.entry.id);
+            }}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d={collapsed.has(node.entry.id) ? 'm6 4 4 4-4 4' : 'm4 6 4 4 4-4'} /></svg>
           </button> : null}
           {onOpenInSplit ? <button type="button" className="chat-row-split-btn"

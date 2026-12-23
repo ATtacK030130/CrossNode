@@ -4,14 +4,17 @@ import { useSelectedConversationPreparation } from '../lib-conversation-preparat
 import { t as tr, useLocale as useChatLocale } from '../lib-i18n.ts';
 import { CHAT_SCROLL_BOTTOM_EPSILON, resolveChatScroll, resolveChatWheel } from '../lib-chat-scroll.ts';
 import { ContextContinuation } from '../ui-context-continuation.tsx';
-import { configurationRejectionTitle, contextContinuationState, conversationContextError, isEmptyPrelaunchConfigurationRejection, requiresNewContextForError } from '../lib-context-continuation.ts';
+import { configurationRejectionTitle, contextContinuationState, conversationContextError, isEmptyPrelaunchConfigurationRejection, isRecoveryFallbackError, isUnreadableContextError, requiresNewContextForError } from '../lib-context-continuation.ts';
 import { ConversationChangesCard } from '../ui-changes-card.tsx';
 import { UserQuestionEntries, useUserQuestions } from '../ui-user-questions.tsx';
 import { ExternalWriteApprovalEntries, useExternalWriteApprovals } from '../ui-external-approvals.tsx';
 import { NativeSubagentLayout } from '../ui-native-subagents.tsx';
 import {
   ConversationInterjections,
-  findLastEditableInterjection,
+  isEditPausedInterjection,
+  isInterjectionEditable,
+  isTakenBackInterjection,
+  QueueTrayFold,
   type QueuedActionOutcome,
   type QueuedEditInput,
 } from '../ui-conversation-interjections.tsx';
@@ -45,6 +48,7 @@ import {
   setSharedSessionStreamStatus,
 } from '../lib-live-stream.ts';
 import {
+  claudeRetryNotice,
   conversationActivity,
   englishPendingLabel,
   resolveEnglishSpinnerLabel,
@@ -94,14 +98,17 @@ import {
   conversationPlanLive,
   deriveSwarmIdleUnfinished,
   isCoordinatorCalmStandby,
+  isPendingSwarmDispatchTurn,
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
+  isSwarmWrapped,
   mergeCallSeatsIntoSwarmInput,
   resolveTurnSentMentions,
   shouldHideSwarmUserBubble,
   turnSwarmMeta,
 } from '../lib-swarm-core.ts';
 import { useApp } from '../view-shell.tsx';
+import { clearWorkspaceTargetIfMatch } from '../lib-workspace-navigation.ts';
 import { queueWaitLabel, queueWaitLabelEn } from '../lib-connections.ts';
 import { QueueBlockerNotice } from './QueueBlockerNotice.tsx';
 import {
@@ -117,13 +124,14 @@ import { AssistantActions, ChatComposer, ChatMessage, ConversationTitle, CopyAct
 import {
   composerQuoteDraftKey,
   normalizeQuoteText,
-  quoteInlinePreview,
   supportsQuoteAndSideQuestion,
   type SelectionQuoteCapture,
 } from '../lib-quote.ts';
 import { captureMessageSelection, TextSelectionQuotePopover } from '../ui-quote-composer.tsx';
-import { menuAnchor, selectionAt, shortcut, useContextMenuState, type ContextMenuItem } from '../ui-context-menu.tsx';
-import { copyText, ReplyActionsContext, useReplyActions, type ReplyActions } from '../ui-file-refs.tsx';
+import { browserMenuAvailable, menuAnchor, nativeMenuHint, selectionAt, shortcut, useContextMenuState } from '../ui-context-menu.tsx';
+import { copyConversationLinkItem, menuIcon, recordsItem, selectionMenu } from '../ui-menu-items.tsx';
+import { messageMenu } from '../ui-transcript-menu.tsx';
+import { ReplyActionsContext, useReplyActions, type ReplyActions } from '../ui-file-refs.tsx';
 import { recordRecentAgentChoice } from '../lib-recent-conversation-choices.ts';
 import { ConversationRewindDialog, type RewindMode } from '../ui-conversation-rewind.tsx';
 import { ModelMenu } from '../ui-composer-controls.tsx';
@@ -189,6 +197,7 @@ const DeepseekWhale = lazyOptional(async () => ({ default: (await import('../ui-
 const AntigravityCat = lazyOptional(async () => ({ default: (await import('../ui-antigravity-cat.tsx')).AntigravityCat }));
 const MinimaxWaveMascot = lazyOptional(async () => ({ default: (await import('../ui-minimax-wave.tsx')).MinimaxWaveMascot }));
 const GrokMascot = lazyOptional(async () => ({ default: (await import('../ui-grok-mascot.tsx')).GrokMascot }));
+const PiMascot = lazyOptional(async () => ({ default: (await import('../ui-pi-mascot.tsx')).PiMascot }));
 // Multi-agent call UI loads on demand so 1-on-1 chats open faster.
 const ConfigProfileEditor = lazyView(
   async () => ({ default: (await import('../form-profile.tsx')).ProfileEditor }),
@@ -280,15 +289,14 @@ function rememberConversationCache<T>(cache: Map<string, T>, key: string, value:
   if (cache.size > CONVERSATION_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
 }
 
-/** Avoid flashing loading chrome for fast local reads and project opens. */
-function DelayedMessagesLoading({ label, notice = false }: { label: string; notice?: boolean }) {
+/** Avoid flashing loading chrome for fast local reads. */
+function DelayedMessagesLoading({ label }: { label: string }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setShown(true), 150);
     return () => window.clearTimeout(timer);
   }, []);
   if (!shown) return null;
-  if (notice) return <Notice tone="wait" title={label} />;
   return (
     <div className="chat-log-loading" role="status" aria-live="polite">
       <span className="steps-spin" aria-hidden="true" />
@@ -322,6 +330,7 @@ export function ConversationDetail({
   paneActions,
   sharedCallHost = null,
   onNavigateConversation,
+  onLeaveDeleted,
   onWorkspaceResolved,
   onAttentionChange,
   onHeaderDragStart,
@@ -344,6 +353,7 @@ export function ConversationDetail({
   paneActions?: ReactNode;
   sharedCallHost?: HTMLElement | null;
   onNavigateConversation?: (conversationId: string) => void;
+  onLeaveDeleted?: () => void;
   onWorkspaceResolved?: (checkoutId: string | null) => void;
   onAttentionChange?: (needsAttention: boolean) => void;
   onHeaderDragStart?: (event: ReactDragEvent<HTMLElement>) => void;
@@ -507,13 +517,14 @@ export function ConversationDetail({
     if (rec.status === 'needs_attention' || (isSwarmOpen(rec) && attention)) {
       return { tone: 'attention', label: tr('需处理', 'Needs attention') };
     }
-    if (rec.status === 'paused') {
+    const wrapped = isSwarmWrapped(rec);
+    if (rec.status === 'paused' && !wrapped) {
       return { tone: 'paused', label: tr('已暂停', 'Paused') };
     }
     const ws = countWorkstreamProgress(rec.overview.workstreams);
     const progress = ws.total ? ` · ${ws.done}/${ws.total}` : '';
     const cancelled = ws.cancelled ? tr(`（${ws.cancelled} 取消）`, ` (${ws.cancelled} cancelled)`) : '';
-    if (rec.status === 'completed') {
+    if (rec.status === 'completed' || wrapped) {
       const completed = ws.done === ws.total;
       const label = completed ? tr('已完成', 'Completed') : tr('已结束', 'Ended');
       return { tone: completed ? 'done' : 'muted', label: label + progress + cancelled };
@@ -551,7 +562,7 @@ export function ConversationDetail({
   } | null>(() => {
     void chatLocale;
     const snap = swarmStatusSnapshot.data;
-    if (!snap || snap.swarm.id !== swarmHostId || !isSwarmOpen(snap.swarm)) return null;
+    if (!snap || snap.swarm.id !== swarmHostId || !isSwarmOpen(snap.swarm) || isSwarmWrapped(snap.swarm)) return null;
     const coordinator = snap.members.find(
       (m) => m.role === 'coordinator' && m.member_state !== 'killed' && m.member_state !== 'killing',
     );
@@ -784,6 +795,8 @@ export function ConversationDetail({
     seq?: number;
     targetTurnId?: string;
     knownTurnIds: string[];
+    /** This message creates the Swarm; `swarmId` stays empty until the Host answers. */
+    starts?: boolean;
   };
   const [pendingSwarmSends, setPendingSwarmSends] = useState<PendingSwarmSend[]>([]);
   const latestTurnIdsRef = useRef<string[]>([]);
@@ -793,6 +806,7 @@ export function ConversationDetail({
     text: string,
     attachmentCount: number,
     sentAttachments?: ChatAttachment[],
+    starts = false,
   ) => {
     const key = newId('swpending');
     const knownTurnIds = [...latestTurnIdsRef.current];
@@ -808,6 +822,7 @@ export function ConversationDetail({
         at: new Date().toISOString(),
         status: 'sending',
         knownTurnIds,
+        ...(starts ? { starts } : {}),
       },
     ]);
     stayAtBottom.current = true;
@@ -830,6 +845,16 @@ export function ConversationDetail({
     attachmentIds: string[] = [],
     busyKey = 'swarm-start',
   ) => {
+    const idempotencyKey = newId('swstart');
+    // Same text the Host records for this turn, so the bubble does not change when it is replaced.
+    const { key: pendingSwarmKey, knownTurnIds } = beginPendingSwarmSend(
+      conversationId,
+      '',
+      text ? '/swarm ' + text : '/swarm',
+      attachmentIds.length,
+      undefined,
+      true,
+    );
     const started = await swarmAction.run(busyKey, () =>
       mutate(
         'swarm.start',
@@ -842,13 +867,35 @@ export function ConversationDetail({
             : {}),
           permission_ceiling: ceiling,
           authorized_slots: slots,
-          idempotency_key: newId('swstart'),
+          idempotency_key: idempotencyKey,
         },
         tr('启动协作编队', 'Start swarm'),
         { project_id: project.id },
       ),
     );
-    if (!started) return false;
+    if (!started) {
+      clearPendingSwarmSend(pendingSwarmKey);
+      return false;
+    }
+    const classified = classifySwarmSnapshotDelivery({
+      swarmId: '',
+      idempotencyKey,
+      snapshot: started,
+      knownTurnIds: new Set(knownTurnIds),
+    });
+    setPendingSwarmSends((current) =>
+      current.map((item) =>
+        item.key === pendingSwarmKey
+          ? {
+              ...item,
+              swarmId: classified.swarm_id,
+              status: classified.status,
+              ...(classified.seq !== undefined ? { seq: classified.seq } : {}),
+              ...(classified.turn_id ? { targetTurnId: classified.turn_id } : {}),
+            }
+          : item,
+      ),
+    );
     conversationSwarm.reload();
     reloadForSwarm();
     openSwarmPanel?.();
@@ -1213,6 +1260,12 @@ export function ConversationDetail({
   const [contextRequest, setContextRequest] = useState(0);
   const [newContext, setNewContext] = useState(false);
   const [contextUnavailableCode, setContextUnavailableCode] = useState<string>();
+  const [recoveryBlockedCode, setRecoveryBlockedCode] = useState<string>();
+  useEffect(() => {
+    setNewContext(false);
+    setContextUnavailableCode(undefined);
+    setRecoveryBlockedCode(undefined);
+  }, [conversationId]);
   const [optimisticActive, setOptimisticActive] = useState<string | null>(null);
   // A sent message shows at once; the confirmed turn takes its place once loaded.
   const [pendingSend, setPendingSend] = useState<{
@@ -1413,25 +1466,10 @@ export function ConversationDetail({
       const known = new Set(item.knownTurnIds);
       const snapMatches = snap?.swarm.id === item.swarmId;
       const coordDeliveredSeq = snapMatches ? coord?.delivered_seq : undefined;
-      const trimmedText = item.text.trim();
-      const seqReady =
-        item.seq === undefined ||
-        coordDeliveredSeq === undefined ||
-        coordDeliveredSeq >= item.seq;
       const matchedDispatchTurn =
         item.status !== 'delivered_mid_turn' &&
-        seqReady &&
-        turns.some(
-          (turn) =>
-            !known.has(turn.id) &&
-            turn.swarm?.swarm_id === item.swarmId &&
-            turn.swarm.phase === 'dispatch' &&
-            ((item.seq !== undefined &&
-              coordDeliveredSeq !== undefined &&
-              coordDeliveredSeq >= item.seq) ||
-              (trimmedText.length > 0 &&
-                (turn.text.trim() === trimmedText ||
-                  (trimmedText.length >= 16 && turn.text.includes(trimmedText))))),
+        turns.some((turn) =>
+          isPendingSwarmDispatchTurn(turn, { ...item, knownTurnIds: known }, coordDeliveredSeq),
         );
       if (matchedDispatchTurn) {
         changed = true;
@@ -1909,7 +1947,11 @@ export function ConversationDetail({
         ...(livePreparation.sessionId === streamSessionId ? livePreparation.events : []),
       ]
         .filter(
-          (event) => event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event),
+          (event) =>
+            event.kind === 'session.preparation' ||
+            event.kind === 'session.activity' ||
+            codexTransportNotice(event) ||
+            claudeRetryNotice(event),
         )
         .map((event) => [event.sequence, event]),
     ).values(),
@@ -2010,7 +2052,12 @@ export function ConversationDetail({
       publishSharedSessionEvent(event.session_id, event);
       if (event.session_id === sentHere.current)
         observeSendTiming(event, event.sequence <= Math.max(openMetaRef.current?.lastSequence ?? 0, replayUntilSeqRef.current));
-      if (event.kind === 'session.preparation' || event.kind === 'session.activity' || codexTransportNotice(event))
+      if (
+        event.kind === 'session.preparation' ||
+        event.kind === 'session.activity' ||
+        codexTransportNotice(event) ||
+        claudeRetryNotice(event)
+      )
         queueLivePreparation(event);
       if (isStartupProgress(event)) return;
       const terminal =
@@ -2060,7 +2107,7 @@ export function ConversationDetail({
         }
       }
       if (
-        event.kind.startsWith('session.') ||
+        (event.kind.startsWith('session.') && event.kind !== 'session.runtime_stopped') ||
         (event.kind === 'native.event' &&
           (event.payload as { native?: { method?: string } })?.native?.method ===
             'crossnode/nativeControlState')
@@ -2172,6 +2219,7 @@ export function ConversationDetail({
     });
     setNewContext(false);
     setContextUnavailableCode(undefined);
+    setRecoveryBlockedCode(undefined);
   }, []);
   const actionError = action.error;
   const actionErrorRequestId = actionError?.requestId;
@@ -2259,12 +2307,14 @@ export function ConversationDetail({
       } catch (error) {
         if (receiptScopeRef.current !== scope) return;
         if (error instanceof ApiError && requiresNewContextForError(error.code)) setContextUnavailableCode(error.code);
+        if (error instanceof ApiError && isRecoveryFallbackError(error.code)) setRecoveryBlockedCode(error.code);
         throw error;
       }
     });
   };
   useEffect(() => {
     if (requiresNewContextForError(action.error?.code)) setContextUnavailableCode(action.error?.code);
+    if (isRecoveryFallbackError(action.error?.code)) setRecoveryBlockedCode(action.error?.code);
   }, [action.error]);
   useEffect(() => {
     const current = currentConversation;
@@ -2413,7 +2463,8 @@ export function ConversationDetail({
   const visibleInterjections = useMemo(() => {
     const turnIds = new Set(turnIdsKey.split('\n'));
     return interjectionRecords.filter(
-      item => !(item.delivery === 'next_turn' && item.delivered_session_id && turnIds.has(item.delivered_session_id)),
+      item => !isTakenBackInterjection(item) &&
+        !(item.delivery === 'next_turn' && item.delivered_session_id && turnIds.has(item.delivered_session_id)),
     );
   }, [turnIdsKey, interjectionRecords]);
   const { replyParts, queuedInterjections, settledTranscriptInterjections } = useMemo(() => {
@@ -2567,7 +2618,8 @@ export function ConversationDetail({
   const overviewDisabledExtIds = currentConversation?.settings.disabled_extension_ids;
   // A new conversation keeps the sidebar closed until the first message goes out.
   const overviewStarted = Boolean(currentConversation?.last_session_id || turns.length > 0 || pendingSend);
-  useEffect(() => {
+  // Before paint, so a sidebar that opens with the conversation is there from its first frame.
+  useLayoutEffect(() => {
     if (!registerOverviewHost) return;
     registerOverviewHost({
       project,
@@ -2705,12 +2757,7 @@ export function ConversationDetail({
     },
     [lockActiveTurnNav, resolveTurnNavElement],
   );
-  // Keep queued-edit hooks above early returns so hook order stays unconditional.
-  const [queuedEditRequest, setQueuedEditRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [composerSeedNonce, setComposerSeedNonce] = useState(0);
-  useEffect(() => {
-    setQueuedEditRequest(null);
-  }, [conversationId]);
   const currentQueueLabel = queueWaitLabel(
     latestTurn?.session?.scheduling,
     tr('等待资源', 'Waiting for resources'),
@@ -2726,12 +2773,17 @@ export function ConversationDetail({
     const timer = window.setTimeout(() => refreshActivity(n => n + 1), Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
+  useEffect(() => {
+    if (currentConversation?.deleted) {
+      clearWorkspaceTargetIfMatch(project.id, currentConversation.id);
+    }
+  }, [project.id, currentConversation?.id, currentConversation?.deleted]);
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
         <ErrorNote error={conversation.error} onRetry={conversation.reload} />
       ) : (
-        <StartupStage label={tr('正在读取会话', 'Loading conversation')} compact />
+        <StartupStage label={tr('正在读取会话', 'Loading conversation')} compact partial={isSplit} />
       ),
     );
   const c = currentConversation;
@@ -2741,7 +2793,23 @@ export function ConversationDetail({
     );
   if (c.deleted)
     return placeholder(
-      <Notice title={tr('会话已删除', 'Conversation deleted')}>
+      <Notice
+        title={tr('会话已删除', 'Conversation deleted')}
+        action={
+          <Button
+            small
+            variant="primary"
+            icon="back"
+            onClick={() => {
+              clearWorkspaceTargetIfMatch(project.id, c.id);
+              if (onLeaveDeleted) onLeaveDeleted();
+              else go({ project: project.id, view: 'sessions', item: null });
+            }}
+          >
+            {tr('返回最近的对话', 'Back to recent chat')}
+          </Button>
+        }
+      >
         {tr('项目文件和执行记录仍然保留。', 'Project files and execution records are kept.')}
       </Notice>,
     );
@@ -2875,7 +2943,7 @@ export function ConversationDetail({
       ? observedActivity.presence
       : (activityPresence[observedActivity.phase] ?? 'working');
   const latestError = conversationContextError(c.id, latestTurn);
-  const { needsNewContext, retryableConfiguration } = contextContinuationState({
+  const { needsNewContext, retryableConfiguration, recoveryFallback } = contextContinuationState({
     status: c.status,
     unavailable: !!contextUnavailableCode,
     unavailableErrorCode: contextUnavailableCode,
@@ -2883,7 +2951,11 @@ export function ConversationDetail({
     latestErrorCode: latestError,
     nativeForkPending: c.native_fork_pending,
     contextRecovery: c.context_recovery,
+    recoveryBlockedCode,
   });
+  // The usage-limit card already explains how its own cut continues.
+  const resumeNotice = !!c.context_recovery?.available && !needsNewContext && !recoveryFallback && !active &&
+    (!usageLimitDocked || c.context_recovery.reason === 'uncertain_input');
   const editBlockReason = active
     ? tr('请等待当前回复和收尾结束。', 'Wait for the current reply and cleanup to finish.')
     : c.status === 'unknown'
@@ -2982,13 +3054,66 @@ export function ConversationDetail({
       refresh();
     });
   };
-  const lastEditableQueued = findLastEditableInterjection(queuedInterjections);
-  const editLastQueued = () => {
-    if (!lastEditableQueued) return;
-    setQueuedEditRequest((current) => ({
-      id: lastEditableQueued.id,
-      nonce: (current?.nonce ?? 0) + 1,
-    }));
+  const returnableQueued = queuedInterjections.filter(
+    (item) => isInterjectionEditable(item) && !isEditPausedInterjection(item),
+  );
+  const waitingCount = returnableQueued.filter((item) => item.status === 'queued').length;
+  /** Both queue-wide actions are safe to repeat, so an unconfirmed result never locks the composer. */
+  const queueActionError = (caught: unknown) => {
+    const failure = toApiError(caught);
+    return new ApiError(
+      failure.code,
+      failure.code === 'INVALID_REQUEST'
+        ? tr('后台还是旧版本，重启 Crossnode 后才能使用这个快捷键。', 'The running service is older. Restart Crossnode to use this shortcut.')
+        : failure.message,
+      failure.requestId,
+      false,
+    );
+  };
+  const takeBackQueued = async () => {
+    let returned: Data<'conversations.interjections'> = [];
+    await interjectionAction.run('take_back', async () => {
+      try {
+        returned = await mutate(
+          'conversations.interjection.take_back',
+          { conversation_id: c.id },
+          tr('取回排队消息', 'Take back queued messages'),
+          { project_id: project.id },
+        );
+        returned.forEach(rememberInterjection);
+      } catch (caught) {
+        // The withdrawal may have happened even though its answer was lost; keep the text either way.
+        if (toApiError(caught).uncertain) returned = returnableQueued;
+        throw queueActionError(caught);
+      } finally {
+        refresh();
+      }
+    });
+    return returned;
+  };
+  const flushQueued = (interrupt: 'always' | 'if_unsteerable') =>
+    interjectionAction.run('flush', async () => {
+      try {
+        return await mutate(
+          'conversations.interjection.flush',
+          {
+            conversation_id: c.id,
+            interrupt,
+            ...(c.active_session_id ? { session_id: c.active_session_id } : {}),
+          },
+          tr('立即发出排队消息', 'Send queued messages now'),
+          { project_id: project.id },
+        );
+      } catch (caught) {
+        throw queueActionError(caught);
+      } finally {
+        refresh();
+      }
+    });
+  /** Escape, as in Claude Code: queued messages go out right after the interruption. The stop button pauses them instead. */
+  const interruptReply = () => {
+    if (waitingCount) void flushQueued('always');
+    else stopCurrentTurn();
   };
   const renderInterjections = (items: Data<'conversations.interjections'>, compact = false) => (
     <ConversationInterjections
@@ -3027,7 +3152,6 @@ export function ConversationDetail({
       onEdit={editInterjection}
       onSendNow={sendNowInterjection}
       onReturnToComposer={returnDraftToComposer}
-      editRequest={compact ? queuedEditRequest : null}
     />
   );
   const callList = calls.data?.calls ?? [];
@@ -3373,6 +3497,7 @@ export function ConversationDetail({
     if (sent.conversation.checkout_id !== 'primary') boundWorkspaces.reload();
     setNewContext(false);
     setContextUnavailableCode(undefined);
+    setRecoveryBlockedCode(undefined);
     stayAtBottom.current = true;
     const previous=messagesLast.current;
     if (!swarmDelivery && !conversationOverride && !named && !newContext &&
@@ -3518,41 +3643,21 @@ export function ConversationDetail({
    * menus of their own (files, links, images, code blocks, tool calls) handle theirs first.
    */
   const openLogMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.shiftKey) return;
     const log = messageLog.current;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    if (!log || !target || target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const target = event.target instanceof HTMLElement ? event.target
+      : event.target instanceof Element ? event.target.parentElement : null;
+    if (!log || !target) return;
     const anchor = menuAnchor(event, target);
-    const copy = (text: string, done: string) => () =>
-      void copyText(text).then(() => toast(done, 'ok'));
-    const quoteIcon = <Icon name="quote" size={16} />;
     const turnEl = target.closest<HTMLElement>('[data-turn-id]');
     const turn = turnEl ? visibleTurns.find((item) => item.id === turnEl.dataset.turnId) : undefined;
 
     const hit = selectionAt(anchor.x, anchor.y, log);
     if (hit) {
-      event.preventDefault();
-      const capture = captureMessageSelection(log)?.capture;
-      const quoteItems: ContextMenuItem[] = capture && quoteInteractive ? [
-        { id: 'quote', label: tr('引用到输入框', 'Quote in message'), icon: quoteIcon, shortcut: shortcut('Mod+L'),
-          onSelect: () => { window.getSelection()?.removeAllRanges(); handleQuoteSelection(capture); } },
-        ...(openSideQuestionPanel ? [{ id: 'side', label: tr('旁路提问', 'Side Question'),
-          icon: <Icon name="sideQuestion" size={16} />, shortcut: shortcut('Mod+E'),
-          onSelect: () => { window.getSelection()?.removeAllRanges(); handleSideQuestionSelection(capture); } }] : []),
-      ] : [];
-      logMenu.open(anchor, target, {
-        label: tr('选中文字', 'Selected text'),
-        header: {
-          title: tr('选中文字', 'Selected text'),
-          meta: tr('{0} 字', '{0} characters', { 0: [...hit.text.trim()].length }),
-          preview: '“' + quoteInlinePreview(hit.text, 40) + '”',
-        },
-        groups: [
-          [{ id: 'copy', label: tr('复制', 'Copy'), icon: <Icon name="copy" size={16} />, shortcut: shortcut('Mod+C'),
-            onSelect: copy(hit.text, tr('已复制', 'Copied')) }],
-          quoteItems,
-        ],
-      });
+      const capture = quoteInteractive ? captureMessageSelection(log)?.capture : undefined;
+      logMenu.show(event, selectionMenu(hit.text, {
+        onQuote: capture ? () => handleQuoteSelection(capture) : undefined,
+        onSideQuestion: capture && openSideQuestionPanel ? () => handleSideQuestionSelection(capture) : undefined,
+      }), { overSelection: true, origin: target });
       return;
     }
 
@@ -3561,46 +3666,35 @@ export function ConversationDetail({
     const userEl = bubble?.closest<HTMLElement>('.msg-user') ?? null;
     if (bubble && userEl && !(turn && userEl.parentElement === turnEl)) {
       // A message sent mid-reply (or one still sending): its own text, no turn actions.
-      event.preventDefault();
       const text = bubble.innerText.trim();
-      logMenu.open(anchor, target, {
-        label: tr('你的消息', 'Your message'),
-        header: { title: tr('你的消息', 'Your message'), preview: quoteInlinePreview(text, 40) || undefined },
-        groups: [[
-          { id: 'copy', label: tr('复制', 'Copy'), icon: <Icon name="copy" size={16} />, disabled: !text,
-            onSelect: copy(text, tr('已复制', 'Copied')) },
-          ...(quoteInteractive && text ? [{ id: 'quote', label: tr('引用到输入框', 'Quote in message'), icon: quoteIcon,
-            onSelect: () => handleQuoteSelection({ text, ...(turn ? { turnId: turn.id } : {}), role: 'user' as const }) }] : []),
-        ]],
-      }, userEl);
+      logMenu.show(event, messageMenu({
+        title: tr('你的消息', 'Your message'),
+        text,
+        onQuote: quoteInteractive
+          ? () => handleQuoteSelection({ text, ...(turn ? { turnId: turn.id } : {}), role: 'user' })
+          : undefined,
+      }), { highlight: userEl, origin: target });
       return;
     }
     if (turn && userEl) {
-      event.preventDefault();
       const text = userTextOf(turn);
       const editReason = editBlockReason ??
         (turn.status === 'unknown' ? tr('请先核对这次执行结果。', 'Reconcile this execution first.') : undefined);
       const editDisabled = !!editBlockReason || turnSettling(turn);
-      logMenu.open(anchor, target, {
-        label: tr('你的消息', 'Your message'),
-        header: { title: tr('你的消息', 'Your message'), meta: clock(turn.created_at), preview: quoteInlinePreview(text, 40) },
-        groups: [
-          [
-            { id: 'copy', label: tr('复制', 'Copy'), icon: <Icon name="copy" size={16} />,
-              onSelect: copy(text, tr('已复制', 'Copied')) },
-            ...(quoteInteractive && text.trim() ? [{ id: 'quote', label: tr('引用到输入框', 'Quote in message'), icon: quoteIcon,
-              onSelect: () => handleQuoteSelection({ text, turnId: turn.id, role: 'user' }) }] : []),
-          ],
-          turn.goal ? [] : [
-            { id: 'edit', label: tr('编辑并重发', 'Edit and resend'), icon: <Icon name="rename" size={16} />,
-              disabled: editDisabled, title: editDisabled ? editReason : undefined, onSelect: () => startEdit(turn) },
-            { id: 'rewind', label: tr('回退到这里…', 'Rewind to here…'), icon: <Icon name="rewind" size={16} />,
-              danger: true, disabled: editDisabled, title: editDisabled ? editReason : undefined,
-              description: tr('这条消息及之后的内容将移出对话', 'Takes this message and what follows out of the conversation'),
-              onSelect: () => setRewinding(turn) },
-          ],
+      logMenu.show(event, messageMenu({
+        title: tr('你的消息', 'Your message'),
+        meta: clock(turn.created_at),
+        text,
+        onQuote: quoteInteractive ? () => handleQuoteSelection({ text, turnId: turn.id, role: 'user' }) : undefined,
+        extra: turn.goal ? [] : [
+          [{ id: 'edit', label: tr('编辑并重发', 'Edit and resend'), icon: menuIcon('rename'),
+            disabled: editDisabled, title: editDisabled ? editReason : undefined, onSelect: () => startEdit(turn) }],
+          [{ id: 'rewind', label: tr('回退到这里…', 'Rewind to here…'), icon: menuIcon('rewind'),
+            danger: true, disabled: editDisabled, title: editDisabled ? editReason : undefined,
+            description: tr('这条消息及之后的内容将移出对话', 'Takes this message and what follows out of the conversation'),
+            onSelect: () => setRewinding(turn) }],
         ],
-      }, userEl);
+      }), { highlight: userEl, origin: target });
       return;
     }
 
@@ -3609,7 +3703,6 @@ export function ConversationDetail({
       ? null
       : (target.closest<HTMLElement>('.turn-timeline') ?? target.closest<HTMLElement>('.msg-agent'));
     if (turn && agentEl) {
-      event.preventDefault();
       const running = ACTIVE.has(turn.status);
       const text = turn.goal
         ? goalReplyText(turn.assistant_text, turn.goal.report_tag, running)
@@ -3619,56 +3712,52 @@ export function ConversationDetail({
         : undefined;
       const branchDisabled = branchDisabledFor(turn);
       const session = turn.session;
-      logMenu.open(anchor, target, {
-        label: tr('{0} 的回复', 'Reply from {0}', { 0: agentName }),
-        header: { title: tr('{0} 的回复', 'Reply from {0}', { 0: agentName }), meta: clock(turn.created_at) },
-        groups: [
-          [
-            { id: 'copy', label: tr('复制回复', 'Copy reply'), icon: <Icon name="copy" size={16} />,
-              disabled: !text, onSelect: copy(text, tr('已复制回复', 'Reply copied')) },
-            ...(quoteInteractive && text && !running ? [{ id: 'quote', label: tr('引用到输入框', 'Quote in message'), icon: quoteIcon,
-              onSelect: () => handleQuoteSelection({ text, turnId: turn.id, role: 'assistant' }) }] : []),
-          ],
-          [
-            { id: 'branch', label: branchingTurnId === turn.id ? tr('正在创建分支…', 'Creating branch…') : tr('从这里分支', 'Branch from here'), icon: <Icon name="branch" size={16} />,
-              disabled: branchDisabled, title: branchDisabled ? branchHintFor(turn) : undefined,
-              description: branchDisabled ? undefined : tr('新建会话，当前会话保持不变', 'Starts a new conversation; this one stays'),
-              onSelect: () => void branchFrom(turn) },
-            ...(feedback ? [{ id: 'feedback', label: tr('这轮不错', 'Good reply'), icon: <Icon name="thumbUp" size={16} />,
-              checked: feedback.rated, disabled: feedback.busy, onSelect: feedback.onToggle }] : []),
-            ...(session ? [{ id: 'records', label: tr('执行记录', 'Execution records'), icon: <Icon name="records" size={16} />,
-              onSelect: () => { window.location.hash = href({ project: project.id, view: 'sessions', item: session.id }); } }] : []),
-          ],
-        ],
-      }, agentEl);
+      logMenu.show(event, messageMenu({
+        title: tr('{0} 的回复', 'Reply from {0}', { 0: agentName }),
+        meta: clock(turn.created_at),
+        text,
+        copyLabel: tr('复制回复', 'Copy reply'),
+        copied: tr('已复制回复', 'Reply copied'),
+        onQuote: quoteInteractive && !running
+          ? () => handleQuoteSelection({ text, turnId: turn.id, role: 'assistant' })
+          : undefined,
+        extra: [[
+          { id: 'branch', label: branchingTurnId === turn.id ? tr('正在创建分支…', 'Creating branch…') : tr('从这里分支', 'Branch from here'), icon: menuIcon('branch'),
+            disabled: branchDisabled, title: branchDisabled ? branchHintFor(turn) : undefined,
+            description: branchDisabled ? undefined : tr('新建会话，当前会话保持不变', 'Starts a new conversation; this one stays'),
+            onSelect: () => void branchFrom(turn) },
+          ...(feedback ? [{ id: 'feedback', label: tr('这轮不错', 'Good reply'), icon: menuIcon('thumbUp'),
+            checked: feedback.rated, disabled: feedback.busy, onSelect: feedback.onToggle }] : []),
+          ...(session ? [recordsItem(() => { window.location.hash = href({ project: project.id, view: 'sessions', item: session.id }); })] : []),
+        ]],
+      }), { highlight: agentEl, origin: target });
       return;
     }
 
     // Only the log's own empty space (including a message row beside its bubble); notices,
-    // cards and forms keep the browser's menu.
+    // cards and forms have no menu.
     if (target !== log && !target.matches('.chat-column, .stack, .chat-turn') && !target.closest('.msg-user')) return;
-    event.preventDefault();
     const link = new URL(href({ project: project.id, view: 'sessions', item: c.id }), location.origin + '/').href;
-    logMenu.open(anchor, log, {
+    logMenu.show(event, {
       label: tr('会话', 'Conversation'),
       header: { title: tr('会话', 'Conversation'), meta: agentName, preview: c.title || undefined },
       groups: [
-        onNew ? [{ id: 'new', label: tr('新建会话', 'New conversation'), icon: <Icon name="plus" size={16} />, onSelect: onNew }] : [],
+        onNew ? [{ id: 'new', label: tr('新建会话', 'New conversation'), icon: menuIcon('plus'), onSelect: onNew }] : [],
         [
-          { id: 'latest', label: tr('跳到最新', 'Jump to latest'), icon: <Icon name="arrowDown" size={16} />, onSelect: jumpToBottom },
-          { id: 'top', label: tr('回到顶部', 'Back to top'), icon: <Icon name="arrowUp" size={16} />,
+          { id: 'latest', label: tr('跳到最新', 'Jump to latest'), icon: menuIcon('arrowDown'), onSelect: jumpToBottom },
+          { id: 'top', label: tr('回到顶部', 'Back to top'), icon: menuIcon('arrowUp'),
             onSelect: () => {
               stayAtBottom.current = false;
               messageLog.current?.scrollTo({ top: 0, behavior: 'smooth' });
             } },
         ],
-        [{ id: 'copy-link', label: tr('复制会话链接', 'Copy conversation link'), icon: <Icon name="link" size={16} />,
-          onSelect: copy(link, tr('会话链接已复制', 'Conversation link copied')) }],
-        [{ id: 'reload', label: tr('重新加载', 'Reload'), icon: <Icon name="refresh" size={16} />,
-          shortcut: shortcut('Mod+R'), onSelect: () => window.location.reload() }],
+        [copyConversationLinkItem(link)],
+        [{ id: 'reload', label: tr('重新加载', 'Reload'), icon: menuIcon('refresh'),
+          // Release builds take the browser's reload shortcut away along with its menu.
+          shortcut: browserMenuAvailable() ? shortcut('Mod+R') : undefined, onSelect: () => window.location.reload() }],
       ],
-      footer: tr('Shift + 右键：浏览器菜单', 'Shift + right-click: browser menu'),
-    });
+      footer: nativeMenuHint(),
+    }, { origin: log });
   };
   // A report may arrive while the dispatch plan is still running. Never
   // revive a historical plan from an unrelated turn or another Swarm.
@@ -3777,6 +3866,7 @@ export function ConversationDetail({
     setOptimisticActive(chat.active_session_id);
     setNewContext(false);
     setContextUnavailableCode(undefined);
+    setRecoveryBlockedCode(undefined);
     rebuildRequest.current?.abort();
     rebuildRequest.current = null;
     restoreScroll.current = null;
@@ -4490,14 +4580,14 @@ export function ConversationDetail({
                       execution={turn.session ? {
                         provider: turn.session.provider ?? c.agent_profile?.provider ?? '',
                         sessionId: turn.session.id,
-                        live: running && index === turns.length - 1,
+                        live: running && turn.id === turns[turns.length - 1]?.id,
                         interrupted:
                           !running &&
                           (turn.status === 'failed' ||
                             turn.status === 'cancelled' ||
                             turn.status === 'unknown' ||
                             !!turn.error),
-                        startedAt: turn.timing?.started_at ?? turn.created_at,
+                        startedAt: turn.timing?.accepted_at ?? turn.timing?.started_at ?? turn.created_at,
                         activity: { phase: activity.phase, label: spinnerActivityLabel, stage: activity.stage, transport: activity.transport },
                         dockPlan: !!turn.session && turn.session.id === dockedPlanSessionId,
                         initialPlan: turn.assistant_output?.plan ?? null,
@@ -4643,7 +4733,9 @@ export function ConversationDetail({
                       : 'muted';
               const deliveryLabel =
                 item.status === 'sending'
-                  ? tr('正在发送给协作编队…', 'Sending to Swarm…')
+                  ? item.starts
+                    ? tr('正在启动协作编队…', 'Starting Swarm…')
+                    : tr('正在发送给协作编队…', 'Sending to Swarm…')
                   : item.status === 'dispatched'
                     ? tr('已派发给协作编队协调者', 'Dispatched to Swarm coordinator')
                     : item.status === 'delivered_mid_turn'
@@ -4808,14 +4900,18 @@ export function ConversationDetail({
               )}
             </Notice>
           ) : null}
-          {queuedInterjections.length > 0 ? (
-            <div
-              className="chat-queue"
-              aria-label={tr('排队中的补充消息', 'Queued follow-up messages')}
-            >
-              {renderInterjections(queuedInterjections, true)}
-            </div>
-          ) : null}
+          <div className="chat-queue-group">
+          <QueueTrayFold key={'queue:' + c.id}>
+            {queuedInterjections.length > 0 ? (
+              <div
+                className="chat-queue"
+                aria-label={tr('排队中的补充消息', 'Queued follow-up messages')}
+              >
+                {renderInterjections(queuedInterjections, true)}
+              </div>
+            ) : null}
+          </QueueTrayFold>
+          <div className="stack chat-queue-rest">
           <ConversationControls
             key={`controls:${c.id}`}
             conversation={c}
@@ -4932,9 +5028,17 @@ export function ConversationDetail({
             }}
           >
             {(controls) => {
-              const sendError = action.error?.requestId === unconfirmedSend?.requestId ? null : action.error;
-              const checkError = sendCheck.error?.uncertain && sendCheck.error.requestId === unconfirmedSend?.requestId
-                ? null : sendCheck.error;
+              const sendError =
+                unconfirmedSend && action.error?.requestId && action.error.requestId === unconfirmedSend.requestId
+                  ? null
+                  : action.error;
+              const checkError =
+                unconfirmedSend &&
+                sendCheck.error?.uncertain &&
+                sendCheck.error.requestId &&
+                sendCheck.error.requestId === unconfirmedSend.requestId
+                  ? null
+                  : sendCheck.error;
               const hasBanners = Boolean(
                 sendError ||
                   checkError ||
@@ -4950,12 +5054,8 @@ export function ConversationDetail({
                   ) ||
                   permissionIntents.length ||
                   unavailable ||
-                  ((c.context_recovery?.reason === 'uncertain_input' ||
-                    // The usage-limit card already explains how this cut continues.
-                    (c.context_recovery?.available && !usageLimitDocked)) &&
-                    !needsNewContext &&
-                    !active) ||
-                  ((needsNewContext || retryableConfiguration) && !active) ||
+                  resumeNotice ||
+                  ((needsNewContext || retryableConfiguration || recoveryFallback) && !active) ||
                   unconfirmedSend || sendCheck.busy,
               );
               const composerBanners = hasBanners ? (
@@ -5149,38 +5249,41 @@ export function ConversationDetail({
                   {unavailable ? (
                     <Notice tone="wait" title={tr('Agent 档案不可用', 'Agent profile unavailable')} />
                   ) : null}
-                  {c.context_recovery?.reason === 'uncertain_input' && !needsNewContext && !active ? (
-                    <Notice
-                      tone="unknown"
-                      title={tr(
-                        '插话投递结果需要核对，原上下文仍保留',
-                        'Input delivery needs review; the original context is preserved',
-                      )}
+                  {resumeNotice ? (
+                    <ContextContinuation
+                      selected={newContext}
+                      resultUnknown
+                      onChange={setNewContext}
+                      title={c.context_recovery?.reason === 'uncertain_input'
+                        ? tr('有补充消息未确认送达，原上下文仍保留', 'A follow-up message is unconfirmed; the original context is preserved')
+                        : tr('上一轮已中断，原上下文仍保留', 'The last turn was interrupted; its context is preserved')}
                     >
-                      {tr(
-                        '请先核对投递未确认的消息，避免重复发送。无需因为本次中断切换为新上下文。',
-                        'Review the unconfirmed input before sending it again. This interruption does not require a new context.',
-                      )}
-                    </Notice>
-                  ) : c.context_recovery?.available && !needsNewContext && !active && !usageLimitDocked ? (
-                    <Notice
-                      tone="unknown"
-                      title={tr(
-                        '上一轮已中断，原上下文仍保留',
-                        'The last turn was interrupted; its context is preserved',
-                      )}
-                    >
-                      {tr(
-                        '直接发送下一条消息即可恢复续聊。不会自动重发上一条消息或重做已执行的操作。',
-                        'Send your next message to resume. The previous message and completed actions will not be replayed.',
-                      )}
-                    </Notice>
+                      {c.context_recovery?.reason === 'uncertain_input'
+                        ? tr(
+                            '可以直接继续。未确认的消息不会自动重发，如果 Agent 没有收到，再发一次即可。',
+                            'You can continue now. The unconfirmed message is not resent automatically; send it again if the Agent did not get it.',
+                          )
+                        : c.context_recovery?.reason
+                          ? tr(
+                              '可以直接继续。上一条消息可能没有送达，部分操作也可能没有完成，都不会自动重发或重做。',
+                              'You can continue now. The last message may not have arrived and some actions may be unfinished; nothing is replayed automatically.',
+                            )
+                          : tr(
+                              '发送时会先核对上次运行已结束，再续接原上下文。不会自动重发上一条消息或重做已执行的操作。',
+                              'Sending verifies the previous run has ended before resuming this context. The previous message and completed actions will not be replayed.',
+                            )}
+                    </ContextContinuation>
                   ) : null}
-                  {(needsNewContext || retryableConfiguration) && !active ? (
+                  {(needsNewContext || retryableConfiguration || recoveryFallback) && !active ? (
                     <ContextContinuation
                       selected={newContext}
                       resultUnknown={c.status === 'unknown'}
                       retryableConfiguration={retryableConfiguration}
+                      recoveryFallback={!!recoveryFallback}
+                      title={recoveryFallback && isUnreadableContextError(latestError)
+                        ? tr('原会话仍在，可切回原来的账号或服务商后重试，或改用新上下文',
+                            'The session is still there. Switch back to the original account or provider and retry, or start a new context.')
+                        : undefined}
                       onChange={setNewContext}
                     />
                   ) : null}
@@ -5291,8 +5394,9 @@ export function ConversationDetail({
                       </div>
                     ) : null
                   }
+                  awaitingOpen={!project.open}
                   externalSendBlocked={
-                    !project.open || worktreeRemoved || settingsSaving || !!unresolved || !!sendCheck.busy ||
+                    worktreeRemoved || settingsSaving || !!unresolved || !!sendCheck.busy ||
                     !!callAction.busy || callSeats.some((seat) => seat.attachmentsPending)
                   }
                   targets={
@@ -5336,9 +5440,6 @@ export function ConversationDetail({
                   slashCommands={controls.slashCommands}
                   topBanner={
                     <>
-                      {!project.open && (
-                        <DelayedMessagesLoading notice label={tr('正在打开项目，可先写草稿', 'Opening project. You can draft a message.')} />
-                      )}
                       {c.agent_profile?.provider === 'antigravity' &&
                       !c.deleted &&
                       !c.archived ? (
@@ -5402,8 +5503,21 @@ export function ConversationDetail({
                                 ? <MinimaxWaveMascot />
                                 : c.agent_profile?.provider === 'grok'
                                   ? <GrokMascot />
-                                  : null
+                                  : c.agent_profile?.provider === 'pi'
+                                    ? <PiMascot />
+                                    : null
                   }
+                corner={canToggleWorktree ? (
+                  <WorktreeComposerToggle
+                    projectId={project.id}
+                    checked={wantWorktree}
+                    disabled={unavailable || action.busy === 'send'}
+                    unavailableReason={wtAvailability.reason}
+                    options={worktreeOptions}
+                    onChangeOptions={setWorktreeOptions}
+                    onToggle={() => setPickedWantWorktree((prev) => !(prev ?? wantWorktree))}
+                  />
+                ) : null}
                 attachmentLimits={attachmentLimitsForProvider(
                   c.agent_profile?.provider,
                   (
@@ -5453,8 +5567,11 @@ export function ConversationDetail({
                 active={active}
                 canStop={active || swarmWorking}
                 allowWhileActive
-                activeSendBehavior="queue"
-                onEditLastQueued={!editing && lastEditableQueued ? editLastQueued : undefined}
+                activeSendBehavior="auto"
+                waitingCount={waitingCount}
+                onTakeBackQueued={!editing && returnableQueued.length ? takeBackQueued : undefined}
+                onSendAll={!editing && (active || waitingCount) ? () => flushQueued('if_unsteerable') : undefined}
+                onInterrupt={!editing && active ? interruptReply : undefined}
                 stopping={action.busy === 'cancel'}
                 onStop={stopCurrentTurn}
                 onSend={async (text, attachmentIds, mentions, sentAttachments, deliveryMode, submittedAt) => {
@@ -5645,21 +5762,6 @@ export function ConversationDetail({
                       running={active}
                       onChange={(nativePermission) => saveQuick('permission', { nativePermission })}
                     />
-                    <WorktreeComposerToggle
-                      projectId={project.id}
-                      boundCheckoutId={boundCheckoutId}
-                      workspace={boundWorkspace}
-                      removed={worktreeRemoved}
-                      changeCount={boundWorktreeChanges.data?.files.length}
-                      canToggle={canToggleWorktree}
-                      checked={wantWorktree}
-                      disabled={unavailable || action.busy === 'send'}
-                      unavailableReason={wtAvailability.reason}
-                      options={worktreeOptions}
-                      onChangeOptions={setWorktreeOptions}
-                      onToggle={() => setPickedWantWorktree((prev) => !(prev ?? wantWorktree))}
-                      onOpenDialog={() => setWorktreeDialogOpen(true)}
-                    />
                     {controls.modeIndicator}
                   </>
                 }
@@ -5709,6 +5811,8 @@ export function ConversationDetail({
             );
             }}
           </ConversationControls>
+          </div>
+          </div>
         </div>
       </div>
       {rewinding && (
@@ -5760,8 +5864,8 @@ export function ConversationDetail({
           }}
           title={tr('协作编队可以修改文件吗？', 'May the swarm change files?')}
           description={tr(
-            '允许后，成员在各自独立的工作树里修改，验证通过后才合入主工作区；主工作区有新变化时会先等你确认。',
-            'If allowed, members edit in their own worktrees and changes land only after verification; you confirm if the primary checkout moved.',
+            '允许后，成员默认直接在主工作区里修改。并行修改可能互相影响时，主控会给成员单独建工作树：从你当前的内容（包括未提交的改动）开始，完成后再合入主工作区。',
+            'If allowed, members edit the primary workspace directly by default. When parallel edits could collide, the coordinator gives a member its own worktree: it starts from your current content, including uncommitted edits, and is landed into the primary workspace when done.',
           )}
           footer={
             <>

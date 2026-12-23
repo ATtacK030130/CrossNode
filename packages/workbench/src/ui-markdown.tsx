@@ -10,10 +10,10 @@ import {
   type Inline,
 } from "./lib-markdown.ts";
 import { Icon } from "./ui-icons.tsx";
-import { bareFileRefFromCode, fileRefFromCode, fileRefFromHref, truncatePreviewText } from "./lib-file-refs.ts";
+import { bareFileRefFromCode, fileRefFromCode, fileRefFromHref, splitProseFileNames, truncatePreviewText } from "./lib-file-refs.ts";
 import { BareFileChip, copyText, FileChip, ReplyLink, useReplyActions } from "./ui-file-refs.tsx";
-import { menuAnchor, selectionAt, useContextMenuState } from "./ui-context-menu.tsx";
-import { toast } from "./lib-store.ts";
+import { useContextMenuState } from "./ui-context-menu.tsx";
+import { copyItem, menuIcon, quoteItem } from "./ui-menu-items.tsx";
 import { ReplyImage } from "./ui-reply-image.tsx";
 import { MathBlock, MathInline } from "./ui-math.tsx";
 
@@ -242,11 +242,27 @@ function renderBlock(
   }
 }
 
-function renderInline(nodes: Inline[]): ReactNode {
+/** Reply text whose file names become chips once the project is known to contain them. */
+function renderProse(text: string, ascii = false): ReactNode {
+  return splitProseFileNames(text, ascii).map((part, index) =>
+    typeof part === "string" ? (
+      <Fragment key={index}>{part}</Fragment>
+    ) : (
+      <BareFileChip
+        key={index}
+        bare={part.bare}
+        fallback={ascii ? part.text : renderProse(part.text, true)}
+      />
+    ),
+  );
+}
+
+/** `linked`: inside a link or file chip, where a nested file chip would be a second control. */
+function renderInline(nodes: Inline[], linked = false): ReactNode {
   return nodes.map((node, index) => {
     switch (node.t) {
       case "text":
-        return <Fragment key={index}>{node.v}</Fragment>;
+        return <Fragment key={index}>{linked ? node.v : renderProse(node.v)}</Fragment>;
       case "br":
         return <br key={index} />;
       case "code": {
@@ -263,28 +279,28 @@ function renderInline(nodes: Inline[]): ReactNode {
       case "math":
         return <MathInline key={index} tex={node.v} display={node.display} />;
       case "strong":
-        return <strong key={index}>{renderInline(node.c)}</strong>;
+        return <strong key={index}>{renderInline(node.c, linked)}</strong>;
       case "em":
-        return <em key={index}>{renderInline(node.c)}</em>;
+        return <em key={index}>{renderInline(node.c, linked)}</em>;
       case "del":
-        return <del key={index}>{renderInline(node.c)}</del>;
+        return <del key={index}>{renderInline(node.c, linked)}</del>;
       case "link": {
         const href = safeHref(node.href);
         if (href)
           return (
             <ReplyLink key={index} href={href}>
-              {renderInline(node.c)}
+              {renderInline(node.c, true)}
             </ReplyLink>
           );
         const plain = (
           <span key={index} title={node.href}>
-            {renderInline(node.c)}
+            {renderInline(node.c, true)}
           </span>
         );
         const ref = fileRefFromHref(node.href);
         return ref ? (
           <FileChip key={index} fileRef={ref} fallback={plain}>
-            {renderInline(node.c)}
+            {renderInline(node.c, true)}
           </FileChip>
         ) : (
           plain
@@ -383,27 +399,22 @@ export const CodeBlock = memo(function CodeBlock({
   const quote = useReplyActions()?.quote;
   const menu = useContextMenuState();
   const openMenu = (event: ReactMouseEvent<HTMLElement>) => {
-    // Selected text inside the block, and the browser's own menu (Shift), are not ours.
-    if (event.defaultPrevented || event.shiftKey || selectionAt(event.clientX, event.clientY)) return;
-    event.preventDefault();
     const total = isLive ? countLines(code) : lines;
     const fenced = "```" + (lang || "") + "\n" + code.replace(/\n$/, "") + "\n```";
-    menu.open(menuAnchor(event), event.currentTarget, {
+    menu.show(event, {
       label: t("代码块", "Code block"),
       header: { title: t("代码块", "Code block"), meta: (lang || t("代码", "Code")) + " · " + total + t(" 行", total === 1 ? " line" : " lines") },
       groups: [
         [
-          { id: "copy", label: t("复制代码", "Copy code"), icon: <Icon name="copy" size={16} />,
-            onSelect: () => void copyText(code).then(() => toast(t("已复制代码", "Code copied"), "ok")) },
-          { id: "copy-md", label: t("复制为 Markdown 代码块", "Copy as Markdown code block"), icon: <Icon name="code" size={16} />,
-            onSelect: () => void copyText(fenced).then(() => toast(t("已复制 Markdown 代码块", "Markdown code block copied"), "ok")) },
-          ...(quote && !isLive ? [{ id: "quote", label: t("引用到输入框", "Quote in message"), icon: <Icon name="quote" size={16} />,
-            onSelect: () => quote(fenced) }] : []),
+          ...(quote && !isLive ? [quoteItem(() => quote(fenced))] : []),
+          copyItem(code, { label: t("复制代码", "Copy code"), done: t("已复制代码", "Code copied") }),
+          copyItem(fenced, { id: "copy-md", icon: "code", label: t("复制为 Markdown 代码块", "Copy as Markdown code block"),
+            done: t("已复制 Markdown 代码块", "Markdown code block copied") }),
         ],
         collapsible ? [{ id: "expand", label: expanded ? t("收起", "Collapse") : t("展开全部 ", "Show all ") + lines + t(" 行", " lines"),
-          icon: <Icon name="expand" size={16} />, onSelect: () => setExpanded((value) => !value) }] : [],
+          icon: menuIcon("expand"), onSelect: () => setExpanded((value) => !value) }] : [],
       ],
-    }, event.currentTarget);
+    }, { highlight: event.currentTarget });
   };
   return (
     <figure {...wrap.props} className="md-pre" data-lang={languageOf(lang) ?? undefined} onContextMenu={openMenu}>

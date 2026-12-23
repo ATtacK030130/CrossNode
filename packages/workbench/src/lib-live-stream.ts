@@ -256,6 +256,8 @@ const startupPhases = new Set([
   'configuring_permissions','reusing_runtime','waiting_model',
 ]);
 
+const piStatusReceipts = new Set(['message_usage', 'retry_scheduled', 'compaction_started', 'compaction_finished']);
+
 export function isStartupProgress(event: SessionEvent) {
   if (event.kind === 'session.preparation') return true;
   if (event.kind !== 'session.activity') return false;
@@ -275,6 +277,10 @@ export function extractLiveTextDelta(
   if (isStartupProgress(event) || event.kind === 'runtime.reused' || codexTransportNotice(event) ||
       (event.kind === 'native.event' && (native?.method === 'crossnode/runtimeProgress' ||
         native?.method === 'crossnode/runtimeDecision'))) return { kind: 'ignore' };
+
+  // Pi: usage, retry and compaction receipts feed the status line only.
+  if (native?.method === 'crossnode/pi' && piStatusReceipts.has(String(asRecord(native.params)?.event)))
+    return { kind: 'ignore' };
 
   // Antigravity: session/update chunks, tool updates, and thoughts.
   if (native?.method === 'session/update') {

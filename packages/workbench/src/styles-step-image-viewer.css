@@ -6,11 +6,12 @@
 .step-image-viewer-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .step-image-viewer-header strong { font-size: 13px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .step-image-viewer-header span { font-size: 11px; color: #aaa7a1; }
-.step-image-viewer button,
+/* The viewer's context menu lives inside the dialog and keeps its own look. */
+.step-image-viewer button:where(:not(.context-menu-item)),
 .step-image-viewer-action { display: inline-flex; justify-content: center; align-items: center; min-width: 34px; height: 34px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font: 12px var(--sans); text-decoration: none; box-sizing: border-box; }
-.step-image-viewer button:disabled { opacity: .32; cursor: default; }
-.step-image-viewer button:focus-visible, .step-image-viewer-action:focus-visible, .step-image-viewer-viewport:focus-visible { outline: 2px solid #e0997b; outline-offset: -2px; }
-.step-image-viewer button:active:not(:disabled), .step-image-viewer-action:active { transform: scale(.97); }
+.step-image-viewer button:where(:not(.context-menu-item)):disabled { opacity: .32; cursor: default; }
+.step-image-viewer button:where(:not(.context-menu-item)):focus-visible, .step-image-viewer-action:focus-visible, .step-image-viewer-viewport:focus-visible { outline: 2px solid #e0997b; outline-offset: -2px; }
+.step-image-viewer button:where(:not(.context-menu-item)):active:not(:disabled), .step-image-viewer-action:active { transform: scale(.97); }
 .step-image-viewer-viewport { position: relative; flex: 1; min-height: 0; width: 100%; overflow: auto; overscroll-behavior: contain; touch-action: none; outline: none; }
 .step-image-viewer-viewport[data-zoom='zoomed'] { cursor: grab; }
 .step-image-viewer-viewport[data-zoom='zoomed']:active { cursor: grabbing; }
@@ -24,7 +25,7 @@
 .step-image-viewer-zoom { padding: 2px 4px; border-radius: 8px; background: #ffffff0c; }
 .step-image-viewer-zoom button[aria-pressed='true'] { background: #ffffff14; }
 .step-image-viewer-size { min-width: 88px; font-size: 11px; text-align: right; color: #aaa7a1; }
-@media (hover: hover) and (pointer: fine) { .step-image-viewer button:hover:not(:disabled), .step-image-viewer-action:hover { background: #ffffff12; } }
+@media (hover: hover) and (pointer: fine) { .step-image-viewer button:where(:not(.context-menu-item)):hover:not(:disabled), .step-image-viewer-action:hover { background: #ffffff12; } }
 @media (max-width: 600px) {
   .step-image-viewer-header { padding: 10px 12px; height: 58px; min-height: 58px; }
   .step-image-viewer-footer { flex-wrap: wrap; justify-content: center; gap: 6px 12px; padding: 8px; }

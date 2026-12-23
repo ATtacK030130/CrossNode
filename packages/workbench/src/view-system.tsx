@@ -689,7 +689,7 @@ function Preferences() {
                 style={{ fontFamily: 'var(--serif)' }}
                 onClick={() => changeReplyFontStyle('serif')}
               >
-                {t('衬线体（默认）', 'Serif (default)')}
+                {t('衬线体', 'Serif')}
               </button>
               <button
                 type="button"
@@ -698,7 +698,7 @@ function Preferences() {
                 style={{ fontFamily: 'var(--sans-base)' }}
                 onClick={() => changeReplyFontStyle('sans')}
               >
-                {t('无衬线体', 'Sans-serif')}
+                {t('无衬线体（默认）', 'Sans-serif (default)')}
               </button>
             </div>
           </div>

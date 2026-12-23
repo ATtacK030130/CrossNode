@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { client, openProjectOnce, read, toApiError, type ApiError } from './lib-api.ts';
 import { startupChatPreview, takeBootstrap } from './lib-bootstrap.ts';
-import { conversationRoute, href, useResource, type Route } from './lib-hooks.ts';
+import { conversationRoute, href, isConversationItemId, useResource, type Route } from './lib-hooks.ts';
 import { toast } from './lib-store.ts';
 import { t } from './lib-i18n.ts';
 import type { Project } from './lib-types.ts';
@@ -40,7 +40,9 @@ export function startupNavigation(route: Route, projects: readonly Pick<Project,
   if (route.project) return route; // An external link to a missing project must not silently open another one.
   const saved = remembered && projects.some(project => project.id === remembered.project_id) ? remembered : null;
   if (!explicit && saved) {
-    return conversationRoute({ project: saved.project_id, view: saved.view, item: saved.item });
+    const restoredItem =
+      saved.view === 'sessions' && !isConversationItemId(saved.item) ? null : saved.item;
+    return conversationRoute({ project: saved.project_id, view: saved.view, item: restoredItem });
   }
   const project = saved?.project_id ?? projects.find(project => project.id === localProject)?.id ?? projects[0]?.id ?? null;
   return { ...route, project };
@@ -176,7 +178,11 @@ export function useNavigationMemory(
     if (!ready || !preferences.data || !route.project || blocked.current.has(route.project) || !projects?.some(project => project.id === route.project && project.open)) return;
     try { localStorage.setItem(lastProjectKey, route.project); } catch { /* Navigation still persists on the backend. */ }
     if (!chatViews.has(route.view)) return;
-    const remembered: RememberedRoute = { project_id: route.project, view: route.view as RememberedRoute['view'], item: route.item };
+    const remembered: RememberedRoute = {
+      project_id: route.project,
+      view: route.view as RememberedRoute['view'],
+      item: isConversationItemId(route.item) ? route.item : null,
+    };
     const value = JSON.stringify(remembered);
     if (lastQueued.current === value) return;
     lastQueued.current = value;

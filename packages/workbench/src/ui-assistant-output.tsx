@@ -8,9 +8,7 @@ import { AssistantImages } from './ui-assistant-images.tsx';
 import { ReplyImageContext, type ReplyImageContextValue } from './ui-reply-image.tsx';
 import './styles-assistant-output.css';
 import { SmoothHeight } from './ui-smooth-height.tsx';
-import { ClaudeLiveSpinner } from './ui-claude-spinner.tsx';
-import { AntigravityLiveSpinner } from './ui-antigravity-spinner.tsx';
-import { CodexLiveSpinner, DshLiveSpinner, GrokLiveSpinner, MinimaxLiveSpinner } from './ui-provider-spinner.tsx';
+import { LiveSpinner } from './ui-live-row.tsx';
 import { AsyncQuestionCard } from './ui-user-questions.tsx';
 import { englishPendingLabel, type SpinnerActivityLike } from './lib-agent-activity.ts';
 
@@ -146,18 +144,8 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
         original={message.channel === 'unclassified' && message.id !== final?.id} />)}
     </div> : null}
     {showPending ? (
-      provider === 'claude' ? (
-        <ClaudeLiveSpinner seed={pendingSeed ?? 'claude'} startedAt={pendingStartedAt} activity={pendingActivity} />
-      ) : provider === 'antigravity' ? (
-        <AntigravityLiveSpinner seed={pendingSeed ?? 'antigravity'} startedAt={pendingStartedAt} activity={pendingActivity} />
-      ) : provider === 'codex' ? (
-        <CodexLiveSpinner seed={pendingSeed ?? 'codex'} startedAt={pendingStartedAt} activity={pendingActivity} />
-      ) : provider === 'dsh' ? (
-        <DshLiveSpinner seed={pendingSeed ?? 'dsh'} startedAt={pendingStartedAt} activity={pendingActivity} />
-      ) : provider === 'minimax' ? (
-        <MinimaxLiveSpinner seed={pendingSeed ?? 'minimax'} startedAt={pendingStartedAt} activity={pendingActivity} />
-      ) : provider === 'grok' ? (
-        <GrokLiveSpinner seed={pendingSeed ?? 'grok'} startedAt={pendingStartedAt} activity={pendingActivity} />
+      provider ? (
+        <LiveSpinner provider={provider} seed={pendingSeed ?? provider} startedAt={pendingStartedAt} activity={pendingActivity} />
       ) : (
         <p className="msg-pending">
           {englishPendingLabel(pendingActivity ?? { label: pendingLabel })}<span className="dots" aria-hidden="true"><i /><i /><i /></span>

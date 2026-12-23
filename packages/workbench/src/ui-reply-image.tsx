@@ -1,13 +1,14 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { ReplyImageSnapshot } from '../../contracts/src/assistant-output.ts';
 import { t, useLocale } from './lib-i18n.ts';
-import { toast } from './lib-store.ts';
 import { embeddedImage, safeHref } from './lib-markdown.ts';
 import { fileName, fileRefFromHref } from './lib-file-refs.ts';
 import { findReplyImageSnapshotUrl } from './lib-reply-image.ts';
 import { assistantImageAssetUrl } from './ui-assistant-images.tsx';
-import { copyText, FileChip, useMenu, useReplyActions } from './ui-file-refs.tsx';
-import { copyImageToClipboard, StepImageViewer } from './ui-step-image-viewer.tsx';
+import { useContextMenuState } from './ui-context-menu.tsx';
+import { FileChip, useReplyActions } from './ui-file-refs.tsx';
+import { attachItem, copyImageItem, copyPathItem, openFileItem, saveImageItem, viewImageItem } from './ui-menu-items.tsx';
+import { copyImageWithToast, StepImageViewer } from './ui-step-image-viewer.tsx';
 import { Icon } from './ui-icons.tsx';
 
 export { findReplyImageSnapshotUrl, replyPreviewCacheKey } from './lib-reply-image.ts';
@@ -62,7 +63,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
   const [viewing, setViewing] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const menu = useMenu();
+  const menu = useContextMenuState();
   const viewerId = useId();
 
   useEffect(() => {
@@ -97,8 +98,24 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
   const downloadUrl = direct ? direct.downloadUrl : url;
   const isSnapshot = direct?.isSnapshot ?? false;
   const isEmbedded = direct?.isEmbedded ?? false;
+  const attach = actions?.attach;
+  const openMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    menu.show(event, {
+      label: t('图片', 'Image'),
+      header: { title: t('图片', 'Image'), preview: name },
+      groups: [
+        [viewImageItem(() => setViewing(true)), ...(fileRef && actions ? [openFileItem(() => actions.openFile(fileRef))] : [])],
+        [
+          ...(fileRef && attach ? [attachItem(() => attach(fileRef))] : []),
+          copyImageItem(() => copyImageWithToast(image.current)),
+          saveImageItem(downloadUrl, name),
+          ...(path ? [copyPathItem(path)] : []),
+        ],
+      ],
+    }, { highlight: event.currentTarget, origin: opener.current });
+  };
   return <>
-    <span className="md-image" onContextMenu={menu.show} data-menu-open={menu.open ? '' : undefined}>
+    <span className="md-image" onContextMenu={openMenu}>
       <button ref={opener} type="button" className="md-image-thumb" title={name}
         aria-label={t('查看大图：', 'View image: ') + label} onClick={() => setViewing(true)}>
         <img ref={image} src={url} alt={label} data-image-file-name={name} decoding="async" draggable={false}
@@ -108,28 +125,10 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
             else setState({ status: 'failed' });
           }} />
       </button>
-      <a className="md-image-download" href={downloadUrl} download={name} title={t('下载 ', 'Download ') + name}
-        aria-label={t('下载 ', 'Download ') + name}><Icon name="download" size={14} /></a>
+      <a className="md-image-download" href={downloadUrl} download={name} title={t('保存图片：', 'Save image: ') + name}
+        aria-label={t('保存图片：', 'Save image: ') + name}><Icon name="download" size={14} /></a>
     </span>
-    {menu.render(t('图片', 'Image'), [
-      [
-        { id: 'view', label: t('查看大图', 'View image'), icon: <Icon name="eye" size={14} />, onSelect: () => setViewing(true) },
-        ...(fileRef && actions ? [{ id: 'open', label: t('打开文件', 'Open file'), icon: <Icon name="file" size={14} />,
-          onSelect: () => actions.openFile(fileRef) }] : []),
-      ],
-      [
-        { id: 'copy-image', label: t('复制图片', 'Copy image'), icon: <Icon name="image" size={14} />,
-          onSelect: () => {
-            if (!image.current) return;
-            copyImageToClipboard(image.current).then(() => toast(t('已复制图片', 'Image copied'), 'ok'),
-              () => toast(t('无法复制图片', 'Could not copy the image'), 'bad'));
-          } },
-        ...(path ? [{ id: 'copy-path', label: t('复制路径', 'Copy path'), icon: <Icon name="copy" size={14} />,
-          onSelect: () => void copyText(path) }] : []),
-        ...(fileRef && actions?.attach ? [{ id: 'attach', label: t('添加到输入框', 'Attach as context'),
-          icon: <Icon name="plus" size={14} />, onSelect: () => actions.attach!(fileRef) }] : []),
-      ],
-    ])}
+    {menu.element}
     {viewing ? <StepImageViewer id={viewerId} src={url} name={name} downloadUrl={downloadUrl} downloadName={name} index={0} total={1} onIndexChange={() => {}}
       onClose={() => setViewing(false)} returnFocus={opener.current} /> : null}
   </>;

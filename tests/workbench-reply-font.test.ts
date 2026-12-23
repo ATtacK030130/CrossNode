@@ -11,10 +11,10 @@ function ruleBody(css: string, selector: string): string {
   return match[1]!;
 }
 
-test('agent reply prose follows --reply-font while serif stays the default', async () => {
+test('agent reply prose follows --reply-font, which defaults to sans', async () => {
   const theme = await src('styles-theme.css');
-  assert.match(theme, /--reply-font:\s*var\(--serif\);/);
-  // Sans/local overrides are applied inline by lib-typography.ts, not via a data-attribute rule.
+  assert.match(theme, /--reply-font:\s*var\(--sans-base\);/);
+  // Serif/local overrides are applied inline by lib-typography.ts, not via a data-attribute rule.
   assert.ok(!theme.includes("[data-reply-font='sans']"));
 
   for (const [file, selector] of [

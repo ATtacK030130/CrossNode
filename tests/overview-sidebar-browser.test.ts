@@ -604,7 +604,7 @@ test(
             break;
           case 'subagents.get': {
             const match = mockSubagents.find((item) => item.id === rpc.params.subagent_id) ?? mockSubagents[0];
-            data = { subagent: match, events: [], next_before: null };
+            data = { ...match, events: [], next_before: null, attempts: [] };
             break;
           }
           default:
@@ -810,22 +810,28 @@ test(
     await page.locator('.overview-subagent-search input').fill('Connectors');
     await page.locator('.overview-subagent-ended-rows').getByText('Connectors & MCP Architecture Researcher').waitFor();
     assert.equal(await page.locator('.overview-subagent-ended-rows .overview-subagent-row').count(), 1);
-    // Reset filter and click specific Claude running task to open NativeSubagentDetail drawer
+    // Reset filter and click specific Claude running task to open its transcript in the dock
     await page.locator('.overview-section-subagents .overview-icon-btn').click();
     const targetRow = page.locator('.overview-section-subagents .overview-subagent-row').filter({ hasText: '查找前端入口与侧栏布局' });
     await targetRow.locator('.overview-subagent-open').click();
-    const detailDlg = page.locator('dialog.dlg[open]');
-    await detailDlg.waitFor();
-    await detailDlg.getByText('已定位右侧 Dock 的统一宿主容器，正在核对宽度约束。').waitFor();
+    const detail = page.locator('.task-browser-panel .subagent-chat');
+    await detail.getByText('已定位右侧 Dock 的统一宿主容器，正在核对宽度约束。').waitFor();
     if (shotsDir) {
       await page.waitForTimeout(120);
       await page.screenshot({ path: path.join(shotsDir, '04-overview-subtask-detail-drawer.png') });
     }
-    // Close detail drawer via Escape (which restores focus to .overview-subagent-open) and move pointer away:
-    // the hover-only stop button must NOT stay stuck visible after closing the drawer.
+    for (const area of ['.timeline-message .md', '.subagent-chat-task .md']) {
+      await detail.locator(area).first().click({ button: 'right' });
+      await page.locator('.context-menu').waitFor();
+      assert.deepEqual(await page.locator('.context-menu-label').allInnerTexts(), ['复制'], area);
+      await page.keyboard.press('Escape');
+      await page.locator('.context-menu').waitFor({ state: 'detached' });
+      assert.equal(await detail.count(), 1, 'Escape on the menu keeps the transcript open');
+    }
+    // Return to the Overview: the hover-only stop button must NOT stay stuck visible.
+    await page.locator('.chat-header-tool[data-tool="overview"]').click();
+    await detail.waitFor({ state: 'detached' });
     await page.mouse.move(10, 10);
-    await page.keyboard.press('Escape');
-    await detailDlg.waitFor({ state: 'detached' });
     await page.waitForTimeout(200);
     const afterEscapeState = await targetRow.evaluate((row) => {
       const stop = row.querySelector<HTMLElement>('.overview-subagent-stop')!;
@@ -836,15 +842,16 @@ test(
         timeOpacity: parseFloat(getComputedStyle(time).opacity),
       };
     });
-    assert.equal(afterEscapeState.stopOpacity, 0, 'Stop button must stay hidden after closing detail drawer with Escape');
+    assert.equal(afterEscapeState.stopOpacity, 0, 'Stop button must stay hidden after leaving the transcript');
     assert.equal(afterEscapeState.stopPointerEvents, 'none');
-    assert.equal(afterEscapeState.timeOpacity, 1, 'Elapsed time must remain visible after closing detail drawer');
+    assert.equal(afterEscapeState.timeOpacity, 1, 'Elapsed time must remain visible after leaving the transcript');
 
-    // Re-open and close via mouse close button: stop button must still stay hidden once pointer leaves
+    // Re-open and go back to the list in the same panel: stop button must still stay hidden once pointer leaves
     await targetRow.locator('.overview-subagent-open').click();
-    await detailDlg.waitFor();
-    await detailDlg.locator('header button').last().click();
-    await detailDlg.waitFor({ state: 'detached' });
+    await detail.waitFor();
+    await detail.getByRole('button', { name: '返回子任务列表' }).click();
+    await detail.waitFor({ state: 'detached' });
+    assert.equal(await panel.getAttribute('data-active-tool'), 'subagents');
     await page.mouse.move(10, 10);
     await page.waitForTimeout(200);
     const afterMouseCloseState = await targetRow.evaluate((row) => {
@@ -855,7 +862,7 @@ test(
         timeOpacity: parseFloat(getComputedStyle(time).opacity),
       };
     });
-    assert.equal(afterMouseCloseState.stopOpacity, 0, 'Stop button must stay hidden after closing detail drawer with mouse');
+    assert.equal(afterMouseCloseState.stopOpacity, 0, 'Stop button must stay hidden after going back to the list');
     assert.equal(afterMouseCloseState.timeOpacity, 1);
 
     // Hovering the row reveals stop button, and moving pointer away hides it again
@@ -892,6 +899,8 @@ test(
     assert.equal(keyboardFocusState.stopOpacity, 1, 'Keyboard focus on stop button itself must still reveal it');
     assert.equal(keyboardFocusState.timeOpacity, 0);
 
+    await page.locator('.chat-header-tool[data-tool="overview"]').click();
+    await page.locator('.overview-pane').waitFor();
     // Collapse Overview -> tool strip docks back into chat header with live active count badge (2) + indicator dot
     await page.locator('.chat-header-tool[data-tool="overview"]').click();
     await page.locator('.solo-chat-header .chat-header-tool[data-tool="overview"] .chat-header-tool-count').getByText('2').waitFor();

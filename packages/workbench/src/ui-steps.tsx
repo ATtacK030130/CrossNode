@@ -28,12 +28,17 @@ import { parseToolResultJson } from './lib-browser-tool-error.ts';
 import { StepImages } from './ui-step-images.tsx';
 import { stepImageIdentity } from './lib-media-tools.ts';
 import { SmoothHeight } from './ui-smooth-height.tsx';
-import { applyClaudeStreamUsage, type ClaudeStreamUsageEntry } from './lib-claude-spinner.ts';
+import {
+  captureClaudeLiveStreamUsage,
+  getClaudeLiveStreamUsage,
+  isClaudeThinkingTokensEvent,
+} from './lib-claude-spinner.ts';
 import { captureDshUsage, captureGrokUsage, captureMinimaxUsage } from './lib-provider-spinner.ts';
 import { ambiguousNames, conciseStep, objectText, type StepObject } from './lib-step-presentation.ts';
-import { copyText, useReplyActions } from './ui-file-refs.tsx';
-import { menuAnchor, selectionAt, useContextMenuState, type ContextMenuItem } from './ui-context-menu.tsx';
-import { toast } from './lib-store.ts';
+import { useReplyActions } from './ui-file-refs.tsx';
+import { useContextMenuState, type ContextMenuItem } from './ui-context-menu.tsx';
+import { copyItem, copyPathItem, menuIcon, openFileItem, openSubagentItem } from './ui-menu-items.tsx';
+import { SubagentLinkContext } from './ui-subagent-link.tsx';
 import { RuntimeDiagnosticDetail } from './ui-runtime-diagnostic.tsx';
 
 const MENU_FILES = 8;
@@ -45,7 +50,7 @@ const fileBase = (path: string) => path.split(/[\\/]/).pop() || path;
  * rows show each call as recorded (verb, full path or script, status and reason).
  */
 export type StepPresentation = 'detailed' | 'concise';
-const PresentationContext = createContext<{ mode: StepPresentation; ambiguous: ReadonlySet<string> }>({
+export const PresentationContext = createContext<{ mode: StepPresentation; ambiguous: ReadonlySet<string> }>({
   mode: 'concise',
   ambiguous: new Set(),
 });
@@ -173,13 +178,9 @@ export function useStepEvents(
   providerRef.current = provider;
   const onLiveEventRef = useRef(onLiveEvent);
   onLiveEventRef.current = onLiveEvent;
-  const liveStreamUsage = useRef(new Map<string, ClaudeStreamUsageEntry>());
-  const liveStreamMsg = useRef<string | null>(null);
   const [liveUsageTick, setLiveUsageTick] = useState(0);
 
   useEffect(() => {
-    liveStreamUsage.current.clear();
-    liveStreamMsg.current = null;
     setLiveUsageTick(0);
   }, [sessionId]);
 
@@ -228,8 +229,8 @@ export function useStepEvents(
         if (controller.signal.aborted) return null;
         let added = 0;
         for (const event of batch) {
-          if (event.kind === 'stream.event') {
-            if (applyClaudeStreamUsage(event.payload, liveStreamMsg, liveStreamUsage.current))
+          if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
+            if (captureClaudeLiveStreamUsage(sessionId, event.payload))
               setLiveUsageTick((value) => value + 1);
             continue;
           }
@@ -281,8 +282,8 @@ export function useStepEvents(
       setLiveUsageTick((value) => value + 1);
     if (event.sequence <= last.current) return;
     last.current = event.sequence;
-    if (event.kind === 'stream.event') {
-      if (applyClaudeStreamUsage(event.payload, liveStreamMsg, liveStreamUsage.current))
+    if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
+      if (captureClaudeLiveStreamUsage(sessionIdRef.current, event.payload))
         setLiveUsageTick((value) => value + 1);
       return;
     }
@@ -322,8 +323,8 @@ export function useStepEvents(
         if (batch.length) {
           const pageFresh: StepEvent[] = [];
           for (const event of batch) {
-            if (event.kind === 'stream.event') {
-              if (applyClaudeStreamUsage(event.payload, liveStreamMsg, liveStreamUsage.current))
+            if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
+              if (captureClaudeLiveStreamUsage(sessionId, event.payload))
                 setLiveUsageTick((value) => value + 1);
               continue;
             }
@@ -488,7 +489,7 @@ export function useStepEvents(
     truncated,
     error,
     root,
-    liveUsage: liveStreamUsage.current,
+    liveUsage: getClaudeLiveStreamUsage(sessionId),
     liveUsageTick,
     historyLoaded,
     lastSequence,
@@ -824,7 +825,7 @@ function StepTarget({ step, text }: { step: Step; text: string }) {
  * status polls) fold into one row; it opens onto the individual calls. Commands and edits
  * never fold: each is a distinct piece of work the reader should see on its own line.
  */
-function clusterSteps(steps: Step[]): Step[][] {
+export function clusterSteps(steps: Step[]): Step[][] {
   const joinable = (step: Step) =>
     step.status === 'ok' && step.kind !== 'thinking' && step.kind !== 'change' && !step.stats && !step.images?.length &&
     !(step.kind === 'command' && step.action === 'command_start');
@@ -841,7 +842,7 @@ function clusterSteps(steps: Step[]): Step[][] {
 
 const MAX_CLUSTER_TARGETS = 3;
 
-function StepCluster({ steps, projectId }: { steps: Step[]; projectId: string }) {
+export function StepCluster({ steps, projectId }: { steps: Step[]; projectId: string }) {
   useLocale();
   const { mode, ambiguous } = useContext(PresentationContext);
   const [open, setOpen] = useState(false);
@@ -928,62 +929,55 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
     [open, step.initialResult],
   );
   const replyActions = useReplyActions();
+  const links = useContext(SubagentLinkContext);
+  // The call that launched a subagent leads to that subagent; its raw exchange stays in the menu.
+  const openSubagent = links?.has(step.id) ? () => links.open(step.id) : null;
   const menu = useContextMenuState();
   const openMenu = (event: ReactMouseEvent<HTMLLIElement>) => {
-    if (event.defaultPrevented || event.shiftKey || step.kind === 'thinking'
-      || selectionAt(event.clientX, event.clientY)) return;
-    event.preventDefault();
+    if (step.kind === 'thinking') return;
     const menuView = view ?? stepView(step);
-    const copy = (text: string, done: string) => () => void copyText(text).then(() => toast(done, 'ok'));
     const paths = [...new Set(menuView?.kind === 'diff' || menuView?.kind === 'read' ? menuView.files.map(file => file.path)
       : menuView?.kind === 'search' ? menuView.groups.map(group => group.path) : [])];
     const output = menuView?.kind === 'command' ? menuView.output ?? step.output : step.output;
     const first: ContextMenuItem[] = [];
-    if (menuView?.kind === 'command') {
-      first.push({ id: 'copy-command', label: t('复制命令', 'Copy command'), icon: <Icon name="copy" size={16} />,
-        onSelect: copy(menuView.script, t('已复制命令', 'Command copied')) });
-    }
-    if (output) {
-      first.push({ id: 'copy-output', label: t('复制输出', 'Copy output'), icon: <Icon name="terminal" size={16} />,
-        onSelect: copy(output, t('已复制输出', 'Output copied')) });
-    }
-    if (menuView?.kind === 'search' && menuView.query) {
-      first.push({ id: 'copy-query', label: t('复制搜索内容', 'Copy search query'), icon: <Icon name="search" size={16} />,
-        onSelect: copy(menuView.query, t('已复制搜索内容', 'Search query copied')) });
-    }
+    if (openSubagent) first.push(openSubagentItem(openSubagent));
     const openFile = replyActions?.openFile;
     if (openFile && paths.length === 1) {
-      first.push({ id: 'open', label: t('打开文件', 'Open file'), icon: <Icon name="file" size={16} />,
-        onSelect: () => openFile({ path: paths[0] }) });
+      first.push(openFileItem(() => openFile({ path: paths[0] })));
     } else if (openFile && paths.length > 1) {
-      first.push({ id: 'open', label: t('打开文件', 'Open file'), icon: <Icon name="file" size={16} />,
-        submenu: paths.slice(0, MENU_FILES).map(path => ({ id: 'open:' + path, label: fileBase(path), title: path,
-          icon: <Icon name="file" size={16} />, onSelect: () => openFile({ path }) })) });
+      first.push({ ...openFileItem(() => {}), submenu: paths.slice(0, MENU_FILES).map(path => ({ id: 'open:' + path,
+        label: fileBase(path), title: path, icon: menuIcon('file'), onSelect: () => openFile({ path }) })) });
     }
-    if (paths.length) {
-      first.push({ id: 'copy-paths', label: paths.length === 1 ? t('复制路径', 'Copy path') : t('复制 {0} 个路径', 'Copy {0} paths', { 0: paths.length }),
-        icon: <Icon name="link" size={16} />, onSelect: copy(paths.join('\n'), t('已复制路径', 'Path copied')) });
+    if (menuView?.kind === 'command') {
+      first.push(copyItem(menuView.script, { id: 'copy-command', label: t('复制命令', 'Copy command'), done: t('已复制命令', 'Command copied') }));
     }
+    if (output) {
+      first.push(copyItem(output, { id: 'copy-output', icon: 'terminal', label: t('复制输出', 'Copy output'), done: t('已复制输出', 'Output copied') }));
+    }
+    if (menuView?.kind === 'search' && menuView.query) {
+      first.push(copyItem(menuView.query, { id: 'copy-query', icon: 'search', label: t('复制搜索内容', 'Copy search query'),
+        done: t('已复制搜索内容', 'Search query copied') }));
+    }
+    if (paths.length) first.push(copyPathItem(paths));
     const second: ContextMenuItem[] = [];
     if (hasDetail) {
       second.push({ id: 'detail', label: open ? t('收起详情', 'Hide details') : t('展开详情', 'Show details'),
-        icon: <Icon name="expand" size={16} />, onSelect: () => setOpen(!open) });
+        icon: menuIcon('expand'), onSelect: () => setOpen(!open) });
     }
     if (step.operationId) {
-      second.push({ id: 'record', label: t('查看操作记录', 'View operation record'), icon: <Icon name="records" size={16} />,
+      second.push({ id: 'record', label: t('查看操作记录', 'View operation record'), icon: menuIcon('records'),
         onSelect: () => { window.location.hash = href({ project: projectId, view: 'records', item: step.operationId! }); } });
     }
-    if (!first.length && !second.length) return;
     const kindTitle = step.kind === 'command' ? t('运行命令', 'Command') : step.kind === 'change' ? t('文件改动', 'File change')
       : step.kind === 'read' ? t('读取文件', 'File read') : step.kind === 'search' ? t('搜索', 'Search')
         : step.kind === 'browser' ? t('浏览器操作', 'Browser action') : t('工具调用', 'Tool call');
     const preview = menuView?.kind === 'command' ? menuView.script.split('\n')[0]
       : paths.length === 1 ? paths[0] : undefined;
-    menu.open(menuAnchor(event, event.currentTarget.querySelector('.step-line')), event.currentTarget, {
+    menu.show(event, {
       label: kindTitle,
       header: { title: kindTitle, meta: step.toolName || undefined, preview },
       groups: [first, second],
-    }, event.currentTarget);
+    }, { highlight: event.currentTarget, at: event.currentTarget.querySelector('.step-line') });
   };
   return (
     <li className="step" data-kind={step.kind} data-status={step.status} data-failure={step.failure?.category}
@@ -993,9 +987,9 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
       <button
         type="button"
         className="step-line"
-        aria-expanded={hasDetail ? open : undefined}
-        disabled={!hasDetail}
-        onClick={() => setOpen(!open)}
+        aria-expanded={hasDetail && !openSubagent ? open : undefined}
+        disabled={!hasDetail && !openSubagent}
+        onClick={openSubagent ?? (() => setOpen(!open))}
         title={concise?.full}
       >
         <StepIcon step={step} />
@@ -1040,7 +1034,7 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
             ? " · " + (step.failure?.reason ?? step.detail)
             : ""}
         </span>}
-        {hasDetail ? <Icon name="chev" size={12} className="step-chev" /> : null}
+        {hasDetail || openSubagent ? <Icon name="chev" size={12} className="step-chev" /> : null}
       </button>
       {step.status === 'ok' && !!step.images?.length && <StepImages projectId={projectId} images={step.images} />}
       </div>

@@ -152,6 +152,17 @@ test('buildWakeDeltaEnvelope filters killed members from <roster> and adds kille
       '    <workspace checkout_id="primary" is_git="false" dirty="false" worktree_available="false" />\n',
     ),
   );
+  const withSetup = router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, {
+    from_seq: 1,
+    workspace: {
+      checkout_id: 'primary',
+      is_git: true,
+      dirty: false,
+      worktree_available: true,
+      worktree_setup: 'node "setup.mjs"',
+    },
+  });
+  assert.match(withSetup.xml, / worktree_available="true" worktree_setup="node &quot;setup\.mjs&quot;" \/>/);
 
   // Kill worker-a and worker-b -> <roster killed_count="2">, only coordinator + worker-c listed, enrolled count drops
   store.killMember(swarmId, SWARM_COORDINATOR_NAME, 'worker-a', {

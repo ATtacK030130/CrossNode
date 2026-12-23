@@ -74,7 +74,7 @@ test('Project management treats the initial and other projects equally and keeps
   await page.keyboard.press('Escape');
 
   await first.getByRole('button', { name: '项目操作：First project', exact: true }).click();
-  assert.equal(await page.getByRole('menuitem').count(), 1);
+  assert.equal(await page.getByRole('menuitem').count(), 2);
   assert.equal(await page.getByRole('menuitem', { name: /关闭项目|Close project/ }).count(), 0);
   await page.getByRole('menuitem', { name: '移除项目…', exact: true }).click();
   const dialog = page.getByRole('dialog');
@@ -97,14 +97,14 @@ test('Project management treats the initial and other projects equally and keeps
   assert.deepEqual(await page.evaluate(() => (window as any).routes.at(-1)), { project: null, view: 'projects', item: null });
 
   await second.getByRole('button', { name: '项目操作：Second project', exact: true }).click();
-  assert.equal(await page.getByRole('menuitem').count(), 2);
+  assert.equal(await page.getByRole('menuitem').count(), 3);
   assert.equal(await page.getByRole('menuitem', { name: /关闭项目|Close project/ }).count(), 0);
   await page.getByRole('menuitem', { name: '打开项目', exact: true }).click();
   await page.waitForFunction(() => (window as any).routes.at(-1)?.view === 'sessions');
   assert.deepEqual(await page.evaluate(() => (window as any).routes.at(-1)), { project: 'second', view: 'sessions', item: null });
   await page.evaluate(() => (window as any).locale('en'));
   await second.getByRole('button', { name: 'Project actions: Second project', exact: true }).click();
-  assert.equal(await page.getByRole('menuitem').count(), 1);
+  assert.equal(await page.getByRole('menuitem').count(), 2);
   assert.equal(await page.getByRole('menuitem', { name: /Close project/ }).count(), 0);
   await page.keyboard.press('Escape');
   assert.doesNotMatch(await page.locator('body').innerText(), /Primary|Additional|Main project/);

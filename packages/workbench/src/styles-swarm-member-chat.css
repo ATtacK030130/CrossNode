@@ -354,6 +354,11 @@
   overflow-wrap: anywhere;
 }
 
+.swarm-mc-reply[data-menu-open],
+.swarm-mc-directive[data-menu-open] {
+  border-color: var(--line-2);
+}
+
 .swarm-mc-turn-err {
   display: flex;
   align-items: flex-start;
