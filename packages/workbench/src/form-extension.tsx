@@ -5,7 +5,7 @@ import { ID_PATTERN, mutate, read, type Data, type Params } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { bytes } from './lib-format.ts';
 import { providerLabel } from './lib-labels.ts';
-import { ChipSet, FileDrop, Segmented, fileBase64, isAbsolutePath, lines } from './ui-forms.tsx';
+import { ChipSet, FileDrop, Segmented, fileBase64 } from './ui-forms.tsx';
 import { Button, Dialog, ErrorNote, Field, Notice, useAction } from './ui-kit.tsx';
 import { Select } from './ui-select.tsx';
 import {
@@ -13,6 +13,7 @@ import {
   AgentProviderPicker,
   type AgentProviderId,
 } from './form-extension-import.tsx';
+import { McpExtensionEditor, type McpToolInfo } from './form-extension-mcp.tsx';
 
 type ExtensionRecord = Data<'extensions.list'>[number];
 type BindingRecord = Data<'extension_bindings.list'>[number];
@@ -23,14 +24,6 @@ const MAX_FILE = 256 * 1024;
 const MAX_TOTAL = 1024 * 1024;
 const MAX_FILES = 128;
 const LABEL = /^[^\x00-\x1f\x7f]+$/;
-const BLOCKED_ENV = new Set([
-  'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONHOME', 'DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
-  'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
-  'XDG_CACHE_HOME', 'PATH', 'PATHEXT', 'COMSPEC', 'SHELL', 'BASH_ENV', 'ENV', 'RUBYOPT', 'PERL5OPT', 'JAVA_TOOL_OPTIONS',
-  '_JAVA_OPTIONS',
-]);
-const envOk = (key: string) =>
-  /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key) && !/^(LD_|DYLD_|CROSSNODE_)/i.test(key) && !BLOCKED_ENV.has(key.toUpperCase());
 
 function fileBytes(file: SkillFile) {
   return file.encoding === 'utf8' ? new TextEncoder().encode(file.content).length : Math.floor((file.content.length * 3) / 4) - (file.content.endsWith('==') ? 2 : file.content.endsWith('=') ? 1 : 0);
@@ -85,11 +78,23 @@ async function readSkillFiles(files: File[]): Promise<{ files: SkillFile[]; skip
 
 export function ExtensionEditor({
   kind,
+  knownTools,
+  ...props
+}: {
+  kind: 'skill' | 'mcp';
+  record: ExtensionRecord | null;
+  knownTools?: readonly McpToolInfo[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  return kind === 'mcp' ? <McpExtensionEditor {...props} knownTools={knownTools} /> : <SkillEditor {...props} />;
+}
+
+function SkillEditor({
   record,
   onClose,
   onDone,
 }: {
-  kind: 'skill' | 'mcp';
   record: ExtensionRecord | null;
   onClose: () => void;
   onDone: () => void;
@@ -97,13 +102,10 @@ export function ExtensionEditor({
   useLocale();
   const def = record?.definition;
   const skill = def?.kind === 'skill' ? def : null;
-  const mcp = def?.kind === 'mcp' ? def : null;
-  const nodes = useResource('nodes', (signal) => read('nodes.list', {}, signal));
   const extensions = useResource('extensions', (signal) => read('extensions.list', { include_archived: false }, signal));
   const [id, setId] = useState(def?.id ?? '');
   const [enabled, setEnabled] = useState(def?.enabled ?? true);
-  // skill
-  const [name, setName] = useState(skill?.metadata.name ?? mcp?.name ?? '');
+  const [name, setName] = useState(skill?.metadata.name ?? '');
   const [description, setDescription] = useState(skill?.metadata.description ?? '');
   const [version, setVersion] = useState(skill?.metadata.version ?? '1.0.0');
   const [providers, setProviders] = useState<Provider[]>(
@@ -113,20 +115,6 @@ export function ExtensionEditor({
   const [requiredMcp, setRequiredMcp] = useState<string[]>(skill?.metadata.required_mcp_ids ?? []);
   const [files, setFiles] = useState<SkillFile[]>(skill?.files ?? [{ path: 'SKILL.md', content: '', encoding: 'utf8' }]);
   const [skipped, setSkipped] = useState<string[]>([]);
-  // mcp
-  const [nodeId, setNodeId] = useState(mcp?.node_id ?? 'local');
-  const [transport, setTransport] = useState<'stdio' | 'http'>(mcp?.transport.type ?? 'stdio');
-  const [command, setCommand] = useState(mcp?.transport.type === 'stdio' ? mcp.transport.command : '');
-  const [args, setArgs] = useState(mcp?.transport.type === 'stdio' ? mcp.transport.args.join('\n') : '');
-  const [cwd, setCwd] = useState(mcp?.transport.type === 'stdio' ? mcp.transport.cwd : '');
-  const [envKeys, setEnvKeys] = useState(mcp?.transport.type === 'stdio' ? mcp.transport.environment_keys.join('\n') : '');
-  const [url, setUrl] = useState(mcp?.transport.type === 'http' ? mcp.transport.url : '');
-  const [bearer, setBearer] = useState(mcp?.transport.type === 'http' ? (mcp.transport.bearer_token_env ?? '') : '');
-  const [startup, setStartup] = useState(mcp?.startup_timeout_ms ? String(mcp.startup_timeout_ms) : '');
-  const [callTimeout, setCallTimeout] = useState(mcp?.call_timeout_ms ? String(mcp.call_timeout_ms) : '');
-  const [tools, setTools] = useState((mcp?.allowed_tools ?? []).join('\n'));
-  const [probeWarnings, setProbeWarnings] = useState<string[]>([]);
-  const [trusted, setTrusted] = useState(!!mcp);
   const action = useAction();
 
   const total = files.reduce((n, f) => n + fileBytes(f), 0);
@@ -134,70 +122,23 @@ export function ExtensionEditor({
   const problems: string[] = [];
   if (!record && !ID_PATTERN.test(id)) problems.push(agentT("ID 只能包含字母、数字、_ 和 -", "ID may contain letters, numbers, _ and - only"));
   if (!name.trim() || name.trim().length > 200 || !LABEL.test(name)) problems.push(agentT("名称 1–200 字", "Name must contain 1–200 characters"));
-  if (kind === 'skill') {
-    if (!description.trim() || description.length > 4000) problems.push(agentT("说明 1–4000 字", "Description must contain 1–4000 characters"));
-    if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version) || version.length > 100) problems.push(agentT("版本标签格式不对（如 1.0.0）", "Invalid version label (e.g. 1.0.0)"));
-    if (!providers.length) problems.push(agentT("至少选一个适配产品", "Select at least one supported product"));
-    if (!skillMd?.content.trim()) problems.push(agentT("根目录必须有非空的 UTF-8 SKILL.md", "The root must contain a non-empty UTF-8 SKILL.md"));
-    if (files.length > MAX_FILES) problems.push(agentT("文件最多 128 个", "At most 128 files"));
-    if (files.some((f) => fileBytes(f) > MAX_FILE)) problems.push(agentT("单个文件不能超过 256 KiB", "Each file must be at most 256 KiB"));
-    if (total > MAX_TOTAL) problems.push(agentT("整个包不能超过 1 MiB", "The package must be at most 1 MiB"));
-    const lower = files.map((f) => f.path.normalize('NFKC').toLowerCase());
-    if (new Set(lower).size !== lower.length) problems.push(agentT("文件路径不能重复（不区分大小写）", "File paths must be unique (case insensitive)"));
-  } else {
-    if (transport === 'stdio') {
-      if (!isAbsolutePath(command)) problems.push(agentT("命令须为连接器节点上的绝对路径", "Command must be an absolute path on the connector node"));
-      if (!isAbsolutePath(cwd)) problems.push(agentT("工作目录须为绝对路径", "Working directory must be an absolute path"));
-      if (lines(args).length > 128) problems.push(agentT("参数最多 128 个", "At most 128 arguments"));
-      const keys = lines(envKeys);
-      if (keys.some((k) => !envOk(k))) problems.push(agentT("包含不允许的环境变量引用", "Contains disallowed environment references"));
-      if (new Set(keys.map((k) => k.toUpperCase())).size !== keys.length) problems.push(agentT("环境变量引用不能重复", "Environment references must be unique"));
-    } else {
-      let ok = false;
-      try {
-        const u = new URL(url);
-        const host = u.hostname.toLowerCase();
-        ok = !u.username && !u.password && !u.search && !u.hash && (u.protocol === 'https:' || (u.protocol === 'http:' && (host === 'localhost' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host))));
-      } catch {
-        ok = false;
-      }
-      if (!ok) problems.push(agentT("地址须为 HTTPS，或本机回环 HTTP；不要带用户名、查询或 #", "Use HTTPS or loopback HTTP without a username, query or fragment"));
-      if (bearer && !envOk(bearer)) problems.push(agentT("令牌环境变量名不允许", "Token environment variable name is not allowed"));
-    }
-    const t = lines(tools);
-    if (!t.length) problems.push(agentT("至少允许一个工具", "Allow at least one tool"));
-    if (t.some((x) => !/^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/.test(x) || x.length > 200)) problems.push(agentT("工具名格式不对", "Invalid tool name"));
-    if (new Set(t).size !== t.length) problems.push(agentT("工具名不能重复", "Tool names must be unique"));
-    for (const [label, v, max] of [[agentT("启动超时", "Startup timeout"), startup, 120000], [agentT("调用超时", "Call timeout"), callTimeout, 600000]] as const)
-      if (v && (!/^\d+$/.test(v) || +v < 100 || +v > max)) problems.push(label + agentT("范围 100–", "Range 100–") + max + ' ms');
-    if (!trusted) problems.push(agentT("确认你信任这个 MCP 服务", "Confirm that you trust this MCP service"));
-  }
+  if (!description.trim() || description.length > 4000) problems.push(agentT("说明 1–4000 字", "Description must contain 1–4000 characters"));
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version) || version.length > 100) problems.push(agentT("版本标签格式不对（如 1.0.0）", "Invalid version label (e.g. 1.0.0)"));
+  if (!providers.length) problems.push(agentT("至少选一个适配产品", "Select at least one supported product"));
+  if (!skillMd?.content.trim()) problems.push(agentT("根目录必须有非空的 UTF-8 SKILL.md", "The root must contain a non-empty UTF-8 SKILL.md"));
+  if (files.length > MAX_FILES) problems.push(agentT("文件最多 128 个", "At most 128 files"));
+  if (files.some((f) => fileBytes(f) > MAX_FILE)) problems.push(agentT("单个文件不能超过 256 KiB", "Each file must be at most 256 KiB"));
+  if (total > MAX_TOTAL) problems.push(agentT("整个包不能超过 1 MiB", "The package must be at most 1 MiB"));
+  const lower = files.map((f) => f.path.normalize('NFKC').toLowerCase());
+  if (new Set(lower).size !== lower.length) problems.push(agentT("文件路径不能重复（不区分大小写）", "File paths must be unique (case insensitive)"));
 
-  const definition = (): Params<'extensions.create'> =>
-    kind === 'skill'
-      ? {
-          id: id.trim(),
-          kind: 'skill',
-          enabled,
-          metadata: { name: name.trim(), description: description.trim(), version, providers, required_mcp_ids: requiredMcp },
-          files,
-        }
-      : {
-          id: id.trim(),
-          kind: 'mcp',
-          name: name.trim(),
-          node_id: nodeId,
-          enabled,
-          transport:
-            transport === 'stdio'
-              ? { type: 'stdio', command: command.trim(), args: lines(args), cwd: cwd.trim(), environment_keys: lines(envKeys) }
-              : { type: 'http', url: url.trim(), ...(bearer ? { bearer_token_env: bearer } : {}) },
-          ...(startup ? { startup_timeout_ms: Number(startup) } : {}),
-          ...(callTimeout ? { call_timeout_ms: Number(callTimeout) } : {}),
-          allowed_tools: lines(tools),
-          approval: 'never',
-          trust: 'owner_trusted',
-        };
+  const definition = (): Params<'extensions.create'> => ({
+    id: id.trim(),
+    kind: 'skill',
+    enabled,
+    metadata: { name: name.trim(), description: description.trim(), version, providers, required_mcp_ids: requiredMcp },
+    files,
+  });
 
   const submit = () => {
     if (problems.length) return;
@@ -245,40 +186,6 @@ export function ExtensionEditor({
       .then((r) => r && onDone());
   };
 
-  const detectMcpTools = () => {
-    if (nodeId !== 'local') return;
-    if (transport === 'stdio' && !command.trim()) return;
-    if (transport === 'http' && !url.trim()) return;
-    setProbeWarnings([]);
-    void action.run('detect-tools', async () => {
-      const report = await read('extensions.probe_draft', {
-        node_id: nodeId,
-        transport:
-          transport === 'stdio'
-            ? {
-                type: 'stdio',
-                command: command.trim(),
-                args: lines(args),
-                ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
-                environment_keys: lines(envKeys),
-              }
-            : { type: 'http', url: url.trim(), ...(bearer ? { bearer_token_env: bearer } : {}) },
-        ...(startup && /^\d+$/.test(startup) ? { startup_timeout_ms: Number(startup) } : {}),
-      });
-      if (report.resolved_transport.type === 'stdio') {
-        setCommand(report.resolved_transport.command);
-        setCwd(report.resolved_transport.cwd);
-      }
-      const names = report.tools
-        .map((t) => t.name)
-        .filter((n) => /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/.test(n))
-        .slice(0, 256);
-      if (!names.length && report.warnings?.length) throw new Error(report.warnings[0]);
-      setProbeWarnings(report.warnings ?? []);
-      if (names.length) setTools(names.join('\n'));
-    }, agentT('已自动探测工具并补全路径', 'Tools detected and command resolved'));
-  };
-
   const pick = (picked: File[]) =>
     void readSkillFiles(picked).then(({ files: next, skipped: rejected }) => {
       if (!next.length) return setSkipped(rejected);
@@ -293,12 +200,8 @@ export function ExtensionEditor({
       layout="fixed"
       height="lg"
       onClose={onClose}
-      title={(record ? agentT("编辑", "Edit") : agentT("登记", "Register")) + (kind === 'skill' ? agentT(" Skill 包", "Skill package") : agentT(" MCP 服务", "MCP server"))}
-      description={
-        kind === 'skill'
-          ? agentT("Skill 是按版本固定的任务说明和资源文件，由 Crossnode 提供给会话读取；其中的脚本不会自动执行，也不安装为原生插件。", "Skills provide versioned instructions and resources. Scripts do not run automatically and are not installed as native plugins.")
-          : agentT("MCP 服务在连接器节点上运行或连接，只暴露允许的工具；它没有操作系统沙箱。保存后需要重新探测才能用于会话。", "MCP servers run or connect on the connector node with allowed tools and no OS sandbox. Probe again after saving.")
-      }
+      title={(record ? agentT("编辑", "Edit") : agentT("登记", "Register")) + agentT(" Skill 包", "Skill package")}
+      description={agentT("Skill 是按版本固定的任务说明和资源文件，由 Crossnode 提供给会话读取；其中的脚本不会自动执行，也不安装为原生插件。", "Skills provide versioned instructions and resources. Scripts do not run automatically and are not installed as native plugins.")}
       onSubmit={submit}
       footer={
         <>
@@ -320,145 +223,57 @@ export function ExtensionEditor({
         <Field label={agentT("名称", "Name")}>
           <input className="input" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
         </Field>
-        {kind === 'skill' ? (
-          <Field label={agentT("版本标签", "Version label")}>
-            <input className="input mono" value={version} onChange={(e) => setVersion(e.target.value)} />
-          </Field>
-        ) : (
-          <Field label={agentT("连接器节点", "Connector node")} hint={nodeId === 'local' ? agentT("在本机运行或连接", "Run or connect locally") : agentT("当前版本只支持本机连接器，会话启动会被阻塞", "This version supports local connectors only; session launch will be blocked.")}>
-            <Select className="select" value={nodeId} onChange={(e) => setNodeId(e.target.value)}>
-              <option value="local">{agentT("本机（local）", "This computer (local)")}</option>
-              {(nodes.data ?? []).map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
+        <Field label={agentT("版本标签", "Version label")}>
+          <input className="input mono" value={version} onChange={(e) => setVersion(e.target.value)} />
+        </Field>
       </div>
       <label className="check">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{agentT("启用", "Enable")}</label>
 
-      {kind === 'skill' ? (
-        <>
-          <Field label={agentT("说明", "Description")} hint={agentT("会告诉模型什么时候应该用它", "Tells the model when to use it")}>
-            <textarea className="textarea" value={description} maxLength={4000} onChange={(e) => setDescription(e.target.value)} />
-          </Field>
-          <div className="form-grid">
-            <div className="field">
-              <span>{agentT("适配产品", "Supported products")}</span>
-              <ChipSet label={agentT("适配", "Compatibility")} value={providers} onChange={setProviders} options={([...AGENT_PROVIDERS] as Provider[]).map((p) => ({ id: p, label: providerLabel[p] }))} />
-            </div>
-            <div className="field">
-              <span>{agentT("依赖的 MCP", "Required MCP servers")}</span>
-              <ChipSet
-                label={agentT("依赖", "Dependencies")}
-                value={requiredMcp}
-                onChange={setRequiredMcp}
-                options={(extensions.data ?? []).filter((x) => x.definition.kind === 'mcp').map((x) => ({ id: x.definition.id, label: <span className="mono">{x.definition.id}</span> }))}
-              />
-            </div>
-          </div>
-          <div className="field">
-            <span>{agentT("文件（", "Files (")}{files.length}{agentT("个 ·", "items ·")}{bytes(total)} / 1 MiB）
+      <Field label={agentT("说明", "Description")} hint={agentT("会告诉模型什么时候应该用它", "Tells the model when to use it")}>
+        <textarea className="textarea" value={description} maxLength={4000} onChange={(e) => setDescription(e.target.value)} />
+      </Field>
+      <div className="form-grid">
+        <div className="field">
+          <span>{agentT("适配产品", "Supported products")}</span>
+          <ChipSet label={agentT("适配", "Compatibility")} value={providers} onChange={setProviders} options={([...AGENT_PROVIDERS] as Provider[]).map((p) => ({ id: p, label: providerLabel[p] }))} />
+        </div>
+        <div className="field">
+          <span>{agentT("依赖的 MCP", "Required MCP servers")}</span>
+          <ChipSet
+            label={agentT("依赖", "Dependencies")}
+            value={requiredMcp}
+            onChange={setRequiredMcp}
+            options={(extensions.data ?? []).filter((x) => x.definition.kind === 'mcp').map((x) => ({ id: x.definition.id, label: <span className="mono">{x.definition.id}</span> }))}
+          />
+        </div>
+      </div>
+      <div className="field">
+        <span>{agentT("文件（", "Files (")}{files.length}{agentT("个 ·", "items ·")}{bytes(total)} / 1 MiB）
+        </span>
+        <FileDrop directory multiple onFiles={pick}>
+          <b style={{ color: 'var(--ink)' }}>{agentT("选择 Skill 文件夹替换全部文件", "Choose a Skill folder to replace all files")}</b>
+          <span>{agentT("须包含根目录 SKILL.md；凭据、.env、.git 等路径会被拒绝。仅在本地读取，保存时才提交。", "Include SKILL.md at the root. Credentials, .env and .git paths are rejected. Files stay local until saving.")}</span>
+        </FileDrop>
+        {skipped.length ? <span className="err">{agentT("已跳过不允许的路径：", "Skipped disallowed paths: ")}{skipped.slice(0, 6).join('、')}{skipped.length > 6 ? agentT(" 等", "and others") : ''}</span> : null}
+        <div className="chips">
+          {files.map((f) => (
+            <span key={f.path} className="tag" title={f.encoding}>
+              <span className="mono">{f.path}</span> · {bytes(fileBytes(f))}
             </span>
-            <FileDrop directory multiple onFiles={pick}>
-              <b style={{ color: 'var(--ink)' }}>{agentT("选择 Skill 文件夹替换全部文件", "Choose a Skill folder to replace all files")}</b>
-              <span>{agentT("须包含根目录 SKILL.md；凭据、.env、.git 等路径会被拒绝。仅在本地读取，保存时才提交。", "Include SKILL.md at the root. Credentials, .env and .git paths are rejected. Files stay local until saving.")}</span>
-            </FileDrop>
-            {skipped.length ? <span className="err">{agentT("已跳过不允许的路径：", "Skipped disallowed paths: ")}{skipped.slice(0, 6).join('、')}{skipped.length > 6 ? agentT(" 等", "and others") : ''}</span> : null}
-            <div className="chips">
-              {files.map((f) => (
-                <span key={f.path} className="tag" title={f.encoding}>
-                  <span className="mono">{f.path}</span> · {bytes(fileBytes(f))}
-                </span>
-              ))}
-            </div>
-          </div>
-          {skillMd ? (
-            <Field label="SKILL.md" hint={agentT("可直接编辑", "Editable")}>
-              <textarea
-                className="textarea mono"
-                style={{ minHeight: 180 }}
-                value={skillMd.content}
-                onChange={(e) => setFiles(files.map((f) => (f === skillMd ? { ...f, content: e.target.value } : f)))}
-              />
-            </Field>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <div className="field">
-            <span>{agentT("传输", "Transport")}</span>
-            <Segmented label={agentT("传输", "Transport")} value={transport} onChange={setTransport} options={[['stdio', agentT("本地进程 stdio", "Local process (stdio)")], ['http', agentT("远程 HTTP", "Remote HTTP")]]} />
-          </div>
-          {transport === 'stdio' ? (
-            <div className="form-grid">
-              <Field label={agentT("命令（绝对路径）", "Command (absolute path)")}>
-                <input className="input mono" value={command} onChange={(e) => setCommand(e.target.value)} />
-              </Field>
-              <Field label={agentT("工作目录（绝对路径）", "Working directory (absolute path)")}>
-                <input className="input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} />
-              </Field>
-              <Field label={agentT("参数（每行一个）", "Arguments (one per line)")}>
-                <textarea className="textarea mono" value={args} onChange={(e) => setArgs(e.target.value)} style={{ minHeight: 64 }} />
-              </Field>
-              <Field label={agentT("环境变量引用（每行一个名字）", "Environment references (one name per line)")} hint={agentT("只引用名字，由节点解析取值", "Reference names only; values are resolved on the node")}>
-                <textarea className="textarea mono" value={envKeys} onChange={(e) => setEnvKeys(e.target.value)} style={{ minHeight: 64 }} />
-              </Field>
-            </div>
-          ) : (
-            <div className="form-grid">
-              <Field label={agentT("地址", "Address")}>
-                <input className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.com/mcp" />
-              </Field>
-              <Field label={agentT("令牌环境变量（可选）", "Token environment variable (optional)")} hint={agentT("令牌值不会进入定义", "Token values are not stored in the definition")}>
-                <input className="input mono" value={bearer} onChange={(e) => setBearer(e.target.value)} />
-              </Field>
-            </div>
-          )}
-          <div className="form-grid">
-            <div className="field">
-              <div className="ext-probe-draft-row">
-                <span>{agentT("允许的工具（每行一个）", "Allowed tools (one per line)")}</span>
-                {nodeId === 'local' && (
-                  <Button
-                    small
-                    variant="quiet"
-                    icon="link"
-                    busy={action.busy === 'detect-tools'}
-                    disabled={
-                      transport === 'stdio' ? !command.trim() : !url.trim()
-                    }
-                    onClick={detectMcpTools}
-                  >
-                    {agentT("自动探测工具", "Auto-detect tools")}
-                  </Button>
-                )}
-              </div>
-              <textarea className="textarea mono" value={tools} onChange={(e) => setTools(e.target.value)} />
-              {probeWarnings.length > 0 && (
-                <div role="status" className="hint">
-                  {agentT('已跳过以下工具', 'Skipped tools')}
-                  <ul>{probeWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
-                </div>
-              )}
-              <span className="hint">{agentT("可点「自动探测工具」自动解析命令路径并填入可用工具", "Click Auto-detect tools to resolve command paths and populate discovered tools")}</span>
-            </div>
-            <div className="stack tight">
-              <Field label={agentT("启动超时 ms（可选）", "Startup timeout in ms (optional)")}>
-                <input className="input" inputMode="numeric" value={startup} onChange={(e) => setStartup(e.target.value.trim())} />
-              </Field>
-              <Field label={agentT("调用超时 ms（可选）", "Call timeout in ms (optional)")}>
-                <input className="input" inputMode="numeric" value={callTimeout} onChange={(e) => setCallTimeout(e.target.value.trim())} />
-              </Field>
-            </div>
-          </div>
-          <label className="check">
-            <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} />{agentT("我信任这个服务：它以连接器节点上的用户身份运行，没有操作系统沙箱", "I trust this service: it runs as the connector node user without an OS sandbox")}</label>
-        </>
-      )}
+          ))}
+        </div>
+      </div>
+      {skillMd ? (
+        <Field label="SKILL.md" hint={agentT("可直接编辑", "Editable")}>
+          <textarea
+            className="textarea mono"
+            style={{ minHeight: 180 }}
+            value={skillMd.content}
+            onChange={(e) => setFiles(files.map((f) => (f === skillMd ? { ...f, content: e.target.value } : f)))}
+          />
+        </Field>
+      ) : null}
       {!record && (
         <AgentProviderPicker
           value={enableProviders}

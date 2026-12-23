@@ -426,6 +426,7 @@ export function ExtensionsView() {
         <ExtensionEditor
           kind={editingExt.kind}
           record={editingExt.record}
+          knownTools={editingExt.record ? probes[editingExt.record.definition.id]?.report.tools : undefined}
           onClose={() => setEditingExt(null)}
           onDone={() => {
             setEditingExt(null);

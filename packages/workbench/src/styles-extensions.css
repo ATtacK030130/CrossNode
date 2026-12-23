@@ -661,8 +661,8 @@
 }
 
 .ext-agent-picker-item[data-checked='1'] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  border-color: color-mix(in srgb, var(--persimmon) 45%, var(--line));
+  background: color-mix(in srgb, var(--persimmon) 6%, var(--paper));
 }
 
 .ext-import-result {

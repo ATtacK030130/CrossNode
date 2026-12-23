@@ -244,6 +244,7 @@ export function Dialog({
   onClose,
   title,
   description,
+  headerActions,
   subHeader,
   children,
   footer,
@@ -258,6 +259,8 @@ export function Dialog({
   onClose: () => void;
   title: ReactNode;
   description?: ReactNode;
+  /** Controls beside the close button. Kept outside the heading so they do not join the dialog's name. */
+  headerActions?: ReactNode;
   subHeader?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
@@ -383,6 +386,7 @@ export function Dialog({
               <h2 id={titleId} className="grow">
                 {title}
               </h2>
+              {headerActions}
               <Button variant="quiet" small iconOnly icon="close" onClick={onClose}>{t("关闭", "Close")}</Button>
             </div>
             {description ? <p>{description}</p> : null}

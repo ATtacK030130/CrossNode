@@ -1,0 +1,400 @@
+/* MCP server editor (form-extension-mcp.tsx): one column of grouped rows.
+   Group names sit on the left, long paths get the full line, tools are a checklist. */
+.dlg.mcp-dialog.wide {
+  width: min(820px, calc(100vw - 32px));
+}
+.dlg.dlg-auto.mcp-dialog {
+  margin-top: clamp(20px, 5dvh, 116px);
+  --dlg-max-h: calc(100dvh - clamp(40px, 10dvh, 232px));
+}
+.dlg.mcp-dialog header {
+  padding: 16px 22px 13px;
+  border-bottom: 1px solid var(--line);
+}
+.dlg.mcp-dialog header p {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.dlg.mcp-dialog header .memory-switch-wrap {
+  margin-right: 8px;
+  cursor: pointer;
+}
+.dlg.mcp-dialog .dlg-body {
+  padding: 0 14px 0 22px;
+}
+.dlg.dlg-auto.mcp-dialog .dlg-body-content {
+  gap: 0;
+  padding-bottom: 4px;
+}
+.dlg.mcp-dialog .dlg-body-content > .notice {
+  margin-top: 14px;
+}
+
+/* ---------- groups and rows ---------- */
+.mcp-section {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 0 12px;
+  padding: 16px 0;
+}
+.mcp-section + .mcp-section,
+.mcp-advanced {
+  border-top: 1px solid var(--line);
+}
+.mcp-section > h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 34px;
+  color: var(--ink);
+}
+.mcp-section-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.mcp-section-body[hidden] {
+  display: none;
+}
+.mcp-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: start;
+}
+.mcp-row-label {
+  font-size: 13px;
+  line-height: 34px;
+  color: var(--ink-2);
+}
+.mcp-row-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-width: 0;
+}
+.mcp-row-control > .seg {
+  justify-self: start;
+}
+.mcp-dialog .input,
+.mcp-dialog .select {
+  font-size: 13px;
+}
+.mcp-dialog .input.mono,
+.mcp-dialog .textarea.mono {
+  font-size: 12.5px;
+}
+/* Placeholders are sentences, and the mono stack has no CJK face. */
+.mcp-dialog .mono::placeholder {
+  font-family: var(--sans);
+}
+.mcp-dialog .ext-agent-picker {
+  margin-top: 0;
+  padding: 14px 0 16px;
+}
+.mcp-dialog .textarea {
+  field-sizing: content;
+  min-height: var(--control-h);
+  max-height: 148px;
+  padding-block: 6px;
+  line-height: 20px;
+  resize: none;
+}
+.mcp-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+.mcp-hint[data-tone='wait'] {
+  color: var(--saffron-ink);
+}
+.mcp-hint > ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.mcp-unit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mcp-unit > .input {
+  width: 120px;
+}
+.mcp-unit > span {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.mcp-trust {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--saffron) 32%, var(--line));
+  border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--saffron) 7%, var(--paper));
+  font-size: 12.5px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.mcp-trust b {
+  font-weight: 600;
+}
+.mcp-dialog .mcp-trust .ext-agent-checkbox,
+.mcp-dialog .mcp-tool .ext-agent-checkbox {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  border-radius: 4.5px;
+}
+.mcp-dialog .mcp-trust .ext-agent-checkbox {
+  margin-top: 1px;
+}
+.mcp-dialog .mcp-trust .ext-agent-checkbox::after,
+.mcp-dialog .mcp-tool .ext-agent-checkbox::after {
+  width: 4.5px;
+  height: 8px;
+  border-width: 0 1.8px 1.8px 0;
+}
+
+/* ---------- tools ---------- */
+.mcp-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.mcp-tools-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+.mcp-tools-count {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mcp-tools-count b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.mcp-tools-search.ext-search-box {
+  flex: 0 1 190px;
+  height: 28px;
+}
+.mcp-tools-box {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.mcp-tools-list {
+  /* Everything else in the edit dialog is about 590px tall: the list takes what is left, so only it scrolls. */
+  max-height: clamp(132px, 90dvh - 590px, 318px);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.mcp-tool {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 220px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  height: 31px;
+  padding: 0 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mcp-tool:hover {
+  background: var(--hover);
+}
+.mcp-tool-name,
+.mcp-tool-desc,
+.mcp-tool-missing {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-tool-name.mono {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.mcp-tool-name:last-child {
+  grid-column: 2 / -1;
+}
+.mcp-tool-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.mcp-tool-missing {
+  font-size: 12px;
+  color: var(--saffron-ink);
+}
+.mcp-tools-empty {
+  margin: 0;
+  padding: 18px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.mcp-tools-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 6px 0 13px;
+  border-top: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-3);
+}
+.mcp-tools-add > input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.mcp-tools-add > input::placeholder {
+  color: var(--ink-3);
+}
+.mcp-tools-add > input[aria-invalid='true'] {
+  color: var(--brick);
+}
+.mcp-tools-add:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--persimmon) 55%, transparent);
+  border-radius: 0 0 9px 9px;
+}
+
+/* ---------- advanced ---------- */
+.mcp-advanced {
+  padding: 8px 0;
+}
+.mcp-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font: 400 12.5px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.mcp-advanced-toggle > svg {
+  flex: none;
+  transition: transform 150ms var(--ease);
+}
+.mcp-advanced-toggle[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.mcp-advanced-toggle > b {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mcp-advanced-toggle > span {
+  min-width: 0;
+  margin-left: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-advanced-toggle:hover {
+  color: var(--ink-2);
+}
+.mcp-advanced > .mcp-section-body {
+  padding: 6px 0 10px 88px;
+}
+
+/* ---------- footer ---------- */
+.mcp-foot-problem,
+.mcp-foot-note {
+  font-size: 12.5px;
+}
+.mcp-foot-problem {
+  color: var(--saffron-ink);
+}
+.mcp-foot-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-3);
+}
+
+/* ---------- scrollbars: slim thumb, no arrows ---------- */
+.dlg.mcp-dialog .dlg-body,
+.mcp-tools-list,
+.mcp-dialog .textarea {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.mcp-dialog .dlg-body::-webkit-scrollbar,
+.mcp-tools-list::-webkit-scrollbar,
+.mcp-dialog .textarea::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.mcp-dialog .dlg-body::-webkit-scrollbar-button,
+.mcp-tools-list::-webkit-scrollbar-button,
+.mcp-dialog .textarea::-webkit-scrollbar-button {
+  display: none;
+}
+.mcp-dialog .dlg-body::-webkit-scrollbar-track,
+.mcp-tools-list::-webkit-scrollbar-track,
+.mcp-dialog .textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mcp-dialog .dlg-body::-webkit-scrollbar-thumb,
+.mcp-tools-list::-webkit-scrollbar-thumb,
+.mcp-dialog .textarea::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ink) 18%, transparent);
+  background-clip: padding-box;
+}
+.mcp-dialog .dlg-body::-webkit-scrollbar-thumb:hover,
+.mcp-tools-list::-webkit-scrollbar-thumb:hover,
+.mcp-dialog .textarea::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ink) 32%, transparent);
+}
+
+@media (max-width: 720px) {
+  .mcp-section {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px 0 14px;
+  }
+  .mcp-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mcp-row-label {
+    line-height: 24px;
+  }
+  .mcp-advanced > .mcp-section-body {
+    padding-left: 0;
+  }
+  .mcp-tools-bar {
+    flex-wrap: wrap;
+  }
+  .mcp-tool {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+  .mcp-tool-desc {
+    display: none;
+  }
+}
