@@ -13,13 +13,13 @@ import { resolveRemoteProviderExecutable } from './provider-capabilities.ts';
 import type { Nodes } from './nodes.ts';
 import {
   buildRegistryCheckPlan, buildUpdateCommandPlan, classifyLocalInstallation, classifyRemoteInstallation,
-  compareSemver, extractSemver, installationEntry, isBrokenProbe, isPackageOwner, makeInstallationKey,
-  normalizePathForKey, parseGrokLeaderList, parseGrokUpdateCheckJson, providerDisplayLabel,
-  publicRegistry, resolveCommandOnPath, resolveReinstallMeta,
+  compareSemver, extractSemver, fetchClaudeReleaseChannels, installationEntry, isBrokenProbe, isPackageOwner,
+  makeInstallationKey, normalizePathForKey, parseGrokLeaderList, parseGrokUpdateCheckJson, providerDisplayLabel,
+  publicRegistry, resolveCommandOnPath, resolveReinstallMeta, writeClaudeUpdateChannel,
 } from './agent-updates-classify.ts';
 import type {
   AgentUpdateBlocker, AgentUpdateInstallation, AgentUpdateJob, AgentUpdateJobItem, AgentUpdateLastKnownMeta,
-  AgentUpdateLastResult, InstallationClassification, RemoteAgentUpdater, RemoteCheckItemResult,
+  AgentUpdateLastResult, ClaudeReleaseChannel, InstallationClassification, RemoteAgentUpdater, RemoteCheckItemResult,
   RemoteCheckNodeResult, RemoteInspectTarget, RemoteUpdateTargetResult,
 } from './agent-updates-types.ts';
 
@@ -35,6 +35,7 @@ interface StoredUpdateRecord extends Pick<AgentUpdateInstallation,
   last_known_meta: AgentUpdateLastKnownMeta | null;
   classification?: InstallationClassification;
   resolved_path?: string | null;
+  channel_versions?: Record<string, string> | null;
 }
 
 export interface CommandRunResult {
@@ -83,6 +84,7 @@ export interface AgentUpdatesHooks {
     installDir: string | null;
     packageName: string | null;
   }) => Promise<ExternalProcessMatch[]>;
+  fetchClaudeReleaseChannels?: () => Promise<{ channels: Record<string, string>; error: string | null }>;
 }
 
 interface InternalInstallation extends RemoteInspectTarget {
@@ -92,6 +94,7 @@ interface InternalInstallation extends RemoteInspectTarget {
   binding: string | null;
   resolved_path: string | null;
   classification: InstallationClassification;
+  channel_versions?: Record<string, string> | null;
   profileRecords: AgentProfileRecord[];
 }
 
@@ -188,8 +191,8 @@ async function defaultScanWindowsExternalProcesses(target: { resolvedPath: strin
 }
 
 function remoteTarget(target: InternalInstallation): RemoteInspectTarget {
-  const { installation_key, provider, executable, executable_args } = target;
-  return { installation_key, provider, executable, executable_args };
+  const { installation_key, provider, executable, executable_args, config_dir } = target;
+  return { installation_key, provider, executable, executable_args, ...(config_dir ? { config_dir } : {}) };
 }
 
 function metaFor(classification: InstallationClassification): AgentUpdateLastKnownMeta {
@@ -205,7 +208,7 @@ function versionAvailable(current: string | null, latest: string | null): boolea
 function emptyCheck(): StoredUpdateRecord {
   return { current_version: null, latest_version: null, update_available: null,
     health: 'unknown', check_status: 'unchecked', checked_at: null, check_error: null,
-    last_update_result: null, last_known_meta: null };
+    last_update_result: null, last_known_meta: null, channel_versions: null };
 }
 
 export class AgentUpdates {
@@ -378,21 +381,24 @@ export class AgentUpdates {
         } catch { /* An offline profile is still listed. */ }
       }
       const resolved = local ? await this.resolveLocalExecutablePath(profile) : executable;
+      const configDir = profile.native_config?.kind === 'claude' ? profile.native_config.config_dir : null;
       const entry = installationEntry(resolved ?? executable, executable_args);
       const classification = local ? await classifyLocalInstallation({ provider, executable, executableArgs: executable_args,
-        resolvedPath: resolved, platform }) : classifyRemoteInstallation(entry);
+        resolvedPath: resolved, platform, configDir }) : classifyRemoteInstallation(entry);
       const managed = provider === 'claude' && entry ? managedClaudeInstallation(entry, platform) : null;
       const canonical = managed?.stableExecutable ?? classification.update_executable ?? entry ?? provider;
       const key = makeInstallationKey(node_id, provider, local ? canonical : `${binding ?? ''}\0${canonical}`, platform);
       const existing = groups.get(key);
       if (existing) {
         existing.profileRecords.push(profile);
+        if (!existing.config_dir && configDir) existing.config_dir = configDir;
         continue;
       }
       const cached = local ? null : this.readStored(key);
       groups.set(key, { installation_key: key, node_id, node_name, binding, platform, provider,
-        executable, executable_args: [...executable_args], resolved_path: cached?.resolved_path ?? resolved,
-        classification: cached?.classification ?? classification, profileRecords: [profile] });
+        executable, executable_args: [...executable_args], config_dir: configDir, resolved_path: cached?.resolved_path ?? resolved,
+        classification: cached?.classification ?? classification, channel_versions: cached?.channel_versions ?? null,
+        profileRecords: [profile] });
     }
     return [...groups.values()].sort((a, b) => Number(b.node_id === 'local') - Number(a.node_id === 'local') ||
       a.node_name.localeCompare(b.node_name) || a.provider.localeCompare(b.provider) || a.installation_key.localeCompare(b.installation_key));
@@ -413,6 +419,7 @@ export class AgentUpdates {
       ...(recovery ? { capability: 'unsupported' as const, check_mode: 'npm_registry' as const, update_executable: null } : {}),
       registry: publicRegistry(recovery?.registry ?? classification.registry),
       dist_tag: classification.dist_tag ?? (stored.classification?.owner === owner ? stored.classification.dist_tag : null),
+      channel_versions: stored.channel_versions ?? item.channel_versions ?? null,
       provider_label: providerDisplayLabel(item.provider), profiles: item.profileRecords.map(({ id, name }) => ({ id, name })),
       current_version: stored.current_version ?? this.readCachedDiscoveryVersion(item),
       latest_version: stored.latest_version, update_available: stored.update_available, health: stored.health,
@@ -457,6 +464,7 @@ export class AgentUpdates {
     let latest: string | null = null;
     let available: boolean | null = null;
     let error: string | null = null;
+    let channelVersions: Record<string, string> | null = null;
     if (classification.check_mode === 'npm_registry') {
       const plan = buildRegistryCheckPlan(classification, this.platform);
       const result = plan && await runner({ ...plan, timeoutMs: CHECK_TIMEOUT_MS });
@@ -475,8 +483,16 @@ export class AgentUpdates {
         latest = parsed.latestVersion;
         available = parsed.updateAvailable;
       } else error = 'Grok 频道检查失败，请检查配置后重试。';
+    } else if (classification.check_mode === 'claude_native_release') {
+      const fetcher = this.hooks.fetchClaudeReleaseChannels ?? fetchClaudeReleaseChannels;
+      const res = await fetcher();
+      channelVersions = Object.keys(res.channels).length ? res.channels : null;
+      const channel = distTag === 'stable' ? 'stable' : 'latest';
+      distTag = channel;
+      latest = res.channels[channel] ?? res.channels.latest ?? null;
+      if (!latest && res.error) error = res.error;
     }
-    return { latest, available, error, distTag };
+    return { latest, available, error, distTag, channelVersions };
   }
 
   private async checkLocal(target: InternalInstallation): Promise<RemoteCheckItemResult> {
@@ -484,11 +500,12 @@ export class AgentUpdates {
     const current = probe.available ? probe.version : null;
     const query = await this.queryLatest(target.classification).catch(() => ({
       latest: null, available: null, error: '查询版本失败，请检查更新源后重试。', distTag: target.classification.dist_tag,
+      channelVersions: null,
     }));
     return { installation_key: target.installation_key, resolved_path: target.resolved_path,
       classification: target.classification, current_version: current, latest_version: query.latest,
       update_available: query.available ?? versionAvailable(current, query.latest), dist_tag: query.distTag,
-      available: probe.available, probe_reason: probe.reason, check_error: query.error };
+      channel_versions: query.channelVersions, available: probe.available, probe_reason: probe.reason, check_error: query.error };
   }
 
   private saveCheck(target: InternalInstallation, result: RemoteCheckItemResult | undefined, node: RemoteCheckNodeResult) {
@@ -500,6 +517,7 @@ export class AgentUpdates {
       const classification = { ...result.classification, dist_tag: result.dist_tag ?? result.classification.dist_tag };
       stored.classification = classification;
       stored.resolved_path = result.resolved_path ?? stored.resolved_path;
+      if (result.channel_versions !== undefined) stored.channel_versions = result.channel_versions;
       if (classification.capability === 'auto_update' && (current || isPackageOwner(classification.owner))) {
         stored.last_known_meta = metaFor(classification);
       }
@@ -596,16 +614,37 @@ export class AgentUpdates {
     return structuredClone(job);
   }
 
-  async start(options: { installation_keys: string[]; skip_busy?: boolean; reinstall?: boolean }): Promise<AgentUpdateJob> {
+  async start(options: {
+    installation_keys: string[];
+    skip_busy?: boolean;
+    reinstall?: boolean;
+    target_channel?: ClaudeReleaseChannel;
+    target_version?: string;
+  }): Promise<AgentUpdateJob> {
     if (this.closing) fail('BUSY', 'Coordinator is shutting down.');
     this.hooks.assertAppUpdateAvailable();
+    const targetChannel = options.target_channel ?? null;
+    const targetVersion = options.target_version?.trim() || null;
+    if (targetVersion && targetVersion !== extractSemver(targetVersion)) {
+      fail('INVALID_REQUEST', '目标版本号格式无效，请使用标准版本号（例如 2.1.354）。');
+    }
+    const uniqueKeys = [...new Set(options.installation_keys)];
+    if ((targetChannel || targetVersion) && uniqueKeys.length !== 1) {
+      fail('INVALID_REQUEST', '指定通道或目标版本时一次只能更新单个安装项。');
+    }
     const byKey = new Map((await this.collectInstallations()).map((item) => [item.installation_key, item]));
-    const targets = [...new Set(options.installation_keys)].map((key) => {
+    const targets = uniqueKeys.map((key) => {
       const target = byKey.get(key);
       if (!target) fail('NOT_FOUND', `Agent installation "${key}" was not found.`);
       const hydrated = this.hydrateInstallation(target);
       if (hydrated.capability !== 'auto_update' && !(options.reinstall && hydrated.can_reinstall)) {
         fail('UNSUPPORTED', `${hydrated.provider_label} (${hydrated.owner}) does not support managed updates.`);
+      }
+      if (targetChannel && !(hydrated.provider === 'claude' && hydrated.owner === 'native_self_updater')) {
+        fail('UNSUPPORTED', '仅原生安装的 Claude Code 支持切换发布通道。');
+      }
+      if (targetVersion && !(isPackageOwner(hydrated.owner) || (hydrated.provider === 'claude' && hydrated.owner === 'native_self_updater'))) {
+        fail('UNSUPPORTED', `${hydrated.provider_label} (${hydrated.owner}) 不支持指定版本号安装。`);
       }
       return target;
     });
@@ -613,12 +652,16 @@ export class AgentUpdates {
     const now = this.isoNow();
     const job: AgentUpdateJob = {
       id: `agupd_${randomUUID().replaceAll('-', '').slice(0, 16)}`, state: 'running',
-      reinstall: !!options.reinstall, skip_busy: options.skip_busy ?? true, created_at: now, updated_at: now, finished_at: null,
+      reinstall: !!options.reinstall, skip_busy: options.skip_busy ?? true,
+      ...(targetChannel ? { target_channel: targetChannel } : {}),
+      ...(targetVersion ? { target_version: targetVersion } : {}),
+      created_at: now, updated_at: now, finished_at: null,
       items: targets.map((target) => {
         const h = this.hydrateInstallation(target);
+        const plannedVersion = targetVersion ?? (targetChannel ? h.channel_versions?.[targetChannel] ?? null : h.latest_version);
         return { installation_key: target.installation_key, node_id: target.node_id, node_name: target.node_name,
           provider: target.provider, provider_label: h.provider_label, status: 'queued', from_version: h.current_version,
-          to_version: null, target_version: h.latest_version, broken: h.health === 'broken', blockers: [], message: null,
+          to_version: null, target_version: plannedVersion, broken: h.health === 'broken', blockers: [], message: null,
           log: '', started_at: null, finished_at: null };
       }),
     };
@@ -749,12 +792,18 @@ export class AgentUpdates {
         item.status = 'updating';
         this.touch(job, item);
         const repair = job.reinstall && isPackageOwner(hydrated.owner);
+        const exactForRemote = job.target_version
+          ?? (job.target_channel ? null
+            : hydrated.check_mode === 'claude_native_release' ? null
+              : repair ? hydrated.latest_version ?? hydrated.current_version
+                : hydrated.check_status === 'ok' ? hydrated.latest_version : null);
         const result: RemoteUpdateTargetResult = await this.hooks.remoteUpdater!.updateTarget(node_id, {
           ...remoteTarget(target), executable: repair ? target.resolved_path ?? target.executable : target.executable,
           expected_owner: hydrated.owner, expected_package_name: hydrated.package_name,
           expected_install_dir: hydrated.install_dir, expected_registry: hydrated.registry, expected_dist_tag: hydrated.dist_tag,
           expected_update_executable: hydrated.update_executable,
-          exact_version: repair ? hydrated.latest_version ?? hydrated.current_version : hydrated.check_status === 'ok' ? hydrated.latest_version : null,
+          exact_version: exactForRemote,
+          ...(job.target_channel ? { target_channel: job.target_channel } : {}),
           reinstall: job.reinstall,
         }, { onLog });
         item.from_version = result.from_version ?? item.from_version;
@@ -765,6 +814,7 @@ export class AgentUpdates {
         item.status = result.status === 'blocked' && job.skip_busy ? 'skipped' : result.status;
         item.message = sanitizeLogChunk(result.message);
         if (result.classification) target.classification = result.classification;
+        if (result.channel_versions !== undefined) target.channel_versions = result.channel_versions;
         if (result.resolved_path) target.resolved_path = result.resolved_path;
       } else {
         await this.runLocal(job, item, target, hydrated, onLog, block);
@@ -795,11 +845,32 @@ export class AgentUpdates {
       const leader = parseGrokLeaderList(res.stdout, res.stderr, res.exitCode);
       if (leader.active) return block([{ code: 'GROK_LEADER_ACTIVE', message: '外部 Grok leader 正在运行，请先结束对应会话后再更新。', detail: leader.summary ?? undefined }]);
     }
+    const targetChannel = job.target_channel ?? null;
+    const explicitTarget = Boolean(job.target_version || targetChannel);
+    const claudeNative = provider === 'claude' && classification.owner === 'native_self_updater';
+    let switchedChannel: 'stable' | 'latest' | null = null;
+    if (claudeNative && (targetChannel === 'stable' || targetChannel === 'latest')) {
+      const previousChannel = classification.dist_tag === 'stable' ? 'stable' : 'latest';
+      try {
+        await writeClaudeUpdateChannel(targetChannel, { configDir: target.config_dir ?? null, platform: this.platform });
+        classification = { ...classification, dist_tag: targetChannel };
+        target.classification = classification;
+        if (previousChannel !== targetChannel) {
+          switchedChannel = targetChannel;
+          onLog(`已将 Claude 更新通道从 ${previousChannel} 切换为 ${targetChannel}。\n`);
+        }
+      } catch (error) {
+        item.status = 'failed';
+        item.message = `切换 Claude 更新通道失败：${error instanceof Error ? error.message : '无法写入 settings.json'}。`;
+        return;
+      }
+    }
     const repairVersion = job.reinstall && isPackageOwner(classification.owner)
       ? hydrated.latest_version ?? hydrated.current_version : null;
-    const query = repairVersion ? { latest: repairVersion, available: null, error: null, distTag: classification.dist_tag }
+    const query = repairVersion ? { latest: repairVersion, available: null, error: null, distTag: classification.dist_tag, channelVersions: null }
       : await this.queryLatest(classification);
-    if (query.error) {
+    if (query.channelVersions) target.channel_versions = query.channelVersions;
+    if (query.error && !job.target_version) {
       item.status = 'failed';
       item.message = query.error;
       return;
@@ -815,19 +886,44 @@ export class AgentUpdates {
       item.message = '无法确认当前版本，未执行更新，请重新检查。';
       return;
     }
-    const exact = query.latest;
+    let exact: string | null = job.target_version ?? query.latest;
+    if (!job.target_version && claudeNative && targetChannel) {
+      if (targetChannel === 'next') {
+        exact = query.channelVersions?.next ?? null;
+        if (!exact) {
+          item.status = 'failed';
+          item.message = '未在官方发布源查到 next 预览通道版本，请直接指定版本号安装。';
+          return;
+        }
+      } else {
+        exact = query.channelVersions?.[targetChannel] ?? query.latest;
+      }
+    }
     item.target_version = exact;
+    const activeChannel = claudeNative ? (classification.dist_tag === 'stable' ? 'stable' : 'latest') : classification.dist_tag;
     const comparison = compareSemver(item.from_version, exact);
-    if (!job.reinstall && (comparison === 0 || comparison === 1 || (!exact && query.available === false))) {
+    if (!explicitTarget && !job.reinstall && (comparison === 0 || comparison === 1 || (!exact && query.available === false))) {
       item.status = 'up_to_date';
       item.to_version = item.from_version;
-      item.message = comparison === 1 ? `当前版本 ${item.from_version} 比目标版本 ${exact} 更新，已跳过。` : `已是最新版本 ${item.from_version}`;
+      item.message = claudeNative
+        ? comparison === 1
+          ? `当前版本 ${item.from_version} 高于 ${activeChannel} 通道最新 ${exact}，已跳过。`
+          : `当前 ${activeChannel} 通道已是最新（${item.from_version}）。`
+        : comparison === 1 ? `当前版本 ${item.from_version} 比目标版本 ${exact} 更新，已跳过。` : `已是最新版本 ${item.from_version}`;
+      return;
+    }
+    if (explicitTarget && exact && comparison === 0 && !job.reinstall) {
+      item.status = switchedChannel ? 'updated' : 'up_to_date';
+      item.to_version = item.from_version;
+      item.message = switchedChannel
+        ? `已切换至 ${switchedChannel} 通道，当前已是 ${item.from_version}。`
+        : `当前已是目标版本 ${item.from_version}。`;
       return;
     }
     const plan = buildUpdateCommandPlan({ provider, owner: classification.owner, executable: target.resolved_path,
       updateExecutable: classification.update_executable, packageName: classification.package_name,
       installDir: classification.install_dir, registry: classification.registry, distTag: classification.dist_tag,
-      exactVersion: exact, platform: this.platform, reinstall: job.reinstall });
+      targetChannel, exactVersion: exact, platform: this.platform, reinstall: job.reinstall });
     if (!plan) return block([{ code: 'UNSUPPORTED_TARGET', message: '没有可用于此安装的受控更新命令，请重新检查。' }]);
     if (this.platform === 'win32' && plan.inPlace && entry && /\.exe$/i.test(entry) && !/^(?:node|nodejs)\.exe$/i.test(path.win32.basename(entry))) {
       const scanner = this.hooks.scanExternalProcesses ?? defaultScanWindowsExternalProcesses;
@@ -840,6 +936,15 @@ export class AgentUpdates {
     item.log = appendBoundedLog(item.log, `$ ${plan.displayCommand}\n`);
     this.touch(job, item);
     const env = stripEnvCaseInsensitive(process.env, plan.stripEnvKeys);
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    if (paths.isAbsolute(plan.executable)) {
+      const exeDir = paths.dirname(plan.executable);
+      const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+      const currentPath = env[pathKey] ?? '';
+      if (!currentPath.split(paths.delimiter).some((seg) => normalizePathForKey(seg, this.platform) === normalizePathForKey(exeDir, this.platform))) {
+        env[pathKey] = currentPath ? `${exeDir}${paths.delimiter}${currentPath}` : exeDir;
+      }
+    }
     if (classification.owner === 'bun_global' && classification.install_dir) env.BUN_INSTALL = path.dirname(path.dirname(classification.install_dir));
     const result = await runner({ executable: plan.executable, args: plan.args, cwd: plan.cwd, env,
       timeoutMs: UPDATE_TIMEOUT_MS, onOutput: onLog });
@@ -857,13 +962,24 @@ export class AgentUpdates {
       item.status = 'failed';
       item.message = item.broken ? '更新后无法运行 --version，请检查安装或重新安装。'
         : `更新命令失败，当前版本为 ${item.to_version}。`;
+    } else if (explicitTarget && exact) {
+      if (compareSemver(item.to_version, exact) !== 0) {
+        item.status = 'failed';
+        item.message = `更新后版本 ${item.to_version} 与目标版本 ${exact} 不一致，请检查安装位置。`;
+      } else {
+        item.status = item.to_version !== item.from_version || job.reinstall || !!switchedChannel ? 'updated' : 'up_to_date';
+        const prefix = switchedChannel ? `已切换至 ${switchedChannel} 通道并` : '已';
+        item.message = job.reinstall ? `已重新安装 ${item.to_version}`
+          : item.status === 'updated' ? `${prefix}从 ${item.from_version} 更新到 ${item.to_version}` : `已是目标版本 ${item.to_version}`;
+      }
     } else if (compareSemver(item.to_version, exact) === -1 || (!job.reinstall && compareSemver(item.to_version, item.from_version) === -1)) {
       item.status = 'failed';
       item.message = `更新后版本 ${item.to_version} 低于预期 ${exact ?? item.from_version}，请检查安装位置。`;
     } else {
       item.status = item.to_version !== item.from_version || job.reinstall ? 'updated' : 'up_to_date';
       item.message = job.reinstall ? `已重新安装 ${item.to_version}`
-        : item.status === 'updated' ? `已从 ${item.from_version} 升级到 ${item.to_version}` : `已是最新版本 ${item.to_version}`;
+        : item.status === 'updated' ? `已从 ${item.from_version} 升级到 ${item.to_version}`
+          : claudeNative ? `当前 ${activeChannel} 通道已是最新（${item.to_version}）。` : `已是最新版本 ${item.to_version}`;
     }
   }
 
@@ -872,7 +988,11 @@ export class AgentUpdates {
     const classification = target.classification;
     const ok = status === 'updated' || status === 'up_to_date';
     stored.current_version = item.to_version ?? item.from_version ?? stored.current_version;
-    stored.latest_version = item.target_version;
+    if (target.channel_versions !== undefined) stored.channel_versions = target.channel_versions;
+    const channelLatest = classification.check_mode === 'claude_native_release' && stored.channel_versions
+      ? stored.channel_versions[classification.dist_tag === 'stable' ? 'stable' : 'latest'] ?? stored.channel_versions.latest ?? item.target_version
+      : item.target_version;
+    stored.latest_version = channelLatest;
     stored.update_available = versionAvailable(stored.current_version, stored.latest_version);
     stored.health = item.broken ? 'broken' : item.to_version ? 'ok' : stored.health;
     stored.check_status = ok ? 'ok' : 'error';

@@ -22,7 +22,9 @@ export type AgentUpdateCapability =
   | 'source_checkout'
   | 'unsupported';
 
-export type AgentUpdateCheckMode = 'grok_cli_json' | 'npm_registry' | 'update_only' | 'none';
+export type AgentUpdateCheckMode = 'grok_cli_json' | 'npm_registry' | 'claude_native_release' | 'update_only' | 'none';
+
+export type ClaudeReleaseChannel = 'stable' | 'latest' | 'next';
 
 export type AgentInstallationHealth = 'ok' | 'broken' | 'unknown';
 
@@ -85,6 +87,7 @@ export interface AgentUpdateInstallation {
   install_dir: string | null;
   registry: string | null;
   dist_tag: string | null;
+  channel_versions?: Record<string, string> | null;
   profiles: AgentUpdateProfileRef[];
   current_version: string | null;
   latest_version: string | null;
@@ -134,6 +137,8 @@ export interface AgentUpdateJob {
   state: 'running' | 'completed' | 'failed' | 'uncertain' | 'cancelled';
   reinstall: boolean;
   skip_busy: boolean;
+  target_channel?: ClaudeReleaseChannel | null;
+  target_version?: string | null;
   created_at: string;
   updated_at: string;
   finished_at: string | null;
@@ -168,6 +173,7 @@ export interface RemoteInspectTarget {
   provider: AgentProvider;
   executable: string | null;
   executable_args: string[];
+  config_dir?: string | null;
 }
 
 export interface RemoteCheckItemResult {
@@ -179,6 +185,7 @@ export interface RemoteCheckItemResult {
   latest_version: string | null;
   update_available: boolean | null;
   dist_tag: string | null;
+  channel_versions?: Record<string, string> | null;
   probe_reason: string | null;
   check_error: string | null;
 }
@@ -196,6 +203,7 @@ export interface RemoteUpdateTargetRequest {
   provider: AgentProvider;
   executable: string | null;
   executable_args: string[];
+  config_dir?: string | null;
   expected_owner: AgentUpdateOwner;
   expected_package_name: string | null;
   expected_install_dir: string | null;
@@ -203,6 +211,7 @@ export interface RemoteUpdateTargetRequest {
   expected_dist_tag: string | null;
   expected_update_executable: string | null;
   exact_version: string | null;
+  target_channel?: ClaudeReleaseChannel | null;
   reinstall: boolean;
 }
 
@@ -216,6 +225,7 @@ export interface RemoteUpdateTargetResult {
   message: string;
   resolved_path?: string | null;
   classification?: InstallationClassification;
+  channel_versions?: Record<string, string> | null;
 }
 
 export interface RemoteAgentUpdater {

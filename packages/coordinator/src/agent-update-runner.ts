@@ -6,8 +6,9 @@ import { resolveAgentExecutableUpdate } from '../../agent-host/src/agent-executa
 import { DISCOVERY_ADAPTERS } from './agent-discovery-adapters.ts';
 import {
   buildRegistryCheckPlan, buildUpdateCommandPlan, classifyLocalInstallation, classifyRemoteInstallation,
-  compareSemver, extractSemver, installationEntry, isBrokenProbe, isPackageOwner, normalizePathForKey,
-  parseGrokLeaderList, parseGrokUpdateCheckJson, publicRegistry, resolveCommandOnPath, resolveReinstallMeta,
+  compareSemver, extractSemver, fetchClaudeReleaseChannels, installationEntry, isBrokenProbe, isPackageOwner,
+  normalizePathForKey, parseGrokLeaderList, parseGrokUpdateCheckJson, publicRegistry, resolveCommandOnPath,
+  resolveReinstallMeta, writeClaudeUpdateChannel,
 } from './agent-updates-classify.ts';
 import type {
   AgentUpdateBlocker, InstallationClassification, RemoteCheckItemResult, RemoteInspectTarget,
@@ -38,13 +39,17 @@ function environment(item: RemoteCheckItemResult, strip: string[] = []): NodeJS.
     env.BUN_INSTALL = path.dirname(path.dirname(dir));
     bins.push(path.join(env.BUN_INSTALL, 'bin'));
   }
-  if (item.resolved_path && /^node(?:js)?(?:\.exe)?$/i.test(path.basename(item.resolved_path)))
+  if (item.classification.update_executable && path.isAbsolute(item.classification.update_executable)) {
+    bins.push(path.dirname(item.classification.update_executable));
+  }
+  if (item.resolved_path && path.isAbsolute(item.resolved_path)) {
     bins.push(path.dirname(item.resolved_path));
+  }
   // Avoid duplicate Path/PATH keys on Windows (spawn picks one by sort order).
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'PATH' || strip.includes(key.toUpperCase())) delete env[key];
   }
-  env.PATH = [...bins, process.env.PATH, path.dirname(process.execPath)].filter(Boolean).join(path.delimiter);
+  env.PATH = [...new Set([...bins, process.env.PATH, path.dirname(process.execPath)].filter(Boolean))].join(path.delimiter);
   return env;
 }
 
@@ -100,11 +105,12 @@ async function inspect(target: RemoteInspectTarget): Promise<RemoteCheckItemResu
   }
   const classification = resolved ? await classifyLocalInstallation({
     provider, executable: target.executable, resolvedPath: resolved, executableArgs: args,
+    configDir: target.config_dir ?? null, homeDir: home,
   }) : classifyRemoteInstallation(installationEntry(target.executable, args));
   return {
     installation_key: target.installation_key, resolved_path: resolved, classification,
     available: false, current_version: null, probe_reason: null, check_error: null,
-    latest_version: null, update_available: null, dist_tag: classification.dist_tag,
+    latest_version: null, update_available: null, dist_tag: classification.dist_tag, channel_versions: null,
   };
 }
 
@@ -158,12 +164,19 @@ async function latest(item: RemoteCheckItemResult) {
       info = parseGrokUpdateCheckJson(result.stdout || result.stderr);
       if (info) item.dist_tag = 'stable';
     }
-    if (!info || result.code !== 0) item.check_error = 'Grok update check did not return version information.';
+    if (!info || result.code !== 0) item.check_error = 'Grok 更新检查未返回版本信息。';
     else {
       item.current_version ??= info.currentVersion;
       item.latest_version = info.latestVersion;
       item.update_available = info.updateAvailable;
     }
+  } else if (c.check_mode === 'claude_native_release') {
+    const res = await fetchClaudeReleaseChannels();
+    item.channel_versions = Object.keys(res.channels).length ? res.channels : null;
+    const channel = item.dist_tag === 'stable' ? 'stable' : 'latest';
+    item.dist_tag = channel;
+    item.latest_version = res.channels[channel] ?? res.channels.latest ?? null;
+    if (!item.latest_version && res.error) item.check_error = res.error;
   }
   const comparison = compareSemver(item.current_version, item.latest_version);
   if (comparison !== null) item.update_available = comparison < 0;
@@ -173,13 +186,15 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
   const item = await inspect(request);
   const c = item.classification;
   let exact = request.exact_version;
+  const targetChannel = request.target_channel ?? null;
+  const explicitTarget = Boolean(request.exact_version || targetChannel);
   const receipt = (status: RemoteUpdateTargetResult['status'], message: string,
     code?: AgentUpdateBlocker['code']): RemoteUpdateTargetResult => ({
     status, message, from_version: item.current_version, to_version: item.current_version,
     target_version: exact, broken: false, blockers: code ? [{ code, message }] : [],
-    resolved_path: item.resolved_path, classification: c,
+    resolved_path: item.resolved_path, classification: c, channel_versions: item.channel_versions ?? null,
   });
-  const blocked = () => receipt('blocked', 'Not executed: installation changed or not self-managed. Check this node again.', 'UNSUPPORTED_TARGET');
+  const blocked = () => receipt('blocked', '未执行更新：安装位置或来源已变化，请重新检查该节点。', 'UNSUPPORTED_TARGET');
   if (request.reinstall && c.owner === 'unknown' && item.resolved_path) {
     const meta = await resolveReinstallMeta(request.provider, c.display_path, {
       owner: request.expected_owner, package_name: request.expected_package_name, verified: true,
@@ -198,30 +213,73 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
   await probe(request, item);
   const pkg = isPackageOwner(c.owner);
   if (!item.available && !(request.reinstall && pkg)) {
-    return { ...receipt('failed', 'Not executed: could not verify the installed version. Check this node again.'),
+    return { ...receipt('failed', '未执行更新：无法确认当前安装版本，请重新检查该节点。'),
       broken: isBrokenProbe(item.probe_reason) };
   }
   const grok = c.check_mode === 'grok_cli_json';
-  if (!exact && (pkg || grok)) {
+  const claudeNative = request.provider === 'claude' && c.owner === 'native_self_updater';
+  let switchedChannel: 'stable' | 'latest' | null = null;
+  if (claudeNative && (targetChannel === 'stable' || targetChannel === 'latest')) {
+    const previousChannel = c.dist_tag === 'stable' ? 'stable' : 'latest';
+    try {
+      await writeClaudeUpdateChannel(targetChannel, { configDir: request.config_dir ?? null, homeDir: home });
+      c.dist_tag = targetChannel;
+      item.dist_tag = targetChannel;
+      if (previousChannel !== targetChannel) {
+        switchedChannel = targetChannel;
+        log(`已将 Claude 更新通道从 ${previousChannel} 切换为 ${targetChannel}。\n`);
+      }
+    } catch (error) {
+      return receipt('failed', `切换 Claude 更新通道失败：${error instanceof Error ? error.message : '无法写入 settings.json'}。`);
+    }
+  }
+  if (claudeNative) {
+    await latest(item);
+    if (!exact) {
+      if (targetChannel === 'next') {
+        exact = item.channel_versions?.next ?? null;
+        if (!exact) return receipt('failed', '未在官方发布源查到 next 预览通道版本，请直接指定版本号安装。');
+      } else if (targetChannel === 'stable' || targetChannel === 'latest') {
+        exact = item.channel_versions?.[targetChannel] ?? null;
+      } else {
+        exact = item.latest_version;
+      }
+    }
+  } else if (!exact && (pkg || grok)) {
     await latest(item);
     exact = item.latest_version;
-    if (item.check_error) return receipt('failed', `Not executed: ${item.check_error}`);
+    if (item.check_error) return receipt('failed', `未执行更新：${item.check_error}`);
     if (!exact && item.update_available === false && !request.reinstall)
-      return receipt('up_to_date', 'The installed version is already current.');
+      return receipt('up_to_date', `已是最新版本 ${item.current_version}。`);
   }
+  const activeChannel = claudeNative ? (c.dist_tag === 'stable' ? 'stable' : 'latest') : item.dist_tag;
   const comparison = compareSemver(item.current_version, exact);
-  if (comparison === 1 || (comparison === 0 && !request.reinstall))
-    return receipt('up_to_date', 'The installed version is already current or newer.');
+  if (!explicitTarget && (comparison === 1 || (comparison === 0 && !request.reinstall))) {
+    const msg = claudeNative
+      ? comparison === 1
+        ? `当前版本 ${item.current_version} 高于 ${activeChannel} 通道最新 ${exact}，已跳过。`
+        : `当前 ${activeChannel} 通道已是最新（${item.current_version}）。`
+      : comparison === 1
+        ? `当前版本 ${item.current_version} 高于目标版本 ${exact}，已跳过。`
+        : `已是最新版本 ${item.current_version}。`;
+    return receipt('up_to_date', msg);
+  }
+  if (explicitTarget && exact && comparison === 0 && !request.reinstall) {
+    const msg = switchedChannel
+      ? `已切换至 ${switchedChannel} 通道，当前已是 ${item.current_version}。`
+      : `当前已是目标版本 ${item.current_version}。`;
+    return receipt(switchedChannel ? 'updated' : 'up_to_date', msg);
+  }
   const plan = buildUpdateCommandPlan({
     provider: request.provider, owner: c.owner, executable: item.resolved_path, updateExecutable: c.update_executable,
     packageName: c.package_name, installDir: c.install_dir, registry: c.registry,
-    distTag: item.dist_tag ?? request.expected_dist_tag, exactVersion: exact, reinstall: request.reinstall,
+    distTag: item.dist_tag ?? request.expected_dist_tag, targetChannel, exactVersion: exact, reinstall: request.reinstall,
   });
   if (!plan) return blocked();
   if (grok) {
     const leader = await run({ executable: plan.executable, args: ['leader', 'list'] }, environment(item), 20000);
     if (parseGrokLeaderList(leader.stdout, leader.stderr, leader.code).active)
-      return receipt('blocked', 'Not executed: finish the running Grok leader and retry.', 'GROK_LEADER_ACTIVE');
+      return receipt('blocked', '外部 Grok leader 正在运行，请先结束对应会话后再更新。', 'GROK_LEADER_ACTIVE');
   }
   log(`$ ${plan.displayCommand}\n`);
   const result = await run(plan, environment(item, plan.stripEnvKeys), 300000, true);
@@ -233,15 +291,26 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
   const verified = (status: RemoteUpdateTargetResult['status'], message: string): RemoteUpdateTargetResult => ({
     ...receipt(status, message), to_version: to, broken: status !== 'uncertain' && isBrokenProbe(after.probe_reason),
     classification: after.classification.owner === 'unknown' ? c : after.classification,
+    channel_versions: item.channel_versions ?? null,
   });
   if (result.error === 'TIMEOUT' || (result.code === null && !result.error) || (!to && !isBrokenProbe(after.probe_reason)))
-    return verified('uncertain', 'Update not confirmed. Check the installed version before retrying.');
-  if (!to) return verified('failed', `Version check after update failed: ${after.probe_reason}.`);
-  if (result.code !== 0) return verified('failed', `Updater failed (${result.error ?? result.code}); installed version: ${to}.`);
-  if (compareSemver(to, exact) === -1 || compareSemver(to, item.current_version) === -1)
-    return verified('failed', `Installed version ${to} is lower than expected. Check this installation.`);
-  if (item.current_version === to && !request.reinstall) return verified('up_to_date', `Already at ${to}.`);
-  return verified('updated', `Verified installed version ${to}.`);
+    return verified('uncertain', '更新结果未确认，请重新检查当前版本后再试。');
+  if (!to) return verified('failed', `更新后无法确认版本：${after.probe_reason}。`);
+  if (result.code !== 0) return verified('failed', `更新命令失败（${result.error ?? result.code}），当前版本为 ${to}。`);
+  if (explicitTarget && exact) {
+    if (compareSemver(to, exact) !== 0) {
+      return verified('failed', `更新后版本 ${to} 与目标版本 ${exact} 不一致，请检查安装位置。`);
+    }
+  } else if (compareSemver(to, exact) === -1 || compareSemver(to, item.current_version) === -1) {
+    return verified('failed', `更新后版本 ${to} 低于预期，请检查安装位置。`);
+  }
+  if (item.current_version === to && !request.reinstall) {
+    if (switchedChannel) return verified('updated', `已切换至 ${switchedChannel} 通道，当前版本为 ${to}。`);
+    const msg = claudeNative ? `当前 ${activeChannel} 通道已是最新（${to}）。` : `已是最新版本 ${to}。`;
+    return verified('up_to_date', msg);
+  }
+  const prefix = switchedChannel ? `已切换至 ${switchedChannel} 通道并` : '已';
+  return verified('updated', item.current_version ? `${prefix}从 ${item.current_version} 更新到 ${to}。` : `${prefix}确认安装版本 ${to}。`);
 }
 
 const bootstrap = globalThis as typeof globalThis & { __crossnodeAgentUpdateInput?: Request };

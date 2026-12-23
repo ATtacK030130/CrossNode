@@ -22,6 +22,7 @@ function payload(node: ReturnType<Nodes['config']>, input: Request): Request {
     provider: item.provider,
     executable: item.executable ?? resolveRemoteProviderExecutable(item.provider, node) ?? null,
     executable_args: item.executable_args,
+    ...(item.config_dir ? { config_dir: item.config_dir } : {}),
   });
   if (input.action === 'check') return { action: 'check', targets: input.targets.map(target) };
   const r = input.request;
@@ -29,7 +30,8 @@ function payload(node: ReturnType<Nodes['config']>, input: Request): Request {
     ...target(r), expected_owner: r.expected_owner, expected_package_name: r.expected_package_name,
     expected_install_dir: r.expected_install_dir, expected_registry: publicRegistry(r.expected_registry),
     expected_dist_tag: r.expected_dist_tag, expected_update_executable: r.expected_update_executable,
-    exact_version: r.exact_version, reinstall: r.reinstall,
+    exact_version: r.exact_version, ...(r.target_channel ? { target_channel: r.target_channel } : {}),
+    reinstall: r.reinstall,
   } };
 }
 

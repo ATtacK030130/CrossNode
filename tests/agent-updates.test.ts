@@ -9,9 +9,12 @@ import {
   classifyLocalInstallation,
   compareSemver,
   extractSemver,
+  fetchClaudeReleaseChannels,
   parseGrokLeaderList,
   parseGrokUpdateCheckJson,
   publicRegistry,
+  readClaudeUpdateChannel,
+  writeClaudeUpdateChannel,
 } from '../packages/coordinator/src/agent-updates-classify.ts';
 import { AgentUpdates } from '../packages/coordinator/src/agent-updates.ts';
 import type {
@@ -641,6 +644,188 @@ test('AgentUpdates enforces app update mutex, grok leader blocker without kill, 
     assert.equal(recoverJob.items[0]?.status, 'updated');
     assert.equal(recoverJob.items[0]?.to_version, '2.1.340');
     assert.equal(recoverJob.items[0]?.broken, false);
+
+    await updates.close();
+  } finally {
+    db.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Claude native channel detection, release fetch, command plan, channel switch, and exact version install', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-claude-chan-'));
+  const db = new DatabaseSync(':memory:');
+  try {
+    const configDir = path.join(tmpRoot, 'claude-cfg');
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({ theme: 'dark', autoUpdatesChannel: 'stable' }, null, 2) + '\n',
+      'utf8',
+    );
+    assert.equal(await readClaudeUpdateChannel({ configDir }), 'stable');
+
+    // Mocked fetchClaudeReleaseChannels merges GCS + npm next (and falls back cleanly)
+    const merged = await fetchClaudeReleaseChannels({
+      fetchImpl: (async (url: string | URL | Request) => {
+        const s = String(url);
+        if (s.endsWith('/latest')) return new Response('2.1.353\n', { status: 200 });
+        if (s.endsWith('/stable')) return new Response('2.1.352\n', { status: 200 });
+        return new Response(JSON.stringify({ stable: '2.1.352', latest: '2.1.353', next: '2.1.354' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    assert.equal(merged.error, null);
+    assert.deepEqual(merged.channels, { stable: '2.1.352', latest: '2.1.353', next: '2.1.354' });
+
+    const fallback = await fetchClaudeReleaseChannels({
+      fetchImpl: (async (url: string | URL | Request) => {
+        if (String(url).includes('storage.googleapis.com')) return new Response('err', { status: 503 });
+        return new Response(JSON.stringify({ stable: '2.1.352', latest: '2.1.354', next: '2.1.354' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    assert.equal(fallback.error, null);
+    assert.deepEqual(fallback.channels, { stable: '2.1.352', latest: '2.1.354', next: '2.1.354' });
+
+    // Native Claude installation classification reads settings.json channel and uses claude_native_release
+    const localBin = path.join(tmpRoot, '.local', 'bin');
+    await fs.mkdir(localBin, { recursive: true });
+    const claudeExe = path.join(localBin, process.platform === 'win32' ? 'claude.exe' : 'claude');
+    await fs.writeFile(claudeExe, 'stub');
+
+    const cls = await classifyLocalInstallation({
+      provider: 'claude',
+      executable: claudeExe,
+      executableArgs: [],
+      resolvedPath: claudeExe,
+      configDir,
+      homeDir: tmpRoot,
+    });
+    assert.equal(cls.owner, 'native_self_updater');
+    assert.equal(cls.capability, 'auto_update');
+    assert.equal(cls.check_mode, 'claude_native_release');
+    assert.equal(cls.dist_tag, 'stable');
+
+    // Command plans for exact version, explicit channel, and default update
+    const exactPlan = buildUpdateCommandPlan({
+      provider: 'claude',
+      owner: 'native_self_updater',
+      executable: claudeExe,
+      updateExecutable: claudeExe,
+      packageName: null,
+      installDir: localBin,
+      registry: null,
+      exactVersion: '2.1.354',
+    });
+    assert.deepEqual(exactPlan?.args, ['install', '2.1.354']);
+    assert.equal(exactPlan?.displayCommand, 'claude install 2.1.354');
+    assert.deepEqual(exactPlan?.stripEnvKeys, ['DISABLE_AUTOUPDATER']);
+
+    const channelPlan = buildUpdateCommandPlan({
+      provider: 'claude',
+      owner: 'native_self_updater',
+      executable: claudeExe,
+      updateExecutable: claudeExe,
+      packageName: null,
+      installDir: localBin,
+      registry: null,
+      targetChannel: 'latest',
+      exactVersion: null,
+    });
+    assert.deepEqual(channelPlan?.args, ['install', 'latest']);
+
+    // End-to-end AgentUpdates: check -> switch stable->latest -> install next -> install exact rollback
+    let installedVersion = '2.1.352';
+    const executedCommands: Array<{ args: string[]; pathIncludesBin: boolean }> = [];
+    const updates = new AgentUpdates(db, fakeNodes(db), {
+      listProfiles: () => [
+        fakeProfile({
+          id: 'p-claude-native',
+          name: 'Claude Native',
+          provider: 'claude',
+          executable: claudeExe,
+          native_config: { kind: 'claude', config_dir: configDir },
+        }),
+      ],
+      assertAppUpdateAvailable: () => {},
+      listActiveBlockers: () => [],
+      invalidateCachesAfterUpdate: async () => {},
+      scanExternalProcesses: async () => [],
+      fetchClaudeReleaseChannels: async () => ({
+        channels: { stable: '2.1.352', latest: '2.1.353', next: '2.1.354' },
+        error: null,
+      }),
+      probeVersion: async () => ({ available: true, version: installedVersion, reason: null }),
+      runCommand: async (opts) => {
+        const pathVal = Object.entries(opts.env ?? {}).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '';
+        executedCommands.push({
+          args: opts.args,
+          pathIncludesBin: pathVal.toLowerCase().includes(localBin.toLowerCase()),
+        });
+        const target = opts.args[opts.args.length - 1];
+        if (target && extractSemver(target)) installedVersion = target;
+        return { exitCode: 0, stdout: `Installed ${installedVersion}\n`, stderr: '' };
+      },
+    });
+
+    await updates.check({ force: true });
+    const inv1 = await updates.inventory();
+    const claudeItem = inv1.installations[0]!;
+    assert.equal(claudeItem.check_mode, 'claude_native_release');
+    assert.equal(claudeItem.dist_tag, 'stable');
+    assert.equal(claudeItem.latest_version, '2.1.352');
+    assert.equal(claudeItem.update_available, false);
+    assert.deepEqual(claudeItem.channel_versions, { stable: '2.1.352', latest: '2.1.353', next: '2.1.354' });
+
+    // Switch channel stable -> latest
+    const switchStart = await updates.start({
+      installation_keys: [claudeItem.installation_key],
+      skip_busy: false,
+      target_channel: 'latest',
+    });
+    const switchJob = await waitForJob(updates, switchStart.id);
+    assert.equal(switchJob.state, 'completed');
+    assert.equal(switchJob.items[0]?.status, 'updated');
+    assert.equal(switchJob.items[0]?.to_version, '2.1.353');
+    assert.deepEqual(executedCommands[0]?.args, ['install', '2.1.353']);
+    assert.equal(executedCommands[0]?.pathIncludesBin, true);
+    // settings.json updated to latest while preserving theme
+    const settingsAfterSwitch = JSON.parse(await fs.readFile(path.join(configDir, 'settings.json'), 'utf8'));
+    assert.equal(settingsAfterSwitch.autoUpdatesChannel, 'latest');
+    assert.equal(settingsAfterSwitch.theme, 'dark');
+
+    // Install next preview (does NOT change autoUpdatesChannel from latest)
+    const nextStart = await updates.start({
+      installation_keys: [claudeItem.installation_key],
+      skip_busy: false,
+      target_channel: 'next',
+    });
+    const nextJob = await waitForJob(updates, nextStart.id);
+    assert.equal(nextJob.state, 'completed');
+    assert.equal(nextJob.items[0]?.status, 'updated');
+    assert.equal(nextJob.items[0]?.to_version, '2.1.354');
+    assert.deepEqual(executedCommands[1]?.args, ['install', '2.1.354']);
+    assert.equal(await readClaudeUpdateChannel({ configDir }), 'latest');
+
+    // Explicit version install allows switching back to 2.1.352
+    const pinStart = await updates.start({
+      installation_keys: [claudeItem.installation_key],
+      skip_busy: false,
+      target_version: '2.1.352',
+    });
+    const pinJob = await waitForJob(updates, pinStart.id);
+    assert.equal(pinJob.state, 'completed');
+    assert.equal(pinJob.items[0]?.status, 'updated');
+    assert.equal(pinJob.items[0]?.to_version, '2.1.352');
+
+    // writeClaudeUpdateChannel preserves existing keys
+    await writeClaudeUpdateChannel('stable', { configDir });
+    assert.equal(await readClaudeUpdateChannel({ configDir }), 'stable');
+
+    // Rejects invalid semver target_version
+    await assert.rejects(
+      () => updates.start({ installation_keys: [claudeItem.installation_key], target_version: 'not-a-ver' }),
+      /版本号格式无效/,
+    );
 
     await updates.close();
   } finally {

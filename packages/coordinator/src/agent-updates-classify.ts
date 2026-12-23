@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AgentProvider } from '../../agent-host/src/profile.ts';
@@ -8,9 +9,107 @@ import { readBoundedRegularText } from '../../agent-host/src/bounded-regular-tex
 import { minimaxCurrentScriptForRelease } from '../../agent-host/src/minimax-launcher.ts';
 import { DISCOVERY_ADAPTERS } from './agent-discovery-adapters.ts';
 import type {
-  AgentUpdateLastKnownMeta, AgentUpdateOwner, InstallationClassification, UpdateCommandPlan,
+  AgentUpdateLastKnownMeta, AgentUpdateOwner, ClaudeReleaseChannel, InstallationClassification, UpdateCommandPlan,
 } from './agent-updates-types.ts';
 export type * from './agent-updates-types.ts';
+
+export const CLAUDE_NATIVE_RELEASE_BASE =
+  'https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases';
+export const CLAUDE_NPM_DIST_TAGS_URL =
+  'https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags';
+
+export function claudeSettingsPath(options: {
+  configDir?: string | null;
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+} = {}): string {
+  const platform = options.platform ?? process.platform;
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const explicit = options.configDir?.trim();
+  if (explicit && paths.isAbsolute(explicit)) return paths.join(explicit, 'settings.json');
+  const home = options.homeDir ?? os.homedir();
+  return paths.join(home, '.claude', 'settings.json');
+}
+
+export async function readClaudeUpdateChannel(options: {
+  configDir?: string | null;
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+} = {}): Promise<'stable' | 'latest'> {
+  const file = claudeSettingsPath(options);
+  try {
+    const raw = await readBoundedRegularText(file, 65536);
+    if (!raw) return 'latest';
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    return parsed?.autoUpdatesChannel === 'stable' ? 'stable' : 'latest';
+  } catch {
+    return 'latest';
+  }
+}
+
+export async function writeClaudeUpdateChannel(
+  channel: 'stable' | 'latest',
+  options: { configDir?: string | null; homeDir?: string; platform?: NodeJS.Platform } = {},
+): Promise<string> {
+  const file = claudeSettingsPath(options);
+  const paths = (options.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;
+  let data: Record<string, unknown> = {};
+  const existing = await readBoundedRegularText(file, 262144).catch(() => null);
+  if (existing !== null && existing.trim()) {
+    const parsed = JSON.parse(existing.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Claude settings.json is not a JSON object.');
+    }
+    data = parsed as Record<string, unknown>;
+  }
+  data.autoUpdatesChannel = channel;
+  await fs.mkdir(paths.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  return file;
+}
+
+export async function fetchClaudeReleaseChannels(options: {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+} = {}): Promise<{ channels: Record<string, string>; error: string | null }> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const fetchText = async (url: string): Promise<string | null> => {
+    try {
+      const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) return null;
+      return await res.text();
+    } catch {
+      return null;
+    }
+  };
+  const [gcsLatestRaw, gcsStableRaw, npmTagsRaw] = await Promise.all([
+    fetchText(`${CLAUDE_NATIVE_RELEASE_BASE}/latest`),
+    fetchText(`${CLAUDE_NATIVE_RELEASE_BASE}/stable`),
+    fetchText(CLAUDE_NPM_DIST_TAGS_URL),
+  ]);
+  const channels: Record<string, string> = {};
+  const gcsLatest = extractSemver(gcsLatestRaw);
+  const gcsStable = extractSemver(gcsStableRaw);
+  let npmLatest: string | null = null;
+  let npmStable: string | null = null;
+  let npmNext: string | null = null;
+  if (npmTagsRaw) {
+    try {
+      const parsed = JSON.parse(npmTagsRaw) as Record<string, unknown>;
+      npmLatest = typeof parsed.latest === 'string' ? extractSemver(parsed.latest) : null;
+      npmStable = typeof parsed.stable === 'string' ? extractSemver(parsed.stable) : null;
+      npmNext = typeof parsed.next === 'string' ? extractSemver(parsed.next) : null;
+    } catch { /* Ignore invalid JSON from fallback source. */ }
+  }
+  if (gcsStable ?? npmStable) channels.stable = (gcsStable ?? npmStable)!;
+  if (gcsLatest ?? npmLatest) channels.latest = (gcsLatest ?? npmLatest)!;
+  if (npmNext) channels.next = npmNext;
+  if (!Object.keys(channels).length) {
+    return { channels, error: '无法获取 Claude 官方发布通道版本，请检查网络或代理后重试。' };
+  }
+  return { channels, error: null };
+}
 
 const ADAPTER_BY_PROVIDER = new Map(DISCOVERY_ADAPTERS.map((adapter) => [adapter.provider, adapter]));
 
@@ -302,6 +401,8 @@ export async function classifyLocalInstallation(options: {
   executableArgs: readonly string[];
   resolvedPath: string | null;
   platform?: NodeJS.Platform;
+  configDir?: string | null;
+  homeDir?: string;
 }): Promise<InstallationClassification> {
   const { provider, executableArgs } = options;
   const platform = options.platform ?? process.platform;
@@ -345,8 +446,12 @@ export async function classifyLocalInstallation(options: {
   const plan = buildUpdateCommandPlan({ provider, owner: 'native_self_updater', executable: updateExecutable,
     packageName: null, installDir: null, registry: null, exactVersion: null, platform });
   if (!plan) return base;
+  const distTag = provider === 'claude'
+    ? await readClaudeUpdateChannel({ configDir: options.configDir, homeDir: options.homeDir, platform })
+    : base.dist_tag;
   return { ...base, owner: 'native_self_updater', capability: 'auto_update',
-    check_mode: provider === 'grok' ? 'grok_cli_json' : 'update_only',
+    check_mode: provider === 'grok' ? 'grok_cli_json' : provider === 'claude' ? 'claude_native_release' : 'update_only',
+    dist_tag: distTag,
     install_dir: managed?.installationRoot ?? paths.dirname(entry), update_executable: updateExecutable };
 }
 
@@ -377,6 +482,7 @@ export function buildUpdateCommandPlan(options: {
   installDir: string | null;
   registry: string | null;
   distTag?: string | null;
+  targetChannel?: ClaudeReleaseChannel | null;
   exactVersion: string | null;
   reinstall?: boolean;
   platform?: NodeJS.Platform;
@@ -412,11 +518,26 @@ export function buildUpdateCommandPlan(options: {
     if (exactVersion) args.push('--version', exactVersion);
     return { executable, args, displayCommand: `grok ${args.join(' ')}`, targetVersion: exactVersion, inPlace: true };
   }
-  if (provider === 'antigravity' || provider === 'claude') {
-    const agy = provider === 'antigravity';
-    return { executable, args: ['update'], stripEnvKeys: [agy ? 'AGY_CLI_DISABLE_AUTO_UPDATE' : 'DISABLE_AUTOUPDATER'],
-      displayCommand: agy ? 'agy update' : 'claude update', targetVersion: null,
-      inPlace: agy || !managedClaudeInstallation(executable, platform) };
+  if (provider === 'antigravity') {
+    return { executable, args: ['update'], stripEnvKeys: ['AGY_CLI_DISABLE_AUTO_UPDATE'],
+      displayCommand: 'agy update', targetVersion: null, inPlace: true };
+  }
+  if (provider === 'claude') {
+    const inPlace = !managedClaudeInstallation(executable, platform);
+    if (exactVersion) {
+      const args = options.reinstall ? ['install', '--force', exactVersion] : ['install', exactVersion];
+      return { executable, args, stripEnvKeys: ['DISABLE_AUTOUPDATER'],
+        displayCommand: `claude ${args.join(' ')}`, targetVersion: exactVersion, inPlace };
+    }
+    if (options.targetChannel === 'stable' || options.targetChannel === 'latest') {
+      const args = options.reinstall
+        ? ['install', '--force', options.targetChannel]
+        : ['install', options.targetChannel];
+      return { executable, args, stripEnvKeys: ['DISABLE_AUTOUPDATER'],
+        displayCommand: `claude ${args.join(' ')}`, targetVersion: null, inPlace };
+    }
+    return { executable, args: ['update'], stripEnvKeys: ['DISABLE_AUTOUPDATER'],
+      displayCommand: 'claude update', targetVersion: null, inPlace };
   }
   if (provider === 'pi') {
     return { executable, args: ['update', 'self', '--no-approve'], displayCommand: 'pi update self --no-approve',

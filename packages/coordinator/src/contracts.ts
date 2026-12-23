@@ -241,6 +241,11 @@ export const procedures = {
       installation_keys: z.array(z.string().min(1).max(200)).min(1),
       skip_busy: z.boolean().default(true),
       reinstall: z.boolean().default(false),
+      target_channel: z.enum(['stable', 'latest', 'next']).optional(),
+      target_version: z
+        .string()
+        .regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[A-Za-z0-9.-]{1,60})?$/)
+        .optional(),
     })
     .strict(),
   'agent_updates.get': z.object({ id }).strict(),
@@ -386,6 +391,7 @@ export const procedures = {
     subproject_checkout_mode: z.enum(['full', 'sparse_subproject']).optional(),
     auto_seed_ignored_paths: z.array(z.string().min(1).max(500)).max(50).optional(),
     bootstrap_command_profile_id: id.nullable().optional(),
+    bootstrap_command: z.string().max(4000).nullable().optional(),
     on_bootstrap_failure: z.enum(['degrade', 'fail']).optional(),
     primary_write_policy: z.enum(['parallel', 'exclusive']).optional(),
     default_work_location: z.enum(['primary', 'new_worktree']).optional(),

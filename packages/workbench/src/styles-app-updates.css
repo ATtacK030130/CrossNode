@@ -415,6 +415,49 @@
   color: var(--ink-3);
 }
 
+.agent-updates-channel {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--ink-2);
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+}
+
+.agent-updates-channel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-updates-channel-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-2);
+  background: var(--paper-2);
+}
+
+.agent-updates-channel-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agent-updates-version-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .agent-updates-row-info {
   display: flex;
   align-items: center;
