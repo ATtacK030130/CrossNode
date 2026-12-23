@@ -344,3 +344,13 @@ test('/api/v1/attachments sniffs %PDF- as inline application/pdf and static serv
     assert.equal(assetRes.headers.get('content-type'), expectedType, asset);
   }
 });
+
+test('image and SVG preview container uses definite flex sizing to prevent WKWebView 0x0 first-paint collapse', async () => {
+  const css = await fs.readFile(
+    new URL('../packages/workbench/src/styles-file-viewer.css', import.meta.url),
+    'utf8',
+  );
+  assert.match(css, /\.file-pane-image\s*\{[^}]*display:\s*flex;[^}]*min-height:\s*0;/s);
+  assert.match(css, /\.file-pane-image button\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
+  assert.match(css, /\.file-pane-image img\.file-pane-svg-img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
+});

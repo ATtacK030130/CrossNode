@@ -564,7 +564,7 @@ export function FilePane({
         : !preview ? <div className="file-pane-note" aria-live="polite">{t('正在读取…', 'Loading…')}</div>
           : preview.kind === 'image' ? <div className="file-pane-image">
             <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-              <img src={preview.data_url} alt={fileName(path)} />
+              <img key={`img:${path}:${attempt}`} src={preview.data_url} alt={fileName(path)} />
             </button>
             {zoomed ? <StepImageViewer id={viewerId} src={preview.data_url} name={fileName(path)}
               downloadUrl={preview.data_url} downloadName={fileName(path)} index={0} total={1}
@@ -621,7 +621,7 @@ export function FilePane({
                   </>
                     : svgFile && !source ? <div className="file-pane-image">
                       <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-                        <img src={mediaUrl} alt={fileName(path)} />
+                        <img key={`svg:${mediaUrl}:${attempt}`} className="file-pane-svg-img" src={mediaUrl} alt={fileName(path)} />
                       </button>
                       {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
                         downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
@@ -629,7 +629,7 @@ export function FilePane({
                     </div>
                       : streamedImage ? <div className="file-pane-image">
                         <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-                          <img src={mediaUrl} alt={fileName(path)} />
+                          <img key={`stream-img:${mediaUrl}:${attempt}`} src={mediaUrl} alt={fileName(path)} />
                         </button>
                         {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
                           downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
