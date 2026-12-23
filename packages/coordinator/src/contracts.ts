@@ -422,7 +422,7 @@ export const procedures = {
   }),
   'workspaces.merge': project.extend({
     workspace_id: id,
-    mode: z.enum(['merge', 'squash']).default('merge'),
+    mode: z.enum(['merge', 'squash', 'ff-only']).default('merge'),
     commit_message: z.string().trim().min(1).max(2000).optional(),
     delete_after: z.boolean().default(false),
     idempotency_key: id,

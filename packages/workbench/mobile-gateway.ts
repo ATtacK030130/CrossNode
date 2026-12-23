@@ -21,6 +21,7 @@ const cookie = 'crossnode_mobile_session';
 const reads = new Set<string>([
   'projects.list',
   'projects.open',
+  'workspaces.policy.get',
   'conversations.list',
   'conversations.get',
   'conversations.messages',
@@ -400,12 +401,31 @@ export class MobileGateway {
             expected_revision: 1,
             title,
           });
+        let defaultLocation: 'primary' | 'new_worktree' = 'primary';
+        try {
+          if (
+            this.backend.workspaces.policyGet(String(project_id)).default_work_location ===
+            'new_worktree'
+          ) {
+            defaultLocation = 'new_worktree';
+          }
+        } catch {
+          defaultLocation = 'primary';
+        }
+        const requestedKind =
+          p.work_location && typeof p.work_location === 'object' && 'kind' in p.work_location
+            ? (p.work_location as { kind?: unknown }).kind
+            : undefined;
+        const workLocationKind: 'primary' | 'new_worktree' =
+          defaultLocation === 'new_worktree' && requestedKind !== 'primary'
+            ? 'new_worktree'
+            : 'primary';
         const created = (await call(method, {
           id: randomUUID(),
           project_id,
           agent_profile_id: profile.id,
           expected_profile_revision: profile.revision,
-          work_location: { kind: 'primary' },
+          work_location: { kind: workLocationKind },
         })) as { id: string; revision: number };
         return title
           ? call('conversations.update', {

@@ -2,7 +2,9 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import { createFixture } from '../scripts/fixture.ts';
@@ -454,3 +456,62 @@ test(
     }
   },
 );
+
+test('mobile conversations.create honors project default_work_location while falling back cleanly to primary', async (t) => {
+  const f = await setup(t);
+  const execFileAsync = promisify(execFile);
+  const runGit = (cwd: string, args: string[]) =>
+    execFileAsync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, windowsHide: true });
+  await writeFile(path.join(f.fixture.root, 'README.md'), 'mobile worktree test\n', 'utf8');
+  await runGit(f.fixture.root, ['init', '-b', 'main']);
+  await runGit(f.fixture.root, ['config', 'user.name', 'Crossnode Test']);
+  await runGit(f.fixture.root, ['config', 'user.email', 'test@example.invalid']);
+  await runGit(f.fixture.root, ['add', '.']);
+  await runGit(f.fixture.root, ['commit', '-m', 'init']);
+
+  t.mock.method(f.backend, 'prepareFreshClaudeConversation', async () => {});
+  const project_id = f.fixture.config.workspace.id;
+  await f.desktop('agent_profiles.create', {
+    id: 'mobile-wt-profile',
+    name: 'Synthetic agent',
+    provider: 'codex',
+    node_id: 'local',
+    executable: process.execPath,
+    web_search: 'disabled',
+  });
+  await f.desktop('conversations.create', {
+    id: 'seed-chat',
+    project_id,
+    agent_profile_id: 'mobile-wt-profile',
+    expected_profile_revision: 1,
+  });
+  await f.desktop('workspaces.policy.set', {
+    project_id,
+    default_work_location: 'new_worktree',
+  });
+
+  const { cookie } = await f.pair();
+  const policyRes = await f.post('workspaces.policy.get', { project_id }, cookie);
+  assert.equal(policyRes.status, 200);
+  const policy = await policyRes.json();
+  assert.equal(policy.default_work_location, 'new_worktree');
+
+  const createdWtRes = await f.post(
+    'conversations.create',
+    { project_id, work_location: { kind: 'new_worktree' } },
+    cookie,
+  );
+  assert.equal(createdWtRes.status, 200);
+  const createdWt = await createdWtRes.json();
+  assert.notEqual(createdWt.checkout_id, 'primary');
+
+  // Explicit primary fallback (e.g., if mobile could not read policy) does not block creation.
+  const createdPrimaryRes = await f.post(
+    'conversations.create',
+    { project_id, work_location: { kind: 'primary' } },
+    cookie,
+  );
+  assert.equal(createdPrimaryRes.status, 200);
+  const createdPrimary = await createdPrimaryRes.json();
+  assert.equal(createdPrimary.checkout_id, 'primary');
+});

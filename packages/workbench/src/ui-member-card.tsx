@@ -13,6 +13,7 @@ import { useDeepSeekCard } from './member-card-deepseek.tsx';
 import { useMinimaxCard } from './member-card-minimax.tsx';
 import { useGrokCard } from './member-card-grok.tsx';
 import { conversationChoiceFor } from './ui-conversation.tsx';
+import { worktreeAvailability } from './sessions/WorktreeControl.tsx';
 import { Mark } from './ui-icons.tsx';
 import { ErrorNote, useAction } from './ui-kit.tsx';
 import { useApp } from './view-shell.tsx';
@@ -294,7 +295,22 @@ export function MemberCardReveal({
           projectId = target.id;
         } else projectId = await openScratch!();
         const latest = await read('agent_profiles.get', { id: profile.id });
-        const choice = await conversationChoiceFor(latest, { id: conversationId });
+        let workLocation: 'primary' | 'new_worktree' = 'primary';
+        if (target && !isScratchProject(target)) {
+          const policy = await read('workspaces.policy.get', { project_id: projectId }).catch(
+            () => undefined,
+          );
+          if (policy?.default_work_location === 'new_worktree') {
+            const summary = await read('git.summary', {
+              project_id: projectId,
+              refresh: false,
+            }).catch(() => undefined);
+            if (worktreeAvailability(summary).available) {
+              workLocation = 'new_worktree';
+            }
+          }
+        }
+        const choice = await conversationChoiceFor(latest, { id: conversationId, workLocation });
         const conversation = await mutate(
           'conversations.create',
           { project_id: projectId, ...choice },

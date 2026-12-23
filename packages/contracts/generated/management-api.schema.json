@@ -15387,7 +15387,8 @@
           "type": "string",
           "enum": [
             "merge",
-            "squash"
+            "squash",
+            "ff-only"
           ]
         },
         "commit_message": {

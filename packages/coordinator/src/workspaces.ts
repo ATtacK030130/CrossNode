@@ -368,12 +368,76 @@ function summarizeGitStderr(stderr: Buffer): string {
   return summary.length > 240 ? summary.slice(0, 237) + '...' : summary;
 }
 
+export function parseUntrackedOverwriteFiles(stderr: string): string[] {
+  const lines = stderr.split(/\r?\n/);
+  const files: string[] = [];
+  let collecting = false;
+  for (const line of lines) {
+    if (!collecting) {
+      if (/untracked working tree files would be overwritten by merge:/i.test(line)) {
+        collecting = true;
+      }
+      continue;
+    }
+    if (/^\s*Please move or remove them|^Aborting\b/i.test(line)) break;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^\s+/.test(line)) {
+      files.push(trimmed);
+    } else {
+      break;
+    }
+  }
+  return files;
+}
+
+async function findUntrackedMergeCollisions(
+  gitCwd: string,
+  branchRef: string,
+  safeConfig: readonly string[],
+): Promise<string[]> {
+  const incomingBuf = await git(
+    gitCwd,
+    ['diff', '--name-only', '--diff-filter=AR', '-z', `HEAD..${branchRef}`],
+    false,
+    safeConfig,
+  ).catch(() => Buffer.alloc(0));
+  const incoming = incomingBuf.toString('utf8').split('\0').filter(Boolean);
+  if (!incoming.length) return [];
+  const collisions = new Set<string>();
+  for (const rel of incoming) {
+    const abs = path.join(gitCwd, rel);
+    const exists = await fs
+      .lstat(abs)
+      .then(() => true)
+      .catch(() => false);
+    if (exists) {
+      collisions.add(rel);
+      continue;
+    }
+    // Check if an ancestor segment of `rel` exists as a non-directory file in primary.
+    const parts = rel.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const prefix = parts.slice(0, i).join('/');
+      const isFile = await fs
+        .lstat(path.join(gitCwd, prefix))
+        .then((st) => !st.isDirectory())
+        .catch(() => false);
+      if (isFile) {
+        collisions.add(prefix);
+        break;
+      }
+    }
+  }
+  return [...collisions];
+}
+
 async function git(
   cwd: string,
   args: string[],
   allowMissing = false,
   safeConfig: readonly string[] = [],
-  options: { userConfig?: boolean; timeoutMs?: number } = {},
+  options: { userConfig?: boolean; timeoutMs?: number; onStderr?: (raw: string) => void } = {},
 ) {
   // Checkout-producing commands use the owner's own Git configuration (LFS
   // filters, autocrlf, longpaths) exactly like their terminal would. Hooks,
@@ -441,6 +505,9 @@ async function git(
     );
   }
   if (code !== 0 && !(allowMissing && code === 1)) {
+    if (options.onStderr && stderrBytes.length > 0) {
+      options.onStderr(stderrBytes.toString('utf8'));
+    }
     const detail = summarizeGitStderr(stderrBytes);
     fail(
       'GIT_UNAVAILABLE',
@@ -2091,21 +2158,21 @@ export class Workspaces {
   }
 
   /**
-   * Merge or squash-merge a managed worktree branch back into the project's primary branch.
+   * Merge, squash-merge, or fast-forward a managed worktree branch back into the project's primary branch.
    * Automatically aborts on merge conflict so primary is never left in a half-merged state.
    */
   async merge(
     host: Host,
     id: string,
     input: {
-      mode: 'merge' | 'squash';
+      mode: 'merge' | 'squash' | 'ff-only';
       commit_message?: string;
       delete_after?: boolean;
       idempotency_key: string;
     },
   ): Promise<{
     merged: true;
-    mode: 'merge' | 'squash';
+    mode: 'merge' | 'squash' | 'ff-only';
     workspace_id: string;
     branch_ref: string;
     merged_oid: string;
@@ -2193,12 +2260,91 @@ export class Workspaces {
       }
 
       const shortBranch = workspace.branch_ref.replace(/^refs\/heads\//, '');
+      const readPrimaryTargetLabel = async () => {
+        const primaryBranch = (
+          await git(gitCwd, ['symbolic-ref', '--short', 'HEAD'], true, safeConfig).catch(() =>
+            Buffer.alloc(0),
+          )
+        )
+          .toString('utf8')
+          .trim();
+        return primaryBranch || 'HEAD';
+      };
+
+      if (mode === 'ff-only') {
+        const canFastForward = await git(
+          gitCwd,
+          ['merge-base', '--is-ancestor', 'HEAD', workspace.branch_ref],
+          false,
+          safeConfig,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (!canFastForward) {
+          const targetLabel = await readPrimaryTargetLabel();
+          fail(
+            'VERSION_CONFLICT',
+            `Not merged. Worktree branch "${shortBranch}" is behind "${targetLabel}" and cannot be fast-forwarded. Rebase the worktree onto "${targetLabel}" first, re-verify, and retry fast-forward merge.`,
+          );
+        }
+      }
+
       this.db
         .prepare('INSERT INTO workspace_git_ops VALUES(?,?,?,NULL)')
         .run(projectId, input.idempotency_key, fingerprint);
       progress.effects = true;
 
-      if (mode === 'merge') {
+      if (mode === 'ff-only') {
+        let mergeStderr = '';
+        try {
+          await git(gitCwd, ['merge', '--ff-only', workspace.branch_ref], false, safeConfig, {
+            timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
+            onStderr: (raw) => {
+              mergeStderr = raw;
+            },
+          });
+        } catch (err) {
+          this.db
+            .prepare('DELETE FROM workspace_git_ops WHERE project_id=? AND key=?')
+            .run(projectId, input.idempotency_key);
+          progress.effects = false;
+          let overwritten = parseUntrackedOverwriteFiles(mergeStderr);
+          if (overwritten.length === 0) {
+            overwritten = await findUntrackedMergeCollisions(
+              gitCwd,
+              workspace.branch_ref,
+              safeConfig,
+            );
+          }
+          if (overwritten.length > 0) {
+            const preview =
+              overwritten.slice(0, 20).join(', ') +
+              (overwritten.length > 20 ? ` (+${overwritten.length - 20} more)` : '');
+            fail(
+              'VERSION_CONFLICT',
+              `Not merged. Fast-forward merge would overwrite untracked file(s) in the primary directory: ${preview}. Primary was left untouched; move, commit, or remove these files before retrying.`,
+            );
+          }
+          const stillAncestor = await git(
+            gitCwd,
+            ['merge-base', '--is-ancestor', 'HEAD', workspace.branch_ref],
+            false,
+            safeConfig,
+          ).then(
+            () => true,
+            () => false,
+          );
+          if (!stillAncestor || /Not possible to fast-forward/i.test(mergeStderr)) {
+            const targetLabel = await readPrimaryTargetLabel();
+            fail(
+              'VERSION_CONFLICT',
+              `Not merged. Worktree branch "${shortBranch}" is behind "${targetLabel}" and cannot be fast-forwarded. Rebase the worktree onto "${targetLabel}" first, re-verify, and retry fast-forward merge.`,
+            );
+          }
+          throw err;
+        }
+      } else if (mode === 'merge') {
         try {
           await git(
             gitCwd,

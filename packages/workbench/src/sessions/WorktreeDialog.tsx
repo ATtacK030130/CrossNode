@@ -103,7 +103,7 @@ export function WorktreeDialog({
   // Git Commit & Merge state
   const [commitMessage, setCommitMessage] = useState('');
   const [commitResult, setCommitResult] = useState<Data<'workspaces.commit'> | null>(null);
-  const [mergeMode, setMergeMode] = useState<'merge' | 'squash'>('merge');
+  const [mergeMode, setMergeMode] = useState<'merge' | 'squash' | 'ff-only'>('merge');
   const [mergeMessage, setMergeMessage] = useState('');
   const [deleteAfterMerge, setDeleteAfterMerge] = useState(true);
   const [mergeResult, setMergeResult] = useState<Data<'workspaces.merge'> | null>(null);
@@ -282,7 +282,9 @@ export function WorktreeDialog({
     const modeLabel =
       mergeMode === 'squash'
         ? tr('压缩合并 (Squash)', 'squash-merge')
-        : tr('合并 (Merge)', 'merge');
+        : mergeMode === 'ff-only'
+          ? tr('快进合入 (Fast-forward)', 'fast-forward merge')
+          : tr('合并 (Merge)', 'merge');
     if (
       !confirm(
         deleteAfterMerge
@@ -307,7 +309,9 @@ export function WorktreeDialog({
             project_id: projectId,
             workspace_id: workspaceId,
             mode: mergeMode,
-            ...(mergeMessage.trim() ? { commit_message: mergeMessage.trim() } : {}),
+            ...(mergeMode !== 'ff-only' && mergeMessage.trim()
+              ? { commit_message: mergeMessage.trim() }
+              : {}),
             delete_after: deleteAfterMerge,
             idempotency_key: newId('wtmerge'),
           },
@@ -841,6 +845,7 @@ export function WorktreeDialog({
                 options={[
                   ['merge', tr('保留提交历史 (Merge)', 'Merge commit')],
                   ['squash', tr('压缩为单个提交 (Squash)', 'Squash & commit')],
+                  ['ff-only', tr('仅快进 (Fast-forward)', 'Fast-forward only')],
                 ]}
               />
               {mergeMode === 'squash' ? (

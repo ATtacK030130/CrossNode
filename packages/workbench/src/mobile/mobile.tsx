@@ -677,7 +677,16 @@ function Workspace({
     if (!projectId) return;
     setCreating(true);
     try {
-      const row = await api<Chat>('conversations.create', { project_id: projectId });
+      const policy = await api<{ default_work_location?: 'primary' | 'new_worktree' }>(
+        'workspaces.policy.get',
+        { project_id: projectId },
+      ).catch(() => undefined);
+      const workLocation =
+        policy?.default_work_location === 'new_worktree' ? 'new_worktree' : 'primary';
+      const row = await api<Chat>('conversations.create', {
+        project_id: projectId,
+        work_location: { kind: workLocation },
+      });
       if (history.state?.mobile?.project === projectId) choose(row);
     } catch (e) {
       setPanel(undefined);
