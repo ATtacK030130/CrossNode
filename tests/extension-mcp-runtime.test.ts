@@ -176,8 +176,34 @@ test('MCP timeouts fence uncertain effects and never silently replay a tool', as
   assert.equal(text(await runtime.call(definition, 'independent-session', 'increment', {})), '1');
 });
 
-test('MCP cancellation terminates the connection and concurrent calls fail BUSY', async (t) => {
+test('concurrent MCP calls to one service queue in order instead of failing', async (t) => {
   const runtime = new ExtensionMcpRuntime();
+  t.after(() => runtime.closeAll());
+  const definition = stdio(['increment']);
+  const results = await Promise.all(
+    [1, 2, 3, 4].map(() => runtime.call(definition, 'queue-session', 'increment', {})),
+  );
+  assert.deepEqual(results.map(text), ['1', '2', '3', '4']);
+});
+
+test('cancelling a queued MCP call leaves the running call and its connection alone', async (t) => {
+  const runtime = new ExtensionMcpRuntime();
+  t.after(() => runtime.closeAll());
+  const definition = stdio(['increment']);
+  await runtime.call(definition, 'queue-cancel', 'increment', {});
+  const controller = new AbortController();
+  const running = runtime.call(definition, 'queue-cancel', 'increment', {});
+  const queued = assert.rejects(runtime.call(definition, 'queue-cancel', 'increment', {}, controller.signal), {
+    code: 'CANCELLED',
+  });
+  controller.abort();
+  await queued;
+  assert.equal(text(await running), '2');
+  assert.equal(text(await runtime.call(definition, 'queue-cancel', 'increment', {})), '3');
+});
+
+test('MCP cancellation terminates the connection and a call that outwaits the queue fails BUSY', async (t) => {
+  const runtime = new ExtensionMcpRuntime({ queueWaitMs: 60 });
   t.after(() => runtime.closeAll());
   const definition = stdio(['identity', 'hang']);
   await runtime.call(definition, 'cancel-session', 'identity', {});

@@ -13,6 +13,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage, CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
 import { CrossnodeError, fail, id } from '../../contracts/src/index.ts';
+import { ReleaseWaiters } from '../../contracts/src/release-waiters.ts';
 import { elicitationSchema, validateElicitationResponse } from '../../contracts/src/elicitation.ts';
 import type { Elicitation, ElicitationResponse } from '../../contracts/src/elicitation.ts';
 import { ElicitationCompletions, type RegisterElicitationCompletion } from '../../contracts/src/elicitation-completion.ts';
@@ -552,6 +553,7 @@ export class ExtensionMcpRuntime {
   private entries = new Map<string, Entry>();
   private closingEntries = new Map<string, Promise<void>>();
   private busy = new Set<string>();
+  private released = new ReleaseWaiters();
   private uncertain = new Set<string>();
   private closedSessions = new Set<string>();
   private scopes = new Map<string, string>();
@@ -568,6 +570,7 @@ export class ExtensionMcpRuntime {
     callTimeoutMs?: number;
     idleTimeoutMs?: number;
     maxIdleConnections?: number;
+    queueWaitMs?: number;
   };
   constructor(options: ExtensionMcpRuntime['options'] = {}) {
     this.options = options;
@@ -1217,8 +1220,16 @@ export class ExtensionMcpRuntime {
       fail('SCOPE_DENIED', 'This MCP tool is not explicitly allowed.');
     if (bytes(args) > MAX_ARGUMENT_BYTES) fail('OUTPUT_LIMIT', 'MCP arguments exceed their limit.');
     const key = this.key(session, definition.id);
+    // Calls share one connection that cancellation closes, so they run one at a
+    // time. Queue briefly, leaving room for this call inside the 130s tool deadline.
+    const patience = this.options.queueWaitMs ?? Math.min(20_000, Math.max(1_000,
+      120_000 - this.timeout(definition, 'startup') - this.timeout(definition, 'call')));
+    for (const end = Date.now() + patience; this.busy.has(key) && Date.now() < end; ) {
+      await this.released.wait(key, end - Date.now(), signal);
+      checkSignal(signal);
+    }
     if (this.busy.has(key))
-      fail('BUSY', 'This session already has an active call to this MCP service.');
+      fail('BUSY', 'This session already has an active call to this MCP service, and it did not finish while this call waited.');
     this.busy.add(key);
     let submitted = false;
     let activeConnection: Connection | undefined;
@@ -1356,6 +1367,7 @@ export class ExtensionMcpRuntime {
       }
       signal?.removeEventListener('abort', stop);
       this.busy.delete(key);
+      this.released.release(key);
     }
   }
   async closeSession(session: string) {

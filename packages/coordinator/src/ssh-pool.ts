@@ -17,12 +17,16 @@ export type SshPoolPolicy = z.infer<typeof sshPoolPolicySchema>;
 type Lane = 'control' | 'bulk' | 'interactive' | 'controller' | 'data';
 type Entry = { client: Client; lane: Lane; active: number; idle: number; retiring: boolean; quarantined: boolean };
 export type SshLease = { client: Client; release: () => void };
+/** Terminals stay open, so they leave this many slots of a shared connection to commands and files. */
+const TERMINAL_HEADROOM = 2;
 type Waiter = {
   project: string;
   lane: Lane;
   resolve: (lease: SshLease) => void;
   reject: (e: unknown) => void;
   signal?: AbortSignal;
+  /** Why no further connection could be opened, if this request later runs out of time. */
+  growthError?: unknown;
   abort: () => void;
   timer: ReturnType<typeof setTimeout>;
 };
@@ -145,7 +149,8 @@ export class SshPool {
           remove(new CrossnodeError('CANCELLED', 'SSH request cancelled before dispatch.')),
         timer: setTimeout(
           () => {
-            const timeoutError = new CrossnodeError('POOL_TIMEOUT', 'Timed out waiting for SSH transport capacity.');
+            const timeoutError = waiter.growthError ??
+              new CrossnodeError('POOL_TIMEOUT', 'Timed out waiting for SSH transport capacity.');
             this.recordError(timeoutError);
             remove(timeoutError);
           },
@@ -171,6 +176,9 @@ export class SshPool {
   }
   private pump(allowGrowth = true) {
     if (this.closed) return;
+    // With no connection left to wait for, a request that outlived a failed dial may dial again.
+    if (!this.entries.some(e => e.lane !== 'controller' && !e.retiring && !e.quarantined))
+      for (const waiter of this.waiting) waiter.growthError = undefined;
     while (this.waiting.length) {
       // Long-lived PTYs cannot consume the last control slot when capacity
       // permits a reserve. An interactive waiter never head-blocks control.
@@ -179,7 +187,9 @@ export class SshPool {
       const eligible=this.waiting.filter(waiter=>waiter.lane!=='interactive'||interactive<reserve);
       if(!eligible.length)break;
       const canGrow = allowGrowth && this.entries.length + this.openings.size < this.policy.max_connections;
-      const entryFor = (lane: Lane) => {
+      const entryFor = ({ lane, growthError }: Waiter) => {
+        // After a failed dial this request takes the next free slot instead of redialling.
+        const mayGrow = !growthError && (canGrow || this.openings.size > 0);
         const available=this.entries.filter(e=>!e.retiring&&!e.quarantined&&e.active<this.policy.channels_per_connection)
           .sort((a,b)=>a.active-b.active);
         const same=available.find(e=>e.lane===lane);
@@ -191,18 +201,22 @@ export class SshPool {
         const ordinary=available.filter(e=>e.lane!=='controller');
         // Control and short file transfers share authenticated capacity before
         // paying for another handshake. Keep the last control slot available
-        // while bulk can grow elsewhere; long-lived PTYs retain their own lane.
+        // while bulk can grow elsewhere.
         if(lane!=='interactive') {
           const shared=ordinary.find(e=>e.lane!=='interactive'&&
-            !(lane==='bulk'&&e.lane==='control'&&(canGrow||this.openings.size>0)&&e.active>=this.policy.channels_per_connection-1));
+            !(lane==='bulk'&&e.lane==='control'&&mayGrow&&e.active>=this.policy.channels_per_connection-1));
           if(shared)return shared;
+        } else {
+          // Opening a terminal should not cost a login while a connection has room to spare.
+          const roomy=ordinary.find(e=>this.policy.channels_per_connection-e.active>TERMINAL_HEADROOM);
+          if(roomy)return roomy;
         }
         // At the configured ceiling, retain the established cross-lane fallback.
-        return !canGrow&&!this.openings.size
+        return !mayGrow
           ? ordinary[0]??available.find(e=>e.lane==='controller'&&e.active===0)
           : undefined;
       };
-      const candidates=eligible.map(waiter=>({waiter,entry:entryFor(waiter.lane)}));
+      const candidates=eligible.map(waiter=>({waiter,entry:entryFor(waiter)}));
       const ready=candidates.filter(candidate=>candidate.entry);
       // A bulk waiter awaiting its new socket must not head-block the reserved
       // control slot. Round-robin fairness applies among immediately runnable
@@ -246,9 +260,8 @@ export class SshPool {
         next.reject(roleError);
         continue;
       }
-      if (canGrow && !this.openings.size) {
-        this.open(next.lane);
-      }
+      const grower = next.growthError ? eligible.find(waiter => !waiter.growthError) : next;
+      if (canGrow && !this.openings.size && grower) this.open(grower.lane);
       break;
     }
   }
@@ -278,12 +291,17 @@ export class SshPool {
         // authentication, host-key and unknown failures remain visible.
         const code = (error as { code?: string })?.code;
         const level = (error as { level?: string })?.level;
-        if (level !== 'client-authentication' && [
+        const network = level !== 'client-authentication' && [
           'SSH_TIMEOUT', 'SSH_CONNECTION_REFUSED', 'SSH_NETWORK_UNREACHABLE', 'SSH_CONNECTION_RESET',
           'ETIMEDOUT', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET',
-        ].includes(code ?? '')) this.pump(false);
-        // Remaining waiters retain the original failure; no automatic re-dial.
-        for (const waiter of this.waiting.splice(0)) {
+        ].includes(code ?? '');
+        if (network) this.pump(false);
+        // A healthy ordinary connection will free a slot, so its waiters keep their
+        // place until their own deadline. Everyone else gets the original failure.
+        const canWait = network && this.entries.some(e => e.lane !== 'controller' && !e.retiring && !e.quarantined);
+        for (const waiter of [...this.waiting]) {
+          if (canWait && waiter.lane !== 'controller') { waiter.growthError = error; continue; }
+          this.waiting.splice(this.waiting.indexOf(waiter), 1);
           this.clean(waiter);
           waiter.reject(error);
         }
@@ -292,9 +310,12 @@ export class SshPool {
   private reap() {
     for(const entry of [...this.entries])
       if(entry.quarantined&&entry.active===0)this.destroyQuarantined(entry);
-    const idle = this.entries.filter((e) => !e.active).sort((a, b) => b.idle - a.idle);
+    // The cloud controller holds its connection for as long as Agents run there. It
+    // cannot serve anything else, so it does not count as the connection kept ready.
+    const idle = this.entries.filter((e) => !e.active)
+      .sort((a, b) => Number(b.lane === 'controller') - Number(a.lane === 'controller') || b.idle - a.idle);
     for (const entry of idle) {
-      if (this.entries.length <= this.policy.min_idle) break;
+      if (this.entries.filter((e) => e.lane !== 'controller' || !e.active).length <= this.policy.min_idle) break;
       if (
         this.entries.length > this.policy.max_connections ||
         performance.now() - entry.idle >= this.policy.idle_timeout_ms

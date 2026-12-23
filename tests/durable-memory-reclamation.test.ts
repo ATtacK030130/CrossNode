@@ -67,6 +67,26 @@ test('only an idle foreground resident with negotiated touch support gets a thro
   assert.ok(writes[0].expires_at>Date.now() && writes[0].expires_at<=Date.now()+15_000);
 });
 
+test('core remote residents are touched inside their own exit deadline; a small node keeps fewer', () => {
+  const pool = new ConversationRuntimes({ live: new Map([['vps', {}], ['small', {}]]) } as unknown as Nodes) as any;
+  pool.nodeMemoryBytes = (id: string) => (id === 'small' ? { total_bytes: 2 * GIB, available_bytes: GIB } : undefined);
+  const now = Date.now(), touched: string[] = [];
+  const add = (key: string, node: string, age: number) => pool.entries.set(key, { key, node, provider: 'codex',
+    lease: 'a'.repeat(48), durable: true, alive: true, idleAt: now - age, lastSessionId: 'prev', completedNativeId: 'native',
+    idleRetirementSupported: true, idleTouchSupported: true,
+    transport: { closeIfIdle: async () => false, write: async () => { touched.push(key); } } });
+  for (let i = 0; i < 6; i++) add('vps-' + i, 'vps', 6 * 60_000 + i);
+  add('fresh', 'vps', 60_000);
+  add('small-new', 'small', 6 * 60_000);
+  add('small-old', 'small', 7 * 60_000);
+  pool.keepCoreResidents(now);
+  assert.deepEqual(touched.sort(), ['small-new', 'vps-0', 'vps-1', 'vps-2']);
+  pool.keepCoreResidents(now + 60_000);
+  assert.equal(touched.length, 4, 'one touch per interval');
+  pool.keepCoreResidents(now + 5 * 60_000);
+  assert.equal(touched.length, 9, 'and again before the ten-minute deadline');
+});
+
 test('trimResidentCapacity prioritizes retiring sidecar entries and enforces per-node limits', async () => {
   const nodes = { validateRuntimeReadiness: undefined } as unknown as Nodes;
   const pool = new ConversationRuntimes(nodes, 8) as any;

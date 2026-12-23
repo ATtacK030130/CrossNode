@@ -275,9 +275,10 @@ test('defaultResidentCapacity scales cleanly with host RAM and preserves explici
   assert.equal(defaultPool.localIdleTimeoutMs('chat-call-1'), SIDECAR_LOCAL_IDLE_TIMEOUT_MS);
 });
 
-function makeLocalFixture(t: TestContext, localIdleTimeoutMs = 60) {
+/** Most cases cover what happens once a chat is reclaimable, so they keep no core residents. */
+function makeLocalFixture(t: TestContext, localIdleTimeoutMs = 60, coreResidents = 0) {
   const nodes = { live: new Map(), validateRuntimeReadiness: undefined } as unknown as Nodes;
-  const pool = new ConversationRuntimes(nodes, 4, { localIdleTimeoutMs });
+  const pool = new ConversationRuntimes(nodes, 4, { localIdleTimeoutMs, coreResidents });
   const internal = pool as any;
   const dropped: Array<{ key: string; confirmedStop: boolean }> = [];
   pool.canHibernateRuntime = () => ({ allowed: true, reason: 'settled' });
@@ -417,6 +418,55 @@ test('local idle retirement fences racing input so new turn waits and dispatches
   assert.equal(await retiring, true);
   await running;
   assert.deepEqual(dispatched, ['follow-up turn']);
+});
+
+test('the open chat and the three most recent ones outlive the idle timeout; older, side and standby ones do not', async (t) => {
+  const f = makeLocalFixture(t, 40, 4);
+  const now = Date.now();
+  f.pool.isSidecarConversation = (id) => id === 'side';
+  f.pool.warmPoolEvictionScore = (id) => (id === 'standby' ? -5 : 0);
+  const keys = ['open', 'older', 'c', 'b', 'a', 'side', 'standby'];
+  keys.forEach((key, i) => f.addLocal(key, 'claude', { idleAt: now - 10_000 + i }));
+  f.internal.lastSelected = 'open';
+  for (const entry of [...f.internal.entries.values()]) f.internal.scheduleLocalIdleRetirement(entry);
+  await delay(400);
+  assert.deepEqual([...f.internal.entries.keys()].sort(), ['a', 'b', 'c', 'open']);
+  // Displaced by newer chats, a former core chat becomes reclaimable again.
+  f.addLocal('newer', 'claude', { idleAt: Date.now() });
+  await delay(400);
+  assert.equal(f.internal.entries.has('c'), false);
+  assert.equal(f.internal.entries.has('open'), true);
+});
+
+test('running processes take no idle allowance, and idle ones beyond eight go oldest first', async (t) => {
+  const f = makeLocalFixture(t, 60_000, 4);
+  for (let i = 0; i < 6; i++) f.addLocal('running-' + i, 'codex', { active: { id: 'turn' }, idleAt: 1 });
+  for (let i = 0; i < 8; i++) f.addLocal('idle-' + i, 'codex', { idleAt: 1000 + i });
+  await f.internal.trimIdleResidents('local');
+  assert.equal(f.internal.entries.size, 14);
+  f.addLocal('idle-8', 'codex', { idleAt: 2000 });
+  f.addLocal('remote', 'codex', { node: 'vps', idleAt: 1 });
+  await f.internal.trimIdleResidents('local');
+  assert.deepEqual(f.dropped.map((item) => item.key), ['idle-0']);
+  assert.equal(f.internal.entries.has('remote'), true, 'each node has its own allowance');
+});
+
+test('a retired process reports why, without content', async (t) => {
+  const nodes = { live: new Map(), validateRuntimeReadiness: undefined } as unknown as Nodes;
+  const pool = new ConversationRuntimes(nodes, 4, { localIdleTimeoutMs: null });
+  t.after(() => pool.close());
+  const internal = pool as any;
+  const reports: any[] = [];
+  pool.onResidentRetired = (retirement) => reports.push(retirement);
+  pool.canHibernateRuntime = () => ({ allowed: true, reason: 'settled' });
+  internal.entries.set('chat', { key: 'chat', node: 'local', provider: 'claude', alive: true, directory: os.tmpdir() + '/absent-runtime',
+    lease: 'lease', idleAt: Date.now() - 5000, lastSessionId: 'turn', completedNativeId: 'native',
+    host: { shutdownHooks: new Set() }, readyReject: () => {}, transport: { close: async () => {} } });
+  assert.equal(await internal.retireLocalIdle(internal.entries.get('chat'), 'capacity'), true);
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].idle_ms >= 5000);
+  assert.deepEqual({ ...reports[0], idle_ms: 0 },
+    { conversation_id: 'chat', node_id: 'local', provider: 'claude', reason: 'capacity', idle_ms: 0, unused: false });
 });
 
 test('capacity favors active selection, repeated visits and a confirmed reusable CLI over an unused spare',async t=>{

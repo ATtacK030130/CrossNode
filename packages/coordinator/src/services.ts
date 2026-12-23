@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { fail } from '../../contracts/src/index.ts';
+import { CrossnodeError, fail, publicError } from '../../contracts/src/index.ts';
 import { Commands } from '../../p0-host/src/commands.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import { PUBLIC_WEB_SERVICE_ID } from '../../contracts/src/browser-target.ts';
+/** Stops a runaway launcher; ordinary projects never come near it. */
+const MAX_RUNNING_SERVICES = 16;
 export class Services {
   db: DatabaseSync;
   managers = new Map<string, Commands>();
@@ -96,7 +98,7 @@ export class Services {
     }
     let manager = this.managers.get(host.config.workspace.id);
     if (!manager) {
-      manager = new Commands(host.store, host.config.node_id);
+      manager = new Commands(host.store, host.config.node_id, MAX_RUNNING_SERVICES);
       this.managers.set(host.config.workspace.id, manager);
       host.shutdownHooks.add(() => manager!.close());
     }
@@ -118,7 +120,9 @@ export class Services {
       this.db.prepare('UPDATE services SET operation_id=? WHERE id=?').run(record.operation.id, id);
     } catch (error) {
       host.store.finish(record.operation.id, 'failed', {
-        error: { code: 'SERVICE_START_FAILED', message: 'Service could not start.' },
+        // Our own refusals say what to do next; anything else may expose system detail.
+        error: error instanceof CrossnodeError ? publicError(error)
+          : { code: 'SERVICE_START_FAILED', message: 'Service could not start.' },
       });
     }
     return host.store.localGet(record.operation.id);

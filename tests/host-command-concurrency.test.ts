@@ -67,6 +67,8 @@ function syntheticCommands(host: Host) {
       finish = resolve;
     });
     host.commands.running.set(operationId, {
+      program: 'synthetic',
+      startedAt: Date.now(),
       child: {} as never,
       cancelled: false,
       timedOut: false,
@@ -183,6 +185,9 @@ test('Host admits both existing command slots across start/exec and reports the 
   assert.equal(overflow.result.phase, 'workspace_preflight');
   assert.equal(overflow.result.error.code, 'BUSY');
   assert.match(overflow.result.error.message, /2 command slots/);
+  for (const operation of [first, second]) assert.ok(overflow.result.error.message.includes(operation.id));
+  assert.ok(overflow.result.error.message.includes(path.basename(process.execPath)));
+  assert.ok(!overflow.result.error.message.includes('setInterval'), 'arguments may carry secrets');
   const execOverflow = await f.call('commands_exec', {
     executable: process.execPath,
     args: ['-e', 'process.exit(0)'],
@@ -193,6 +198,49 @@ test('Host admits both existing command slots across start/exec and reports the 
   assert.equal(execOverflow.result.phase, 'workspace_preflight');
   assert.equal(execOverflow.result.error.code, 'BUSY');
   assert.equal((await f.apply('two-slots-source')).status, 'succeeded');
+});
+
+test('a write or command that meets another file change waits for it and then runs once', async (t) => {
+  const f = await setup(t);
+  const internal = f.host as any;
+  const key = f.host.checkouts.getOptional('primary')!.physical_key;
+  internal.checkoutBusy.set(key, 'other-write');
+  let settled = 0;
+  const write = f.apply('queued-write').then((result) => (settled++, result));
+  const command = f
+    .call('commands_exec', { executable: process.execPath, args: ['-e', ''], idempotency_key: 'queued-exec' })
+    .then((result) => (settled++, result));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(settled, 0);
+  internal.checkoutBusy.delete(key);
+  internal.checkoutReleased.release(key);
+  assert.equal((await write).status, 'succeeded');
+  assert.notEqual((await command).status, 'failed');
+  assert.equal(internal.checkoutBusy.size, 0);
+});
+
+test('simultaneous writes to different files all succeed, one at a time', async (t) => {
+  const f = await setup(t);
+  const results = await Promise.all(
+    [1, 2, 3, 4, 5].map((i) =>
+      f.call('changes_apply', {
+        idempotency_key: 'together-' + i,
+        files: [{ path: `together-${i}.txt`, expected_hash: null, content: String(i) }],
+      }),
+    ),
+  );
+  assert.deepEqual(results.map((result) => result.status), Array(5).fill('succeeded'));
+});
+
+test('a write that outwaits a stuck change still reports BUSY without running', async (t) => {
+  const f = await setup(t);
+  const internal = f.host as any;
+  internal.checkoutBusy.set(f.host.checkouts.getOptional('primary')!.physical_key, 'stuck');
+  const result = await f.apply('outwaited');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.result.executed, false);
+  assert.equal(result.result.error.code, 'BUSY');
+  internal.checkoutBusy.clear();
 });
 
 test('Recognized dependency installs protect package paths while read-only and bounded installs allow auto source writes', async (t) => {

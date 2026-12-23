@@ -76,7 +76,8 @@ import { SwarmStore } from '../../swarm/src/index.ts';
 import { SwarmService } from './swarm-service.ts';
 import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 
-const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
+/** A runaway guard, not a schedule: sessions share it, and one long command must not block the rest. */
+const DEFAULT_PROJECT_COMMAND_SLOTS = 64;
 import { refreshDshAgentConfiguration } from './agent-configuration-refresh.ts';
 import { selectLocalFile } from './file-picker.ts';
 import { InferenceOptionsStore } from '../../agent-host/src/inference-options.ts';
@@ -783,9 +784,12 @@ export class Backend {
     });
   }
   private recordClaudePrewarm(payload: Record<string, unknown>) {
+    this.recordDiagnostic('runtime.claude_prewarm', payload);
+  }
+  private recordDiagnostic(kind: string, payload: object) {
     try {
       this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
-        .run('runtime.claude_prewarm', JSON.stringify(payload), new Date().toISOString());
+        .run(kind, JSON.stringify(payload), new Date().toISOString());
     } catch { /* Optional diagnostics must not change execution or shutdown. */ }
   }
   // Order selections before opening a project. A slow open must not claim a newer tab's node slot.
@@ -1171,6 +1175,7 @@ export class Backend {
       }
     };
     this.sessions.conversationRuntimes.onPrewarmDiagnostic = payload => this.recordClaudePrewarm(payload);
+    this.sessions.conversationRuntimes.onResidentRetired = payload => this.recordDiagnostic('runtime.resident_retired', payload);
     this.sessions.conversationRuntimes.onElicitationCompleted=(scope,frame)=>{
       const host=this.hosts.get(scope.projectId);
       if(host&&!host.closed)applyNativeElicitationCompletion(this.db,host,scope,frame);
@@ -4159,7 +4164,8 @@ export class Backend {
   }
   async openNew(id: string) {
     let cfg = this.config(id);
-    if (cfg.command_slots === 2) {
+    // 2 and 6 are earlier built-in defaults; no setting ever exposed this value.
+    if (cfg.command_slots === 2 || cfg.command_slots === 6) {
       cfg = { ...cfg, command_slots: DEFAULT_PROJECT_COMMAND_SLOTS };
       this.db.prepare('UPDATE projects SET config_json=? WHERE id=?').run(JSON.stringify(cfg), id);
       this.cacheProjectConfig(id, cfg);

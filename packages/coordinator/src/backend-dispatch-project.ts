@@ -43,7 +43,7 @@ import {
   recordRequestOutcome,
 } from '../../contracts/src/request-outcome.ts';
 
-const DEFAULT_PROJECT_COMMAND_SLOTS = 6;
+const DEFAULT_PROJECT_COMMAND_SLOTS = 64;
 
 function describeSessionBlocker(backend: Backend, sessionId: string): string {
   let conversationId: string | null = null;

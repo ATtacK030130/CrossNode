@@ -23,6 +23,7 @@ import type { RegisterElicitationCompletion } from '../../contracts/src/elicitat
 import { validateElicitationAnswer } from './elicitation-validation.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
+import { ReleaseWaiters } from '../../contracts/src/release-waiters.ts';
 import { Files, decodeTextBytes, inside, type MutationAccessOptions } from './files.ts';
 import {
   HostCheckouts,
@@ -68,6 +69,10 @@ interface RunningCommandMeta {
   sandbox_contained: boolean;
 }
 
+/** File changes finish in moments, so the next one waits instead of failing.
+ * Must stay below the 5s the tool transport leaves after a command's wait_ms. */
+const CHECKOUT_WAIT_MS = 4_000;
+
 const UNATTENDED_SWARM_APPROVAL_DENIED =
   'Unattended Swarm worker cannot request interactive user approval; report the blocker to @coordinator on the Swarm board.';
 
@@ -105,11 +110,15 @@ export class Host {
   documents = new Documents();
   /** Partitioned per-physical-checkout active mutation lock (replaces project-wide boolean). */
   private checkoutBusy = new Map<string, string>();
+  private checkoutReleased = new ReleaseWaiters();
   get busy(): boolean {
     return this.checkoutBusy.size > 0;
   }
   set busy(value: boolean) {
-    if (!value) this.checkoutBusy.clear();
+    if (value) return;
+    const keys = [...this.checkoutBusy.keys()];
+    this.checkoutBusy.clear();
+    for (const key of keys) this.checkoutReleased.release(key);
   }
   isCheckoutBusy(checkoutId = PRIMARY_CHECKOUT_ID): boolean {
     const record = this.checkouts.getOptional(checkoutId);
@@ -1104,7 +1113,9 @@ export class Host {
               blockers
                 .map((blocker) => blocker.operation_id + ' (' + blocker.reason + ')')
                 .join('; ')
-          : 'Resolve active or uncertain operations before approving.',
+          : commandTool && this.commands.running.size >= this.commands.maxConcurrent
+            ? this.commands.busyMessage()
+            : 'Resolve active or uncertain operations before approving.',
       );
     this.store.decideApproval(operationId, true, note);
     if (!this.store.claimApprovedOperation(operationId))
@@ -2294,6 +2305,11 @@ export class Host {
         if (!grant.command_profiles.includes(profileId))
           fail('SCOPE_DENIED', 'Command profile is not authorized.');
         const profile = this.config.command_profiles.find((item) => item.id === profileId)!;
+        if (approvedOperation || !this.store.lookup(grant.id, String(args.idempotency_key))) {
+          for (const end = Date.now() + CHECKOUT_WAIT_MS; this.checkoutBusy.has(ctx.physical_key) && Date.now() < end; )
+            await this.checkoutReleased.wait(ctx.physical_key, end - Date.now());
+          this.assertMutationAuthority(grant, approvedOperation);
+        }
         const record = this.store.create(
           grant.id,
           request.tool,
@@ -2315,10 +2331,7 @@ export class Host {
             phase: 'workspace_preflight',
             error:
               this.commands.running.size >= this.commands.maxConcurrent
-                ? {
-                    code: 'BUSY',
-                    message: `${this.commands.maxConcurrent} command slots are already occupied.`,
-                  }
+                ? { code: 'BUSY', message: this.commands.busyMessage() }
                 : { code: 'BUSY', message: 'Another mutation is active on this checkout.' },
           });
           return this.evidence(this.store.get(record.operation.id, grant.id));
@@ -2363,6 +2376,8 @@ export class Host {
           ctx.root,
           isWorkspaceJailed(grant),
         );
+        for (const end = Date.now() + CHECKOUT_WAIT_MS; this.checkoutBusy.has(ctx.physical_key) && Date.now() < end; )
+          await this.checkoutReleased.wait(ctx.physical_key, end - Date.now());
         this.assertMutationAuthority(grant, approvedOperation);
         const record = this.store.create(
           grant.id,
@@ -2385,10 +2400,7 @@ export class Host {
             phase: 'workspace_preflight',
             error:
               this.commands.running.size >= this.commands.maxConcurrent
-                ? {
-                    code: 'BUSY',
-                    message: `${this.commands.maxConcurrent} command slots are already occupied.`,
-                  }
+                ? { code: 'BUSY', message: this.commands.busyMessage() }
                 : {
                     code: 'BUSY',
                     message:
@@ -2446,6 +2458,11 @@ export class Host {
     const grant = ctx.grant;
     const checkoutMutation =
       tool === 'changes_apply' || tool === 'changes_restore' || tool === 'artifacts_save';
+    // Everything from the last check to checkoutBusy.set below is synchronous, so
+    // several woken writers still enter one at a time.
+    if (checkoutMutation && (approvedOperation || !this.store.lookup(grant.id, String(args.idempotency_key))))
+      for (const end = Date.now() + CHECKOUT_WAIT_MS; this.checkoutBusy.has(ctx.physical_key) && Date.now() < end; )
+        await this.checkoutReleased.wait(ctx.physical_key, end - Date.now());
     if (this.maintenance) fail('BUSY', 'Workspace state is being backed up.');
     this.assertMutationAuthority(grant, approvedOperation);
     if (requireApproval && !approvedOperation && isUnattendedSwarmWorker(grant)) {
@@ -2538,6 +2555,7 @@ export class Host {
     } finally {
       if (checkoutMutation && this.checkoutBusy.get(ctx.physical_key) === record.operation.id) {
         this.checkoutBusy.delete(ctx.physical_key);
+        this.checkoutReleased.release(ctx.physical_key);
       }
     }
     return this.evidence(this.store.get(record.operation.id, grant.id));

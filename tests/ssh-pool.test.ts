@@ -109,6 +109,37 @@ test('long-lived interactive work retains its own connection while short bulk bo
   terminal.release();files.release();control.release();
 });
 
+test('terminals use spare room first and open another connection before filling the shared one',async t=>{
+  let opens=0;
+  const pool=new SshPool(async()=>{opens++;return client();});
+  t.after(()=>pool.close());const existing=client();pool.adopt(existing,'control');
+  const terminals=[];
+  for(let i=0;i<6;i++)terminals.push(await pool.acquire('terminal','interactive'));
+  assert.ok(terminals.every(lease=>lease.client===existing));assert.equal(opens,0);
+  const next=await pool.acquire('terminal','interactive');
+  assert.equal(opens,1);assert.notEqual(next.client,existing);
+  const files=await pool.acquire('project','bulk'),command=await pool.acquire('project','control');
+  assert.equal(files.client,existing);assert.equal(command.client,existing);assert.equal(opens,1);
+  for(const lease of [...terminals,next,command,files])lease.release();
+});
+
+test('an active controller does not count as the connection kept ready for ordinary work',async t=>{
+  let opens=0;
+  const pool=new SshPool(async()=>{opens++;return client();},{idle_timeout_ms:1000});
+  t.after(()=>pool.close());pool.adopt(client());
+  const controller=await pool.acquire('cloud-control','controller'),command=await pool.acquire('project','control');
+  assert.equal(opens,1);command.release();
+  for(const entry of (pool as any).entries)entry.idle=-10000;
+  (pool as any).reap();
+  assert.equal(pool.snapshot().connections,2,'the idle ordinary connection stays');
+  const next=await pool.acquire('project','control');
+  assert.equal(next.client,command.client);assert.equal(opens,1,'no new login after an idle spell');
+  next.release();controller.release();
+  for(const entry of (pool as any).entries)entry.idle=-10000;
+  (pool as any).reap();
+  assert.deepEqual(pool.snapshot().lanes,{control:1,bulk:0,interactive:0,controller:0,data:0},'an unused controller goes first');
+});
+
 test('mixed control and bulk waiters rotate projects fairly without growth at the connection ceiling',async t=>{
   let opens=0;
   const pool=new SshPool(async()=>{opens++;return client();},{max_connections:1,channels_per_connection:1});

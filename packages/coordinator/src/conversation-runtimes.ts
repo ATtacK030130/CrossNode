@@ -621,6 +621,10 @@ interface Transport {
 }
 type NativeMcpReceipt=NativeMcpStatusResult|NativeMcpReconnectResult|NativeMcpReloadResult|NativeMcpOAuthResult;
 interface Entry {
+  /** Diagnostics only: why this process ended, and hashes of what it was launched with. */
+  retireReason?: string;
+  retireChanged?: string[];
+  bindingParts?: Record<string, string>;
   idleRetirement?: Promise<boolean>;
   observerConnected?: boolean;
   idleRetirementSupported?: boolean;
@@ -774,6 +778,16 @@ export function defaultResidentCapacity(totalMemoryBytes = os.totalmem()): numbe
   return 8;
 }
 
+/** Each node keeps its most recently used chats resident without a time limit: the open one plus three.
+ * Up to four more idle chats may stay until their idle timeout. Running processes use neither allowance. */
+export const CORE_RESIDENTS = 4;
+export const EXTRA_IDLE_RESIDENTS = 4;
+/** Remote workers exit on their own idle deadline (10 minutes at the shortest), so a Host that
+ * disappears cannot leak them. Core ones are touched well inside it. */
+const CORE_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+export type ResidentRetirement = { conversation_id: string; node_id: string; provider: string; reason: string;
+  idle_ms: number; unused: boolean; changed?: string[] };
+
 /** Owns resident conversation processes; grants and scheduler slots remain per turn. */
 export class ConversationRuntimes {
   /** Only a system route has a key. This lookup never starts or awaits network work. */
@@ -810,6 +824,8 @@ export class ConversationRuntimes {
   /** Persisted local DSH directories supplied by the owning coordinator. */
   localDshRecoveryDirectories?: (home:string)=>string[];
   onDashboard?: (sessionId: string, payload: unknown) => void;
+  /** Explains later cold starts. Never carries prompts, paths or environment values. */
+  onResidentRetired?: (retirement: ResidentRetirement) => void;
   onNativeTitle?: (sessionId: string, payload: { title: string; native_session_id: string; native_title_source?: 'provider' }) => void;
   onElicitationCompleted?: (scope:{projectId:string;nodeId:string;directory:string;leaseDigest:string},frame:unknown)=>void;
   onControlTiming?: (conversationId: string, timing: Parameters<RemoteControlTimingListener>[0]) => void;
@@ -855,6 +871,10 @@ export class ConversationRuntimes {
   private closed = false;
   private nodes: Nodes;
   private capacity: number;
+  /** Local RAM says nothing about a remote node; those are bounded by their own memory. */
+  private remoteCapacity: number;
+  private coreResidents: number;
+  private coreTimer: ReturnType<typeof setInterval>;
   private configuredLocalIdleTimeoutMs: number | null;
   private compactJobs:RemoteCompactJobs;
   private verifyRemoteStop(input: LocalRecoveryInput, signal?: AbortSignal) { return verifyRemoteRuntimeStopped(this.nodes, input, signal); }
@@ -900,12 +920,43 @@ export class ConversationRuntimes {
   nodeResidentCapacity(nodeId: string): number {
     if (nodeId === 'local') return this.capacity;
     const mem = this.nodeMemoryBytes?.(nodeId);
-    if (!mem || mem.total_bytes <= 0) return this.capacity;
+    if (!mem || mem.total_bytes <= 0) return this.remoteCapacity;
     const gib = mem.total_bytes / (1024 * 1024 * 1024);
-    if (gib <= 2.5) return Math.min(this.capacity, 2);
-    if (gib <= 4.5) return Math.min(this.capacity, 3);
-    if (gib <= 8.5) return Math.min(this.capacity, 5);
-    return this.capacity;
+    if (gib <= 2.5) return Math.min(this.remoteCapacity, 2);
+    if (gib <= 4.5) return Math.min(this.remoteCapacity, 3);
+    if (gib <= 8.5) return Math.min(this.remoteCapacity, 5);
+    return this.remoteCapacity;
+  }
+  /** A small remote is bounded by all of its processes, running ones included. */
+  private memoryBound(nodeId: string): boolean {
+    return nodeId !== 'local' && this.nodeResidentCapacity(nodeId) < this.remoteCapacity;
+  }
+  /** Idle chats that are not reclaimed by time. Standby Swarm members and side chats never qualify. */
+  private coreKeys(nodeId: string): Set<string> {
+    const capacity = this.nodeResidentCapacity(nodeId);
+    const limit = Math.min(this.coreResidents, this.memoryBound(nodeId) ? Math.max(1, capacity - 1) : capacity);
+    const lastUsed = (entry: Entry) => Math.max(entry.idleAt, entry.selectedAt ?? 0);
+    return new Set([...this.entries.values()]
+      .filter(entry => entry.node === nodeId && entry.alive && !entry.closing && !entry.active && !entry.preparing &&
+        !entry.transportLost && !!entry.lastSessionId && this.evictionScore(entry.key) >= 0)
+      .sort((a, b) => Number(b.key === this.lastSelected) - Number(a.key === this.lastSelected) || lastUsed(b) - lastUsed(a))
+      .slice(0, limit).map(entry => entry.key));
+  }
+  private keepCoreResidents(now = Date.now()) {
+    if (this.closed) return;
+    for (const node of new Set([...this.entries.values()].filter(entry => entry.durable).map(entry => entry.node)))
+      for (const key of this.coreKeys(node)) {
+        const entry = this.entries.get(key);
+        if (entry) this.touchIdle(entry, now, CORE_TOUCH_INTERVAL_MS);
+      }
+  }
+  private reportRetired(entry: Entry) {
+    try {
+      this.onResidentRetired?.({ conversation_id: entry.key, node_id: entry.node, provider: entry.provider,
+        reason: entry.retireReason ?? (this.closed ? 'host_closing' : 'other'),
+        idle_ms: Math.max(0, Date.now() - entry.idleAt), unused: !entry.lastSessionId,
+        ...(entry.retireChanged?.length ? { changed: entry.retireChanged } : {}) });
+    } catch { /* Observability must not affect the runtime or its authority. */ }
   }
   durableIdleTimeoutMs(nodeId: string, conversationId: string): number {
     if (this.isSidecarConversation?.(conversationId)) return 3 * 60 * 1000;
@@ -990,7 +1041,7 @@ export class ConversationRuntimes {
   constructor(
     nodes: Nodes,
     capacity?: number,
-    options?: { localIdleTimeoutMs?: number | null },
+    options?: { localIdleTimeoutMs?: number | null; coreResidents?: number },
   ) {
     this.nodes = nodes;
     nodes.validateRuntimeReadiness=(nodeId,value)=>{
@@ -999,6 +1050,10 @@ export class ConversationRuntimes {
       return client.connected&&client.currentHello?.epoch===value.service_epoch;
     };
     this.capacity = capacity ?? defaultResidentCapacity();
+    this.remoteCapacity = capacity ?? CORE_RESIDENTS + EXTRA_IDLE_RESIDENTS;
+    this.coreResidents = options?.coreResidents ?? CORE_RESIDENTS;
+    this.coreTimer = setInterval(() => this.keepCoreResidents(), 60_000);
+    this.coreTimer.unref();
     this.configuredLocalIdleTimeoutMs =
       options?.localIdleTimeoutMs === undefined
         ? DEFAULT_LOCAL_IDLE_TIMEOUT_MS
@@ -1607,7 +1662,7 @@ export class ConversationRuntimes {
       entry.idleRetirementSupported===true&&!!entry.transport?.closeIfIdle&&
       (!entry.lastSessionId||!!entry.completedNativeId);
   }
-  private retireIdle(entry:Entry):Promise<boolean> {
+  private retireIdle(entry:Entry,reason='idle_timeout'):Promise<boolean> {
     if(entry.idleRetirement)return entry.idleRetirement;
     const task=(async()=>{
       // Yield so the reservation is visible to competing input before checking.
@@ -1628,7 +1683,9 @@ export class ConversationRuntimes {
       if(preparation?.directory===entry.directory){clearTimeout(preparation.timer);preparation.abort.abort();this.freshPreparations.delete(entry.key);}
       if(record&&record.session_id===sessionId&&record.conversation_id===entry.key&&
           record.lease_sha256===createHash('sha256').update(entry.lease).digest('hex'))this.onOwnedDurableRuntimeStopped?.(record);
-      if(this.entries.get(entry.key)===entry)this.entries.delete(entry.key);
+      if(this.entries.get(entry.key)===entry){
+        this.entries.delete(entry.key);entry.retireReason=reason;this.reportRetired(entry);
+      }
       if(entry.node!=='local')this.retireSupersededControlClients(entry.node);
       return true;
     })().catch(()=>false).finally(()=>{if(entry.idleRetirement===task)entry.idleRetirement=undefined;});
@@ -1673,7 +1730,7 @@ export class ConversationRuntimes {
       (!entry.lastSessionId || entry.provider === 'dsh' || !!entry.completedNativeId)
     );
   }
-  private retireLocalIdle(entry: Entry): Promise<boolean> {
+  private retireLocalIdle(entry: Entry, reason = 'idle_timeout'): Promise<boolean> {
     if (entry.idleRetirement) return entry.idleRetirement;
     const task = (async () => {
       // Yield so the reservation is visible to competing input before checking.
@@ -1682,7 +1739,7 @@ export class ConversationRuntimes {
       const permitted = this.canHibernateRuntime?.(this.retirementInput(entry));
       if (!permitted?.allowed || !this.localIdleRetirementEligible(entry)) return false;
       this.clearLocalIdleTimer(entry);
-      await this.drop(entry, true);
+      await this.drop(entry, true, reason);
       return this.entries.get(entry.key) !== entry;
     })()
       .catch(() => false)
@@ -1727,6 +1784,11 @@ export class ConversationRuntimes {
       this.scheduleLocalIdleRetirement(entry, Math.max(10, baseTimeoutMs - elapsed));
       return;
     }
+    const recheckMs = Math.min(60_000, Math.max(50, Math.trunc(baseTimeoutMs / 4)));
+    if (this.coreKeys('local').has(entry.key)) {
+      this.scheduleLocalIdleRetirement(entry, recheckMs);
+      return;
+    }
     const retired = await this.retireLocalIdle(entry);
     if (retired) return;
     if (
@@ -1739,11 +1801,16 @@ export class ConversationRuntimes {
       !this.admissions.has(entry.key) &&
       !entry.idleTimer
     ) {
-      const retryMs = Math.min(60_000, Math.max(50, Math.trunc(baseTimeoutMs / 4)));
-      this.scheduleLocalIdleRetirement(entry, retryMs);
+      this.scheduleLocalIdleRetirement(entry, recheckMs);
     }
   }
-  private effectiveResidentCount(nodeId?: string):number{
+  private effectiveResidentCount(nodeId?: string, idleOnly = false):number{
+    if (idleOnly) {
+      let idle=0;
+      for(const entry of this.entries.values())
+        if((nodeId===undefined||entry.node===nodeId)&&!entry.active&&!entry.preparing)idle++;
+      return idle;
+    }
     if (nodeId === undefined) {
       let reserved=0;
       for(const key of this.capacityReservations)if(!this.entries.has(key))reserved++;
@@ -1791,10 +1858,17 @@ export class ConversationRuntimes {
     );
     this.failedEvictionBackoff.set(entry, { until: now + cooldownMs, failures });
   }
+  private async trimIdleResidents(nodeId:string){
+    const capacity=this.nodeResidentCapacity(nodeId);
+    if(this.memoryBound(nodeId))return this.trimResidentCapacity(capacity,nodeId);
+    // Hosts too small for the core allowance keep their own lower limit.
+    await this.trimResidentCapacity(capacity<CORE_RESIDENTS?capacity:CORE_RESIDENTS+EXTRA_IDLE_RESIDENTS,nodeId,true);
+  }
   /** Retire idle runtimes with bounded parallelism (up to 3) while respecting
    * active capacity reservations so concurrent starts neither over-trim nor
    * collide on the same idle victim. Failed retirements retain recoverable state. */
-  private async trimResidentCapacity(target:number, nodeId?:string){
+  private async trimResidentCapacity(target:number, nodeId?:string, idleOnly=false){
+    const reason=idleOnly||nodeId===undefined?'capacity':'node_memory';
     const TRIM_CONCURRENCY=3;
     const attempted=new WeakSet<Entry>();
     while(!this.closed){
@@ -1807,7 +1881,7 @@ export class ConversationRuntimes {
           inFlightPromises.push(pending);
         }
       }
-      const rawExcess=this.effectiveResidentCount(nodeId)-target;
+      const rawExcess=this.effectiveResidentCount(nodeId,idleOnly)-target;
       if(rawExcess<=0)break;
       const remainingExcess=rawExcess-inFlight;
       if(remainingExcess<=0){
@@ -1816,10 +1890,13 @@ export class ConversationRuntimes {
         continue;
       }
       const batch:Entry[]=[];
+      const core=new Set([...new Set([...this.entries.values()].map(entry=>entry.node))]
+        .filter(node=>nodeId===undefined||node===nodeId).flatMap(node=>[...this.coreKeys(node)]));
       const candidates=[...this.entries.values()]
         .filter(entry=>nodeId===undefined||entry.node===nodeId)
         .map(entry=>({entry,score:this.evictionScore(entry.key),keep:this.retention(entry,now)}))
-        .sort((a,b)=>a.score-b.score || a.keep-b.keep || a.entry.idleAt-b.entry.idleAt)
+        .sort((a,b)=>a.score-b.score || Number(core.has(a.entry.key))-Number(core.has(b.entry.key)) ||
+          a.keep-b.keep || a.entry.idleAt-b.entry.idleAt)
         .map(item=>item.entry);
       for(const entry of candidates){
         if(batch.length>=Math.min(remainingExcess,TRIM_CONCURRENCY))break;
@@ -1845,19 +1922,19 @@ export class ConversationRuntimes {
             if (entry.durable && ((entry.prewarm && !entry.lastSessionId) ||
                 ((entry.idleRetirementSupported === true || entry.provider === 'claude') &&
                   providerCapabilitiesFor(entry.provider)?.idle_retirement === true))) {
-              await this.retireIdle(entry);
+              await this.retireIdle(entry,reason);
             }else if(this.canHibernateRuntime){
               if(entry.node==='local'&&!entry.durable&&providerCapabilitiesFor(entry.provider)?.idle_retirement===true){
-                await this.retireLocalIdle(entry);
+                await this.retireLocalIdle(entry,reason);
               }else{
                 const permitted=this.canHibernateRuntime(this.retirementInput(entry));
                 if(permitted.allowed&&this.entries.get(entry.key)===entry&&!entry.active&&!entry.preparing&&!entry.closing&&
                     !entry.mcpMaintenance&&!this.admissions.has(entry.key)&&!this.capacityReservations.has(entry.key)){
-                  await this.drop(entry);
+                  await this.drop(entry,false,reason);
                 }
               }
             }else{
-              await this.drop(entry);
+              await this.drop(entry,false,reason);
             }
             if(this.entries.get(entry.key)!==entry){
               this.failedEvictionBackoff.delete(entry);
@@ -1887,7 +1964,7 @@ export class ConversationRuntimes {
   private async expireFreshPreparation(conversationId:string,candidate:FreshPreparation){
     if(this.closed||this.freshPreparations.get(conversationId)!==candidate||candidate.claimed||this.admissions.has(conversationId))return;
     const entry=this.entries.get(conversationId);
-    if(entry&&(entry.durable?await this.retireIdle(entry):await this.retireLocalIdle(entry)))return;
+    if(entry&&(entry.durable?await this.retireIdle(entry,'spare_expired'):await this.retireLocalIdle(entry,'spare_expired')))return;
     if(this.closed||this.freshPreparations.get(conversationId)!==candidate||this.admissions.has(conversationId))return;
     // Expiry does not authorize killing a SessionStart hook or native child.
     // Keep the original candidate with staged backoff until its worker acknowledges idle exit.
@@ -1934,11 +2011,14 @@ export class ConversationRuntimes {
     entry.selectedAt = now;
     if (entry.node === 'local') { entry.idleAt = now; return; }
     if (entry.transport?.wakeObserver && this.nodes.live?.has(entry.node)) entry.transport.wakeObserver();
-    // Tell the same idle worker about real foreground interest. Do not acquire
-    // a new transport or prolong an unclaimed spare or background sidecar.
+    this.touchIdle(entry, now, 60_000);
+  }
+  /** Restart one idle worker's own exit timer. Do not acquire a new transport
+   * or prolong an unclaimed spare or background sidecar. */
+  private touchIdle(entry: Entry, now: number, minIntervalMs: number) {
     if (!entry.idleTouchSupported || !entry.transport || !entry.completedNativeId ||
         this.isSidecarConversation?.(entry.key) || !this.idleRetirementEligible(entry) ||
-        now - (entry.lastIdleTouch ?? entry.idleAt) < 60_000) return;
+        now - Math.max(entry.lastIdleTouch ?? 0, entry.idleAt) < minIntervalMs) return;
     const id = 'focus-' + randomBytes(12).toString('hex');
     const filename = controlFilename(entry.lease,id);
     entry.lastIdleTouch = now;
@@ -2286,7 +2366,7 @@ export class ConversationRuntimes {
     // a lost ready frame must not make cancellation wait on itself forever.
     let stopError: unknown;
     if (entry && this.entries.get(conversationId) === entry)
-      try { await this.drop(entry); } catch (error) { stopError = error; }
+      try { await this.drop(entry, false, 'spare_replaced'); } catch (error) { stopError = error; }
     await candidate.done.catch(() => {});
     if (stopError) throw stopError;
   }
@@ -2924,7 +3004,7 @@ export class ConversationRuntimes {
         // idle resident CLI has been confirmed closed.
         const previous=this.entries.get(options.conversationId);
         if(previous?.active||previous?.preparing)fail('BUSY','This conversation runtime is still executing.');
-        if(previous)await this.drop(previous);
+        if(previous)await this.drop(previous,false,'compact');
         else await this.retireSavedRuntime(options);
         await this.compactJobs.run(options,record=>this.onCompactJobRegistered!(record));
         return;
@@ -3021,6 +3101,7 @@ export class ConversationRuntimes {
         ...checkoutBinding,
     };
     const binding = hash(canonical({ ...runtimeBinding, ...(options.fork ? { fork: options.fork } : {}) }));
+    const bindingParts = Object.fromEntries(Object.entries(runtimeBinding).map(([name, value]) => [name, hash(canonical(value ?? null))]));
     const inferenceIndependent = claudeLiveRuntimeHash(profile) ?? codexLiveRuntimeHash(profile) ?? antigravityLiveRuntimeHash(profile) ?? minimaxLiveRuntimeHash(profile) ?? zcodeLiveRuntimeHash(profile) ?? grokLiveRuntimeHash(profile) ?? piLiveRuntimeHash(profile);
     const liveSettingsBinding = inferenceIndependent
       ? hash(canonical({ ...runtimeBinding, runtime: inferenceIndependent })) : undefined;
@@ -3050,13 +3131,19 @@ export class ConversationRuntimes {
       const cleanupStarted = performance.now();
       options.onPreparation?.('checking_previous_runtime', 0);
       const closingLive = entry.alive;
+      const previousParts = entry.bindingParts;
+      const replaceReason = !entry.alive || entry.closing ? undefined : unclaimedPrewarm ? 'spare_unusable' :
+        entry.mcpUncertain ? 'mcp_uncertain' : entry.binding !== binding && !liveSettingsReuse ? 'launch_settings_changed' : 'fork_changed';
+      if (replaceReason === 'launch_settings_changed' && previousParts)
+        entry.retireChanged = [...new Set([...Object.keys(previousParts), ...Object.keys(bindingParts)])]
+          .filter(name => previousParts[name] !== bindingParts[name]);
       let closeStarted = cleanupStarted;
       if(closingLive){
         options.onPreparation?.('previous_runtime_checked', performance.now() - cleanupStarted);
         closeStarted = performance.now();
         options.onPreparation?.('replacing_runtime', 0);
       }
-      await this.drop(entry);
+      await this.drop(entry, false, replaceReason);
       // Closing a prewarm spare in another directory says nothing about the saved owner.
       targetRuntimeStopped = entry.node === args.node_id && entry.directory === options.directory &&
         entry.transport?.verifiesStop === true && entry.stopConfirmed === true;
@@ -3075,11 +3162,10 @@ export class ConversationRuntimes {
             await this.drop(other);
           }
         }
-        await this.trimResidentCapacity(this.capacity);
-        if (args.node_id !== 'local') {
-          const nodeCap = this.nodeResidentCapacity(args.node_id);
-          if (nodeCap < this.capacity) await this.trimResidentCapacity(Math.max(1, nodeCap - 1), args.node_id);
-        }
+        // A running process takes no idle allowance, so starting one displaces nobody
+        // unless the remote node itself is short of memory.
+        if (this.memoryBound(args.node_id))
+          await this.trimResidentCapacity(Math.max(1, this.nodeResidentCapacity(args.node_id) - 1), args.node_id);
         let readyResolve!: () => void, readyReject!: (error: Error) => void;
         const ready = new Promise<void>((resolve, reject) => {
           readyResolve = resolve;
@@ -3154,6 +3240,7 @@ export class ConversationRuntimes {
       fail('CANCELLED', 'Runtime closed before this message was dispatched.');
     }
     const transport = current.transport;
+    current.bindingParts = bindingParts;
     current.interrupt = undefined;
     const { swarm: _swarm, ...catalogRuntime } = profile.runtime as typeof profile.runtime & {
       swarm?: unknown;
@@ -3207,7 +3294,7 @@ export class ConversationRuntimes {
     this.retainTurnControls(current);
     current.lastSessionId = args.id;
     const stop = () => {
-      void this.drop(current, options.confirmedStop()).catch(() => {});
+      void this.drop(current, options.confirmedStop(), 'turn_stopped').catch(() => {});
     };
     options.signal.addEventListener('abort', stop, { once: true });
     try {
@@ -3332,11 +3419,7 @@ export class ConversationRuntimes {
         transport.remove(args.id + '.mcp.json'),
         transport.remove('runtime-command-' + current.lease + '.json'),
       ]);
-      await this.trimResidentCapacity(this.capacity);
-      if (args.node_id !== 'local') {
-        const nodeCap = this.nodeResidentCapacity(args.node_id);
-        if (nodeCap < this.capacity) await this.trimResidentCapacity(nodeCap, args.node_id);
-      }
+      await this.trimIdleResidents(args.node_id);
     }
   }
 
@@ -3862,9 +3945,9 @@ export class ConversationRuntimes {
           entry.active = undefined;
           turn.resolve();
           if (frame.reusable !== true || (frame.status === 'cancelled' && !cancelledReusable&&!goalSettledReusable)||turn.expectedGoalId&&!goalSettledReusable)
-            void this.drop(entry).catch(() => {});
+            void this.drop(entry, false, 'turn_not_reusable').catch(() => {});
         } else {
-          void this.drop(entry).catch(() => {});
+          void this.drop(entry, false, 'turn_not_reusable').catch(() => {});
           return;
         }
       }
@@ -3907,7 +3990,11 @@ export class ConversationRuntimes {
           ),
         );
       }
-      void this.drop(entry).catch(() => {});
+      // A remote worker reaching its own idle deadline looks like any other exit from here.
+      const quietMs = Date.now() - Math.max(entry.idleAt, entry.lastIdleTouch ?? 0);
+      const idledOut = entry.durable && !entry.active && !entry.preparing &&
+        quietMs >= this.durableIdleTimeoutMs(entry.node, entry.key) - 30_000;
+      void this.drop(entry, false, idledOut ? 'idle_timeout' : 'worker_exited').catch(() => {});
     };
     const commandFile = entry.directory + '/runtime-command-' + entry.lease + '.json';
     const localMcpCommand = isProtectedRuntime() ? protectedLauncherPath() : process.execPath;
@@ -4505,9 +4592,10 @@ export class ConversationRuntimes {
     if(turn.forkReuse)turn.forkReuse.nativeId=anchor.native_session_id;
   }
 
-  private drop(entry: Entry, confirmedStop = false): Promise<void> {
+  private drop(entry: Entry, confirmedStop = false, reason?: string): Promise<void> {
     this.clearLocalIdleTimer(entry);
     if (entry.closing) return entry.closing;
+    entry.retireReason ??= reason;
     const preparation = this.freshPreparations.get(entry.key);
     if (preparation?.directory === entry.directory) {
       this.freshPreparations.delete(entry.key);
@@ -4641,7 +4729,7 @@ export class ConversationRuntimes {
         }
         // A resumed worker can reuse this directory. Keep closing joinable until the old
         // gate scan and owner removal can no longer race the next bootstrap.
-        if (detached && this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
+        if (detached && this.entries.get(entry.key) === entry) { this.entries.delete(entry.key); this.reportRetired(entry); }
         if (detached && entry.node !== 'local') this.retireSupersededControlClients(entry.node);
       }
     })();
@@ -4658,7 +4746,7 @@ export class ConversationRuntimes {
     await Promise.allSettled(
       [...this.entries.values()]
         .filter((entry) => entry.node === nodeId && !(options.preserveDurableRuntimes && entry.durable && entry.alive))
-        .map((entry) => this.drop(entry)),
+        .map((entry) => this.drop(entry, false, 'node_closed')),
     );
     // A failed owned stop keeps its Entry for retryInterruptedCleanup. Its
     // transport must retain a reconnectable client after the node reconnects;
@@ -4698,7 +4786,7 @@ export class ConversationRuntimes {
     }
     for (const entry of this.entries.values()) {
       if (entry.node === nodeId && entry.provider === provider && this.idleRetirementEligible(entry))
-        draining.push(this.retireIdle(entry));
+        draining.push(this.retireIdle(entry,'provider_update'));
     }
     await Promise.allSettled(draining);
   }
@@ -4733,7 +4821,7 @@ export class ConversationRuntimes {
         !entry.mcpMaintenance &&
         !this.admissions.has(entry.key),
     );
-    await Promise.allSettled(idleEntries.map((entry) => this.drop(entry, true)));
+    await Promise.allSettled(idleEntries.map((entry) => this.drop(entry, true, 'provider_update')));
   }
   /** A deleted, idle chat no longer needs a resident CLI. Never stop an active turn. */
   async closeConversation(conversationId: string) {
@@ -4742,10 +4830,11 @@ export class ConversationRuntimes {
     const entry = this.entries.get(conversationId);
     if (this.admissions.has(conversationId) || entry?.active || entry?.preparing || entry?.mcpMaintenance)
       fail('BUSY', 'This conversation runtime is still executing.');
-    if (entry) await this.drop(entry, true);
+    if (entry) await this.drop(entry, true, 'conversation_closed');
   }
   async close() {
     this.closed = true;
+    clearInterval(this.coreTimer);
     for (const check of this.historyChecks.values()) check.controller.abort();
     await Promise.allSettled([...this.historyChecks.values()].map(c=>c.done));
     for (const entry of this.entries.values()) this.clearLocalIdleTimer(entry);

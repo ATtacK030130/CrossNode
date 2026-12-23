@@ -109,6 +109,8 @@ export function decodeCommandOutput(
   }
 }
 interface Running {
+  readonly program: string;
+  readonly startedAt: number;
   child: ChildProcessWithoutNullStreams;
   done: Promise<void>;
   stop: () => Promise<void>;
@@ -128,6 +130,17 @@ export class Commands {
     this.nodeId = nodeId;
     this.maxConcurrent = maxConcurrent;
   }
+  /** Name what holds the slots so the caller can wait for or cancel the right one.
+   * Arguments stay out: they can carry secrets and belong to other sessions. */
+  busyMessage(now = Date.now()) {
+    const running = [...this.running].sort((a, b) => a[1].startedAt - b[1].startedAt);
+    const listed = running.slice(0, 10).map(([id, command]) => {
+      const seconds = Math.max(0, Math.round((now - command.startedAt) / 1000));
+      return `${id} (${command.program}, ${seconds < 120 ? `${seconds}s` : `${Math.round(seconds / 60)}min`})`;
+    });
+    const rest = running.length - listed.length;
+    return `${this.maxConcurrent} command slots are already occupied: ${listed.join(', ')}${rest > 0 ? `, and ${rest} more` : ''}.`;
+  }
   start(
     operationId: string,
     profile: CommandProfile | NodeCommandProfile,
@@ -138,7 +151,7 @@ export class Commands {
     if (!path.isAbsolute(profile.executable))
       fail('INVALID_CONFIG', 'Command executable must be an absolute path.');
     if (this.running.size >= this.maxConcurrent)
-      fail('BUSY', `${this.maxConcurrent} command slots are already occupied.`);
+      fail('BUSY', this.busyMessage());
     const effectivePolicy: SandboxPolicy = sandbox ?? {
       mode: 'host_contained',
       workspaceRoot: cwd,
@@ -239,6 +252,8 @@ export class Commands {
       resolveDone = resolve;
     });
     const state: Running = {
+      program: path.basename(profile.executable),
+      startedAt: Date.now(),
       child,
       done,
       cancelled: false,
