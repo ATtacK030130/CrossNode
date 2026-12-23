@@ -33,7 +33,12 @@ import {
 import { Store } from './store.ts';
 import type { ApprovalEnvelope, ExternalWritePreviewFile, RevocationReason } from './store.ts';
 import { Commands } from './commands.ts';
-import { detectSandboxCapabilities, sandboxModeForGrant, type SandboxCapabilities } from './sandbox.ts';
+import {
+  detectSandboxCapabilities,
+  resolveLinkedWorktreeGitWritableRoots,
+  sandboxModeForGrant,
+  type SandboxCapabilities,
+} from './sandbox.ts';
 import { canonical, hash, tokenHash } from './hash.ts';
 import { acquireHostLock } from './lock.ts';
 import type { HostLock } from './lock.ts';
@@ -746,6 +751,17 @@ export class Host {
       sandboxMode !== 'host_contained' && ctx.kind !== 'primary'
         ? { GIT_OPTIONAL_LOCKS: '0' }
         : undefined;
+    const checkoutRecord =
+      ctx.kind !== 'primary' ? this.checkouts.getOptional(ctx.checkout_id) : null;
+    const worktreeGitWritableRoots =
+      sandboxMode !== 'host_contained' && ctx.kind !== 'primary'
+        ? resolveLinkedWorktreeGitWritableRoots(ctx.worktree_root, {
+            expectedCommonDirFsId: checkoutRecord?.git_common_dir_fs_id,
+            expectedGitDirFsId: checkoutRecord?.git_worktree_dir_fs_id,
+          })
+        : [];
+    const configuredWritableRoots = jailed ? [] : (this.config.sandbox_writable_paths ?? []);
+    const extraWritableRoots = [...configuredWritableRoots, ...worktreeGitWritableRoots];
     this.commands.start(
       operationId,
       profile,
@@ -754,7 +770,7 @@ export class Host {
         mode: sandboxMode,
         workspaceRoot: ctx.root,
         stateDir: this.config.state_dir,
-        extraWritableRoots: jailed ? undefined : this.config.sandbox_writable_paths,
+        extraWritableRoots: extraWritableRoots.length > 0 ? extraWritableRoots : undefined,
       },
       extraEnv,
     );

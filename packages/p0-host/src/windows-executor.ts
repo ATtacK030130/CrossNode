@@ -8,6 +8,50 @@ import type { WindowsSandboxArgs } from './sandbox.ts';
 export const windowsExecutorPath = fileURLToPath(
   new URL('../../../dist/native/crossnode-executor.exe', import.meta.url),
 );
+export const DEFAULT_WINDOWS_JOB_MAX_PROCESSES = '1024';
+
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const direct = env[key];
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim();
+  const target = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === target && typeof v === 'string' && v.trim().length > 0) {
+      return v.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Forward Job Object resource limits from the Host environment to the Windows supervisor
+ * (since `commandEnvironment()` intentionally strips `CROSSNODE_*`), defaulting the active
+ * process limit to 1024 instead of the native binary's legacy 128. Explicit values in
+ * `callerEnv` always take precedence.
+ */
+export function buildWindowsSupervisorEnv(
+  callerEnv: NodeJS.ProcessEnv,
+  hostEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const supervisorEnv: NodeJS.ProcessEnv = { ...callerEnv };
+  const callerMaxProcesses = readEnvCaseInsensitive(callerEnv, 'CROSSNODE_JOB_MAX_PROCESSES');
+  if (!callerMaxProcesses) {
+    const hostMaxProcesses = readEnvCaseInsensitive(hostEnv, 'CROSSNODE_JOB_MAX_PROCESSES');
+    const parsedHostMax = hostMaxProcesses ? Number(hostMaxProcesses) : Number.NaN;
+    supervisorEnv.CROSSNODE_JOB_MAX_PROCESSES =
+      Number.isInteger(parsedHostMax) && parsedHostMax >= 1
+        ? String(parsedHostMax)
+        : DEFAULT_WINDOWS_JOB_MAX_PROCESSES;
+  }
+  const callerMemoryMb = readEnvCaseInsensitive(callerEnv, 'CROSSNODE_JOB_MEMORY_LIMIT_MB');
+  if (!callerMemoryMb) {
+    const hostMemoryMb = readEnvCaseInsensitive(hostEnv, 'CROSSNODE_JOB_MEMORY_LIMIT_MB');
+    if (hostMemoryMb) {
+      supervisorEnv.CROSSNODE_JOB_MEMORY_LIMIT_MB = hostMemoryMb;
+    }
+  }
+  return supervisorEnv;
+}
+
 export function windowsExecution(
   executable: string,
   args: string[],
@@ -30,9 +74,10 @@ export function windowsExecution(
     supervisorArgs.push('--');
   }
   supervisorArgs.push(executable, ...args);
+  const supervisorEnv = buildWindowsSupervisorEnv(env);
   const child: ChildProcessWithoutNullStreams = spawn(windowsExecutorPath, supervisorArgs, {
     cwd,
-    env,
+    env: supervisorEnv,
     shell: false,
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],

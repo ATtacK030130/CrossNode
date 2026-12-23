@@ -16,16 +16,20 @@ import {
 } from './sandbox.ts';
 
 const SAFE_COMMAND_ENV_KEYS = new Set([
+  // Core OS & shells
   'path',
   'systemroot',
+  'systemdrive',
   'windir',
   'comspec',
   'pathext',
   'temp',
   'tmp',
   'tmpdir',
-  'lang',
-  'lc_all',
+  'os',
+  'processor_architecture',
+  'number_of_processors',
+  // User profile, terminal & locale
   'home',
   'userprofile',
   'homedrive',
@@ -39,15 +43,69 @@ const SAFE_COMMAND_ENV_KEYS = new Set([
   'commonprogramfiles',
   'commonprogramfiles(x86)',
   'commonprogramw6432',
-  'os',
-  'processor_architecture',
-  'number_of_processors',
+  'user',
+  'username',
+  'logname',
+  'shell',
+  'term',
+  'colorterm',
+  'lang',
+  'language',
+  'tz',
+  // Proxy settings
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  // TLS / CA bundles
+  'ssl_cert_file',
+  'ssl_cert_dir',
+  'node_extra_ca_certs',
+  // Toolchains & runtime managers
+  'java_home',
+  'gopath',
+  'goroot',
+  'goproxy',
+  'goprivate',
+  'gocache',
+  'gomodcache',
+  'cuda_path',
+  'cuda_visible_devices',
+  'conda_prefix',
+  'conda_default_env',
+  'virtual_env',
+  'pythonutf8',
+  'pythonioencoding',
+  'cargo_home',
+  'rustup_home',
+  'android_home',
+  'android_sdk_root',
+  'dotnet_root',
+  'pnpm_home',
 ]);
 
-export function commandEnvironment() {
+const SAFE_COMMAND_ENV_PREFIXES = ['lc_', 'xdg_', 'nvm_'] as const;
+const CUDA_PATH_VERSION_PATTERN = /^cuda_path_v[0-9][0-9._-]*$/;
+const BLOCKED_COMMAND_ENV_KEYS = new Set(['node_options', 'ld_preload']);
+const BLOCKED_COMMAND_ENV_PREFIXES = ['git_', 'crossnode_', 'ld_', 'dyld_'] as const;
+const SENSITIVE_COMMAND_ENV_PATTERN =
+  /(?:token|secret|key|password|passwd|credential|auth|cookie|private_key)/i;
+
+export function isSafeCommandEnvKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (BLOCKED_COMMAND_ENV_KEYS.has(lower)) return false;
+  if (BLOCKED_COMMAND_ENV_PREFIXES.some((prefix) => lower.startsWith(prefix))) return false;
+  if (SENSITIVE_COMMAND_ENV_PATTERN.test(lower)) return false;
+  if (SAFE_COMMAND_ENV_KEYS.has(lower)) return true;
+  if (CUDA_PATH_VERSION_PATTERN.test(lower)) return true;
+  if (SAFE_COMMAND_ENV_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  return false;
+}
+
+export function commandEnvironment(sourceEnv: NodeJS.ProcessEnv = process.env) {
   const result: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value && SAFE_COMMAND_ENV_KEYS.has(key.toLowerCase())) {
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value && isSafeCommandEnvKey(key)) {
       result[key] = value;
     }
   }

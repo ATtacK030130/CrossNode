@@ -132,7 +132,9 @@ test('P2-2 & P2-3 & P3: 2 MiB batch read, safe .git metadata read, live project 
   await assert.rejects(invokeTool('files_read', { paths: ['credentials.json'] }), { code: 'SCOPE_DENIED' });
 
   // 4. P3: sandboxModeForGrant honors explicit project sandbox_mode even for workspaceJailed Swarm workers
-  assert.equal(sandboxModeForGrant('ask', undefined, false), 'workspace_sandbox');
+  assert.equal(sandboxModeForGrant('ask', undefined, false, 'win32'), 'host_contained');
+  assert.equal(sandboxModeForGrant('ask', undefined, false, 'linux'), 'workspace_sandbox');
+  assert.equal(sandboxModeForGrant('ask', undefined, false, 'darwin'), 'workspace_sandbox');
   assert.equal(sandboxModeForGrant('full_access', undefined, true), 'workspace_sandbox');
   assert.equal(sandboxModeForGrant('ask', 'host_contained', false), 'host_contained');
   assert.equal(sandboxModeForGrant('full_access', 'host_contained', true), 'host_contained');

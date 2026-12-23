@@ -30,11 +30,16 @@ async function startLoopbackServer(): Promise<{ url: string; close: () => Promis
 }
 
 test('Cross-platform sandbox policy mapping, macOS Seatbelt profile, Linux bwrap args and hints', () => {
-  assert.equal(sandboxModeForGrant('ask'), 'workspace_sandbox');
-  assert.equal(sandboxModeForGrant('auto'), 'workspace_sandbox');
+  // Windows ask/auto default to host_contained; Linux/macOS ask/auto default to workspace_sandbox.
+  assert.equal(sandboxModeForGrant('ask', undefined, false, 'win32'), 'host_contained');
+  assert.equal(sandboxModeForGrant('auto', undefined, false, 'win32'), 'host_contained');
+  assert.equal(sandboxModeForGrant('ask', undefined, false, 'linux'), 'workspace_sandbox');
+  assert.equal(sandboxModeForGrant('auto', undefined, false, 'darwin'), 'workspace_sandbox');
+  assert.equal(sandboxModeForGrant('ask', undefined, true, 'win32'), 'workspace_sandbox');
   assert.equal(sandboxModeForGrant('full_access'), 'host_contained');
   assert.equal(sandboxModeForGrant(undefined), 'host_contained');
   assert.equal(sandboxModeForGrant('full_access', 'strict_offline'), 'strict_offline');
+  assert.equal(sandboxModeForGrant('ask', 'workspace_sandbox', false, 'win32'), 'workspace_sandbox');
 
   const macWorkspace = buildMacosSeatbeltProfile(
     'workspace_sandbox',
@@ -42,6 +47,8 @@ test('Cross-platform sandbox policy mapping, macOS Seatbelt profile, Linux bwrap
     '/Users/dev/Library/Application Support/Crossnode',
     '/Users/dev',
   );
+  assert.match(macWorkspace, /\(allow signal \(target same-sandbox\)\)/);
+  assert.doesNotMatch(macWorkspace, /\(allow signal \(target self\)\)/);
   assert.match(macWorkspace, /\(deny file-read\* \(subpath "\/Users\/dev\/\.ssh"\)\)/);
   assert.match(macWorkspace, /\(deny file-read\* \(subpath "\/Users\/dev\/\.aws"\)\)/);
   assert.match(macWorkspace, /\(deny file-read\* \(subpath "\/Users\/dev\/Library\/Keychains"\)\)/);
@@ -97,7 +104,13 @@ test('Cross-platform sandbox policy mapping, macOS Seatbelt profile, Linux bwrap
     1,
     'Error: EACCES: permission denied, open C:\\outside.txt',
   );
-  assert.ok(hint && hint.includes('workspace_sandbox') && hint.includes('full_access'));
+  assert.ok(
+    hint &&
+      hint.includes('workspace_sandbox') &&
+      hint.includes('Command ran') &&
+      hint.includes('项目设置 → 命令执行沙箱 → host_contained'),
+  );
+  assert.equal(hint.includes('explicit writable path'), false);
   assert.equal(
     buildSandboxErrorHint(
       {
@@ -127,6 +140,7 @@ test(
     const loopback = await startLoopbackServer();
 
     fixture.config.grants[0].permission_mode = 'auto';
+    fixture.config.sandbox_mode = 'workspace_sandbox';
     const host = await Host.open(fixture.config);
     t.after(async () => {
       await host.close();

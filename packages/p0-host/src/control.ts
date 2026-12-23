@@ -75,7 +75,7 @@ export class LocalControl {
       limitations: {
         prototype: true,
         file_replace_toctou: true,
-        command_sandbox: false,
+        command_sandbox: host.sandboxCapabilities.workspace_sandbox_available,
         remote_connection_observed: false,
       },
     };
