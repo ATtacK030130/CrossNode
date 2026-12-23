@@ -2056,7 +2056,9 @@ export class BrowserLive {
           return;
         }
         const net = this.networkFailureObject();
-        if (!net && isNavigationTimeoutError(error)) {
+        // A blocked subresource also leaves a network failure behind; a rejected document
+        // fails at once instead of timing out, so a timeout alone means "still loading".
+        if (isNavigationTimeoutError(error)) {
           if (navId === this.navigationId) {
             this.recordNavigationTimeout(
               targetHref ?? this.page.url(),

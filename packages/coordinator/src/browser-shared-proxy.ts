@@ -9,15 +9,19 @@ import http from 'node:http';
 import type { Socket } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { fail } from '../../contracts/src/index.ts';
+import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import {
+  authorizeServiceSubresource,
+  isLoopbackOrigin,
   PublicBrowserProxy,
   discoverBrowserUpstream,
   publicBrowserTarget,
+  SERVICE_LOCAL_PORT_DENIED_MESSAGE,
   serviceBrowserTarget,
   type BrowserNavigationMode,
   type BrowserResolver,
   type BrowserUpstream,
+  type ServiceSubresourceAuthorizer,
 } from './browser-network.ts';
 
 export interface SharedProxyContextPolicy {
@@ -29,6 +33,8 @@ export interface SharedProxyContextPolicy {
   /** Defaults to `mode === 'public_web'`. A proxy cannot tell tabs of one context apart:
    * allowing public web together with service origins lets public pages reach those origins. */
   allowPublicWeb?: boolean;
+  /** Optional positive verifier for same-project loopback companion ports in service mode. */
+  authorizeServiceSubresource?: ServiceSubresourceAuthorizer;
   onBlocked?: (info: { target: string; reason: string }) => void;
 }
 
@@ -74,6 +80,7 @@ interface Policy {
   serviceOrigin?: string;
   origins: Set<string>;
   allowPublicWeb: boolean;
+  authorizeServiceSubresource?: ServiceSubresourceAuthorizer;
   onBlocked?: SharedProxyContextPolicy['onBlocked'];
 }
 interface ContextEntry {
@@ -115,7 +122,14 @@ function normalizePolicy(policy: SharedProxyContextPolicy): Policy {
   const allowPublicWeb = policy.allowPublicWeb ?? policy.mode === 'public_web';
   if (policy.mode === 'service' && !origins.size && policy.allowPublicWeb === undefined && !policy.serviceOrigins)
     fail('INVALID_REQUEST', 'A development preview context requires its service origin.');
-  return { mode: policy.mode, serviceOrigin, origins, allowPublicWeb, onBlocked: policy.onBlocked };
+  return {
+    mode: policy.mode,
+    serviceOrigin,
+    origins,
+    allowPublicWeb,
+    authorizeServiceSubresource: policy.authorizeServiceSubresource,
+    onBlocked: policy.onBlocked,
+  };
 }
 
 /** Chooses the engine that may carry `value`, or throws the policy rejection. */
@@ -247,8 +261,15 @@ export class SharedBrowserProxy {
         bypass: '<-loopback>',
       },
       get policy(): SharedProxyContextPolicy {
-        const { mode, serviceOrigin, origins, allowPublicWeb, onBlocked } = entry.policy;
-        return { mode, serviceOrigin, serviceOrigins: new Set(origins), allowPublicWeb, onBlocked };
+        const { mode, serviceOrigin, origins, allowPublicWeb, authorizeServiceSubresource, onBlocked } = entry.policy;
+        return {
+          mode,
+          serviceOrigin,
+          serviceOrigins: new Set(origins),
+          allowPublicWeb,
+          authorizeServiceSubresource,
+          onBlocked,
+        };
       },
       get routeSource() {
         return entry.routeSource;
@@ -350,7 +371,11 @@ export class SharedBrowserProxy {
           : { source: 'direct', forTarget: () => null };
       const proxy = new PublicBrowserProxy(
         upstream,
-        { resolver: this.resolver, dial: this.options.dial },
+        {
+          resolver: this.resolver,
+          dial: this.options.dial,
+          ...(key === PUBLIC ? {} : { authorizeServiceSubresource: entry.policy.authorizeServiceSubresource }),
+        },
         key === PUBLIC ? undefined : key,
       );
       const internals = proxy as unknown as EngineInternals;
@@ -387,6 +412,60 @@ export class SharedBrowserProxy {
     return entry;
   }
 
+  private async selectDestination(
+    policy: Policy,
+    value: string,
+    kind: 'http' | 'upgrade' | 'connect',
+  ): Promise<Destination & { companionLoopback: boolean }> {
+    try {
+      return { ...destination(policy, value, kind), companionLoopback: false };
+    } catch (primaryError) {
+      if (policy.mode !== 'service' || !policy.authorizeServiceSubresource) throw primaryError;
+      const loopbackOrigin = [...policy.origins].find((origin) => isLoopbackOrigin(origin));
+      if (!loopbackOrigin) throw primaryError;
+      if (kind === 'connect') {
+        if (!value || /[/?#@\\]/.test(value))
+          fail('SCOPE_DENIED', 'Invalid browser tunnel authority.');
+        const defaultScheme = new URL(loopbackOrigin).protocol;
+        try {
+          const authorized = await authorizeServiceSubresource(
+            defaultScheme + '//' + value,
+            loopbackOrigin,
+            true,
+            policy.authorizeServiceSubresource,
+          );
+          return { key: loopbackOrigin, target: authorized.target, companionLoopback: !authorized.exactOrigin };
+        } catch (firstError) {
+          if (
+            firstError instanceof CrossnodeError &&
+            firstError.message.startsWith('Crossnode control endpoints')
+          ) {
+            throw firstError;
+          }
+          const altScheme = defaultScheme === 'http:' ? 'https:' : 'http:';
+          try {
+            const authorized = await authorizeServiceSubresource(
+              altScheme + '//' + value,
+              loopbackOrigin,
+              true,
+              policy.authorizeServiceSubresource,
+            );
+            return { key: loopbackOrigin, target: authorized.target, companionLoopback: !authorized.exactOrigin };
+          } catch {
+            throw firstError;
+          }
+        }
+      }
+      const authorized = await authorizeServiceSubresource(
+        value,
+        loopbackOrigin,
+        kind === 'upgrade',
+        policy.authorizeServiceSubresource,
+      );
+      return { key: loopbackOrigin, target: authorized.target, companionLoopback: !authorized.exactOrigin };
+    }
+  }
+
   private async dispatch(
     kind: 'http' | 'upgrade' | 'connect',
     req: http.IncomingMessage,
@@ -417,17 +496,22 @@ export class SharedBrowserProxy {
       }
     };
     try {
-      let selected: Destination;
+      let selected: Destination & { companionLoopback: boolean };
       try {
-        selected = destination(entry.policy, value, kind);
+        selected = await this.selectDestination(entry.policy, value, kind);
         if (kind === 'http' && selected.target.protocol !== 'http:')
           fail('SCOPE_DENIED', 'HTTPS requires an authenticated CONNECT tunnel.');
       } catch (error) {
+        const msg = (error as { message?: unknown })?.message;
         entry.lastFailure = {
           code: 'SCOPE_DENIED',
-          message: entry.policy.allowPublicWeb
-            ? 'A public browser request targeted a local, private or reserved address.'
-            : 'A development preview request was outside its selected service origin.',
+          message:
+            typeof msg === 'string' &&
+            (msg === SERVICE_LOCAL_PORT_DENIED_MESSAGE || msg.startsWith('Crossnode control endpoints'))
+              ? msg
+              : entry.policy.allowPublicWeb
+                ? 'A public browser request targeted a local, private or reserved address.'
+                : 'A development preview request was outside its selected service origin.',
         };
         blocked(error);
         return reject(502);
@@ -436,8 +520,16 @@ export class SharedBrowserProxy {
       entry.sockets.set(client, selected.target.href);
       const engine = await this.engine(entry, selected.key);
       // Only reports DNS-level rejections; the engine below enforces them again itself.
-      await engine.proxy.resolve(selected.target.hostname).catch(blocked);
-      if (entry.closed || client.destroyed || destination(entry.policy, value, kind).key !== selected.key)
+      if (!selected.companionLoopback) {
+        await engine.proxy.resolve(selected.target.hostname).catch(blocked);
+      }
+      if (
+        entry.closed ||
+        client.destroyed ||
+        (selected.companionLoopback
+          ? !entry.policy.origins.has(selected.key) || !entry.policy.authorizeServiceSubresource
+          : destination(entry.policy, value, kind).key !== selected.key)
+      )
         return void client.destroy();
       // The tenant credential ends here; the engine strips this header before forwarding.
       req.headers['proxy-authorization'] = engine.authorization;

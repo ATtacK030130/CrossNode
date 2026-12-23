@@ -11,6 +11,34 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 
 export type BrowserNavigationMode = 'service' | 'public_web';
 
+export function normalizeHostname(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const name = normalizeHostname(hostname);
+  return name === 'localhost' || name === '::1' || (net.isIP(name) === 4 && /^127\./.test(name));
+}
+
+export function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return ['http:', 'https:'].includes(url.protocol) && isLoopbackHostname(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export const SERVICE_LOCAL_PORT_DENIED_MESSAGE =
+  'This local port does not belong to a running command or registered service of this project. Start the service through Crossnode or register it as a project service.';
+
+/**
+ * Positive allowlist verifier for same-project loopback companion ports (e.g. a dev frontend on
+ * :5173 calling a project-owned API/WebSocket on :8000). Returns true only when the target is
+ * proven to belong to a running service or command of the same project and is not a control port.
+ */
+export type ServiceSubresourceAuthorizer = (target: URL) => Promise<boolean>;
+
 /** WebSockets use the selected service's HTTP(S) origin, including its exact host and port. */
 export function serviceBrowserTarget(
   value: string,
@@ -31,7 +59,49 @@ export function serviceBrowserTarget(
   return target;
 }
 
-/** Shared URL admission helper used by proxy, context/page route guards, and navigation checks. */
+/**
+ * Authorizes a service-mode subresource or WebSocket target. Exact service origin always passes;
+ * when the service origin is loopback and an authorizer is supplied, another loopback HTTP(S)/WS(S)
+ * port without credentials may pass only if the authorizer positively confirms project ownership.
+ */
+export async function authorizeServiceSubresource(
+  value: string,
+  origin: string,
+  websocket = false,
+  authorizer?: ServiceSubresourceAuthorizer,
+): Promise<{ target: URL; exactOrigin: boolean }> {
+  try {
+    return { target: serviceBrowserTarget(value, origin, websocket), exactOrigin: true };
+  } catch (exactError) {
+    if (!authorizer || !isLoopbackOrigin(origin)) throw exactError;
+    let target: URL;
+    try {
+      target = new URL(value);
+    } catch {
+      fail('INVALID_REQUEST', 'Invalid development service URL.');
+    }
+    const allowedProtocols = websocket ? ['http:', 'https:', 'ws:', 'wss:'] : ['http:', 'https:'];
+    if (
+      !allowedProtocols.includes(target.protocol) ||
+      target.username ||
+      target.password ||
+      !isLoopbackHostname(target.hostname)
+    ) {
+      throw exactError;
+    }
+    let permitted = false;
+    try {
+      permitted = Boolean(await authorizer(target));
+    } catch (authError) {
+      if (authError instanceof CrossnodeError && authError.code === 'SCOPE_DENIED') throw authError;
+      fail('SCOPE_DENIED', SERVICE_LOCAL_PORT_DENIED_MESSAGE);
+    }
+    if (!permitted) fail('SCOPE_DENIED', SERVICE_LOCAL_PORT_DENIED_MESSAGE);
+    return { target, exactOrigin: false };
+  }
+}
+
+/** Shared synchronous URL admission helper for top-level/document navigation and exact-origin checks. */
 export function isBrowserUrlAllowed(
   value: string,
   mode: BrowserNavigationMode,
@@ -41,6 +111,26 @@ export function isBrowserUrlAllowed(
   try {
     if (mode === 'public_web') publicBrowserTarget(value, undefined, websocket);
     else serviceBrowserTarget(value, origin, websocket);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Shared async URL admission helper for subresources and WebSockets. */
+export async function isBrowserSubresourceAllowed(
+  value: string,
+  mode: BrowserNavigationMode,
+  origin: string,
+  websocket = false,
+  authorizer?: ServiceSubresourceAuthorizer,
+): Promise<boolean> {
+  try {
+    if (mode === 'public_web') {
+      publicBrowserTarget(value, undefined, websocket);
+      return true;
+    }
+    await authorizeServiceSubresource(value, origin, websocket, authorizer);
     return true;
   } catch {
     return false;
@@ -63,6 +153,8 @@ export interface BrowserUpstream {
 type ProxyOptions = {
   resolver?: BrowserResolver;
   upstream?: BrowserUpstream;
+  /** Optional positive verifier for same-project loopback companion ports in service mode. */
+  authorizeServiceSubresource?: ServiceSubresourceAuthorizer;
   /** Test-only transport injection, after the public-IP policy has been applied. */
   dial?: (address: string, port: number, signal: AbortSignal) => Promise<Socket>;
 };
@@ -486,11 +578,18 @@ export class PublicBrowserProxy {
     return proxy.listen();
   }
 
-  static async openService(url: string, options: Pick<ProxyOptions, 'resolver' | 'dial'> = {}) {
+  static async openService(
+    url: string,
+    options: Pick<ProxyOptions, 'resolver' | 'dial' | 'authorizeServiceSubresource'> = {},
+  ) {
     let origin: string;
     try { origin = new URL(url).origin; } catch { fail('INVALID_REQUEST', 'Invalid development service URL.'); }
     serviceBrowserTarget(url, origin);
     return new PublicBrowserProxy({ source: 'direct', forTarget: () => null }, options, origin).listen();
+  }
+
+  setServiceSubresourceAuthorizer(authorizer?: ServiceSubresourceAuthorizer) {
+    this.options = { ...this.options, authorizeServiceSubresource: authorizer };
   }
 
   private async listen() {
@@ -519,7 +618,7 @@ export class PublicBrowserProxy {
     return this.lastFailure;
   }
   private failed(error: unknown) {
-    const candidate = error as { code?: string };
+    const candidate = error as { code?: string; message?: string };
     if (candidate.code === 'BROWSER_PROXY_DNS_UNSUPPORTED')
       this.lastFailure = {
         code: candidate.code,
@@ -528,8 +627,14 @@ export class PublicBrowserProxy {
     else if (candidate.code === 'SCOPE_DENIED')
       this.lastFailure = {
         code: 'SCOPE_DENIED',
-        message: this.serviceOrigin ? 'A development preview request was outside its selected service origin.' :
-          'A public browser request resolved to a local, private or reserved address.',
+        message:
+          typeof candidate.message === 'string' &&
+          (candidate.message === SERVICE_LOCAL_PORT_DENIED_MESSAGE ||
+            candidate.message.startsWith('Crossnode control endpoints'))
+            ? candidate.message
+            : this.serviceOrigin
+              ? 'A development preview request was outside its selected service origin.'
+              : 'A public browser request resolved to a local, private or reserved address.',
       };
     else
       this.lastFailure = {
@@ -572,15 +677,19 @@ export class PublicBrowserProxy {
   private async resolveHost(
     hostname: string,
     target?: URL,
+    companionLoopback = false,
   ): Promise<{ addresses: Array<{ address: string; family: number }>; upstreamHostname?: string }> {
     this.checkOpen();
-    hostname = hostname
-      .replace(/^\[|\]$/g, '')
-      .replace(/\.$/, '')
-      .toLowerCase();
+    hostname = normalizeHostname(hostname);
     if (this.serviceOrigin) {
-      const selected = new URL(this.serviceOrigin).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
-      if (hostname !== selected) fail('SCOPE_DENIED', 'Development preview DNS is bound to its selected host.');
+      if (companionLoopback) {
+        if (!isLoopbackOrigin(this.serviceOrigin) || !isLoopbackHostname(hostname)) {
+          fail('SCOPE_DENIED', 'Development preview DNS is bound to its selected host.');
+        }
+      } else {
+        const selected = normalizeHostname(new URL(this.serviceOrigin).hostname);
+        if (hostname !== selected) fail('SCOPE_DENIED', 'Development preview DNS is bound to its selected host.');
+      }
     } else publicBrowserTarget('https://' + (net.isIP(hostname) === 6 ? '[' + hostname + ']' : hostname));
     const cached = this.cache.get(hostname);
     if (cached && cached.until > Date.now()) {
@@ -594,10 +703,14 @@ export class PublicBrowserProxy {
       : await resolveBrowserHost(hostname, this.options.resolver);
     this.checkOpen();
     if (this.serviceOrigin) {
+      const requireLoopbackAddress = companionLoopback || hostname === 'localhost';
       if (
         !addresses.length ||
         addresses.length > 32 ||
-        addresses.some(({ address }) => !net.isIP(address) || (hostname === 'localhost' && !(address === '::1' || /^127\./.test(address))))
+        addresses.some(
+          ({ address }) =>
+            !net.isIP(address) || (requireLoopbackAddress && !(address === '::1' || /^127\./.test(address))),
+        )
       ) {
         fail('SCOPE_DENIED', 'The selected development host returned an invalid address.');
       }
@@ -700,8 +813,8 @@ export class PublicBrowserProxy {
       throw new Error('Upstream proxy did not accept the destination.');
   }
 
-  private async connectTarget(target: URL): Promise<Socket> {
-    const resolved = await this.resolveHost(target.hostname, target);
+  private async connectTarget(target: URL, companionLoopback = false): Promise<Socket> {
+    const resolved = await this.resolveHost(target.hostname, target, companionLoopback);
     const port = Number(target.port || (['https:', 'wss:'].includes(target.protocol) ? 443 : 80));
     const upstream = this.upstream.forTarget(target);
     if (resolved.upstreamHostname) {
@@ -757,9 +870,58 @@ export class PublicBrowserProxy {
     throw lastError ?? new Error('No usable public browser destination.');
   }
 
-  private target(value: string, websocket = false) {
-    return this.serviceOrigin ? serviceBrowserTarget(value, this.serviceOrigin, websocket) :
-      publicBrowserTarget(value, undefined, websocket);
+  private async authorizeRequestTarget(
+    value: string,
+    websocket = false,
+  ): Promise<{ target: URL; companionLoopback: boolean }> {
+    if (!this.serviceOrigin) {
+      return { target: publicBrowserTarget(value, undefined, websocket), companionLoopback: false };
+    }
+    const authorized = await authorizeServiceSubresource(
+      value,
+      this.serviceOrigin,
+      websocket,
+      this.options.authorizeServiceSubresource,
+    );
+    return { target: authorized.target, companionLoopback: !authorized.exactOrigin };
+  }
+
+  private async authorizeConnectTarget(
+    authority: string,
+    defaultScheme: string,
+  ): Promise<{ target: URL; companionLoopback: boolean }> {
+    if (!this.serviceOrigin) {
+      return { target: publicBrowserTarget('https://' + authority), companionLoopback: false };
+    }
+    try {
+      const authorized = await authorizeServiceSubresource(
+        defaultScheme + '//' + authority,
+        this.serviceOrigin,
+        true,
+        this.options.authorizeServiceSubresource,
+      );
+      return { target: authorized.target, companionLoopback: !authorized.exactOrigin };
+    } catch (firstError) {
+      if (
+        !this.options.authorizeServiceSubresource ||
+        !isLoopbackOrigin(this.serviceOrigin) ||
+        (firstError instanceof CrossnodeError && firstError.message.startsWith('Crossnode control endpoints'))
+      ) {
+        throw firstError;
+      }
+      const altScheme = defaultScheme === 'http:' ? 'https:' : 'http:';
+      try {
+        const authorized = await authorizeServiceSubresource(
+          altScheme + '//' + authority,
+          this.serviceOrigin,
+          true,
+          this.options.authorizeServiceSubresource,
+        );
+        return { target: authorized.target, companionLoopback: !authorized.exactOrigin };
+      } catch {
+        throw firstError;
+      }
+    }
   }
 
   private async socksConnect(
@@ -845,8 +1007,8 @@ export class PublicBrowserProxy {
       // Chromium also tunnels plain ws:// through CONNECT. The service's selected
       // scheme supplies its default port; the tunnel still reaches only that exact authority.
       const scheme = this.serviceOrigin ? new URL(this.serviceOrigin).protocol : 'https:';
-      const target = this.target(scheme + '//' + req.url);
-      const upstream = await this.connectTarget(target);
+      const { target, companionLoopback } = await this.authorizeConnectTarget(req.url, scheme);
+      const upstream = await this.connectTarget(target, companionLoopback);
       if (client.destroyed) {
         upstream.destroy();
         return;
@@ -874,10 +1036,15 @@ export class PublicBrowserProxy {
     }
     let upstream: Socket | undefined;
     try {
-      const target = this.target(req.url ?? '');
+      const { target, companionLoopback } = await this.authorizeRequestTarget(req.url ?? '');
+      // Page route guards do not see redirects, so a same-origin document could be redirected
+      // to a companion port. Fetch metadata is set by the browser; page scripts cannot change it.
+      if (companionLoopback && (req.headers['sec-fetch-mode'] === 'navigate' ||
+          ['document', 'iframe', 'frame'].includes(String(req.headers['sec-fetch-dest']))))
+        fail('SCOPE_DENIED', 'Development preview navigation is limited to the selected service origin.');
       if (target.protocol !== 'http:')
         fail('SCOPE_DENIED', 'HTTPS requires an authenticated CONNECT tunnel.');
-      upstream = await this.connectTarget(target);
+      upstream = await this.connectTarget(target, companionLoopback);
       if (req.destroyed || res.destroyed) {
         upstream.destroy();
         return;
@@ -924,10 +1091,10 @@ export class PublicBrowserProxy {
     }
     let upstream: Socket | undefined;
     try {
-      const target = this.target(req.url ?? '', true);
+      const { target, companionLoopback } = await this.authorizeRequestTarget(req.url ?? '', true);
       if (!['http:', 'ws:'].includes(target.protocol))
         fail('SCOPE_DENIED', 'Secure WebSockets require a CONNECT tunnel.');
-      upstream = await this.connectTarget(target);
+      upstream = await this.connectTarget(target, companionLoopback);
       if (client.destroyed) {
         upstream.destroy();
         return;

@@ -13,7 +13,13 @@ import { findOwnedLocalPreview } from './local-preview-owner.ts';
 import { ProjectFilePreviews } from './project-file-preview.ts';
 import { previewProjectFile } from './file-preview-read.ts';
 import { BrowserOpenTiming } from './browser-open-timing.ts';
-import { publicBrowserTarget } from './browser-network.ts';
+import {
+  isLoopbackHostname,
+  isLoopbackOrigin,
+  normalizeHostname,
+  publicBrowserTarget,
+  type ServiceSubresourceAuthorizer,
+} from './browser-network.ts';
 import {
   classifyBrowserFailure,
   localPlatformNodeLabel,
@@ -88,6 +94,7 @@ export class TaskBrowsers {
   private filePreviews = new ProjectFilePreviews();
   readonly protectedLoopbackPorts = new Set<number>();
   isControlPort: (port: number) => boolean = () => false;
+  findOwnedLocalPreviewImpl: typeof findOwnedLocalPreview = findOwnedLocalPreview;
   resolvers: TaskBrowserEnvironmentResolvers = {};
   readonly db: DatabaseSync;
   readonly browsers: Browsers;
@@ -190,9 +197,143 @@ export class TaskBrowsers {
     this.browsers.markForwardDisconnected(projectId, browserId);
   }
   private assertLocalTarget(url: URL) {
-    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    const port = Number(url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80));
     if (this.protectedLoopbackPorts.has(port) || this.isControlPort(port))
       fail('SCOPE_DENIED', 'Crossnode control endpoints are not project preview pages. Start a separate project development server.');
+  }
+
+  /**
+   * Builds a positive allowlist authorizer for companion loopback subresources/WebSockets of a
+   * loopback `service` tab. Control ports are always rejected first; only same-project running
+   * registered services (respecting `allowedService` for Agent tabs) or currently running project
+   * commands proven by `findOwnedLocalPreview` are allowed. Results are short-cached (<=5s allow,
+   * <=1s deny), concurrent queries per host:port are coalesced, and command exit invalidates the
+   * cache immediately.
+   */
+  createServiceSubresourceAuthorizer(
+    host: Host,
+    target: BrowserTaskTarget,
+    serviceOrigin: string,
+    grant?: Grant,
+  ): ServiceSubresourceAuthorizer | undefined {
+    if (!isLoopbackOrigin(serviceOrigin)) return undefined;
+    const cache = new Map<
+      string,
+      { allowed: true; until: number; proof: PreviewProof } | { allowed: false; until: number }
+    >();
+    const inFlight = new Map<string, Promise<boolean>>();
+    const ALLOW_TTL_MS = 5000;
+    const DENY_TTL_MS = 1000;
+    const setCache = (
+      key: string,
+      entry: { allowed: true; until: number; proof: PreviewProof } | { allowed: false; until: number },
+    ) => {
+      cache.delete(key);
+      if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+      cache.set(key, entry);
+    };
+
+    return async (candidate: URL): Promise<boolean> => {
+      if (host.closed) return false;
+      if (
+        !['http:', 'https:', 'ws:', 'wss:'].includes(candidate.protocol) ||
+        candidate.username ||
+        candidate.password ||
+        !isLoopbackHostname(candidate.hostname)
+      ) {
+        return false;
+      }
+      const comparable = new URL(candidate.href);
+      if (comparable.protocol === 'ws:') comparable.protocol = 'http:';
+      if (comparable.protocol === 'wss:') comparable.protocol = 'https:';
+
+      // Always reject Crossnode control ports before checking services, cache, or command proofs.
+      this.assertLocalTarget(comparable);
+
+      if (this.settings(host, target)?.enabled === false) return false;
+
+      const port = Number(comparable.port || (comparable.protocol === 'https:' ? 443 : 80));
+      const matchedServices = this.services.list(host).filter((service) => {
+        if (service.operation?.status !== 'running') return false;
+        try {
+          const svcUrl = new URL(service.url);
+          if (svcUrl.origin === comparable.origin) return true;
+          if (!isLoopbackOrigin(svcUrl.origin) || svcUrl.protocol !== comparable.protocol) return false;
+          const svcPort = Number(svcUrl.port || (svcUrl.protocol === 'https:' ? 443 : 80));
+          return svcPort === port;
+        } catch {
+          return false;
+        }
+      });
+      if (matchedServices.length > 0) {
+        if (!grant) return true;
+        return matchedServices.some((service) => this.allowedService(host, grant, target, service.id));
+      }
+
+      const key = `${normalizeHostname(comparable.hostname)}:${port}`;
+      const now = Date.now();
+      const cached = cache.get(key);
+      if (cached) {
+        if (cached.until > now) {
+          if (cached.allowed) {
+            if (cached.proof.isCurrent()) {
+              if (!grant) return true;
+              return this.allowedLocal(host, grant, target, {
+                origin: comparable.origin,
+                authorization: 'project_command',
+                profile_id: cached.proof.profile_id,
+                proof: cached.proof,
+              });
+            }
+            cache.delete(key);
+          } else {
+            return false;
+          }
+        } else {
+          cache.delete(key);
+        }
+      }
+
+      const existing = inFlight.get(key);
+      if (existing) return existing;
+
+      const probe = (async () => {
+        try {
+          const proof = await this.findOwnedLocalPreviewImpl(host, comparable.href);
+          if (!proof || !proof.isCurrent()) {
+            setCache(key, { allowed: false, until: Date.now() + DENY_TTL_MS });
+            return false;
+          }
+          if (
+            grant &&
+            !this.allowedLocal(host, grant, target, {
+              origin: comparable.origin,
+              authorization: 'project_command',
+              profile_id: proof.profile_id,
+              proof,
+            })
+          ) {
+            setCache(key, { allowed: false, until: Date.now() + DENY_TTL_MS });
+            return false;
+          }
+          setCache(key, { allowed: true, until: Date.now() + ALLOW_TTL_MS, proof });
+          void proof.done
+            .then(() => {
+              const current = cache.get(key);
+              if (current?.allowed && current.proof === proof) cache.delete(key);
+            })
+            .catch(() => {});
+          return true;
+        } catch {
+          setCache(key, { allowed: false, until: Date.now() + DENY_TTL_MS });
+          return false;
+        } finally {
+          inFlight.delete(key);
+        }
+      })();
+      inFlight.set(key, probe);
+      return probe;
+    };
   }
   isPublicNavigationScope(host:Pick<Host,'config'>,browserId:string):boolean {
     if(!this.browsers.isPublicNavigationScope(host,browserId))return false;
@@ -800,10 +941,11 @@ export class TaskBrowsers {
     ownerPreview = false,
     localPreview?: LocalPreview,
     terminalOrigin?: TerminalPreviewOrigin,
+    agentGrant?: Grant,
   ) {
     const timing = new BrowserOpenTiming();
     try {
-      const tab = await this.openTimed(host, target, p, timing, beforeNavigate, ownerPreview, localPreview, terminalOrigin);
+      const tab = await this.openTimed(host, target, p, timing, beforeNavigate, ownerPreview, localPreview, terminalOrigin, agentGrant);
       // Browser creation freezes the report when it records `browser.open_timing`;
       // replays of an existing tab finish here with only the stages they ran.
       return { ...tab, timing: timing.finish() };
@@ -829,6 +971,7 @@ export class TaskBrowsers {
     ownerPreview = false,
     localPreview?: LocalPreview,
     terminalOrigin?: TerminalPreviewOrigin,
+    agentGrant?: Grant,
   ): Promise<ReturnType<TaskBrowsers['tab']>> {
     this.assertTarget(host, target);
     if (isFileUrl(p.url) && (!p.service_id || p.service_id === PUBLIC_WEB_SERVICE_ID)) {
@@ -849,7 +992,7 @@ export class TaskBrowsers {
       timing.mark('file_server');
       try {
         const tab = await this.openTimed(host, target, {...p, url: preview.url}, timing, beforeNavigate, false,
-          {origin:preview.origin, authorization:'project_file', file_url:preview.source_url});
+          {origin:preview.origin, authorization:'project_file', file_url:preview.source_url}, undefined, agentGrant);
         if (!tab.active) await this.filePreviews.close(scopeKey, p.id);
         return tab;
       } catch (error) {
@@ -1006,6 +1149,13 @@ export class TaskBrowsers {
       : undefined;
     const width = p.width ?? 1280;
     const height = p.height ?? 800;
+    const navigationMode = publicWeb && !ownerPreview && !localPreview ? 'public_web' : 'service';
+    // Project-file previews stay static-only: isProjectFilePreviewScope relies on them never
+    // reaching a dev server.
+    const authorizeServiceSubresource =
+      navigationMode === 'service' && !terminalOrigin?.forwarded && localPreview?.authorization !== 'project_file'
+        ? this.createServiceSubresourceAuthorizer(host, target, url.origin, agentGrant)
+        : undefined;
     const pending = this.browsers.create(
       host,
       {
@@ -1015,7 +1165,8 @@ export class TaskBrowsers {
         width,
         height,
         displayScale: p.device_scale_factor,
-        navigation_mode: publicWeb && !ownerPreview && !localPreview ? 'public_web' : 'service',
+        navigation_mode: navigationMode,
+        ...(authorizeServiceSubresource ? { authorizeServiceSubresource } : {}),
         ...(p.profile_id ? { profile_id: p.profile_id } : {}),
         ...(p.profile_mode ? { profile_mode: p.profile_mode } : {}),
         ...(terminalOrigin?.forwarded ? { display_origin: terminalOrigin.original_origin } : {}),
@@ -1308,6 +1459,10 @@ export class TaskBrowsers {
 
     const childFileScopeKey = localFileUrl ? this.filePreviewScopeKey(host, target) : undefined;
     if (childFileScopeKey) this.filePreviews.retainHolder(childFileScopeKey, childId);
+    const childSubresourceAuthorizer =
+      parentMode === 'service' && !parentRow.preview_forwarded && !parentRow.owner_session_id && !localFileUrl
+        ? this.createServiceSubresourceAuthorizer(host, target, targetUrl.origin)
+        : undefined;
     const pending = this.browsers.create(
       host,
       {
@@ -1319,6 +1474,7 @@ export class TaskBrowsers {
         displayScale: parentState.device_scale_factor,
         preferLossless: true,
         navigation_mode: parentMode,
+        ...(childSubresourceAuthorizer ? { authorizeServiceSubresource: childSubresourceAuthorizer } : {}),
         ...(parentRow.owner_only && parentMode === 'public_web' && parentState.presentation === 'native' && this.browsers.ownerProfilesAvailable
           ? { owner_profile: this.ownerSlot(host.config.workspace.id) } : {}),
         ...(parentMode !== 'public_web' && parentRow.preview_forwarded && parentRow.preview_original_origin
@@ -1561,7 +1717,7 @@ export class TaskBrowsers {
           AND local_origin=? AND local_owner_authorized=1 LIMIT 1`).get(host.config.workspace.id,target.kind,target.id,localUrl.origin);
         if (owner) localPreview = {origin:localUrl.origin,authorization:'owner'};
         else {
-          const proof = await findOwnedLocalPreview(host, localUrl.href);
+          const proof = await this.findOwnedLocalPreviewImpl(host, localUrl.href);
           if (!proof) fail('LOCAL_PREVIEW_UNAVAILABLE', '此地址未关联当前项目正在运行的服务。请先在项目执行节点启动开发服务并保持运行，或由用户在当前会话的浏览器侧栏打开该地址。');
           localPreview = {origin:localUrl.origin,authorization:'project_command',operation_id:proof.operation_id,profile_id:proof.profile_id,proof};
         }
@@ -1636,6 +1792,8 @@ export class TaskBrowsers {
       },
       false,
       localPreview,
+      undefined,
+      grant,
     );
   }
 }

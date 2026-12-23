@@ -88,7 +88,35 @@ fn profile_busy() -> NativeError {
         "The browser profile is in use. Close its pages and retry after cleanup finishes.",
     )
 }
-fn resource_url_allowed(url: &tauri::Url, mode: &str, service_origin: Option<&str>) -> bool {
+fn is_loopback_host(url: &tauri::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_exact_service_origin(url: &tauri::Url, service_origin: Option<&str>) -> bool {
+    let mut normalized = url.clone();
+    if normalized.scheme() == "ws" {
+        let _ = normalized.set_scheme("http");
+    } else if normalized.scheme() == "wss" {
+        let _ = normalized.set_scheme("https");
+    }
+    service_origin.is_some_and(|origin| normalized.origin().ascii_serialization() == origin)
+}
+
+fn resource_url_allowed(
+    url: &tauri::Url,
+    mode: &str,
+    service_origin: Option<&str>,
+    has_proxy: bool,
+) -> bool {
     if url.as_str() == "about:blank" || matches!(url.scheme(), "data" | "blob") {
         return true;
     }
@@ -104,18 +132,36 @@ fn resource_url_allowed(url: &tauri::Url, mode: &str, service_origin: Option<&st
     if mode != "service" {
         return false;
     }
-    let mut normalized = url.clone();
-    if normalized.scheme() == "ws" {
-        let _ = normalized.set_scheme("http");
-    } else if normalized.scheme() == "wss" {
-        let _ = normalized.set_scheme("https");
+    if is_exact_service_origin(url, service_origin) {
+        return true;
     }
-    service_origin.is_some_and(|origin| normalized.origin().ascii_serialization() == origin)
+    // Only when backed by the authenticated loopback policy proxy (`--proxy-server` +
+    // `--proxy-bypass-list=<-loopback>`): allow loopback subresources/WebSockets to reach
+    // the proxy, which enforces control-port guards and same-project ownership.
+    has_proxy
+        && service_origin
+            .and_then(|origin| tauri::Url::parse(origin).ok())
+            .is_some_and(|origin| {
+                matches!(origin.scheme(), "http" | "https") && is_loopback_host(&origin)
+            })
+        && is_loopback_host(url)
 }
+
 fn navigation_url_allowed(url: &tauri::Url, mode: &str, service_origin: Option<&str>) -> bool {
-    url.as_str() == "about:blank"
-        || matches!(url.scheme(), "http" | "https")
-            && resource_url_allowed(url, mode, service_origin)
+    if url.as_str() == "about:blank" {
+        return true;
+    }
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match mode {
+        "public_web" => true,
+        "service" => is_exact_service_origin(url, service_origin),
+        _ => false,
+    }
 }
 #[derive(Clone, PartialEq)]
 struct Binding {
@@ -1160,8 +1206,14 @@ fn bind_com(page: &Webview, surface: Arc<Surface>, input: HostInput) -> Result<(
             let policy=surface.clone();let policy_output=input.clone();let environment=native.environment();
             core.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move|_,args|{
                 if let Some(args)=args {let request=args.Request()?;let mut raw=PWSTR::null();request.Uri(&mut raw)?;let uri=take_pwstr(raw);
+                    let mut resource_ctx=COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    let is_document=args.ResourceContext(&mut resource_ctx).map_or(true,|_|resource_ctx==COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
                     let parsed=tauri::Url::parse(&uri).ok();
-                    let allowed=parsed.as_ref().is_some_and(|url|resource_url_allowed(url,&policy.navigation_mode,policy.service_origin.as_deref()));
+                    let allowed=parsed.as_ref().is_some_and(|url|if is_document{
+                        navigation_url_allowed(url,&policy.navigation_mode,policy.service_origin.as_deref())
+                    }else{
+                        resource_url_allowed(url,&policy.navigation_mode,policy.service_origin.as_deref(),policy.proxy.is_some())
+                    });
                     if !allowed{let response=environment.CreateWebResourceResponse(None,403,&HSTRING::from("Blocked"),&HSTRING::from("Content-Type: text/plain\r\nContent-Length: 0"))?;args.SetResponse(&response)?;
                         policy_output.event(Some(&policy.id),"request.blocked",json!({"origin":parsed.as_ref().map(|url|url.origin().ascii_serialization()).unwrap_or_else(||"invalid".into())}));}
                 }Ok(())
@@ -1673,11 +1725,13 @@ mod tests {
                 resource_url_allowed(
                     &tauri::Url::parse(allowed).unwrap(),
                     "service",
-                    Some("http://127.0.0.1:8123")
+                    Some("http://127.0.0.1:8123"),
+                    false
                 ),
                 "{allowed}"
             );
         }
+        // Without a policy proxy, loopback cross-port and alias requests remain exact-origin only.
         for denied in [
             "http://127.0.0.1:8124/asset.js",
             "https://127.0.0.1:8123/asset.js",
@@ -1689,20 +1743,68 @@ mod tests {
                 !resource_url_allowed(
                     &tauri::Url::parse(denied).unwrap(),
                     "service",
-                    Some("http://127.0.0.1:8123")
+                    Some("http://127.0.0.1:8123"),
+                    false
                 ),
                 "{denied}"
             );
         }
+        // With the authenticated loopback policy proxy, loopback subresources/WS reach the proxy
+        // for project-ownership checks, while navigation remains strictly exact-origin.
+        for proxy_delegated in [
+            "http://127.0.0.1:8000/api",
+            "https://127.0.0.1:8443/api",
+            "ws://localhost:8000/ws",
+            "wss://[::1]:8443/ws",
+            "http://localhost:8123/asset.js",
+        ] {
+            let url = tauri::Url::parse(proxy_delegated).unwrap();
+            assert!(
+                resource_url_allowed(&url, "service", Some("http://localhost:5173"), true),
+                "proxy-backed loopback subresource allowed: {proxy_delegated}"
+            );
+            assert!(
+                !navigation_url_allowed(&url, "service", Some("http://localhost:5173")),
+                "navigation must stay exact-origin: {proxy_delegated}"
+            );
+        }
+        // Exact-origin navigation is still allowed; non-loopback targets/origins and credentials are denied.
+        assert!(navigation_url_allowed(
+            &tauri::Url::parse("http://localhost:5173/dashboard").unwrap(),
+            "service",
+            Some("http://localhost:5173")
+        ));
+        for still_denied in [
+            "http://192.168.1.10:8000/api",
+            "http://10.0.0.1:8000/api",
+            "https://example.com/api",
+            "http://user:pass@127.0.0.1:8000/api",
+            "file:///C:/secret.txt",
+        ] {
+            let url = tauri::Url::parse(still_denied).unwrap();
+            assert!(
+                !resource_url_allowed(&url, "service", Some("http://localhost:5173"), true),
+                "must stay denied even with proxy: {still_denied}"
+            );
+        }
+        // Non-loopback service origin never opens loopback companion ports.
+        assert!(!resource_url_allowed(
+            &tauri::Url::parse("http://127.0.0.1:8000/api").unwrap(),
+            "service",
+            Some("https://example.test"),
+            true
+        ));
         assert!(resource_url_allowed(
             &tauri::Url::parse("wss://example.test/hmr").unwrap(),
             "service",
-            Some("https://example.test")
+            Some("https://example.test"),
+            true
         ));
         assert!(!resource_url_allowed(
             &tauri::Url::parse("https://example.test/").unwrap(),
             "service",
-            None
+            None,
+            true
         ));
     }
     #[test]
@@ -1716,7 +1818,7 @@ mod tests {
             ] {
                 let url = tauri::Url::parse(denied).unwrap();
                 assert!(
-                    !resource_url_allowed(&url, mode, Some("https://example.test")),
+                    !resource_url_allowed(&url, mode, Some("https://example.test"), true),
                     "{mode}: {denied}"
                 );
                 assert!(
@@ -1730,7 +1832,7 @@ mod tests {
                 "blob:https://example.test/asset",
             ] {
                 let url = tauri::Url::parse(inline).unwrap();
-                assert!(resource_url_allowed(&url, mode, None), "{mode}: {inline}");
+                assert!(resource_url_allowed(&url, mode, None, true), "{mode}: {inline}");
                 assert_eq!(
                     navigation_url_allowed(&url, mode, None),
                     inline == "about:blank"
@@ -1744,7 +1846,7 @@ mod tests {
             "wss://example.test/",
         ] {
             let url = tauri::Url::parse(allowed).unwrap();
-            assert!(resource_url_allowed(&url, "public_web", None));
+            assert!(resource_url_allowed(&url, "public_web", None, true));
             assert_eq!(
                 navigation_url_allowed(&url, "public_web", None),
                 matches!(url.scheme(), "http" | "https")
