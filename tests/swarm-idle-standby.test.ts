@@ -9,10 +9,7 @@ import {
 } from '../packages/coordinator/src/swarm-service.ts';
 import {
   SWARM_COORDINATOR_NAME,
-  SWARM_WRAPPED_REASON,
-  SWARM_WRAP_UP_IDLE_MS,
   SwarmStore,
-  isSwarmWrapped,
 } from '../packages/swarm/src/index.ts';
 import { isCoordinatorCalmStandby, isSwarmActiveForMainChat } from '../packages/workbench/src/lib-swarm-core.ts';
 
@@ -20,7 +17,7 @@ const MINUTE = 60_000;
 
 async function createHarness(
   t: TestContext,
-  options: { workstreams?: Array<{ status: string }>; createSession?: (input: Record<string, unknown>) => void } = {},
+  options: { createSession?: (input: Record<string, unknown>) => void } = {},
 ) {
   let now = Date.now();
   const db = new DatabaseSync(':memory:');
@@ -97,9 +94,7 @@ async function createHarness(
   };
   store.updateOverview(swarmId, SWARM_COORDINATOR_NAME, {
     idempotency_key: 'ov_1',
-    workstreams: (options.workstreams ?? [{ status: 'verified' }]).map((ws, i) => ({
-      id: `ws_${i}`, title: `Work ${i}`, owner: null, ...ws,
-    })) as never,
+    workstreams: [{ id: 'ws_0', title: 'Work', owner: null, status: 'verified' }] as never,
   });
   if (!options.createSession) await settle();
 
@@ -127,133 +122,46 @@ async function createHarness(
   };
 }
 
-test('a finished Swarm returns the main chat to ordinary conversation after 30 idle minutes', async (t) => {
+test('a finished Swarm keeps the main chat however long it stays idle', async (t) => {
   const h = await createHarness(t);
-  assert.equal(SWARM_WRAP_UP_IDLE_MS, 30 * MINUTE);
-  assert.equal(h.service.findOpenSwarmForConversation('conv_w')?.id, h.swarmId);
-
-  h.advance(29 * MINUTE);
-  await h.tick();
-  assert.equal(h.status().status, 'active', 'still within the idle window');
-
-  h.advance(2 * MINUTE);
-  await h.tick();
-  assert.equal(h.status().status, 'paused');
-  assert.equal(h.status().attention_reason, SWARM_WRAPPED_REASON);
-  assert.equal(isSwarmWrapped(h.status()), true);
-  assert.equal(h.service.findOpenSwarmForConversation('conv_w'), null, 'ordinary messages stay ordinary');
-  assert.equal(isSwarmActiveForMainChat(h.status()), false);
-  assert.equal(h.store.listMembers(h.swarmId).length, 1, 'members are kept');
-  assert.ok(isCoordinatorCalmStandby(h.store.getMember(h.swarmId, SWARM_COORDINATOR_NAME), h.store.snapshot(h.swarmId)));
-  assert.deepEqual(
-    h.events.filter((e) => e.kind === 'swarm.paused').map((e) => e.payload.reason),
-    [SWARM_WRAPPED_REASON],
-  );
-});
-
-for (const [name, workstreams, arrange] of [
-  ['no workstreams (the coordinator may be asking a question)', [], () => {}],
-  ['a workstream is unfinished', [{ status: 'verified' }, { status: 'blocked' }], () => {}],
-  ['a member failed', undefined, (h) => {
-    h.store.updateMemberState(h.swarmId, SWARM_COORDINATOR_NAME, { member_state: 'failed' });
-  }],
-  ['a member is running', undefined, (h) => {
-    h.store.updateMemberState(h.swarmId, SWARM_COORDINATOR_NAME, { member_state: 'working', runtime_state: 'active' });
-  }],
-  ['a landing waits for the owner', undefined, (h) => {
-    const { landing } = h.store.createLanding(h.swarmId, { idempotency_key: 'l1', member_names: [], request_hash: 'x' });
-    h.store.updateLanding(h.swarmId, landing.id, { status: 'held_for_user' });
-  }],
-  ['a landing is being staged', undefined, (h) => {
-    const { landing } = h.store.createLanding(h.swarmId, { idempotency_key: 'l1', member_names: [], request_hash: 'x' });
-    h.store.updateLanding(h.swarmId, landing.id, { status: 'staging' });
-  }],
-  ['the owner paused it', undefined, (h) => { h.store.pauseSwarm(h.swarmId, 'lunch'); }],
-] as Array<[string, Array<{ status: string }> | undefined, (h: Awaited<ReturnType<typeof createHarness>>) => void]>) {
-  test(`a Swarm is not wrapped up when ${name}`, async (t) => {
-    const h = await createHarness(t, { workstreams });
-    arrange(h);
-    h.advance(3 * 60 * MINUTE);
+  for (const idle of [31 * MINUTE, 24 * 60 * MINUTE, 30 * 24 * 60 * MINUTE]) {
+    h.advance(idle);
     await h.tick();
-    assert.equal(isSwarmWrapped(h.status()), false);
-  });
-}
-
-test('/swarm reopens a wrapped Swarm, but not one the owner paused', async (t) => {
-  const h = await createHarness(t);
-  h.advance(31 * MINUTE);
-  await h.tick();
-  assert.equal(isSwarmWrapped(h.status()), true);
-
-  await h.send('One more thing', 'send_1');
-  assert.equal(h.status().status, 'active');
-  assert.equal(h.status().attention_reason, null);
-  assert.equal(h.events.filter((e) => e.kind === 'swarm.resumed').length, 1);
-  await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
-  assert.equal(h.dispatched.length, 2);
-  assert.match(h.dispatched[1]!.prompt, /One more thing/);
-  await h.settle();
-
-  await h.service.ownerInvoke('swarm.pause', { swarm_id: h.swarmId });
-  await h.send('Queued while paused', 'send_2');
-  assert.equal(h.status().status, 'paused', 'an owner pause is only lifted by the owner');
-  await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
-  assert.equal(h.dispatched.length, 2);
-});
-
-for (const replyActive of [false, true]) {
-  test(`@Agent in the main chat reopens a wrapped Swarm and authorizes that agent (${replyActive ? 'during a reply' : 'idle'})`, async (t) => {
-    const h = await createHarness(t);
-    h.advance(31 * MINUTE);
-    await h.tick();
-    if (replyActive) {
-      h.ordinaryTurn('chat_1', { status: 'running' });
-      h.live.set('chat_1', {});
-    }
-    // The same request the composer sends for a message that names an agent.
-    await h.service.ownerInvoke('swarm.send', {
-      swarm_id: h.swarmId,
-      text: '@Codex review this',
-      authorized_slots: [{
-        agent_profile_id: 'prof_codex', provider: 'codex', node_id: 'local', model: 'gpt-5.4',
-        reasoning_effort: null, max_instances: 1, display_label: 'Codex',
-      }],
-      from_main_chat: true,
-      ...(replyActive ? { priority: 'urgent' } : { await_dispatch: true }),
-      idempotency_key: 'mention_1',
-    });
     assert.equal(h.status().status, 'active');
     assert.equal(h.status().attention_reason, null);
-    assert.ok(h.store.listAuthorizedSlots(h.swarmId).some((slot) => slot.agent_profile_id === 'prof_codex'));
-    if (replyActive) {
-      await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
-      assert.equal(h.dispatched.length, 1, 'the coordinator waits for the running reply');
-      h.live.delete('chat_1');
-      h.db.prepare("UPDATE agent_sessions SET status = 'succeeded' WHERE id = 'chat_1'").run();
-      await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
-    }
-    assert.equal(h.dispatched.length, 2);
-    assert.match(h.dispatched[1]!.prompt, /@Codex review this/);
-  });
-}
-
-test('Resume restarts the idle clock instead of being wrapped up again at once', async (t) => {
-  const h = await createHarness(t);
-  h.advance(31 * MINUTE);
-  await h.tick();
-  await h.service.ownerInvoke('swarm.resume', { swarm_id: h.swarmId });
-  await h.tick();
-  assert.equal(h.status().status, 'active');
-  h.advance(31 * MINUTE);
-  await h.tick();
-  assert.equal(isSwarmWrapped(h.status()), true);
+    assert.equal(h.service.findOpenSwarmForConversation('conv_w')?.id, h.swarmId, 'messages still reach the coordinator');
+    assert.equal(isSwarmActiveForMainChat(h.status()), true, '@Agent still names a Swarm collaborator');
+  }
+  assert.ok(isCoordinatorCalmStandby(h.store.getMember(h.swarmId, SWARM_COORDINATOR_NAME), h.store.snapshot(h.swarmId)));
+  assert.equal(h.dispatched.length, 1, 'standing by costs no turns');
+  assert.deepEqual(h.events.filter((e) => e.kind === 'swarm.paused'), []);
 });
 
-test('the coordinator continues from ordinary turns made after the wrap-up', async (t) => {
+test('upgrading reopens a Swarm an earlier Host paused for being idle, but not one the owner paused', async (t) => {
+  for (const [reason, expected] of [['ROUND_COMPLETE', 'active'], ['lunch', 'paused'], [undefined, 'paused']] as const) {
+    const h = await createHarness(t);
+    h.store.pauseSwarm(h.swarmId, reason);
+    h.db.exec("DELETE FROM schema_migrations WHERE namespace = 'swarm' AND version = 2");
+    const upgraded = new SwarmStore(h.db).getSwarm(h.swarmId);
+    assert.equal(upgraded.status, expected);
+    assert.equal(upgraded.attention_reason, expected === 'active' ? null : (reason ?? null));
+  }
+});
+
+test('a message does not lift an owner pause', async (t) => {
   const h = await createHarness(t);
-  h.advance(31 * MINUTE);
-  await h.tick();
+  await h.service.ownerInvoke('swarm.pause', { swarm_id: h.swarmId });
+  await h.send('Queued while paused', 'send_1');
+  assert.equal(h.status().status, 'paused', 'an owner pause is only lifted by the owner');
+  await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
+  assert.equal(h.dispatched.length, 1);
+});
+
+test('the coordinator continues from ordinary turns made while the Swarm was paused', async (t) => {
+  const h = await createHarness(t);
+  await h.service.ownerInvoke('swarm.pause', { swarm_id: h.swarmId });
   h.ordinaryTurn('chat_1');
+  await h.service.ownerInvoke('swarm.resume', { swarm_id: h.swarmId });
   await h.send('Continue with the team', 'send_1');
   await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
   assert.equal(h.dispatched[1]!.resume_from, 'chat_1');
@@ -277,10 +185,10 @@ test('the coordinator keeps its own session when the ordinary turn cannot be res
 
 test('a coordinator turn waits for the ordinary reply it continues from', async (t) => {
   const h = await createHarness(t);
-  h.advance(31 * MINUTE);
-  await h.tick();
+  await h.service.ownerInvoke('swarm.pause', { swarm_id: h.swarmId });
   h.ordinaryTurn('chat_1', { status: 'running' });
   h.live.set('chat_1', {});
+  await h.service.ownerInvoke('swarm.resume', { swarm_id: h.swarmId });
   await h.send('Continue', 'send_1');
   await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
   assert.equal(h.dispatched.length, 1, 'nothing starts while the reply still owns the session');

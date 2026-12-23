@@ -438,6 +438,12 @@ export class SwarmStore {
       name: 'preserve_inactive_authorized_slots',
       sql: `UPDATE swarm_authorized_slots SET max_instances = 0
             WHERE max_instances > 0 AND spawned_count >= max_instances`,
+    }, {
+      // Earlier Hosts paused a finished Swarm after 30 idle minutes. Only the owner pauses now.
+      version: 2,
+      name: 'reopen_idle_paused_swarms',
+      sql: `UPDATE swarms SET status = 'active', attention_reason = NULL
+            WHERE status = 'paused' AND attention_reason = 'ROUND_COMPLETE'`,
     }]);
   }
 

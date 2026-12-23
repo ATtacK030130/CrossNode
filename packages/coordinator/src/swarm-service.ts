@@ -40,8 +40,6 @@ import {
   SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TERMINAL_WORKSTREAM_STATUSES,
   SWARM_WATCHDOG_DEFAULT_INTERVAL_MS,
-  SWARM_WRAPPED_REASON,
-  SWARM_WRAP_UP_IDLE_MS,
   SwarmBoardRouter,
   SwarmQuotaCooldownTracker,
   SwarmStore,
@@ -50,7 +48,6 @@ import {
   buildSelfHandoffPack,
   buildStructuredHandoffPack,
   buildWorkerFailureNotice,
-  canWrapUpSwarm,
   collectPostAttestedEvidence,
   computeSwarmStallFingerprint,
   computeWakeDebounceMs,
@@ -64,7 +61,6 @@ import {
   formatQuotaBucketKey,
   inspectSwarmMemberEvidence,
   isQuotaOrRateLimitError,
-  isSwarmWrapped,
   planSwarmLanding,
   resolveContextTransfer,
   sanitizeSwarmMemberError,
@@ -765,7 +761,7 @@ export class SwarmService {
 
   /**
    * The main chat's latest session when it is newer than the coordinator's last turn, i.e. the
-   * owner kept chatting while the Swarm was paused or wrapped up. Resuming the coordinator's own
+   * owner kept chatting while the Swarm was paused. Resuming the coordinator's own
    * session would leave those turns out of its context.
    */
   private newerHostSession(
@@ -3731,8 +3727,6 @@ export class SwarmService {
               }
               return { replayed: true as const };
             }
-            const reopened = isSwarmWrapped(this.store.getSwarm(swarm.id));
-            if (reopened) this.store.resumeSwarm(swarm.id);
             const updated = this.store.openNewEpoch(swarm.id);
             if (updated.status === 'needs_attention') {
               const coordCheck = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
@@ -3772,7 +3766,6 @@ export class SwarmService {
             );
             return {
               replayed: false as const,
-              reopened,
               epoch: updated.epoch,
               routed,
               addedSlots,
@@ -3780,13 +3773,6 @@ export class SwarmService {
           });
           if (sendResult.replayed) {
             return this.store.snapshot(swarm.id);
-          }
-          if (sendResult.reopened) {
-            this.emit('swarm.resumed', {
-              swarm_id: swarm.id,
-              project_id: swarm.project_id,
-              epoch: sendResult.epoch,
-            });
           }
           let steeredCoordMidTurn = false;
           if (input.priority === 'urgent' && attachments.length === 0) {
@@ -7005,54 +6991,10 @@ export class SwarmService {
         }
       }
 
-      if (tickResult.actions.length === 0) {
-        this.wrapUpIfIdle(swarm, members, lastBoardActivityMs, nowMs);
-      }
-
       results.push(tickResult);
     }
 
     return results;
-  }
-
-  /**
-   * Return the main chat to ordinary conversation once a finished round has been idle for a while.
-   * Members and records stay; `/swarm` or Resume reopens the Swarm.
-   */
-  private wrapUpIfIdle(
-    swarm: SwarmRecord,
-    members: SwarmMemberRecord[],
-    lastBoardActivityMs: number | null,
-    nowMs: number,
-  ): void {
-    const idleMs = this.ports.watchdogThresholds?.wrap_up_idle_ms ?? SWARM_WRAP_UP_IDLE_MS;
-    // Member rows are left out: a restart rewrites them without anyone having used the Swarm.
-    const lastUsedMs = Math.max(Date.parse(swarm.updated_at) || 0, lastBoardActivityMs ?? 0);
-    if (nowMs - lastUsedMs < idleMs || !canWrapUpSwarm({ swarm, members })) return;
-    if (
-      this.shuttingDownSwarms.has(swarm.id) ||
-      this.pendingMainTurns.has(swarm.id) ||
-      members.some((m) => {
-        const key = this.memberKey(swarm.id, m.name);
-        return (
-          this.inFlightTurns.has(key) || this.wakeTimers.has(key) || this.pendingWatchdogNudge.has(key)
-        );
-      })
-    ) {
-      return;
-    }
-    const lastTurn = this.db
-      .prepare('SELECT MAX(updated_at) AS at FROM swarm_member_sessions WHERE swarm_id = ?')
-      .get(swarm.id) as { at?: unknown } | undefined;
-    if (typeof lastTurn?.at === 'string' && nowMs - (Date.parse(lastTurn.at) || 0) < idleMs) return;
-    // Re-read everything, including landings, loop edges and budget, right before the write.
-    if (!canWrapUpSwarm(this.store.snapshot(swarm.id, { recent_messages_limit: 0 }))) return;
-    this.store.pauseSwarm(swarm.id, SWARM_WRAPPED_REASON);
-    this.emit('swarm.paused', {
-      swarm_id: swarm.id,
-      project_id: swarm.project_id,
-      reason: SWARM_WRAPPED_REASON,
-    });
   }
 
   /**

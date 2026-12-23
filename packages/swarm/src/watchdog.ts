@@ -36,8 +36,6 @@ export interface SwarmWatchdogThresholds {
   silent_working_soft_ms?: number;
   silent_working_hard_ms?: number;
   queue_starvation_ms?: number;
-  /** How long a finished round stays idle before the Host wraps the Swarm up. */
-  wrap_up_idle_ms?: number;
 }
 
 export interface SwarmWatchdogSchedulerBlocker {

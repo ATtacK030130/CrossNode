@@ -5,11 +5,10 @@ import {
   TERMINAL_WORKSTREAM_STATUSES,
   isSwarmRoundStandby,
   isSwarmSettled,
-  isSwarmWrapped,
   type SwarmStandbySnapshotLike,
 } from '../../swarm/src/standby.ts';
 
-export { countSwarmAttentionItems, isSwarmRoundStandby, isSwarmWrapped } from '../../swarm/src/standby.ts';
+export { countSwarmAttentionItems, isSwarmRoundStandby } from '../../swarm/src/standby.ts';
 export type { SwarmStandbySnapshotLike } from '../../swarm/src/standby.ts';
 
 export interface SwarmSlotInput {
@@ -35,29 +34,6 @@ export const isSwarmOpen = (swarm?: { status: string } | null) => !!swarm && OPE
  */
 export function isSwarmActiveForMainChat(swarm?: { status: string } | null): boolean {
   return !!swarm && MAIN_CHAT_ACTIVE_STATUSES.has(swarm.status);
-}
-
-/**
- * True when `@Agent` in the main chat names a Swarm collaborator rather than a separate Call. A
- * Swarm the Host wrapped up after a finished round still counts: sending to it reopens it. One the
- * owner paused does not, because only the owner may lift that pause.
- */
-export function swarmTakesMentions(
-  swarm?: { status: string; attention_reason?: string | null } | null,
-): boolean {
-  return isSwarmActiveForMainChat(swarm) || isSwarmWrapped(swarm);
-}
-
-/**
- * Whether a main-chat message is posted to the Swarm directly. After a wrap-up only a message that
- * names an agent is; everything else stays ordinary conversation.
- */
-export function mainChatMessageGoesToSwarm(
-  swarm: { status: string; attention_reason?: string | null } | null | undefined,
-  message: { slots: number; attachments: number; replyActive: boolean },
-): boolean {
-  if (message.slots > 0) return swarmTakesMentions(swarm);
-  return isSwarmActiveForMainChat(swarm) && message.replyActive && message.attachments > 0;
 }
 
 /** A coordinator can finish dispatching while its workers still own the current plan. */
@@ -641,7 +617,7 @@ export function isCoordinatorCalmStandby(
   snapshot: SwarmStandbySnapshotLike | null | undefined,
 ): boolean {
   return member.role === 'coordinator' && member.member_state === 'waiting_for_user' &&
-    (isSwarmRoundStandby(snapshot) || isSwarmWrapped(snapshot?.swarm));
+    isSwarmRoundStandby(snapshot);
 }
 
 /** Summarizes workstream completion progress for the Overview bar and inline Swarm status chip. */

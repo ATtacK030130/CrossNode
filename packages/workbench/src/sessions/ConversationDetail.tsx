@@ -101,12 +101,9 @@ import {
   isPendingSwarmDispatchTurn,
   isSwarmActiveForMainChat,
   isSwarmRoundStandby,
-  isSwarmWrapped,
-  mainChatMessageGoesToSwarm,
   mergeCallSeatsIntoSwarmInput,
   resolveTurnSentMentions,
   shouldHideSwarmUserBubble,
-  swarmTakesMentions,
   turnSwarmMeta,
 } from '../lib-swarm-core.ts';
 import { useApp } from '../view-shell.tsx';
@@ -490,11 +487,6 @@ export function ConversationDetail({
   const swarmHostStatus = conversationSwarm.swarm?.status ?? null;
   const swarmHostOpen = isSwarmOpen(conversationSwarm.swarm);
   const swarmLiveForMainChat = isSwarmActiveForMainChat(conversationSwarm.swarm);
-  const [newContext, setNewContext] = useState(false);
-  // "@" keeps naming Swarm collaborators after the Host wrapped the round up; sending reopens it.
-  // A new context leaves the wrapped Swarm behind, so there "@" is an ordinary Call again.
-  const mentionsJoinSwarm =
-    swarmLiveForMainChat || (!newContext && swarmTakesMentions(conversationSwarm.swarm));
   const swarmStatusSnapshot = useResource(
     swarmHostId ? `swarm-inline-status:${swarmHostId}` : null,
     (signal) => read('swarm.snapshot', { swarm_id: swarmHostId!, recent_messages_limit: 0 }, signal),
@@ -524,14 +516,13 @@ export function ConversationDetail({
     if (rec.status === 'needs_attention' || (isSwarmOpen(rec) && attention)) {
       return { tone: 'attention', label: tr('需处理', 'Needs attention') };
     }
-    const wrapped = isSwarmWrapped(rec);
-    if (rec.status === 'paused' && !wrapped) {
+    if (rec.status === 'paused') {
       return { tone: 'paused', label: tr('已暂停', 'Paused') };
     }
     const ws = countWorkstreamProgress(rec.overview.workstreams);
     const progress = ws.total ? ` · ${ws.done}/${ws.total}` : '';
     const cancelled = ws.cancelled ? tr(`（${ws.cancelled} 取消）`, ` (${ws.cancelled} cancelled)`) : '';
-    if (rec.status === 'completed' || wrapped) {
+    if (rec.status === 'completed') {
       const completed = ws.done === ws.total;
       const label = completed ? tr('已完成', 'Completed') : tr('已结束', 'Ended');
       return { tone: completed ? 'done' : 'muted', label: label + progress + cancelled };
@@ -569,7 +560,7 @@ export function ConversationDetail({
   } | null>(() => {
     void chatLocale;
     const snap = swarmStatusSnapshot.data;
-    if (!snap || snap.swarm.id !== swarmHostId || !isSwarmOpen(snap.swarm) || isSwarmWrapped(snap.swarm)) return null;
+    if (!snap || snap.swarm.id !== swarmHostId || !isSwarmOpen(snap.swarm)) return null;
     const coordinator = snap.members.find(
       (m) => m.role === 'coordinator' && m.member_state !== 'killed' && m.member_state !== 'killing',
     );
@@ -1137,11 +1128,11 @@ export function ConversationDetail({
   const mainSegment = useRef<CallMainSegmentApi | null>(null);
   const [activeSlashName, setActiveSlashName] = useState<string | null>(null);
   // If the user started writing Call capsules (`@Agent ...`) and then prepended `/swarm` — or
-  // while "@" belongs to this conversation's Swarm — immediately promote those capsules into
+  // while the conversation is in active Swarm mode — immediately promote those capsules into
   // inline Swarm `@Agent` pills (preserving model/effort overrides, text, and attachments).
   useEffect(() => {
     if (!callSeats.length) return;
-    if (activeSlashName !== 'swarm' && !mentionsJoinSwarm) return;
+    if (activeSlashName !== 'swarm' && !swarmLiveForMainChat) return;
     const api = mainSegment.current;
     if (!api?.appendInlineMentions) return;
     if (api.attachmentDraftKey) {
@@ -1166,7 +1157,7 @@ export function ConversationDetail({
     );
     setCallSeats([]);
     api.focus();
-  }, [activeSlashName, mentionsJoinSwarm, callSeats, project.id, conversationId]);
+  }, [activeSlashName, swarmLiveForMainChat, callSeats, project.id, conversationId]);
   const reusableProfileIds = useMemo(
     () => new Set((calls.data?.seats ?? []).map((seat) => seat.agent_profile_id)),
     [calls.data?.seats],
@@ -1265,6 +1256,7 @@ export function ConversationDetail({
   useEffect(() => { setAntigravityReloginOpen(false); }, [conversationId]);
   const [rewinding, setRewinding] = useState<ConversationTurn | null>(null);
   const [contextRequest, setContextRequest] = useState(0);
+  const [newContext, setNewContext] = useState(false);
   const [contextUnavailableCode, setContextUnavailableCode] = useState<string>();
   const [recoveryBlockedCode, setRecoveryBlockedCode] = useState<string>();
   useEffect(() => {
@@ -5438,8 +5430,8 @@ export function ConversationDetail({
                     focusComposer(first.key, 0);
                     return true;
                   }}
-                  inlineMention={c.archived || c.deleted || editing || !mentionsJoinSwarm ? undefined : swarmInlineMention}
-                  mention={c.archived || c.deleted || mentionsJoinSwarm ? undefined : callMention}
+                  inlineMention={c.archived || c.deleted || editing || !swarmLiveForMainChat ? undefined : swarmInlineMention}
+                  mention={c.archived || c.deleted || swarmLiveForMainChat ? undefined : callMention}
                   onActiveSlashChange={setActiveSlashName}
                   mainSegmentRef={mainSegment}
                   terminalTarget={{ kind: 'conversation', id: c.id }}
@@ -5566,8 +5558,6 @@ export function ConversationDetail({
                     ? tr('补充信息…', 'Add details…')
                     : swarmLiveForMainChat
                     ? tr('继续指挥 Swarm，或直接 @ 其他厂商 Agent 追加协作…', 'Message the swarm, or @ an agent to add a collaborator…')
-                    : mentionsJoinSwarm
-                    ? tr('输入消息，或 @ Agent 继续 Swarm 协作', 'Message, or @ an agent to resume the swarm')
                     : turns.length
                       ? tr('输入消息，或输入 / 查看命令', 'Message, or type / for commands')
                       : tr('描述任务或提出问题…', 'Describe a task or ask a question…')
@@ -5604,14 +5594,10 @@ export function ConversationDetail({
                     uncertainInterjectionIntents.length
                   );
                   const swarmSlots =
-                    mentionsJoinSwarm && conversationSwarm.swarm && !newContext && hasMainContent
+                    swarmLiveForMainChat && conversationSwarm.swarm && !newContext && hasMainContent
                       ? extractSwarmSlots(text, availableProfiles, mentions).slots
                       : null;
-                  const toSwarm = !!swarmSlots && mainChatMessageGoesToSwarm(conversationSwarm.swarm, {
-                    slots: swarmSlots.length,
-                    attachments: attachmentIds.length,
-                    replyActive: active,
-                  });
+                  const toSwarm = !!swarmSlots && (swarmSlots.length > 0 || (active && attachmentIds.length > 0));
                   const asInterjection = active || !!interjectionRecords?.some((item) =>
                     ['queued', 'dispatching'].includes(item.status),
                   );

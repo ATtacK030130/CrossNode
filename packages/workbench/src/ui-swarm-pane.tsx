@@ -22,7 +22,6 @@ import {
   filterSwarmBoardMessages,
   isCoordinatorCalmStandby,
   isSwarmRoundStandby,
-  isSwarmWrapped,
   mergeSwarmBoardMessages,
   parseSwarmBoardBodyPrefix,
   partitionSwarmMembers,
@@ -591,9 +590,6 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     headerStatusText = live > 0
       ? tr(`进行中 · ${live} 位工作中`, `Running · ${live} working`)
       : tr('进行中', 'Running');
-  } else if (isSwarmWrapped(swarm)) {
-    headerStatusTone = 'standby';
-    headerStatusText = wsSummary.cancelled > 0 ? tr('本轮已结束', 'Round ended') : tr('本轮已完成', 'Done');
   } else if (swarm.status === 'paused') {
     headerStatusTone = 'paused';
     headerStatusText = tr('已暂停', 'Paused');
@@ -612,7 +608,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           <span className="swarm-head-title" title={swarm.overview.goal || swarm.goal || undefined}>{title}</span>
           <span className="swarm-head-meta">
             <span className="swarm-status" data-status={headerStatusTone} title={budgetTooltip}>
-              {headerStatusTone === 'completed' || ((standby || isSwarmWrapped(swarm)) && wsSummary.total > 0 && !wsSummary.cancelled) ? (
+              {headerStatusTone === 'completed' || (standby && wsSummary.total > 0 && !wsSummary.cancelled) ? (
                 <Icon name="check" size={12} className="swarm-status-check" />
               ) : (
                 <i aria-hidden="true" />
@@ -1015,33 +1011,12 @@ function OverviewTab({
     setWorkstreamsOpenOverride(null);
   }, [wsAllTerminal]);
   const workstreamsOpen = workstreamsOpenOverride ?? !wsAllTerminal;
-  const unlandedWorktrees = data.members.filter((m) =>
-    m.member_state !== 'killed' && m.workspace_mode === 'worktree' &&
-    !data.landings.some((l) => l.status === 'landed' && l.member_names.includes(m.name)));
 
   return (
     <div className="swarm-overview">
       {memberMenu.element}
       {configReload.editor}
       <ErrorNote error={action.error} onRetry={onChanged} />
-
-      {isSwarmWrapped(swarm) ? (
-        <div className="swarm-card">
-          <div>
-            <b>{tr('主会话已回到普通对话', 'The main chat is an ordinary conversation again')}</b>
-            <p>{tr(
-              '这一轮做完后有一段时间没有新动静。成员和记录都还在；在输入框里 @ Agent、发送 /swarm 加上内容，或点右上方的「继续」，就能接着协作。',
-              'This round finished and then stayed idle. Members and records are kept. @ an agent in the composer, send /swarm with a message, or choose Resume above, to carry on.',
-            )}</p>
-            {unlandedWorktrees.length > 0 ? (
-              <p>{tr(
-                `${unlandedWorktrees.map((m) => '@' + m.name).join(' ')} 用过独立工作树，还没有合入记录；如果需要那里的改动，请让主控合入。`,
-                `${unlandedWorktrees.map((m) => '@' + m.name).join(' ')} used an isolated worktree with no landing on record. Ask the coordinator to land it if you need those changes.`,
-              )}</p>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
 
       {/* 1. Needs you — only rendered when owner action is required */}
       {attentionCount ? (

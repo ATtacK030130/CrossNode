@@ -10,11 +10,6 @@ export const TERMINAL_WORKSTREAM_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const ACTIVE_MEMBER_STATES = new Set(['spawning', 'queued', 'working']);
 const PROBLEM_MEMBER_STATES = new Set(['failed', 'unknown']);
-const RUNNING_LANDING_STATUSES = new Set(['staging', 'verifying']);
-
-/** `attention_reason` of a Swarm the Host paused because its round was finished and nobody used it. */
-export const SWARM_WRAPPED_REASON = 'ROUND_COMPLETE';
-export const SWARM_WRAP_UP_IDLE_MS = 30 * 60_000;
 
 export interface SwarmStandbySnapshotLike {
   swarm: {
@@ -70,7 +65,8 @@ export function isSwarmSettled(snapshot: SwarmStandbySnapshotLike): boolean {
  * True when an active Swarm has completed its current round and is standing by for the owner:
  * no member is working/queued/spawning/reconnecting/waking, none is failed/unknown, no attention
  * blocker is active, and every tracked workstream is terminal (or no workstreams are tracked and
- * the coordinator settled into `waiting_for_user`).
+ * the coordinator settled into `waiting_for_user`). Standby has no time limit: only the owner
+ * pauses or ends a Swarm.
  */
 export function isSwarmRoundStandby(snapshot: SwarmStandbySnapshotLike | null | undefined): boolean {
   if (!snapshot || !isSwarmSettled(snapshot)) return false;
@@ -78,23 +74,4 @@ export function isSwarmRoundStandby(snapshot: SwarmStandbySnapshotLike | null | 
   return workstreams.length > 0
     ? workstreams.every((ws) => TERMINAL_WORKSTREAM_STATUSES.has(ws.status))
     : snapshot.members.some((m) => m.role === 'coordinator' && m.member_state === 'waiting_for_user');
-}
-
-/**
- * True when a standing-by Swarm may be wrapped up once it has also been idle long enough.
- * Without workstreams the coordinator may simply be asking a question, so that never qualifies.
- */
-export function canWrapUpSwarm(snapshot: SwarmStandbySnapshotLike): boolean {
-  return (
-    (snapshot.swarm.overview?.workstreams?.length ?? 0) > 0 &&
-    !snapshot.landings?.some((l) => RUNNING_LANDING_STATUSES.has(l.status)) &&
-    isSwarmRoundStandby(snapshot)
-  );
-}
-
-/** Paused by the Host after a finished round (not by the owner): `/swarm` reopens it by itself. */
-export function isSwarmWrapped(
-  swarm: { status: string; attention_reason?: string | null } | null | undefined,
-): boolean {
-  return swarm?.status === 'paused' && swarm.attention_reason === SWARM_WRAPPED_REASON;
 }

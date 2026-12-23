@@ -263,8 +263,8 @@ flowchart LR
   - 先排除全部健康态（流式输出中、`commands_exec` 跑着、`reconnecting`、合法排队、`Coordinator == waiting_for_user`）。
   - 精准捕获 3 类真异常：① **`GLOBAL_QUIESCENT_STALL`**（全员休眠但 Overview 有未完成项 > 15s → 确定性唤醒唯一解锁者）；② **`SILENT_WORKING_HANG`**（无输出且无在跑子进程超 180s/360s → 底层探活后报 Coordinator）；③ **`QUEUE_STARVATION`**（排队 > 120s 透出真实 `ConstraintSource` 与 `SchedulingHolder`）。
   - **状态指纹去重**：对同一 `hash(workstreams + board_head_seq + member_states)` 最多唤醒 1 次；仍无推进则转 `needs_attention (STALL_UNRESOLVED)` 交用户。
-  - **自动收尾**：工作项全部结束并闲置 30 分钟后，Host 把 Swarm 置为 `paused (ROUND_COMPLETE)`，主会话回到普通对话，成员和记录保留。没有工作项、有成员在跑或失败、有合入在进行或等用户、防循环暂停、额度用完时都不收尾。闲置时间取最近一次板上消息、Swarm 更新和成员回合，Host 重启不重新计时。发送 `/swarm` 或在主会话里 `@Agent` 会自动恢复，点「继续」也可以；收尾后不带 `@` 的消息仍是普通对话，`@` 不会变成独立的协作者 Call（选择新上下文时除外）。用户自己暂停的只能由用户恢复。规则在 [standby.ts](../packages/swarm/src/standby.ts)，Host 与界面共用。
-  - **恢复时的上下文**：暂停或收尾期间主会话又有普通回合时，Coordinator 从最新的那个会话续接，不能续接时再用自己上次的会话；普通回合还在运行时先排队等它结束。
+  - **待命不限时**（用户 2026-12-23 决定）：一轮做完后 Swarm 保持 `active` 待命，闲置多久都不会自动暂停，也不会让主会话变回普通对话。只有用户点「暂停」或「结束」才会退出 Swarm 模式；用户暂停的只能由用户恢复。
+  - **恢复时的上下文**：暂停期间主会话又有普通回合时，Coordinator 从最新的那个会话续接，不能续接时再用自己上次的会话；普通回合还在运行时先排队等它结束。
 - **第 2 层（可选）**：仅在长跑复杂任务确需语义审视时按需挂载低频只读 Worker，且仅在 `board_head_seq` 有推进时触发，空闲期 0 消耗。
 
 ### 5.3 四级优先级调度、暖池权重与配额隔离
