@@ -79,9 +79,22 @@ test('credential storage, backups, sensitive parents and private keys retain the
     'credentials.key',
     'credentials.pfx',
     'credentials.p12',
-    'credentials/module.ts',
+    'credentials/prod.json',
+    'credentials/token',
+    'credentials/cert.pem',
+    'credentials/secret.key',
+    'credentials/module.ts.bak',
+    'src/credentials/.env',
+    'src/credentials/.env.ts',
+    'src/credentials/.env.example',
+    'src/credentials/sub/secret.json',
+    'src/credentials/credentials',
+    'src/credentials/.ssh/module.ts',
     'credentials.ts/private.json',
+    'credentials.bak/Form.tsx',
+    '.aws/credentials',
     '.aws/credentials.ts',
+    '.aws/credentials/Form.tsx',
     '.ssh/credentials.py',
     '.env',
     '.env.local',
@@ -99,8 +112,204 @@ test('credential storage, backups, sensitive parents and private keys retain the
     'credentials.cs',
     'credentials.cpp',
     'credentials.sh',
+    'credentials/module.ts',
+    'src/credentials/Form.tsx',
+    'src/credentials/sub/Helper.py',
+    'src/credentials/credentials.ts',
   ])
     assert.equal(relativePath(name), name);
+});
+
+test('workspace credentials/ directory allows source files consistently across read, write, list, search and stat while keeping secrets and symlinks blocked', async (t) => {
+  const f = await setup(t, 'full_access');
+  const credsDir = path.join(f.root, 'src', 'credentials');
+  const subDir = path.join(credsDir, 'sub');
+  await fs.mkdir(subDir, { recursive: true });
+  await fs.writeFile(path.join(credsDir, 'Form.tsx'), 'export const CRED_MARKER = "form";\n');
+  await fs.writeFile(path.join(subDir, 'Helper.py'), 'CRED_MARKER = "helper"\n');
+  await fs.writeFile(path.join(credsDir, 'prod.json'), '{"secret":"CRED_MARKER_SECRET"}\n');
+  await fs.writeFile(path.join(credsDir, 'token'), 'CRED_MARKER_TOKEN\n');
+  await fs.writeFile(path.join(credsDir, 'server.pem'), 'CRED_MARKER_PEM\n');
+  await fs.writeFile(path.join(credsDir, 'id_rsa'), 'CRED_MARKER_RSA\n');
+  await fs.writeFile(path.join(credsDir, '.env'), 'SECRET=CRED_MARKER_ENV\n');
+  await fs.writeFile(path.join(subDir, 'secret.json'), '{"k":"CRED_MARKER_NESTED"}\n');
+  await fs.writeFile(path.join(f.root, '.env'), 'ROOT_SECRET=1\n');
+  // A file literally named `credentials` (not a directory) must stay blocked on every path
+  await fs.mkdir(path.join(f.root, 'other'), { recursive: true });
+  await fs.writeFile(path.join(f.root, 'other', 'credentials'), 'CRED_MARKER_PLAIN_FILE\n');
+
+  // 1. files_list (flat + recursive glob + parent listing)
+  const srcList = await f.call('files_list', { path: 'src' });
+  assert.deepEqual(srcList.entries, [{ path: 'src/credentials', kind: 'directory' }]);
+
+  const otherList = await f.call('files_list', { path: 'other' });
+  assert.deepEqual(otherList.entries, []);
+
+  const credsList = await f.call('files_list', { path: 'src/credentials' });
+  assert.deepEqual(credsList.entries, [
+    { path: 'src/credentials/Form.tsx', kind: 'file' },
+    { path: 'src/credentials/sub', kind: 'directory' },
+  ]);
+
+  const globList = await f.call('files_list', { path: 'src', pattern: '**/*' });
+  assert.deepEqual(
+    globList.entries.map((e: any) => e.path),
+    ['src/credentials', 'src/credentials/Form.tsx', 'src/credentials/sub', 'src/credentials/sub/Helper.py'],
+  );
+  await assert.rejects(f.call('files_list', { path: 'other/credentials' }), { code: 'SCOPE_DENIED' });
+  await assert.rejects(f.call('files_list', { path: 'src/credentials/prod.json' }), { code: 'SCOPE_DENIED' });
+
+  // 2. files_search (root, scoped dir, scoped source file, and denied targets)
+  const rootSearch = await f.call('files_search', { query: 'CRED_MARKER' });
+  assert.deepEqual(
+    rootSearch.matches.map((m: any) => m.path).sort(),
+    ['src/credentials/Form.tsx', 'src/credentials/sub/Helper.py'],
+  );
+  const dirSearch = await f.call('files_search', { path: 'src/credentials', query: 'CRED_MARKER' });
+  assert.deepEqual(
+    dirSearch.matches.map((m: any) => m.path).sort(),
+    ['src/credentials/Form.tsx', 'src/credentials/sub/Helper.py'],
+  );
+  const fileSearch = await f.call('files_search', { path: 'src/credentials/Form.tsx', query: 'CRED_MARKER' });
+  assert.equal(fileSearch.matches.length, 1);
+  for (const denied of [
+    'src/credentials/prod.json',
+    'src/credentials/token',
+    'src/credentials/server.pem',
+    'other/credentials',
+  ]) {
+    await assert.rejects(f.call('files_search', { path: denied, query: 'CRED_MARKER' }), {
+      code: 'SCOPE_DENIED',
+    });
+  }
+
+  // 3. files_stat (consistent across dirs, source files, missing files, and secrets)
+  const statRes = await f.call('files_stat', {
+    paths: [
+      'src/credentials',
+      'src/credentials/sub',
+      'src/credentials/Form.tsx',
+      'src/credentials/NewForm.tsx',
+      'src/credentials/prod.json',
+      'src/credentials/missing.json',
+      'src/credentials/token',
+      'other/credentials',
+    ],
+  });
+  assert.equal(statRes.entries[0].kind, 'directory');
+  assert.equal(statRes.entries[1].kind, 'directory');
+  assert.equal(statRes.entries[2].kind, 'file');
+  assert.ok(statRes.entries[2].hash);
+  assert.equal(statRes.entries[3].kind, 'missing');
+  assert.equal(statRes.entries[4].error.code, 'SCOPE_DENIED');
+  assert.equal(statRes.entries[5].error.code, 'SCOPE_DENIED');
+  assert.equal(statRes.entries[6].error.code, 'SCOPE_DENIED');
+  assert.equal(statRes.entries[7].error.code, 'SCOPE_DENIED');
+
+  // 4. files_read & changes_apply (including creating a brand new credentials/ parent dir)
+  const formRead = (await f.call('files_read', { paths: ['src/credentials/Form.tsx'] })).files[0];
+  assert.match(formRead.content, /CRED_MARKER/);
+  const formEdit = await f.call('changes_apply', {
+    idempotency_key: 'edit-cred-form',
+    files: [
+      {
+        path: 'src/credentials/Form.tsx',
+        expected_hash: formRead.hash,
+        replacements: [{ old_text: '"form"', new_text: '"updated"' }],
+      },
+    ],
+  });
+  assert.equal(formEdit.status, 'succeeded');
+
+  const createInNewCredDir = await f.call('changes_apply', {
+    idempotency_key: 'create-new-cred-dir',
+    files: [
+      {
+        path: 'features/credentials/Panel.tsx',
+        expected_hash: null,
+        content: 'export const Panel = () => null;\n',
+      },
+    ],
+  });
+  assert.equal(createInNewCredDir.status, 'succeeded');
+
+  for (const denied of [
+    'src/credentials/prod.json',
+    'src/credentials/token',
+    'src/credentials/server.pem',
+    'src/credentials/sub/secret.json',
+    'other/credentials',
+  ]) {
+    await assert.rejects(f.call('files_read', { paths: [denied] }), { code: 'SCOPE_DENIED' });
+    const deniedWrite = await f.call('changes_apply', {
+      idempotency_key: 'deny-write-' + denied.replace(/[^a-z0-9]/gi, '_'),
+      files: [{ path: denied, overwrite: true, content: 'clobber\n' }],
+    });
+    assert.equal(deniedWrite.status, 'failed');
+    assert.equal(deniedWrite.result.error.code, 'SCOPE_DENIED');
+  }
+
+  // 5. External credentials/ and .aws/credentials remain strictly denied even under full_access
+  const extBase = path.join(path.dirname(f.root), 'ext-cred-check');
+  await fs.mkdir(path.join(extBase, 'credentials'), { recursive: true });
+  await fs.mkdir(path.join(extBase, '.aws'), { recursive: true });
+  const extCredForm = path.join(extBase, 'credentials', 'Form.tsx');
+  const extAwsCred = path.join(extBase, '.aws', 'credentials');
+  await fs.writeFile(extCredForm, 'export const ext = 1;\n');
+  await fs.writeFile(extAwsCred, '[default]\naws_secret_access_key=nope\n');
+  await assert.rejects(f.call('files_read', { paths: [extCredForm] }), { code: 'SCOPE_DENIED' });
+  await assert.rejects(f.call('files_read', { paths: [extAwsCred] }), { code: 'SCOPE_DENIED' });
+  await assert.rejects(f.call('files_list', { path: path.join(extBase, 'credentials') }), {
+    code: 'SCOPE_DENIED',
+  });
+  await assert.rejects(
+    f.call('files_search', { path: path.join(extBase, 'credentials'), query: 'ext' }),
+    { code: 'SCOPE_DENIED' },
+  );
+  const extStat = await f.call('files_stat', { paths: [extCredForm, extAwsCred] });
+  assert.equal(extStat.entries[0].error.code, 'SCOPE_DENIED');
+  assert.equal(extStat.entries[1].error.code, 'SCOPE_DENIED');
+  const extWrite = await f.call('changes_apply', {
+    idempotency_key: 'deny-ext-cred-write',
+    files: [{ path: extCredForm, expected_hash: null, content: 'nope\n' }],
+  });
+  assert.equal(extWrite.status, 'failed');
+  assert.equal(extWrite.result.error.code, 'SCOPE_DENIED');
+
+  // 6. Symlink / junction realpath checks: directory link to credentials/ cannot read prod.json
+  const dirLink = path.join(f.root, 'src', 'dirlink');
+  await fs.symlink(credsDir, dirLink, process.platform === 'win32' ? 'junction' : 'dir');
+  t.after(() => fs.unlink(dirLink).catch(() => fs.rmdir(dirLink)).catch(() => {}));
+  const viaDirLinkForm = (await f.call('files_read', { paths: ['src/dirlink/Form.tsx'] })).files[0];
+  assert.match(viaDirLinkForm.content, /updated/);
+  await assert.rejects(f.call('files_read', { paths: ['src/dirlink/prod.json'] }), {
+    code: 'SCOPE_DENIED',
+  });
+  const dirLinkStat = await f.call('files_stat', {
+    paths: ['src/dirlink/Form.tsx', 'src/dirlink/prod.json', 'src/dirlink/missing.json'],
+  });
+  assert.equal(dirLinkStat.entries[0].kind, 'file');
+  assert.equal(dirLinkStat.entries[1].error.code, 'SCOPE_DENIED');
+  assert.equal(dirLinkStat.entries[2].error.code, 'SCOPE_DENIED');
+
+  // File symlinks (where permitted by OS privileges) also enforce realpath sensitivity
+  try {
+    const sneakyLink = path.join(f.root, 'src', 'sneaky.ts');
+    await fs.symlink(path.join(credsDir, 'prod.json'), sneakyLink, 'file');
+    t.after(() => fs.unlink(sneakyLink).catch(() => {}));
+    await assert.rejects(f.call('files_read', { paths: ['src/sneaky.ts'] }), { code: 'SCOPE_DENIED' });
+    const sneakyStat = await f.call('files_stat', { paths: ['src/sneaky.ts'] });
+    assert.equal(sneakyStat.entries[0].error.code, 'SCOPE_DENIED');
+
+    const envEscape = path.join(credsDir, 'escape.ts');
+    await fs.symlink(path.join(f.root, '.env'), envEscape, 'file');
+    t.after(() => fs.unlink(envEscape).catch(() => {}));
+    await assert.rejects(f.call('files_read', { paths: ['src/credentials/escape.ts'] }), {
+      code: 'SCOPE_DENIED',
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+  }
 });
 
 test('filesystem failures stay failures while genuinely absent rule files remain optional', async (t) => {

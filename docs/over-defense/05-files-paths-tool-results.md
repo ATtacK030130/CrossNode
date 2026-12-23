@@ -40,6 +40,7 @@
   - 带源码扩展名的 `credentials.ts`、`credentials.test.py` 等文件，由 `credentialSource` 判定。
   - `.env.example`、`.env.sample`、`.env.template` 等模板文件，由 `safeEnvTemplate` 判定。
   - 项目显式声明允许的 `.env*`，由 `allowProjectEnvFiles` 判定。
+- 工作区内中间目录名**恰好**为 `credentials` 时，允许列出/遍历该目录并访问其下属于 `credentialSource` 源码扩展名列表的文件（如 `src/credentials/Form.tsx`）；但该目录下的非源码文件（`prod.json`、`token`、`*.pem`、`*.key`、`.env*` 等）、同名普通文件 `credentials`、以及工作区外的 `credentials` 目录与 `~/.aws/credentials` 仍严格拒绝，读取/写入/列表/搜索/stat 五条路径及符号链接解析后的真实路径结论一致。
 - `.git/HEAD`、`packed-refs`、`refs/**`、`info/exclude` 等安全元数据走白名单。
 - `.git/config`、`.git/hooks`、`.git/objects` 仍然禁止访问。
 
@@ -132,6 +133,9 @@
 | 权限或 I/O 错误显示为“文件不存在” | 错误被归并 | 分开报告（FS-9） | 同上 |
 | 轻量 Skill 超过 256 项或绑定超过 1000 条时会话失败 | 在请求、依赖解析和快照中重复按数量拒绝 | 移除计数上限，保留字节预算、固定版本、逐次授权与撤权检查，目录按页读取（FS-8） | `tests/extension-snapshot-storage.test.ts` |
 | 长期记忆写入被拒，13 个对话里想记的内容没有存下（2026-12-21） | 索引超过 3200 字符就拒绝写入，且 Agent 没有归档工具，照提示做不到 | 预算只在注入提示时生效，放不下摘要的条目列标题；新增 `memory_archive`；仅保留每作用域 128 条的失控保护，更新已有条目不受限（FS-2、G6） | `tests/memory-store.test.ts` |
+| `src/credentials/Form.tsx` 等业务源码被 `credentials` 目录规则整棵误伤（2026-12-23） | `isSensitiveSegment` 把中间目录 `credentials` 一律拦截 | 工作区内精确放行 `credentials/` 目录及其下源码扩展名文件，非源码文件/同名普通文件/工作区外/符号链接真实路径仍拒绝，读/写/列表/搜索/stat 五条路径一致（FS-1） | `tests/host-restriction-regressions.test.ts` |
+| `files_search` 静默跳过 >2 MiB 文件，误导为“没有匹配”（2026-12-23） | `inspect` 直接跳过 `stat.size > 2 MiB` 且不报告 | 2 MiB–16 MiB 文件改为按 64 KiB 分块流式搜索（保留 64 MiB 总字节预算与 cursor 分页；不设时间上限，避免大目录里还没扫到候选就中断且无法续页）；超过 16 MiB 时在结果中返回 `skipped_large_files_count`、`skipped_large_files`（上限 20 条）和替代方案提示（FS-2、G6） | `tests/file-tools-p0-p1.test.ts` |
+| GBK/GB18030 与 UTF-16 文件可读不可改，`overwrite:true` 整文件覆盖也被拒（2026-12-23） | `prepare` 和 `prepareReplacements` 强制对旧文件调用严格 UTF-8 `text()` | 整文件覆盖/删除仅校验字节 `expected_hash` 并按原始 BLOB 字节支持 `changes_restore` 无损还原；UTF-16LE/BE 局部替换按原编码写回并保留 BOM 与换行；GB18030 局部替换不静默转 UTF-8，给出明确提示（FS-2、G6） | `tests/file-tools-p0-p1.test.ts` |
 
 ## 5. 现存疑点和待决策
 
@@ -147,8 +151,8 @@
 ## 6. 测试要求
 
 - 敏感规则要成对测试。
-  - 应放行的情况：`credentials.ts`、`.env.example`、声明允许后的 `.env`、`.git/HEAD`。
-  - 应拦截的情况：`credentials`、`credentials.json`、`.env`、`.ssh/id_rsa`、`.git/config`、`server.pem`。
+  - 应放行的情况：`credentials.ts`、`src/credentials/Form.tsx`、`.env.example`、声明允许后的 `.env`、`.git/HEAD`。
+  - 应拦截的情况：`credentials`、`credentials.json`、`src/credentials/prod.json`、`src/credentials/token`、工作区外 `credentials/Form.tsx`、指向凭据的符号链接、`.env`、`.ssh/id_rsa`、`.git/config`、`server.pem`。
   - 参考：`tests/host-restriction-regressions.test.ts`、`tests/file-tools-p0-p1.test.ts`。
 - 前置条件自动补齐时，要测失败后的清理：只删除本次创建的空目录。参考：`tests/files-create-parents.test.ts`、`tests/node-command-path.test.ts`。
 - 工具结果要测“读取一个失败的操作”：返回的 `isError` 应为 false，且 `structuredContent` 完整。参考：`tests/files-read-batch-range.test.ts`、`tests/command-status-bridge-wait.test.ts`。

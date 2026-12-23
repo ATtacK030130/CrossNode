@@ -29,10 +29,14 @@ export function diffLineStats(diff: string): { additions: number; deletions: num
 }
 
 const MAX_FILE = 2 * 1024 * 1024;
+const MAX_SEARCH_LARGE_FILE = 16 * 1024 * 1024;
 const MAX_BATCH_FILES = 30;
 const MAX_SEARCH_FILES = 10_000;
 const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
 const SEARCH_CONCURRENCY = 16;
+const MAX_SKIPPED_LARGE_FILES_PATHS = 20;
+const SKIPPED_LARGE_FILES_HINT =
+  'Some files exceeded the 16 MiB per-file streaming search limit and were skipped. Use files_read with range (start_line/end_line) to inspect large files by line range, or use commands_exec (e.g. rg/Select-String) if permitted.';
 
 const envFilePattern = /^\.env(?:\..*)?$/i;
 const forbidden =
@@ -52,9 +56,16 @@ const SAFE_GIT_METADATA_FILES = new Set([
   'packed-refs',
 ]);
 // Credential storage remains excluded, but a source module named after its
-// domain (credentials.ts, credentials.test.py, etc.) is an ordinary project file.
-const credentialSource =
-  /^credentials(?:\.[a-z0-9_-]+)*\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|java|kt|kts|cs|go|rs|rb|php|swift|c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|vue|svelte|sh|bash|ps1|cmd|bat)$/i;
+// domain (credentials.ts, credentials.test.py, etc.) or source files inside
+// a workspace `credentials/` directory (e.g. src/credentials/Form.tsx) are ordinary project files.
+const CREDENTIAL_SOURCE_EXT_PATTERN =
+  '(?:js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|java|kt|kts|cs|go|rs|rb|php|swift|c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|vue|svelte|sh|bash|ps1|cmd|bat)';
+const credentialSourceExtension = new RegExp(`^[^.].*\\.${CREDENTIAL_SOURCE_EXT_PATTERN}$`, 'i');
+const credentialSource = new RegExp(
+  `^credentials(?:\\.[a-z0-9_-]+)*\\.${CREDENTIAL_SOURCE_EXT_PATTERN}$`,
+  'i',
+);
+const exactCredentialsDir = /^credentials$/i;
 const externalBrowserSecret =
   /^(?:login data|cookies|local state|web data|key4\.db|logins\.json|cert9\.db)$/i;
 const ignored = new Set(['node_modules', 'dist', 'target', 'coverage', '.next']);
@@ -108,6 +119,8 @@ export interface RelativePathOptions {
   allowSafeGitMetadata?: boolean;
   /** Permit explicit workspace-relative `.env*` files (per-project opt-in). */
   allowProjectEnvFiles?: boolean;
+  /** Whether the target path is expected to be a file (default), directory, or either before stat. */
+  targetKind?: 'file' | 'directory' | 'either';
 }
 export interface FilesOptions {
   /** Per-project opt-in for explicit workspace-relative `.env*` reads/stats/edits. */
@@ -194,6 +207,51 @@ function isSensitiveSegment(
   return true;
 }
 
+/** Workspace-only path sensitivity check.
+ * Allows an exact intermediate/directory segment named `credentials` while restricting
+ * files beneath it strictly to `credentialSourceExtension` source files.
+ * External paths intentionally do NOT use this rule and stay on strict `isSensitiveSegment`. */
+function isSensitiveWorkspaceParts(
+  parts: readonly string[],
+  options?: RelativePathOptions,
+): boolean {
+  const kind = options?.targetKind ?? 'file';
+  const checkAs = (asDir: boolean): boolean => {
+    let insideCredentialsDir = false;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const isLeaf = i === parts.length - 1;
+      if ((!isLeaf || asDir) && exactCredentialsDir.test(part)) {
+        insideCredentialsDir = true;
+        continue;
+      }
+      // Inside a workspace `credentials/` directory, never let project `.env*` opt-in bypass restrictions.
+      const segOptions = insideCredentialsDir ? undefined : options;
+      if (isSensitiveSegment(part, isLeaf && !asDir, segOptions)) return true;
+    }
+    if (insideCredentialsDir && !asDir) {
+      const leaf = parts[parts.length - 1];
+      if (!credentialSourceExtension.test(leaf)) return true;
+    }
+    return false;
+  };
+  if (kind === 'directory') return checkAs(true);
+  if (kind === 'either') return checkAs(false) && checkAs(true);
+  return checkAs(false);
+}
+
+function isSensitiveWorkspacePath(
+  relPath: string,
+  isDirectory: boolean,
+  options?: Omit<RelativePathOptions, 'targetKind'>,
+): boolean {
+  if (!relPath) return false;
+  return isSensitiveWorkspaceParts(relPath.split('/'), {
+    ...options,
+    targetKind: isDirectory ? 'directory' : 'file',
+  });
+}
+
 function isSafeGitMetadataPath(parts: readonly string[]): boolean {
   if (parts.length < 2 || parts[0] !== '.git') return false;
   if (parts.length === 2) return SAFE_GIT_METADATA_FILES.has(parts[1]);
@@ -249,7 +307,7 @@ export function relativePath(
   if (options?.allowSafeGitMetadata && isSafeGitMetadataPath(parts)) {
     return parts.join('/');
   }
-  if (parts.some((part, index) => isSensitiveSegment(part, index === parts.length - 1, options)))
+  if (isSensitiveWorkspaceParts(parts, options))
     fail('SCOPE_DENIED', 'Sensitive paths are excluded from the P0 workspace.');
   return parts.join('/');
 }
@@ -350,6 +408,23 @@ export function decodeTextBytes(bytes: Buffer): {
       fail('PATH_UNSUPPORTED', 'Only valid UTF-8, UTF-16, or GB18030 text is supported.');
     }
   }
+}
+
+/** Encode edited text back into its original writable encoding while preserving BOM. */
+function encodeTextBytes(
+  content: string,
+  encoding: 'utf-8' | 'utf-16le' | 'utf-16be',
+  bom: boolean,
+): Buffer {
+  if (encoding === 'utf-8') {
+    return Buffer.from(content, 'utf8');
+  }
+  const body = Buffer.from(content, 'utf16le');
+  if (encoding === 'utf-16be') {
+    body.swap16();
+    return bom ? Buffer.concat([Buffer.from([0xfe, 0xff]), body]) : body;
+  }
+  return bom ? Buffer.concat([Buffer.from([0xff, 0xfe]), body]) : body;
 }
 
 /** Convert simple glob patterns (*, **, ?, {a,b}) into a safe RegExp without ReDoS. */
@@ -710,6 +785,12 @@ export class Files {
           }
           return { path: path.join(this.root, ...parts), stat: null };
         }
+        // Validate the canonical missing target as a file so non-existent sensitive paths
+        // (e.g. `credentials`, `src/credentials/prod.json`, or through a symlink to `credentials/`)
+        // fail with SCOPE_DENIED instead of acting as an existence oracle.
+        const prefixRel = path.relative(this.root, parent).replaceAll('\\', '/');
+        const candParts = prefixRel ? [...prefixRel.split('/'), ...parts.slice(index)] : parts.slice(index);
+        relativePath(candParts.join('/'), false, { ...options.pathOptions, targetKind: 'file' });
         fail(
           'NOT_FOUND',
           index < parts.length - 1
@@ -727,8 +808,6 @@ export class Files {
         });
         if (!inside(this.root, actual))
           fail('PATH_UNSUPPORTED', 'Linked or special files are not supported.');
-        const targetRel = path.relative(this.root, actual);
-        relativePath(targetRel, true, options.pathOptions);
         const actualStat = await fs.lstat(actual);
         if (
           (!actualStat.isDirectory() && !actualStat.isFile()) ||
@@ -737,6 +816,11 @@ export class Files {
           fail('PATH_UNSUPPORTED', 'Linked or special files are not supported.');
         if (index < parts.length - 1 && !actualStat.isDirectory())
           fail('PATH_UNSUPPORTED', 'Parent is not a directory.');
+        const targetRel = path.relative(this.root, actual).replaceAll('\\', '/');
+        relativePath(targetRel, true, {
+          ...options.pathOptions,
+          targetKind: actualStat.isDirectory() ? 'directory' : 'file',
+        });
         current = actual;
         lastStat = actualStat;
         verifiedCanonical = true;
@@ -749,10 +833,19 @@ export class Files {
       lastStat = stat;
       verifiedCanonical = false;
     }
-    if (parts.length > 0 && !verifiedCanonical) {
-      const actual = await fs.realpath(current);
-      if (!inside(this.root, actual) || path.relative(current, actual) !== '')
+    if (parts.length > 0) {
+      const actual = verifiedCanonical ? current : await fs.realpath(current);
+      if (!verifiedCanonical && (!inside(this.root, actual) || path.relative(current, actual) !== ''))
         fail('SCOPE_DENIED', 'Resolved path left the workspace.');
+      if (lastStat) {
+        const finalRel = path.relative(this.root, actual).replaceAll('\\', '/');
+        if (finalRel) {
+          relativePath(finalRel, allowRoot, {
+            ...options.pathOptions,
+            targetKind: lastStat.isDirectory() ? 'directory' : 'file',
+          });
+        }
+      }
     }
     return { path: current, stat: lastStat };
   }
@@ -925,15 +1018,17 @@ export class Files {
   }
   async statOne(input: string, includeHash = true): Promise<FileStatEntry> {
     const pathOptions = this.readPathOptions();
-    const display = relativePath(input, true, pathOptions);
+    const statPathOptions: RelativePathOptions = { ...pathOptions, targetKind: 'either' };
+    const display = relativePath(input, true, statPathOptions);
     let verified: { path: string; stat: Stats | null };
     try {
       verified = await this.resolveVerified(display, false, true, {
         allowInWorkspaceSymlink: true,
-        pathOptions,
+        pathOptions: statPathOptions,
       });
     } catch (error) {
       if ((error as { code?: string }).code === 'NOT_FOUND') {
+        if (display) relativePath(display, false, pathOptions);
         return { path: display, exists: false, kind: 'missing', size: null, mtime_ms: null, hash: null };
       }
       throw error;
@@ -949,6 +1044,7 @@ export class Files {
         hash: null,
       };
     }
+    if (display) relativePath(display, false, pathOptions);
     if (!stat.isFile()) fail('PATH_UNSUPPORTED', 'Linked or special files are not supported.');
     if (!includeHash) {
       return {
@@ -1426,7 +1522,7 @@ export class Files {
     const budget = { bytes: 0 };
     const ignores = makeIgnoreMatcher(layers);
     if (includeIgnored) return { layers, ignores, excluded_parent: false, budget };
-    const parts = input ? relativePath(input).split('/') : [];
+    const parts = input ? relativePath(input, false, { targetKind: 'directory' }).split('/') : [];
     for (let level = 0; level <= parts.length; level++) {
       const prefix = parts.slice(0, level).join('/');
       if (
@@ -1441,8 +1537,9 @@ export class Files {
   }
 
   async list(input: string, offset: number, limit: number, options: ListOptions = {}) {
-    const scope = input ? relativePath(input, true) : '';
-    const directory = await this.resolve(scope, false, true);
+    const dirOptions: RelativePathOptions = { targetKind: 'directory' };
+    const scope = input ? relativePath(input, true, dirOptions) : '';
+    const directory = await this.resolve(scope, false, true, { pathOptions: dirOptions });
     if (!(await fs.stat(directory)).isDirectory())
       fail('PATH_UNSUPPORTED', 'Listing requires a directory.');
     const includeIgnored = options.include_ignored === true;
@@ -1486,8 +1583,8 @@ export class Files {
           const isDir = entry.isDirectory();
           const isFile = entry.isFile();
           if (!isDir && !isFile) continue;
-          if (isSensitiveSegment(entry.name, !isDir)) continue;
           const rel = relDir ? relDir + '/' + entry.name : entry.name;
+          if (isSensitiveWorkspacePath(rel, isDir)) continue;
           if (!includeIgnored && isIgnored(rel, isDir)) continue;
           visited++;
           if (matcher.match(rel)) {
@@ -1520,8 +1617,8 @@ export class Files {
       const isDir = entry.isDirectory();
       const isFile = entry.isFile();
       if (!isDir && !isFile) continue;
-      if (isSensitiveSegment(entry.name, !isDir)) continue;
       const relative = scope ? scope + '/' + entry.name : entry.name;
+      if (isSensitiveWorkspacePath(relative, isDir)) continue;
       if (!includeIgnored && rules.ignores(relative, isDir)) continue;
       candidates.push({ entry, relative, isDir });
     }
@@ -1703,17 +1800,25 @@ export class Files {
       before?: string[];
       after?: string[];
     };
+    type InspectResult = { stat: Stats; tooLarge: boolean } | undefined;
+    type ScanResult =
+      | { kind: 'matches'; entries: MatchEntry[] }
+      | { kind: 'skipped_large'; displayPath: string }
+      | { kind: 'deferred' };
     const matches: MatchEntry[] = [];
+    const skippedLargePaths: string[] = [];
+    let skippedLargeCount = 0;
     let scanned = 0;
     let totalBytes = 0;
     let truncated = false;
     let resumeAt: { rel: string; line: number } | undefined;
 
-    const inspect = async (abs: string) => {
+    const inspect = async (abs: string): Promise<InspectResult> => {
       const stat = await fs.lstat(abs).catch(() => undefined);
-      if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE) return;
-      if (!isExternal && stat.nlink !== 1) return;
-      return stat;
+      if (!stat?.isFile() || stat.isSymbolicLink()) return undefined;
+      if (!isExternal && stat.nlink !== 1) return undefined;
+      if (stat.size > MAX_SEARCH_LARGE_FILE) return { stat, tooLarge: true };
+      return { stat, tooLarge: false };
     };
 
     // Reserve in traversal order before opening a file. Release only the unread
@@ -1722,27 +1827,34 @@ export class Files {
       absPath: string,
       displayPath: string,
       minLine: number,
-      stat: Stats | undefined,
-    ): Promise<MatchEntry[] | null> => {
-      if (!stat) return [];
+      inspected: InspectResult,
+    ): Promise<ScanResult> => {
+      if (!inspected) return { kind: 'matches', entries: [] };
+      if (inspected.tooLarge) return { kind: 'skipped_large', displayPath };
+      const stat = inspected.stat;
       let reserved = stat.size;
       totalBytes += reserved;
       let count = 0;
-      let content: string;
       try {
         const handle = await fs.open(absPath, 'r');
         try {
           const opened = await handle.stat();
-          if (!opened.isFile() || opened.size > MAX_FILE || (!isExternal && opened.nlink !== 1))
-            return [];
+          if (!opened.isFile() || (!isExternal && opened.nlink !== 1))
+            return { kind: 'matches', entries: [] };
+          if (opened.size > MAX_SEARCH_LARGE_FILE) {
+            return { kind: 'skipped_large', displayPath };
+          }
           if (identity(opened) !== identity(stat)) {
             const current = await inspect(absPath);
-            if (!current || identity(current) !== identity(opened)) return [];
+            if (!current) return { kind: 'matches', entries: [] };
+            if (current.tooLarge) return { kind: 'skipped_large', displayPath };
+            if (identity(current.stat) !== identity(opened))
+              return { kind: 'matches', entries: [] };
           }
           // A log can grow or rotate between discovery and open. Resize its
           // reservation, or defer the entire candidate to the next page.
           const growth = opened.size - reserved;
-          if (totalBytes + growth > MAX_SEARCH_BYTES) return null;
+          if (totalBytes + growth > MAX_SEARCH_BYTES) return { kind: 'deferred' };
           totalBytes += growth;
           reserved = opened.size;
           const fill = async (buffer: Buffer) => {
@@ -1754,50 +1866,175 @@ export class Files {
             return true;
           };
           const head = Buffer.allocUnsafe(Math.min(reserved, 8192));
-          if (!(await fill(head))) return [];
-          if (head.includes(0) && !utf16Bom(head)) return [];
-          let bytes = head;
-          if (count !== reserved) {
-            bytes = Buffer.allocUnsafe(reserved);
-            head.copy(bytes);
-            if (!(await fill(bytes))) return [];
+          if (!(await fill(head))) return { kind: 'matches', entries: [] };
+          const bomEncoding = utf16Bom(head);
+          if (head.includes(0) && !bomEncoding) return { kind: 'matches', entries: [] };
+
+          if (reserved <= MAX_FILE) {
+            let bytes = head;
+            if (count !== reserved) {
+              bytes = Buffer.allocUnsafe(reserved);
+              head.copy(bytes);
+              if (!(await fill(bytes))) return { kind: 'matches', entries: [] };
+            }
+            const content = decodeTextBytes(bytes).content;
+            scanned++;
+            const fileMatches: MatchEntry[] = [];
+            const lines = content.split(/\r?\n/);
+            for (let i = minLine; i < lines.length; i++) {
+              const value = lines[i];
+              if (!matchLine(value)) continue;
+              const entry: MatchEntry = {
+                path: displayPath,
+                line: i + 1,
+                text: value.slice(0, 500),
+              };
+              if (contextLines > 0) {
+                const beforeStart = Math.max(0, i - contextLines);
+                const afterEnd = Math.min(lines.length, i + 1 + contextLines);
+                entry.before = lines.slice(beforeStart, i).map((l) => l.slice(0, 500));
+                entry.after = lines.slice(i + 1, afterEnd).map((l) => l.slice(0, 500));
+              }
+              fileMatches.push(entry);
+              // A single extra entry distinguishes a complete file from a partial one.
+              if (fileMatches.length > limit) break;
+            }
+            return { kind: 'matches', entries: fileMatches };
           }
-          content = decodeTextBytes(bytes).content;
+
+          // Stream-scan large files (2 MiB < size <= MAX_SEARCH_LARGE_FILE) in bounded 64 KiB chunks.
+          let streamDecoder: TextDecoder;
+          let firstChunkText: string;
+          let usingUtf8 = false;
+          if (bomEncoding) {
+            streamDecoder = new TextDecoder(bomEncoding, { fatal: true });
+            firstChunkText = streamDecoder.decode(head.subarray(2), { stream: true });
+          } else {
+            try {
+              streamDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+              firstChunkText = streamDecoder.decode(head, { stream: true });
+              usingUtf8 = true;
+            } catch {
+              streamDecoder = new TextDecoder('gb18030', { fatal: true });
+              firstChunkText = streamDecoder.decode(head, { stream: true });
+            }
+          }
+
+          const fileMatches: MatchEntry[] = [];
+          const prevLines: string[] = [];
+          const pendingAfter: Array<{ entry: MatchEntry; remaining: number }> = [];
+          let pending = '';
+          let lineIndex = 0;
+          let stopEarly = false;
+
+          const emitLine = (rawLine: string) => {
+            const value = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+            const clipped = value.slice(0, 500);
+            for (let i = pendingAfter.length - 1; i >= 0; i--) {
+              pendingAfter[i].entry.after!.push(clipped);
+              if (--pendingAfter[i].remaining === 0) pendingAfter.splice(i, 1);
+            }
+            if (lineIndex >= minLine && fileMatches.length <= limit && matchLine(value)) {
+              const isSentinel = fileMatches.length === limit;
+              const entry: MatchEntry = {
+                path: displayPath,
+                line: lineIndex + 1,
+                text: clipped,
+              };
+              if (contextLines > 0 && !isSentinel) {
+                entry.before = prevLines.slice();
+                entry.after = [];
+                pendingAfter.push({ entry, remaining: contextLines });
+              }
+              fileMatches.push(entry);
+            }
+            if (contextLines > 0) {
+              prevLines.push(clipped);
+              if (prevLines.length > contextLines) prevLines.shift();
+            }
+            lineIndex++;
+            if (fileMatches.length > limit && pendingAfter.length === 0) {
+              stopEarly = true;
+            }
+          };
+
+          const feedText = (chunkText: string, isFinal: boolean) => {
+            // Only the new text can contain a line break; do not rescan a long unfinished line.
+            let from = pending.length;
+            pending += chunkText;
+            let start = 0;
+            while (!stopEarly) {
+              const nl = pending.indexOf('\n', from);
+              if (nl < 0) break;
+              emitLine(pending.slice(start, nl));
+              start = from = nl + 1;
+            }
+            if (start > 0) pending = pending.slice(start);
+            if (isFinal && !stopEarly && pending.length > 0) {
+              emitLine(pending);
+              pending = '';
+            }
+          };
+
+          feedText(firstChunkText, false);
+          const chunkBuf = Buffer.allocUnsafe(65536);
+          while (count < reserved && !stopEarly) {
+            const toRead = Math.min(chunkBuf.length, reserved - count);
+            const { bytesRead } = await handle.read(chunkBuf, 0, toRead, null);
+            if (!bytesRead) break;
+            count += bytesRead;
+            const slice = chunkBuf.subarray(0, bytesRead);
+            if (!bomEncoding && slice.includes(0)) return { kind: 'matches', entries: [] };
+            let chunkText: string;
+            try {
+              chunkText = streamDecoder.decode(slice, { stream: true });
+            } catch {
+              if (!usingUtf8) return { kind: 'matches', entries: [] };
+              usingUtf8 = false;
+              streamDecoder = new TextDecoder('gb18030', { fatal: true });
+              chunkText = streamDecoder.decode(slice, { stream: true });
+            }
+            feedText(chunkText, false);
+          }
+          if (!stopEarly) {
+            feedText(streamDecoder.decode(), true);
+          }
+          scanned++;
+          return { kind: 'matches', entries: fileMatches };
         } finally {
           await handle.close();
         }
       } catch {
-        return [];
+        return { kind: 'matches', entries: [] };
       } finally {
         totalBytes -= reserved - count;
       }
-      scanned++;
-      const fileMatches: MatchEntry[] = [];
-      const lines = content.split(/\r?\n/);
-      for (let i = minLine; i < lines.length; i++) {
-        const value = lines[i];
-        if (!matchLine(value)) continue;
-        const entry: MatchEntry = {
-          path: displayPath,
-          line: i + 1,
-          text: value.slice(0, 500),
-        };
-        if (contextLines > 0) {
-          const beforeStart = Math.max(0, i - contextLines);
-          const afterEnd = Math.min(lines.length, i + 1 + contextLines);
-          entry.before = lines.slice(beforeStart, i).map((l) => l.slice(0, 500));
-          entry.after = lines.slice(i + 1, afterEnd).map((l) => l.slice(0, 500));
-        }
-        fileMatches.push(entry);
-        // A single extra entry distinguishes a complete file from a partial one.
-        if (fileMatches.length > limit) break;
-      }
-      return fileMatches;
     };
 
     if (isSingleFile) {
-      const singleMatches =
-        (await scanFileAbs(baseAbs, baseDisplay, cursorLine, await inspect(baseAbs))) ?? [];
+      const singleResult = await scanFileAbs(baseAbs, baseDisplay, cursorLine, await inspect(baseAbs));
+      if (singleResult.kind === 'skipped_large') {
+        return {
+          matches: [],
+          files_scanned: 0,
+          truncated: false,
+          next_cursor: null,
+          skipped_large_files_count: 1,
+          skipped_large_files: [singleResult.displayPath],
+          skipped_large_files_hint: SKIPPED_LARGE_FILES_HINT,
+          ...(isExternal ? { external: true } : {}),
+        };
+      }
+      if (singleResult.kind === 'deferred') {
+        return {
+          matches: [],
+          files_scanned: scanned,
+          truncated: true,
+          next_cursor: null,
+          ...(isExternal ? { external: true } : {}),
+        };
+      }
+      const singleMatches = singleResult.entries;
       const limitedSingle = singleMatches.slice(0, limit);
       const singleTruncated = singleMatches.length > limit;
       const lastSingle = limitedSingle.at(-1);
@@ -1823,17 +2060,25 @@ export class Files {
         display: string;
         rel: string;
         minLine: number;
-        stat: Promise<Stats | undefined>;
+        inspected: Promise<InspectResult>;
       }> = [];
-      const scans: Array<{ rel: string; entries: Promise<MatchEntry[] | null> }> = [];
+      const scans: Array<{ rel: string; entries: Promise<ScanResult> }> = [];
       const consume = async () => {
         const { rel, entries } = scans.shift()!;
         const result = await entries;
-        if (result === null) {
+        if (result.kind === 'deferred') {
           stopped = truncated = true;
           return;
         }
-        for (const entry of result) {
+        if (result.kind === 'skipped_large') {
+          skippedLargeCount++;
+          if (skippedLargePaths.length < MAX_SKIPPED_LARGE_FILES_PATHS) {
+            skippedLargePaths.push(result.displayPath);
+          }
+          resumeAt = { rel, line: Number.MAX_SAFE_INTEGER };
+          return;
+        }
+        for (const entry of result.entries) {
           if (matches.length >= limit) {
             stopped = truncated = true;
             return;
@@ -1845,8 +2090,26 @@ export class Files {
       };
       const schedule = async () => {
         const target = checks.shift()!;
-        const stat = await target.stat;
-        const size = stat?.size ?? 0;
+        const inspected = await target.inspected;
+        if (!inspected || inspected.tooLarge) {
+          while (scans.length >= SEARCH_CONCURRENCY) {
+            await consume();
+            if (stopped || matches.length >= limit) {
+              stopped = truncated = true;
+              return;
+            }
+          }
+          scans.push({
+            rel: target.rel,
+            entries: Promise.resolve(
+              inspected?.tooLarge
+                ? { kind: 'skipped_large' as const, displayPath: target.display }
+                : { kind: 'matches' as const, entries: [] },
+            ),
+          });
+          return;
+        }
+        const size = inspected.stat.size;
         while (
           scans.length &&
           (scans.length >= SEARCH_CONCURRENCY || totalBytes + size > MAX_SEARCH_BYTES)
@@ -1863,7 +2126,7 @@ export class Files {
         }
         scans.push({
           rel: target.rel,
-          entries: scanFileAbs(target.abs, target.display, target.minLine, stat),
+          entries: scanFileAbs(target.abs, target.display, target.minLine, inspected),
         });
       };
       const walk = async (dirAbs: string, relDir: string, layers: IgnoreLayer[], depth: number) => {
@@ -1904,12 +2167,12 @@ export class Files {
           const isFile = entry.isFile();
           if (!isDir && !isFile) continue;
           const full = path.join(dirAbs, entry.name);
+          const rel = relDir ? relDir + '/' + entry.name : entry.name;
           if (isExternal) {
             if (isSensitiveExternalPath(full, options.protectedDirs)) continue;
           } else {
-            if (isSensitiveSegment(entry.name, !isDir)) continue;
+            if (isSensitiveWorkspacePath(rel, isDir)) continue;
           }
-          const rel = relDir ? relDir + '/' + entry.name : entry.name;
           if (!isExternal && !includeIgnored && isIgnored(rel, isDir)) continue;
           if (isDir) {
             if (cursorRel !== null && dirBeforeCursor(rel, cursorParts)) continue;
@@ -1924,7 +2187,13 @@ export class Files {
               if (cmp === 0) minLine = cursorLine;
             }
             enqueued++;
-            checks.push({ abs: full, display: isExternal ? full : rel, rel, minLine, stat: inspect(full) });
+            checks.push({
+              abs: full,
+              display: isExternal ? full : rel,
+              rel,
+              minLine,
+              inspected: inspect(full),
+            });
             if (checks.length >= SEARCH_CONCURRENCY) await schedule();
           }
         }
@@ -1934,7 +2203,10 @@ export class Files {
         while (!stopped && checks.length) await schedule();
         while (!stopped && scans.length) await consume();
       } finally {
-        await Promise.all([...checks.map((item) => item.stat), ...scans.map((item) => item.entries)]);
+        await Promise.all([
+          ...checks.map((item) => item.inspected),
+          ...scans.map((item) => item.entries),
+        ]);
       }
     }
 
@@ -1943,13 +2215,24 @@ export class Files {
       files_scanned: scanned,
       truncated,
       next_cursor: truncated && resumeAt ? encodeCursor(resumeAt.rel, resumeAt.line) : null,
+      ...(skippedLargeCount > 0
+        ? {
+            skipped_large_files_count: skippedLargeCount,
+            skipped_large_files: skippedLargePaths,
+            ...(skippedLargeCount > skippedLargePaths.length
+              ? { skipped_large_files_truncated: true }
+              : {}),
+            skipped_large_files_hint: SKIPPED_LARGE_FILES_HINT,
+          }
+        : {}),
       ...(isExternal ? { external: true } : {}),
     };
   }
 
   async search(query: string, limit: number, options: SearchOptions = {}) {
-    const scope = options.path ? relativePath(options.path, true) : '';
-    const baseAbs = await this.resolve(scope, false, true);
+    const pathOptions: RelativePathOptions = { targetKind: 'either' };
+    const scope = options.path ? relativePath(options.path, true, pathOptions) : '';
+    const baseAbs = await this.resolve(scope, false, true, { pathOptions });
     const stat = await fs.stat(baseAbs);
     if (!stat.isFile() && !stat.isDirectory())
       fail('PATH_UNSUPPORTED', 'Search path must be a file or directory.');
@@ -1973,6 +2256,7 @@ export class Files {
     changes: Array<FileChange | FileOverwrite | FileDelete>,
     preloadedBefore?: ReadonlyMap<string, Buffer>,
     options: MutationAccessOptions = {},
+    preEncodedAfter?: ReadonlyMap<string, { bytes: Buffer; diffText: string }>,
   ): Promise<PreparedChange[]> {
     const paths = new Set<string>();
     let total = 0;
@@ -1980,6 +2264,7 @@ export class Files {
       target: { external: boolean; path: string };
       change: FileChange | FileOverwrite | FileDelete;
       after: Buffer | null;
+      afterDiffText: string | null;
     }> = [];
     for (const change of changes) {
       const target = this.classifyMutationPath(change.path, options);
@@ -1989,7 +2274,7 @@ export class Files {
 
       if ('delete' in change) {
         if (change.delete !== true) fail('INVALID_REQUEST', 'File deletion requires delete: true.');
-        validated.push({ target, change, after: null });
+        validated.push({ target, change, after: null, afterDiffText: null });
         continue;
       }
 
@@ -2014,12 +2299,14 @@ export class Files {
         }
       }
 
-      const after = Buffer.from(change.content, 'utf8');
+      const preEncoded = preEncodedAfter?.get(target.path);
+      const after = preEncoded ? preEncoded.bytes : Buffer.from(change.content, 'utf8');
+      const afterDiffText = preEncoded ? preEncoded.diffText : change.content;
       total += after.length;
       if (after.length > MAX_FILE || total > 4 * 1024 * 1024)
         fail('OUTPUT_LIMIT', 'Change set exceeds the byte limit.');
-      text(after);
-      validated.push({ target, change, after });
+      if (!preEncoded) text(after);
+      validated.push({ target, change, after, afterDiffText });
     }
 
     // Preflight reads run in bounded parallel while preserving deterministic input-order errors.
@@ -2028,7 +2315,7 @@ export class Files {
       8,
       async (item): Promise<{ ok: true; value: PreparedChange } | { ok: false; error: unknown }> => {
         try {
-          const { target, change, after } = item;
+          const { target, change, after, afterDiffText } = item;
           if ('delete' in change) {
             const canonicalPath = target.external
               ? await this.resolveExternalForMutation(target.path, false, options)
@@ -2122,7 +2409,20 @@ export class Files {
               'File changed since the supplied version (nothing was written). Re-read with files_read, merge changes and retry with the latest expected_hash and a new idempotency_key for changes_apply.',
             );
           }
-          if (before !== null) text(before);
+          // Whole-file replacement / overwrite validates byte hash (`expected_hash`) without
+          // requiring the previous content to be UTF-8, and stores raw `before` bytes for
+          // exact byte-for-byte undo via `changes_restore`.
+          let diff = '';
+          try {
+            diff = loadDiff().createTwoFilesPatch(
+              canonicalPath,
+              canonicalPath,
+              before === null ? '' : decodeTextBytes(before).content,
+              afterDiffText!,
+            );
+          } catch {
+            diff = '';
+          }
           return {
             ok: true,
             value: {
@@ -2130,12 +2430,7 @@ export class Files {
               before,
               after: after!,
               expected,
-              diff: loadDiff().createTwoFilesPatch(
-                canonicalPath,
-                canonicalPath,
-                before === null ? '' : text(before),
-                text(after!),
-              ),
+              diff,
               ...(target.external ? { external: true as const } : {}),
             },
           };
@@ -2223,6 +2518,7 @@ export class Files {
 
     const complete: Array<FileChange | FileOverwrite | FileDelete> = [];
     const preloadedBefore = new Map<string, Buffer>();
+    const preEncodedAfter = new Map<string, { bytes: Buffer; diffText: string }>();
     let requestBytes = 0;
     let resultBytes = 0;
     for (const { target, change } of normalized) {
@@ -2251,7 +2547,15 @@ export class Files {
       if (hash(bytes) !== change.expected_hash)
         fail('VERSION_CONFLICT', 'File changed since the supplied replacement version.');
       preloadedBefore.set(target.path, bytes);
-      let content = text(bytes);
+      const decoded = decodeTextBytes(bytes);
+      if (decoded.encoding === 'gb18030') {
+        fail(
+          'PATH_UNSUPPORTED',
+          `Partial replacements are not supported for GB18030/GBK file ${target.path} because this runtime has no built-in GB18030 encoder and will not silently convert the file to UTF-8 (nothing was written). ` +
+            'Use changes_apply with whole-file content + expected_hash (or overwrite: true for a single workspace file) to rewrite as UTF-8, or convert/edit with commands_exec.',
+        );
+      }
+      let content = decoded.content;
       for (const replacement of change.replacements) {
         if (
           typeof replacement.old_text !== 'string' ||
@@ -2274,26 +2578,39 @@ export class Files {
           replacement.replace_all === true,
           target.path,
         );
-        if (Buffer.byteLength(content, 'utf8') > MAX_FILE)
+        if (content.includes('\0'))
+          fail('PATH_UNSUPPORTED', 'Binary files are not supported by the text tools.');
+        const encodedStepBytes =
+          decoded.encoding === 'utf-8'
+            ? Buffer.byteLength(content, 'utf8')
+            : content.length * 2 + (decoded.bom ? 2 : 0);
+        if (encodedStepBytes > MAX_FILE)
           fail('OUTPUT_LIMIT', 'Replacement file exceeds the byte limit.');
       }
-      resultBytes += Buffer.byteLength(content, 'utf8');
+      const encoded = encodeTextBytes(content, decoded.encoding, decoded.bom);
+      if (encoded.length > MAX_FILE)
+        fail('OUTPUT_LIMIT', 'Replacement file exceeds the byte limit.');
+      resultBytes += encoded.length;
       if (resultBytes > 4 * 1024 * 1024)
         fail('OUTPUT_LIMIT', 'Replacement change set exceeds the byte limit.');
+      if (decoded.encoding !== 'utf-8') {
+        preEncodedAfter.set(target.path, { bytes: encoded, diffText: content });
+      }
       complete.push({ path: target.path, expected_hash: change.expected_hash, content });
     }
-    return this.prepare(complete, preloadedBefore, options);
+    return this.prepare(complete, preloadedBefore, options, preEncodedAfter);
   }
 
   /** Create only missing ordinary parents, after the caller has authorized the mutation.
    * Preview/prepare never calls this method. Successful directories remain on restore;
    * failure cleanup removes only our still-identical empty directories. */
   private async createParents(input: string, created: Array<{ path: string; identity: string }>) {
+    const dirPathOptions: RelativePathOptions = { targetKind: 'directory' };
     const parts = relativePath(input, false, this.mutationPathOptions()).split('/').slice(0, -1);
     for (let index = 0; index < parts.length; index++) {
       const relative = parts.slice(0, index + 1).join('/');
       const parent = parts.slice(0, index).join('/');
-      await this.resolve(parent, false, true);
+      await this.resolve(parent, false, true, { pathOptions: dirPathOptions });
       const directory = path.join(this.root, ...parts.slice(0, index + 1));
       let fresh = false;
       try {
@@ -2302,7 +2619,7 @@ export class Files {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
-      const checked = await this.resolve(relative);
+      const checked = await this.resolve(relative, false, false, { pathOptions: dirPathOptions });
       const stat = await fs.lstat(checked);
       if (!stat.isDirectory()) fail('PATH_UNSUPPORTED', 'Parent is not a directory: ' + relative);
       if (fresh) created.push({ path: relative, identity: identity(stat) });
@@ -2370,7 +2687,11 @@ export class Files {
     } catch (error) {
       for (const directory of created.reverse()) {
         try {
-          const filename = target.external ? directory.path : await this.resolve(directory.path);
+          const filename = target.external
+            ? directory.path
+            : await this.resolve(directory.path, false, false, {
+                pathOptions: { targetKind: 'directory' },
+              });
           const stat = await fs.lstat(filename);
           if (!stat.isSymbolicLink() && stat.isDirectory() && identity(stat) === directory.identity)
             await fs.rmdir(filename);
@@ -2568,7 +2889,9 @@ export class Files {
     } catch (error) {
       for (const directory of created.reverse()) {
         try {
-          const filename = await this.resolve(directory.path);
+          const filename = await this.resolve(directory.path, false, false, {
+            pathOptions: { targetKind: 'directory' },
+          });
           const stat = await fs.lstat(filename);
           if (!stat.isSymbolicLink() && stat.isDirectory() && identity(stat) === directory.identity)
             await fs.rmdir(filename);
@@ -2590,6 +2913,7 @@ export class Files {
     for (const directory of directories)
       for (const name of ['AGENTS.md', 'CLAUDE.md']) {
         const filename = directory ? directory + '/' + name : name;
+        if (isSensitiveWorkspacePath(filename, false)) continue;
         try {
           const file = await this.read(filename);
           size += file.bytes;

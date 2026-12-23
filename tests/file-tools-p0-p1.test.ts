@@ -486,3 +486,321 @@ test('overwrite:true is a separate strict apply-only shape in Zod, MCP and Codex
     }
   }
 });
+
+test('files_search stream-searches >2 MiB text files with cursor pagination and reports >16 MiB skipped files with actionable hint', async (t) => {
+  const f = await setup(t, 'auto');
+  const filler = 'x'.repeat(200) + '\r\n';
+  // ~2.4 MiB UTF-8 file (> 2 MiB MAX_FILE, <= 16 MiB MAX_SEARCH_LARGE_FILE)
+  const chunkA = filler.repeat(4000);
+  const bigText =
+    'before-1\r\nNEEDLE_BIG_1\r\nafter-1\r\n' +
+    chunkA +
+    'before-2\r\nNEEDLE_BIG_2\r\nafter-2\r\n' +
+    chunkA +
+    'before-3\r\nNEEDLE_BIG_3\r\nafter-3\r\n' +
+    chunkA;
+  assert.ok(Buffer.byteLength(bigText, 'utf8') > 2 * 1024 * 1024);
+  await fs.writeFile(path.join(f.root, '02-streamed.log'), bigText);
+
+  // >2 MiB UTF-16LE file with BOM
+  const u16Body = 'a'.repeat(1_100_000) + '\nNEEDLE_U16_BIG\n';
+  const u16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(u16Body, 'utf16le')]);
+  assert.ok(u16Buf.length > 2 * 1024 * 1024);
+  await fs.writeFile(path.join(f.root, '03-streamed-u16.txt'), u16Buf);
+
+  // >2 MiB binary file (NUL bytes) must still yield zero matches
+  const binPath = path.join(f.root, '04-big-binary.dat-noext');
+  const binHead = Buffer.concat([Buffer.from('NEEDLE_BIN'), Buffer.from([0x00]), Buffer.alloc(100)]);
+  await fs.writeFile(binPath, binHead);
+  await fs.truncate(binPath, 3 * 1024 * 1024);
+
+  // Regular small file and sensitive file
+  await fs.writeFile(path.join(f.root, '01-small.ts'), 'export const s = "NEEDLE_SMALL";\n');
+  await fs.writeFile(path.join(f.root, '.env'), 'SECRET=NEEDLE_ENV\n');
+
+  // 1. Directory search finds matches in >2 MiB UTF-8, >2 MiB UTF-16LE, and small file (never binary or .env)
+  const dirRes = await f.call('files_search', { query: 'NEEDLE_', context_lines: 1, limit: 20 });
+  assert.equal(dirRes.truncated, false);
+  assert.equal(dirRes.next_cursor, null);
+  assert.deepEqual(
+    dirRes.matches.map((m: any) => ({ path: m.path, text: m.text })),
+    [
+      { path: '01-small.ts', text: 'export const s = "NEEDLE_SMALL";' },
+      { path: '02-streamed.log', text: 'NEEDLE_BIG_1' },
+      { path: '02-streamed.log', text: 'NEEDLE_BIG_2' },
+      { path: '02-streamed.log', text: 'NEEDLE_BIG_3' },
+      { path: '03-streamed-u16.txt', text: 'NEEDLE_U16_BIG' },
+    ],
+  );
+  const firstBig = dirRes.matches.find((m: any) => m.text === 'NEEDLE_BIG_1');
+  assert.deepEqual(firstBig.before, ['before-1']);
+  assert.deepEqual(firstBig.after, ['after-1']);
+
+  // 2. Cursor pagination across >2 MiB file matches produces exact union with zero gaps or duplicates
+  const paged: Array<{ path: string; line: number; text: string }> = [];
+  let cursor: string | undefined;
+  let guard = 0;
+  do {
+    assert.ok(++guard <= 10, 'large-file cursor pagination did not terminate');
+    const page = await f.call('files_search', {
+      path: '02-streamed.log',
+      query: 'NEEDLE_BIG_',
+      context_lines: 1,
+      limit: 1,
+      ...(cursor ? { cursor } : {}),
+    });
+    paged.push(...page.matches.map((m: any) => ({ path: m.path, line: m.line, text: m.text })));
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  assert.deepEqual(
+    paged.map((m) => m.text),
+    ['NEEDLE_BIG_1', 'NEEDLE_BIG_2', 'NEEDLE_BIG_3'],
+  );
+
+  // 3. Files exceeding 16 MiB are reported transparently (count, capped paths, hint) while normal files remain searchable
+  const hugeDir = path.join(f.root, 'huge-set');
+  await fs.mkdir(hugeDir);
+  await fs.writeFile(path.join(hugeDir, 'ok.ts'), 'HUGE_DIR_MATCH\n');
+  await fs.writeFile(path.join(hugeDir, '.env'), 'SECRET=1\n');
+  await fs.truncate(path.join(hugeDir, '.env'), 17 * 1024 * 1024);
+  for (let i = 0; i < 22; i++) {
+    const p = path.join(hugeDir, `huge-${String(i).padStart(2, '0')}.log`);
+    await fs.writeFile(p, 'header\n');
+    await fs.truncate(p, 17 * 1024 * 1024);
+  }
+  const hugeDirRes = await f.call('files_search', { path: 'huge-set', query: 'HUGE_DIR_MATCH' });
+  assert.equal(hugeDirRes.matches.length, 1);
+  assert.equal(hugeDirRes.matches[0].path, 'huge-set/ok.ts');
+  assert.equal(hugeDirRes.skipped_large_files_count, 22);
+  assert.equal(hugeDirRes.skipped_large_files.length, 20);
+  assert.equal(hugeDirRes.skipped_large_files_truncated, true);
+  assert.match(hugeDirRes.skipped_large_files_hint, /files_read/i);
+  assert.ok(!hugeDirRes.skipped_large_files.some((p: string) => p.includes('.env')));
+
+  // Single-file search on >16 MiB file reports skipped metadata cleanly
+  const hugeSingle = await f.call('files_search', {
+    path: 'huge-set/huge-00.log',
+    query: 'header',
+  });
+  assert.equal(hugeSingle.matches.length, 0);
+  assert.equal(hugeSingle.files_scanned, 0);
+  assert.equal(hugeSingle.skipped_large_files_count, 1);
+  assert.deepEqual(hugeSingle.skipped_large_files, ['huge-set/huge-00.log']);
+  assert.match(hugeSingle.skipped_large_files_hint, /files_read/i);
+
+  // 4. A slow scan is bounded by bytes, never by wall-clock time: it must finish, not dead-end without a cursor
+  const baseNow = Date.now();
+  let tick = 0;
+  const clockMock = t.mock.method(Date, 'now', () => baseNow + tick++ * 20_000);
+  try {
+    const slow = await f.host.files.search('NEEDLE_BIG_', 200, {});
+    assert.ok(slow.matches.length > 0);
+    assert.equal(slow.truncated, false);
+    assert.equal('timed_out' in slow, false);
+  } finally {
+    clockMock.mock.restore();
+  }
+});
+
+test('non-UTF-8 files (GB18030, UTF-16LE, UTF-16BE) support whole-file overwrite/delete with byte-exact restore, UTF-16 replacements preserve encoding/BOM/CRLF, and GBK replacements fail with actionable guidance', async (t) => {
+  const f = await setup(t, 'auto');
+
+  // --- A. GBK / GB18030 ---
+  // "你好世界\r\n第二行\r\n" in GB18030
+  const gbOriginal = Buffer.from([
+    0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7, 0x0d, 0x0a,
+    0xb5, 0xda, 0xb6, 0xfe, 0xd0, 0xd0, 0x0d, 0x0a,
+  ]);
+  const gbPath = path.join(f.root, 'legacy-gbk.txt');
+  await fs.writeFile(gbPath, gbOriginal);
+  const gbHash = hash(gbOriginal);
+
+  // 1. GBK partial replacement must NOT silently convert to UTF-8 and must give clear guidance
+  const gbReplace = await f.call('changes_apply', {
+    idempotency_key: 'gbk-partial-denied',
+    files: [
+      {
+        path: 'legacy-gbk.txt',
+        expected_hash: gbHash,
+        replacements: [{ old_text: '你好世界', new_text: '再见世界' }],
+      },
+    ],
+  });
+  assert.equal(gbReplace.status, 'failed');
+  assert.equal(gbReplace.result.error.code, 'PATH_UNSUPPORTED');
+  assert.match(gbReplace.result.error.message, /GB18030|GBK/i);
+  assert.match(gbReplace.result.error.message, /overwrite: true/i);
+  assert.match(gbReplace.result.error.message, /commands_exec/i);
+  assert.equal(Buffer.compare(await fs.readFile(gbPath), gbOriginal), 0);
+
+  // 2. Wrong expected_hash on GBK whole-file write still fails with VERSION_CONFLICT
+  const gbBadHash = await f.call('changes_apply', {
+    idempotency_key: 'gbk-bad-hash',
+    files: [
+      {
+        path: 'legacy-gbk.txt',
+        expected_hash: hash(Buffer.from('wrong')),
+        content: 'new utf8\n',
+      },
+    ],
+  });
+  assert.equal(gbBadHash.status, 'failed');
+  assert.equal(gbBadHash.result.error.code, 'VERSION_CONFLICT');
+  assert.equal(Buffer.compare(await fs.readFile(gbPath), gbOriginal), 0);
+
+  // 3. GBK overwrite:true succeeds, produces readable diff, and changes_restore restores exact GBK bytes
+  const gbOverwrite = await f.call('changes_apply', {
+    idempotency_key: 'gbk-overwrite-ok',
+    files: [{ path: 'legacy-gbk.txt', overwrite: true, content: 'UTF-8 replacement\n' }],
+  });
+  assert.equal(gbOverwrite.status, 'succeeded');
+  assert.equal(await fs.readFile(gbPath, 'utf8'), 'UTF-8 replacement\n');
+  assert.match(gbOverwrite.result.files[0].diff, /你好世界/);
+
+  const gbRestored = await f.call('changes_restore', {
+    operation_id: gbOverwrite.id,
+    idempotency_key: 'gbk-restore-1',
+  });
+  assert.equal(gbRestored.status, 'succeeded');
+  assert.equal(Buffer.compare(await fs.readFile(gbPath), gbOriginal), 0);
+
+  // 4. GBK whole-file content + expected_hash and delete:true + restore preserve exact bytes
+  const gbCasWrite = await f.call('changes_apply', {
+    idempotency_key: 'gbk-cas-write',
+    files: [{ path: 'legacy-gbk.txt', expected_hash: gbHash, content: 'converted\n' }],
+  });
+  assert.equal(gbCasWrite.status, 'succeeded');
+  const gbRestored2 = await f.call('changes_restore', {
+    operation_id: gbCasWrite.id,
+    idempotency_key: 'gbk-restore-2',
+  });
+  assert.equal(gbRestored2.status, 'succeeded');
+  assert.equal(Buffer.compare(await fs.readFile(gbPath), gbOriginal), 0);
+
+  const gbDelete = await f.call('changes_apply', {
+    idempotency_key: 'gbk-delete',
+    files: [{ path: 'legacy-gbk.txt', expected_hash: gbHash, delete: true }],
+  });
+  assert.equal(gbDelete.status, 'succeeded');
+  await assert.rejects(fs.stat(gbPath), { code: 'ENOENT' });
+  const gbRestored3 = await f.call('changes_restore', {
+    operation_id: gbDelete.id,
+    idempotency_key: 'gbk-restore-3',
+  });
+  assert.equal(gbRestored3.status, 'succeeded');
+  assert.equal(Buffer.compare(await fs.readFile(gbPath), gbOriginal), 0);
+
+  // --- B. UTF-16LE & UTF-16BE (BOM + CRLF preservation + byte-exact undo) ---
+  const u16OriginalText = 'line1\r\n你好 UTF-16\r\nline3\r\n';
+  const u16leOriginal = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(u16OriginalText, 'utf16le'),
+  ]);
+  const u16beBody = Buffer.from(u16OriginalText, 'utf16le');
+  u16beBody.swap16();
+  const u16beOriginal = Buffer.concat([Buffer.from([0xfe, 0xff]), u16beBody]);
+
+  const lePath = path.join(f.root, 'doc-le.txt');
+  const bePath = path.join(f.root, 'doc-be.txt');
+  await fs.writeFile(lePath, u16leOriginal);
+  await fs.writeFile(bePath, u16beOriginal);
+
+  // Partial replacement on UTF-16LE with LF old_text/new_text preserves UTF-16LE BOM + CRLF
+  const leEdit = await f.call('changes_apply', {
+    idempotency_key: 'u16le-replace',
+    files: [
+      {
+        path: 'doc-le.txt',
+        expected_hash: hash(u16leOriginal),
+        replacements: [{ old_text: 'line1\n你好 UTF-16', new_text: 'line1\n已更新 UTF-16LE' }],
+      },
+    ],
+  });
+  assert.equal(leEdit.status, 'succeeded');
+  assert.match(leEdit.result.files[0].diff, /已更新 UTF-16LE/);
+  const leEditedBytes = await fs.readFile(lePath);
+  const leExpectedBytes = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from('line1\r\n已更新 UTF-16LE\r\nline3\r\n', 'utf16le'),
+  ]);
+  assert.equal(Buffer.compare(leEditedBytes, leExpectedBytes), 0);
+  const leReadAfter = (await f.call('files_read', { paths: ['doc-le.txt'] })).files[0];
+  assert.equal(leReadAfter.encoding, 'utf-16le');
+  assert.equal(leReadAfter.bom, true);
+  assert.equal(leReadAfter.line_endings, 'crlf');
+
+  // Restore reverts UTF-16LE byte-for-byte
+  const leRestore = await f.call('changes_restore', {
+    operation_id: leEdit.id,
+    idempotency_key: 'u16le-restore',
+  });
+  assert.equal(leRestore.status, 'succeeded');
+  assert.equal(Buffer.compare(await fs.readFile(lePath), u16leOriginal), 0);
+
+  // Partial replacement on UTF-16BE preserves UTF-16BE BOM + CRLF
+  const beEdit = await f.call('changes_apply', {
+    idempotency_key: 'u16be-replace',
+    files: [
+      {
+        path: 'doc-be.txt',
+        expected_hash: hash(u16beOriginal),
+        replacements: [{ old_text: '你好 UTF-16', new_text: '已更新 UTF-16BE' }],
+      },
+    ],
+  });
+  assert.equal(beEdit.status, 'succeeded');
+  const beEditedBytes = await fs.readFile(bePath);
+  const beExpectedBody = Buffer.from('line1\r\n已更新 UTF-16BE\r\nline3\r\n', 'utf16le');
+  beExpectedBody.swap16();
+  const beExpectedBytes = Buffer.concat([Buffer.from([0xfe, 0xff]), beExpectedBody]);
+  assert.equal(Buffer.compare(beEditedBytes, beExpectedBytes), 0);
+
+  // Restore reverts UTF-16BE byte-for-byte
+  const beRestore = await f.call('changes_restore', {
+    operation_id: beEdit.id,
+    idempotency_key: 'u16be-restore',
+  });
+  assert.equal(beRestore.status, 'succeeded');
+  assert.equal(Buffer.compare(await fs.readFile(bePath), u16beOriginal), 0);
+
+  // Overwrite:true on UTF-16LE & UTF-16BE succeeds and restores exact original bytes
+  for (const [label, rel, absPath, origBytes] of [
+    ['le', 'doc-le.txt', lePath, u16leOriginal],
+    ['be', 'doc-be.txt', bePath, u16beOriginal],
+  ] as const) {
+    const ow = await f.call('changes_apply', {
+      idempotency_key: `u16-${label}-overwrite`,
+      files: [{ path: rel, overwrite: true, content: `overwritten-${label}\n` }],
+    });
+    assert.equal(ow.status, 'succeeded');
+    assert.equal(await fs.readFile(absPath, 'utf8'), `overwritten-${label}\n`);
+    const rev = await f.call('changes_restore', {
+      operation_id: ow.id,
+      idempotency_key: `u16-${label}-overwrite-restore`,
+    });
+    assert.equal(rev.status, 'succeeded');
+    assert.equal(Buffer.compare(await fs.readFile(absPath), origBytes), 0);
+  }
+
+  // Real risks remain blocked: NUL injection in UTF-16 replacement & path traversal
+  const nulInject = await f.call('changes_apply', {
+    idempotency_key: 'u16le-nul-reject',
+    files: [
+      {
+        path: 'doc-le.txt',
+        expected_hash: hash(u16leOriginal),
+        replacements: [{ old_text: 'line1', new_text: 'bad\0text' }],
+      },
+    ],
+  });
+  assert.equal(nulInject.status, 'failed');
+  assert.equal(nulInject.result.error.code, 'PATH_UNSUPPORTED');
+  assert.equal(Buffer.compare(await fs.readFile(lePath), u16leOriginal), 0);
+
+  const traversal = await f.call('changes_apply', {
+    idempotency_key: 'non-utf8-traversal',
+    files: [{ path: '../outside.txt', overwrite: true, content: 'nope\n' }],
+  });
+  assert.equal(traversal.status, 'failed');
+  assert.equal(traversal.result.error.code, 'SCOPE_DENIED');
+});
