@@ -284,18 +284,6 @@ export function ProfileSessionDefaults({
   const savePermission = (option: NativePermissionOption | null) => {
     if (archived || permissionAction.busy) return;
     if ((option?.id ?? null) === storedPermission) return;
-    const full = option?.legacy_mode === 'full_access';
-    if (
-      full &&
-      !confirm(
-        agentT(
-          '新会话将默认以「{0}」启动，Agent 可以不经确认修改文件和运行命令。确定设为默认？',
-          'New conversations will start with "{0}", letting the Agent edit files and run commands without asking. Make this the default?',
-          { 0: permissionShortLabel(profile.provider, option) },
-        ),
-      )
-    )
-      return;
     setPendingPermission(option);
     void permissionAction
       .run(
@@ -303,7 +291,7 @@ export function ProfileSessionDefaults({
         () =>
           mutate(
             'agent_profiles.permission_default.set',
-            { agent_profile_id: profile.id, permission_id: option?.id ?? null, full_access_confirmed: full },
+            { agent_profile_id: profile.id, permission_id: option?.id ?? null },
             agentT('设置默认权限', 'Set default permission'),
           ),
         agentT('已保存，新会话生效', 'Saved for new conversations'),

@@ -14,9 +14,9 @@ export const permissionLabels: Record<PermissionMode, string> = liveLabels(() =>
 }));
 const descriptions: Record<PermissionMode, string> = liveLabels(() => ({
   read_only: tr("查看项目，不修改文件或执行命令。", "View the project without changing files or running commands."),
-  ask: tr("工作区内直接修改文件和运行命令；修改工作区外文件前会先请求确认。", "Edit files and run commands inside the workspace; asks before editing files outside the workspace."),
-  auto: tr("工作区内自动执行修改与已登记命令；修改工作区外文件前会先请求确认。", "Auto-apply project changes and registered commands inside the workspace; asks before editing files outside the workspace."),
-  full_access: tr("可直接读写整个执行节点的非敏感文件，并执行任意命令。", "Read and edit non-sensitive files across the execution node and run any command."),
+  ask: tr("工作区内直接修改文件和运行命令；文件工具修改工作区外文件前会先请求确认。", "Edit files and run commands inside the workspace; file tools ask before editing outside the workspace."),
+  auto: tr("工作区内自动修改文件和运行命令；文件工具修改工作区外文件前会先请求确认。", "Auto-apply file edits and run commands inside the workspace; file tools ask before editing outside the workspace."),
+  full_access: tr("可直接读写整个执行节点的非敏感文件，并执行任意命令；项目启用了命令沙箱时，命令仍受其限制。", "Read and edit non-sensitive files across the execution node and run any command; commands still follow any command sandbox enabled for the project."),
 }));
 
 /** Legacy custom grants stay labelled as such until the owner makes an explicit choice. */

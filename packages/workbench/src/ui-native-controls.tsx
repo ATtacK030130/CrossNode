@@ -49,7 +49,6 @@ function description(text:string) {
     case 'Read-only project tools through Crossnode; edits and commands are disabled':return tr('仅通过 Crossnode 只读查看项目，修改文件与执行命令不启用。',text);
     case 'Node-wide Crossnode tool access; native file and command tools remain disabled':return tr('允许 Crossnode 工具访问本机节点范围，原生文件和命令工具仍不启用。',text);
     case 'No native file sandbox; no ordinary approval prompts':return tr('不设原生文件沙箱。','No native file sandbox.');
-    case 'Workspace-write sandbox; ask before sandbox escalation':return tr('可写入工作区，沙箱扩展请求自动处理。',text);
     case 'No native file sandbox; escalation prompts are disabled':return tr('不设原生文件沙箱。','No native file sandbox.');
     default:return text;
   }

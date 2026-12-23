@@ -169,8 +169,8 @@ export function ProjectSettingsDialog({ project, onClose, onSaved }: {
     <Field
       label={t('命令执行沙箱', 'Command execution sandbox')}
       hint={t(
-        'Windows 下若 esbuild、node --test 或 Playwright 报 spawn EPERM，切换为「宿主隔离 (host_contained)」可立即生效（Swarm 成员同样生效，文件越界写保护保留）。',
-        'Switch to Host contained on Windows if esbuild, node --test, or Playwright hits spawn EPERM (applies immediately, including Swarm workers; external write protections remain active).',
+        '项目显式设置优先于权限模式默认行为（含 Swarm 成员）。不使用系统沙箱 (host_contained) 仅管理进程树并去掉多余系统特权，不隔离文件与网络，命令可写入当前账户有权限的任意路径；文件工具在项目访问/自动模式下修改工作区外文件仍需确认。',
+        'An explicit project setting overrides permission-mode defaults (including Swarm workers). No OS sandbox (host_contained) only manages the process tree and drops excess OS privileges without file or network isolation; commands can write anywhere your account can. File tools still ask before editing outside the workspace in ask/auto modes.',
       )}
     >
       <Select
@@ -179,9 +179,9 @@ export function ProjectSettingsDialog({ project, onClose, onSaved }: {
         disabled={!!action.busy}
         onChange={event => setSandboxMode(event.target.value as SandboxModeOption)}
       >
-        <option value="">{t('自动（默认：完全访问用宿主隔离，其余用工作区沙箱）', 'Auto (host_contained in full access, workspace_sandbox otherwise)')}</option>
-        <option value="host_contained">{t('宿主隔离 (host_contained)', 'Host contained (host_contained)')}</option>
-        <option value="workspace_sandbox">{t('工作区受限令牌 (workspace_sandbox)', 'Workspace sandbox (workspace_sandbox)')}</option>
+        <option value="">{t('自动（默认：Windows 或完全访问不用系统沙箱，Linux/macOS 其余模式用工作区沙箱）', 'Auto (default: host_contained on Windows or full access; workspace_sandbox otherwise on Linux/macOS)')}</option>
+        <option value="host_contained">{t('不使用系统沙箱 (host_contained)', 'No OS sandbox (host_contained)')}</option>
+        <option value="workspace_sandbox">{t('工作区沙箱 (workspace_sandbox)', 'Workspace sandbox (workspace_sandbox)')}</option>
         <option value="strict_offline">{t('严格离线沙箱 (strict_offline)', 'Strict offline (strict_offline)')}</option>
       </Select>
     </Field>

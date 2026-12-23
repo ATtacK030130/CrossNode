@@ -34,7 +34,6 @@ export type NativePermissionOption = {
   description: string;
   controls: NativeControls;
   legacy_mode: 'read_only' | 'ask' | 'auto' | 'full_access';
-  requires_confirmation?: boolean;
   available: boolean;
   reason?: string;
   implementation?: 'native' | 'crossnode';
@@ -104,7 +103,7 @@ export function codexPermissionOption(selection:NonNullable<NativeControls['code
   return {id:selection.mode==='default'?'codex-native-default':'codex-profile:'+selection.id,
     label:selection.mode==='default'?'Follow native configuration':selection.id,
     description:metadata?.description??'',controls:{provider:'codex',codex_permissions:selection,...(approvalPolicy?{approval_policy:approvalPolicy}:{})},
-    legacy_mode:retainedMode,available:metadata?.allowed!==false,requires_confirmation:false,
+    legacy_mode:retainedMode,available:metadata?.allowed!==false,
     ...(metadata?.allowed===false?{reason:'The native policy does not allow this profile.'}:{})};
 }
 

@@ -9,7 +9,7 @@ import {codexFastModePatch,codexPermissionOption,nativePermissionPatch,selectedN
 
 const capabilities:NativeControlCapabilities={provider:'codex',permissions:[
   {id:'read-only',label:'Read-only',description:'Read-only sandbox; escalation requests are denied',controls:{provider:'codex',permission_mode:'read-only',sandbox_mode:'read-only',approval_policy:'never'},legacy_mode:'read_only',available:true},
-  {id:'full',label:'Full access',description:'No native file sandbox; no ordinary approval prompts',controls:{provider:'codex',permission_mode:'danger-full-access',sandbox_mode:'danger-full-access',approval_policy:'never'},legacy_mode:'full_access',available:true,requires_confirmation:true},
+  {id:'full',label:'Full access',description:'No native file sandbox; no ordinary approval prompts',controls:{provider:'codex',permission_mode:'danger-full-access',sandbox_mode:'danger-full-access',approval_policy:'never'},legacy_mode:'full_access',available:true},
 ],functions:{plan:{supported:true,implementation:'native'},goal:{supported:true,implementation:'native'},compact:{supported:true,implementation:'native'}}};
 
 test('profile/default UI patches retain the complete project authorization and plan selection',()=>{
@@ -51,6 +51,7 @@ test('profile defaults offer Codex native configuration and named profiles besid
   const caps=()=>({...capabilities,default_permission_id:stored,
     default_controls:stored==='codex-native-default'?{provider:'codex',codex_permissions:{mode:'default'}}
       :stored?.startsWith('codex-profile:')?{provider:'codex',codex_permissions:{mode:'profile',id:stored.slice('codex-profile:'.length)}}
+      :stored==='full'?capabilities.permissions[1].controls
       :{provider:'codex',permission_mode:'workspace-write',sandbox_mode:'workspace-write',approval_policy:'on-request'}});
   const server=createServer(async(req,res)=>{
     if(req.url==='/app.js'||req.url==='/app.css'){const ext=req.url.endsWith('.js')?'.js':'.css';res.setHeader('Content-Type',ext==='.js'?'text/javascript':'text/css');res.end(bundle.outputFiles.find(file=>file.path.endsWith(ext))!.contents);return;}
@@ -72,7 +73,7 @@ test('profile defaults offer Codex native configuration and named profiles besid
   assert.equal(await page.getByRole('menuitemradio',{name:/Full access|完全访问/}).count(),1,'Legacy presets stay available');
   await page.getByRole('menuitemradio',{name:/跟随原生配置/}).click();
   await page.waitForFunction(()=>document.querySelector('button[title^="默认权限："]')?.textContent?.includes('跟随原生配置'));
-  assert.deepEqual(sets.at(-1),{agent_profile_id:'codex-member',permission_id:'codex-native-default',full_access_confirmed:false});
+  assert.deepEqual(sets.at(-1),{agent_profile_id:'codex-member',permission_id:'codex-native-default'});
   await trigger.click();
   assert.equal(await page.getByRole('menuitemradio',{name:/跟随原生配置/}).getAttribute('aria-checked'),'true');
   await page.getByRole('menuitem',{name:'指定原生配置…'}).click();
@@ -80,10 +81,16 @@ test('profile defaults offer Codex native configuration and named profiles besid
   await input.fill('bad id');assert.equal(await page.getByRole('button',{name:'保存',exact:true}).isDisabled(),true);
   await input.fill(':workspace');await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('button[title^="默认权限："]')?.textContent?.includes(':workspace'));
-  assert.deepEqual(sets.at(-1),{agent_profile_id:'codex-member',permission_id:'codex-profile::workspace',full_access_confirmed:false});
+  assert.deepEqual(sets.at(-1),{agent_profile_id:'codex-member',permission_id:'codex-profile::workspace'});
   await trigger.click();
   assert.equal(await page.getByRole('menuitemradio',{name:/:workspace/}).getAttribute('aria-checked'),'true');
-  assert.equal(sets.length,2);
+  let dialogs=0;
+  page.on('dialog',dialog=>{dialogs+=1;void dialog.dismiss();});
+  await page.getByRole('menuitemradio',{name:/Full access|完全访问/}).click();
+  await page.waitForFunction(()=>document.querySelector('button[title^="默认权限："]')?.textContent?.includes('Full access'));
+  assert.equal(dialogs,0,'Selecting full access as default must not open window.confirm');
+  assert.deepEqual(sets.at(-1),{agent_profile_id:'codex-member',permission_id:'full'});
+  assert.equal(sets.length,3);
 });
 
 async function fixture(t:TestContext,conversationId:string|null='chat'){

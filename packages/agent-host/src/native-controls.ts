@@ -208,7 +208,6 @@ export function resolveProfileDefaultPermission(provider: NativeProvider, permis
         description: 'Use Codex native configuration defaults',
         controls: { provider: 'codex' as const, codex_permissions: { mode: 'default' as const } },
         legacy_mode: 'ask' as const,
-        requires_confirmation: false,
         available: true,
       };
     }
@@ -221,7 +220,6 @@ export function resolveProfileDefaultPermission(provider: NativeProvider, permis
         description: 'Use Codex native permission profile',
         controls: { provider: 'codex' as const, codex_permissions: { mode: 'profile' as const, id: profileName } },
         legacy_mode: 'ask' as const,
-        requires_confirmation: false,
         available: true,
       };
     }
@@ -236,7 +234,7 @@ export function agentControlCapabilities(
   profileDefaultPermission?: string | null,
 ) {
   const entry = (id: string, label: string, controls: NativeControls, description = '') => ({id,label,description,controls,
-    legacy_mode:nativeBridgePermission(controls), requires_confirmation:false,available:true});
+    legacy_mode:nativeBridgePermission(controls),available:true});
   // A stored profile preset applies only while it still names a current base option.
   const chosen = (permissions: ReturnType<typeof entry>[]) => {
     if (!profileDefaultPermission) return undefined;

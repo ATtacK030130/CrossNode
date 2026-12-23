@@ -83,7 +83,7 @@
 
 workspace 根必须是绝对、真实、非 symlink 的目录；Windows 下还检查 drive-letter、设备名和平台路径规则，其他平台接受对应的绝对路径。打开及每次 root check 都验证 `realpath` 和 workspace identity。相对路径最多 50 段，拒绝空段、`.`、`..`、尾随点/空格、Windows 设备名、ADS 字符，`.env/.git/.ssh/.aws/.azure/.crossnode`、credential、private key 和 `.pem/.key/.pfx/.p12`。目标文件会检查普通文件类型、链接和 hardlink；父级目录不宣称逐级 nlink 检查。解析后的目标必须仍在 workspace。
 
-这些限制**保留**，因为它们阻止路径穿越和把项目工具变成凭据读取器。`commands_exec` 是明确的 execution-node command，不使用 Files 路径解析；它要求 absolute executable/cwd、`shell:false`，但并不提供文件 sandbox。这个边界必须在产品说明中保持清楚。
+这些限制**保留**，因为它们阻止路径穿越和把项目工具变成凭据读取器。`commands_exec` 是明确的 execution-node command，不使用 Files 路径解析，要求 `shell:false` 并受项目命令沙箱模式控制（项目显式设置优先）：Linux/macOS 的 `ask`/`auto` 默认使用 `workspace_sandbox`，Windows 的 `ask`/`auto` 以及 `full_access`（含完全访问的 Swarm 成员）默认使用 `host_contained`（仅管理进程树并去掉多余系统特权，不隔离文件与网络，命令可写入当前账户有权限的任意位置；仅 `changes_apply` 等文件工具在 `ask`/`auto` 下修改工作区外文件仍需确认）。这个边界必须在产品说明中保持清楚。
 
 ### 2.2 文件读写、批量和搜索
 
@@ -220,7 +220,7 @@ Portable runtime 下载有 metadata/archive/node/tar 的 100/160/384 MiB 上限�
 3. **无限 session 的资源可见性不足**：`timeout_ms:null` 合法，但 runtime residency、scheduler slots、SSH lease、单次 command/MCP deadline 分散展示；需要统一 runtime budget view。
 4. **project writer / team / scheduler / Host busy 是多层锁**：它们分别保护不同事实，但错误可能都是 BUSY；需要把 lock owner、layer、retryability 结构化返回。
 5. **容量层仍需统一**：`commands_status.wait_ms` 的 Bridge 传输窗口已按 `wait_ms + 5s` 对齐，并有长轮询回归；Host 的 2 个命令槽仍与 scheduler admission 分开。应把 Host slot 余量暴露给 admission/UI，并允许按节点资源配置，而不是让已 admitted 的 session 再收到笼统 BUSY。
-6. **full_access optimistic command 不是 sandbox**：hash 可检测文件版本冲突，但不能限制任意 command 对 workspace、外部路径、网络或副作用；需要真正的 OS sandbox / command effect policy 才能降低风险。
+6. **full_access 与 host_contained 不隔离文件与网络**：hash 只检测文件版本冲突，`host_contained`（Windows 上 `ask`/`auto` 及全平台 `full_access`、含完全访问的 Swarm 成员的默认模式）只管理进程树并去掉多余系统特权，不限制命令对工作区外路径、网络或副作用的访问；需要隔离时应在项目设置中显式启用 `workspace_sandbox` 或 `strict_offline`（项目显式设置优先于权限模式默认值）。
 7. **浏览器“公网”不等于网站安全**：公网 origin、同源和私网阻断已实现，但页面内容、第三方脚本和外部服务仍是不可信输入；不能把截图/页面成功当成业务验收。
 8. **provider 官方媒体/模型限制有 route drift**：代码保守取 provider 与 Crossnode 的较小值，但真实 subscription/relay 上限仍需实际 provider 验证；文档应继续区分 transport cap 与 model capability。
 9. **远端 recovery 仍依赖未知状态**：cleanup/SSH/remote runtime 失败会保留 unknown/fenced；没有证据时不能自动重放或声称命令未执行。

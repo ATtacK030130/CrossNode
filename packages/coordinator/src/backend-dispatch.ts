@@ -604,8 +604,6 @@ export async function dispatchManagementProcedure(
       if (p.permission_id !== null) {
         const option = resolveProfileDefaultPermission(profile.provider, p.permission_id);
         if (!option) fail('INVALID_REQUEST', 'This permission option is not available for the selected Agent.');
-        if (option.legacy_mode === 'full_access' && !p.full_access_confirmed)
-          fail('INVALID_REQUEST', 'Confirm full access before making it the default for new conversations.');
       }
       const permission_id = backend.agentProfiles.setDefaultPermission(profile.id, p.permission_id);
       return { agent_profile_id: profile.id, permission_id };

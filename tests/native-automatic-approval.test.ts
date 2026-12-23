@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {BridgeClient} from '../packages/mcp-bridge/src/client.ts';
 import {nativeApprovalBroker} from '../packages/agent-host/src/native-approval.ts';
-import {agentControlCapabilities,defaultNativeControls,nativeRequiresFullAccess,resolveNativeControls} from '../packages/agent-host/src/native-controls.ts';
+import {agentControlCapabilities,defaultNativeControls,nativeRequiresFullAccess,resolveNativeControls,resolveProfileDefaultPermission} from '../packages/agent-host/src/native-controls.ts';
 
 test('native execution requests use one Host decision and retain exact input and subagent identity',async()=>{
  const calls:Array<{tool:string;args:Record<string,unknown>}>=[];
@@ -46,8 +46,12 @@ test('the agent checklist is allowed without an execution-grant round trip',asyn
 test('native control choices need no second confirmation and preserve selected sandbox and work-mode semantics',()=>{
  for(const provider of ['claude','codex','dsh','antigravity'] as const){
   const caps=agentControlCapabilities(provider);
-  assert.ok(caps.permissions.every(option=>option.requires_confirmation===false));
+  assert.ok(caps.permissions.every(option=>!('requires_confirmation' in option)));
   assert.deepEqual(caps.default_controls,defaultNativeControls(provider));
+ }
+ for(const permissionId of ['codex-native-default','codex-profile:selected']){
+  const resolved=resolveProfileDefaultPermission('codex',permissionId);
+  assert.ok(resolved && !('requires_confirmation' in resolved));
  }
  assert.deepEqual(resolveNativeControls('codex',{provider:'codex',codex_permissions:{mode:'profile',id:'selected'},approval_policy:'on-request'}),
   {provider:'codex',codex_permissions:{mode:'profile',id:'selected'},approval_policy:'on-request'});

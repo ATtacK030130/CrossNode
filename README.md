@@ -211,7 +211,7 @@ Supported CLI commands include `claude`, `codex`, `dsh`, `agy`, `mcode`, `grok`,
 **Optional SSH proxy routing** — Add a `"host:port"` mapping in `.crossnode/ssh-http-proxies.json` (for example `{"203.0.113.20:22":"http://127.0.0.1:8080"}`). Unlisted destinations connect directly. Mapped destinations retain the original host fingerprint and always use the configured proxy.
 
 - **Local application data** lives under `%LOCALAPPDATA%/CrossnodeWorkstation/` on Windows and `~/Library/Application Support/CrossnodeWorkstation/` on macOS. Windows installations use `installed/stable/`, while source checkouts use `workbenches/<key>/`. Back up this data separately from your Git repository.
-- **Commands** run with your OS account’s privileges. Permission settings and project path checks do not provide an OS sandbox.
+- **Commands** support per-project OS command sandbox modes (`host_contained`, `workspace_sandbox`, `strict_offline`), with an explicit project setting taking precedence. By default, `ask`/`auto` uses `workspace_sandbox` on Linux/macOS and `host_contained` on Windows, while `full_access` (including full-access Swarm workers) defaults to `host_contained`. `host_contained` manages the process tree and drops excess OS privileges without file or network isolation—commands can write anywhere your account can, whereas file tools (`changes_apply`) still ask before editing outside the workspace in `ask`/`auto` modes.
 - **Model providers** may receive file contents, tool output and messages. Review each provider's terms and data policies before connecting private projects.
 
 </details>

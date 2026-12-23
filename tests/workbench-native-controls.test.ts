@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {claudeModesPatch, nativePermissionPatch, selectedNativePermission, type NativeControlCapabilities} from '../packages/workbench/src/lib-native-controls.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import {claudeModesPatch, codexPermissionOption, nativePermissionPatch, selectedNativePermission, type NativeControlCapabilities} from '../packages/workbench/src/lib-native-controls.ts';
 
 const functions:NativeControlCapabilities['functions']={
   plan:{supported:true,implementation:'native'},
@@ -70,4 +72,17 @@ test('Claude session modes stay preserved across permission switches and mode pa
   assert.equal('fast_mode' in cleared,false);
   assert.equal(cleared.output_style,'Concise');
   assert.equal(cleared.advisor_model,'off');
+});
+
+test('removed confirmation metadata and stale sandbox copy stay absent from workbench controls',()=> {
+  assert.equal('requires_confirmation' in codexPermissionOption({mode:'default'}), false);
+  assert.equal('requires_confirmation' in codexPermissionOption({mode:'profile',id:':workspace'}), false);
+  const nativeControlsUi = fs.readFileSync(path.resolve('packages/workbench/src/ui-native-controls.tsx'), 'utf8');
+  assert.equal(nativeControlsUi.includes('ask before sandbox escalation'), false);
+  const projectActionsUi = fs.readFileSync(path.resolve('packages/workbench/src/ui-project-actions.tsx'), 'utf8');
+  assert.equal(projectActionsUi.includes('文件越界写保护保留'), false);
+  assert.equal(projectActionsUi.includes('external write protections remain active'), false);
+  assert.match(projectActionsUi, /value="host_contained">\{t\('不使用系统沙箱 \(host_contained\)', 'No OS sandbox \(host_contained\)'\)\}/);
+  assert.match(projectActionsUi, /value="workspace_sandbox"/);
+  assert.match(projectActionsUi, /value="strict_offline"/);
 });

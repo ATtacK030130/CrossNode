@@ -328,15 +328,22 @@ test(
     // Unset defaults show what a new conversation would use; no separate "default" entries.
     await triggers.nth(0).filter({ hasText: 'GPT-5.5' }).waitFor();
     await triggers.nth(2).filter({ hasText: '工作区·原生' }).waitFor();
-    page.once('dialog', (dialog) => void dialog.accept());
+    let unexpectedDialogs = 0;
+    const onDialog = (dialog: { dismiss: () => Promise<void> }) => {
+      unexpectedDialogs += 1;
+      void dialog.dismiss();
+    };
+    page.on('dialog', onDialog);
     await triggers.nth(2).click();
     assert.equal(await page.locator('[role="menuitemradio"]', { hasText: '内置默认' }).count(), 0);
     await page.locator('[role="menuitemradio"]', { hasText: 'Full access' }).click();
     await triggers.filter({ hasText: '完全访问' }).waitFor();
+    page.off('dialog', onDialog);
+    assert.equal(unexpectedDialogs, 0, 'Selecting full access as default must not open window.confirm');
     let calls = await page.evaluate(() => (window as any).__calls);
     assert.deepEqual(calls.at(-1), {
       method: 'agent_profiles.permission_default.set',
-      params: { agent_profile_id: 'codex-local', permission_id: 'danger-full-access', full_access_confirmed: true },
+      params: { agent_profile_id: 'codex-local', permission_id: 'danger-full-access' },
     });
 
     await triggers.filter({ hasText: /^high/ }).click();

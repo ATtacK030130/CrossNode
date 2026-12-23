@@ -211,7 +211,7 @@ npm run workbench
 **可选 SSH HTTP 代理路由** — 如需通过代理连接指定 SSH 主机，可在 `.crossnode/ssh-http-proxies.json` 中配置 `"host:port"` 映射（如 `{"203.0.113.20:22":"http://127.0.0.1:8080"}`）。未列出的目标默认直连。已映射的目标保留原始主机指纹，只通过配置的代理连接。
 
 - **本地应用数据** 在 Windows 上保存在 `%LOCALAPPDATA%/CrossnodeWorkstation/`，macOS 上保存在 `~/Library/Application Support/CrossnodeWorkstation/`。Windows 安装版使用 `installed/stable/`，源码版使用 `workbenches/<key>/`。请单独备份对话和设置，不要把它们提交到 Git。
-- **命令**使用当前操作系统账户的权限运行。权限设置与项目路径检查不提供操作系统级沙箱隔离。
+- **命令**支持按项目配置操作系统命令沙箱（`host_contained`、`workspace_sandbox`、`strict_offline`），项目显式设置优先于默认策略。默认情况下，Linux/macOS 的 `ask`/`auto` 使用 `workspace_sandbox`，Windows 的 `ask`/`auto` 及全平台 `full_access`（含完全访问的 Swarm 成员）默认不使用系统沙箱（`host_contained`）。`host_contained` 仅管理进程树并去掉多余的系统特权，不隔离文件与网络，命令可写入当前账户有权限的任意位置；文件工具（`changes_apply`）在 `ask`/`auto` 下修改工作区外文件仍需确认。
 - **模型服务商**可能会收到文件片段、工具输出和对话内容。接入私有项目前请先确认服务商的数据政策。
 
 </details>

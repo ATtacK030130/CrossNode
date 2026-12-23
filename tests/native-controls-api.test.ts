@@ -127,15 +127,22 @@ test('profile permission preset drives new-conversation defaults without changin
 
   await assert.rejects(s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'plan'}),{code:'INVALID_REQUEST'});
   await assert.rejects(s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'danger-full-access'}),{code:'INVALID_REQUEST'});
-  await assert.rejects(s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'bypassPermissions'}),{code:'INVALID_REQUEST'});
   assert.equal((await s.call('agent_profiles.controls',{agent_profile_id:'agent'})).default_permission_id,null);
 
-  const saved=await s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'bypassPermissions',full_access_confirmed:true});
-  assert.deepEqual(saved,{agent_profile_id:'agent',permission_id:'bypassPermissions'});
+  const savedWithoutFlag=await s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'bypassPermissions'});
+  assert.deepEqual(savedWithoutFlag,{agent_profile_id:'agent',permission_id:'bypassPermissions'});
   caps=await s.call('agent_profiles.controls',{agent_profile_id:'agent'});
   assert.equal(caps.default_permission_id,'bypassPermissions');
   assert.deepEqual(caps.default_controls,{provider:'claude',permission_mode:'bypassPermissions'});
   assert.equal(selectedNativePermission(caps,caps.default_controls)?.legacy_mode,'full_access');
+  assert.ok(caps.permissions.every((option: Record<string, unknown>)=>!('requires_confirmation' in option)));
+
+  // Legacy clients sending full_access_confirmed (true or false) remain accepted.
+  const savedLegacyTrue=await s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'bypassPermissions',full_access_confirmed:true});
+  assert.deepEqual(savedLegacyTrue,{agent_profile_id:'agent',permission_id:'bypassPermissions'});
+  const savedLegacyFalse=await s.call('agent_profiles.permission_default.set',{agent_profile_id:'agent',permission_id:'bypassPermissions',full_access_confirmed:false});
+  assert.deepEqual(savedLegacyFalse,{agent_profile_id:'agent',permission_id:'bypassPermissions'});
+  assert.equal((await s.call('agent_profiles.controls',{agent_profile_id:'agent'})).default_permission_id,'bypassPermissions');
   const profile=await s.call('agent_profiles.get',{id:'agent'});
   assert.equal(profile.revision,1);
   assert.equal((await s.call('agent_profiles.preview',{id:'agent'})).runtime_hash,before.runtime_hash);
