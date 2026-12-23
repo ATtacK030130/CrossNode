@@ -3,8 +3,9 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { build as esbuild } from 'esbuild';
 import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { Files } from '../packages/p0-host/src/files.ts';
@@ -345,12 +346,102 @@ test('/api/v1/attachments sniffs %PDF- as inline application/pdf and static serv
   }
 });
 
-test('image and SVG preview container uses definite flex sizing to prevent WKWebView 0x0 first-paint collapse', async () => {
+test('image and SVG preview container uses definite flex sizing, scoped hit area, and onError fallback', async () => {
   const css = await fs.readFile(
     new URL('../packages/workbench/src/styles-file-viewer.css', import.meta.url),
     'utf8',
   );
   assert.match(css, /\.file-pane-image\s*\{[^}]*display:\s*flex;[^}]*min-height:\s*0;/s);
-  assert.match(css, /\.file-pane-image button\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
-  assert.match(css, /\.file-pane-image img\.file-pane-svg-img\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
+  assert.match(
+    css,
+    /\.file-pane-image button\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*pointer-events:\s*none;[^}]*cursor:\s*default;/s,
+  );
+  assert.match(css, /\.file-pane-image button:focus-visible\s*\{[^}]*outline:\s*none;/s);
+  assert.match(
+    css,
+    /\.file-pane-image button:focus-visible img\s*\{[^}]*outline:\s*2px solid var\(--persimmon\);/s,
+  );
+  assert.match(
+    css,
+    /\.file-pane-image img\s*\{[^}]*width:\s*auto;[^}]*height:\s*auto;[^}]*pointer-events:\s*auto;[^}]*cursor:\s*zoom-in;/s,
+  );
+  assert.match(css, /\.file-pane-image img\.file-pane-svg-fluid\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
+  assert.doesNotMatch(css, /\.file-pane-svg-img\b/);
+
+  const viewerSource = await fs.readFile(
+    new URL('../packages/workbench/src/ui-file-viewer.tsx', import.meta.url),
+    'utf8',
+  );
+  const onErrorMatches = viewerSource.match(/onError=\{\(\) => setImgError\(true\)\}/g) ?? [];
+  assert.equal(onErrorMatches.length, 3, 'all 3 preview <img> elements must handle onError');
+  assert.match(viewerSource, /data-image-error="true"/);
+  assert.match(viewerSource, /renderImageFallback\(true\)/);
+  assert.match(viewerSource, /svgFluid \? 'file-pane-svg-fluid' : undefined/);
+  assert.match(viewerSource, /if \(loadedKeyRef\.current !== requestKey\) \{\s*loadedKeyRef\.current = requestKey;\s*setPreview\(null\);/s);
+});
+
+test('svgHasExplicitFixedSize distinguishes fixed-size SVGs from viewBox-only and percentage SVGs', async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const bundle = await esbuild({
+    stdin: {
+      contents: `export { svgHasExplicitFixedSize } from './packages/workbench/src/ui-file-viewer.tsx';`,
+      resolveDir: repoRoot,
+      loader: 'ts',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    treeShaking: true,
+    plugins: [
+      {
+        name: 'stub-assets-and-pdf',
+        setup(b) {
+          b.onLoad({ filter: /\.css$/i }, () => ({ contents: '', loader: 'js' }));
+          b.onLoad(
+            { filter: /\.(mp4|webm|webp|png|jpe?g|gif|svg|woff2?|ttf|ico|avif|bmp|otf)$/i },
+            () => ({ contents: 'export default "";', loader: 'js' }),
+          );
+          b.onResolve({ filter: /^\.\/ui-pdf-viewer\.tsx$/ }, (args) => ({
+            path: args.path,
+            namespace: 'stub',
+          }));
+          b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+            contents: 'export function PdfViewer() { return null; }',
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const code = bundle.outputFiles[0]!.text;
+  const mod = (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)) as {
+    svgHasExplicitFixedSize: (source: string) => boolean;
+  };
+  const { svgHasExplicitFixedSize } = mod;
+
+  assert.equal(svgHasExplicitFixedSize('<svg width="24" height="24" viewBox="0 0 24 24"></svg>'), true);
+  assert.equal(svgHasExplicitFixedSize('<svg width="48px" height="32px"></svg>'), true);
+  assert.equal(svgHasExplicitFixedSize('<svg width="1.5in" height="2in"></svg>'), true);
+  assert.equal(svgHasExplicitFixedSize('<?xml version="1.0"?><svg width=\'32\' height=\'32\'/>'), true);
+  assert.equal(svgHasExplicitFixedSize('\uFEFF<svg width=24 height=24/>'), true);
+
+  assert.equal(svgHasExplicitFixedSize('<svg viewBox="0 0 100 100"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg width="100%" height="100%" viewBox="0 0 100 100"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg width="100" height="100%"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg width="0" height="24"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg stroke-width="2" height="24" viewBox="0 0 24 24"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg width="10em" height="10em"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<!-- <svg width="24" height="24"> --><svg viewBox="0 0 24 24"></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize('<svg></svg>'), false);
+  assert.equal(svgHasExplicitFixedSize(''), false);
+});
+
+test('openInFilesPane uses a monotonic nonce helper to avoid same-millisecond collisions', async () => {
+  const source = await fs.readFile(
+    new URL('../packages/workbench/src/ui-task-browser.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(source, /Math\.max\(Date\.now\(\),\s*lastFileTabNonce \+ 1\)/);
+  assert.match(source, /const tab=\{\.\.\.ref,nonce:nextFileTabNonce\(\)\};/);
 });

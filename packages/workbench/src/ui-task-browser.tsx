@@ -75,6 +75,12 @@ import type { OverviewSubagentsState } from './ui-native-subagents.tsx';
 import { subagentCounts } from './lib-native-subagents.ts';
 /** Files open beside one conversation, newest last; CCD keeps a similar short list of tabs. */
 const MAX_FILE_TABS = 8;
+let lastFileTabNonce = 0;
+function nextFileTabNonce(): number {
+  const next = Math.max(Date.now(), lastFileTabNonce + 1);
+  lastFileTabNonce = next;
+  return next;
+}
 // One lookup per Owner page: the editor and platform do not change while it is open.
 let capabilityLookup: Promise<FileCapabilities | null> | null = null;
 import './styles-task-browser.css';
@@ -683,7 +689,7 @@ export function TaskBrowserWorkspace({
     if (!viewer && toolRef.current === 'side_questions') collapsePanelRef.current();
   }, [viewer]);
   const openInFilesPane=useCallback((ref:FileRef)=>{
-    const tab={...ref,nonce:Date.now()};
+    const tab={...ref,nonce:nextFileTabNonce()};
     setFileTabs(previous=>{
       const index=previous.findIndex(item=>item.path===ref.path);
       if(index>=0)return previous.map((item,i)=>i===index?tab:item);

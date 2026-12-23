@@ -32,6 +32,55 @@ const MARKDOWN = /\.(md|mdx|markdown)$/i;
 const SVG_FILE = /\.svg$/i;
 const STREAMABLE_IMAGE = /\.(png|jpe?g|gif|webp|avif|ico|bmp|svg)$/i;
 const DEFAULT_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+const SVG_FIXED_LENGTH = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*(?:px|pt|pc|cm|mm|in)?\s*$/i;
+const SVG_WIDTH_ATTR = /(?:^|\s)width\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>/`]+))/i;
+const SVG_HEIGHT_ATTR = /(?:^|\s)height\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>/`]+))/i;
+
+function isPositiveFixedSvgLength(match: RegExpExecArray | null): boolean {
+  const raw = match ? (match[1] ?? match[2] ?? match[3] ?? null) : null;
+  if (!raw || !SVG_FIXED_LENGTH.test(raw)) return false;
+  const num = Number.parseFloat(raw);
+  return Number.isFinite(num) && num > 0;
+}
+
+/**
+ * Returns true only when the root `<svg>` declares explicit positive fixed
+ * `width` and `height` lengths (unitless or absolute CSS units, never `%` or
+ * relative units). Fluid / `viewBox`-only SVGs return false so WKWebView gets
+ * explicit container sizing instead of collapsing to 0x0.
+ */
+export function svgHasExplicitFixedSize(source: string): boolean {
+  let cursor = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (cursor < source.length) {
+    while (cursor < source.length && /\s/.test(source[cursor]!)) cursor += 1;
+    if (source.startsWith('<!--', cursor)) {
+      const end = source.indexOf('-->', cursor + 4);
+      if (end < 0) return false;
+      cursor = end + 3;
+      continue;
+    }
+    if (source.startsWith('<?', cursor)) {
+      const end = source.indexOf('?>', cursor + 2);
+      if (end < 0) return false;
+      cursor = end + 2;
+      continue;
+    }
+    if (source.startsWith('<!', cursor)) {
+      const end = source.indexOf('>', cursor + 2);
+      if (end < 0) return false;
+      cursor = end + 1;
+      continue;
+    }
+    break;
+  }
+  const match = /^<svg(?=\s|\/?>)((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(source.slice(cursor));
+  if (!match) return false;
+  const attrs = match[1] ?? '';
+  return (
+    isPositiveFixedSvgLength(SVG_WIDTH_ATTR.exec(attrs)) &&
+    isPositiveFixedSvgLength(SVG_HEIGHT_ATTR.exec(attrs))
+  );
+}
 
 function projectMediaUrl(
   projectId: string,
@@ -375,17 +424,27 @@ export function FilePane({
   useLocale();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+  const [imgError, setImgError] = useState(false);
   const [source, setSource] = useState(false);
   const wrap = useWordWrap('file');
   const { wrapped } = wrap;
   const [attempt, setAttempt] = useState(0);
+  const loadedKeyRef = useRef('');
   const onProjectRootRef = useRef(onProjectRoot);
   onProjectRootRef.current = onProjectRoot;
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   useEffect(() => {
+    const requestKey = `${projectId}\0${workspaceId ?? ''}\0${fileRef.path}`;
+    if (loadedKeyRef.current !== requestKey) {
+      loadedKeyRef.current = requestKey;
+      setPreview(null);
+      setSource(false);
+      setZoomed(false);
+    }
     const controller = new AbortController();
     setError(null);
+    setImgError(false);
     read(
       'files.preview',
       {
@@ -414,6 +473,7 @@ export function FilePane({
   const directory = normalizedPath.includes('/') ? normalizedPath.slice(0, normalizedPath.lastIndexOf('/')) : '';
   const markdown = preview?.kind === 'text' && MARKDOWN.test(path);
   const svgFile = preview?.kind === 'text' && SVG_FILE.test(path);
+  const svgFluid = svgFile && preview?.kind === 'text' ? !svgHasExplicitFixedSize(preview.content) : false;
   const hasPreviewToggle = markdown || svgFile;
   const streamedImage =
     preview?.kind === 'unsupported' &&
@@ -464,6 +524,28 @@ export function FilePane({
   const capabilities = actions.capabilities;
   const external = (action: 'default' | 'reveal' | 'editor') =>
     void actions.openExternal?.({ path, ...(fileRef.line ? { line: fileRef.line } : {}) }, action);
+  const renderImageFallback = (allowSource: boolean) => (
+    <div className="file-pane-empty" data-image-error="true">
+      <Icon name="image" size={24} />
+      <b>{t('图片加载失败', 'Failed to load image')}</b>
+      <span>{t('文件可能已损坏、无权访问，或当前格式无法直接解码。', 'The file may be damaged, inaccessible, or in a format that cannot be decoded directly.')}</span>
+      <div className="file-pane-note-actions">
+        <Button small variant="quiet" icon="refresh" onClick={() => setAttempt((value) => value + 1)}>
+          {t('重新读取', 'Reload')}
+        </Button>
+        {allowSource ? (
+          <Button small variant="quiet" icon="code" onClick={() => setSource(true)}>
+            {t('查看源码', 'View source')}
+          </Button>
+        ) : null}
+        {actions.openExternal && capabilities?.default_app ? (
+          <Button small icon="external" onClick={() => external('default')}>
+            {t('用默认应用打开', 'Open with default app')}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
 
   const externalItems: ContextMenuItem[] = [
     ...(actions.openExternal && capabilities?.editor ? [{
@@ -562,14 +644,14 @@ export function FilePane({
         <div className="file-pane-note"><ErrorNote error={error} onRetry={() => setAttempt((value) => value + 1)} /></div>
       ))
         : !preview ? <div className="file-pane-note" aria-live="polite">{t('正在读取…', 'Loading…')}</div>
-          : preview.kind === 'image' ? <div className="file-pane-image">
+          : preview.kind === 'image' ? (imgError ? renderImageFallback(false) : <div className="file-pane-image">
             <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-              <img key={`img:${path}:${attempt}`} src={preview.data_url} alt={fileName(path)} />
+              <img key={`img:${path}:${attempt}`} src={preview.data_url} alt={fileName(path)} onError={() => setImgError(true)} />
             </button>
             {zoomed ? <StepImageViewer id={viewerId} src={preview.data_url} name={fileName(path)}
               downloadUrl={preview.data_url} downloadName={fileName(path)} index={0} total={1}
               onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
-          </div>
+          </div>)
             : preview.kind === 'pdf' ? (
               <Suspense fallback={<div className="file-pane-note" aria-live="polite">{t('正在加载 PDF 预览组件…', 'Loading PDF viewer…')}</div>}>
                 <LazyPdfViewer
@@ -619,22 +701,28 @@ export function FilePane({
                       </ReplyActionsContext.Provider>
                     </div>
                   </>
-                    : svgFile && !source ? <div className="file-pane-image">
+                    : svgFile && !source ? (imgError ? renderImageFallback(true) : <div className="file-pane-image">
                       <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-                        <img key={`svg:${mediaUrl}:${attempt}`} className="file-pane-svg-img" src={mediaUrl} alt={fileName(path)} />
+                        <img
+                          key={`svg:${mediaUrl}:${attempt}`}
+                          className={svgFluid ? 'file-pane-svg-fluid' : undefined}
+                          src={mediaUrl}
+                          alt={fileName(path)}
+                          onError={() => setImgError(true)}
+                        />
                       </button>
                       {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
                         downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
                         onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
-                    </div>
-                      : streamedImage ? <div className="file-pane-image">
+                    </div>)
+                      : streamedImage ? (imgError ? renderImageFallback(false) : <div className="file-pane-image">
                         <button ref={zoomOpener} type="button" title={t('查看大图', 'View image')} onClick={() => setZoomed(true)}>
-                          <img key={`stream-img:${mediaUrl}:${attempt}`} src={mediaUrl} alt={fileName(path)} />
+                          <img key={`stream-img:${mediaUrl}:${attempt}`} src={mediaUrl} alt={fileName(path)} onError={() => setImgError(true)} />
                         </button>
                         {zoomed ? <StepImageViewer id={viewerId} src={mediaUrl} name={fileName(path)}
                           downloadUrl={mediaUrl} downloadName={fileName(path)} index={0} total={1}
                           onIndexChange={() => {}} onClose={() => setZoomed(false)} returnFocus={zoomOpener.current} /> : null}
-                      </div>
+                      </div>)
                         : preview.kind === 'web' ? <div className="file-pane-note">
                           <p>{t('此类文件在浏览器标签中显示。', 'This file type is shown in a browser tab.')}</p>
                           <Button small icon="eye" onClick={() => onOpenWeb(preview.file_url, preview.path)}>{t('在浏览器中打开', 'Open in browser')}</Button>

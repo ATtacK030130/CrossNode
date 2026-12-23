@@ -548,7 +548,16 @@
   padding: 0;
   border: 0;
   background: none;
-  cursor: zoom-in;
+  pointer-events: none;
+  cursor: default;
+}
+.file-pane-image button:focus-visible {
+  outline: none;
+}
+.file-pane-image button:focus-visible img {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 .file-pane-image img {
   display: block;
@@ -557,8 +566,10 @@
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  pointer-events: auto;
+  cursor: zoom-in;
 }
-.file-pane-image img.file-pane-svg-img {
+.file-pane-image img.file-pane-svg-fluid {
   width: 100%;
   height: 100%;
 }
