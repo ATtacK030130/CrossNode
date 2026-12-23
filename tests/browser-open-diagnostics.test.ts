@@ -6,8 +6,9 @@ import {BrowserDaemonPool, type EphemeralPageLease} from '../packages/coordinato
 import {SharedBrowserProxy} from '../packages/coordinator/src/browser-shared-proxy.ts';
 import type {NativeBrowserRuntime} from '../packages/coordinator/src/native-browser-runtime.ts';
 import {requestErrorOutcome} from '../packages/contracts/src/request-outcome.ts';
-import {Browsers,browserOpenFailureMessage} from '../packages/coordinator/src/browsers.ts';
-import {classifyBrowserFailure} from '../packages/coordinator/src/browser-diagnostics.ts';
+import {Browsers,BROWSER_NAVIGATION_TIMEOUT_MS,browserOpenFailureMessage} from '../packages/coordinator/src/browsers.ts';
+import {BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE,classifyBrowserFailure} from '../packages/coordinator/src/browser-diagnostics.ts';
+import {BrowserLive} from '../packages/coordinator/src/browser-live.ts';
 import {BrowserOpenTiming} from '../packages/coordinator/src/browser-open-timing.ts';
 import {PublicBrowserProxy} from '../packages/coordinator/src/browser-network.ts';
 import {Artifacts} from '../packages/coordinator/src/artifacts.ts';
@@ -183,13 +184,13 @@ for(const phase of ['navigation','snapshot'] as const)test('failed '+phase+' ret
   const host={closed:false,config:{workspace:{id:'owner'},node_id:'local'},shutdownHooks:new Set()} as unknown as Host;
   let closed=0,goto=0;
   const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},setDefaultNavigationTimeout(){},
-    title:async()=>'',goto:async()=>{goto++;if(phase==='navigation')throw Object.assign(new Error('Timeout 5000ms exceeded secret'),{name:'TimeoutError'});}});
+    title:async()=>'',goto:async()=>{goto++;if(phase==='navigation')throw new Error('net::ERR_CONNECTION_RESET secret');}});
   t.mock.method(BrowserDaemonPool.prototype,'acquireEphemeralPage',async()=>streamLease(page,async()=>{closed++;}));
   const snapshotMock=phase==='snapshot'?t.mock.method(browsers,'snapshot',async()=>{throw new Error('secret snapshot URL');}):undefined;
   try{
     await assert.rejects(browsers.create(host,{id:'browser',url:'http://127.0.0.1:18080/',channel:'msedge',width:400,height:400}),error=>{
       const p=publicError(error);assert.equal(p.code,'BROWSER_EFFECT_UNKNOWN');
-      assert.match(p.message,phase==='navigation'?/^Page navigation failed: Timed out/:/^Initial page snapshot failed:/);
+      assert.match(p.message,phase==='navigation'?/^Page navigation failed: Connection was reset/:/^Initial page snapshot failed:/);
       assert.doesNotMatch(p.message,/secret|18080/);return true;
     });
     assert.equal(goto,1);assert.equal(closed,1);assert.equal(browsers.daemonStats().proxy?.activeContexts,0);assert.equal(browsers.live.size,0);
@@ -247,7 +248,7 @@ test('initial_snapshot=false skips initial snapshot while keeping running status
       viewportSize:()=>({width:400,height:400}),
       url:()=>'http://127.0.0.1:18080/page.html',
       title:async()=>'Fast page',
-      goto:async()=>{if(failNav)throw Object.assign(new Error('Timeout 5000ms exceeded'),{name:'TimeoutError'});},
+      goto:async()=>{if(failNav)throw new Error('net::ERR_CONNECTION_RESET');},
     });
     return streamLease(page);
   };
@@ -271,10 +272,133 @@ test('initial_snapshot=false skips initial snapshot while keeping running status
       error=>{
         const p=publicError(error);
         assert.equal(p.code,'BROWSER_EFFECT_UNKNOWN');
-        assert.match(p.message,/^Page navigation failed: Timed out/);
+        assert.match(p.message,/^Page navigation failed: Connection was reset/);
         return true;
       },
     );
     assert.equal(snapshotCalls,0);
   }finally{snapshotMock.mock.restore();await browsers.closeAll();db.close();}
+});
+
+test('a network-level connection timeout is a finished failure, not a page that is still loading', async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  t.after(async () => { await browsers.closeAll(); db.close(); });
+  const host = {closed: false, config: {workspace: {id: 'owner'}, node_id: 'local'}, shutdownHooks: new Set()} as unknown as Host;
+  const page = Object.assign(new EventEmitter(), {setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, title: async () => '',
+    goto: async () => { throw new Error('net::ERR_CONNECTION_TIMED_OUT secret'); }});
+  t.mock.method(BrowserDaemonPool.prototype, 'acquireEphemeralPage', async () => streamLease(page));
+  await assert.rejects(browsers.create(host, {id: 'unreachable', url: 'http://127.0.0.1:18080/', channel: 'msedge', width: 400, height: 400}), error => {
+    const p = publicError(error);
+    assert.equal(p.code, 'BROWSER_EFFECT_UNKNOWN');
+    assert.match(p.message, /Timed out/);
+    return true;
+  });
+  assert.equal(browsers.live.has('unreachable'), false);
+});
+
+test('service mode uses 45s navigation timeout and GET open/navigate/reload timeout reports TIMEOUT without locking the page', async t => {
+  const db = new DatabaseSync(':memory:'), browsers = new Browsers(new Artifacts(db), db);
+  const host = {closed: false, config: {workspace: {id: 'owner'}, node_id: 'local'}, shutdownHooks: new Set()} as unknown as Host;
+  const navTimeouts: number[] = [];
+  let gotoShouldTimeout = true;
+  const page = Object.assign(new EventEmitter(), {
+    setDefaultTimeout() {},
+    setDefaultNavigationTimeout(ms: number) { navTimeouts.push(ms); },
+    viewportSize: () => ({width: 400, height: 400}),
+    isClosed: () => false,
+    url: () => 'http://127.0.0.1:18080/',
+    title: async () => 'Slow Dev Server',
+    goto: async () => {
+      if (gotoShouldTimeout) throw Object.assign(new Error('Timeout 45000ms exceeded secret'), {name: 'TimeoutError'});
+    },
+    reload: async () => {
+      throw Object.assign(new Error('Timeout 45000ms exceeded secret'), {name: 'TimeoutError'});
+    },
+    mouse: {
+      move: async () => { throw new Error('mouse click transport failed'); },
+      down: async () => { throw new Error('mouse click transport failed'); },
+      up: async () => {},
+    },
+    keyboard: {
+      down: async () => { throw new Error('keyboard dispatch failed'); },
+      up: async () => {},
+    },
+  });
+  t.mock.method(BrowserDaemonPool.prototype, 'acquireEphemeralPage', async () => streamLease(page));
+  const snapshotMock = t.mock.method(browsers, 'snapshot', async (_host: Host, id: string) => ({
+    browser_id: id,
+    url: 'http://127.0.0.1:18080/',
+    title: 'Slow Dev Server',
+  } as any));
+  try {
+    assert.equal(BROWSER_NAVIGATION_TIMEOUT_MS, 45000);
+    await assert.rejects(
+      browsers.create(host, {id: 'slow-dev', url: 'http://127.0.0.1:18080/', channel: 'msedge', width: 400, height: 400}),
+      error => {
+        const p = publicError(error);
+        assert.equal(p.code, 'TIMEOUT');
+        assert.equal(p.message, BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE);
+        assert.doesNotMatch(p.message, /secret|18080/);
+        assert.equal(requestErrorOutcome(error), 'unknown', 'started GET timeout is not marked rejected for auto-replay');
+        return true;
+      },
+    );
+    assert.deepEqual(navTimeouts, [45000]);
+    assert.equal(browsers.live.has('slow-dev'), true, 'page stays open after GET open timeout');
+    assert.equal(db.prepare('SELECT status FROM browser_instances WHERE id=?').get('slow-dev')!.status, 'running');
+    const liveState = browsers.liveState(host, 'slow-dev');
+    assert.equal(liveState.last_error?.category, 'timeout');
+    assert.equal(liveState.last_error?.uncertain, false);
+    const snapAfterOpen = await browsers.snapshot(host, 'slow-dev');
+    assert.equal(snapAfterOpen.browser_id, 'slow-dev');
+
+    // GET browser_navigate timeout reports TIMEOUT and keeps the page unlocked for snapshot.
+    await assert.rejects(
+      browsers.navigate(host, 'slow-dev', 'http://127.0.0.1:18080/dashboard'),
+      error => {
+        const p = publicError(error);
+        assert.equal(p.code, 'TIMEOUT');
+        assert.equal(p.message, BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE);
+        return true;
+      },
+    );
+    assert.equal(browsers.live.has('slow-dev'), true);
+    const snapAfterNav = await browsers.snapshot(host, 'slow-dev');
+    assert.equal(snapAfterNav.browser_id, 'slow-dev');
+
+    // Reload timeout through BrowserLive reports TIMEOUT with uncertain=false, while side-effect click still throws BROWSER_EFFECT_UNKNOWN.
+    const live = new BrowserLive(page as any, 'live-tab', 'http://127.0.0.1:18080', () => {}, 'service');
+    try {
+      const taken = await live.takeControl('owner-1');
+      const owned = {owner_id: 'owner-1', control_epoch: taken.control_epoch, viewport_epoch: taken.viewport_epoch};
+      await assert.rejects(
+        live.input({...owned, sequence: 1, input: {type: 'history', direction: 'reload'}}),
+        error => {
+          const p = publicError(error);
+          assert.equal(p.code, 'TIMEOUT');
+          assert.equal(p.message, BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE);
+          assert.equal(requestErrorOutcome(error), 'unknown');
+          return true;
+        },
+      );
+      assert.equal(live.state().last_error?.category, 'timeout');
+      assert.equal(live.state().last_error?.uncertain, false);
+
+      await assert.rejects(
+        live.input({...owned, viewport_epoch: live.state().viewport_epoch, sequence: 2, input: {type: 'down', x: 10, y: 10, button: 'left'}}),
+        error => {
+          const p = publicError(error);
+          assert.equal(p.code, 'BROWSER_EFFECT_UNKNOWN');
+          assert.equal(requestErrorOutcome(error), 'unknown');
+          return true;
+        },
+      );
+    } finally {
+      await live.close();
+    }
+  } finally {
+    snapshotMock.mock.restore();
+    await browsers.closeAll();
+    db.close();
+  }
 });

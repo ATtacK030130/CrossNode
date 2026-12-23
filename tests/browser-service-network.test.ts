@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
-import { PublicBrowserProxy, serviceBrowserTarget } from '../packages/coordinator/src/browser-network.ts';
+import { isBrowserUrlAllowed, PublicBrowserProxy, serviceBrowserTarget } from '../packages/coordinator/src/browser-network.ts';
 import { Browsers } from '../packages/coordinator/src/browsers.ts';
 import { Artifacts } from '../packages/coordinator/src/artifacts.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
@@ -44,8 +44,13 @@ test('each selected loopback alias has its own exact HTTP/WS or HTTPS/WSS origin
       assert.equal(serviceBrowserTarget(origin + '/page', origin).origin, origin);
       assert.equal(serviceBrowserTarget(`${scheme === 'http' ? 'ws' : 'wss'}://${host}:5173/hmr`, origin, true).host, host + ':5173');
       for (const outside of [origin.replace(':5173', ':5174'), `${scheme}://example.com:5173`,
-        `${scheme}://${host === 'localhost' ? '127.0.0.1' : 'localhost'}:5173`, 'file:///private', `${scheme}://user@${host}:5173`])
+        `${scheme}://${host === 'localhost' ? '127.0.0.1' : 'localhost'}:5173`, 'file:///private', `${scheme}://user@${host}:5173`]) {
         assert.throws(() => serviceBrowserTarget(outside, origin, true), { code: 'SCOPE_DENIED' });
+        assert.equal(isBrowserUrlAllowed(outside, 'service', origin, true), false);
+      }
+      assert.equal(isBrowserUrlAllowed(origin + '/page', 'service', origin), true);
+      assert.equal(isBrowserUrlAllowed(`${scheme === 'http' ? 'ws' : 'wss'}://${host}:5173/hmr`, 'service', origin, true), true);
+      assert.equal(serviceBrowserTarget('/relative/path', origin, false, origin).href, origin + '/relative/path');
     }
   }
 });

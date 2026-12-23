@@ -219,6 +219,20 @@ export function sanitizePublicLinkUrl(raw: string | undefined): string | undefin
   }
 }
 
+export const BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE =
+  'The page did not finish loading in time and stays open. Find its tab with browser_tabs if needed, then read browser_snapshot to check the current state.';
+
+/** The wait gave up, so the page may still be loading. A network-level connection
+ * timeout is a finished failure and is not included here. */
+export function isNavigationTimeoutError(error: unknown): boolean {
+  const err =
+    error && typeof error === 'object'
+      ? (error as { name?: unknown; code?: unknown; message?: unknown })
+      : {};
+  const message = typeof err.message === 'string' ? err.message : '';
+  return err.name === 'TimeoutError' || /\bTimeout \d+ms exceeded\b/.test(message);
+}
+
 export function isNavigationAbortError(error: unknown): boolean {
   const err = error && typeof error === 'object' ? (error as { name?: unknown; message?: unknown; code?: unknown }) : {};
   const message = typeof err.message === 'string' ? err.message : '';
@@ -245,10 +259,7 @@ export function classifyBrowserFailure(
   const combined = message + ' ' + code;
   let reason: string;
   let category: BrowserFailureCategory;
-  if (
-    err.name === 'TimeoutError' ||
-    /\b(?:Timeout \d+ms exceeded|net::ERR_CONNECTION_TIMED_OUT|ETIMEDOUT)\b/.test(combined)
-  ) {
+  if (isNavigationTimeoutError(error) || /\b(?:net::ERR_CONNECTION_TIMED_OUT|ETIMEDOUT)\b/.test(combined)) {
     reason = 'Timed out';
     category = 'timeout';
   } else if (code === 'BROWSER_DNS_FAILED' || /\b(?:net::ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN)\b/.test(combined)) {
@@ -279,7 +290,7 @@ export function classifyBrowserFailure(
 
   const networkReason =
     network?.code === 'BROWSER_PROXY_DNS_UNSUPPORTED'
-      ? ' The active VPN returned synthetic DNS addresses that the browser cannot use.'
+      ? ' The active VPN returned synthetic DNS addresses (198.18.0.0/15) without an upstream proxy for this host. Configure an HTTP/SOCKS proxy or switch the VPN away from fake-IP DNS mode.'
       : network?.code === 'SCOPE_DENIED'
         ? mode === 'service'
           ? ' A preview request was outside its selected service origin.'

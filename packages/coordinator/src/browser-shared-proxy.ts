@@ -39,7 +39,7 @@ export interface SharedProxyRegistration {
   readonly policy: SharedProxyContextPolicy;
   readonly routeSource: BrowserUpstream['source'];
   /** Pre-navigation DNS and policy check, equivalent to `PublicBrowserProxy.resolve`. */
-  resolve(hostname: string): Promise<Array<{ address: string; family: number }>>;
+  resolve(hostname: string, target?: URL): Promise<Array<{ address: string; family: number }>>;
   failure(): { code: string; message: string } | null;
   /** Replaces the policy and drops connections it no longer permits. */
   updatePolicy(policy: SharedProxyContextPolicy): void;
@@ -253,7 +253,7 @@ export class SharedBrowserProxy {
       get routeSource() {
         return entry.routeSource;
       },
-      resolve: async (hostname) => {
+      resolve: async (hostname, target) => {
         active();
         const name = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
         const bare = (origin: string) =>
@@ -262,7 +262,7 @@ export class SharedBrowserProxy {
         if (!service && !entry.policy.allowPublicWeb)
           fail('SCOPE_DENIED', 'Development preview DNS is bound to its selected host.');
         const engine = await this.engine(entry, service ?? PUBLIC);
-        return engine.proxy.resolve(hostname);
+        return engine.proxy.resolve(hostname, target);
       },
       failure: () => entry.lastFailure,
       updatePolicy: (next) => {

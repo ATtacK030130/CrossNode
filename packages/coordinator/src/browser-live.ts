@@ -3,12 +3,14 @@ import type { CDPSession, Page } from 'playwright-core';
 import { z } from 'zod';
 import { CrossnodeError, id } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
-import { publicBrowserTarget } from './browser-network.ts';
+import { publicBrowserTarget, serviceBrowserTarget } from './browser-network.ts';
 import type { NativeBrowserChange, NativeBrowserControl } from './native-browser-runtime.ts';
 import type { BrowserNavigationMode } from './browser-network.ts';
 import {
+  BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE,
   classifyBrowserFailure,
   isNavigationAbortError,
+  isNavigationTimeoutError,
   mapDisplayUrlToRuntime,
   mapRuntimeUrlToDisplay,
   sanitizeBrowserDisplayUrl,
@@ -731,6 +733,23 @@ export class BrowserLive {
     }
     await this.refreshNavigationHistory().catch(() => {});
     await this.refreshTitle().catch(() => {});
+    this.emitState();
+  }
+
+  recordNavigationTimeout(targetUrl: string, message = BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE): void {
+    if (this.closed) return;
+    this.loading = false;
+    this.loadPhase = 'error';
+    this.lastError = {
+      category: 'timeout',
+      stage: 'navigation',
+      message,
+      url: sanitizeBrowserDisplayUrl(
+        mapRuntimeUrlToDisplay(targetUrl, this.origin, this.displayOrigin),
+      ),
+      uncertain: false,
+      at: new Date().toISOString(),
+    };
     this.emitState();
   }
 
@@ -2036,10 +2055,20 @@ export class BrowserLive {
           this.emitState();
           return;
         }
+        const net = this.networkFailureObject();
+        if (!net && isNavigationTimeoutError(error)) {
+          if (navId === this.navigationId) {
+            this.recordNavigationTimeout(
+              targetHref ?? this.page.url(),
+              BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE,
+            );
+          }
+          throw new CrossnodeError('TIMEOUT', BROWSER_NAVIGATION_LOADING_TIMEOUT_MESSAGE);
+        }
         const classified = classifyBrowserFailure(
           'navigation',
           error,
-          this.networkFailureObject(),
+          net,
           this.navigationMode,
         );
         if (navId === this.navigationId) {
@@ -2068,19 +2097,16 @@ export class BrowserLive {
   }
 
   private checkUrl(value: string) {
-    if (this.navigationMode === 'public_web') {
-      try { publicBrowserTarget(value, this.page.url()); }
-      catch(error) { markRequestRejected(error);throw error; }
-      return;
-    }
-    let target: URL;
     try {
-      target = new URL(value, this.origin);
-    } catch {
-      fail('INVALID_REQUEST', 'Invalid browser URL.');
+      if (this.navigationMode === 'public_web') {
+        publicBrowserTarget(value, this.page.url());
+      } else {
+        serviceBrowserTarget(value, this.origin, false, this.origin);
+      }
+    } catch (error) {
+      markRequestRejected(error);
+      throw error;
     }
-    if (target.origin !== this.origin || target.username || target.password)
-      fail('SCOPE_DENIED', 'Navigation is limited to the registered development service origin.');
   }
 
   private async releaseHeld() {

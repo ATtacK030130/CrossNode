@@ -1057,15 +1057,22 @@ export class TaskBrowsers {
       this.localProofs.set(p.id, proof);
       void proof.done.then(() => this.close(host, target, p.id)).catch(() => {});
     }
-    try {
-      await pending;
+    const attachCloseCleanup = () => {
       this.browsers.live.get(p.id)?.page.once('close', () => {
         this.tabHosts.delete(p.id);
         if (previewScopeKey) void this.filePreviews.close(previewScopeKey, p.id).catch(() => {});
       });
+    };
+    try {
+      await pending;
+      attachCloseCleanup();
       return this.tab(host, target, p.id);
     } catch (error) {
-      this.tabHosts.delete(p.id);
+      if (this.browsers.live.has(p.id)) {
+        attachCloseCleanup();
+      } else {
+        this.tabHosts.delete(p.id);
+      }
       throw error;
     } finally {
       this.opening.delete(p.id);
@@ -1328,8 +1335,7 @@ export class TaskBrowsers {
     );
     this.opening.set(childId, pending);
     this.tabHosts.set(childId, { host, target });
-    try {
-      await pending;
+    const attachChildCloseCleanup = () => {
       this.browsers.live.get(childId)?.page.once('close', () => {
         this.tabHosts.delete(childId);
         if (childFileScopeKey) void this.filePreviews.close(childFileScopeKey, childId).catch(() => {});
@@ -1339,8 +1345,16 @@ export class TaskBrowsers {
           ).catch(() => {});
         }
       });
+    };
+    try {
+      await pending;
+      attachChildCloseCleanup();
       return publish(inFlightNotice);
     } catch (error) {
+      if (this.browsers.live.has(childId)) {
+        attachChildCloseCleanup();
+        return publish(inFlightNotice);
+      }
       this.tabHosts.delete(childId);
       if (childFileScopeKey) await this.filePreviews.close(childFileScopeKey, childId).catch(() => {});
       if (retainedForward) {

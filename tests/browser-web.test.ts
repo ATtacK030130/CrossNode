@@ -268,6 +268,187 @@ test('SOCKS upstream receives an IP-address command instead of a hostname lookup
   assert.deepEqual([...destination!], [5, 1, 0, 1, 1, 1, 1, 1, 0, 80]);
 });
 
+test('Fake-IP DNS (198.18.0.0/15) forwards public hostnames to HTTP upstream CONNECT with auth and blocks unsafe hosts/mixed DNS', async (t) => {
+  const target = http.createServer((req, res) => res.end('fake-ip-http=' + req.headers.host));
+  const targetPort = await listen(target);
+  const tunnels: string[] = [];
+  const authHeaders: Array<string | undefined> = [];
+  const sockets = new Set<net.Socket>();
+  const upstream = http.createServer();
+  upstream.on('connect', (req, client, head) => {
+    tunnels.push(req.url!);
+    authHeaders.push(req.headers['proxy-authorization']);
+    const remote = net.connect(targetPort, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) remote.write(head);
+      client.pipe(remote);
+      remote.pipe(client);
+    });
+    sockets.add(client as net.Socket);
+    sockets.add(remote);
+    client.on('close', () => remote.destroy());
+    remote.on('close', () => client.destroy());
+  });
+  const upstreamPort = await listen(upstream);
+  const dialed: string[] = [];
+  const proxy = await PublicBrowserProxy.open({
+    resolver: async (hostname) => {
+      if (hostname === 'mixed-private.example.com')
+        return [
+          { address: '198.18.0.5', family: 4 },
+          { address: '10.0.0.1', family: 4 },
+        ];
+      if (hostname === 'mixed-public.example.com')
+        return [
+          { address: '198.18.0.6', family: 4 },
+          { address: '1.1.1.1', family: 4 },
+        ];
+      if (hostname === 'real-private.example.com')
+        return [{ address: '192.168.1.10', family: 4 }];
+      return [{ address: '198.18.0.99', family: 4 }];
+    },
+    upstream: {
+      source: 'environment',
+      forTarget: (u) =>
+        u.hostname === 'bypass.example.com'
+          ? null
+          : {
+              protocol: 'http:',
+              host: '127.0.0.1',
+              port: upstreamPort,
+              username: 'alice',
+              password: 'secret',
+            },
+    },
+    dial: async (address, port) => {
+      dialed.push(`${address}:${port}`);
+      return net.connect(port, address);
+    },
+  });
+  t.after(async () => {
+    await proxy.close();
+    for (const sock of sockets) sock.destroy();
+    await close(upstream);
+    await close(target);
+  });
+
+  // Unauthenticated client is still challenged with 407.
+  assert.equal((await request(proxy, 'http://docs.example.com/', false)).status, 407);
+
+  // Valid public domain resolving exclusively to 198.18.0.0/15 forwards hostname via HTTP CONNECT with upstream auth.
+  const ok = await request(proxy, 'http://docs.example.com/');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.text, 'fake-ip-http=docs.example.com');
+  assert.deepEqual(tunnels, ['docs.example.com:80']);
+  assert.equal(authHeaders[0], 'Basic ' + Buffer.from('alice:secret').toString('base64'));
+  assert.ok(
+    dialed.every((entry) => !entry.startsWith('198.18.') && !entry.startsWith('198.19.')),
+    'must never dial 198.18.0.0/15 addresses locally',
+  );
+
+  // Blocked cases must NOT bypass via fake-IP branch: IP literals, localhost, single-label, internal suffixes, real private, mixed DNS, no-upstream bypass.
+  for (const [blockedUrl, expectedCode] of [
+    ['http://198.18.0.99/', 'SCOPE_DENIED'],
+    ['http://127.0.0.1/', 'SCOPE_DENIED'],
+    ['http://localhost/', 'SCOPE_DENIED'],
+    ['http://app.localhost/', 'SCOPE_DENIED'],
+    ['http://printer.local/', 'SCOPE_DENIED'],
+    ['http://intranet/', 'SCOPE_DENIED'],
+    ['http://db.internal/', 'SCOPE_DENIED'],
+    ['http://nas.lan/', 'SCOPE_DENIED'],
+    ['http://box.home.arpa/', 'SCOPE_DENIED'],
+    ['http://real-private.example.com/', 'SCOPE_DENIED'],
+    ['http://mixed-private.example.com/', 'SCOPE_DENIED'],
+    ['http://mixed-public.example.com/', 'BROWSER_PROXY_DNS_UNSUPPORTED'],
+    ['http://bypass.example.com/', 'BROWSER_PROXY_DNS_UNSUPPORTED'],
+  ] as const) {
+    assert.equal((await request(proxy, blockedUrl)).status, 502, `must reject ${blockedUrl}`);
+    assert.equal(proxy.failure()?.code, expectedCode, `expected ${expectedCode} for ${blockedUrl}`);
+    if (expectedCode === 'BROWSER_PROXY_DNS_UNSUPPORTED') {
+      assert.match(proxy.failure()!.message, /HTTP\/SOCKS|fake-IP/i);
+    }
+  }
+  assert.deepEqual(tunnels, ['docs.example.com:80'], 'blocked hosts must never reach upstream CONNECT');
+});
+
+test('Fake-IP DNS (198.18.0.0/15) forwards public hostnames to SOCKS5 upstream using ATYP=3 domain command', async (t) => {
+  const target = http.createServer((req, res) => res.end('fake-ip-socks=' + req.headers.host));
+  const targetPort = await listen(target);
+  let receivedAtyp: number | undefined;
+  let receivedHost: string | undefined;
+  let receivedPort: number | undefined;
+  const sockets = new Set<net.Socket>();
+  const upstream = net.createServer((client) => {
+    sockets.add(client);
+    let stage = 0;
+    let buffer = Buffer.alloc(0);
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (stage === 0 && buffer.length >= 3) {
+        assert.deepEqual([...buffer.subarray(0, 3)], [5, 1, 0]);
+        buffer = buffer.subarray(3);
+        stage = 1;
+        client.write(Buffer.from([5, 0]));
+      }
+      if (stage === 1 && buffer.length >= 5) {
+        receivedAtyp = buffer[3];
+        const domainLen = buffer[4];
+        const total = 5 + domainLen + 2;
+        if (buffer.length >= total) {
+          receivedHost = buffer.subarray(5, 5 + domainLen).toString('ascii');
+          receivedPort = buffer.readUInt16BE(5 + domainLen);
+          const remaining = buffer.subarray(total);
+          client.off('data', onData);
+          stage = 2;
+          const peer = net.connect(targetPort, '127.0.0.1', () => {
+            client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+            if (remaining.length) peer.write(remaining);
+            client.pipe(peer);
+            peer.pipe(client);
+          });
+          sockets.add(peer);
+          client.once('close', () => peer.destroy());
+          peer.once('close', () => client.destroy());
+        }
+      }
+    };
+    client.on('data', onData);
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const dialed: string[] = [];
+  const proxy = await PublicBrowserProxy.open({
+    resolver: async () => [{ address: '198.19.12.34', family: 4 }],
+    upstream: {
+      source: 'environment',
+      forTarget: () => ({
+        protocol: 'socks5:',
+        host: '127.0.0.1',
+        port: (upstream.address() as net.AddressInfo).port,
+        username: '',
+        password: '',
+      }),
+    },
+    dial: async (address, port) => {
+      dialed.push(`${address}:${port}`);
+      return net.connect(port, address);
+    },
+  });
+  t.after(async () => {
+    await proxy.close();
+    for (const sock of sockets) sock.destroy();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await close(target);
+  });
+
+  const res = await request(proxy, 'http://api.example.org/');
+  assert.equal(res.status, 200);
+  assert.equal(res.text, 'fake-ip-socks=api.example.org');
+  assert.equal(receivedAtyp, 3, 'SOCKS5 must send ATYP=3 domain name');
+  assert.equal(receivedHost, 'api.example.org');
+  assert.equal(receivedPort, 80);
+  assert.ok(dialed.every((entry) => !entry.startsWith('198.18.') && !entry.startsWith('198.19.')));
+});
+
 test(
   'One real public-mode browser follows cross-origin pages and resources while service mode remains same-origin',
   { skip: process.platform !== 'win32', timeout: 45000 },
