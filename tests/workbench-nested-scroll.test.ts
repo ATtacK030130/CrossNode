@@ -442,6 +442,10 @@ test('horizontal-only wrappers cannot compute overflow-y:auto in the workbench s
     ['styles-task-browser.css', '.task-browser-pills'],
     ['styles-task-browser.css', '.task-browser-tabs'],
     ['styles-task-browser.css', '.task-browser-viewport-presets'],
+    ['styles-settings.css', '.settings-tabs'],
+    ['styles-squads-library.css', '.sq-lib-sidebar'],
+    ['styles-squads-library.css', '.sq-lib-members'],
+    ['styles-onboarding.css', '.onboarding-dialog .ob-hero-t .steps'],
   ];
   for (const [file, selector, allowHidden = false] of expectations) {
     const bodies = ruleBodies(source(file), selector);
@@ -544,4 +548,202 @@ test('horizontal-only overflow-x:auto with overflow-y:hidden (e.g. .md-table) fo
       `${selector} in styles-redesign.css must keep overscroll-behavior-y:auto`,
     );
   }
+});
+
+test('overflow-y:clip and overflow-x:scroll horizontal containers are traps and forward to the outer scroller', () => {
+  const clipTrap = metrics({
+    overflowX: 'auto',
+    overflowY: 'clip',
+    scrollHeight: 240,
+    clientHeight: 240,
+    scrollWidth: 900,
+    clientWidth: 500,
+  });
+  assert.equal(classifyWheelNode(clipTrap), 'trap');
+  const page = metrics({
+    overflowY: 'auto',
+    scrollHeight: 2400,
+    clientHeight: 700,
+    scrollTop: 300,
+  });
+  assert.deepEqual(
+    resolveWheelScroll({
+      chain: [metrics(), clipTrap, page],
+      deltaY: 90,
+      deltaMode: 0,
+      pageHeight: 700,
+    }),
+    {
+      handled: true,
+      trapped: true,
+      moves: [{ index: 2, top: 390 }],
+      preventDefault: true,
+    },
+  );
+
+  const scrollTrap = metrics({
+    overflowX: 'scroll',
+    overflowY: 'hidden',
+    scrollHeight: 240,
+    clientHeight: 240,
+    scrollWidth: 900,
+    clientWidth: 500,
+  });
+  assert.equal(classifyWheelNode(scrollTrap), 'trap');
+  assert.deepEqual(
+    resolveWheelScroll({
+      chain: [scrollTrap, page],
+      deltaY: 45,
+      deltaMode: 0,
+      pageHeight: 700,
+    }).moves,
+    [{ index: 1, top: 345 }],
+  );
+});
+
+test('overflow-y:hidden/clip without horizontal scrolling is ignored instead of misclassified as a trap', () => {
+  for (const overflowX of ['hidden', 'visible', 'clip'] as const) {
+    const node = metrics({
+      overflowX,
+      overflowY: 'hidden',
+      scrollHeight: 240,
+      clientHeight: 240,
+      scrollWidth: 900,
+      clientWidth: 500,
+    });
+    assert.notEqual(classifyWheelNode(node), 'trap', `overflowX=${overflowX}`);
+    assert.equal(classifyWheelNode(node), 'other');
+  }
+  const clipNode = metrics({
+    overflowX: 'visible',
+    overflowY: 'clip',
+    scrollHeight: 240,
+    clientHeight: 240,
+    scrollWidth: 900,
+    clientWidth: 500,
+  });
+  assert.equal(classifyWheelNode(clipNode), 'other');
+});
+
+test('horizontal and Shift+wheel gestures stay native over the new overflow-x trap path', () => {
+  const trap = metrics({
+    overflowX: 'auto',
+    overflowY: 'clip',
+    scrollHeight: 240,
+    clientHeight: 240,
+    scrollWidth: 900,
+    clientWidth: 500,
+  });
+  assert.equal(classifyWheelNode(trap), 'trap');
+  // view-shell.tsx filters these gestures before resolveWheelScroll is reached,
+  // so the page keeps its native horizontal scroller behavior.
+  assert.equal(isForwardableWheelGesture({ deltaX: 120, deltaY: 8 }), false);
+  assert.equal(isForwardableWheelGesture({ deltaX: 0, deltaY: 90, shiftKey: true }), false);
+  const shell = source('view-shell.tsx');
+  assert.match(
+    shell,
+    /if \(!isForwardableWheelGesture\(event\)\) return;\s*const target = event\.target instanceof Element/,
+  );
+});
+
+test('new overflow-hidden/clip trap stops at an outer overscroll-behavior-y:contain boundary', () => {
+  const trap = metrics({
+    overflowX: 'auto',
+    overflowY: 'clip',
+    scrollHeight: 240,
+    clientHeight: 240,
+    scrollWidth: 900,
+    clientWidth: 500,
+  });
+  const inner = metrics({
+    overflowY: 'auto',
+    scrollHeight: 700,
+    clientHeight: 300,
+    scrollWidth: 300,
+    clientWidth: 300,
+    scrollTop: 380,
+  });
+  const outer = metrics({
+    overflowY: 'auto',
+    scrollHeight: 1600,
+    clientHeight: 600,
+    scrollWidth: 600,
+    clientWidth: 600,
+    scrollTop: 200,
+  });
+  for (const overscrollBehaviorY of ['contain', 'none'] as const) {
+    const plan = resolveWheelScroll({
+      chain: [metrics(), trap, { ...inner, overscrollBehaviorY }, outer],
+      deltaY: 150,
+      deltaMode: 0,
+      pageHeight: 900,
+    });
+    assert.deepEqual(plan, {
+      handled: true,
+      trapped: true,
+      moves: [{ index: 2, top: 400 }],
+      preventDefault: true,
+    });
+    // At the boundary the remainder cannot leak into the outer page scroller.
+    const atEdge = resolveWheelScroll({
+      chain: [trap, { ...inner, scrollTop: 400, overscrollBehaviorY }, outer],
+      deltaY: 80,
+      deltaMode: 0,
+      pageHeight: 900,
+    });
+    assert.deepEqual(atEdge, {
+      handled: true,
+      trapped: true,
+      moves: [],
+      preventDefault: true,
+    });
+  }
+});
+
+test('markdown horizontal containers across chat/redesign/swarm never use vertical overscroll-behavior:contain', () => {
+  const matchesMarkdownContainer = (selector: string) =>
+    selector
+      .split(',')
+      .map((part) => part.trim())
+      .some((part) =>
+        /\.md-table(?![-\w])/.test(part) ||
+        /\.md-math-block(?![-\w])/.test(part) ||
+        /\.md-pre\s+pre(?![-\w])/.test(part),
+      );
+  for (const file of ['styles-chat.css', 'styles-redesign.css', 'styles-swarm.css']) {
+    const matched = cssRules(source(file)).filter((rule) => matchesMarkdownContainer(rule.selector));
+    assert.ok(matched.length > 0, `no markdown scroll-container rules found in ${file}`);
+    for (const rule of matched) {
+      const shorthand = declaration(rule.body, 'overscroll-behavior');
+      if (shorthand) {
+        assert.equal(
+          shorthand.split(/\s+/).includes('contain'),
+          false,
+          `${file}: ${rule.selector} must not set vertical overscroll-behavior:contain`,
+        );
+      }
+      const vertical = declaration(rule.body, 'overscroll-behavior-y');
+      if (vertical) {
+        assert.equal(
+          vertical.split(/\s+/).includes('contain'),
+          false,
+          `${file}: ${rule.selector} must not set overscroll-behavior-y:contain`,
+        );
+      }
+    }
+  }
+});
+
+test('squad library desktop sidebar and members keep their vertical layout without overflow clipping', () => {
+  const sidebarBodies = ruleBodies(source('styles-squads-library.css'), '.sq-lib-sidebar');
+  const desktopSidebar = sidebarBodies.find((body) => declaration(body, 'display') === 'grid');
+  assert.ok(desktopSidebar, 'desktop .sq-lib-sidebar grid rule missing');
+  assert.equal(declaration(desktopSidebar, 'overflow-x'), null);
+  assert.equal(declaration(desktopSidebar, 'overflow-y'), null);
+
+  const memberBodies = ruleBodies(source('styles-squads-library.css'), '.sq-lib-members');
+  const desktopMembers = memberBodies.find((body) => declaration(body, 'flex-wrap') === 'wrap');
+  assert.ok(desktopMembers, 'desktop .sq-lib-members wrapping rule missing');
+  assert.equal(declaration(desktopMembers, 'overflow-x'), null);
+  assert.equal(declaration(desktopMembers, 'overflow-y'), null);
 });

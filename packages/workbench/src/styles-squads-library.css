@@ -589,6 +589,8 @@
     display: flex;
     gap: 8px;
     overflow-x: auto;
+    overflow-y: clip;
+    overscroll-behavior-x: contain;
     padding: 4px 0 8px;
     align-items: stretch;
   }
@@ -618,6 +620,8 @@
   .sq-lib-members {
     flex-wrap: nowrap;
     overflow-x: auto;
+    overflow-y: clip;
+    overscroll-behavior-x: contain;
     gap: 8px;
     padding: 2px 1px 4px;
     margin-bottom: 16px;

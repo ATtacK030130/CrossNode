@@ -266,6 +266,7 @@
   gap: 2px;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   white-space: nowrap;
   font-size: 12.5px;
