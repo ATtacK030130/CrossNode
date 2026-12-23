@@ -6,7 +6,8 @@ import { CodexGoalExecution } from '../packages/agent-host/src/codex-goal.ts';
 import { normalizeCodexEvent } from '../packages/agent-host/src/codex.ts';
 import type { CodexNativeGoalResult, CodexNativeGoalState } from '../packages/contracts/src/codex-native-goal.ts';
 
-test('#48 deriveSwarmMemberAccessScope reflects actual worker jail and coordinator host policy', () => {
+test('#48 deriveSwarmMemberAccessScope reflects host full_access, worker jail fail-closed, and coordinator host policy', () => {
+  // Default / omitted host mode stays fail-closed (project-jailed) for workers.
   assert.deepEqual(
     deriveSwarmMemberAccessScope({ role: 'worker', permission: 'workspace_full' }),
     {
@@ -18,8 +19,42 @@ test('#48 deriveSwarmMemberAccessScope reflects actual worker jail and coordinat
       task_browser_reason: 'swarm_worker_isolated',
     },
   );
+  // ask/auto host mode keeps workspace_full workers project-jailed so they never exceed the host boundary.
   assert.deepEqual(
-    deriveSwarmMemberAccessScope({ role: 'worker', permission: 'read_only' }),
+    deriveSwarmMemberAccessScope(
+      { role: 'worker', permission: 'workspace_full' },
+      { hostPermissionMode: 'auto' },
+    ),
+    {
+      filesystem_scope: 'project',
+      write_access: true,
+      command_execution: true,
+      external_dirs: 'denied',
+      task_browser: 'unavailable',
+      task_browser_reason: 'swarm_worker_isolated',
+    },
+  );
+  // workspace_full worker under full_access host matches host filesystem/external-dir policy, still isolated from task browser.
+  assert.deepEqual(
+    deriveSwarmMemberAccessScope(
+      { role: 'worker', permission: 'workspace_full' },
+      { hostPermissionMode: 'full_access' },
+    ),
+    {
+      filesystem_scope: 'execution_node',
+      write_access: true,
+      command_execution: true,
+      external_dirs: 'host_policy',
+      task_browser: 'unavailable',
+      task_browser_reason: 'swarm_worker_isolated',
+    },
+  );
+  // read_only worker stays project-jailed even when host is full_access.
+  assert.deepEqual(
+    deriveSwarmMemberAccessScope(
+      { role: 'worker', permission: 'read_only' },
+      { hostPermissionMode: 'full_access' },
+    ),
     {
       filesystem_scope: 'project',
       write_access: false,

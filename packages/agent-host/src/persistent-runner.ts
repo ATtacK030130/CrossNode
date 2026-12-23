@@ -43,6 +43,7 @@ import { samePlatformPath } from './windows-control-platform.ts';
 import { dashboardUpdateSchema } from '../../contracts/src/dashboard.ts';
 import { fitDashboardUpdateToFrameBudget } from './context-breakdown-parsers.ts';
 import { runtimeFailure, runtimeFailurePhase } from './runtime-failure.ts';
+import { resolveEffectiveSubagentPolicy } from './swarm-controls.ts';
 import type { RuntimeFailurePhase } from './runtime-failure.ts';
 import { nativeForkSchema } from './native-fork.ts';
 import { seededSubagentSchema } from '../../contracts/src/native-subagents.ts';
@@ -608,7 +609,7 @@ async function create(
       ...base,
       mcpConfig: bridgeGate.mcpConfig,
       modelProvider: input.runtime.model_provider,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       controlIntent: input.dsh_control_intent,
       controlRequested: input.dsh_control_requested,
       nativePlan: input.dsh_native_plan,
@@ -626,7 +627,7 @@ async function create(
       onThreadStandby: options?.onThreadStandby,
       env: environment,
       webSearch: input.runtime?.web_search,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? ('off' as const) : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       knownSubagents: input.known_subagents,
       onIdleTitle: (title: string, nativeId: string) => {
         if (!dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted ||
@@ -655,7 +656,7 @@ async function create(
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
       webSearch: (input.runtime?.web_search === 'live' ? 'live' : 'disabled') as 'live' | 'disabled',
-      subagentPolicy: input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       knownSubagents: input.known_subagents,
       onSessionInfo: (info: { sessionId: string; title: string }) => {
         if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
@@ -695,7 +696,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? ('off' as const) : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       onSessionInfo: (info: { sessionId: string; title: string }) => {
         if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
         const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
@@ -727,7 +728,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       onSessionInfo: (info) => {
         if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
         const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
@@ -755,7 +756,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? ('off' as const) : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       onSessionInfo: (info: { sessionId: string; title: string }) => {
         if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
         const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
@@ -786,7 +787,7 @@ async function create(
       nativeConfig: base.nativeConfig,
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
       onSessionInfo: (info) => {
         if (activeId || !dashboardSessionId || !bootstrap.control_lease || lifetime.signal.aborted) return;
         const title = nativeTitleEvent(info.title, info.sessionId, 'provider');
@@ -815,7 +816,7 @@ async function create(
       mcpConfig: bridgeGate.mcpConfig,
       env: environment,
       webSearch: input.runtime?.web_search === 'disabled' ? 'disabled' : 'live',
-      subagentPolicy: input.runtime?.swarm?.role === 'worker' ? 'off' : input.runtime?.subagent_policy,
+      subagentPolicy: resolveEffectiveSubagentPolicy(input.runtime?.subagent_policy, input.runtime?.swarm),
     });
   }
   throw Object.assign(new Error(`Unsupported persistent runtime provider: ${String(input.provider)}`), {
@@ -997,7 +998,7 @@ function startPrewarm() {
             cwd,
             model: request.input.model,
             reasoningEffort: request.input.runtime?.reasoning_effort,
-            subagentPolicy: request.input.runtime?.swarm?.role === 'worker' ? ('off' as const) : request.input.runtime?.subagent_policy,
+            subagentPolicy: resolveEffectiveSubagentPolicy(request.input.runtime?.subagent_policy, request.input.runtime?.swarm),
             webSearch: request.input.runtime?.web_search,
             env: environment,
             nativeConfig: request.input.runtime?.native_config,
@@ -1521,7 +1522,7 @@ async function execute(command: Command): Promise<void> {
       if(unchanged && runtime.configureTurn && !command.input.fork && runtimeStamp!==nextStamp &&
           runtimeInferenceInvariant===nextInvariant && runtime.sessionId && command.input.resume===runtime.sessionId) {
         catalogReader=undefined;
-        const configured=await runtime.configureTurn({model:command.input.model,reasoningEffort:command.input.runtime?.reasoning_effort,subagentPolicy:command.input.runtime?.swarm?.role==='worker'?'off':(command.input.runtime?.subagent_policy??'balanced')},abort.signal).catch(()=>false);
+        const configured=await runtime.configureTurn({model:command.input.model,reasoningEffort:command.input.runtime?.reasoning_effort,subagentPolicy:resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy,command.input.runtime?.swarm)},abort.signal).catch(()=>false);
         abort.signal.throwIfAborted();
         if (configured && runtime.alive) {
           const [after, afterEvidence] = await Promise.all([
@@ -1549,7 +1550,7 @@ async function execute(command: Command): Promise<void> {
         quotaReader = undefined;
         const configured = await runtime.configureTurn({ model: command.input.model,
           reasoningEffort: command.input.runtime?.reasoning_effort,
-          subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced') }, abort.signal).catch(() => false);
+          subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm) }, abort.signal).catch(() => false);
         abort.signal.throwIfAborted();
         const after = await runtimeConfigurationSnapshot(command.input);
         if (after.stamp !== nextStamp || after.claudeScope?.stamp !== scope)
@@ -1570,7 +1571,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
         webSearch: command.input.runtime?.web_search === 'live' ? 'live' : 'disabled',
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
@@ -1593,7 +1594,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1615,7 +1616,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1637,7 +1638,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1659,7 +1660,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1680,7 +1681,7 @@ async function execute(command: Command): Promise<void> {
       const configured = await runtime.configureTurn({
         model: command.input.model,
         reasoningEffort: command.input.runtime?.reasoning_effort,
-        subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+        subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
       }, abort.signal).catch(() => false);
       abort.signal.throwIfAborted();
       const after = await runtimeConfigurationSnapshot(command.input);
@@ -1821,7 +1822,7 @@ async function execute(command: Command): Promise<void> {
     const runPrompt = () => runtime!.prompt({
           prompt: command.input.prompt,
           mode: command.input.mode,
-          subagentPolicy: command.input.runtime?.swarm?.role === 'worker' ? 'off' : (command.input.runtime?.subagent_policy ?? 'balanced'),
+          subagentPolicy: resolveEffectiveSubagentPolicy(command.input.runtime?.subagent_policy, command.input.runtime?.swarm),
           nativeControls: command.input.native_controls,
           nativeGoal: command.input.native_goal,
           nativeGoalId:command.input.native_goal_id,

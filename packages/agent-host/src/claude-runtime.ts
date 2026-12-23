@@ -14,7 +14,7 @@ import {ElicitationCompletions} from '../../contracts/src/elicitation-completion
 import { claudeImageMessage, imageLimitsForProvider } from './image-input.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
-import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
+import { SUBAGENT_POLICY_OFF_DENY_REASON } from './subagent-policy.ts';
 import { inspectNativeConfiguration } from './native-config.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
 import { OutputImageCollector } from './output-images.ts';
@@ -32,7 +32,11 @@ import { ClaudeLiveSettings, type ClaudeTurnSettings } from './claude-live-setti
 import { ClaudeMcpControl, unavailableMcpStatus } from './claude-mcp-control.ts';
 import type { NativeMcpStatusResult, NativeMcpReconnectResult } from '../../contracts/src/native-mcp.ts';
 import {claudeAccountMetadata,readClaudeSessionTitle,type ClaudeAccountMetadata,type ClaudeNativeMetadata} from './claude-metadata.ts';
-import { SWARM_UNATTENDED_DENY_MESSAGE, type SwarmRuntimeControls } from './swarm-controls.ts';
+import {
+  SWARM_UNATTENDED_DENY_MESSAGE,
+  resolveEffectiveSubagentPolicy,
+  type SwarmRuntimeControls,
+} from './swarm-controls.ts';
 import { formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
 import { classifyClaudeUsageError, claudeAccountKey, projectClaudeQuota } from './quota-native.ts';
 import { quotaReaderResultSchema, type QuotaReaderResult } from './quota-reader-contract.ts';
@@ -439,11 +443,12 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     else { onSubmissionStarted?.(); child.stdin.write(line); }
   };
   const liveSettings = new ClaudeLiveSettings({ model: options.model, reasoningEffort: options.reasoningEffort }, send);
-  let activeSubagentPolicy: SubagentPolicy =
-    options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(options.subagentPolicy);
+  let activeSubagentPolicy: SubagentPolicy = resolveEffectiveSubagentPolicy(
+    options.subagentPolicy,
+    options.swarm,
+  );
   const syncSubagentPolicy = (next?: SubagentPolicy) => {
-    const resolved: SubagentPolicy =
-      options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(next);
+    const resolved: SubagentPolicy = resolveEffectiveSubagentPolicy(next, options.swarm);
     activeSubagentPolicy = resolved;
     if ('setSubagentPolicy' in child && child.setSubagentPolicy) child.setSubagentPolicy(resolved);
   };
@@ -1516,17 +1521,14 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   try {
     if (options.signal?.aborted) throw new Error('Cancelled before Claude initialization.');
     options.progress?.('initializing_agent');
-    const initializeHooks =
-      options.swarm?.role === 'worker'
-        ? {}
-        : {
-            PreToolUse: [
-              {
-                matcher: '^Agent$',
-                hookCallbackIds: ['crossnode_subagent_policy'],
-              },
-            ],
-          };
+    const initializeHooks = {
+      PreToolUse: [
+        {
+          matcher: '^Agent$',
+          hookCallbackIds: ['crossnode_subagent_policy'],
+        },
+      ],
+    };
     send({
       type: 'control_request',
       request_id: initializeId,

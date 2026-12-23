@@ -127,7 +127,7 @@
 
 1. **（欠防御，不属于过度防御）** 重启后恢复的 durable turn 不带写锁，`restoreRecovered()` 没有调用方。出处：`docs/CHECKOUT_LEASE_QUEUE_HANDOFF_20261124.md` §3.4。修复时不要顺手把主目录的默认值改回排他锁。
 2. **（欠防御）** 子目录提交护栏 `OUT_OF_SUBPROJECT_STAGED_FILES` 还没有实现，见 CC-9。
-3. Swarm worker 的 `workspace_jailed` 是否偏紧。见 [04](04-permissions-tool-gates.md) 第 5 节第 3 条。
+3. Swarm worker 的 `workspace_jailed`（已于 2026-12-23 决策并实现：仅非 `workspace_full` 或主会话非 `full_access` 的 worker 保持 jailed）。见 [04](04-permissions-tool-gates.md) 第 5 节第 3 条。
 
 ## 6. 测试要求
 

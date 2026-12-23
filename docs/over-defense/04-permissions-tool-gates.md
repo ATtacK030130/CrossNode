@@ -63,7 +63,7 @@
   1. 只读模式
   2. Swarm 编排工具
   3. unattended 角色的交互工具
-  4. 子代理工具（仅当 `subagentPolicy==='off'` 或角色是 worker）
+  4. 子代理工具（仅当有效 `subagentPolicy==='off'`；2026-12-23 用户决定 Swarm worker 与 coordinator 一样遵循用户设置的 `subagent_policy`）
   5. `full_access` 放行
   6. unattended 角色默认 deny
 
@@ -98,7 +98,7 @@
 - 旧操作只能只读。可读范围限于：同一项目、同一会话、当前分支的祖先、`context_reset` 之后的操作。用户主动撤销的操作不可读。只读钩子不能转成 restore 或 approve。
 - 扩展和 MCP 规则：deny 优先。规则引用了不存在的 ID 属于配置错误，不能静默忽略。遇到 `VERSION_CONFLICT` 时不能自动拿最新哈希重试。出处：`docs/EXTENSION_BACKEND.md`。
 - Swarm 里只有协调者能向用户提问，worker 一律 `unattended:true`。Host 和厂商适配器两层都会硬拒。
-- Swarm 成员禁用原生的编排、worktree、cron 和 schedule 工具，由 Crossnode Swarm MCP 作为唯一的控制面。
+- Swarm 成员禁用原生的编排、worktree、cron、schedule、内置 swarm 与持久化子代理管理工具（`define_subagent`/`send_message`/`manage_subagents`），由 Crossnode Swarm MCP 作为唯一的跨成员控制面；用户 2026-12-23 决定：Swarm worker 的原生轻量 subagent 改为与 coordinator 一样遵循用户设置的 `subagent_policy`（`off` 禁、`balanced`/`aggressive` 放行），且 subagent 必须继承所属成员的只读、worktree 限写与 `unattended` 约束，不得越权。
 - 原生审批回执不完整时一律 deny（PM-3）。
 
 ## 4. 已修复案例
@@ -118,7 +118,7 @@
    - 已有的测试都带了 `Read` 动词，没覆盖到这种情况。
    - 建议：identifier 看起来像路径时（含 `/`、`\`，或以 `.` 开头），跳过分隔段正则；或者只信任结构化的 `kind` 和工具名字段。
 2. **重定向别名偏短。** `native-tool-redirects.ts` 里有 `task`、`search`、`patch` 这样的短别名。如果某个 provider 的真实工具恰好叫这个名字，就会被重定向。目前只是从别名表推断出来的，没有实测。新增别名时先查各家的工具清单。
-3. **Swarm worker 的 `workspace_jailed`。** 所有 worker 都硬拒工作区外的绝对路径读写，也就读不到系统文档和依赖源码这类参考资料。是否需要“只读白名单”或“经协调者转取”，属于产品决策。（状态：待决策）
+3. **Swarm worker 的 `workspace_jailed`（已决策，2026-12-23）。** 用户 2026-12-23 决定：`workspace_full` 成员在主会话权限为 `full_access` 时等同主会话，不再设置 `workspace_jailed: true`，允许按执行节点策略读写工作区外非敏感文件与运行命令（任务浏览器仍对 worker 隔离）。`read_only` 成员以及主会话处于 `ask`/`auto`/未知权限时的 worker 仍保持 `workspace_jailed: true`（fail-closed，成员不得超过主会话边界）。判断统一收口至 `isSwarmWorkerWorkspaceJailed` / `deriveSwarmMemberAccessScope`。
 
 ## 6. 测试要求
 

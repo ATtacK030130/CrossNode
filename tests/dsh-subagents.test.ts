@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dshControlsPluginSource, resolveDshControlModules } from '../packages/agent-host/src/dsh-session-controls.ts';
-import { createDshRuntime, prepareDshProfile } from '../packages/agent-host/src/dsh.ts';
+import { createDshRuntime, dshGuardSourceForMode, prepareDshProfile } from '../packages/agent-host/src/dsh.ts';
 
 async function temporary(t:any) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-dsh-subagents-'));
@@ -270,4 +270,198 @@ test('DSH subagent runId prevents a late end from run-1 from settling an active 
   assert.equal(settled2.params.attempt_id, 'run-2');
   assert.equal(settled2.params.output, 'final run 2');
   void child;
+});
+
+test('Item 21: DSH degrades subagents instead of throwing DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED when lifecycle controls are missing, and hard-blocks subagent tools', async (t) => {
+  const root = await temporary(t);
+  const server = path.join(root, 'server.mjs');
+  const protocol = path.join(root, 'protocol.mjs');
+  const sandbox = path.join(root, 'sandbox.mjs');
+  const approval = path.join(root, 'approval.mjs');
+  await fs.writeFile(
+    server,
+    `export class HarnessSdkJsonRpcServer {constructor(ctx){this.ctx=ctx;}async handleRequest(method,params){this.ctx.requests.push({method,params});return method==='initialize'?{}:method==='session/prompt'?{messageId:'m1'}:{}}async shutdown(){}}`,
+  );
+  await fs.writeFile(
+    protocol,
+    `export let wire;export class JsonRpcLineTransport {constructor(){wire=this;this.events=[];this.asks=[];}onRequest(fn){this.handle=fn;}notify(method,params){this.events.push({method,params});}async request(method,params){this.asks.push({method,params});return {behavior:'allow'};}start(){}close(){}async flush(){}}`,
+  );
+  await fs.writeFile(sandbox, `export const setSandboxMode=(s,mode)=>s.append('sandbox/mode',{mode});`);
+  await fs.writeFile(approval, `export const setApprovalPolicy=(s,policy)=>s.append('approval/policy',{policy});`);
+  const modules = {
+    server,
+    protocol,
+    tokenMeter: 'unused',
+    compaction: 'unused',
+    nativePermissions: { sandboxPolicy: sandbox, approval, plugins: [] },
+    subagents: [{ id: 'native-subagent', name: '@mock/subagent' }],
+  };
+  const plugin = path.join(root, 'controls-degraded.mjs');
+  await fs.writeFile(plugin, dshControlsPluginSource(modules, true, { subagentPolicy: 'balanced' }));
+  const guardFile = path.join(root, 'guard-degraded.mjs');
+  await fs.writeFile(guardFile, dshGuardSourceForMode(true, false));
+
+  const services = new Map<string, any>();
+  const cleanups: Function[] = [];
+  let promptSection: any;
+  let guardFn: ((exec: { name: string; agent?: any }) => string | undefined) | undefined;
+  // Intentionally omit 'subagents' lifecycle service (or provide one without interrupt/waitForChildren)
+  services.set('subagents', {});
+  services.set('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write' }) });
+  services.set('approval', { overrideOf: () => 'ask' });
+  services.set('loader', { await: async () => {} });
+  services.set('tools', {
+    guard: (fn: any) => {
+      guardFn = fn;
+    },
+    schemas: () => [{ name: 'mcp__crossnode__workspace_info' }, { name: 'subagent' }, { name: 'subagent_fork' }],
+  });
+  const ctx: any = {
+    requests: [],
+    agents: { get: () => undefined },
+    get: (key: string) => services.get(key),
+    provide: (key: string, value: any) => services.set(key, value),
+    on: () => {},
+    emit: () => {},
+    systemPrompt: { section: (s: any) => (promptSection = s) },
+    compaction: { compactNow: () => null },
+    root: { fiber: { dispose: async () => {} } },
+    effect: (fn: Function) => cleanups.push(fn()),
+  };
+  (await import(pathToFileURL(guardFile).href)).apply(ctx);
+  (await import(pathToFileURL(plugin).href)).apply(ctx, { exit: () => {} });
+  const wire = (await import(pathToFileURL(protocol).href)).wire;
+  t.after(async () => {
+    for (const cleanup of cleanups) await cleanup();
+  });
+
+  // 1. initialize MUST succeed (no DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED throw) and report degraded subagents
+  const initRes = await wire.handle('initialize', {});
+  assert.equal(initRes.crossnodeControls.subagents, false);
+  assert.equal(initRes.crossnodeControls.subagents_degraded_reason, 'DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED');
+
+  // 2. Subagent tools are hard-blocked via crossnodeSubagentPolicy & tools.guard (cannot launch unmanaged children)
+  const policy = services.get('crossnodeSubagentPolicy');
+  assert.equal(policy.isBlocked('subagent'), true);
+  assert.equal(policy.isBlocked('subagent_fork'), true);
+  assert.equal(policy.isBlocked('subagent_control'), true);
+  assert.equal(policy.isBlocked('mcp__crossnode__files_read'), false);
+  assert.ok(guardFn);
+  assert.match(guardFn!({ name: 'subagent' }) ?? '', /lifecycle controls/i);
+  assert.match(guardFn!({ name: 'subagent_fork' }) ?? '', /lifecycle controls/i);
+  assert.equal(guardFn!({ name: 'mcp__crossnode__workspace_info' }), undefined);
+
+  // 3. Attempting to re-enable subagents via setSubagentPolicy stays clamped to 'off'
+  assert.deepEqual(await wire.handle('crossnode/setSubagentPolicy', { policy: 'aggressive' }), {
+    policy: 'off',
+  });
+  assert.equal(policy.isBlocked('subagent'), true);
+
+  // 4. Visible guidance is included in system prompt and ordinary controls keep working
+  assert.match(promptSection.text(), /Native subagent tools are disabled/i);
+  assert.deepEqual(await wire.handle('crossnode/setMode', { sessionId: 'root', mode: 'plan' }), {
+    mode: 'plan',
+  });
+});
+
+test('Item 21: createDshRuntime starts cleanly with degraded subagents, emits visible notice, and keeps subagent policy clamped to off', async (t) => {
+  const root = await temporary(t);
+  const mcpConfig = path.join(root, 'mcp.json');
+  await fs.writeFile(
+    mcpConfig,
+    JSON.stringify({
+      mcpServers: {
+        crossnode: {
+          command: process.execPath,
+          args: [],
+          env: { CROSSNODE_BRIDGE_CONFIG: path.join(root, 'bridge.json') },
+        },
+      },
+    }),
+  );
+  const script = path.join(root, 'fake-degraded.mjs');
+  await fs.writeFile(
+    script,
+    `import readline from 'node:readline';
+    const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+    let rootId;
+    for await (const line of readline.createInterface({ input: process.stdin })) {
+      const m = JSON.parse(line);
+      let result = {};
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', method: 'crossnode.safety', params: { version: 1, executor_guard: true, native_permissions: true, ready: true, tools: ['mcp__crossnode__workspace_info'] } });
+        result = {
+          serverInfo: { name: 'deepseek-harness-sdk-runtime', version: 'fixture-degraded' },
+          crossnodeControls: {
+            version: 1,
+            compact: true,
+            plan: true,
+            native_permissions: true,
+            subagents: false,
+            subagents_degraded_reason: 'DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED',
+          },
+        };
+      } else if (m.method === 'crossnode/setMode') {
+        result = { mode: m.params.mode };
+      } else if (m.method === 'crossnode/setPermissions') {
+        result = { sandbox_mode: m.params.sandbox_mode, approval_policy: m.params.approval_policy };
+      } else if (m.method === 'crossnode/setSubagentPolicy') {
+        result = { policy: 'off' };
+      } else if (m.method === 'session/prompt') {
+        rootId = m.params.sessionId;
+        result = { messageId: 'msg-1' };
+        send({ jsonrpc: '2.0', id: m.id, result });
+        send({ jsonrpc: '2.0', method: 'session.event', params: { sessionId: rootId, event: { seq: 1, type: 'agent/inbox/spliced', data: { inserted: [{ id: 'msg-1' }] } } } });
+        send({ jsonrpc: '2.0', method: 'session.event', params: { sessionId: rootId, event: { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+        continue;
+      } else if (m.method === 'session/wait') {
+        result = {};
+      }
+      send({ jsonrpc: '2.0', id: m.id, result });
+      if (m.method === 'shutdown') process.exit();
+    }`,
+  );
+  const stderrChunks: string[] = [];
+  const runtime = await createDshRuntime({
+    cwd: root,
+    mcpConfig,
+    executable: process.execPath,
+    executableArgs: [script],
+    model: 'fixture',
+    subagentPolicy: 'aggressive',
+    dsh: { home: path.join(root, 'home'), provider: 'deepseek-official', profile: 'crossnode', patches: [] },
+    signal: AbortSignal.timeout(10000),
+    stderr: (chunk) => stderrChunks.push(chunk.toString('utf8')),
+  });
+  // Close before the temporary() cleanup hook, which cannot remove a directory in use.
+  try {
+  assert.equal(runtime.configuration.subagents_supported, false);
+  assert.equal(runtime.configuration.subagents_degraded_reason, 'DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED');
+  assert.match(runtime.configuration.subagents_degraded_notice ?? '', /disabled/i);
+  assert.match(stderrChunks.join(''), /\[crossnode:dsh\].*subagents/i);
+
+  // configureTurn and prompt succeed even when caller requests aggressive/balanced subagents
+  assert.equal(
+    await runtime.configureTurn({ subagentPolicy: 'aggressive' }, AbortSignal.timeout(5000)),
+    true,
+  );
+  const events: any[] = [];
+  const turn = await runtime.prompt({
+    prompt: 'Hello without subagents',
+    subagentPolicy: 'balanced',
+    signal: AbortSignal.timeout(10000),
+    emit: (event) => events.push(event),
+  });
+  assert.equal(turn.status, 'completed');
+  assert.ok(
+    events.some(
+      (e) =>
+        e.method === 'crossnode/runtimeNotice' &&
+        e.params?.code === 'DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED',
+    ),
+  );
+  await assert.rejects(() => runtime.stopSubagent('any-child'), { code: 'SUBAGENT_UNAVAILABLE' });
+  } finally {
+    await runtime.close();
+  }
 });

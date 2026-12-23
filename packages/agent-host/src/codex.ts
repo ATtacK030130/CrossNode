@@ -80,6 +80,7 @@ import {
 import {
   assertCodexMultiAgentDisabled,
   codexSwarmConfigOverrides,
+  resolveEffectiveSubagentPolicy,
   SWARM_UNATTENDED_DENY_MESSAGE,
   type SwarmRuntimeControls,
 } from './swarm-controls.ts';
@@ -290,8 +291,12 @@ function codexConfigOverrides(options: CodexRuntimeOptions): Record<string, unkn
   // Older app servers gate the native question tool in Default mode behind this
   // feature; it does not change collaboration mode or execution permissions.
   overrides['features.default_mode_request_user_input'] = true;
-  Object.assign(overrides, codexSwarmConfigOverrides(options.swarm));
-  if (options.subagentPolicy === 'off') {
+  const effectiveSubagentPolicy = resolveEffectiveSubagentPolicy(
+    options.subagentPolicy,
+    options.swarm,
+  );
+  Object.assign(overrides, codexSwarmConfigOverrides(options.swarm, effectiveSubagentPolicy));
+  if (effectiveSubagentPolicy === 'off') {
     overrides['features.multi_agent'] = false;
   }
   return overrides;
@@ -2045,7 +2050,9 @@ async function bootCodexRuntime(
           boundary: options.fork.boundary,
         });
 
-      if (options.swarm?.role === 'worker') assertCodexMultiAgentDisabled(read);
+      if (resolveEffectiveSubagentPolicy(options.subagentPolicy, options.swarm) === 'off') {
+        assertCodexMultiAgentDisabled(read);
+      }
       const config: Record<string, unknown> = { ...codexConfigOverrides(options) };
       if (options.reasoningEffort) config.model_reasoning_effort = options.reasoningEffort;
       if (!options.nativeControls) {

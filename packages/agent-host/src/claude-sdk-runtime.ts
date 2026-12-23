@@ -9,9 +9,12 @@ import {createClaudeRuntime, type ClaudeRuntime, type ClaudeRuntimeOptions, type
 import {claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls} from './claude.ts';
 import {CLAUDE_USER_DIALOG_KINDS} from './native-user-dialog.ts';
 import {claudeContextSummary, isClaudeSyntheticModel, type ClaudeContextReading} from './dashboard-claude.ts';
-import {claudeDisallowedToolsForOptions} from './swarm-controls.ts';
+import {
+  claudeDisallowedToolsForOptions,
+  resolveEffectiveSubagentPolicy,
+} from './swarm-controls.ts';
 import type {SubagentPolicy} from './profile.ts';
-import {SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy} from './subagent-policy.ts';
+import {SUBAGENT_POLICY_OFF_DENY_REASON} from './subagent-policy.ts';
 
 export type ClaudeSdkPrewarm = typeof prewarm;
 const error=(code:string,message:string)=>Object.assign(new Error(message),{code});
@@ -70,20 +73,18 @@ export async function prepareClaudeSdkRuntime(options:ClaudeRuntimeOptions,
         systemPrompt:{type:'preset',preset:'claude_code',append},
         ...(options.swarm?{allowedTools:['mcp__crossnode__*']}:{}),
         ...(disallowedTools.length>0?{disallowedTools}:{}),
-        ...(options.swarm?.role==='worker'?{}:{
-          hooks:{
-            PreToolUse:[{
-              matcher:'^Agent$',
-              hooks:[async()=>transport?.subagentPolicy==='off'?{
-                hookSpecificOutput:{
-                  hookEventName:'PreToolUse' as const,
-                  permissionDecision:'deny' as const,
-                  permissionDecisionReason:SUBAGENT_POLICY_OFF_DENY_REASON,
-                },
-              }:{}],
-            }],
-          },
-        }),
+        hooks:{
+          PreToolUse:[{
+            matcher:'^Agent$',
+            hooks:[async()=>transport?.subagentPolicy==='off'?{
+              hookSpecificOutput:{
+                hookEventName:'PreToolUse' as const,
+                permissionDecision:'deny' as const,
+                permissionDecisionReason:SUBAGENT_POLICY_OFF_DENY_REASON,
+              },
+            }:{}],
+          }],
+        },
         extraArgs:{'replay-user-messages':null},
         canUseTool:async(name,input,request)=>transport!.ask(request.requestId,{subtype:'can_use_tool',
           tool_name:name,input,tool_use_id:request.toolUseID,agent_id:request.agentID,
@@ -184,12 +185,12 @@ class SdkTransport extends EventEmitter {
   constructor(options:ClaudeRuntimeOptions,cleanup:()=>Promise<void>){
     super();
     this.options=options;this.cleanup=cleanup;
-    this.subagentPolicy=options.swarm?.role==='worker'?'off':normalizeSubagentPolicy(options.subagentPolicy);
+    this.subagentPolicy=resolveEffectiveSubagentPolicy(options.subagentPolicy,options.swarm);
     this.stdin=new Writable({write:(_chunk,_encoding,done)=>done(error('NATIVE_PROTOCOL_INVALID','Use the internal SDK frame boundary.')),
       final:done=>{void this.close().then(()=>done(),done);}});
   }
   setSubagentPolicy(policy:SubagentPolicy){
-    this.subagentPolicy=this.options.swarm?.role==='worker'?'off':normalizeSubagentPolicy(policy);
+    this.subagentPolicy=resolveEffectiveSubagentPolicy(policy,this.options.swarm);
   }
   private frame(value:unknown){if(!this.closed)this.stdout.write(JSON.stringify(value)+'\n');}
   private response(id:string,value:unknown,failed=false){this.frame({type:'control_response',response:{

@@ -33,7 +33,6 @@ import { OutputImageCollector } from './output-images.ts';
 import { AntigravityGeneratedImages, antigravityBrainDirectory, isAntigravityImageGeneration } from './antigravity-output-images.ts';
 import {
   AntigravitySubagentTracker,
-  normalizeAntigravitySubagentPolicy,
   normalizeAntigravityWebSearch,
   prepareAntigravityCrossnodeHook,
   createAntigravityToolObserver,
@@ -59,7 +58,7 @@ import {
 } from '../../contracts/src/usage-limit.ts';
 import type { UserAnswer, UserQuestion } from '../../contracts/src/user-input.ts';
 import type { NativeForkSpec } from './native-fork.ts';
-import type { SwarmRuntimeControls } from './swarm-controls.ts';
+import { resolveEffectiveSubagentPolicy, type SwarmRuntimeControls } from './swarm-controls.ts';
 
 type ObjectValue = Record<string, unknown>;
 const record = (value: unknown): value is ObjectValue => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -366,7 +365,7 @@ function hookOptions(options: AntigravityRuntimeOptions, policy: NonNullable<Ant
   subagentPolicy = options.subagentPolicy, webSearch = options.webSearch) {
   return {
     webSearch: normalizeAntigravityWebSearch(webSearch),
-    subagentPolicy: options.swarm?.role === 'worker' ? 'off' as const : subagentPolicy,
+    subagentPolicy: resolveEffectiveSubagentPolicy(subagentPolicy, options.swarm),
     mcpSchemaRoot: path.join(policy.geminiDir, policy.appDataDir, 'mcp'),
     brainRoot: path.join(policy.geminiDir, policy.appDataDir, 'brain'),
     swarm: options.swarm,
@@ -990,9 +989,10 @@ async function startAntigravityProcess(
   let initialDefaultModel: string | undefined;
   let initialDefaultThoughtLevel: string | undefined;
   let explicitThoughtLevelApplied = false;
-  let activeSubagentPolicy: AntigravitySubagentPolicy = options.swarm?.role === 'worker'
-    ? 'off'
-    : normalizeAntigravitySubagentPolicy(options.subagentPolicy);
+  let activeSubagentPolicy: AntigravitySubagentPolicy = resolveEffectiveSubagentPolicy(
+    options.subagentPolicy,
+    options.swarm,
+  );
   let activeWebSearch: 'disabled' | 'live' = normalizeAntigravityWebSearch(options.webSearch);
   type PendingQuestion = { toolCallId: string; questions: UserQuestion[]; bufferedChunks: ObjectValue[] };
   type PromptFlight = {
@@ -1737,9 +1737,10 @@ async function startAntigravityProcess(
           return false;
         }
       }
-      if (settings.subagentPolicy !== undefined && options.swarm?.role !== 'worker') {
-        await writeAntigravitySubagentPolicy(options.cwd, settings.subagentPolicy);
-        activeSubagentPolicy = normalizeAntigravitySubagentPolicy(settings.subagentPolicy);
+      if (settings.subagentPolicy !== undefined) {
+        const nextPolicy = resolveEffectiveSubagentPolicy(settings.subagentPolicy, options.swarm);
+        await writeAntigravitySubagentPolicy(options.cwd, nextPolicy);
+        activeSubagentPolicy = nextPolicy;
       }
       if (settings.webSearch !== undefined) {
         await writeAntigravityWebSearchPolicy(options.cwd, settings.webSearch);
@@ -2539,9 +2540,10 @@ async function startAntigravityProcess(
     let hasModelOption = false;
     try {
       options = turnOptions;
-      activeSubagentPolicy = options.swarm?.role === 'worker'
-        ? 'off'
-        : normalizeAntigravitySubagentPolicy(options.subagentPolicy);
+      activeSubagentPolicy = resolveEffectiveSubagentPolicy(
+        options.subagentPolicy,
+        options.swarm,
+      );
       activeWebSearch = normalizeAntigravityWebSearch(options.webSearch);
       dashboard?.close();
       dashboard = createDashboard();

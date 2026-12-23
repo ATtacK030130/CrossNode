@@ -61,8 +61,10 @@ import {
   formatQuotaBucketKey,
   inspectSwarmMemberEvidence,
   isQuotaOrRateLimitError,
+  isSwarmWorkerWorkspaceJailed,
   planSwarmLanding,
   resolveContextTransfer,
+  resolveSwarmHostPermissionMode,
   sanitizeSwarmMemberError,
   swarmOwnerProcedures,
   swarmSpawnInputSchema,
@@ -72,11 +74,13 @@ import {
   type SwarmBoardMessage,
   type SwarmDeliveryReceipt,
   type SwarmEvidenceHostPort,
+  type SwarmHostPermissionMode,
   type SwarmLandingGitPort,
   type SwarmLandingLeasePort,
   type SwarmLandingPipelineDeps,
   type SwarmMemberRecord,
   type SwarmPendingModelSwitch,
+  type SwarmPermission,
   type SwarmPrimarySnapshotResult,
   type SwarmProvider,
   type SwarmRecord,
@@ -250,6 +254,8 @@ export interface SwarmServicePorts {
     model?: string | null;
     model_provider?: string | null;
     reasoning_effort?: string | null;
+    permission_mode?: SwarmHostPermissionMode | null;
+    authorization?: { permission_mode?: string; modes?: string[] } | null;
   };
   hasUnlandedChanges?: (projectId: string, checkoutId: string) => Promise<boolean> | boolean;
   listModels?: (profileId: string) => Promise<unknown> | unknown;
@@ -1384,6 +1390,107 @@ export class SwarmService {
       reason: 'Synced from host conversation toolbar.',
       skipHostSync: true,
     });
+  }
+
+  /**
+   * Syncs Swarm permission_ceiling when the owner changes the host conversation's permission mode.
+   * Only owner-initiated host updates may call this; never exposed to model/worker MCP tools.
+   * - full_access: upgrades ceiling to workspace_full (without interrupting running turns or upgrading existing workers).
+   * - read_only: narrows ceiling to read_only for subsequent spawns.
+   * - ask / auto: never upgrades ceiling (workspace_full grants full_access, which would exceed ask/auto).
+   * Does not swallow errors; caller and spawn-time live checks remain fail-closed.
+   */
+  syncHostConversationPermission(
+    hostConversationId: string,
+    nextAuthorization: { permission_mode?: string; modes?: string[] } | null | undefined,
+  ): {
+    updated: boolean;
+    swarm_id?: string;
+    previous_ceiling?: SwarmPermission;
+    permission_ceiling?: SwarmPermission;
+  } {
+    if (this.closed) return { updated: false };
+    const swarm = this.store.getSwarmByConversation(hostConversationId);
+    if (
+      !swarm ||
+      (swarm.status !== 'active' &&
+        swarm.status !== 'paused' &&
+        swarm.status !== 'needs_attention')
+    ) {
+      return { updated: false };
+    }
+    const nextMode = resolveSwarmHostPermissionMode(nextAuthorization);
+    if (nextMode !== 'read_only' && nextMode !== 'full_access') {
+      return {
+        updated: false,
+        swarm_id: swarm.id,
+        previous_ceiling: swarm.permission_ceiling,
+        permission_ceiling: swarm.permission_ceiling,
+      };
+    }
+    const nextCeiling: SwarmPermission = nextMode === 'full_access' ? 'workspace_full' : 'read_only';
+    const result = this.store.updatePermissionCeiling(swarm.id, nextCeiling);
+    if (!result.changed) {
+      return {
+        updated: false,
+        swarm_id: swarm.id,
+        previous_ceiling: result.previous_permission_ceiling,
+        permission_ceiling: result.swarm.permission_ceiling,
+      };
+    }
+    this.emit('swarm.permission_ceiling_updated', {
+      swarm_id: swarm.id,
+      project_id: swarm.project_id,
+      previous_permission_ceiling: result.previous_permission_ceiling,
+      permission_ceiling: result.swarm.permission_ceiling,
+    });
+    return {
+      updated: true,
+      swarm_id: swarm.id,
+      previous_ceiling: result.previous_permission_ceiling,
+      permission_ceiling: result.swarm.permission_ceiling,
+    };
+  }
+
+  /**
+   * Reads the host conversation's live effective permission mode from ports or SQLite.
+   * Fail-closed: returns null if the conversation cannot be read or has no recognized mode.
+   */
+  private readHostConversationPermissionMode(
+    projectId: string,
+    conversationId: string,
+  ): SwarmHostPermissionMode | null {
+    if (this.ports.resolveHostConversation) {
+      try {
+        const resolved = this.ports.resolveHostConversation(conversationId);
+        if (resolved?.permission_mode !== undefined) {
+          return resolveSwarmHostPermissionMode({ permission_mode: resolved.permission_mode ?? undefined });
+        }
+        if (resolved?.authorization !== undefined) {
+          return resolveSwarmHostPermissionMode(resolved.authorization);
+        }
+      } catch {
+        return null;
+      }
+    }
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT settings_json
+           FROM conversations
+           WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+        )
+        .get(conversationId, projectId) as { settings_json?: unknown } | undefined;
+      if (typeof row?.settings_json === 'string' && row.settings_json) {
+        const parsed = JSON.parse(row.settings_json) as {
+          authorization?: { permission_mode?: string; modes?: string[] };
+        };
+        return resolveSwarmHostPermissionMode(parsed?.authorization);
+      }
+    } catch {
+      /* Missing conversations table or malformed JSON: fail closed. */
+    }
+    return null;
   }
 
   private async executeMemberSwitchModel(
@@ -2861,6 +2968,23 @@ export class SwarmService {
             'SELECT 1 FROM swarm_intents WHERE swarm_id = ? AND caller_name = ? AND idempotency_key = ?',
           )
           .get(swarm.id, member.name, args.idempotency_key);
+
+        // Fail-closed live ceiling check: take the lower of stored swarm ceiling and live host
+        // conversation permission mode so a failed downgrade sync can never spawn write workers.
+        if (!existingIntent) {
+          const liveHostMode = this.readHostConversationPermissionMode(
+            swarm.project_id,
+            swarm.host_conversation_id,
+          );
+          const effectiveCeiling: SwarmPermission =
+            liveHostMode === 'read_only' ? 'read_only' : swarm.permission_ceiling;
+          if (args.permission === 'workspace_full' && effectiveCeiling !== 'workspace_full') {
+            fail(
+              'SCOPE_DENIED',
+              `Requested permission "workspace_full" exceeds the current Swarm permission ceiling ("${effectiveCeiling}"). Switch the host conversation to Full Access (full_access), or start a new Swarm with write permissions.`,
+            );
+          }
+        }
 
         const createdWorktrees = new Map<
           string,
@@ -4920,9 +5044,21 @@ export class SwarmService {
       }
     }
     const schedulingPriority = this.computeSchedulingPriority(member);
-    const permissionMode = member.permission === 'workspace_full' ? 'full_access' : 'read_only';
+    const hostPermissionMode = this.readHostConversationPermissionMode(
+      swarm.project_id,
+      swarm.host_conversation_id,
+    );
+    const effectivePermission: SwarmPermission =
+      member.role === 'coordinator' && hostPermissionMode === 'read_only'
+        ? 'read_only'
+        : member.permission;
+    const permissionMode = effectivePermission === 'workspace_full' ? 'full_access' : 'read_only';
     const modes: Array<'read' | 'edit' | 'execute'> =
-      member.permission === 'workspace_full' ? ['read', 'edit', 'execute'] : ['read'];
+      effectivePermission === 'workspace_full' ? ['read', 'edit', 'execute'] : ['read'];
+    const workspaceJailed = isSwarmWorkerWorkspaceJailed(
+      { role: member.role, permission: effectivePermission },
+      hostPermissionMode,
+    );
     const grantMeta = buildGrantMetadata(member);
     const swarmControls = buildSwarmRuntimeControls(member);
     // A read-only Swarm member grant is a Crossnode execution boundary, not a Claude-native
@@ -4934,7 +5070,7 @@ export class SwarmService {
             member.provider,
             defaultNativeControls(member.provider, permissionMode),
             swarmControls,
-            member.permission,
+            effectivePermission,
           );
     const claudeNativePerm: Grant['native_permissions'] =
       member.provider === 'claude' &&
@@ -5057,9 +5193,9 @@ export class SwarmService {
         artifact_ids: grantArtifactIds,
         approval_tools: [],
         ttl_seconds: 3600,
-        full_access_confirmed: member.permission === 'workspace_full',
+        full_access_confirmed: effectivePermission === 'workspace_full',
         checkout_id: member.checkout_id,
-        workspace_jailed: member.role === 'worker',
+        workspace_jailed: workspaceJailed,
         swarm: grantMeta,
         ...(claudeNativePerm ? { native_permissions: claudeNativePerm } : {}),
       });
@@ -5133,8 +5269,12 @@ export class SwarmService {
               const spawner = member.spawned_by ?? SWARM_COORDINATOR_NAME;
               return [
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
-                `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native subagent/workflow/swarm tools.`,
-                'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
+                `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native workflow, schedule/cron, worktree, or built-in swarm tools. You may use lightweight native subagents for parallel subtasks within your assigned slice when your subagent policy allows it; formal cross-member collaboration still goes through \`swarm_spawn\` / \`swarm_post\`.`,
+                !workspaceJailed
+                  ? 'You have full workspace access (matching the host full-access file and command policy), but the task browser is unavailable to workers. For task-browser actions or shared context, use swarm_post(kind="question", mentions=["coordinator"]). Do not disclose secrets: board posts and attachments are visible to all members.'
+                  : effectivePermission === 'workspace_full'
+                    ? 'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.'
+                    : 'You are read-only and project-jailed (no file edits, command execution, external directories, or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
                 ...(snapshotBaseOid
                   ? [
@@ -5295,10 +5435,38 @@ export class SwarmService {
       } else {
         const profile = this.ports.profiles.get(updatedMember.agent_profile_id);
         const hostConvCtx =
+          this.ports.resolveHostConversationContext?.(swarm.host_conversation_id) ?? null;
+        let workerHostSubagentPolicy = hostConvCtx?.runtime_options?.subagent_policy;
+        if (updatedMember.role === 'worker' && workerHostSubagentPolicy === undefined) {
+          try {
+            const convRow = this.db
+              .prepare(
+                `SELECT runtime_options_json FROM conversations
+                 WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+              )
+              .get(swarm.host_conversation_id, swarm.project_id) as
+              | { runtime_options_json?: unknown }
+              | undefined;
+            if (typeof convRow?.runtime_options_json === 'string' && convRow.runtime_options_json) {
+              const parsed = JSON.parse(convRow.runtime_options_json) as {
+                subagent_policy?: InferenceOptions['subagent_policy'];
+              };
+              if (parsed?.subagent_policy !== undefined) {
+                workerHostSubagentPolicy = parsed.subagent_policy;
+              }
+            }
+          } catch {
+            /* Missing conversations table or malformed JSON falls back to profile default. */
+          }
+        }
+        const memberBaseHostOptions: InferenceOptions | undefined =
           updatedMember.role === 'coordinator'
-            ? this.ports.resolveHostConversationContext?.(swarm.host_conversation_id)
-            : null;
-        const runtimeOptions = memberRuntimeOptions(updatedMember, profile, hostConvCtx?.runtime_options);
+            ? hostConvCtx?.runtime_options
+            : workerHostSubagentPolicy !== undefined
+              ? { subagent_policy: workerHostSubagentPolicy }
+              : undefined;
+        const runtimeOptions = memberRuntimeOptions(updatedMember, profile, memberBaseHostOptions);
+        const coordinatorExtCtx = updatedMember.role === 'coordinator' ? hostConvCtx : null;
         const buildCreateInput = (withResume: string | undefined) => ({
           id: sessionId,
           project_id: swarm.project_id,
@@ -5315,11 +5483,11 @@ export class SwarmService {
           idle_warning_ms: 900_000,
           ...(withResume ? { resume_from: withResume } : {}),
           ...(forkFrom ? { fork_from: forkFrom } : {}),
-          ...(hostConvCtx?.extension_ids !== undefined
-            ? { extension_ids: hostConvCtx.extension_ids }
+          ...(coordinatorExtCtx?.extension_ids !== undefined
+            ? { extension_ids: coordinatorExtCtx.extension_ids }
             : {}),
-          ...(hostConvCtx?.disabled_extension_ids !== undefined
-            ? { disabled_extension_ids: hostConvCtx.disabled_extension_ids }
+          ...(coordinatorExtCtx?.disabled_extension_ids !== undefined
+            ? { disabled_extension_ids: coordinatorExtCtx.disabled_extension_ids }
             : {}),
           ...(nativeControls ? { native_controls: nativeControls } : {}),
           swarm_controls: swarmControls,

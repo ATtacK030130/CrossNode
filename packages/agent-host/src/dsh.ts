@@ -13,7 +13,7 @@ import type { AgentImageInput } from './image-input.ts';
 import { sanitizeToolEvent } from '../../mcp-bridge/src/content.ts';
 import { OutputImageCollector } from './output-images.ts';
 import type { NativeConfig, SubagentPolicy } from './profile.ts';
-import { SUBAGENT_POLICY_OFF_DENY_REASON, normalizeSubagentPolicy } from './subagent-policy.ts';
+import { SUBAGENT_POLICY_OFF_DENY_REASON } from './subagent-policy.ts';
 import type { NativeControls, NativeApprovalHandler } from './native-controls.ts';
 import { normalizeNativeQuestions, type NativeUserInputHandler } from './native-user-input.ts';
 import { nativeTitleEvent } from './native-title.ts';
@@ -38,6 +38,7 @@ import {
   DSH_CONTROLLED_HOME_MARKER,
   SWARM_UNATTENDED_DENY_MESSAGE,
   prepareEphemeralDshHome,
+  resolveEffectiveSubagentPolicy,
   type SwarmRuntimeControls,
 } from './swarm-controls.ts';
 import { buildEmbeddedRedirectReasonMap, formatNativeToolRedirectMessage } from './native-tool-redirects.ts';
@@ -81,7 +82,7 @@ export function apply(ctx) {
     return (key && redirectReasons[key]) || 'Native tool permissions are not active for this turn.';
   };
   tools.guard(exec => ctx.get('crossnodeSubagentPolicy')?.isBlocked(exec.name) === true
-    ? ${JSON.stringify(SUBAGENT_POLICY_OFF_DENY_REASON)}
+    ? (ctx.get('crossnodeSubagentPolicy')?.reason?.() || ${JSON.stringify(SUBAGENT_POLICY_OFF_DENY_REASON)})
     : crossnodeTool(exec.name)
     ? undefined : ${nativeEnabled} && ctx.get('crossnodeNativePolicy')?.allows(exec) === true
       ? undefined : redirectReason(exec.name));
@@ -209,7 +210,6 @@ export async function prepareDshProfile(options: {
       ...options,
       controlModules: {
         ...options.controlModules,
-        ...(options.swarm.role === 'worker' ? { subagents: undefined } : {}),
         ...(options.swarm.unattended ? { nativeState: undefined, userQuestions: undefined } : {}),
       },
     };
@@ -316,12 +316,10 @@ export async function prepareDshProfile(options: {
         dshControlsPluginSource(options.controlModules, !!options.nativeControls, {
           ...(options.swarm
             ? {
-                disableSubagents: options.swarm.role === 'worker',
                 unattended: options.swarm.unattended,
               }
             : {}),
-          subagentPolicy:
-            options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(options.subagentPolicy),
+          subagentPolicy: resolveEffectiveSubagentPolicy(options.subagentPolicy, options.swarm),
         }),
         {flag:'wx', mode:0o600},
       );
@@ -454,7 +452,7 @@ export async function prepareDshProfile(options: {
       }),
       row('agent', 'dsh-agent'),
       isModernDsh ? row('agent-loop', 'dsh-agent-loop') : row('agent-loop', 'dsh-agent-loop', { agents: [] }),
-      ...(options.nativeControls && options.swarm?.role !== 'worker' ? options.controlModules?.subagents ?? [] : []),
+      ...(options.nativeControls ? options.controlModules?.subagents ?? [] : []),
       row('sessions', 'dsh-session-persistence-jsonl', {
         root: path.join(home, 'sessions'),
         compression: 'none',
@@ -616,6 +614,9 @@ export interface DshRuntime {
     execution_policy: 'crossnode-only'|'native';
     image_model_verified: false;
     native_commands: {plan:boolean;permission:boolean;goal:boolean};
+    subagents_supported?: boolean;
+    subagents_degraded_reason?: string;
+    subagents_degraded_notice?: string;
   };
   prompt(options: DshPromptOptions): Promise<{ status: string; sessionId: string }>;
   capabilities(): Promise<{compact:boolean;plan:boolean;goal:boolean;goal_autocontinue:boolean}>;
@@ -752,8 +753,10 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
     phase: 'initializing_agent', underlying_code: 'DSH_INITIALIZE_TIMEOUT', reason: 'sdk_initialize_timeout',
   }));
   let lastIntent = options.controlIntent;
-  let currentSubagentPolicy: SubagentPolicy =
-    options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(options.subagentPolicy);
+  let currentSubagentPolicy: SubagentPolicy = resolveEffectiveSubagentPolicy(
+    options.subagentPolicy,
+    options.swarm,
+  );
   let nativeState: Record<string, any> | undefined;
   const goalStateWaiters = new Set<()=>void>();
   const wakeGoalState = () => { for(const wake of goalStateWaiters) wake(); goalStateWaiters.clear(); };
@@ -1274,6 +1277,34 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
       await rpc('session/resume', { sessionId });
     }
     options.signal.throwIfAborted();
+    const subagentsDegradedReason =
+      typeof initialized?.crossnodeControls?.subagents_degraded_reason === 'string' &&
+      initialized.crossnodeControls.subagents_degraded_reason
+        ? initialized.crossnodeControls.subagents_degraded_reason
+        : undefined;
+    const subagentsDegradedNotice =
+      subagentsDegradedReason === 'DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED'
+        ? 'DSH native subagents have been disabled because this DSH runtime does not support subagent lifecycle controls (wait/interrupt); all other DSH features remain available.'
+        : subagentsDegradedReason
+          ? `DSH native subagents have been disabled (${subagentsDegradedReason}); all other DSH features remain available.`
+          : undefined;
+    const subagentsDisabledByRuntime =
+      subagentsDegradedReason !== undefined ||
+      initialized?.crossnodeControls?.subagents === false;
+    const effectiveSubagentPolicy = (requested?: SubagentPolicy): SubagentPolicy =>
+      subagentsDisabledByRuntime
+        ? 'off'
+        : resolveEffectiveSubagentPolicy(requested, options.swarm);
+    if (subagentsDisabledByRuntime) {
+      currentSubagentPolicy = 'off';
+    }
+    if (subagentsDegradedNotice) {
+      try {
+        options.stderr(Buffer.from(`[crossnode:dsh] ${subagentsDegradedNotice}\n`, 'utf8'));
+      } catch {
+        /* Degraded-capability notice must never fail runtime startup. */
+      }
+    }
     const configuration: DshRuntime['configuration'] = {
       provider: 'dsh',
       model,
@@ -1283,6 +1314,11 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
       native_commands:{plan:initialized?.crossnodeControls?.state_commands===true,
         permission:initialized?.crossnodeControls?.state_commands===true&&!!options.nativeControls,
         goal:initialized?.crossnodeControls?.goal===true},
+      ...(initialized?.crossnodeControls?.version === 1
+        ? { subagents_supported: initialized.crossnodeControls.subagents === true }
+        : {}),
+      ...(subagentsDegradedReason ? { subagents_degraded_reason: subagentsDegradedReason } : {}),
+      ...(subagentsDegradedNotice ? { subagents_degraded_notice: subagentsDegradedNotice } : {}),
     };
     const interjections = new Map<string, { text: string; result: Promise<NativeInterjectionResult> }>();
     return {
@@ -1389,8 +1425,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         if (active || controlling || closed || closing || protocolError) return false;
         if (settings.model !== undefined && settings.model !== model) return false;
         if (settings.reasoningEffort !== undefined && settings.reasoningEffort !== reasoningEffort) return false;
-        const nextPolicy: SubagentPolicy =
-          options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(settings.subagentPolicy);
+        const nextPolicy: SubagentPolicy = effectiveSubagentPolicy(settings.subagentPolicy);
         if (nextPolicy === currentSubagentPolicy) return true;
         if (initialized?.crossnodeControls?.version !== 1) return false;
         const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
@@ -1425,6 +1460,17 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         try {
           if (turn.signal.aborted) abort();
           emit({ method: 'crossnode/sessionConfigured', params: configuration });
+          if (subagentsDegradedNotice) {
+            emit({
+              method: 'crossnode/runtimeNotice',
+              params: {
+                provider: 'dsh',
+                session_id: sessionId,
+                code: subagentsDegradedReason,
+                message: subagentsDegradedNotice,
+              },
+            });
+          }
           emit({
             method: 'crossnode/sessionStarted',
             params: {
@@ -1457,8 +1503,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
               throw new Error('DSH did not acknowledge native permissions.');
           }
           if (turn.subagentPolicy !== undefined && initialized?.crossnodeControls?.version === 1) {
-            const nextPolicy: SubagentPolicy =
-              options.swarm?.role === 'worker' ? 'off' : normalizeSubagentPolicy(turn.subagentPolicy);
+            const nextPolicy: SubagentPolicy = effectiveSubagentPolicy(turn.subagentPolicy);
             if (nextPolicy !== currentSubagentPolicy) {
               const receipt = await rpc('crossnode/setSubagentPolicy', { policy: nextPolicy }, 8000);
               if (receipt?.policy !== nextPolicy) throw new Error('DSH did not acknowledge subagent policy.');

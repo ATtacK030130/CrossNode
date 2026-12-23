@@ -153,6 +153,11 @@ test('Claude Swarm hard-disable list, Worktree write tool removal, and runtime s
   for (const tool of CLAUDE_SWARM_DISALLOWED_TOOLS) {
     assert.ok(workerDisallowed.includes(tool), `Worker must disallow ${tool}`);
   }
+  assert.equal(
+    workerDisallowed.includes('Agent'),
+    false,
+    'Worker Agent subagent is governed dynamically by PreToolUse subagent_policy hook, not statically disallowed',
+  );
   assert.ok(workerDisallowed.includes('AskUserQuestion'));
   assert.ok(workerDisallowed.includes('Edit'));
   assert.ok(workerDisallowed.includes('Write'));
@@ -167,11 +172,23 @@ test('Claude Swarm hard-disable list, Worktree write tool removal, and runtime s
   const flagIdx = spec.args.indexOf('--disallowedTools');
   assert.notEqual(flagIdx, -1);
   const flagValue = spec.args[flagIdx + 1] ?? '';
-  assert.ok(flagValue.includes('Agent'));
+  assert.equal(flagValue.split(',').includes('Agent'), false);
   assert.ok(flagValue.includes('Workflow'));
   assert.ok(flagValue.includes('AskUserQuestion'));
   assert.ok(flagValue.includes('Edit'));
   assert.ok(flagValue.includes('Bash'));
+
+  // read_only worker runs restricted mode (--tools omits Edit/Write/Bash/Agent and --setting-sources "")
+  const roWorkerSpec = claudeLaunchSpec({
+    mcpConfig: '/tmp/mcp.json',
+    webSearch: 'disabled',
+    nativeControls: { provider: 'claude', permission_mode: 'crossnode_read_only' },
+    swarm: { role: 'worker', depth: 1, unattended: true, worktree_jailed_writes: false },
+  });
+  assert.ok(roWorkerSpec.args.includes('--restricted'));
+  const roToolsIdx = roWorkerSpec.args.indexOf('--tools');
+  assert.notEqual(roToolsIdx, -1);
+  assert.equal(roWorkerSpec.args[roToolsIdx + 1], 'TodoWrite,ToolSearch');
 
   // Runtime configuration stamps isolate non-Swarm vs Coordinator vs Worker
   const baseStamp = await runtimeConfigurationSnapshot({
@@ -199,24 +216,43 @@ test('Claude Swarm hard-disable list, Worktree write tool removal, and runtime s
   assert.notEqual(coordStamp.stamp, workerStamp.stamp);
 });
 
-test('Codex Swarm overrides force multi_agent=false and fail closed on config.toml override', () => {
-  const workerOverrides = codexSwarmConfigOverrides({
+test('Codex Swarm overrides follow subagent_policy (multi_agent=false only when off) and fail closed on config.toml override', () => {
+  const workerSwarm: SwarmRuntimeControls = {
     role: 'worker',
     depth: 1,
     unattended: true,
     worktree_jailed_writes: false,
-  });
-  assert.equal(workerOverrides['features.multi_agent'], false);
-  assert.equal(workerOverrides['features.default_mode_request_user_input'], false);
+  };
+  const workerBalanced = codexSwarmConfigOverrides(workerSwarm, 'balanced');
+  assert.equal(workerBalanced['features.multi_agent'], undefined);
+  assert.equal(workerBalanced['features.default_mode_request_user_input'], false);
 
-  const coordOverrides = codexSwarmConfigOverrides({
-    role: 'coordinator',
-    depth: 0,
-    unattended: false,
-    worktree_jailed_writes: false,
-  });
-  assert.equal(coordOverrides['features.multi_agent'], undefined);
-  assert.equal(coordOverrides['features.default_mode_request_user_input'], undefined);
+  const workerOff = codexSwarmConfigOverrides(workerSwarm, 'off');
+  assert.equal(workerOff['features.multi_agent'], false);
+  assert.equal(workerOff['features.default_mode_request_user_input'], false);
+
+  const coordBalanced = codexSwarmConfigOverrides(
+    {
+      role: 'coordinator',
+      depth: 0,
+      unattended: false,
+      worktree_jailed_writes: false,
+    },
+    'balanced',
+  );
+  assert.equal(coordBalanced['features.multi_agent'], undefined);
+  assert.equal(coordBalanced['features.default_mode_request_user_input'], undefined);
+
+  const coordOff = codexSwarmConfigOverrides(
+    {
+      role: 'coordinator',
+      depth: 0,
+      unattended: false,
+      worktree_jailed_writes: false,
+    },
+    'off',
+  );
+  assert.equal(coordOff['features.multi_agent'], false);
 
   assert.doesNotThrow(() =>
     assertCodexMultiAgentDisabled({ config: { features: { multi_agent: false } } }),
@@ -277,23 +313,71 @@ test('Antigravity Swarm PreToolUse hook blocks subagents/workflows/ask_question 
   const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-swarm-'));
   t.after(() => fs.rm(tmpBase, { recursive: true, force: true }));
 
-  // 1. Worker (unattended=true)
+  // 1. Worker (unattended=true) follows subagent_policy: balanced allows TypeName="self" + Workspace="inherit",
+  // off denies it, corrupted policy fails closed, and orchestration/MCP-less/non-inherit/ask_question/local writes remain denied.
   const workerDir = path.join(tmpBase, 'worker');
   await fs.mkdir(workerDir, { recursive: true });
   const workerHook = await prepareAntigravityCrossnodeHook(workerDir, [], {
+    subagentPolicy: 'balanced',
     swarm: { role: 'worker', depth: 1, unattended: true, worktree_jailed_writes: false },
   });
 
-  // Corrupt subagent-policy.json to prove fail-closed in Swarm mode
-  await fs.writeFile(workerHook.policyFile, '{corrupted-json!!!', 'utf8');
-
-  const denySelf = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
+  const allowWorkerSelf = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
     TypeName: 'self',
     Role: 'Scout',
     Prompt: 'test',
   });
-  assert.equal(denySelf.exitCode, 0);
-  assert.equal(denySelf.decision, 'deny', 'Worker generic invoke_subagent must be denied');
+  assert.equal(allowWorkerSelf.exitCode, 0);
+  assert.equal(
+    allowWorkerSelf.decision,
+    'allow',
+    'Worker TypeName="self" invoke_subagent must be allowed under balanced policy',
+  );
+
+  const denyWorkerBranch = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
+    TypeName: 'self',
+    Workspace: 'branch',
+    Role: 'Brancher',
+    Prompt: 'test',
+  });
+  assert.equal(denyWorkerBranch.exitCode, 0);
+  assert.equal(denyWorkerBranch.decision, 'deny', 'Worker non-inherit Workspace must be denied');
+
+  const denyWorkerMcpLess = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
+    TypeName: 'research',
+    Role: 'Researcher',
+    Prompt: 'test',
+  });
+  assert.equal(denyWorkerMcpLess.exitCode, 0);
+  assert.equal(denyWorkerMcpLess.decision, 'deny', 'Worker MCP-less subagent type must be denied');
+
+  // Native local write/exec tools remain blocked by PreToolUse hook (inherited by subagents)
+  for (const localWrite of ['write_file', 'edit_file', 'run_command']) {
+    const res = await invokeHook(workerHook.hookScript, localWrite, {});
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.decision, 'deny', `Worker hook must block native local tool ${localWrite}`);
+  }
+
+  // Toggling worker subagent policy to 'off' blocks TypeName="self" while keeping image-generator
+  await writeAntigravitySubagentPolicy(workerDir, 'off');
+  const denyWorkerOff = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
+    TypeName: 'self',
+    Role: 'Scout',
+    Prompt: 'test',
+  });
+  assert.equal(denyWorkerOff.exitCode, 0);
+  assert.equal(denyWorkerOff.decision, 'deny', 'Worker invoke_subagent must be denied when policy is off');
+
+  // Corrupt subagent-policy.json to prove fail-closed in Swarm mode
+  await fs.writeFile(workerHook.policyFile, '{corrupted-json!!!', 'utf8');
+
+  const denySelfCorrupt = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
+    TypeName: 'self',
+    Role: 'Scout',
+    Prompt: 'test',
+  });
+  assert.equal(denySelfCorrupt.exitCode, 0);
+  assert.equal(denySelfCorrupt.decision, 'deny', 'Corrupted policy file must fail closed in Swarm mode');
 
   const allowImageGen = await invokeHook(workerHook.hookScript, 'invoke_subagent', {
     TypeName: 'image-generator',
@@ -377,7 +461,7 @@ test('DSH ephemeral_dsh_home isolates concurrent directories cleanly and dshCont
   await cleanupEphemeralDshHome(home1);
   await assert.rejects(() => fs.stat(home1));
 
-  // Plugin source skips DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED when disableSubagents=true and short-circuits unattended dialogs
+  // Plugin source degrades gracefully instead of throwing DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED and short-circuits unattended dialogs
   const source = dshControlsPluginSource(
     {
       server: '/mock/server.mjs',
@@ -403,9 +487,10 @@ test('DSH ephemeral_dsh_home isolates concurrent directories cleanly and dshCont
     { disableSubagents: true, unattended: true },
   );
   assert.ok(
-    source.includes("if(false && !supportedSubagents()) throw new Error('DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED')"),
-    'disableSubagents=true must short-circuit DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED guard to false',
+    !source.includes("throw new Error('DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED')"),
+    'dshControlsPluginSource must degrade subagents rather than crashing startup with DSH_SUBAGENT_LIFECYCLE_UNSUPPORTED',
   );
+  assert.ok(source.includes('let subagentPolicy = "off";'));
   assert.ok(source.includes('Unattended Swarm worker'));
 });
 
@@ -524,9 +609,15 @@ test('clampSwarmNativeControls enforces read_only across all 4 vendors and jails
     clampSwarmNativeControls('antigravity', agyFull, worktreeSwarm, 'workspace_full'),
     agyFull,
   );
-  const agyPolicy = antigravitySwarmPolicyContext(worktreeSwarm);
+  const agyPolicy = antigravitySwarmPolicyContext(worktreeSwarm, 'balanced');
+  assert.ok(agyPolicy.includes('"native_subagent_policy":"balanced"'));
+  assert.ok(agyPolicy.includes('invoke_subagent'));
   assert.ok(agyPolicy.includes('Crossnode MCP tools'));
   assert.ok(agyPolicy.includes('isolated worktree'));
+
+  const agyWorkerOffPolicy = antigravitySwarmPolicyContext(worktreeSwarm, 'off');
+  assert.ok(agyWorkerOffPolicy.includes('"native_subagent_policy":"off"'));
+  assert.ok(agyWorkerOffPolicy.includes('disabled by your current subagent policy'));
 
   // Antigravity coordinator policy supports lightweight invoke_subagent triage + hands-on Swarm balance
   const agyCoordPolicy = antigravitySwarmPolicyContext(

@@ -190,7 +190,9 @@ export function formatSwarmAccessScope(
         ? tr('主控可写', 'Lead write')
         : tr('主控只读', 'Lead read-only')
       : effective.write_access
-        ? tr('项目内可写', 'Project write')
+        ? effective.filesystem_scope === 'execution_node'
+          ? tr('完全访问', 'Full access')
+          : tr('项目内可写', 'Project write')
         : tr('项目内只读', 'Project read-only');
   const fsText =
     effective.filesystem_scope === 'execution_node'

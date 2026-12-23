@@ -22,6 +22,21 @@ export const swarmRuntimeControlsSchema = z
 
 export type SwarmRuntimeControls = z.infer<typeof swarmRuntimeControlsSchema>;
 
+export type EffectiveSubagentPolicy = 'off' | 'balanced' | 'aggressive';
+
+/**
+ * Single source of truth for resolving effective native subagent policy for both
+ * ordinary turns and Swarm members (coordinator & worker alike).
+ * User's configured subagent_policy governs: 'off' disables native subagents,
+ * 'balanced' / 'aggressive' enables them within the member's own security boundary.
+ */
+export function resolveEffectiveSubagentPolicy(
+  policy?: 'off' | 'balanced' | 'aggressive' | null,
+  _swarm?: SwarmRuntimeControls,
+): EffectiveSubagentPolicy {
+  return policy === 'off' || policy === 'aggressive' ? policy : 'balanced';
+}
+
 /** Native Claude orchestration/worktree/cron tools disabled for every Swarm member (including Coordinator). */
 export const CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS = [
   'SendMessage',
@@ -37,9 +52,12 @@ export const CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS = [
   'RemoteTrigger',
 ] as const;
 
-/** Full native Claude multi-agent/orchestration disable list enforced on Swarm workers (includes `Agent`). */
+/**
+ * Native Claude orchestration/worktree/cron disable list enforced on Swarm workers.
+ * `Agent` is no longer unconditionally blocked here; it is governed dynamically by the
+ * PreToolUse `^Agent$` hook according to the user's `subagent_policy`.
+ */
 export const CLAUDE_SWARM_DISALLOWED_TOOLS = [
-  'Agent',
   ...CLAUDE_SWARM_COORDINATOR_DISALLOWED_TOOLS,
 ] as const;
 
@@ -146,8 +164,7 @@ export function isNativeInteractivePromptTool(toolName: string | null | undefine
 }
 
 /**
- * Matches native subagent spawning tools disabled when `subagentPolicy === 'off'` or when running
- * as a Swarm worker (`swarm.role === 'worker'`).
+ * Matches native subagent spawning tools disabled when effective subagent policy is `'off'`.
  */
 export function isNativeSubagentTool(toolName: string | null | undefined): boolean {
   if (!toolName || typeof toolName !== 'string') return false;
@@ -264,10 +281,13 @@ export function claudeDisallowedToolsForOptions(options: {
 
 export function codexSwarmConfigOverrides(
   swarm?: SwarmRuntimeControls,
+  subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): Record<string, unknown> {
   if (!swarm) return {};
   return {
-    ...(swarm.role === 'worker' ? { 'features.multi_agent': false } : {}),
+    ...(resolveEffectiveSubagentPolicy(subagentPolicy, swarm) === 'off'
+      ? { 'features.multi_agent': false }
+      : {}),
     ...(swarm.unattended ? { 'features.default_mode_request_user_input': false } : {}),
   };
 }
@@ -293,21 +313,23 @@ export function antigravitySwarmPolicyContext(
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): string {
   const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
+  const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const constraintLine = isCoordinator
     ? effectiveNativePolicy === 'off'
       ? 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools are disabled in Crossnode Swarm mode, and native `invoke_subagent` is disabled by your current subagent policy (`off`; only `image-generator` is permitted). '
       : 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools (`define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`) are disabled in Crossnode Swarm mode. Lightweight `invoke_subagent` (`TypeName="self"` — never `"research"`, `"DeepInvestigator"`, or `"DeepCoder"` which lack Crossnode MCP; prefer `Model="flash"` for read-only scouts; `image-generator` also allowed) IS permitted for lightweight/non-Swarm follow-ups without spawning Swarm workers or rewriting the Swarm Overview panel. '
-    : 'Hard constraint (enforced by hook): native Antigravity subagent, workflow, schedule, and built-in swarm tools are disabled in Crossnode Swarm mode (only `image-generator` is permitted when image generation is needed). ';
+    : effectiveNativePolicy === 'off'
+      ? 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools (`define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`) are disabled in Crossnode Swarm mode, and native `invoke_subagent` is disabled by your current subagent policy (`off`; only `image-generator` is permitted). '
+      : 'Hard constraint (enforced by hook): native Antigravity workflow, schedule, built-in swarm, and persistent subagent management tools (`define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`) are disabled in Crossnode Swarm mode. Lightweight `invoke_subagent` (`TypeName="self"` with `Workspace="inherit"` — never `"research"`, `"DeepInvestigator"`, or `"DeepCoder"` which lack Crossnode MCP; `image-generator` also allowed) IS permitted for parallel subtasks within your assigned slice (inheriting your permission and worktree boundaries). ';
   const roleLine = isCoordinator
     ? 'Triage each turn before acting (user-explicit instructions always take precedence): for lightweight/non-Swarm follow-ups (quick Q&A, read-only or external-path exploration, small single-file edits), solve directly in `@coordinator` (optionally using lightweight `invoke_subagent` when permitted) without spawning Swarm workers or rewriting the Swarm Overview; for formal Swarm work (multi-module implementation, parallel disjoint edits, cross-vendor slots, or structured multi-track design/verification), act as a hands-on Swarm lead (combine orchestration and direct implementation — avoid both pure hands-off delegation and solo bottlenecks): update the Overview tasks via `swarm_overview_update`, handle small/tightly coupled edits, shared contracts, core wiring, integration, and verification directly (and optionally own one core track while workers run in parallel), and use `swarm_spawn` (omitting `authorized_slot_id` for same-provider helper workers, or passing `authorized_slot_id` for cross-vendor slots) for >=2 genuinely independent tracks. Coordinate all Swarm members exclusively through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.).'
     : swarm.depth < 2
-      ? 'Do not use native Antigravity subagents (`invoke_subagent`, `define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`). Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native Antigravity subagents (`invoke_subagent`, `define_subagent`, `send_message`, `manage_subagents`, `run_workflow`, `schedule`, `swarm`). Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+      ? effectiveNativePolicy === 'off'
+        ? 'Native `invoke_subagent` is off; use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for cross-member coordination and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Use lightweight `invoke_subagent` (`TypeName="self"`, `Workspace="inherit"`) for local parallel subtasks when helpful; use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for formal cross-member delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+      : effectiveNativePolicy === 'off'
+        ? 'Native `invoke_subagent` is off; complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Use lightweight `invoke_subagent` (`TypeName="self"`, `Workspace="inherit"`) for local parallel subtasks when helpful, or batched parallel Crossnode MCP tools, and report status/blockers to `@coordinator` on the Swarm board.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never call `ask_question` or wait for interactive user approval; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -321,7 +343,7 @@ export function antigravitySwarmPolicyContext(
       role: swarm.role,
       depth: swarm.depth,
       unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+      native_subagent_policy: effectiveNativePolicy,
     }) +
     '\n' +
     constraintLine +
@@ -336,16 +358,16 @@ export function minimaxSwarmPolicyContext(
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): string {
   const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
+  const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : swarm.depth < 2
-      ? 'Do not use native MiniMax subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native MiniMax subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+    : effectiveNativePolicy === 'off'
+      ? swarm.depth < 2
+        ? 'Native MiniMax subagents are disabled by your current subagent policy (`off`). Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Native MiniMax subagents are disabled by your current subagent policy (`off`). Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.'
+      : swarm.depth < 2
+        ? 'You may use native MiniMax subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); formal cross-member delegation and coordination still use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`), and native workflow/worktree/schedule tools remain disabled.'
+        : 'You may use native MiniMax subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); report status/blockers to `@coordinator` on the Swarm board, and native workflow/worktree/schedule tools remain disabled.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -359,7 +381,7 @@ export function minimaxSwarmPolicyContext(
       role: swarm.role,
       depth: swarm.depth,
       unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+      native_subagent_policy: effectiveNativePolicy,
     }) +
     '\n' +
     roleLine +
@@ -373,16 +395,16 @@ export function zcodeSwarmPolicyContext(
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): string {
   const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
+  const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : swarm.depth < 2
-      ? 'Do not use native ZCode subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native ZCode subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+    : effectiveNativePolicy === 'off'
+      ? swarm.depth < 2
+        ? 'Native ZCode subagents are disabled by your current subagent policy (`off`). Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Native ZCode subagents are disabled by your current subagent policy (`off`). Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.'
+      : swarm.depth < 2
+        ? 'You may use native ZCode subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); formal cross-member delegation and coordination still use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`), and native workflow/worktree/schedule tools remain disabled.'
+        : 'You may use native ZCode subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); report status/blockers to `@coordinator` on the Swarm board, and native workflow/worktree/schedule tools remain disabled.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -396,7 +418,7 @@ export function zcodeSwarmPolicyContext(
       role: swarm.role,
       depth: swarm.depth,
       unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+      native_subagent_policy: effectiveNativePolicy,
     }) +
     '\n' +
     roleLine +
@@ -410,16 +432,16 @@ export function grokSwarmPolicyContext(
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): string {
   const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
+  const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : swarm.depth < 2
-      ? 'Do not use native Grok subagents in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native Grok subagents in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+    : effectiveNativePolicy === 'off'
+      ? swarm.depth < 2
+        ? 'Native Grok subagents are disabled by your current subagent policy (`off`). Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Native Grok subagents are disabled by your current subagent policy (`off`). Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.'
+      : swarm.depth < 2
+        ? 'You may use native Grok subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); formal cross-member delegation and coordination still use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`), and native workflow/worktree/schedule tools remain disabled.'
+        : 'You may use native Grok subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); report status/blockers to `@coordinator` on the Swarm board, and native workflow/worktree/schedule tools remain disabled.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -433,7 +455,7 @@ export function grokSwarmPolicyContext(
       role: swarm.role,
       depth: swarm.depth,
       unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+      native_subagent_policy: effectiveNativePolicy,
     }) +
     '\n' +
     roleLine +
@@ -447,16 +469,16 @@ export function piSwarmPolicyContext(
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null,
 ): string {
   const isCoordinator = swarm.role === 'coordinator';
-  const effectiveNativePolicy: 'off' | 'balanced' | 'aggressive' = !isCoordinator
-    ? 'off'
-    : subagentPolicy === 'off' || subagentPolicy === 'aggressive'
-      ? subagentPolicy
-      : 'balanced';
+  const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : swarm.depth < 2
-      ? 'Do not use native Pi subagents or native orchestration tools in Crossnode Swarm mode. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
-      : 'Do not use native Pi subagents or native orchestration tools in Crossnode Swarm mode. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.';
+    : effectiveNativePolicy === 'off'
+      ? swarm.depth < 2
+        ? 'Native Pi subagents are disabled by your current subagent policy (`off`), and native orchestration tools remain disabled. Use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`) for any helper delegation or coordination and report status/blockers to `@coordinator` on the Swarm board.'
+        : 'Native Pi subagents are disabled by your current subagent policy (`off`), and native orchestration tools remain disabled. Complete your assigned slice directly using batched parallel Crossnode MCP tools and report status/blockers to `@coordinator` on the Swarm board.'
+      : swarm.depth < 2
+        ? 'You may use native Pi subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); formal cross-member delegation and coordination still use Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`), and native orchestration/workflow/worktree/schedule tools remain disabled.'
+        : 'You may use native Pi subagents for local parallel subtasks within your assigned slice (subject to your permission and worktree boundaries); report status/blockers to `@coordinator` on the Swarm board, and native orchestration/workflow/worktree/schedule tools remain disabled.';
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -470,7 +492,7 @@ export function piSwarmPolicyContext(
       role: swarm.role,
       depth: swarm.depth,
       unattended: swarm.unattended,
-      ...(isCoordinator ? { native_subagent_policy: effectiveNativePolicy } : {}),
+      native_subagent_policy: effectiveNativePolicy,
     }) +
     '\n' +
     roleLine +

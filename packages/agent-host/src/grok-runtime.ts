@@ -34,6 +34,7 @@ import {
   isNativeInteractivePromptTool,
   isNativeSubagentTool,
   isNativeSwarmOrchestrationTool,
+  resolveEffectiveSubagentPolicy,
   type SwarmRuntimeControls,
 } from './swarm-controls.ts';
 
@@ -277,7 +278,7 @@ export type GrokPermissionGateDecision =
  *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
  *   2. `read_only` / `crossnode_read_only` / `isCompact` -> deny (`READ_ONLY`) with MCP redirect
  *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
- *   4. `subagentPolicy === 'off'` or Swarm worker + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
+ *   4. effective `subagentPolicy === 'off'` + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
  *   5. `full_access` -> allow (`FULL_ACCESS`) — checked BEFORE `swarm.unattended`
  *   6. `swarm.unattended` without `full_access` -> fail-closed deny (`SWARM_UNATTENDED`) with MCP redirect
  *   7. Otherwise -> delegate to Crossnode's `nativeApproval` handler
@@ -327,7 +328,7 @@ export function evaluateGrokPermissionGate(
   }
 
   if (
-    (input.subagentPolicy === 'off' || input.swarm?.role === 'worker') &&
+    resolveEffectiveSubagentPolicy(input.subagentPolicy, input.swarm) === 'off' &&
     isNativeSubagentTool(input.toolName)
   ) {
     return {

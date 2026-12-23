@@ -1011,6 +1011,15 @@ export async function dispatchManagementProcedure(
           .catch(() => {});
       }
       if (
+        p.settings !== undefined &&
+        canonical(previous.settings.authorization) !== canonical(updated.settings.authorization)
+      ) {
+        backend.swarmService.syncHostConversationPermission?.(
+          p.conversation_id,
+          updated.settings.authorization,
+        );
+      }
+      if (
         canonical(updated.runtime_options) === canonical(previous.runtime_options) &&
         canonical(updated.settings.native_controls) === canonical(previous.settings.native_controls) &&
         (updated.agent_profile?.provider!=='codex' || updated.settings.work_mode===previous.settings.work_mode)

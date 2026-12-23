@@ -46,6 +46,7 @@ import {
   isNativeInteractivePromptTool,
   isNativeSubagentTool,
   isNativeSwarmOrchestrationTool,
+  resolveEffectiveSubagentPolicy,
   type SwarmRuntimeControls,
 } from './swarm-controls.ts';
 
@@ -316,7 +317,7 @@ export type PiPermissionGateDecision =
  * 1. Crossnode bridge MCP tools -> allow
  * 2. disableTools / read_only / crossnode_read_only -> deny with MCP redirect hint
  * 3. Swarm mode native orchestration / worktree / schedule tools -> deny
- * 4. subagentPolicy === 'off' or Swarm worker native subagent tools -> deny
+ * 4. effective subagentPolicy === 'off' native subagent tools -> deny
  * 5. Swarm unattended interactive prompt tools -> deny
  * 6. full_access -> allow
  * 7. default / ask / plan / auto -> delegate
@@ -352,7 +353,7 @@ export function evaluatePiPermissionGate(input: PiPermissionGateInput): PiPermis
       message: SWARM_UNATTENDED_DENY_MESSAGE,
     };
   }
-  if ((input.subagentPolicy === 'off' || input.swarm?.role === 'worker') && isNativeSubagentTool(name)) {
+  if (resolveEffectiveSubagentPolicy(input.subagentPolicy, input.swarm) === 'off' && isNativeSubagentTool(name)) {
     return {
       action: 'deny',
       reason: 'SUBAGENT_POLICY_OFF',
@@ -434,7 +435,7 @@ export default function crossnodePiBridge(pi) {
     if (policy.swarm?.unattended && INTERACTIVE_RE.test(toolName)) {
       return { block: true, reason: ${JSON.stringify(SWARM_UNATTENDED_DENY_MESSAGE)} };
     }
-    if ((policy.subagentPolicy === 'off' || policy.swarm?.role === 'worker') && SUBAGENT_RE.test(toolName)) {
+    if (policy.subagentPolicy === 'off' && SUBAGENT_RE.test(toolName)) {
       return { block: true, reason: ${JSON.stringify(SUBAGENT_POLICY_OFF_DENY_REASON)} };
     }
     if (perm === 'full_access') {
@@ -567,7 +568,7 @@ export async function preparePiRuntime(options: PiRuntimeOptions) {
       activePermission: policy.activePermission,
       mode: policy.mode ?? 'default',
       disableTools: policy.disableTools === true,
-      subagentPolicy: policy.subagentPolicy ?? 'balanced',
+      subagentPolicy: resolveEffectiveSubagentPolicy(policy.subagentPolicy, policy.swarm),
       swarm: policy.swarm ?? null,
     });
     const tmpFile = `${policyPath}.${randomUUID()}.tmp`;

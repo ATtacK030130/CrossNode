@@ -633,8 +633,42 @@ export interface SwarmBudgetSummary {
   exhausted: boolean;
 }
 
+export type SwarmHostPermissionMode = 'read_only' | 'ask' | 'auto' | 'full_access';
+
+/** Extracts the effective host conversation permission mode from an authorization object. */
+export function resolveSwarmHostPermissionMode(
+  authorization?: { permission_mode?: string; modes?: string[] } | null,
+): SwarmHostPermissionMode | null {
+  if (
+    authorization?.permission_mode === 'read_only' ||
+    authorization?.permission_mode === 'ask' ||
+    authorization?.permission_mode === 'auto' ||
+    authorization?.permission_mode === 'full_access'
+  ) {
+    return authorization.permission_mode;
+  }
+  if (Array.isArray(authorization?.modes) && authorization.modes.length > 0) {
+    return authorization.modes.every((mode) => mode === 'read') ? 'read_only' : 'ask';
+  }
+  return null;
+}
+
+/**
+ * Single source of truth for whether a Swarm member must be workspace-jailed.
+ * A worker escapes workspace jail only when BOTH member.permission === 'workspace_full'
+ * AND the host conversation's effective permission mode is 'full_access'.
+ * Fail-closed: unknown/omitted or non-full_access host modes keep workers jailed.
+ */
+export function isSwarmWorkerWorkspaceJailed(
+  member: Pick<SwarmMemberRecord, 'role' | 'permission'>,
+  hostPermissionMode?: SwarmHostPermissionMode | null,
+): boolean {
+  if (member.role !== 'worker') return false;
+  return member.permission !== 'workspace_full' || hostPermissionMode !== 'full_access';
+}
+
 export interface SwarmMemberAccessScope {
-  /** Effective Crossnode filesystem boundary: workers are jailed to project scope. */
+  /** Effective Crossnode filesystem boundary: non-full-access or jailed workers stay in project scope. */
   filesystem_scope: 'project' | 'execution_node';
   write_access: boolean;
   command_execution: boolean;
@@ -643,17 +677,20 @@ export interface SwarmMemberAccessScope {
   task_browser_reason: 'swarm_worker_isolated' | 'read_only' | null;
 }
 
-/** Single-source capability summary derived from Swarm role/permission isolation rules. */
+/** Single-source capability summary derived from Swarm role/permission and host permission mode. */
 export function deriveSwarmMemberAccessScope(
   member: Pick<SwarmMemberRecord, 'role' | 'permission'>,
+  options?: { hostPermissionMode?: SwarmHostPermissionMode | null },
 ): SwarmMemberAccessScope {
   const isWorker = member.role === 'worker';
   const canWrite = member.permission === 'workspace_full';
+  const workerJailed = isSwarmWorkerWorkspaceJailed(member, options?.hostPermissionMode);
+  const projectOnly = !canWrite || workerJailed;
   return {
-    filesystem_scope: isWorker || !canWrite ? 'project' : 'execution_node',
+    filesystem_scope: projectOnly ? 'project' : 'execution_node',
     write_access: canWrite,
     command_execution: canWrite,
-    external_dirs: isWorker || !canWrite ? 'denied' : 'host_policy',
+    external_dirs: projectOnly ? 'denied' : 'host_policy',
     task_browser: isWorker ? 'unavailable' : 'host_policy',
     task_browser_reason: isWorker ? 'swarm_worker_isolated' : !canWrite ? 'read_only' : null,
   };

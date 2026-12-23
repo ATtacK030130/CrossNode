@@ -12,6 +12,7 @@ import {
   deriveSwarmMemberAccessScope,
   isSwarmBroadcastDeliveredTo,
   partitionSwarmMembersByScope,
+  resolveSwarmHostPermissionMode,
   swarmAttestedEvidenceSchema,
   swarmBaseModeSchema,
   swarmBoardKindSchema,
@@ -52,6 +53,7 @@ import type {
   SwarmCreateLandingInput,
   SwarmDeliveryReceipt,
   SwarmDeliveryStatus,
+  SwarmHostPermissionMode,
   SwarmKillInput,
   SwarmLandingRecord,
   SwarmLoopEdge,
@@ -62,6 +64,7 @@ import type {
   SwarmOscillationRecord,
   SwarmOverviewUpdateInput,
   SwarmPendingModelSwitch,
+  SwarmPermission,
   SwarmRecord,
   SwarmSnapshot,
   SwarmSpawnInput,
@@ -880,6 +883,69 @@ export class SwarmStore {
     });
   }
 
+  /**
+   * Owner-driven host permission sync: updates swarm ceiling and coordinator's permission for
+   * subsequent turns/spawns. Existing workers are never auto-upgraded or modified.
+   */
+  updatePermissionCeiling(
+    swarmId: string,
+    permissionCeiling: SwarmPermission,
+  ): { swarm: SwarmRecord; previous_permission_ceiling: SwarmPermission; changed: boolean } {
+    id.parse(swarmId);
+    const parsedCeiling = swarmPermissionSchema.parse(permissionCeiling);
+    return this.transaction(() => {
+      const swarm = this.getSwarm(swarmId);
+      if (CLOSED_SWARM_STATUSES.has(swarm.status)) {
+        return {
+          swarm,
+          previous_permission_ceiling: swarm.permission_ceiling,
+          changed: false,
+        };
+      }
+      const coordinatorRow = this.db
+        .prepare(
+          `SELECT permission, member_state FROM swarm_members
+           WHERE swarm_id = ? AND role = 'coordinator'
+           LIMIT 1`,
+        )
+        .get(swarmId) as { permission?: unknown; member_state?: unknown } | undefined;
+      const coordinatorNeedsUpdate =
+        coordinatorRow !== undefined &&
+        coordinatorRow.member_state !== 'killed' &&
+        coordinatorRow.member_state !== 'killing' &&
+        coordinatorRow.permission !== parsedCeiling;
+      if (swarm.permission_ceiling === parsedCeiling && !coordinatorNeedsUpdate) {
+        return {
+          swarm,
+          previous_permission_ceiling: swarm.permission_ceiling,
+          changed: false,
+        };
+      }
+      const now = this.now();
+      this.db
+        .prepare(
+          `UPDATE swarms
+           SET permission_ceiling = ?, write_ceiling_confirmed = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(parsedCeiling, parsedCeiling === 'workspace_full' ? 1 : 0, now, swarmId);
+      if (coordinatorNeedsUpdate) {
+        this.db
+          .prepare(
+            `UPDATE swarm_members
+             SET permission = ?, updated_at = ?
+             WHERE swarm_id = ? AND role = 'coordinator' AND member_state NOT IN ('killed', 'killing')`,
+          )
+          .run(parsedCeiling, now, swarmId);
+      }
+      return {
+        swarm: this.getSwarm(swarmId),
+        previous_permission_ceiling: swarm.permission_ceiling,
+        changed: true,
+      };
+    });
+  }
+
   getSwarmByConversation(hostConversationId: string): SwarmRecord | null {
     id.parse(hostConversationId);
     const row = this.db
@@ -993,9 +1059,37 @@ export class SwarmStore {
     return this.mapAuthorizedSlotRow(row);
   }
 
-  snapshot(swarmId: string, options: { recent_messages_limit?: number } = {}): SwarmSnapshot {
+  snapshot(
+    swarmId: string,
+    options: {
+      recent_messages_limit?: number;
+      host_permission_mode?: SwarmHostPermissionMode | null;
+    } = {},
+  ): SwarmSnapshot {
     const swarm = this.getSwarm(swarmId);
     const limit = z.number().int().min(0).max(200).parse(options.recent_messages_limit ?? 50);
+    let hostPermissionMode: SwarmHostPermissionMode | null =
+      options.host_permission_mode !== undefined ? options.host_permission_mode : null;
+    if (options.host_permission_mode === undefined) {
+      try {
+        const convRow = this.db
+          .prepare(
+            `SELECT settings_json FROM conversations
+             WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+          )
+          .get(swarm.host_conversation_id, swarm.project_id) as
+          | { settings_json?: unknown }
+          | undefined;
+        if (typeof convRow?.settings_json === 'string' && convRow.settings_json) {
+          const parsed = JSON.parse(convRow.settings_json) as {
+            authorization?: { permission_mode?: string; modes?: string[] };
+          };
+          hostPermissionMode = resolveSwarmHostPermissionMode(parsed?.authorization);
+        }
+      } catch {
+        hostPermissionMode = null;
+      }
+    }
     const members = this.listMembers(swarmId);
     const authorizedSlots = this.listAuthorizedSlots(swarmId);
     const activeLoopEdges = this.listLoopEdges(swarmId, swarm.epoch);
@@ -1081,7 +1175,7 @@ export class SwarmStore {
         active_workstream_id: activeWorkstream?.id ?? null,
         active_workstream_title: activeWorkstream?.title ?? null,
         last_activity_at: member.updated_at,
-        access_scope: deriveSwarmMemberAccessScope(member),
+        access_scope: deriveSwarmMemberAccessScope(member, { hostPermissionMode }),
       };
     }
 
@@ -1150,9 +1244,13 @@ export class SwarmStore {
         swarmPermissionRank(parsed.permission) > swarmPermissionRank(caller.permission) ||
         swarmPermissionRank(parsed.permission) > swarmPermissionRank(swarm.permission_ceiling)
       ) {
+        const ceilingHint =
+          swarm.permission_ceiling === 'read_only'
+            ? ' Switch the host conversation to Full Access (full_access), or start a new Swarm with write permissions.'
+            : '';
         fail(
           'SCOPE_DENIED',
-          `Requested permission "${parsed.permission}" exceeds caller ("${caller.permission}") or swarm ceiling ("${swarm.permission_ceiling}").`,
+          `Requested permission "${parsed.permission}" exceeds caller ("${caller.permission}") or swarm ceiling ("${swarm.permission_ceiling}").${ceilingHint}`,
         );
       }
 

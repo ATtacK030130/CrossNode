@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { AntigravitySubagentPolicy } from './profile.ts';
 import { buildEmbeddedRedirectReasonMap } from './native-tool-redirects.ts';
-import { antigravitySwarmPolicyContext, type SwarmRuntimeControls } from './swarm-controls.ts';
+import {
+  antigravitySwarmPolicyContext,
+  resolveEffectiveSubagentPolicy,
+  type SwarmRuntimeControls,
+} from './swarm-controls.ts';
 import {
   subagentTerminal,
   type NativeSubagentUpdate,
@@ -236,13 +240,9 @@ function hookAllowlist(allowedMcpServers: readonly string[], options: HookOption
     : [];
   const brainRoot = options.brainRoot ? path.resolve(options.brainRoot) : null;
   const swarmEnforced = options.swarm !== undefined;
-  const swarmWorker = options.swarm?.role === 'worker';
   const swarmUnattended = options.swarm?.unattended === true;
   const builtins = [
     ...SAFE_ANTIGRAVITY_BUILTINS.filter(tool => {
-      if (swarmWorker && tool === 'invoke_subagent') {
-        return false;
-      }
       if (swarmEnforced && (tool === 'define_subagent' || tool === 'send_message' || tool === 'manage_subagents')) {
         return false;
       }
@@ -253,7 +253,7 @@ function hookAllowlist(allowedMcpServers: readonly string[], options: HookOption
     }),
     ...(options.webSearch === 'disabled' ? [] : ['search_web']),
   ];
-  return { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmWorker, swarmUnattended, builtins };
+  return { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmUnattended, builtins };
 }
 
 type Allowlist = ReturnType<typeof hookAllowlist>;
@@ -319,7 +319,8 @@ export function createAntigravityToolObserver(servers: readonly string[], option
     if (name === 'invoke_subagent') {
       if (isImageGeneratorType(call.type) || isInvokeSubagentHookDenial(update)) return false;
       const type = (call.type ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-      if (options.subagentPolicy === 'off' || MCP_LESS_ANTIGRAVITY_SUBAGENTS.some(t => t === type) ||
+      if (resolveEffectiveSubagentPolicy(options.subagentPolicy, options.swarm) === 'off' ||
+          MCP_LESS_ANTIGRAVITY_SUBAGENTS.some(t => t === type) ||
           (call.workspace && call.workspace.toLowerCase() !== 'inherit')) return true;
     }
     return !allowed.builtins.includes(name);
@@ -350,7 +351,7 @@ export async function prepareAntigravityCrossnodeHook(
   if (!cwdStat?.isDirectory() || cwdStat.isSymbolicLink()) {
     throw makeError('INVALID_CONFIG', 'Antigravity runtime directory must be an ordinary directory.');
   }
-  const { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmWorker, swarmUnattended, builtins } =
+  const { servers, prefixes, mcpSchemaDirs, brainRoot, swarmEnforced, swarmUnattended, builtins } =
     hookAllowlist(allowedMcpServers, options);
 
   const homeRoot = path.join(cwd, '.cns-agy-home');
@@ -360,7 +361,10 @@ export async function prepareAntigravityCrossnodeHook(
 
   const hookScript = path.join(homeRoot, 'pre-tool-hook.mjs');
   const hooksFile = path.join(agentsDir, 'hooks.json');
-  const policyFile = await writeAntigravitySubagentPolicy(cwd, swarmWorker ? 'off' : options.subagentPolicy);
+  const policyFile = await writeAntigravitySubagentPolicy(
+    cwd,
+    resolveEffectiveSubagentPolicy(options.subagentPolicy, options.swarm),
+  );
   const webSearchPolicyFile = await writeAntigravityWebSearchPolicy(
     cwd,
     options.webSearch === 'disabled' ? 'disabled' : 'live',
@@ -378,7 +382,6 @@ export async function prepareAntigravityCrossnodeHook(
     `const ALLOWED_BUILTINS = new Set(${JSON.stringify(staticBuiltins)});`,
     `const MCP_LESS_SUBAGENTS = new Set(${JSON.stringify(MCP_LESS_ANTIGRAVITY_SUBAGENTS)});`,
     `const SWARM_ENFORCED = ${JSON.stringify(swarmEnforced)};`,
-    `const SWARM_WORKER = ${JSON.stringify(swarmWorker)};`,
     `const SWARM_UNATTENDED = ${JSON.stringify(swarmUnattended)};`,
     `const SWARM_DENIED_TOOLS = new Set(['define_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'schedule', 'swarm']);`,
     `const POLICY_FILE = ${JSON.stringify(policyFile)};`,
@@ -411,11 +414,12 @@ export async function prepareAntigravityCrossnodeHook(
     `  return '';`,
     `};`,
     `const readSubagentPolicy = () => {`,
-    `  if (SWARM_WORKER) return 'off';`,
     `  try {`,
     `    const parsed = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));`,
-    `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive') ? parsed.policy : 'balanced';`,
-    `  } catch { return 'balanced'; }`,
+    `    return parsed && (parsed.policy === 'off' || parsed.policy === 'aggressive' || parsed.policy === 'balanced')`,
+    `      ? parsed.policy`,
+    `      : (SWARM_ENFORCED ? 'off' : 'balanced');`,
+    `  } catch { return SWARM_ENFORCED ? 'off' : 'balanced'; }`,
     `};`,
     `const readWebSearchPolicy = () => {`,
     `  try {`,
@@ -482,8 +486,6 @@ export async function prepareAntigravityCrossnodeHook(
     `  const rawWorkspace = readStringArg(['Workspace', 'workspace']);`,
     `  if (normalizedType === 'imagegenerator') {`,
     `    out = { decision: 'allow' };`,
-    `  } else if (SWARM_WORKER) {`,
-    `    out = { decision: 'deny', reason: 'Native subagents are disabled for Swarm workers (only image-generator is permitted); coordinate via Crossnode MCP Swarm tools instead.' };`,
     `  } else {`,
     `    const policy = readSubagentPolicy();`,
     `    if (policy === 'off') {`,
