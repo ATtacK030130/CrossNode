@@ -438,6 +438,14 @@ pub fn install_process_failed_recovery(
     });
 }
 
+/// Invisible resize border kept on the left, right and bottom of a normal window.
+pub fn resize_border(dpi: u32) -> (i32, i32) {
+    unsafe {
+        let padded = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (GetSystemMetricsForDpi(SM_CXFRAME, dpi) + padded, GetSystemMetricsForDpi(SM_CYFRAME, dpi) + padded)
+    }
+}
+
 /// Computes the client rectangle `[left, top, right, bottom]` for a normal (non-maximized)
 /// borderless window: preserves native invisible resize borders on left, right, and bottom,
 /// while leaving `top` untouched so WebView2 client origin `(0, 0)` starts at the exact top edge.
@@ -678,11 +686,7 @@ unsafe extern "system" fn frame_wndproc(
             let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
             let (frame_x, frame_y) = if (style & WS_THICKFRAME.0) != 0 {
                 let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
-                let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
-                let padded = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
-                let fx = unsafe { GetSystemMetricsForDpi(SM_CXFRAME, dpi) } + padded;
-                let fy = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) } + padded;
-                (fx, fy)
+                resize_border(if raw_dpi == 0 { 96 } else { raw_dpi })
             } else {
                 (0, 0)
             };

@@ -20,13 +20,28 @@ pub fn register_shell(app:&tauri::AppHandle,window:&WebviewWindow){
                 let _=settings.SetAreDevToolsEnabled(false);
             }
             if crate::protected::is_protected() {
-                let _=settings.SetAreDefaultContextMenusEnabled(false);
+                // Text fields keep cut/copy/paste; everything else has only the page's own menus.
+                if !editable_menus_only(&core) { let _=settings.SetAreDefaultContextMenusEnabled(false); }
                 if let Ok(settings3)=settings.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3>(){
                     let _=settings3.SetAreBrowserAcceleratorKeysEnabled(false);
                 }
             }
         }}
     });
+}
+/// Suppresses WebView2's menu except over editable content. False when this runtime cannot tell.
+fn editable_menus_only(core:&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2)->bool{
+    use webview2_com::{ContextMenuRequestedEventHandler,Microsoft::Web::WebView2::Win32::ICoreWebView2_11};
+    let Ok(core)=core.cast::<ICoreWebView2_11>() else {return false;};
+    let handler=ContextMenuRequestedEventHandler::create(Box::new(|_,args|unsafe{
+        let Some(args)=args else {return Ok(());};
+        let mut editable=windows::core::BOOL::default();
+        let known=args.ContextMenuTarget().and_then(|target|target.IsEditable(&mut editable));
+        if known.is_err() || !editable.as_bool() {args.SetHandled(true)?;}
+        Ok(())
+    }));
+    let mut token=0i64;
+    unsafe{core.add_ContextMenuRequested(&handler,&mut token)}.is_ok()
 }
 pub fn shell_window(app:&tauri::AppHandle,label:&str)->Option<WebviewWindow>{
     app.try_state::<ShellWindows>().and_then(|registry|registry.0.lock().ok().and_then(|all|all.get(label).cloned()))

@@ -12,6 +12,8 @@ const output = process.env.CROSSNODE_BUILD_OUTPUT
   : new URL('../dist/workbench/', import.meta.url);
 const outputDir = fileURLToPath(output);
 const htmlSource = new URL('../packages/workbench/src/index.html', import.meta.url);
+// Applies the saved appearance before the first paint; index.html loads it ahead of app.css.
+const bootSource = new URL('../packages/workbench/src/boot.js', import.meta.url);
 const watch = process.argv.includes('--watch');
 const prune = !process.argv.includes('--no-prune');
 
@@ -96,6 +98,7 @@ async function publish(result: Awaited<ReturnType<typeof build>>) {
   }
   extraFiles.push({path:path.join(outdir,'mobile.html'),contents:await fs.readFile(path.join(mobileSource,'mobile.html'))});
   extraFiles.push(...await mobileAppFiles(outdir));
+  extraFiles.push({path:path.join(outputDir,'boot.js'),contents:await fs.readFile(bootSource)});
   await publishWorkbench(result, outputDir, await fs.readFile(htmlSource), { extraFiles });
 }
 

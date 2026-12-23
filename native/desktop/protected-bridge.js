@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  // The page's own menus still open; they stop offering the browser's menu and shortcuts.
+  window.__crossnodeProtected = true;
   const isEditable = (target) => {
     if (!target || !(target instanceof Element)) return false;
     if (target.closest('input, textarea, [contenteditable="true"], .xterm')) return true;

@@ -37,6 +37,23 @@
   height: 100%;
 }
 
+/* During startup a stage nested in the chat layout still covers the whole main pane,
+   so its side columns do not push the emblem away from where it has been so far. */
+@media (min-width: 821px) {
+  .main .boot-stage[data-boot='1'] {
+    position: fixed;
+    inset: var(--app-titlebar-h, 40px) 0 0 var(--rail-w, 248px);
+    z-index: 6;
+    width: auto;
+    height: auto;
+    min-height: 0;
+  }
+
+  :root[data-boot-rail='closed'] .boot-shell {
+    --rail-w: 0px;
+  }
+}
+
 .chat-pane-empty > .panel-body:has(.boot-stage) {
   align-self: stretch;
   display: flex;
@@ -135,6 +152,38 @@
   transform: translateX(-110%);
 }
 
+/* index.html carries every language; the server sets <html lang> per request. */
+.boot-label > [lang] {
+  display: none;
+}
+
+:root[lang='zh-CN'] .boot-label > [lang='zh-CN'],
+:root[lang='zh-TW'] .boot-label > [lang='zh-TW'],
+:root[lang='en'] .boot-label > [lang='en'] {
+  display: inline;
+}
+
+/* ---------- window buttons before AppTitlebar mounts (boot.js) ---------- */
+html:not([data-boot-controls]) .boot-controls {
+  display: none;
+}
+
+.win-ctrl > .boot-glyph-restore {
+  display: none;
+}
+
+:root[data-boot-maximized] .win-ctrl > .boot-glyph-restore {
+  display: block;
+}
+
+:root[data-boot-maximized] .win-ctrl > .boot-glyph-max {
+  display: none;
+}
+
+:root[data-boot-controls] .boot-titlebar {
+  pointer-events: auto;
+}
+
 /* ---------- ghost left rail during cold boot ---------- */
 .boot-rail {
   pointer-events: none;
@@ -216,6 +265,20 @@
   );
   background-size: 200% 100%;
 }
+
+.boot-rail-actions .boot-rail-row:nth-child(1) .boot-skel-line { width: 42%; }
+.boot-rail-actions .boot-rail-row:nth-child(2) .boot-skel-line { width: 54%; }
+.boot-rail-list .boot-rail-row:nth-child(1) { opacity: 0.95; }
+.boot-rail-list .boot-rail-row:nth-child(2) { opacity: 0.82; }
+.boot-rail-list .boot-rail-row:nth-child(3) { opacity: 0.68; }
+.boot-rail-list .boot-rail-row:nth-child(4) { opacity: 0.52; }
+.boot-rail-list .boot-rail-row:nth-child(5) { opacity: 0.36; }
+.boot-rail-list .boot-rail-row:nth-child(1) .boot-skel-line { width: 78%; }
+.boot-rail-list .boot-rail-row:nth-child(2) .boot-skel-line { width: 60%; }
+.boot-rail-list .boot-rail-row:nth-child(3) .boot-skel-line { width: 84%; }
+.boot-rail-list .boot-rail-row:nth-child(4) .boot-skel-line { width: 54%; }
+.boot-rail-list .boot-rail-row:nth-child(5) .boot-skel-line { width: 70%; }
+.boot-rail-foot-row .boot-skel-line { width: 44px; }
 
 .boot-skel-badge {
   width: 22px;
@@ -341,6 +404,16 @@
   100% {
     transform: translateX(260%);
   }
+}
+
+/* boot.js: the sidebar was left collapsed, or this window has none at all. */
+:root[data-boot-rail='closed'] .boot-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root[data-boot-rail='closed'] .boot-rail,
+:root[data-boot-shell='off'] #root > .boot-shell {
+  display: none;
 }
 
 @media (max-width: 820px) {

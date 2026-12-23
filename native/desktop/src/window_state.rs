@@ -169,6 +169,25 @@ fn inner_dimensions(work: (u32, u32), frame: (u32, u32), scale: f64, saved: Opti
     )
 }
 
+/// Logical page size that `place` and the custom frame will end up with. A window
+/// built at this size never shows a first frame laid out for some other size.
+#[cfg(windows)]
+pub fn initial_page_size(monitor: Option<&tauri::Monitor>, saved: Option<SavedSize>) -> Option<(f64, f64)> {
+    let monitor = monitor?;
+    let (work, scale) = (monitor.work_area().size, monitor.scale_factor());
+    let border = crate::win_frame::resize_border((scale * 96.0).round() as u32);
+    Some(page_size((work.width, work.height), border, scale, saved))
+}
+
+#[cfg(windows)]
+fn page_size(work: (u32, u32), border: (i32, i32), scale: f64, saved: Option<SavedSize>) -> (f64, f64) {
+    let frame = if saved.is_some_and(|size| size.maximized) { None } else {
+        Some((border.0.max(0) as u32 * 2, border.1.max(0) as u32))
+    };
+    let (width, height) = frame.map_or(work, |frame| inner_dimensions(work, frame, scale, saved));
+    (f64::from(width) / scale, f64::from(height) / scale)
+}
+
 /// Both startup and browser dock restoration have physical outer bounds. Asking
 /// Tao to convert a client size adds a native caption to our custom frame.
 #[cfg(windows)]
@@ -233,6 +252,14 @@ mod tests {
         let saved = Some(SavedSize { width: 1400.0, height: 850.0, maximized: false, theme: None });
         assert_eq!(inner_dimensions((2560, 1400), (20, 49), 1.25, saved), (1730, 1014));
         assert_eq!(inner_dimensions((1280, 720), (16, 39), 1.25, saved), (1264, 681));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn initial_page_size_matches_the_frameless_client_area() {
+        let saved = SavedSize { width: 1400.0, height: 850.0, maximized: false, theme: None };
+        assert_eq!(page_size((2560, 1400), (8, 8), 1.0, Some(saved)), (1384.0, 842.0));
+        assert_eq!(page_size((2560, 1400), (12, 12), 2.0, None), ((2278.0 - 24.0) / 2.0, (1246.0 - 12.0) / 2.0));
+        assert_eq!(page_size((2560, 1400), (12, 12), 2.0, Some(SavedSize { maximized: true, ..saved })), (1280.0, 700.0));
     }
     #[test]
     fn settings_round_trip_and_invalid_preferences_use_default() {

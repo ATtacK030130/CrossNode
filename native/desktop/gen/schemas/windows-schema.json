@@ -219,6 +219,12 @@
           "markdownDescription": "Enables the set_browser_view command without any pre-configured scope."
         },
         {
+          "description": "Enables the startup_look command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-startup-look",
+          "markdownDescription": "Enables the startup_look command without any pre-configured scope."
+        },
+        {
           "description": "Enables the startup_phase command without any pre-configured scope.",
           "type": "string",
           "const": "allow-startup-phase",
@@ -313,6 +319,12 @@
           "type": "string",
           "const": "deny-set-browser-view",
           "markdownDescription": "Denies the set_browser_view command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the startup_look command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-startup-look",
+          "markdownDescription": "Denies the startup_look command without any pre-configured scope."
         },
         {
           "description": "Denies the startup_phase command without any pre-configured scope.",

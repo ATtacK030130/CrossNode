@@ -37,6 +37,12 @@ export function reportStartupPhase(phase: string): void {
   void internals()?.invoke?.('startup_phase', { phase }).catch(() => {});
 }
 
+/** What the desktop splash should look like next time, before any page can be read. */
+export function reportStartupLook(look: { lightPalette: string; railOpen: boolean; locale: string }): void {
+  if (!(window as Window & { __crossnodeCustomChrome?: boolean }).__crossnodeCustomChrome) return;
+  void internals()?.invoke?.('startup_look', look).catch(() => {});
+}
+
 export function setNativeTitle(title: string): void {
   void internals()?.invoke?.('plugin:window|set_title', { label: 'main', value: title }).catch(() => {});
 }

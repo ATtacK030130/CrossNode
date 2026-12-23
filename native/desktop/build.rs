@@ -146,6 +146,7 @@ fn main() {
             "close_browser_viewer",
             "ack_browser_dock_smoke",
             "startup_phase",
+            "startup_look",
             "update_status",
             "update_check",
             "update_download",

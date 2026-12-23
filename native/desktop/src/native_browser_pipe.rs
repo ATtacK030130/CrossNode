@@ -25,6 +25,26 @@ pub struct HostInput {
     queue: mpsc::Sender<Vec<u8>>,
     state: Arc<OutputState>,
 }
+/// The writing half of a `HostInput` whose Host has not been spawned yet.
+pub struct PendingHostInput {
+    receiver: mpsc::Receiver<Vec<u8>>,
+    state: Arc<OutputState>,
+}
+impl PendingHostInput {
+    pub fn connect(self, mut input: ChildStdin) {
+        let Self { receiver, state } = self;
+        std::thread::spawn(move || {
+            while let Ok(bytes) = receiver.recv() {
+                let result = input.write_all(&bytes).and_then(|_| input.flush());
+                state.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
+                if result.is_err() {
+                    HostInput::fail(&state, "NATIVE_PIPE_WRITE_FAILED");
+                    break;
+                }
+            }
+        });
+    }
+}
 impl HostInput {
     #[cfg(test)]
     pub fn test_queue() -> (Self, mpsc::Receiver<Vec<u8>>) {
@@ -42,7 +62,13 @@ impl HostInput {
             reader,
         )
     }
-    pub fn new(mut input: ChildStdin) -> Self {
+    #[cfg(test)]
+    pub fn new(input: ChildStdin) -> Self {
+        let (host, pending) = Self::pending();
+        pending.connect(input);
+        host
+    }
+    pub fn pending() -> (Self, PendingHostInput) {
         // Bound bytes, not the number of small CDP events in a page-load burst.
         let (queue, receiver) = mpsc::channel::<Vec<u8>>();
         let state = Arc::new(OutputState {
@@ -51,18 +77,7 @@ impl HostInput {
             reason: Mutex::new(None),
             on_failure: Mutex::new(None),
         });
-        let worker = state.clone();
-        std::thread::spawn(move || {
-            while let Ok(bytes) = receiver.recv() {
-                let result = input.write_all(&bytes).and_then(|_| input.flush());
-                worker.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
-                if result.is_err() {
-                    Self::fail(&worker, "NATIVE_PIPE_WRITE_FAILED");
-                    break;
-                }
-            }
-        });
-        Self { queue, state }
+        (Self { queue, state: state.clone() }, PendingHostInput { receiver, state })
     }
     fn fail(state: &Arc<OutputState>, reason: &'static str) -> bool {
         if state.failed.swap(true, Ordering::AcqRel) {

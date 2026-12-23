@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -30,6 +30,10 @@ mod closing_handoff;
 mod single_instance;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+mod startup_look;
+#[cfg(windows)]
+mod splash;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod external_links;
 mod protected;
@@ -522,43 +526,58 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         );
     }
     let wait_closing_started = Instant::now();
-    let single_instance_guard = if !smoke && !native_test {
-        let scope = explicit_config.as_deref().unwrap_or(control_root.as_path());
-        // Only a live closing instance in this scope should delay relaunch.
-        match single_instance::acquire_for_launch(scope, Duration::from_secs(25)) {
+    let scope = explicit_config.clone().unwrap_or_else(|| control_root.clone());
+    // Set once this process owns the scope, possibly only after the window is up.
+    let owner: Arc<OnceLock<single_instance::SingleInstanceGuard>> = Arc::new(OnceLock::new());
+    // Only a live closing instance in this scope delays the Host. The window does
+    // not wait for it: showing nothing for seconds looks like a failed launch.
+    let mut waiting = false;
+    let mut waiting_guard = None;
+    if !smoke && !native_test {
+        match single_instance::acquire_or_activate(&scope) {
             single_instance::AcquireOutcome::Primary(guard) => {
                 closing_handoff::discard_stale_marker(&control_root);
-                Some(Arc::new(guard))
+                let _ = owner.set(guard);
             }
             single_instance::AcquireOutcome::ActivatedExisting => return Ok(()),
             single_instance::AcquireOutcome::ExistingClosing => {
-                return Err("上一个窗口仍在关闭，请稍后重新打开 Crossnode。".into());
+                waiting = true;
+                // Further clicks focus the window that is already waiting.
+                match single_instance::acquire_or_activate(&scope.join("relaunch")) {
+                    single_instance::AcquireOutcome::ActivatedExisting => return Ok(()),
+                    single_instance::AcquireOutcome::Primary(guard) => waiting_guard = Some(guard),
+                    _ => (),
+                }
             }
             // Where IPC is unavailable, the exclusive Host lock remains authoritative.
-            single_instance::AcquireOutcome::LockUnavailable => None,
+            single_instance::AcquireOutcome::LockUnavailable => (),
         }
-    } else {
-        None
-    };
+    }
+    // The closing marker still belongs to the previous process while waiting for it.
+    let owns_launch = Arc::new(AtomicBool::new(!waiting));
     let wake_app: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
     let wake_pending = Arc::new(AtomicBool::new(false));
-    if let Some(guard) = &single_instance_guard {
-        let wake_app_listener = wake_app.clone();
-        let wake_pending_listener = wake_pending.clone();
-        guard.start_listener(move || {
-            if let Some(handle) = wake_app_listener.get() {
+    let wake = {
+        let wake_app = wake_app.clone();
+        let wake_pending = wake_pending.clone();
+        move || {
+            if let Some(handle) = wake_app.get() {
                 let h = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     win_frame::restore_and_focus(&h, "main");
                 });
             } else {
-                wake_pending_listener.store(true, Ordering::Release);
+                wake_pending.store(true, Ordering::Release);
             }
-        });
+        }
+    };
+    if let Some(guard) = owner.get().or(waiting_guard.as_ref()) {
+        guard.start_listener(wake.clone());
     }
-    let setup_single_instance = single_instance_guard.clone();
-    let exit_single_instance = single_instance_guard;
-    let wait_closing_ms = wait_closing_started.elapsed().as_millis() as u64;
+    let setup_owner = owner.clone();
+    let exit_owner = owner;
+    let setup_owns_launch = owns_launch.clone();
+    let wait_closing_ms = Arc::new(AtomicU64::new(wait_closing_started.elapsed().as_millis() as u64));
     if !smoke
         && !native_test
         && !protected::is_protected()
@@ -567,50 +586,75 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         command.env("NODE_COMPILE_CACHE", control_root.join("v8-compile-cache"));
     }
     let exit_control_root = control_root.clone();
-    let host_log_offset = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let log_end = {
+        let log = log.clone();
+        move || std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0)
+    };
+    let host_log_offset = Arc::new(AtomicU64::new(log_end()));
     let log_hint = if packaged {
         log.display().to_string()
     } else {
         ".crossnode/desktop-host.log".to_string()
     };
     let host_log_hint = log_hint.clone();
-    command.stderr(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)?,
-    );
-    let _boot_handoff = if protected::is_protected() {
-        let handoff = protected::start_host_handoff(&root)?;
-        command
-            .env("CROSSNODE_BOOT_PORT", handoff.port.to_string())
-            .env("CROSSNODE_BOOT_NONCE", &handoff.nonce_hex);
-        Some(handoff)
-    } else {
-        None
-    };
-    let mut child = command.spawn()?;
-    let host_spawn_ms = launch_started.elapsed().as_millis() as u64;
-    let stdout = child.stdout.take().ok_or("Missing child stream")?;
-    let input = updater::HostInput::new(child.stdin.take().ok_or("Missing child input")?);
+    let (input, pending_input) = updater::HostInput::pending();
     let state = Arc::new(HostProcess {
-        child: Mutex::new(Some(child)),
+        child: Mutex::new(None),
         input: input.clone(),
         result: Mutex::new(None),
         log,
     });
+    let closing = Arc::new(AtomicBool::new(false));
+    let host_spawn_ms = Arc::new(AtomicU64::new(0));
     let (host_tx, host_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let outcome = (|| -> Result<(tauri::Url, BufReader<std::process::ChildStdout>, u64), String> {
-            let mut line = String::new();
-            let mut host_output = BufReader::new(stdout);
-            host_output.read_line(&mut line).map_err(|e| e.to_string())?;
-            let host_ready_ms = launch_started.elapsed().as_millis() as u64;
-            let launch = parse_host_launch_line(&line, &host_log_hint)?;
-            Ok((launch, host_output, host_ready_ms))
-        })();
-        let _ = host_tx.send(outcome);
-    });
+    // Runs at once on an ordinary launch, or after the previous process is gone.
+    let start_host = {
+        let state = state.clone();
+        let closing = closing.clone();
+        let host_log_offset = host_log_offset.clone();
+        let host_spawn_ms = host_spawn_ms.clone();
+        let log_end = log_end.clone();
+        move || -> Result<(), String> {
+            // stop() takes the same lock, so a window closed meanwhile either
+            // prevents this spawn or finds and stops the child.
+            let mut owned = state.child.lock().unwrap();
+            if closing.load(Ordering::Acquire) { return Ok(()); }
+            host_log_offset.store(log_end(), Ordering::Release);
+            command.stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&state.log)
+                    .map_err(|e| e.to_string())?,
+            );
+            if protected::is_protected() {
+                // The handoff thread outlives this handle until its own deadline.
+                let handoff = protected::start_host_handoff(&root)?;
+                command
+                    .env("CROSSNODE_BOOT_PORT", handoff.port.to_string())
+                    .env("CROSSNODE_BOOT_NONCE", &handoff.nonce_hex);
+            }
+            let mut child = command.spawn().map_err(|e| e.to_string())?;
+            host_spawn_ms.store(launch_started.elapsed().as_millis() as u64, Ordering::Release);
+            let stdout = child.stdout.take().ok_or("Missing child stream")?;
+            pending_input.connect(child.stdin.take().ok_or("Missing child input")?);
+            *owned = Some(child);
+            drop(owned);
+            std::thread::spawn(move || {
+                let outcome = (|| -> HostLaunch {
+                    let mut line = String::new();
+                    let mut host_output = BufReader::new(stdout);
+                    host_output.read_line(&mut line).map_err(|e| e.to_string())?;
+                    let host_ready_ms = launch_started.elapsed().as_millis() as u64;
+                    let launch = parse_host_launch_line(&line, &host_log_hint)?;
+                    Ok((launch, host_output, host_ready_ms))
+                })();
+                let _ = host_tx.send(outcome);
+            });
+            Ok(())
+        }
+    };
+    let start_later = if waiting { Some(start_host) } else { start_host()?; None };
     let setup_state = state.clone();
     let smoke_path = control_root.join("desktop-smoke.json");
     let data_directory =
@@ -624,7 +668,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         .manage(timing)
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![startup::startup_phase,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,updater::update_reveal_checkpoint,updater::update_list_orphans,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke,native_browser::set_browser_view,native_browser::release_browser_view,native_browser::focus_browser_view])
+        .invoke_handler(tauri::generate_handler![startup::startup_phase,startup_look::startup_look,updater::update_status,updater::update_check,updater::update_download,updater::update_install,updater::update_cancel,updater::update_restart,updater::update_reveal_checkpoint,updater::update_list_orphans,browser_dock::set_browser_dock, browser_dock::get_browser_dock, browser_dock::close_browser_viewer, browser_dock::ack_browser_dock_smoke,native_browser::set_browser_view,native_browser::release_browser_view,native_browser::focus_browser_view])
         .setup(move |app| {
         let _ = wake_app.set(app.handle().clone());
         let window_state_file = match &explicit_config {
@@ -632,7 +676,12 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             None => app.path().app_local_data_dir()?.join("window-state.json"),
         };
         let saved_size = if smoke || native_test { None } else { window_state::load(&window_state_file) };
-        let initial_bg = window_state::initial_background_color(saved_size);
+        let look_file = window_state_file.with_file_name(
+            if explicit_config.is_some() { "desktop-startup-look.json" } else { "startup-look.json" },
+        );
+        let look = if smoke || native_test { None } else { startup_look::load(&look_file) };
+        if !smoke && !native_test { app.manage(startup_look::LookStore::new(look_file, look)); }
+        let initial_bg = startup_look::background(window_state::initial_background_color(saved_size), look);
         app.manage(browser_dock::ShellWindows::default());
         let monitor = app.cursor_position().ok()
             .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
@@ -645,13 +694,14 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         let load_origin = allowed_origin.clone();
         let stop_state = setup_state.clone();
         let smoke_started = AtomicBool::new(false);
-        let native_caption = Arc::new(AtomicBool::new(false));
-        let switch_caption = native_caption.clone();
+        let splash_origin = allowed_origin.clone();
+        let (painted_tx, painted_rx) = std::sync::mpsc::channel::<()>();
+        let page_size = window_state::initial_page_size(monitor.as_ref(), saved_size).unwrap_or((1360.0, 720.0));
         let starting_script = include_str!("../starting.js").replace(
-            "__CROSSNODE_DARK__", if initial_bg == window_state::DARK_BG { "true" } else { "false" },
+            "__CROSSNODE_START__", &startup_look::splash_parameters(initial_bg == window_state::DARK_BG, look, waiting, page_size),
         );
         let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
-            .title(if native_test {"Crossnode · 原生浏览器验收"}else if packaged{"Crossnode"}else{"Crossnode · 开发工作台"}).inner_size(1360.0, 720.0).min_inner_size(780.0, 640.0)
+            .title(if native_test {"Crossnode · 原生浏览器验收"}else if packaged{"Crossnode"}else{"Crossnode · 开发工作台"}).inner_size(page_size.0, page_size.1).min_inner_size(780.0, 640.0)
             .background_color(initial_bg)
             .data_directory(data_directory.clone()).visible(false)
             .initialization_script(&starting_script)
@@ -674,14 +724,6 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 None => url.as_str() == "about:blank",
             })
             .on_page_load(move |webview, payload| {
-                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
-                    && load_origin.get().is_some_and(|origin| payload.url().origin().ascii_serialization() == *origin)
-                    && switch_caption.swap(false, Ordering::AcqRel)
-                {
-                    if let Err(err) = win_frame::install(&webview) {
-                        eprintln!("win_frame install skipped: {err}");
-                    }
-                }
                 if smoke
                     && load_origin
                         .get()
@@ -728,22 +770,22 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                     });
                 }
             }).build()?;
+        splash::install(&window, painted_tx);
         let webview_built_ms = launch_started.elapsed().as_millis() as u64;
         let ready = host_rx.try_recv().ok();
         let early = !smoke && ready.is_none();
-        if early {
-            // Until the Owner page loads the system caption provides working
-            // drag, minimize and close controls, even if the Host is stalled.
-            native_caption.store(true, Ordering::Release);
-        } else if let Err(err) = win_frame::install(&window) {
+        // One frame from the first pixel on. Dropping a system caption later moves the
+        // page up while WebView2 still shows its previous frame. The splash and the
+        // boot shell draw their own window buttons.
+        if let Err(err) = win_frame::install(&window) {
             eprintln!("win_frame install skipped: {err}");
         }
         browser_dock::register_shell(app.handle(),&window);
         window_state::place(&window, monitor.as_ref(), saved_size)?;
         let handle = app.handle().clone(); let close_state = setup_state.clone();
         let close_control_root = control_root.clone();
-        let close_single_instance = setup_single_instance.clone();
-        let closing = Arc::new(AtomicBool::new(false));
+        let close_owner = setup_owner.clone();
+        let close_owns_launch = setup_owns_launch.clone();
         let launch_closing = closing.clone();
         let last_maximized = Arc::new(AtomicBool::new(saved_size.is_some_and(|size| size.maximized)));
         let last_state = Arc::new(Mutex::new((
@@ -752,6 +794,9 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             window.is_focused().unwrap_or(!smoke),
         )));
         window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Resized(_)) && splash_origin.get().is_none() {
+                if let Some(window) = browser_dock::shell_window(&handle, "main") { splash::report_frame(&window); }
+            }
             if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true)) {
                 if let Some(window) = browser_dock::shell_window(&handle,"main") {
                     if matches!(window.is_minimized(), Ok(false)) {
@@ -794,7 +839,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             if let tauri::WindowEvent::ThemeChanged(theme) = event {
                 if let Some(window) = browser_dock::shell_window(&handle, "main") {
                     let _ = window.set_background_color(Some(
-                        window_state::background_color_for_theme(*theme),
+                        startup_look::background_for_theme(&handle, *theme),
                     ));
                 }
             }
@@ -805,8 +850,9 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 api.prevent_close();
                 if updater::blocks_close(&handle){return;}
                 if closing.swap(true, Ordering::AcqRel) { return; }
-                if !smoke && !native_test {
-                    if let Some(guard) = &close_single_instance {
+                let owns_launch = !smoke && !native_test && close_owns_launch.load(Ordering::Acquire);
+                if owns_launch {
+                    if let Some(guard) = close_owner.get() {
                         guard.mark_closing();
                     }
                     closing_handoff::mark_closing(&close_control_root);
@@ -845,7 +891,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                     browser_dock::close_for_main(&handle);
                     native_browser::close_all(&handle);
                     let code = state.stop();
-                    if !smoke && !native_test {
+                    if owns_launch {
                         closing_handoff::clear_closing(&control_root);
                     }
                     updater::closed_without_installer(&handle);
@@ -872,13 +918,18 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         let host_wait_started = Instant::now();
         let shown_early_ms = if early {
             let _ = window.eval(starting_script);
-            Some(show()?)
+            let shown = show()?;
+            splash::report_frame(&window);
+            Some(shown)
         } else {
             None
         };
         let handle = app.handle().clone();
         let fail_state = setup_state.clone();
         let cancel = launch_closing.clone();
+        let relaunch_offset = host_log_offset.clone();
+        let relaunch_wait_ms = wait_closing_ms.clone();
+        let relaunch_control_root = control_root.clone();
         let complete = move |result: HostLaunch| {
             if launch_closing.load(Ordering::Acquire) { return; }
             let app = &handle;
@@ -907,7 +958,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 app.add_capability(tauri::ipc::CapabilityBuilder::new("desktop-notification")
                     .local(false).webview("main")
                     .remote(format!("{origin}/*"))
-                    .permission("allow-startup-phase")
+                    .permission("allow-startup-phase").permission("allow-startup-look")
                     .permission("notification:default")
                     .permission("core:window:allow-request-user-attention")
                     .permission("core:window:allow-set-title"))?;
@@ -974,8 +1025,8 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                                     "isolated": isolated,
                                     "shortcut_offset_ms": shortcut_ms,
                                     "shortcut_to_window_ms": shortcut_ms.map(|offset| offset + window_shown_ms),
-                                    "wait_closing_ms": wait_closing_ms,
-                                    "host_spawn_ms": host_spawn_ms,
+                                    "wait_closing_ms": wait_closing_ms.load(Ordering::Acquire),
+                                    "host_spawn_ms": host_spawn_ms.load(Ordering::Acquire),
                                     "webview_built_ms": webview_built_ms,
                                     "host_ready_ms": host_ready_ms,
                                     "host_wait_ms": host_wait_ms,
@@ -990,7 +1041,8 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 Ok(())
             };
             if let Err(error) = attach() {
-                fail_pending_launch(handle, fail_state, launch_closing, host_log_offset, error.to_string());
+                let offset = host_log_offset.load(Ordering::Acquire);
+                fail_pending_launch(handle, fail_state, launch_closing, offset, error.to_string());
             }
         };
         if let Some(result) = ready {
@@ -1000,8 +1052,44 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             // thread waits for Host startup. The actual handoff is UI-thread only.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                let result = host_rx.recv_timeout(Duration::from_secs(60))
-                    .unwrap_or_else(|_| Err(format!("Host startup timed out; inspect {log_hint}")));
+                let mut started = Ok(());
+                if let Some(start_host) = start_later {
+                    let outcome = single_instance::acquire_for_launch(&scope, Duration::from_secs(25));
+                    relaunch_wait_ms.store(wait_closing_started.elapsed().as_millis() as u64, Ordering::Release);
+                    if matches!(outcome, single_instance::AcquireOutcome::ActivatedExisting) {
+                        // Another launch took over in the meantime; its window is the one to keep.
+                        if !cancel.swap(true, Ordering::AcqRel) { handle.exit(0); }
+                        return;
+                    }
+                    if matches!(outcome, single_instance::AcquireOutcome::ExistingClosing) {
+                        // The old process may have logged its own shutdown; that is not this error.
+                        relaunch_offset.store(log_end(), Ordering::Release);
+                        started = Err("上一个窗口仍在关闭，请稍后重新打开 Crossnode。".to_string());
+                    } else {
+                        if let single_instance::AcquireOutcome::Primary(guard) = outcome {
+                            guard.start_listener(wake);
+                            let _ = setup_owner.set(guard);
+                        }
+                        closing_handoff::discard_stale_marker(&relaunch_control_root);
+                        setup_owns_launch.store(true, Ordering::Release);
+                        // Closed just before this process took over: nobody should activate it.
+                        if cancel.load(Ordering::Acquire) {
+                            if let Some(guard) = setup_owner.get() { guard.mark_closing(); }
+                        }
+                        if let Some(window) = browser_dock::shell_window(&handle, "main") {
+                            let _ = window.eval("window.__crossnodeStartPhase='starting';window.dispatchEvent(new Event('crossnode:start-phase'));");
+                        }
+                        started = start_host();
+                    }
+                    drop(waiting_guard);
+                }
+                let result = started.and_then(|_| host_rx.recv_timeout(Duration::from_secs(60))
+                    .unwrap_or_else(|_| Err(format!("Host startup timed out; inspect {log_hint}"))));
+                // Leaving the splash before its first frame keeps the window blank until
+                // the workbench paints. That frame is due shortly after the window shows.
+                if early && result.is_ok() {
+                    let _ = painted_rx.recv_timeout(splash::PAINT_LIMIT.saturating_sub(host_wait_started.elapsed()));
+                }
                 if !cancel.load(Ordering::Acquire) {
                     let _ = handle.run_on_main_thread(move || complete(result));
                 }
@@ -1011,11 +1099,11 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
     }).build(tauri::generate_context!())?;
     app.run(move |_, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(guard) = &exit_single_instance {
+            if let Some(guard) = exit_owner.get() {
                 guard.mark_closing();
             }
             state.stop();
-            if !smoke && !native_test {
+            if !smoke && !native_test && owns_launch.load(Ordering::Acquire) {
                 closing_handoff::clear_closing(&exit_control_root);
             }
         }
