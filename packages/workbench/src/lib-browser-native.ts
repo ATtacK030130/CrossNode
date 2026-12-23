@@ -76,6 +76,20 @@ export function nativeBrowserOccluded(surface: HTMLElement, rect: NativeBrowserR
   return false;
 }
 
+const geometryProperties = ['transform', 'translate', 'scale', 'left', 'right', 'top', 'bottom', 'width', 'height'];
+/** A panel sliding into place reports positions it only passes through. The native page waits for the
+ * final one instead of being stranded, and re-laid out, half-way. Endless animations never settle. */
+export function nativeBrowserMoving(surface: HTMLElement): boolean {
+  for (let el: HTMLElement | null = surface; el; el = el.parentElement) {
+    for (const animation of el.getAnimations()) {
+      if (animation.playState !== 'running' || !(animation.effect instanceof KeyframeEffect)
+        || animation.effect.getComputedTiming().endTime === Infinity) continue;
+      if (animation.effect.getKeyframes().some((frame) => geometryProperties.some((name) => name in frame))) return true;
+    }
+  }
+  return false;
+}
+
 /** Each React mount owns a display attachment, never the underlying browser Page. */
 export function createNativeBrowserDriver(bridge: NativeBrowserBridge, scope: NativeBrowserScope,
   onState: (state: NativeBrowserAttachment) => void, onError: (error: unknown) => void) {

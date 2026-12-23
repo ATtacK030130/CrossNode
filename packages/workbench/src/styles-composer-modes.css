@@ -1,0 +1,68 @@
+/* Subagent policy and web search, between the model and the effort chip. Fixed boxes: no state
+   changes their width, so nothing beside them moves. */
+.mode-buttons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-left: -2px;
+}
+/* The buttons bring their own air; every pixel here is one the readings beside them keep. */
+.model-effort-pair > .menu-trigger:has(+ .mode-buttons) {
+  padding-right: 5px;
+}
+.mode-buttons + :is(.ce-chip, .ge-chip) {
+  margin-left: 2px;
+}
+.menu-trigger.mode-button {
+  flex: none;
+  justify-content: center;
+  width: 22px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+}
+/* No room for the model's name: the speed's figure is long gone here, so its character follows. */
+.chat-composer-toolbar[data-tight] .dashboard-usage-speed {
+  display: none;
+}
+.chat-composer-toolbar[data-tight] .mode-button {
+  width: 20px;
+}
+.mode-button .menu-trigger-label {
+  display: flex;
+  max-width: none;
+  overflow: visible;
+}
+/* Off is faint, a middle setting plain ink, the strongest one lit. */
+.mode-icon {
+  display: block;
+  flex: none;
+  color: var(--ink-2);
+  transition: color 140ms var(--ease), opacity 140ms var(--ease);
+}
+.mode-icon[data-level='off'] {
+  color: var(--ink-3);
+  opacity: 0.75;
+}
+.mode-button:hover:not(:disabled) .mode-icon[data-level='off'] {
+  opacity: 1;
+}
+.mode-icon[data-level='max'] {
+  color: #2563eb;
+}
+:root[data-theme='dark'] .mode-icon[data-level='max'] {
+  color: #60a5fa;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mode-icon[data-level='max'] {
+    color: #60a5fa;
+  }
+}
+.mode-lane {
+  opacity: 0.3;
+  transition: opacity 180ms var(--ease);
+}
+.mode-lane[data-on] {
+  opacity: 1;
+}

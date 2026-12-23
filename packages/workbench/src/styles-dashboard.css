@@ -57,15 +57,25 @@
 }
 /* The composer toolbar never wraps: useToolbarFit raises data-fit on .chat-composer-toolbar
    (0 = full … 4 = tightest) until the row fits the pane's own width. Each level only drops detail:
+     –  setting tags in the model trigger become marks (data-terse), before any reading goes
      1  speed number and reset times
      2  quota numbers (a warning dot stays when quota is high or unavailable)
      3  context percentage (the ring and tooltips remain) — every number is gone by here
-     4  "Call" label; remaining labels shrink with an ellipsis */
+     4  "Call" label and the model trigger's marks; remaining labels shrink with an ellipsis */
 .chat-composer-toolbar {
   flex-wrap: nowrap;
   /* Its width comes from the pane, never from its own content. Without this the unwrapped row's
      min-content width props the composer open, so the pane can't shrink and the overflow is never seen. */
   contain: inline-size;
+}
+/* The least air between the two groups. It counts as content when the row is measured, so detail
+   is dropped before the groups crowd each other. */
+.chat-composer-toolbar[data-fit] {
+  column-gap: 40px;
+}
+/* Words for the setting tags need plenty of room: they must not refill what the row has to spare. */
+.chat-composer-toolbar[data-fit]:not([data-terse]) {
+  column-gap: 96px;
 }
 .chat-composer-toolbar[data-fit] > .chat-composer-start,
 .chat-composer-toolbar[data-fit] > .chat-composer-end {
@@ -85,6 +95,26 @@
 }
 .chat-composer-toolbar .native-permission-label {
   white-space: nowrap;
+}
+/* A conversation opened for the first time: its readings are usually there within a few frames, so
+   the empty icons only appear when they really have to be waited for. */
+.chat-composer-toolbar [data-toolbar-pending] .dashboard-usage {
+  animation: dashboard-pending 400ms;
+}
+@keyframes dashboard-pending {
+  from,
+  to {
+    opacity: 0;
+  }
+}
+/* A setting is being saved. Only a slow save shows, and never by a change of width. */
+.chat-composer-toolbar .menu-trigger[aria-busy='true'] {
+  animation: toolbar-saving 200ms 350ms both;
+}
+@keyframes toolbar-saving {
+  to {
+    opacity: 0.55;
+  }
 }
 .dashboard-quota-dot {
   display: none;
@@ -111,8 +141,7 @@
 :is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4']) .dashboard-usage-speed {
   min-width: 0;
 }
-:is([data-fit='2'], [data-fit='3'], [data-fit='4'])
-  :is(.dashboard-usage-quota, .dashboard-usage-sep[data-after='context']) {
+:is([data-fit='2'], [data-fit='3'], [data-fit='4']) .dashboard-usage-quota {
   display: none;
 }
 :is([data-fit='2'], [data-fit='3'], [data-fit='4']) .dashboard-quota-dot {
@@ -121,20 +150,53 @@
 :is([data-fit='3'], [data-fit='4']) .dashboard-usage-percent {
   display: none;
 }
-[data-fit='4'] :is(.model-trigger-muted, .worktree-toggle-label) {
+/* The marks go too: the model's name must outlast them, and the menu and tooltip still have them.
+   The subagent and web search buttons stay: nothing else opens those settings. */
+[data-fit='4']
+  :is(
+    .model-trigger-muted,
+    .model-trigger-tag
+  ) {
+  display: none;
+}
+/* Nothing is left to drop, so labels shorten and the gap gives way to them. Grid tracks make that
+   strictly two steps: the permission label goes first, down to a recognisable stub, and only then
+   the model's name. Flex would share the loss, and part of a pixel turns "Opus 5.6" into "Opus …". */
+.chat-composer-toolbar[data-fit='4'] {
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
+  column-gap: 12px;
+}
+/* Setting tags: a worded pill with room to spare, otherwise a mark like its neighbours. */
+.model-trigger-tag > svg {
+  display: none;
+}
+.chat-composer-toolbar[data-terse] .model-trigger-tag {
+  padding: 0;
+  background: none;
+}
+.chat-composer-toolbar[data-terse] .model-trigger-tag > svg {
+  display: block;
+}
+.chat-composer-toolbar[data-terse] .model-trigger-tag-text {
   display: none;
 }
 .chat-composer-toolbar[data-fit='4'] > .chat-composer-start,
 .chat-composer-toolbar[data-fit='4'] > .chat-composer-end {
-  flex: 0 1 auto;
   min-width: 0;
+  /* An auto margin would size the group by its content instead of its track. */
+  margin-left: 0;
 }
 .chat-composer-toolbar[data-fit='4'] .chat-composer-end > :not(.session-dashboard) {
   flex: 0 1 auto;
   min-width: 0;
 }
+/* Asks for no more than the stub, then grows into whatever its track has, up to its full label. */
 .chat-composer-toolbar[data-fit='4'] .native-permission-trigger {
-  min-width: 0;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 44px;
+  max-width: max-content;
   overflow: hidden;
 }
 .chat-composer-toolbar[data-fit='4'] .native-permission-label {
@@ -182,7 +244,7 @@
   outline-offset: 2px;
 }
 
-/* One capsule for context, quota and speed: values only, grouped by hairlines. */
+/* One capsule for context, quota and speed: values only, grouped by a wider space. */
 .dashboard-usage {
   gap: 5px 8px;
   flex-wrap: wrap;
@@ -201,11 +263,9 @@
   color: var(--ink-2);
   font-weight: 400;
 }
-.dashboard-usage-sep {
-  flex: none;
-  width: 1px;
-  height: 12px;
-  background: var(--line-2);
+.dashboard-compact-context + .dashboard-usage-quota,
+.dashboard-usage-quota + .dashboard-usage-speed {
+  margin-left: 6px;
 }
 .dashboard-compact-context {
   display: inline-flex;
@@ -280,8 +340,7 @@
   color: var(--ink-2);
   font-weight: 400;
 }
-.dashboard-usage[data-provider='antigravity'] .dashboard-usage-speed[data-empty='true'],
-.dashboard-usage[data-compact-empty='true'] .dashboard-usage-speed {
+.dashboard-usage-speed[data-empty='true'] {
   min-width: 0;
   justify-content: center;
 }
@@ -300,9 +359,7 @@
 .dashboard-usage[data-expanding='spring'] {
   animation: dashboard-spring-capsule 440ms cubic-bezier(0.26, 1.52, 0.5, 1);
 }
-.dashboard-usage[data-expanding='spring'] > .dashboard-usage-sep,
 .dashboard-usage[data-expanding='spring'] > .dashboard-usage-quota,
-.dashboard-usage[data-expanding='spring'] > .dashboard-usage-chevron,
 .dashboard-usage[data-expanding='spring'] .dashboard-usage-percent {
   animation: dashboard-spring-reveal 360ms cubic-bezier(0.26, 1.52, 0.5, 1) both;
 }
@@ -328,11 +385,6 @@
     opacity: 1;
     transform: translateX(0) scale(1);
   }
-}
-.dashboard-usage-chevron {
-  display: inline-flex;
-  margin-left: 2px;
-  color: var(--ink-3);
 }
 .dashboard-usage-percent[data-stale='true'],
 .dashboard-usage-quota[data-stale='true'] {
@@ -765,6 +817,10 @@
 .dashboard-speed-trail[data-mascot='grok'] {
   --speed-ink: var(--grok);
   --speed-tint: var(--grok-tint);
+}
+.dashboard-speed-trail[data-mascot='pi'] {
+  --speed-ink: #4d9abf;
+  --speed-tint: rgb(77 154 191 / 0.13);
 }
 :root[data-theme='dark'] :is(.session-dashboard, .dashboard-popover) {
   --grok: #eceef1;
@@ -1318,7 +1374,46 @@
   }
 }
 
+/* Pi: the block mark on two feet (idle / run / dash / sleep). Its colours are the brand's in both themes. */
+.dashboard-pi rect {
+  shape-rendering: crispEdges;
+}
+.dashboard-pi-coral {
+  fill: #f09082;
+}
+.dashboard-pi-blue {
+  fill: #4d9abf;
+}
+.dashboard-pi-gold {
+  fill: #f1be58;
+}
+.dashboard-pi-eyes {
+  fill: #1f2430;
+}
+.dashboard-pi-eyes rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dashboard-clawd-blink 4.2s steps(1) infinite;
+}
+.dashboard-pi[data-mood='sleep'] .dashboard-pi-eyes rect {
+  animation: none;
+  transform: scaleY(0.25);
+}
+.dashboard-pi:is([data-mood='run'], [data-mood='dash']) .dashboard-pi-bob {
+  animation: dashboard-clawd-bob var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-pi:is([data-mood='run'], [data-mood='dash']) .dashboard-pi-foot[data-step='a'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-pi:is([data-mood='run'], [data-mood='dash']) .dashboard-pi-foot[data-step='b'] {
+  animation: dashboard-clawd-step var(--clawd-stride, 0.36s) steps(1) calc(var(--clawd-stride, 0.36s) / -2) infinite;
+}
+.dashboard-pi .dashboard-clawd-streaks line:nth-child(1) { stroke: #f09082; }
+.dashboard-pi .dashboard-clawd-streaks line:nth-child(2) { stroke: #4d9abf; }
+.dashboard-pi .dashboard-clawd-streaks line:nth-child(3) { stroke: #f1be58; }
+
 @media (prefers-reduced-motion: reduce) {
+  .dashboard-pi *,
   .dashboard-icon-button[aria-busy='true'] svg,
   .dashboard-usage[data-expanding='spring'],
   .dashboard-usage[data-expanding='spring'] > *,

@@ -247,7 +247,7 @@ export function matchBrowserViewportPreset(
   return null;
 }
 
-/** `1280×800 · 2x` (DPR shown with up to two decimals, trailing zeros trimmed). */
+/** `1280×800 · 2x` (whole CSS pixels; DPR shown with up to two decimals, trailing zeros trimmed). */
 export function formatBrowserStreamSize(
   width: number | undefined,
   height: number | undefined,
@@ -255,5 +255,5 @@ export function formatBrowserStreamSize(
 ): string {
   if (!finite(width) || !finite(height)) return '—';
   const scale = finite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
-  return `${width}×${height} · ${String(Math.round(scale * 100) / 100)}x`;
+  return `${Math.round(width)}×${Math.round(height)} · ${String(Math.round(scale * 100) / 100)}x`;
 }

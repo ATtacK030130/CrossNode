@@ -8,6 +8,7 @@ import { effortName, useModelCatalog } from "./ui-model-options.tsx";
 import { EffortControl, type EffortStop } from "./ui-effort-slider.tsx";
 import { ClaudeEffortControl } from "./ui-claude-effort.tsx";
 import { AntigravityEffortControl } from "./ui-antigravity-effort.tsx";
+import { ModeButtons } from "./ui-composer-modes.tsx";
 import { useAdvancedEffort } from './lib-effort-style.ts';
 import { Button, Dialog, Field } from "./ui-kit.tsx";
 import { codexFastChoice, formatDisplayModel, modelOptionDescription, selectedCatalogModel } from './lib-model-display.ts';
@@ -125,8 +126,8 @@ export function PermissionMenu({
 }
 
 /**
- * Model and reasoning effort for the next turns, as a pair: the model menu, and next to it a
- * compact effort chip that opens a slider (the menu itself only picks models). Mounting reads
+ * Model and reasoning effort for the next turns, as a pair: the model menu, and next to it (after
+ * the subagent and web search buttons, see ModeButtons) a compact effort chip that opens a slider (the menu itself only picks models). Mounting reads
  * only the Host's saved directory; opening either may request its first directory, without
  * blocking saved choices.
  */
@@ -184,12 +185,6 @@ export function ModelMenu({
   const locale = useChatLocale();
   const [opened, setOpened] = useState(false);
   const [manual, setManual] = useState(false);
-  // The effort chip shows its new level at once, so a save it started must not also put the
-  // loading dots on the model trigger (they widen it and shift the whole toolbar).
-  const [effortSaving, setEffortSaving] = useState(false);
-  useEffect(() => {
-    if (!busy) setEffortSaving(false);
-  }, [busy]);
   useEffect(() => {
     if (disabled && manual) setManual(false);
   }, [disabled, manual]);
@@ -236,8 +231,6 @@ export function ModelMenu({
   const isClaude = profile.provider === 'claude';
   const isCodex = profile.provider === 'codex';
   const isAntigravity = profile.provider === 'antigravity';
-  const showSubagentPolicy = Boolean(onChangeSubagentPolicy);
-  const showWebSearch = Boolean(onChangeWebSearch);
   const codexFast =
     profile.provider === 'codex' && codexModes?.fast_mode.supported === true && !!onChangeCodexModes;
   // The member's own choice: its provider's effort panel, or the plain slider.
@@ -248,12 +241,6 @@ export function ModelMenu({
       : 'balanced';
   const effectiveSubagentPolicy: 'off' | 'balanced' | 'aggressive' =
     subagentPolicy ?? profileSubagentPolicy;
-  const subagentPolicyShort = (mode: 'off' | 'balanced' | 'aggressive') =>
-    mode === 'off'
-      ? tr('单兵', 'Solo')
-      : mode === 'aggressive'
-        ? tr('优先并行', 'Prefer parallel')
-        : tr('平衡', 'Balanced');
   const profileWebSearch: 'disabled' | 'cached' | 'live' =
     profile.web_search === 'live'
       ? 'live'
@@ -268,12 +255,6 @@ export function ModelMenu({
         : webSearch === 'disabled'
           ? 'disabled'
           : profileWebSearch;
-  const webSearchShort = (mode: 'disabled' | 'cached' | 'live') =>
-    mode === 'live'
-      ? tr('实时', 'Live')
-      : mode === 'cached'
-        ? tr('缓存', 'Cached')
-        : tr('关闭', 'Off');
   const codexChoice = codexFastChoice(current, nativeControls, catalog?.current_fast_mode);
   const fastOn = codexFast ? codexChoice.selected : isClaude && nativeControls?.fast_mode === true;
   const ultracodeOn = isClaude && nativeControls?.ultracode === true;
@@ -303,12 +284,6 @@ export function ModelMenu({
     null;
   const triggerTitleParts = [
     tr("模型：", "Model: ") + modelText,
-    ...(showSubagentPolicy
-      ? [tr("子任务策略：", "Subagents: ") + subagentPolicyShort(effectiveSubagentPolicy)]
-      : []),
-    ...(showWebSearch
-      ? [tr("联网搜索：", "Web search: ") + webSearchShort(effectiveWebSearch)]
-      : []),
     ...(activeStyle ? [tr("输出风格：", "Style: ") + activeStyle] : []),
     ...(activeAdvisor
       ? [
@@ -323,12 +298,18 @@ export function ModelMenu({
   const label = (
     <span className="model-trigger-inline">
       <span className="model-trigger-name">{modelText}</span>
-      {showSubagentPolicy ? <SubagentPolicyMark mode={effectiveSubagentPolicy} /> : null}
-      {showWebSearch ? <WebSearchMark mode={effectiveWebSearch} /> : null}
-      {activeStyle ? <span className="model-trigger-tag">{activeStyle}</span> : null}
+      {activeStyle ? (
+        <span className="model-trigger-tag">
+          <OutputStyleMark />
+          <span className="model-trigger-tag-text">{activeStyle}</span>
+        </span>
+      ) : null}
       {activeAdvisor ? (
         <span className="model-trigger-tag">
-          {activeAdvisor === 'off' ? tr("无顾问", "No advisor") : activeAdvisor}
+          <AdvisorMark off={activeAdvisor === 'off'} />
+          <span className="model-trigger-tag-text">
+            {activeAdvisor === 'off' ? tr("无顾问", "No advisor") : activeAdvisor}
+          </span>
         </span>
       ) : null}
     </span>
@@ -455,7 +436,6 @@ export function ModelMenu({
               : tr('低延迟推理 · /fast', 'Lower-latency inference · /fast'),
           onToggle: (next?: boolean) => {
             const want = next ?? !fastOn;
-            setEffortSaving(true);
             onChangeClaudeModes({ fast_mode: want ? true : null });
           },
         }
@@ -468,7 +448,6 @@ export function ModelMenu({
               tr('更快推理，套餐用量消耗更高 · /fast', 'Faster inference at higher plan usage · /fast'),
             onToggle: (next?: boolean) => {
               const want = next ?? !fastOn;
-              setEffortSaving(true);
               onChangeCodexModes!({ fast_mode: want });
             },
           }
@@ -483,7 +462,6 @@ export function ModelMenu({
             : tr('自动编排并行子代理工作流 · 仅本次会话，Token 消耗较高', 'Auto-orchestrate parallel workflow subagents · session-only, higher token use'),
           onToggle: (next?: boolean) => {
             const want = next ?? !ultracodeOn;
-            setEffortSaving(true);
             onChangeClaudeModes({ ultracode: want ? true : null });
           },
         }
@@ -503,170 +481,12 @@ export function ModelMenu({
     busy,
     onOpen: () => setOpened(true),
     onChange: (next: string | null) => {
-      setEffortSaving(true);
       if (onChangeEffort) onChangeEffort(next);
       else change(model, next, modelProvider);
     },
   };
 
   const controlItems: MenuItem[] = [
-    ...(onChangeSubagentPolicy
-      ? [
-          {
-            id: 'submenu:subagent_policy',
-            label: tr('子任务策略', 'Subagents'),
-            value: (
-              <span className="menu-value-inline">
-                <SubagentPolicyMark mode={effectiveSubagentPolicy} size={13} />
-                {subagentPolicy || effectiveSubagentPolicy !== 'balanced' ? (
-                  <span className="menu-value-accent">
-                    {subagentPolicyShort(effectiveSubagentPolicy)}
-                  </span>
-                ) : (
-                  tr('智能平衡', 'Balanced')
-                )}
-              </span>
-            ),
-            submenu: {
-              caption: isCodex
-                ? tr(
-                    '「平衡 ↔ 优先并行」下一轮零重启热切换；切入或退出「禁用」时会重建常驻进程以硬关闭多代理工具（自动续接当前对话）。',
-                    'Balanced ↔ Prefer parallel switches live without restart; entering or leaving Off restarts the resident Codex process to hard-toggle multi-agent tools (resuming this thread).',
-                  )
-                : tr(
-                    '下一轮立即热切换生效，不重启常驻进程且不破坏前文缓存。',
-                    'Applies live on the next turn without restarting the runtime or busting prefix cache.',
-                  ),
-              items: [
-                {
-                  id: 'subagent:follow',
-                  label: tr(
-                    '跟随档案默认（{0}）',
-                    'Profile default ({0})',
-                    { 0: subagentPolicyShort(profileSubagentPolicy) },
-                  ),
-                  checked: !subagentPolicy,
-                  onSelect: () => onChangeSubagentPolicy(null),
-                },
-                {
-                  id: 'subagent:off',
-                  label: tr('单兵（禁用）', 'Solo / Off'),
-                  description: isAntigravity
-                    ? tr('硬拦截普通子任务（保留生图），主 Agent 批处理直出', 'Hard-block general subagents (keeps image-generator); direct batched MCP')
-                    : isCodex
-                      ? tr('硬关闭多代理工具（切换时重建常驻进程），主 Agent 批处理直出', 'Hard-disable multi-agent tools (restarts resident process on toggle); direct batched MCP')
-                      : tr('硬拦截原生子任务，主 Agent 批处理直出', 'Hard-block native subagents; direct batched MCP'),
-                  checked: subagentPolicy === 'off',
-                  onSelect: () => onChangeSubagentPolicy('off'),
-                },
-                {
-                  id: 'subagent:balanced',
-                  label: tr('智能平衡', 'Balanced'),
-                  description: tr('按任务规模自主判断；用户显式要求优先', 'Parent decides by scope; user-explicit requests take precedence'),
-                  checked: subagentPolicy === 'balanced',
-                  onSelect: () => onChangeSubagentPolicy('balanced'),
-                },
-                {
-                  id: 'subagent:aggressive',
-                  label: tr('优先并行', 'Prefer parallel'),
-                  description: tr('多模块/多条目任务优先拆分并行（用户指定数量优先；单点修改仍直出）', 'Prefer parallel subagents on multi-part work (user count takes precedence; single-spot edits stay direct)'),
-                  checked: subagentPolicy === 'aggressive',
-                  onSelect: () => onChangeSubagentPolicy('aggressive'),
-                },
-              ],
-            },
-            onSelect: () => {},
-          },
-        ]
-      : []),
-    ...(onChangeWebSearch
-      ? [
-          {
-            id: 'submenu:web_search',
-            label: tr('联网搜索', 'Web search'),
-            value: (
-              <span className="menu-value-inline">
-                <WebSearchMark mode={effectiveWebSearch} size={13} />
-                {webSearch || effectiveWebSearch !== 'disabled' ? (
-                  <span className="menu-value-accent">
-                    {webSearchShort(effectiveWebSearch)}
-                  </span>
-                ) : (
-                  tr('关闭', 'Off')
-                )}
-              </span>
-            ),
-            submenu: {
-              caption: isAntigravity
-                ? tr(
-                    '下一轮立即热切换生效，不重启常驻进程且不破坏前文缓存。',
-                    'Applies live on the next turn without restarting the runtime or busting prefix cache.',
-                  )
-                : tr(
-                    '切换联网搜索时会重建常驻进程以应用新工具策略，并自动续接当前对话。',
-                    'Changing web search restarts the resident process to apply the updated tool policy and automatically resumes this conversation.',
-                  ),
-              items: [
-                {
-                  id: 'web_search:follow',
-                  label: tr(
-                    '跟随档案默认（{0}）',
-                    'Profile default ({0})',
-                    { 0: webSearchShort(profileWebSearch) },
-                  ),
-                  checked: !webSearch,
-                  onSelect: () => onChangeWebSearch(null),
-                },
-                {
-                  id: 'web_search:disabled',
-                  label: tr('关闭', 'Off'),
-                  description: tr(
-                    '禁用原生联网搜索工具（会话浏览器仍独立可控）',
-                    'Disable native web search tool (task browser remains controlled separately)',
-                  ),
-                  checked: webSearch === 'disabled',
-                  onSelect: () => onChangeWebSearch('disabled'),
-                },
-                ...(isCodex
-                  ? [
-                      {
-                        id: 'web_search:cached',
-                        label: tr('缓存优先', 'Cached'),
-                        description: tr(
-                          '使用 Codex 缓存搜索索引',
-                          'Use Codex cached web search index',
-                        ),
-                        checked: webSearch === 'cached',
-                        onSelect: () => onChangeWebSearch('cached'),
-                      },
-                    ]
-                  : []),
-                {
-                  id: 'web_search:live',
-                  label: tr('实时联网', 'Live'),
-                  description: isAntigravity
-                    ? tr(
-                        '放行原生 search_web 工具进行实时联网搜索',
-                        'Allow native search_web tool for live web search',
-                      )
-                    : isClaude
-                      ? tr(
-                          '放行原生 WebSearch 与 WebFetch 工具',
-                          'Allow native WebSearch and WebFetch tools',
-                        )
-                      : tr(
-                          '启用 Codex 实时联网搜索',
-                          'Enable live web search in Codex',
-                        ),
-                  checked: webSearch === 'live',
-                  onSelect: () => onChangeWebSearch('live'),
-                },
-              ],
-            },
-            onSelect: () => {},
-          },
-        ]
-      : []),
     ...(isClaude && claudeModes && onChangeClaudeModes
       ? [
           {
@@ -769,9 +589,23 @@ export function ModelMenu({
           align="end"
           menuClassName="menu-pop-model"
           disabled={disabled}
-          busy={busy && !effortSaving}
+          busy={busy}
+          quiet
+          chevron={false}
           onOpen={() => setOpened(true)}
           sections={sections}
+        />
+        <ModeButtons
+          provider={profile.provider}
+          subagent={{
+            mode: effectiveSubagentPolicy,
+            fallback: profileSubagentPolicy,
+            onChange: onChangeSubagentPolicy,
+          }}
+          web={{ mode: effectiveWebSearch, fallback: profileWebSearch, onChange: onChangeWebSearch }}
+          disabled={disabled}
+          busy={busy}
+          running={running}
         />
         {/* Claude and Antigravity have panels of their own unless the member turned them off;
             all three controls take the same contract. */}
@@ -801,105 +635,34 @@ export function ModelMenu({
   );
 }
 
-/**
- * Fixed-slot 1/2/3-lane parallelism mark for Antigravity subagent policy.
- * Always keeps the exact same box across off / balanced / aggressive so toggling
- * never changes the model trigger width or nudges neighbouring toolbar controls.
- */
-function SubagentPolicyMark({
-  mode,
-  size = 14,
-}: {
-  mode: 'off' | 'balanced' | 'aggressive';
-  size?: number;
-}) {
+/** A pen: stands in for the output style's name when the toolbar is short of room. */
+function OutputStyleMark() {
   return (
-    <svg
-      className="model-trigger-policy"
-      data-policy={mode}
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
-      {mode === 'aggressive' ? (
-        <>
-          <path
-            d="M2 8h3.15M5.15 8c1.55 0 1.85-4.1 3.85-4.1h3.25M5.15 8h7.1M5.15 8c1.55 0 1.85 4.1 3.85 4.1h3.25"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="13.2" cy="3.9" r="1.2" fill="currentColor" />
-          <circle cx="13.2" cy="8" r="1.2" fill="currentColor" />
-          <circle cx="13.2" cy="12.1" r="1.2" fill="currentColor" />
-        </>
-      ) : mode === 'balanced' ? (
-        <>
-          <path
-            d="M2 8h3.3M5.3 8c1.55 0 1.85-3.1 3.8-3.1h3.15M5.3 8c1.55 0 1.85 3.1 3.8 3.1h3.15"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="13.2" cy="4.9" r="1.25" fill="currentColor" />
-          <circle cx="13.2" cy="11.1" r="1.25" fill="currentColor" />
-        </>
-      ) : (
-        <>
-          <path
-            d="M2.2 8h9.8"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-          />
-          <circle cx="13.2" cy="8" r="1.35" fill="currentColor" />
-        </>
-      )}
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="m3 13 .75-3.1 6.9-6.9a1.35 1.35 0 0 1 1.9 0l.45.45a1.35 1.35 0 0 1 0 1.9l-6.9 6.9L3 13ZM9.4 4.3l2.3 2.3"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
-/**
- * Fixed-slot globe mark for per-conversation native web search.
- * Keeps the exact same box across disabled / cached / live so toggling
- * never changes the model trigger width or nudges neighbouring toolbar controls.
- */
-function WebSearchMark({
-  mode,
-  size = 14,
-}: {
-  mode: 'disabled' | 'cached' | 'live';
-  size?: number;
-}) {
+/** A light bulb for the advisor model, struck through when the advisor is off. */
+function AdvisorMark({ off }: { off: boolean }) {
   return (
-    <svg
-      className="model-trigger-web-search"
-      data-web-search={mode}
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle cx="8" cy="8" r="5.6" stroke="currentColor" strokeWidth="1.45" />
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z"
+        d="M6 11.2c0-1.3-2-2.2-2-4.7a4 4 0 0 1 8 0c0 2.5-2 3.4-2 4.7H6ZM6.6 13.7h2.8"
         stroke="currentColor"
-        strokeWidth="1.35"
+        strokeWidth="1.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {mode === 'disabled' ? (
-        <path
-          d="M3 13 13 3"
-          stroke="currentColor"
-          strokeWidth="1.55"
-          strokeLinecap="round"
-        />
+      {off ? (
+        <path d="M3 13 13 3" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
       ) : null}
     </svg>
   );

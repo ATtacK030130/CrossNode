@@ -1,7 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { newId } from './lib-api.ts';
 import {
-  createNativeBrowserDriver, nativeBrowserLayoutTarget, nativeBrowserMutationRelevant,
+  createNativeBrowserDriver, nativeBrowserLayoutTarget, nativeBrowserMoving, nativeBrowserMutationRelevant,
   nativeBrowserOccluded, nativeBrowserRect, type NativeBrowserBridge,
 } from './lib-browser-native.ts';
 import type { TaskBrowserBase } from './ui-browser-live.tsx';
@@ -21,17 +21,19 @@ export function useNativeBrowserView(
     let frame = 0;
     const park = () => driver.update({ x: 0, y: 0, width: 1, height: 1 }, false);
     const measure = () => {
-      frame = 0;
+      if (!document.hidden && nativeBrowserMoving(element)) { park(); schedule(); return; }
       const rect = nativeBrowserRect(element.getBoundingClientRect(), innerWidth, innerHeight);
       if (!rect || document.hidden || getComputedStyle(element).visibility === 'hidden' ||
           nativeBrowserOccluded(element, rect)) return park();
       driver.update(rect, true, devicePixelRatio);
     };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); }); };
     const layout = (event: Event) => {
       if (event.target === document || nativeBrowserLayoutTarget(element, event.target)) schedule();
     };
-    const size = new ResizeObserver(schedule);
+    // Layout is final here, so the page can move in the same frame as the panel around it. The next
+    // frame checks again for a shift that changed no size.
+    const size = new ResizeObserver(() => { measure(); schedule(); });
     for (let el: HTMLElement | null = element; el; el = el.parentElement) size.observe(el);
     const overlays = new MutationObserver((records) => {
       if (nativeBrowserMutationRelevant(element, records)) schedule();
