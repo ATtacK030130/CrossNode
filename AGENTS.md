@@ -28,14 +28,26 @@
 - 新增或修改校验、拦截、锁、确认、审批、超时或重试上限、摘要或版本比较、按关键词决定 allow/deny、能力或版本门、错误分类、限制类文案之前，先读 [docs/over-defense/README.md](docs/over-defense/README.md) 的通用原则，然后按其中“按改动定位模块”一节只读自己负责的那一个模块文件。
 - 每条拦截规则都要有双向测试：正常操作不被拦，真实风险仍会被拦。不要为了让测试全部通过而删除测试或放宽断言。用户反馈“被误拦”时，按 `11-testing-release.md` 中的 QA-7 处理。
 
-## 唯一源码目录
+## 修改与上线：工作树流程
 
-用户于 2026-11-01 明确规定：Crossnode 今后的修改统一在 `D:/PythonCode/Agent/work` 进行，这是唯一开发与发布源码目录。
+用户于 2026-12-23 决定：`main` 就是线上版本。每个会话在自己的 Git 工作树里改，合入 `main` 后从 `main` 构建上线，不等待其他会话。
+
+- `D:/PythonCode/Agent/work` 是主目录，只用来合入和存放线上产物 `dist`，不要直接在里面改源码。会话已经开在主目录时，先建工作树：`git worktree add -b <分支名> ../.crossnode-worktrees/<名字> main`，再到新目录里改。
+- 新工作树先运行 `node scripts/setup-worktree.ts`，它会链接 `node_modules` 并复制测试要用的辅助程序。`node_modules` 与主目录共用，不要在工作树里运行 `npm install`。
+- 测试通过后提交，再运行 `npm run land -- tests/<相关测试>.test.ts`，不用问用户。它会在 `main` 前进时 rebase、重新检查、快进合入，然后构建并更新线上的前端、Host 和远端包。
+- rebase 冲突由发起合入的会话在自己的工作树里解决：保留双方的意图，解决后 `git add`、`git rebase --continue`，再运行一次 `npm run land`。双方意图矛盾、无法判断时才问用户。
+- 不要用 `npm run build:workbench` 等命令直接写主目录的 `dist`，那样会绕过“较旧的构建不覆盖较新的构建”这一保证。例外是 `native/` 下的原生代码：合入后在主目录运行 `npm run build:desktop`。
+- 合入只到本地 `main`。推送和发布版本仍要用户明确要求。
+- 删除工作树前先解除其中的 `node_modules` 联接（`cmd /c rmdir node_modules`），否则 `git worktree remove --force` 会清空主目录的 `node_modules`。在 Crossnode 界面里删除时会自动处理。
+
+## 唯一源码仓库
+
+用户于 2026-11-01 明确规定：Crossnode 今后的修改统一在 `D:/PythonCode/Agent/work` 这个仓库进行，包括它的工作树，这是唯一开发与发布源码。
 
 - 此规则适用于 Codex、DSH、Claude 及其子 Agent，涵盖前端、后端、原生桌面、资源、测试、脚本和文档。
-- 开工前确认实际工作目录和目标文件绝对路径位于本目录；若从旧目录进入，先切换到 work 再修改。
-- 前端源码为 `packages/workbench/src`，桌面版加载本目录 `dist/workbench`；Host 加载本目录 `dist/native/workbench-host.mjs`。
+- 开工前确认目标文件位于本仓库的工作树；若从旧目录进入，先切换过来再修改。
+- 前端源码为 `packages/workbench/src`，桌面版加载主目录的 `dist/workbench`；Host 加载主目录的 `dist/native/workbench-host.mjs`。
 - `../crossnode-dev` 与原 AppData 托管前端仅供历史查阅；不再在那里修改 Crossnode，不从它们构建或部署，也不再把新改动同步回这些旧副本。只有用户后续明确指定例外时才改变此规则。
 - 融合时保留 dev 新界面，以及 work 的原生分支、额度缓存、归档回收站、插话展示、项目恢复和互动胶囊功能；不要用旧目录整包覆盖当前源码。
-- `npm run check` 与受影响功能的测试用于代码验证；`npm run build:workbench` 构建前端，后端改动还需构建桌面 Host。源码、构建、运行中的应用是不同状态，报告时说明实际生效状态。
+- `npm run check` 与受影响功能的测试用于代码验证；`npm run land` 负责构建。前端刷新页面生效，Host 要重启 Crossnode 才生效。源码、构建、运行中的应用是不同状态，报告时说明实际生效状态。
 - 融合前源码快照和逐文件合并记录在 `.scratch/merge-work-dev-20261101/`。

@@ -41,6 +41,7 @@ for (const [entry, filename] of entries) {
     entryPoints: [entry],
     outfile: path.join(output, filename),
     bundle: true,
+    preserveSymlinks: true, // A worktree links node_modules; keep its paths inside the checkout.
     platform: 'node',
     target: 'node18',
     format: 'esm',

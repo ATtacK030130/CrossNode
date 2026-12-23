@@ -15,6 +15,8 @@
   "scripts": {
     "check": "tsc --noEmit && tsc -p tsconfig.workbench.json --noEmit",
     "check:workbench": "tsc -p tsconfig.workbench.json --noEmit",
+    "land": "node scripts/land.ts",
+    "setup:worktree": "node scripts/setup-worktree.ts",
     "pretest": "npm run build:native && npm run build:remote",
     "test": "node --test --test-concurrency=1 tests/*.test.ts",
     "test:unit": "node scripts/run-tests.ts unit",

@@ -23,6 +23,7 @@ const buildOptions: BuildOptions = {
   entryPoints: ['packages/workbench/src/app.tsx'],
   outdir: outputDir,
   bundle: true,
+  preserveSymlinks: true, // A worktree links node_modules; keep its paths inside the checkout.
   write: false,
   splitting: true,
   chunkNames: 'chunks/[name]-[hash]',

@@ -24,17 +24,20 @@ const EXTERNAL_HOST_PACKAGES = [
   '@deepseek-ai/dsh-token-meter',
 ];
 
-/** Keep source-relative helper/asset URLs while avoiding the TS module graph at launch. */
+/** Keep source-relative helper/asset URLs while avoiding the TS module graph at launch.
+ * `sourceRoot` is the checkout those URLs point to, when it is not the one being built. */
 export async function buildDesktopHost(
   outfile = path.join(root, 'dist/native/workbench-host.mjs'),
-  options: { installed?: boolean; entry?: string } = {},
+  options: { installed?: boolean; entry?: string; sourceRoot?: string } = {},
 ) {
-  if (!options.installed) await stageCharacterMediaTools(root);
+  const sourceRoot = options.sourceRoot ?? root;
+  if (!options.installed) await stageCharacterMediaTools(sourceRoot);
   await build({
     absWorkingDir: root,
     entryPoints: [options.entry ?? 'scripts/workbench.ts'],
     outfile,
     bundle: true,
+    preserveSymlinks: true, // A worktree links node_modules; keep its paths inside the checkout.
     platform: 'node',
     format: 'esm',
     external: EXTERNAL_HOST_PACKAGES,
@@ -50,7 +53,7 @@ export async function buildDesktopHost(
             const source = await transform(await fs.readFile(filename, 'utf8'), {
               loader: filename.endsWith('.tsx') ? 'tsx' : 'ts',
               target: 'node24',
-              define: { 'import.meta.url': options.installed ? '__crossnodeModuleUrl' : JSON.stringify(pathToFileURL(filename).href) },
+              define: { 'import.meta.url': options.installed ? '__crossnodeModuleUrl' : JSON.stringify(pathToFileURL(path.join(sourceRoot, path.relative(root, filename))).href) },
             });
             const relative = path.relative(root, filename).split(path.sep).join('/');
             if (options.installed && (relative.startsWith('../') || path.isAbsolute(relative)))
