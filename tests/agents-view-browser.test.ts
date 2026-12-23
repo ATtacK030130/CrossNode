@@ -121,6 +121,9 @@ test(
               case 'system.preferences.get':
                 data = { locale: 'zh-CN', notify_mode: 'background', last_project_id: 'work' };
                 break;
+              case 'background_tasks.list':
+                data = { tasks: [], generated_at: new Date().toISOString() };
+                break;
               case 'conversations.unread_counts':
                 data = [];
                 break;
