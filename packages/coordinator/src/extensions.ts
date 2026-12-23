@@ -230,11 +230,14 @@ export class ManagedExtensions {
             this.registry.get(definition.id).definition_hash !== hash) return;
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, this.probeShutdown.signal]);
-        const timer = setTimeout(() => controller.abort(), 5000);
+        const probeTimeoutMs = Math.min(120_000, Math.max(100, definition.startup_timeout_ms ?? 10_000));
+        const timer = setTimeout(() => controller.abort(), probeTimeoutMs);
         this.probing.add(definition.id);
         try {
+          const attempt = this.probeOnce(definition.id, signal);
+          void attempt.catch(() => {});
           await Promise.race([
-            this.probeOnce(definition.id, signal),
+            attempt,
             new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
           ]);
         } finally {
@@ -260,7 +263,7 @@ export class ManagedExtensions {
 
   /** One dispatch budget for the entire assignment, including time in the queue.
    * Late successes can serve the next turn, never alter an already frozen one. */
-  async probeForTurn(input: ExtensionResolveInput) {
+  async probeForTurn(input: ExtensionResolveInput, dispatchWaitMs = 2000) {
     // Apply the usual assignment filtering first. One missing dependency
     // must not suppress discovery of an unrelated granted connector.
     const selected = this.resolveAssignment(input, false).snapshot.extensions;
@@ -268,7 +271,10 @@ export class ManagedExtensions {
     if (!jobs.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([Promise.all(jobs), new Promise<void>(resolve => { timer = setTimeout(resolve, 2000); })]);
+      await Promise.race([
+        Promise.all(jobs),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, dispatchWaitMs); }),
+      ]);
     } finally { clearTimeout(timer); }
   }
 
@@ -301,7 +307,7 @@ export class ManagedExtensions {
       current.definition_hash !== record.definition_hash ||
       current.revision !== record.revision ||
       !!current.archived_at;
-    if (!stale && report.connected && !report.missing_allowed_tools.length)
+    if (!stale && report.connected && report.ready && !report.missing_allowed_tools.length)
       this.db
         .prepare('INSERT OR REPLACE INTO extension_probes VALUES(?,?,?)')
         .run(record.definition_hash, JSON.stringify(report), checkedAt);
@@ -496,6 +502,7 @@ export class ManagedExtensions {
       name: string;
       record: ExtensionRecord;
       warnings: string[];
+      skipped_files?: string[];
       probed?: boolean;
       tool_count?: number;
     }> = [];
@@ -520,13 +527,16 @@ export class ManagedExtensions {
           }
           const warnings: string[] = [];
           if (skipped_files.length) {
-            warnings.push(`Skipped ${skipped_files.length} excluded file(s).`);
+            const listed = skipped_files.slice(0, 6).join(', ');
+            const more = skipped_files.length > 6 ? ` (+${skipped_files.length - 6} more)` : '';
+            warnings.push(`Skipped ${skipped_files.length} excluded file(s): ${listed}${more}.`);
           }
           imported.push({
             id: record.definition.id,
             name: definition.metadata.name,
             record,
             warnings,
+            ...(skipped_files.length ? { skipped_files } : {}),
           });
         } catch (error) {
           failed.push({
@@ -611,6 +621,7 @@ export class ManagedExtensions {
             const p = await this.probe(record.definition.id);
             probed = p.ready;
             toolCount = p.tools.length;
+            if (p.warnings?.length) warnings.push(...p.warnings);
           } catch (error) {
             // Keep the imported definition, but surface the failed probe.
             warnings.push(publicError(error).message);

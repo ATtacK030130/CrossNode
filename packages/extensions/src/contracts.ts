@@ -70,7 +70,15 @@ export const extensionEnvironmentKeySchema = z
     );
   }, 'Process injection and runtime-control environment references are forbidden.');
 
-export function safeSkillPath(value: string): boolean {
+const SAFE_SKILL_ENV_TEMPLATE = /^\.env\.(?:example|sample|template)$/i;
+const CREDENTIAL_STEM = /^(?:auth|credentials?|secrets?|tokens?)(?:\.|$)/i;
+// Ordinary docs, source code, stylesheets, templates, and media assets named after auth/token/etc.
+// Credential data/config files (e.g. auth.json, secrets.yaml, token.json, credentials.json,
+// extensionless credentials/token) remain excluded.
+const SAFE_CREDENTIAL_NAMED_FILE =
+  /^(?:auth|credentials?|secrets?|tokens?)(?:\.[a-z0-9_-]+)*\.(?:md|mdx|markdown|rst|adoc|asciidoc|html?|css|scss|sass|less|styl|pcss|svg|vue|svelte|astro|hbs|ejs|pug|njk|jinja2?|tmpl|tpl|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|java|kt|kts|scala|groovy|cs|fs|vb|go|rs|rb|php|swift|c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|zig|lua|pl|pm|r|dart|ex|exs|erl|clj|cljs|hs|ml|mli|nim|v|sql|graphql|gql|proto|prisma|sh|bash|zsh|fish|ps1|psm1|cmd|bat|png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|webm|wav|ogg|pdf)$/i;
+
+export function safeSkillPath(value: string, options?: { isDirectory?: boolean }): boolean {
   if (
     !value ||
     value.length > 512 ||
@@ -79,21 +87,31 @@ export function safeSkillPath(value: string): boolean {
   )
     return false;
   if (value.startsWith('/') || /%(?:2e|2f|5c)/i.test(value)) return false;
-  return value.split('/').every((segment) => {
+  const isDirectory = options?.isDirectory === true;
+  const segments = value.split('/');
+  return segments.every((segment, index) => {
+    const isLeafFile = !isDirectory && index === segments.length - 1;
     const normalized = segment.normalize('NFKC').toLowerCase();
-    return (
-      Boolean(segment) &&
-      normalized !== '.' &&
-      normalized !== '..' &&
-      !/[. ]$/.test(segment) &&
-      segment === segment.trim() &&
-      !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment) &&
-      !normalized.startsWith('.env') &&
-      !['.git', '.ssh', '.aws', '.gnupg'].includes(normalized) &&
-      !/^(?:auth|credentials?|secrets?|tokens?)(?:\.|$)/i.test(normalized) &&
-      !/^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/i.test(normalized) &&
-      !/\.(?:pem|key|p12|pfx)$/i.test(normalized)
-    );
+    if (
+      !segment ||
+      normalized === '.' ||
+      normalized === '..' ||
+      /[. ]$/.test(segment) ||
+      segment !== segment.trim() ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment) ||
+      ['.git', '.ssh', '.aws', '.gnupg'].includes(normalized) ||
+      /^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/i.test(normalized) ||
+      /\.(?:pem|key|p12|pfx)$/i.test(normalized)
+    ) {
+      return false;
+    }
+    if (normalized.startsWith('.env')) {
+      return isLeafFile && SAFE_SKILL_ENV_TEMPLATE.test(normalized);
+    }
+    if (isLeafFile && CREDENTIAL_STEM.test(normalized)) {
+      return SAFE_CREDENTIAL_NAMED_FILE.test(normalized);
+    }
+    return true;
   });
 }
 

@@ -499,7 +499,10 @@ function withStderrDetail(
   return `${message} MCP stderr:\n${safe}`;
 }
 
-export type McpToolMetadata = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'outputSchema'>;
+export type McpToolMetadata = Pick<
+  Tool,
+  'name' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'
+>;
 export type McpProbeResult = {
   extension_id: string;
   connector_node_id: string;
@@ -526,6 +529,7 @@ type Connection = {
   tools: Map<string, McpToolMetadata>;
   validators: Map<string, JsonSchemaValidator<unknown>>;
   outputValidators: Map<string, JsonSchemaValidator<unknown>>;
+  skippedTools: Map<string, string>;
   secrets: string[];
   closed: boolean;
   catalogVersion: number;
@@ -535,6 +539,7 @@ type Connection = {
   elicitation?: ElicitationContext;
   completions: ElicitationCompletions;
   transportState: { interactive: boolean };
+  activeCall?: { responded: 'none' | 'result' | 'error' };
 };
 type Entry = {
   fingerprint: string;
@@ -554,7 +559,13 @@ export class ExtensionMcpRuntime {
   private closingEntries = new Map<string, Promise<void>>();
   private busy = new Set<string>();
   private released = new ReleaseWaiters();
-  private uncertain = new Set<string>();
+  /**
+   * Per-(session, extension, tool, canonical args) repeat guard after an unknown-effect
+   * timeout/disconnect: null until a repeat is refused, then when that happened. Only calls made
+   * after the refusal proceed; ones already queued behind the unknown call do not.
+   */
+  private uncertainCalls = new Map<string, number | null>();
+  private callSequence = 0;
   private closedSessions = new Set<string>();
   private scopes = new Map<string, string>();
   private releasing = new Set<string>();
@@ -582,6 +593,20 @@ export class ExtensionMcpRuntime {
   }
   private key(session: string, extension: string) {
     return session + ':' + extension;
+  }
+  private callKey(
+    session: string,
+    extension: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ) {
+    return `${session}:${extension}:${tool}:${hash(canonical(args))}`;
+  }
+  private clearUncertainSession(session: string) {
+    const prefix = session + ':';
+    for (const entry of this.uncertainCalls.keys()) {
+      if (entry.startsWith(prefix)) this.uncertainCalls.delete(entry);
+    }
   }
   /** Only the owning coordinator may bind a turn to its persisted conversation. */
   bindSession(session: string, scope: McpReuseScope) {
@@ -796,6 +821,8 @@ export class ExtensionMcpRuntime {
     const tools = new Map<string, McpToolMetadata>();
     const validators = new Map<string, JsonSchemaValidator<unknown>>();
     const outputValidators = new Map<string, JsonSchemaValidator<unknown>>();
+    const skippedTools = new Map<string, string>();
+    const warnings: string[] = [];
     const allowed = new Set(definition.allowed_tools);
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -815,10 +842,11 @@ export class ExtensionMcpRuntime {
           if (tools.size >= 256) break;
           if (!/^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/.test(tool.name) || tool.name.length > 200)
             continue;
-          if (tools.has(tool.name) || tool.execution?.taskSupport === 'required') continue;
+          if (tools.has(tool.name) || skippedTools.has(tool.name) || tool.execution?.taskSupport === 'required')
+            continue;
         } else {
           if (!allowed.has(tool.name)) continue;
-          if (tools.has(tool.name))
+          if (tools.has(tool.name) || skippedTools.has(tool.name))
             fail('MCP_PROTOCOL_ERROR', 'MCP discovery returned a duplicate allowed tool.');
           if (tool.execution?.taskSupport === 'required')
             fail('UNSUPPORTED', 'Task-only MCP tools are not supported by the synchronous extension connector.');
@@ -830,18 +858,32 @@ export class ExtensionMcpRuntime {
           if (tool.outputSchema && bytes(tool.outputSchema) > 65536)
             fail('OUTPUT_LIMIT', 'MCP tool ' + label + ' (outputSchema) exceeds 64 KiB.');
           const input = schemaValidator(sdk, tool.inputSchema, label, 'inputSchema');
-          if (tool.outputSchema)
-            outputValidators.set(tool.name, schemaValidator(sdk, tool.outputSchema, label, 'outputSchema'));
-          tools.set(tool.name, redacted({
-            name: tool.name,
-            description: tool.description?.slice(0, 4000),
-            inputSchema: tool.inputSchema,
-            ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
-          }, secrets));
+          const output = tool.outputSchema
+            ? schemaValidator(sdk, tool.outputSchema, label, 'outputSchema')
+            : undefined;
+          tools.set(
+            tool.name,
+            redacted(
+              {
+                name: tool.name,
+                description: tool.description?.slice(0, 4000),
+                inputSchema: tool.inputSchema,
+                ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+                ...(tool.annotations ? { annotations: tool.annotations } : {}),
+              },
+              secrets,
+            ),
+          );
           validators.set(tool.name, input);
+          if (output) outputValidators.set(tool.name, output);
         } catch (error) {
-          if (!includeAllForDraft || !(error instanceof CrossnodeError)) throw error;
-          if (connection.warnings.length < 20) connection.warnings.push(error.message);
+          if (
+            !(error instanceof CrossnodeError) ||
+            !['OUTPUT_LIMIT', 'MCP_SCHEMA_UNSUPPORTED', 'MCP_SCHEMA_INVALID'].includes(error.code)
+          )
+            throw error;
+          skippedTools.set(tool.name, error.message);
+          if (warnings.length < 20) warnings.push(error.message);
         }
       }
       cursor = result.nextCursor;
@@ -854,6 +896,8 @@ export class ExtensionMcpRuntime {
     connection.tools = tools;
     connection.validators = validators;
     connection.outputValidators = outputValidators;
+    connection.skippedTools = skippedTools;
+    connection.warnings = warnings;
     connection.discoveredVersion = version;
   }
   private async connect(
@@ -884,6 +928,7 @@ export class ExtensionMcpRuntime {
       tools: new Map(),
       validators: new Map(),
       outputValidators: new Map(),
+      skippedTools: new Map(),
       closed: false,
       catalogVersion: 0,
       discoveredVersion: -1,
@@ -912,6 +957,20 @@ export class ExtensionMcpRuntime {
     const signal = AbortSignal.any([abort.signal, deadline]);
     const stop = () => void transport.close();
     signal.addEventListener('abort', stop, { once: true });
+    const priorOnMessage = transport.onmessage;
+    transport.onmessage = (message, extra) => {
+      if (
+        connection.activeCall &&
+        message &&
+        typeof message === 'object' &&
+        'id' in message &&
+        !('method' in message) &&
+        ('result' in message || 'error' in message)
+      ) {
+        connection.activeCall.responded = 'error' in message ? 'error' : 'result';
+      }
+      priorOnMessage?.(message, extra);
+    };
     try {
       checkSignal(signal);
       await client.connect(transport, { signal, timeout: startupTimeout });
@@ -1048,11 +1107,6 @@ export class ExtensionMcpRuntime {
     if (this.closedSessions.has(session))
       fail('SESSION_CLOSED', 'MCP access for this session is closed.');
     const key = this.key(session, definition.id);
-    if (this.uncertain.has(key))
-      fail(
-        'MCP_EFFECT_UNKNOWN',
-        'An earlier MCP call has an unknown effect. Reconcile it before starting a new session.',
-      );
     const { fingerprint, source } = await this.identity(definition);
     if (this.closed || this.closedSessions.has(session))
       fail('SESSION_CLOSED', 'MCP access for this session is closed.');
@@ -1123,7 +1177,9 @@ export class ExtensionMcpRuntime {
     try {
       const connection = await this.connection(definition, session);
       checkSignal(signal);
-      const missing = definition.allowed_tools.filter((name) => !connection.tools.has(name));
+      const missing = definition.allowed_tools.filter(
+        (name) => !connection.tools.has(name) && !connection.skippedTools.has(name),
+      );
       return {
         extension_id: definition.id,
         connector_node_id: definition.node_id,
@@ -1133,9 +1189,10 @@ export class ExtensionMcpRuntime {
         service_origin:
           definition.transport.type === 'http' ? new URL(definition.transport.url).origin : null,
         connected: true,
-        ready: missing.length === 0,
+        ready: missing.length === 0 && connection.tools.size > 0,
         tools: [...connection.tools.values()],
         missing_allowed_tools: missing,
+        ...(connection.warnings.length ? { warnings: connection.warnings } : {}),
         authentication: 'connection_accepted_not_independently_verified',
         model_called: false,
         os_sandbox: false,
@@ -1219,6 +1276,12 @@ export class ExtensionMcpRuntime {
     if (!definition.allowed_tools.includes(tool))
       fail('SCOPE_DENIED', 'This MCP tool is not explicitly allowed.');
     if (bytes(args) > MAX_ARGUMENT_BYTES) fail('OUTPUT_LIMIT', 'MCP arguments exceed their limit.');
+    const checkOpen = () => {
+      if (this.closedSessions.has(session) || this.closed)
+        fail('SESSION_CLOSED', 'MCP access for this session is closed.');
+    };
+    checkOpen();
+    const arrived = ++this.callSequence;
     const key = this.key(session, definition.id);
     // Calls share one connection that cancellation closes, so they run one at a
     // time. Queue briefly, leaving room for this call inside the 130s tool deadline.
@@ -1227,12 +1290,27 @@ export class ExtensionMcpRuntime {
     for (const end = Date.now() + patience; this.busy.has(key) && Date.now() < end; ) {
       await this.released.wait(key, end - Date.now(), signal);
       checkSignal(signal);
+      checkOpen();
     }
     if (this.busy.has(key))
       fail('BUSY', 'This session already has an active call to this MCP service, and it did not finish while this call waited.');
+    // After the wait: the call this one queued behind may have ended with an unknown effect.
+    const callKey = this.callKey(session, definition.id, tool, args);
+    const refusedAt = this.uncertainCalls.get(callKey);
+    if (refusedAt === null || (refusedAt !== undefined && arrived < refusedAt)) {
+      this.uncertainCalls.set(callKey, refusedAt ?? ++this.callSequence);
+      fail(
+        'MCP_EFFECT_UNKNOWN',
+        `An earlier call to MCP tool "${tool}" with the same arguments ended with an unknown effect. This repeat call was not submitted. Verify the external service state first; if you confirmed it did not take effect, call "${tool}" again to proceed, or use different arguments or another tool.`,
+      );
+    }
+    this.uncertainCalls.delete(callKey);
     this.busy.add(key);
     let submitted = false;
+    let readOnly = false;
     let activeConnection: Connection | undefined;
+    let activeCallState: { responded: 'none' | 'result' | 'error' } | undefined;
+    let confirmedResponseError: CrossnodeError | undefined;
     let interactive: { connection: Connection; context: ElicitationContext } | undefined;
     const stop = () => void this.closeEntry(key);
     signal?.addEventListener('abort', stop, { once: true });
@@ -1257,9 +1335,17 @@ export class ExtensionMcpRuntime {
           );
       }
       const validator = connection.validators.get(tool);
-      if (!validator)
+      if (!validator) {
+        const skipped = connection.skippedTools.get(tool);
+        if (skipped)
+          fail(
+            'MCP_TOOL_UNAVAILABLE',
+            `${skipped} This tool was skipped and cannot be called without schema validation.`,
+          );
         fail('MCP_TOOL_UNAVAILABLE', 'The allowed MCP tool was not returned by the server.');
+      }
       const metadata = connection.tools.get(tool)!;
+      readOnly = metadata.annotations?.readOnlyHint === true;
       if (
         expectedToolSchemaHash &&
         expectedToolSchemaHash !==
@@ -1299,6 +1385,9 @@ export class ExtensionMcpRuntime {
         connection.transportState.interactive = true;
         interactive = { connection, context };
       }
+      const callState: { responded: 'none' | 'result' | 'error' } = { responded: 'none' };
+      activeCallState = callState;
+      connection.activeCall = callState;
       submitted = true;
       const result = await connection.client.callTool({ name: tool, arguments: args }, undefined, {
         signal: interactive?.context.signal ?? signal,
@@ -1306,16 +1395,27 @@ export class ExtensionMcpRuntime {
         maxTotalTimeout: onElicitation ? MAX_INTERACTIVE_CALL_MS : this.timeout(definition, 'call'),
         resetTimeoutOnProgress: false,
       });
-      if (bytes(result) > MAX_RESULT_BYTES) fail('OUTPUT_LIMIT', 'MCP result exceeds its limit.');
+      if (this.closedSessions.has(session) || signal?.aborted)
+        fail('SESSION_CLOSED', 'MCP access ended before the result was delivered.');
+      if (bytes(result) > MAX_RESULT_BYTES) {
+        confirmedResponseError = runtimeError(
+          'OUTPUT_LIMIT',
+          'The MCP call executed, but its result exceeds the 1 MiB output limit and cannot be used.',
+        );
+        throw confirmedResponseError;
+      }
       const outputValidator = connection.outputValidators.get(tool);
       if (
         outputValidator &&
         (!result.isError || result.structuredContent) &&
         !outputValidator(result.structuredContent).valid
-      )
-        fail('MCP_PROTOCOL_ERROR', 'MCP tool output does not match its declared schema.');
-      if (this.closedSessions.has(session) || signal?.aborted)
-        fail('SESSION_CLOSED', 'MCP access ended before the result was delivered.');
+      ) {
+        confirmedResponseError = runtimeError(
+          'MCP_PROTOCOL_ERROR',
+          'The MCP call executed, but its output does not match the declared schema and cannot be used.',
+        );
+        throw confirmedResponseError;
+      }
       if (result.isError) {
         const entry = this.entries.get(key);
         if (entry) entry.reusable = false;
@@ -1323,12 +1423,51 @@ export class ExtensionMcpRuntime {
       return redacted(result as CallToolResult, connection.secrets);
     } catch (error) {
       if (submitted) {
-        this.uncertain.add(key);
+        if (confirmedResponseError) {
+          throw confirmedResponseError;
+        }
+        const abortedOrClosed =
+          this.closedSessions.has(session) ||
+          this.closed ||
+          Boolean(signal?.aborted) ||
+          Boolean(interactive?.context.signal.aborted);
+        if (!abortedOrClosed && error instanceof CrossnodeError && error.code === 'OUTPUT_LIMIT') {
+          await this.closeEntry(key);
+          throw runtimeError(
+            'OUTPUT_LIMIT',
+            'The MCP call executed, but its HTTP response exceeds the 2 MiB limit and cannot be used.',
+          );
+        }
+        if (
+          !abortedOrClosed &&
+          activeConnection &&
+          !activeConnection.closed &&
+          activeCallState &&
+          activeCallState.responded !== 'none'
+        ) {
+          if (activeCallState.responded === 'error') {
+            const rpcCode =
+              error && typeof error === 'object' && 'code' in error && typeof error.code === 'number'
+                ? error.code
+                : undefined;
+            throw runtimeError(
+              'MCP_PROTOCOL_ERROR',
+              `The MCP server received the call and answered with a protocol error${rpcCode !== undefined ? ` (JSON-RPC ${rpcCode})` : ''}, so there is no usable result. Side effects before the error cannot be ruled out; check the service before repeating the call.`,
+            );
+          }
+          throw runtimeError(
+            'MCP_PROTOCOL_ERROR',
+            'The MCP call executed, but the server returned a protocol-invalid tool response that cannot be used.',
+          );
+        }
+        if (!readOnly && !this.closedSessions.has(session) && !this.closed) {
+          this.uncertainCalls.set(callKey, null);
+        }
         await this.closeEntry(key);
         throw runtimeError(
           'MCP_EFFECT_UNKNOWN',
           withStderrDetail(
-            'The MCP call may have executed without a confirmed usable result. It was not retried; reconcile the original operation.',
+            'The MCP call may have executed without a confirmed usable result (timed out or disconnected). It was not retried; check the external service before calling this tool with the same arguments again. Other calls can continue after reconnecting.',
             activeConnection?.transport,
             activeConnection?.secrets ?? [],
           ),
@@ -1358,6 +1497,9 @@ export class ExtensionMcpRuntime {
         ),
       );
     } finally {
+      if (activeConnection && activeCallState && activeConnection.activeCall === activeCallState) {
+        activeConnection.activeCall = undefined;
+      }
       if (interactive) {
         if (interactive.connection.elicitation === interactive.context)
           interactive.connection.elicitation = undefined;
@@ -1373,6 +1515,7 @@ export class ExtensionMcpRuntime {
   async closeSession(session: string) {
     id.parse(session);
     this.closedSessions.add(session);
+    this.clearUncertainSession(session);
     this.releasing.delete(session);
     this.scopes.delete(session);
     const parked = [...this.idle.entries()].filter(([, value]) => value.session === session);
@@ -1418,12 +1561,13 @@ export class ExtensionMcpRuntime {
     const scope = this.scopes.get(session);
     if (!scope || this.closed) return this.closeSession(session);
     this.closedSessions.add(session);
+    this.clearUncertainSession(session);
     this.scopes.delete(session);
     this.releasing.add(session);
     try {
       for (const [key, entry] of this.entries) {
         if (!key.startsWith(session + ':')) continue;
-        if (this.busy.has(key) || this.uncertain.has(key) || entry.reusable === false) {
+        if (this.busy.has(key) || entry.reusable === false) {
           await this.closeEntry(key);
           continue;
         }
@@ -1474,6 +1618,7 @@ export class ExtensionMcpRuntime {
     const idle = [...this.idle.values()];
     this.idle.clear();
     this.scopes.clear();
+    this.uncertainCalls.clear();
     for (const value of idle) clearTimeout(value.timer);
     await Promise.all([
       ...[...new Set([...this.entries.keys(), ...this.closingEntries.keys()])].map((key) =>

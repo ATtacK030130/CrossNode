@@ -320,7 +320,23 @@ test('source transport refuses local addresses, embedded credentials and private
 });
 
 test('ZIP rejects traversal, credentials, symlinks, duplicates, CRC mismatch and oversized compressed resources', () => {
-  for (const filename of ['../SKILL.md', '.env', 'auth.json', 'C:/SKILL.md', 'a\\SKILL.md'])
+  for (const filename of [
+    '../SKILL.md',
+    '.env',
+    '.env.local',
+    '.env.production',
+    'auth.json',
+    'token.json',
+    'credentials.json',
+    'secrets.yaml',
+    'credentials',
+    'token',
+    'tls.key',
+    'id_rsa',
+    '.ssh/config',
+    'C:/SKILL.md',
+    'a\\SKILL.md',
+  ])
     assert.throws(() => unpackSkillZip(zip([[filename, markdown]])), {
       code: 'SKILL_RESOURCE_PATH_INVALID',
     });
@@ -372,4 +388,99 @@ test('ZIP imports executable resources as inert text and preserves binary compan
   if (result.status !== 'ready') return;
   assert.equal(result.definition.files.length, 3);
   assert.equal(result.definition.files[2].encoding, 'base64');
+});
+
+test('GitHub download and ZIP allow auth docs/dirs/styles and .env.example while rejecting real credentials', async () => {
+  const commit = 'b'.repeat(40);
+  const docs = {
+    'skills/auth-kit/SKILL.md': markdown,
+    'skills/auth-kit/references/auth.md': '# Auth guide',
+    'skills/auth-kit/tokens.css': ':root { --brand: #111; }',
+    'skills/auth-kit/auth/oauth.ts': 'export const ok = true;',
+    'skills/auth-kit/.env.example': 'API_URL=https://example.test\n',
+  };
+  const blob = (p: keyof typeof docs) => ({
+    type: 'file',
+    path: p,
+    name: p.split('/').at(-1),
+    size: Buffer.byteLength(docs[p]),
+    sha: createHash('sha1')
+      .update(`blob ${Buffer.byteLength(docs[p])}\0${docs[p]}`)
+      .digest('hex'),
+  });
+  const client = new SkillDownloadClient({
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/commits/main')) return json({ sha: commit });
+      if (url.includes('/contents/skills/auth-kit?'))
+        return json([
+          blob('skills/auth-kit/SKILL.md'),
+          blob('skills/auth-kit/tokens.css'),
+          blob('skills/auth-kit/.env.example'),
+          { type: 'dir', name: 'references', path: 'skills/auth-kit/references' },
+          { type: 'dir', name: 'auth', path: 'skills/auth-kit/auth' },
+        ]);
+      if (url.includes('/contents/skills/auth-kit/references?'))
+        return json([blob('skills/auth-kit/references/auth.md')]);
+      if (url.includes('/contents/skills/auth-kit/auth?'))
+        return json([blob('skills/auth-kit/auth/oauth.ts')]);
+      const p = url.split(`/${commit}/`)[1] as keyof typeof docs;
+      return new Response(docs[p]);
+    },
+  });
+  const gh = await client.download('https://github.com/owner/repo/tree/main/skills/auth-kit');
+  assert.equal(gh.status, 'ready');
+  if (gh.status !== 'ready') return;
+  assert.deepEqual(
+    gh.definition.files.map((f) => f.path).sort(),
+    ['.env.example', 'SKILL.md', 'auth/oauth.ts', 'references/auth.md', 'tokens.css'],
+  );
+
+  // ZIP containing the exact same files + auth/ directory entry succeeds.
+  const unpacked = unpackSkillZip(
+    zip([
+      ['auth-kit/SKILL.md', markdown],
+      ['auth-kit/auth/', ''],
+      ['auth-kit/auth/oauth.ts', 'export const ok = true;'],
+      ['auth-kit/references/auth.md', '# Auth guide'],
+      ['auth-kit/tokens.css', ':root {}'],
+      ['auth-kit/.env.example', 'API_URL=https://example.test\n'],
+    ]),
+  );
+  assert.deepEqual(
+    unpacked.map((f) => f.path).sort(),
+    ['.env.example', 'SKILL.md', 'auth/oauth.ts', 'references/auth.md', 'tokens.css'],
+  );
+
+  // GitHub folder containing a real credential file is still rejected.
+  const badClient = new SkillDownloadClient({
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/commits/main')) return json({ sha: commit });
+      if (url.includes('/contents/skills/bad?'))
+        return json([
+          {
+            type: 'file',
+            path: 'skills/bad/SKILL.md',
+            name: 'SKILL.md',
+            size: Buffer.byteLength(markdown),
+            sha: createHash('sha1')
+              .update(`blob ${Buffer.byteLength(markdown)}\0${markdown}`)
+              .digest('hex'),
+          },
+          {
+            type: 'file',
+            path: 'skills/bad/secrets.yaml',
+            name: 'secrets.yaml',
+            size: 12,
+            sha: createHash('sha1').update('blob 12\0api: secret\n').digest('hex'),
+          },
+        ]);
+      return new Response(markdown);
+    },
+  });
+  await assert.rejects(
+    badClient.download('https://github.com/owner/repo/tree/main/skills/bad'),
+    { code: 'SKILL_RESOURCE_PATH_INVALID' },
+  );
 });

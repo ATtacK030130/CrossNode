@@ -138,7 +138,7 @@ GitHub 下载固定到提交并包含整个所选文件夹；普通 SKILL.md 直
 - 最多 128 个资源；单文件解码后不超过 256 KiB；完整包不超过 1 MiB。
 - 资源支持 `utf8` 和规范带 padding 的 `base64`；图片等二进制 assets 可以保留。
 - 文件路径使用 `/` 分隔的规范相对路径。拒绝绝对路径、反斜线、`..`、大小写不敏感重名、文件/目录冲突、Windows 特殊路径和凭据路径。
-- `.env*`、`.git`、认证/凭据/令牌文件、常见私钥等不能作为技能资源导入。路径检查不等于扫描并保证正文绝不含敏感内容；不要把凭据粘入技能正文。
+- 真实凭据和仓库内部目录（`.env`、`.env.local`、`.env.production`、`credentials.json`、`secrets.json`/`yaml`、`token.json`、`auth.json`、无扩展名的 `credentials`/`token`、私钥及 `.pem`/`.key`/`.p12`/`.pfx`、`.ssh`/`.aws`/`.gnupg`/`.git`）不能作为技能资源导入；普通文档、源码、样式、目录（如 `references/auth.md`、`tokens.css`、`auth/`）以及 `.env.example`/`.sample`/`.template` 模板文件正常放行。GitHub 下载与本机导入共用同一路径校验规则；本机导入跳过文件时会在扫描列表和导入结果中展示被跳过的文件名。路径检查不等于扫描并保证正文绝不含敏感内容；不要把凭据粘入技能正文。
 - `providers` 省略时为三种已适配 Agent；显式列出后，其他 provider 会在预览时阻断，不能标为“已经兼容”。
 - `required_mcp_ids` 中每个目标必须是已授权、可用的 MCP。声明依赖不是授予依赖访问权。
 
@@ -182,14 +182,14 @@ STDIO 的 `transport` 示例：
 - 只允许环境变量名引用，不支持保存环境变量值。PATH/HOME、运行目录控制和进程注入类变量不能通过该字段覆盖。不要把密钥塞入 args、URL、名称或说明。
 - HTTP 使用 HTTPS 或 loopback HTTP；URL 禁止 userinfo、query、fragment。当前没有 MCP OAuth 登录管理接口。
 - `allowed_tools` 必须是显式、非空、无重复的工具名列表，不支持 `*`；`approval` 为 `always` 或 `never`，默认 `always`。
-- MCP 定义可选 `startup_timeout_ms`（100–120000 毫秒）和 `call_timeout_ms`（100–600000 毫秒）。省略时运行器默认连接/启动超时 10 秒、单次工具调用超时 30 秒；最长单次工具调用可显式设为 10 分钟。这些是**单个连接/调用的时限，独立于 Agent 会话总时限**；会话 `timeout_ms:null` 不会让外部工具永久等待。服务自身也可能有更短时限。字段省略不会在定义中补默认值，因此旧定义哈希不变；显式修改会形成新版本并需重新探测。
+- MCP 定义可选 `startup_timeout_ms`（100–120000 毫秒）和 `call_timeout_ms`（100–600000 毫秒）。省略时运行器与后台自动探测默认连接/启动超时 10 秒、单次工具调用超时 30 秒；最长单次工具调用可显式设为 10 分钟。后台自动探测遵循定义的 `startup_timeout_ms`，派发前等待仍保留短时限（2 秒）以免阻塞会话派发。这些是**单个连接/调用的时限，独立于 Agent 会话总时限**；会话 `timeout_ms:null` 不会让外部工具永久等待。服务自身也可能有更短时限。字段省略不会在定义中补默认值，因此旧定义哈希不变；显式修改会形成新版本并需重新探测。
 - `approval:"never"` 只省去逐次审批，不取消会话授权、工具白名单、execute 模式、幂等和审计。
 
 ### Probe 的含义
 
 在会话使用某个 MCP 定义前，所有者必须执行 `extensions.probe`。只有同一个 `definition_hash` 的成功握手且没有缺失允许工具，才形成可供预览使用的成功记录。定义变化后需要重新探测。探测期间定义变化会返回 `stale:true`，不能把这次结果视为当前版本就绪。
 
-MCP 输入和输出各自选择 Schema 方言。省略 `$schema` 或声明 2020-12 时采用 JSON Schema 2020-12，显式 draft-07 继续兼容，不加载外部引用。正式探测仅编译允许的工具。无法识别方言返回 `MCP_SCHEMA_UNSUPPORTED`，编译失败返回 `MCP_SCHEMA_INVALID`，同时指出工具和字段。草稿探测保留可用工具，`warnings` 最多返回 20 条跳过原因。
+MCP 输入和输出各自选择 Schema 方言。省略 `$schema` 或声明 2020-12 时采用 JSON Schema 2020-12，显式 draft-07 继续兼容，不加载外部引用。正式探测仅编译允许的工具；若单个工具的 Schema 超过 64 KiB、方言不受支持或编译失败，仅跳过该工具并在 `warnings`（最多 20 条）中报告原因，其他健康工具仍可用；被跳过的工具不会进入目录，也不能在未校验的情况下被调用。若所有允许的工具都被跳过则 `ready:false`。
 
 主要返回字段：
 
@@ -383,12 +383,13 @@ MCP 默认 `approval:"always"`。首次调用可能只返回 `awaiting_approval`
 所有 MCP 调用都走操作记录与幂等，即使工具自称只读，也不以它的声明绕过 execute 权限和工作区未决操作围栏。
 
 - 连接或参数校验在提交前失败，与“请求可能已经被服务执行”必须分开。
-- 调用提交后的超时、断流、不完整/不合规结果可能为 `MCP_EFFECT_UNKNOWN`；MCP 返回 `isError:true` 也不证明外部副作用已回滚，管理层保守记录 `effect_status:"unknown"`。
+- 调用提交后已收到完整响应但结果不可用的错误（服务端返回 JSON-RPC 协议错误、结果超过 1 MiB/2 MiB 限制、输出不符合声明 schema）返回明确的 `MCP_PROTOCOL_ERROR` 或 `OUTPUT_LIMIT`，并如实说明调用已执行但结果无法使用（协议错误则说明服务端已收到并报错、不能排除副作用），不会把服务标为结果未知。
+- 真正结果未知的故障（提交后超时、连接中断、取消或撤销）返回 `MCP_EFFECT_UNKNOWN` 且绝不自动重放；连接会关闭清理，后续其他工具或不同参数的调用可重新连接继续。相同工具与相同参数的再次调用会先返回一次 `MCP_EFFECT_UNKNOWN` 提醒并给出核对后继续的出路，带 `readOnlyHint:true` 的工具不拦。MCP 返回 `isError:true` 也不证明外部副作用已回滚，管理层保守记录 `effect_status:"unknown"`。
 - `unknown/partial` 不是“确定失败”，不能自动重试、换幂等键或把原操作改成成功。
 - Agent 用 `operations_lookup` 查询自己的 grant + 原幂等键；Owner 用 `operations.lookup({project_id,grant_id,idempotency_key})` 或 `operations.get` 查看记录。
 - 人工流程：`operations.inspect` → 在真实外部服务核对副作用 → `operations.reconcile`，提交 `inspection_hash`、`acknowledge_external_effects:true`、`decision:"keep_current"`，可选填 `note`。
 - MCP 外部操作不一定产生本地文件差异；`inspect.files` 为空不证明外部操作没发生。必须核对服务自身证据。
-- 对账记录仅确认保留当前状态、解除对应未决围栏，不把 unknown 历史改成成功、不自动撤销外部操作。对于 runtime 已标记不确定的 MCP 会话，核对后应结束旧会话并重新授权新会话，不能用新键续发同一未知意图。
+- 对账记录仅确认保留当前状态、解除对应未决围栏，不把 unknown 历史改成成功、不自动撤销外部操作。
 
 ## 11. 事件与接入验收
 

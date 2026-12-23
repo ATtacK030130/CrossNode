@@ -243,10 +243,18 @@ async function readSkillDirectoryFiles(rootDir: string): Promise<{
         const st = await statSafe(resolved);
         if (!st) continue;
         if (st.isDirectory()) {
+          if (!safeSkillPath(relPath, { isDirectory: true })) {
+            skipped.push(relPath);
+            continue;
+          }
           await walk(resolved, relPath, depth + 1);
           continue;
         }
       } else if (entry.isDirectory()) {
+        if (!safeSkillPath(relPath, { isDirectory: true })) {
+          skipped.push(relPath);
+          continue;
+        }
         await walk(fullPath, relPath, depth + 1);
         continue;
       } else if (!entry.isFile()) {

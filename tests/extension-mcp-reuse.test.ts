@@ -116,14 +116,20 @@ test('an ambiguous disconnected mutation is never retried or transferred to a la
   r.bindSession('first', scope);
   const first = await identity(r, 'first');
   await assert.rejects(r.call(definition, 'first', 'crash', {}), { code: 'MCP_EFFECT_UNKNOWN' });
-  await assert.rejects(r.call(definition, 'first', 'increment', {}), {
+  await assert.rejects(r.call(definition, 'first', 'crash', {}), {
     code: 'MCP_EFFECT_UNKNOWN',
+    message: /not submitted/i,
   });
   await r.releaseSession('first');
   r.bindSession('second', scope);
   const second = await identity(r, 'second');
   assert.notEqual(second.pid, first.pid);
   assert.equal(second.counter, 0);
+  // Another tool in the same session after a crash reconnects cleanly to a fresh process.
+  await assert.rejects(r.call(definition, 'second', 'crash', {}), { code: 'MCP_EFFECT_UNKNOWN' });
+  const recovered = await identity(r, 'second');
+  assert.notEqual(recovered.pid, second.pid);
+  assert.equal(recovered.counter, 0);
 });
 
 test('ending a turn with an in-flight call closes it instead of handing its state to the next turn', async (t) => {

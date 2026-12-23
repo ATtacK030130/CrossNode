@@ -9,6 +9,7 @@ import {
   MAX_SKILL_BYTES,
   MAX_SKILL_FILE_BYTES,
   MAX_SKILL_FILES,
+  safeSkillPath,
   skillDefinitionSchema,
   skillFileSchema,
   type SkillDefinition,
@@ -342,7 +343,7 @@ export class SkillDownloadClient {
         )
           fail('SKILL_SOURCE_INVALID', 'GitHub returned an invalid resource entry.');
         const relative = entry.path.slice(root.length ? root.join('/').length + 1 : 0);
-        validatePath(relative);
+        validatePath(relative, entry.type === 'dir');
         if (entry.type === 'dir') {
           folders.push(entry.path);
           continue;
@@ -630,7 +631,15 @@ function utf8(bytes: Buffer, filename: string): string {
     fail('SKILL_SOURCE_INVALID', `${filename} must be valid UTF-8 text.`);
   }
 }
-function validatePath(name: string): void {
+function validatePath(name: string, isDirectory = false): void {
+  if (isDirectory) {
+    if (!safeSkillPath(name, { isDirectory: true }))
+      fail(
+        'SKILL_RESOURCE_PATH_INVALID',
+        'The Skill contains an unsafe, credential, or unsupported resource path.',
+      );
+    return;
+  }
   if (!skillFileSchema.safeParse({ path: name, encoding: 'utf8', content: '' }).success)
     fail(
       'SKILL_RESOURCE_PATH_INVALID',
@@ -792,7 +801,7 @@ export function unpackSkillZip(bytes: Buffer, expectedRoot?: string): SkillFile[
       invalid();
     const name = utf8(bytes.subarray(at + 46, at + 46 + nameLength), 'ZIP entry');
     const directory = name.endsWith('/');
-    validatePath(directory ? name.slice(0, -1) : name);
+    validatePath(directory ? name.slice(0, -1) : name, directory);
     const folded = name.replace(/\/$/, '').normalize('NFKC').toLowerCase();
     if (seen.has(folded)) invalid();
     seen.add(folded);

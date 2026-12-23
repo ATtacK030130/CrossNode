@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ExtensionRegistry } from '../packages/extensions/src/registry.ts';
 import { ExtensionMcpRuntime } from '../packages/extensions/src/mcp-runtime.ts';
 import { ManagedExtensions } from '../packages/coordinator/src/extensions.ts';
@@ -311,4 +313,293 @@ test('ManagedExtensions.importLocal imports local Skills & auto-probes local MCP
   // Probe cache reports ready state without re-probing
   const cache = managed.probeCache();
   assert.equal(cache['fixture-imported-mcp']?.ready, true);
+});
+
+test('local skill import allows auth docs/dirs/styles/.env.example, skips real credentials, and surfaces skipped filenames', async (t) => {
+  const home = await tempDir(t, 'crossnode-skill-paths-');
+  const skillDir = path.join(home, 'auth-kit');
+  await fs.mkdir(path.join(skillDir, 'references'), { recursive: true });
+  await fs.mkdir(path.join(skillDir, 'auth'), { recursive: true });
+  await fs.mkdir(path.join(skillDir, '.ssh'), { recursive: true });
+
+  await fs.writeFile(path.join(skillDir, 'SKILL.md'), '# Auth Kit\nGuide for auth.\n');
+  await fs.writeFile(path.join(skillDir, 'references', 'auth.md'), '# Auth reference\n');
+  await fs.writeFile(path.join(skillDir, 'tokens.css'), ':root { --accent: blue; }\n');
+  await fs.writeFile(path.join(skillDir, 'auth', 'oauth.ts'), 'export const flow = "pkce";\n');
+  await fs.writeFile(path.join(skillDir, '.env.example'), 'PUBLIC_URL=https://example.test\n');
+  await fs.writeFile(path.join(skillDir, '.env.sample'), 'SAMPLE=1\n');
+  await fs.writeFile(path.join(skillDir, '.env.template'), 'TEMPLATE=1\n');
+
+  // Real credentials that must still be skipped
+  await fs.writeFile(path.join(skillDir, '.env'), 'SECRET=1\n');
+  await fs.writeFile(path.join(skillDir, '.env.local'), 'SECRET=2\n');
+  await fs.writeFile(path.join(skillDir, '.env.production'), 'SECRET=3\n');
+  await fs.writeFile(path.join(skillDir, 'credentials.json'), '{"secret":"x"}\n');
+  await fs.writeFile(path.join(skillDir, 'secrets.yaml'), 'key: val\n');
+  await fs.writeFile(path.join(skillDir, 'token.json'), '{"token":"x"}\n');
+  await fs.writeFile(path.join(skillDir, 'auth.json'), '{"auth":"x"}\n');
+  await fs.writeFile(path.join(skillDir, 'credentials'), 'raw-cred\n');
+  await fs.writeFile(path.join(skillDir, 'token'), 'raw-token\n');
+  await fs.writeFile(path.join(skillDir, 'tls.key'), 'PRIVATE KEY\n');
+  await fs.writeFile(path.join(skillDir, '.ssh', 'id_rsa'), 'PRIVATE KEY\n');
+
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE IF NOT EXISTS management_events(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`);
+  const runtime = new ExtensionMcpRuntime();
+  t.after(async () => {
+    await runtime.closeAll();
+    db.close();
+  });
+  const registry = new ExtensionRegistry(db);
+  const managed = new ManagedExtensions(db, registry, runtime);
+
+  const imported = await managed.importLocal({
+    kind: 'skill',
+    items: [{ source_path: skillDir }],
+    providers: ['claude'],
+  });
+  assert.equal(imported.failed.length, 0);
+  assert.equal(imported.imported.length, 1);
+  const item = imported.imported[0]!;
+  const def = item.record.definition;
+  assert.equal(def.kind, 'skill');
+  if (def.kind !== 'skill') return;
+  assert.deepEqual(
+    def.files.map((f) => f.path).sort(),
+    [
+      '.env.example',
+      '.env.sample',
+      '.env.template',
+      'SKILL.md',
+      'auth/oauth.ts',
+      'references/auth.md',
+      'tokens.css',
+    ],
+  );
+  assert.ok(item.skipped_files && item.skipped_files.length >= 11);
+  for (const expectedSkipped of [
+    '.env',
+    '.env.local',
+    '.env.production',
+    'credentials.json',
+    'secrets.yaml',
+    'token.json',
+    'auth.json',
+    'credentials',
+    'token',
+    'tls.key',
+    '.ssh',
+  ]) {
+    assert.ok(item.skipped_files.includes(expectedSkipped), `missing skipped: ${expectedSkipped}`);
+  }
+  assert.equal(item.warnings.length, 1);
+  assert.match(item.warnings[0]!, /Skipped \d+ excluded file\(s\):/);
+  assert.match(item.warnings[0]!, /\.env/);
+});
+
+test('autoProbe honors definition startup_timeout_ms while probeForTurn keeps a short dispatch wait', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE IF NOT EXISTS management_events(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`);
+  const delays = new Map<string, number>([
+    ['slow-mcp', 180],
+    ['hang-mcp', 60_000],
+  ]);
+  const observedTimeouts: number[] = [];
+  const runtime = new ExtensionMcpRuntime();
+  t.after(async () => {
+    await runtime.closeAll();
+    db.close();
+  });
+  // Stub runtime.probe to verify autoProbe's timeout budget and non-blocking probeForTurn wait.
+  runtime.probe = async (definition, signal) => {
+    const waitMs = delays.get(definition.id) ?? 10;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, waitMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error('aborted'));
+      };
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    return {
+      extension_id: definition.id,
+      connector_node_id: 'local',
+      execution_node_id: 'local',
+      execution_location: 'node_process',
+      service_origin: null,
+      connected: true,
+      ready: true,
+      tools: [{ name: 'ping', inputSchema: { type: 'object' } }],
+      missing_allowed_tools: [],
+      authentication: 'connection_accepted_not_independently_verified',
+      model_called: false,
+      os_sandbox: false,
+      process_containment: 'windows-job-object',
+    };
+  };
+
+  const registry = new ExtensionRegistry(db);
+  const managed = new ManagedExtensions(db, registry, runtime);
+  t.after(() => managed.close());
+
+  registry.create({
+    id: 'slow-mcp',
+    kind: 'mcp',
+    name: 'Slow MCP',
+    node_id: 'local',
+    enabled: true,
+    transport: { type: 'http', url: 'https://slow.example.test/mcp' },
+    startup_timeout_ms: 45_000,
+    allowed_tools: ['ping'],
+    approval: 'never',
+    trust: 'owner_trusted',
+  });
+  registry.create({
+    id: 'hang-mcp',
+    kind: 'mcp',
+    name: 'Hang MCP',
+    node_id: 'local',
+    enabled: true,
+    transport: { type: 'http', url: 'https://hang.example.test/mcp' },
+    startup_timeout_ms: 140,
+    allowed_tools: ['ping'],
+    approval: 'never',
+    trust: 'owner_trusted',
+  });
+  registry.createBinding({
+    id: 'bind-slow',
+    scope: { type: 'global' },
+    allow: ['slow-mcp'],
+    deny: [],
+    enabled: true,
+  });
+
+  const origSetTimeout = globalThis.setTimeout;
+  const wrappedSetTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    if (typeof ms === 'number' && ms >= 100) observedTimeouts.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  }) as typeof setTimeout;
+  globalThis.setTimeout = wrappedSetTimeout;
+  try {
+    // 1. probeForTurn returns after short dispatchWaitMs (40ms), NOT 45s startup_timeout_ms.
+    const start = Date.now();
+    await managed.probeForTurn(
+      { project_id: 'proj-1', session_id: 'sess-1', provider: 'claude' },
+      40,
+    );
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 160, `probeForTurn must not stall for startup_timeout_ms (took ${elapsed}ms)`);
+    assert.ok(
+      observedTimeouts.includes(45_000),
+      `autoProbe should arm timer from startup_timeout_ms (45000), saw: ${observedTimeouts.join(',')}`,
+    );
+
+    // 2. Background autoProbe continues and populates probeCache once startup finishes.
+    await new Promise((r) => origSetTimeout(r, 260));
+    assert.equal(managed.probeCache()['slow-mcp']?.ready, true);
+
+    // 3. A short startup_timeout_ms (140ms) aborts a hanging probe promptly instead of waiting 5s.
+    const hangStart = Date.now();
+    await managed.probeMissingLocal();
+    const hangElapsed = Date.now() - hangStart;
+    assert.ok(hangElapsed < 1500, `hanging autoProbe should abort at ~140ms (took ${hangElapsed}ms)`);
+    assert.equal(managed.probeCache()['hang-mcp'], undefined);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test('ManagedExtensions.probe caches healthy tools when one allowed tool schema is skipped, and omits skipped tool from catalog', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE IF NOT EXISTS management_events(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`);
+  const tools: Tool[] = [
+    { name: 'ok', inputSchema: { type: 'object' } },
+    {
+      name: 'oversized',
+      inputSchema: {
+        type: 'object',
+        properties: { big: { type: 'string', description: 'a'.repeat(70_000) } },
+      },
+    },
+  ];
+  const runtime = new ExtensionMcpRuntime({
+    remoteTransportFactory: async () => {
+      const transport: Transport = {
+        async start() {},
+        async close() {
+          transport.onclose?.();
+        },
+        async send(message) {
+          if (!('method' in message) || !('id' in message)) return;
+          const result =
+            message.method === 'initialize'
+              ? {
+                  protocolVersion: '2024-11-05',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'mixed', version: '1' },
+                }
+              : { tools };
+          queueMicrotask(() => transport.onmessage?.({ jsonrpc: '2.0', id: message.id, result }));
+        },
+      };
+      return { transport };
+    },
+  });
+  const registry = new ExtensionRegistry(db);
+  const managed = new ManagedExtensions(db, registry, runtime);
+  t.after(async () => {
+    await managed.close();
+    db.close();
+  });
+
+  registry.create({
+    id: 'mixed-mcp',
+    kind: 'mcp',
+    name: 'Mixed MCP',
+    node_id: 'remote-node',
+    enabled: true,
+    transport: { type: 'stdio', command: process.execPath, args: [], cwd: process.cwd() },
+    allowed_tools: ['ok', 'oversized'],
+    approval: 'never',
+    trust: 'owner_trusted',
+  });
+  const report = await managed.probe('mixed-mcp');
+  assert.equal(report.ready, true);
+  assert.deepEqual(report.tools.map((entry) => entry.name), ['ok']);
+  assert.match(report.warnings?.[0] ?? '', /oversized.*64 KiB/);
+  assert.equal(managed.probeCache()['mixed-mcp']?.ready, true);
+  assert.equal(managed.probeCache()['mixed-mcp']?.tool_count, 1);
+
+  registry.create({
+    id: 'only-bad-mcp',
+    kind: 'mcp',
+    name: 'Only Bad MCP',
+    node_id: 'remote-node',
+    enabled: true,
+    transport: { type: 'stdio', command: process.execPath, args: [], cwd: process.cwd() },
+    allowed_tools: ['oversized'],
+    approval: 'never',
+    trust: 'owner_trusted',
+  });
+  const badReport = await managed.probe('only-bad-mcp');
+  assert.equal(badReport.connected, true);
+  assert.equal(badReport.ready, false);
+  assert.deepEqual(badReport.tools, []);
+  assert.equal(managed.probeCache()['only-bad-mcp'], undefined);
 });

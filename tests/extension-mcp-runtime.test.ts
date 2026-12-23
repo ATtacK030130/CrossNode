@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ExtensionMcpRuntime } from '../packages/extensions/src/mcp-runtime.ts';
 import { mcpDefinitionSchema } from '../packages/extensions/src/contracts.ts';
 import type { McpDefinition } from '../packages/extensions/src/contracts.ts';
@@ -163,17 +165,59 @@ test('MCP selected environment values are redacted and missing references fail b
   await assert.rejects(runtime.probe(definition), { code: 'ENVIRONMENT_UNAVAILABLE' });
 });
 
-test('MCP timeouts fence uncertain effects and never silently replay a tool', async (t) => {
+test('MCP timeouts fence only the repeating call once without silent replay, while other calls reconnect', async (t) => {
   const runtime = new ExtensionMcpRuntime({ callTimeoutMs: 80 });
   t.after(() => runtime.closeAll());
   const definition = stdio(['hang', 'increment']);
   await assert.rejects(runtime.call(definition, 'unknown-session', 'hang', {}), {
     code: 'MCP_EFFECT_UNKNOWN',
   });
-  await assert.rejects(runtime.call(definition, 'unknown-session', 'increment', {}), {
+  // Repeating the exact same tool + args warns once without submitting.
+  await assert.rejects(runtime.call(definition, 'unknown-session', 'hang', {}), {
     code: 'MCP_EFFECT_UNKNOWN',
+    message: /not submitted/i,
   });
+  // A different tool in the same session can reconnect and proceed.
+  assert.equal(text(await runtime.call(definition, 'unknown-session', 'increment', {})), '1');
   assert.equal(text(await runtime.call(definition, 'independent-session', 'increment', {})), '1');
+});
+
+test('identical calls queued behind a call with an unknown effect are never submitted, while other calls and a later repeat are', async (t) => {
+  const runtime = new ExtensionMcpRuntime({ callTimeoutMs: 400, queueWaitMs: 10_000 });
+  t.after(() => runtime.closeAll());
+  const definition = stdio(['hang', 'increment']);
+  const first = assert.rejects(runtime.call(definition, 'queued-unknown', 'hang', {}), {
+    code: 'MCP_EFFECT_UNKNOWN',
+    message: /may have executed/i,
+  });
+  const repeats = [1, 2].map(() =>
+    assert.rejects(runtime.call(definition, 'queued-unknown', 'hang', {}), {
+      code: 'MCP_EFFECT_UNKNOWN',
+      message: /not submitted/i,
+    }),
+  );
+  const other = runtime.call(definition, 'queued-unknown', 'increment', {});
+  await Promise.all([first, ...repeats]);
+  assert.equal(text(await other), '1');
+  // Issued after the refusal, so the caller has seen the warning: it is submitted again.
+  await assert.rejects(runtime.call(definition, 'queued-unknown', 'hang', {}), {
+    code: 'MCP_EFFECT_UNKNOWN',
+    message: /may have executed/i,
+  });
+});
+
+test('a queued MCP call is refused when its session closes while it waits', async (t) => {
+  const runtime = new ExtensionMcpRuntime({ queueWaitMs: 10_000 });
+  t.after(() => runtime.closeAll());
+  const definition = stdio(['hang', 'increment']);
+  await runtime.call(definition, 'closing-session', 'increment', {});
+  const running = assert.rejects(runtime.call(definition, 'closing-session', 'hang', {}));
+  const queued = assert.rejects(runtime.call(definition, 'closing-session', 'increment', {}), {
+    code: 'SESSION_CLOSED',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await runtime.closeSession('closing-session');
+  await Promise.all([running, queued]);
 });
 
 test('concurrent MCP calls to one service queue in order instead of failing', async (t) => {
@@ -221,16 +265,26 @@ test('MCP cancellation terminates the connection and a call that outwaits the qu
   });
 });
 
-test('MCP invalid output and oversized results preserve an unknown-effect fence', async (t) => {
+test('MCP invalid output and oversized results report confirmed execution errors without fencing the service', async (t) => {
   const runtime = new ExtensionMcpRuntime();
   t.after(() => runtime.closeAll());
-  const definition = stdio(['large', 'declared']);
+  const definition = stdio(['large', 'declared', 'echo']);
   await assert.rejects(runtime.call(definition, 'oversize-session', 'large', {}), {
-    code: 'MCP_EFFECT_UNKNOWN',
+    code: 'OUTPUT_LIMIT',
+    message: /executed.*cannot be used/i,
   });
+  assert.equal(
+    text(await runtime.call(definition, 'oversize-session', 'echo', { text: 'after-large' })),
+    'after-large',
+  );
   await assert.rejects(runtime.call(definition, 'schema-session', 'declared', {}), {
-    code: 'MCP_EFFECT_UNKNOWN',
+    code: 'MCP_PROTOCOL_ERROR',
+    message: /executed.*schema.*cannot be used/i,
   });
+  assert.equal(
+    text(await runtime.call(definition, 'schema-session', 'echo', { text: 'after-schema' })),
+    'after-schema',
+  );
 });
 
 test('MCP startup bounds and malformed discovery fail without claiming tool execution', async (t) => {
@@ -243,10 +297,15 @@ test('MCP startup bounds and malformed discovery fail without claiming tool exec
     return true;
   });
   await assert.rejects(runtime.probe(stdio(['echo'], 'cycle')), { code: 'MCP_PROTOCOL_ERROR' });
-  await assert.rejects(runtime.probe(stdio(['echo'], 'malformed-schema')), {
-    code: 'MCP_SCHEMA_INVALID',
-    message: /echo.*inputSchema/,
-  });
+  const malformed = await runtime.probe(stdio(['echo'], 'malformed-schema'));
+  assert.equal(malformed.connected, true);
+  assert.equal(malformed.ready, false);
+  assert.deepEqual(malformed.tools, []);
+  assert.match(malformed.warnings?.[0] ?? '', /echo.*inputSchema/);
+  await assert.rejects(
+    runtime.call(stdio(['echo'], 'malformed-schema'), 'malformed-session', 'echo', { text: 'no' }),
+    { code: 'MCP_TOOL_UNAVAILABLE', message: /skipped/i },
+  );
 });
 
 test('MCP rejects remote nodes without a transport instead of using local credentials', async (t) => {
@@ -517,4 +576,146 @@ test('MCP HTTP error bodies and credential values are not surfaced', async (t) =
     assert.equal(String(error).includes('synthetic-http-token-private'), false);
     return true;
   });
+});
+
+test('MCP distinguishes protocol errors from timeouts, never auto-replays, warns once on same-args repeat, and allows readOnlyHint retries', async (t) => {
+  const tools: Tool[] = [
+    {
+      name: 'mutate',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false },
+    },
+    {
+      name: 'query',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'rpc_error',
+      inputSchema: { type: 'object', additionalProperties: false },
+    },
+  ];
+  const submitted: Array<{ tool: string; args: unknown }> = [];
+  let mutateShouldHang = true;
+  let queryShouldHang = true;
+  const runtime = new ExtensionMcpRuntime({
+    callTimeoutMs: 80,
+    remoteTransportFactory: async () => {
+      const transport: Transport = {
+        async start() {},
+        async close() {
+          transport.onclose?.();
+        },
+        async send(message) {
+          if (!('method' in message) || !('id' in message)) return;
+          if (message.method === 'initialize') {
+            queueMicrotask(() =>
+              transport.onmessage?.({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: {
+                  protocolVersion: '2024-11-05',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'synthetic', version: '1' },
+                },
+              }),
+            );
+            return;
+          }
+          if (message.method === 'tools/list') {
+            queueMicrotask(() =>
+              transport.onmessage?.({ jsonrpc: '2.0', id: message.id, result: { tools } }),
+            );
+            return;
+          }
+          if (message.method === 'tools/call') {
+            const toolName = String(message.params?.name);
+            const args = message.params?.arguments;
+            submitted.push({ tool: toolName, args });
+            if (toolName === 'rpc_error') {
+              queueMicrotask(() =>
+                transport.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: message.id,
+                  error: { code: -32603, message: 'internal failure' },
+                }),
+              );
+              return;
+            }
+            if (toolName === 'mutate' && mutateShouldHang) {
+              return; // Hang until timeout; never auto-replayed.
+            }
+            if (toolName === 'query' && queryShouldHang) {
+              return; // Hang until timeout on first attempt.
+            }
+            queueMicrotask(() =>
+              transport.onmessage?.({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: { content: [{ type: 'text', text: `${toolName}:${JSON.stringify(args)}` }] },
+              }),
+            );
+          }
+        },
+      };
+      return { transport };
+    },
+  });
+  t.after(() => runtime.closeAll());
+  const definition = mcpDefinitionSchema.parse({
+    kind: 'mcp',
+    id: 'synthetic-recovery',
+    name: 'Synthetic Recovery',
+    node_id: 'remote-fixture',
+    transport: { type: 'stdio', command: process.execPath, args: [], cwd: process.cwd() },
+    allowed_tools: ['mutate', 'query', 'rpc_error'],
+    trust: 'owner_trusted',
+  });
+
+  // 1. Complete JSON-RPC protocol error response is NOT MCP_EFFECT_UNKNOWN and does not fence.
+  await assert.rejects(runtime.call(definition, 'sess-1', 'rpc_error', {}), {
+    code: 'MCP_PROTOCOL_ERROR',
+    message: /received the call.*-32603.*cannot be ruled out/i,
+  });
+  assert.equal(submitted.length, 1);
+
+  // 2. Timeout on mutating tool: returns MCP_EFFECT_UNKNOWN and NEVER auto-replays.
+  await assert.rejects(runtime.call(definition, 'sess-1', 'mutate', { id: 'a' }), {
+    code: 'MCP_EFFECT_UNKNOWN',
+  });
+  assert.equal(submitted.length, 2, 'timeout must never auto-replay');
+
+  // 3. Different args on same tool succeed after reconnecting.
+  mutateShouldHang = false;
+  assert.equal(
+    text(await runtime.call(definition, 'sess-1', 'mutate', { id: 'b' })),
+    'mutate:{"id":"b"}',
+  );
+  assert.equal(submitted.length, 3);
+
+  // 4. Repeating the exact same tool + args warns once without submitting to the server.
+  await assert.rejects(runtime.call(definition, 'sess-1', 'mutate', { id: 'a' }), {
+    code: 'MCP_EFFECT_UNKNOWN',
+    message: /not submitted.*call "mutate" again/i,
+  });
+  assert.equal(submitted.length, 3, 'one-time repeat warning must not submit to server');
+
+  // 5. After acknowledging the one-time warning, calling again proceeds.
+  assert.equal(
+    text(await runtime.call(definition, 'sess-1', 'mutate', { id: 'a' })),
+    'mutate:{"id":"a"}',
+  );
+  assert.equal(submitted.length, 4);
+
+  // 6. readOnlyHint tool: timeout still reports MCP_EFFECT_UNKNOWN without auto-replay,
+  //    but immediate same-args retry is not blocked.
+  await assert.rejects(runtime.call(definition, 'sess-1', 'query', { id: 'r1' }), {
+    code: 'MCP_EFFECT_UNKNOWN',
+  });
+  assert.equal(submitted.length, 5);
+  queryShouldHang = false;
+  assert.equal(
+    text(await runtime.call(definition, 'sess-1', 'query', { id: 'r1' })),
+    'query:{"id":"r1"}',
+  );
+  assert.equal(submitted.length, 6);
 });

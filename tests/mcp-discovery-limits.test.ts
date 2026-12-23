@@ -107,27 +107,63 @@ test('mixed schema dialects per field, default 2020-12 and validation on call', 
   assert.equal(f.calls(), 1);
   // The fixture returned text without the declared structured object, after submission.
   await assert.rejects(f.runtime.call(f.definition, 'scope', 'output', {}), {
-    code: 'MCP_EFFECT_UNKNOWN',
+    code: 'MCP_PROTOCOL_ERROR',
+    message: /executed.*schema.*cannot be used/i,
   });
+  // A confirmed post-response schema error does not lock subsequent calls.
+  await f.runtime.call(f.definition, 'scope', 'implicit', {});
+  assert.equal(f.calls(), 3);
 });
 
-test('draft discovery reports schema errors without losing healthy tools', async t => {
+test('draft and formal discovery skip invalid or oversized schemas with warnings without blocking healthy tools', async t => {
+  const hugeSchema = {
+    type: 'object' as const,
+    properties: { payload: { type: 'string', description: 'x'.repeat(70_000) } },
+  };
   const tools = [
     tool('ok'),
     { name: 'unknown', inputSchema: { type: 'object' as const, $schema: 'https://invalid.example/private' } },
     { ...tool('bad'), outputSchema: { type: 'object' as const, $ref: 'https://invalid.example/private' } },
+    { name: 'oversized', inputSchema: hugeSchema },
   ];
   const f = fixture(t, () => ({ tools }), ['ok']);
   const draft = await f.runtime.discoverTools(f.definition);
   assert.deepEqual(draft.tools.map(entry => entry.name), ['ok']);
   assert.match(draft.warnings![0]!, /unknown.*inputSchema/);
   assert.match(draft.warnings![1]!, /bad.*outputSchema/);
+  assert.match(draft.warnings![2]!, /oversized.*inputSchema.*64 KiB/);
   assert.doesNotMatch(JSON.stringify(draft.warnings), /private/);
   assert.equal((await f.runtime.probe(f.definition)).ready, true);
-  await assert.rejects(f.runtime.probe({ ...f.definition, allowed_tools: ['ok', 'unknown'] }), {
-    code: 'MCP_SCHEMA_UNSUPPORTED', message: /unknown.*inputSchema/,
+
+  // Formal probe skips bad/oversized tools with warnings while keeping healthy tools usable.
+  const mixedDef = { ...f.definition, allowed_tools: ['ok', 'unknown', 'oversized'] };
+  const mixed = await f.runtime.probe(mixedDef);
+  assert.equal(mixed.connected, true);
+  assert.equal(mixed.ready, true);
+  assert.deepEqual(mixed.tools.map(entry => entry.name), ['ok']);
+  assert.deepEqual(mixed.missing_allowed_tools, []);
+  assert.match(mixed.warnings![0]!, /unknown.*inputSchema/);
+  assert.match(mixed.warnings![1]!, /oversized.*inputSchema.*64 KiB/);
+  assert.doesNotMatch(JSON.stringify(mixed.warnings), /private/);
+
+  // Healthy tool executes normally; skipped tools cannot be called without validation.
+  const okResult = await f.runtime.call(mixedDef, 'mixed-session', 'ok', {});
+  assert.deepEqual(okResult.content, [{ type: 'text', text: 'ok' }]);
+  assert.equal(f.calls(), 1);
+  await assert.rejects(f.runtime.call(mixedDef, 'mixed-session', 'unknown', {}), {
+    code: 'MCP_TOOL_UNAVAILABLE',
+    message: /skipped/i,
   });
-  await assert.rejects(f.runtime.probe({ ...f.definition, allowed_tools: ['bad'] }), {
-    code: 'MCP_SCHEMA_INVALID', message: /bad.*outputSchema/,
+  await assert.rejects(f.runtime.call(mixedDef, 'mixed-session', 'oversized', {}), {
+    code: 'MCP_TOOL_UNAVAILABLE',
+    message: /skipped/i,
   });
+  assert.equal(f.calls(), 1, 'skipped tools must never be submitted to the server');
+
+  // If every allowed tool is skipped, probe stays connected but ready is false.
+  const allBad = await f.runtime.probe({ ...f.definition, allowed_tools: ['bad'] });
+  assert.equal(allBad.connected, true);
+  assert.equal(allBad.ready, false);
+  assert.deepEqual(allBad.tools, []);
+  assert.match(allBad.warnings![0]!, /bad.*outputSchema/);
 });

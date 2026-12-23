@@ -164,8 +164,12 @@ test('human input pauses the active execution deadline; ordinary work still time
     { code: 'MCP_EFFECT_UNKNOWN' },
   );
   await assert.rejects(
-    call(r, 'form', async () => accepted),
-    { code: 'MCP_EFFECT_UNKNOWN' },
+    call(r, 'hang', async () => accepted),
+    { code: 'MCP_EFFECT_UNKNOWN', message: /not submitted/i },
+  );
+  assert.deepEqual(
+    await call(r, 'form', async () => accepted),
+    accepted,
   );
 });
 

@@ -12,6 +12,7 @@ import {
   extensionBindingSchema,
   extensionProcedures,
   MAX_SKILL_FILE_BYTES,
+  safeSkillPath,
 } from '../packages/extensions/src/contracts.ts';
 import { ExtensionRegistry } from '../packages/extensions/src/registry.ts';
 import { canonical, hash } from '../packages/p0-host/src/hash.ts';
@@ -149,12 +150,29 @@ test('skill paths reject traversal, absolute paths, credentials, aliases and Win
     'a//b',
     '.git/config',
     'x/.env',
+    '.env',
     '.env.local',
+    '.env.production',
+    '.env.example.local',
     'auth.json',
+    'token.json',
+    'secrets.json',
+    'secrets.yaml',
+    'secrets.yml',
     'x/credentials.json',
+    'credentials',
+    'token',
+    'config/credentials',
+    'config/token',
     '.ssh/config',
+    '.aws/credentials',
+    '.gnupg/secring.gpg',
     'id_rsa',
+    'id_ed25519',
     'secret.pem',
+    'tls.key',
+    'cert.p12',
+    'cert.pfx',
     'a:b',
     'a?b',
     'a*b',
@@ -204,6 +222,40 @@ test('skill paths reject traversal, absolute paths, credentials, aliases and Win
     }).success,
     false,
   );
+  const allowedPaths = [
+    'references/auth.md',
+    'tokens.css',
+    'styles/tokens.scss',
+    'auth/guide.md',
+    'auth/oauth.ts',
+    'auth/config.json',
+    'tokens/palette.json',
+    'credentials.ts',
+    'credentials.test.py',
+    'secrets.go',
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    'templates/.env.example',
+  ];
+  for (const resourcePath of allowedPaths) {
+    assert.equal(
+      skillDefinitionSchema.safeParse({
+        ...skill,
+        files: [...skill.files, { path: resourcePath, content: 'x', encoding: 'utf8' }],
+      }).success,
+      true,
+      resourcePath,
+    );
+  }
+  assert.equal(safeSkillPath('auth', { isDirectory: true }), true);
+  assert.equal(safeSkillPath('tokens', { isDirectory: true }), true);
+  assert.equal(safeSkillPath('references/auth', { isDirectory: true }), true);
+  assert.equal(safeSkillPath('.ssh', { isDirectory: true }), false);
+  assert.equal(safeSkillPath('.aws', { isDirectory: true }), false);
+  assert.equal(safeSkillPath('.gnupg', { isDirectory: true }), false);
+  assert.equal(safeSkillPath('.git', { isDirectory: true }), false);
+  assert.equal(safeSkillPath('.env', { isDirectory: true }), false);
 });
 
 test('skill limits use decoded bytes and reject oversized packages and file counts', () => {

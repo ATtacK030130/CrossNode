@@ -18,6 +18,30 @@ type DiscoveredSkill = DiscoveryData['skills'][number];
 type DiscoveredMcp = DiscoveryData['mcps'][number];
 type ImportResult = Data<'extensions.import_local'>;
 
+export function formatSkippedSkillFilesSummary(
+  files: readonly string[] | undefined,
+): { summary: string; title: string } | null {
+  if (!files?.length) return null;
+  const maxShown = 4;
+  const shown = files.slice(0, maxShown);
+  const rest = files.length - shown.length;
+  const zh = `已跳过 ${files.length} 个文件：${shown.join('、')}${rest > 0 ? ` 等共 ${files.length} 个` : ''}`;
+  const en = `Skipped ${files.length} file(s): ${shown.join(', ')}${rest > 0 ? ` (+${rest} more)` : ''}`;
+  return {
+    summary: agentT(zh, en),
+    title: files.join('\n'),
+  };
+}
+
+export function shouldAutoCloseAfterLocalImport(
+  res: Pick<ImportResult, 'imported' | 'failed'>,
+): boolean {
+  if (res.failed.length > 0) return false;
+  return !res.imported.some(
+    (item) => (item.warnings?.length ?? 0) > 0 || (item.skipped_files?.length ?? 0) > 0,
+  );
+}
+
 /**
  * Compute which Agent providers currently have this extension enabled according to
  * active global + provider-scoped bindings (matching ExtensionRegistry.resolve rules).
@@ -289,7 +313,7 @@ export function LocalExtensionImportDialog({
           if (!res) return;
           setResult(res);
           if (res.imported.length > 0) onImported();
-          if (res.failed.length === 0) onClose();
+          if (shouldAutoCloseAfterLocalImport(res)) onClose();
           else void scan();
         });
       return;
@@ -336,7 +360,7 @@ export function LocalExtensionImportDialog({
         if (!res) return;
         setResult(res);
         if (res.imported.length > 0) onImported();
-        if (res.failed.length === 0) onClose();
+        if (shouldAutoCloseAfterLocalImport(res)) onClose();
         else if (mode === 'mcp') void scan();
       });
   };
@@ -376,7 +400,7 @@ export function LocalExtensionImportDialog({
               : agentT('仅存入扩展库，稍后可在列表勾选启用的 Agent', 'Import to library only; enable per Agent later')}
           </span>
           <Button variant="quiet" onClick={onClose}>
-            {agentT('取消', 'Cancel')}
+            {result && result.imported.length > 0 ? agentT('关闭', 'Close') : agentT('取消', 'Cancel')}
           </Button>
           <Button
             type="submit"
@@ -579,10 +603,28 @@ export function LocalExtensionImportDialog({
         <div className="ext-import-result">
           {result.imported.length > 0 && (
             <Notice tone="accepted">
-              {agentT(
-                `成功导入 ${result.imported.length} 项：${result.imported.map((i) => i.name).join('、')}`,
-                `Imported ${result.imported.length} item(s): ${result.imported.map((i) => i.name).join(', ')}`,
-              )}
+              <div>
+                {agentT(
+                  `成功导入 ${result.imported.length} 项：${result.imported.map((i) => i.name).join('、')}`,
+                  `Imported ${result.imported.length} item(s): ${result.imported.map((i) => i.name).join(', ')}`,
+                )}
+              </div>
+              {result.imported.map((item) => {
+                const skipped = formatSkippedSkillFilesSummary(item.skipped_files);
+                const extraWarnings = (item.warnings ?? []).filter(
+                  (w) => !skipped || !w.startsWith('Skipped '),
+                );
+                if (!skipped && !extraWarnings.length) return null;
+                return (
+                  <div key={item.id} className="ext-import-item-warn">
+                    <b>{item.name}</b>:{' '}
+                    {skipped && <span title={skipped.title}>{skipped.summary}</span>}
+                    {extraWarnings.map((w, idx) => (
+                      <div key={idx}>{w}</div>
+                    ))}
+                  </div>
+                );
+              })}
             </Notice>
           )}
           {result.failed.length > 0 && (
@@ -614,6 +656,7 @@ function SkillImportRow({
 }) {
   const disabled = item.status !== 'available';
   const sources = [item.source_label, ...item.also_found_in].join(' · ');
+  const skipped = formatSkippedSkillFilesSummary(item.skipped_files);
   return (
     <label
       className="ext-import-item"
@@ -646,6 +689,11 @@ function SkillImportRow({
           {agentT('发现于: ', 'Found in: ')}
           {sources} · {item.file_count} {agentT('个文件', 'files')} · {bytes(item.total_bytes)}
         </div>
+        {skipped && (
+          <div className="ext-import-item-warn" title={skipped.title}>
+            {skipped.summary}
+          </div>
+        )}
         {item.issue && <div className="ext-import-item-warn">{item.issue}</div>}
       </div>
     </label>

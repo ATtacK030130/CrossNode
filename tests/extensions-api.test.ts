@@ -724,7 +724,7 @@ test(
 );
 
 test(
-  'MCP uncertain effects are retained without replaying the crashed session',
+  'MCP uncertain effects warn once on same-args repeat without replay while other tools reconnect',
   onlyWindows,
   async (t) => {
     const f = await setup(t);
@@ -741,13 +741,18 @@ test(
     assert.equal(unknown.status, 'unknown');
     assert.equal(unknown.result.error.code, 'MCP_EFFECT_UNKNOWN');
     assert.equal((await running.invoke('mcp_call', args)).id, unknown.id);
-    const blocked = await running.invoke('mcp_call', {
+    const repeatBlocked = await running.invoke('mcp_call', {
+      ...args,
+      idempotency_key: 'repeat-same-crash',
+    });
+    assert.equal(repeatBlocked.status, 'unknown');
+    assert.equal(repeatBlocked.result.error.code, 'MCP_EFFECT_UNKNOWN');
+    const otherTool = await running.invoke('mcp_call', {
       ...args,
       tool: 'increment',
       idempotency_key: 'not-a-retry',
     });
-    assert.equal(blocked.status, 'unknown');
-    assert.equal(blocked.result.error.code, 'MCP_EFFECT_UNKNOWN');
+    assert.equal(otherTool.status, 'succeeded');
   },
 );
 

@@ -116,6 +116,7 @@ test(
             },
           ];
 
+          let importedPaper = false;
           window.fetch = async (input, init) => {
             const url = typeof input === 'string' ? input : input.url;
             if (url.includes('events')) {
@@ -131,6 +132,9 @@ test(
                 break;
               case 'system.preferences.get':
                 data = { locale: 'zh-CN', notify_mode: 'background', last_project_id: 'work' };
+                break;
+              case 'background_tasks.list':
+                data = { tasks: [], generated_at: new Date().toISOString() };
                 break;
               case 'conversations.unread_counts':
                 data = [];
@@ -158,25 +162,61 @@ test(
                 break;
               case 'extensions.discover_local':
                 data = {
-                  skills: [
-                    {
-                      suggested_id: 'paper-polish',
-                      name: 'paper-polish',
-                      description: 'Polish academic prose',
-                      version: 'local-123456',
-                      source_path: 'C:/Users/test/.agents/skills/paper-polish',
-                      source_app: 'agents',
-                      source_label: '~/.agents/skills',
-                      also_found_in: ['Codex'],
-                      file_count: 3,
-                      total_bytes: 2048,
-                      skipped_files: [],
-                      status: 'available',
-                    },
-                  ],
+                  skills: importedPaper
+                    ? [
+                        {
+                          suggested_id: 'clean-skill',
+                          name: 'clean-skill',
+                          description: 'Clean local skill without skipped files',
+                          version: 'local-clean',
+                          source_path: 'C:/Users/test/.agents/skills/clean-skill',
+                          source_app: 'agents',
+                          source_label: '~/.agents/skills',
+                          also_found_in: [],
+                          file_count: 2,
+                          total_bytes: 512,
+                          skipped_files: [],
+                          status: 'available',
+                        },
+                      ]
+                    : [
+                        {
+                          suggested_id: 'paper-polish',
+                          name: 'paper-polish',
+                          description: 'Polish academic prose',
+                          version: 'local-123456',
+                          source_path: 'C:/Users/test/.agents/skills/paper-polish',
+                          source_app: 'agents',
+                          source_label: '~/.agents/skills',
+                          also_found_in: ['Codex'],
+                          file_count: 3,
+                          total_bytes: 2048,
+                          skipped_files: ['.env', 'token.json'],
+                          status: 'available',
+                        },
+                      ],
                   mcps: [],
                 };
                 break;
+              case 'extensions.import_local': {
+                const first = req.params.items[0];
+                const isSkippedCase = first.id === 'paper-polish';
+                if (isSkippedCase) importedPaper = true;
+                data = {
+                  imported: [
+                    {
+                      id: first.id,
+                      name: first.name ?? first.id,
+                      record: extensions[0],
+                      warnings: isSkippedCase ? ['Skipped 2 excluded file(s): .env, token.json.'] : [],
+                      ...(isSkippedCase ? { skipped_files: ['.env', 'token.json'] } : {}),
+                    },
+                  ],
+                  failed: [],
+                  providers: req.params.providers,
+                };
+                break;
+              }
               case 'extensions.set_providers': {
                 const extId = req.params.id;
                 const wanted = new Set(req.params.providers);
@@ -294,8 +334,19 @@ test(
     await page.getByRole('button', { name: '查看并导入', exact: true }).click();
     await page.getByText('导入本机已有的 Skill').waitFor();
     await page.getByText('paper-polish').first().waitFor();
+    await page.getByText('已跳过 2 个文件：.env、token.json').waitFor();
     await page.getByText('导入后在这些 Agent 里启用').waitFor();
-    await page.getByRole('button', { name: '取消', exact: true }).click();
+    // Importing a Skill with skipped files keeps the dialog open so the user sees what was skipped.
+    await page.getByRole('button', { name: '导入 1 个', exact: true }).click();
+    await page.locator('.ext-import-result').getByText('已跳过 2 个文件：.env、token.json').waitFor();
+    await page.locator('footer').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.getByText('导入本机已有的 Skill').waitFor({ state: 'hidden' });
+
+    // Importing a clean Skill with no warnings/skipped files still auto-closes as before.
+    await page.getByRole('button', { name: '查看并导入', exact: true }).click();
+    await page.getByText('clean-skill').first().waitFor();
+    await page.getByRole('button', { name: '导入 1 个', exact: true }).click();
+    await page.getByText('导入本机已有的 Skill').waitFor({ state: 'hidden' });
 
     // Header actions fit on one clean row and Register menu opens cleanly
     const headerTops = await page.locator('.ext-head-actions > button, .ext-head-actions > .ext-head-menu-wrap > button').evaluateAll((els) =>
