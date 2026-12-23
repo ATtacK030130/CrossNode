@@ -201,6 +201,42 @@ test('/swarm reopens a wrapped Swarm, but not one the owner paused', async (t) =
   assert.equal(h.dispatched.length, 2);
 });
 
+for (const replyActive of [false, true]) {
+  test(`@Agent in the main chat reopens a wrapped Swarm and authorizes that agent (${replyActive ? 'during a reply' : 'idle'})`, async (t) => {
+    const h = await createHarness(t);
+    h.advance(31 * MINUTE);
+    await h.tick();
+    if (replyActive) {
+      h.ordinaryTurn('chat_1', { status: 'running' });
+      h.live.set('chat_1', {});
+    }
+    // The same request the composer sends for a message that names an agent.
+    await h.service.ownerInvoke('swarm.send', {
+      swarm_id: h.swarmId,
+      text: '@Codex review this',
+      authorized_slots: [{
+        agent_profile_id: 'prof_codex', provider: 'codex', node_id: 'local', model: 'gpt-5.4',
+        reasoning_effort: null, max_instances: 1, display_label: 'Codex',
+      }],
+      from_main_chat: true,
+      ...(replyActive ? { priority: 'urgent' } : { await_dispatch: true }),
+      idempotency_key: 'mention_1',
+    });
+    assert.equal(h.status().status, 'active');
+    assert.equal(h.status().attention_reason, null);
+    assert.ok(h.store.listAuthorizedSlots(h.swarmId).some((slot) => slot.agent_profile_id === 'prof_codex'));
+    if (replyActive) {
+      await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
+      assert.equal(h.dispatched.length, 1, 'the coordinator waits for the running reply');
+      h.live.delete('chat_1');
+      h.db.prepare("UPDATE agent_sessions SET status = 'succeeded' WHERE id = 'chat_1'").run();
+      await h.service.dispatchMemberTurn(h.swarmId, SWARM_COORDINATOR_NAME);
+    }
+    assert.equal(h.dispatched.length, 2);
+    assert.match(h.dispatched[1]!.prompt, /@Codex review this/);
+  });
+}
+
 test('Resume restarts the idle clock instead of being wrapped up again at once', async (t) => {
   const h = await createHarness(t);
   h.advance(31 * MINUTE);

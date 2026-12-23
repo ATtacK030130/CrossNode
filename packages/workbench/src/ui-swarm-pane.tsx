@@ -1030,8 +1030,8 @@ function OverviewTab({
           <div>
             <b>{tr('主会话已回到普通对话', 'The main chat is an ordinary conversation again')}</b>
             <p>{tr(
-              '这一轮做完后有一段时间没有新动静。成员和记录都还在；发送 /swarm 加上内容，或点右上方的「继续」，就能接着协作。',
-              'This round finished and then stayed idle. Members and records are kept. Send /swarm with a message, or choose Resume above, to carry on.',
+              '这一轮做完后有一段时间没有新动静。成员和记录都还在；在输入框里 @ Agent、发送 /swarm 加上内容，或点右上方的「继续」，就能接着协作。',
+              'This round finished and then stayed idle. Members and records are kept. @ an agent in the composer, send /swarm with a message, or choose Resume above, to carry on.',
             )}</p>
             {unlandedWorktrees.length > 0 ? (
               <p>{tr(

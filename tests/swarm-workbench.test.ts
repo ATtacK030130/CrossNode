@@ -8,6 +8,7 @@ import {
   conversationPlanLive,
   isSwarmActiveForMainChat,
   isSwarmOpen,
+  mainChatMessageGoesToSwarm,
   mergeCallSeatsIntoSwarmInput,
   mergeSwarmBoardMessages,
   parseSwarmBoardBodyPrefix,
@@ -18,6 +19,7 @@ import {
   splitTextWithSentMentions,
   summarizeSwarmWorkstreams,
   swarmSlotCandidates,
+  swarmTakesMentions,
   turnSwarmMeta,
   type SentMentionInfo,
 } from '../packages/workbench/src/lib-swarm-core.ts';
@@ -260,6 +262,31 @@ test('isSwarmActiveForMainChat is true only for active and needs_attention', () 
   assert.equal(isSwarmActiveForMainChat({ status: 'shutdown' }), false);
   assert.equal(isSwarmActiveForMainChat(null), false);
   assert.equal(isSwarmActiveForMainChat(undefined), false);
+});
+
+test('@Agent stays with the Swarm after a wrap-up, but not after an owner pause or an end', () => {
+  const wrapped = { status: 'paused', attention_reason: 'ROUND_COMPLETE' };
+  assert.equal(swarmTakesMentions({ status: 'active' }), true);
+  assert.equal(swarmTakesMentions({ status: 'needs_attention' }), true);
+  assert.equal(swarmTakesMentions(wrapped), true);
+  assert.equal(swarmTakesMentions({ status: 'paused', attention_reason: null }), false);
+  assert.equal(swarmTakesMentions({ status: 'paused', attention_reason: 'lunch' }), false);
+  for (const status of ['completed', 'cancelled', 'shutdown'])
+    assert.equal(swarmTakesMentions({ status, attention_reason: 'ROUND_COMPLETE' }), false);
+  assert.equal(swarmTakesMentions(null), false);
+
+  const named = { slots: 1, attachments: 0, replyActive: false };
+  assert.equal(mainChatMessageGoesToSwarm(wrapped, named), true);
+  assert.equal(mainChatMessageGoesToSwarm(wrapped, { ...named, replyActive: true }), true);
+  assert.equal(mainChatMessageGoesToSwarm({ status: 'paused' }, named), false);
+  assert.equal(mainChatMessageGoesToSwarm(null, named), false);
+
+  // Without a mention a wrapped Swarm never captures the message, even mid-reply with files.
+  const files = { slots: 0, attachments: 1, replyActive: true };
+  assert.equal(mainChatMessageGoesToSwarm(wrapped, { ...files, attachments: 0, replyActive: false }), false);
+  assert.equal(mainChatMessageGoesToSwarm(wrapped, files), false);
+  assert.equal(mainChatMessageGoesToSwarm({ status: 'active' }, files), true);
+  assert.equal(mainChatMessageGoesToSwarm({ status: 'active' }, { ...files, replyActive: false }), false);
 });
 
 test('direct main-chat @Agent mentions without /swarm preserve inline model & reasoning_effort overrides', () => {
