@@ -32,6 +32,13 @@
         "target_checkout"
       ]
     },
+    "worktree_base": {
+      "type": "string",
+      "enum": [
+        "current",
+        "head"
+      ]
+    },
     "target_checkout_id": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9_-]{1,100}$"

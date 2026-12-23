@@ -52,7 +52,7 @@ export class ConversationMcp {
       const profile=this.backend.agentProfiles.get(conversation.agent_profile_id);
       const snapshot=session.agent_profile_json?JSON.parse(String(session.agent_profile_json)):null;
       if(profile.archived_at)reason='AGENT_PROFILE_ARCHIVED';
-      else if(snapshot && (snapshot.profile_id!==profile.id||!this.backend.agentProfiles.matchesExecutionRevision(profile,Number(snapshot.profile_revision))))reason='RUNTIME_CONFIG_CHANGED';
+      else if(snapshot && (snapshot.profile_id!==profile.id||!this.backend.agentProfiles.matchesSessionIdentityRevision(profile,Number(snapshot.profile_revision))))reason='RUNTIME_CONFIG_CHANGED';
       if(session.node_id!=='local'&&!durableNodeRuntimeMatches(this.backend.nodes,String(session.node_id),typeof session.node_runtime_hash==='string'?session.node_runtime_hash:null))reason='NODE_CONFIG_CHANGED';
     }
     return {conversation,host,sessionId,nativeId,session,reason};

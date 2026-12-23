@@ -11,6 +11,7 @@ import { Host } from '../packages/p0-host/src/host.ts';
 import { Backend } from '../packages/coordinator/src/backend.ts';
 import { providerSubagentPolicyContext } from '../packages/agent-host/src/subagent-policy.ts';
 import { ManagedExtensions } from '../packages/coordinator/src/extensions.ts';
+import { MEMORY_PROMPT_MARKER } from '../packages/coordinator/src/memory-store.ts';
 import {
   lifecycleSessionActivity,
   nativeSessionActivity,
@@ -355,7 +356,11 @@ test(
     assert.equal(responding.runtime.activity.source, 'native');
     const input = (await f.log()).find(row => row.type === 'prompt');
     assert.equal(input!.userPrompt, 'late');
-    assert.ok(input!.prompt.endsWith(providerSubagentPolicyContext('claude') + fixtureExtensionSuffix));
+    // A fresh session ends with exactly one memory block, after the policy and extension blocks.
+    const [beforeMemory, memoryBlock, ...extraBlocks] = input!.prompt.split('\n\n' + MEMORY_PROMPT_MARKER + '\n');
+    assert.ok(beforeMemory.endsWith(providerSubagentPolicyContext('claude') + fixtureExtensionSuffix));
+    assert.match(memoryBlock, /^\(No entries yet\.\)\n[\s\S]*memory_upsert/);
+    assert.equal(extraBlocks.length, 0);
     const events = await f.events('late-progress-turn');
     assert.ok(
       events.some(

@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { executionHome } from '../packages/agent-host/src/native-config.ts';
 import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
 import type { AgentProfile } from '../packages/agent-host/src/profile.ts';
 import { previewAgentProfile } from '../packages/coordinator/src/agent-runtime.ts';
@@ -221,7 +223,7 @@ test('actual provider, executable, script, policy, account, node and profile cha
       native_config: { kind: 'codex', home: 'C:/accounts/one' },
     }),
     snapshot('codex', {
-      web_search: 'live',
+      environment_keys: ['OPENAI_API_KEY'],
       native_config: { kind: 'codex', home: 'C:/accounts/one' },
     }),
     snapshot('codex', { native_config: { kind: 'codex', home: 'C:/accounts/two' } }),
@@ -539,25 +541,161 @@ test('Antigravity subagent_policy is accepted in v1 runtime compatibility and tr
   assert.deepEqual(strictDiff.changed_fields, ['runtime.subagent_policy']);
 });
 
-test('explicit per-conversation web_search toggle is compatible with allowWebSearchChange while silent profile changes stay blocked', () => {
+test('web_search and max_turns changes are compatible on resume across profile and conversation edits while identity changes stay blocked', () => {
   const off = snapshot('antigravity', { web_search: 'disabled' });
   const live = snapshot('antigravity', { web_search: 'live' });
   off.resume_compatibility = buildResumeCompatibility(off);
   live.resume_compatibility = buildResumeCompatibility(live);
 
-  // Silent profile web_search change (without allowWebSearchChange) stays blocked even when allowInferenceChange is true.
-  const silent = compareRuntimeCompatibility(off, live, { allowInferenceChange: true });
-  assert.equal(silent.compatible, false);
-  assert.equal(silent.reason, 'RUNTIME_CHANGED');
-  assert.deepEqual(silent.changed_fields, ['runtime.web_search']);
+  // Both profile-level and conversation-level web_search changes stay compatible in either direction.
+  assert.deepEqual(
+    compareRuntimeCompatibility(off, live),
+    { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
+  );
+  assert.deepEqual(
+    compareRuntimeCompatibility(live, off, { allowInferenceChange: true }),
+    { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
+  );
 
-  // Explicit conversation runtime_options.web_search toggle is compatible in both directions.
+  // Claude max_turns budget edits do not break resume compatibility.
+  const defaultTurns = snapshot('claude');
+  const cappedTurns = snapshot('claude', { max_turns: 40 });
+  const higherTurns = snapshot('claude', { max_turns: 120 });
+  for (const item of [defaultTurns, cappedTurns, higherTurns]) {
+    item.resume_compatibility = buildResumeCompatibility(item);
+  }
   assert.deepEqual(
-    compareRuntimeCompatibility(off, live, { allowInferenceChange: true, allowWebSearchChange: true }),
+    compareRuntimeCompatibility(defaultTurns, cappedTurns),
     { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
   );
   assert.deepEqual(
-    compareRuntimeCompatibility(live, off, { allowInferenceChange: true, allowWebSearchChange: true }),
+    compareRuntimeCompatibility(cappedTurns, higherTurns, { allowInferenceChange: true }),
     { compatible: true, reason: 'COMPATIBLE', changed_fields: [] },
   );
+
+  // Changing account/native store alongside web_search still remains blocked.
+  const otherAccount = snapshot('antigravity', {
+    web_search: 'live',
+    native_config: { kind: 'antigravity', gemini_dir: 'C:/accounts/other' },
+  });
+  const blocked = compareRuntimeCompatibility(off, otherAccount, { allowInferenceChange: true });
+  assert.equal(blocked.compatible, false);
+  assert.equal(blocked.reason, 'RUNTIME_CHANGED');
+});
+
+const otherProfile = { allowInferenceChange: true, allowProfileChange: true };
+const homeDirectory = (...parts: string[]) => path.join(executionHome().directory, ...parts);
+
+test('another profile continues a Claude or Codex session only in the same native directory', () => {
+  const codex = { kind: 'codex' as const, profile: 'work', config_sha256: pin('a') };
+  for (const [provider, first, next, elsewhere] of [
+    ['claude', { kind: 'claude', config_dir: 'C:/accounts/one' }, { kind: 'claude', config_dir: 'C:/accounts/one' },
+      { kind: 'claude', config_dir: 'C:/accounts/two' }],
+    ['claude', undefined, { kind: 'claude', config_dir: homeDirectory('.claude') },
+      { kind: 'claude', config_dir: homeDirectory('.claude-two') }],
+    ['codex', { ...codex, home: 'C:/accounts/one' }, { ...codex, home: 'C:/accounts/one' },
+      { ...codex, home: 'C:/accounts/two' }],
+    ['codex', codex, { ...codex, home: homeDirectory('.codex') }, { ...codex, home: homeDirectory('.codex-two') }],
+    ['codex', undefined, { kind: 'codex', home: homeDirectory('.codex') }, { kind: 'codex', home: 'C:/accounts/two' }],
+  ] as const) {
+    const label = JSON.stringify([provider, first]);
+    const before = snapshot(provider, { native_config: first });
+    const after = snapshot(provider, { id: 'second-agent', native_config: next, model: 'second-model' });
+    for (const item of [before, after]) item.resume_compatibility = buildResumeCompatibility(item);
+    const history = clone([before, after]);
+    assert.deepEqual(compareRuntimeCompatibility(before, after, otherProfile),
+      { compatible: true, reason: 'COMPATIBLE', changed_fields: [] }, label);
+    assert.equal(compareRuntimeCompatibility(after, before, otherProfile).compatible, true, label);
+    assert.deepEqual([before, after], history, 'saved snapshots are never rewritten');
+    // Execution owners that do not opt in, such as compaction and teams, stay on their profile.
+    assert.deepEqual(compareRuntimeCompatibility(before, after, { allowInferenceChange: true }).changed_fields, ['profile_id']);
+
+    const moved = compareRuntimeCompatibility(before,
+      snapshot(provider, { id: 'second-agent', native_config: elsewhere }), otherProfile);
+    assert.equal(moved.reason, 'RUNTIME_CHANGED', label);
+    assert.equal(moved.session_store, 'different', label);
+  }
+});
+
+test('another profile does not relax any other execution setting or the snapshot checks', () => {
+  const native = { kind: 'codex' as const, home: 'C:/accounts/one', config_sha256: pin('a') };
+  const before = snapshot('codex', { native_config: native, environment_keys: ['FIRST_API_KEY'] });
+  const second = (overrides: Partial<AgentProfile> = {}) => snapshot('codex', {
+    id: 'second-agent', native_config: native, environment_keys: ['FIRST_API_KEY'], ...overrides });
+  assert.equal(compareRuntimeCompatibility(before, second(), otherProfile).compatible, true);
+  for (const overrides of [
+    { executable: 'D:/another/codex.exe' },
+    { executable_args: ['C:/wrapper.js'] },
+    { environment_keys: ['OTHER_API_KEY'] },
+    { native_config: { ...native, profile: 'personal' } },
+    // The digest covers base_url, permissions and MCP. A newer revision of another profile proves nothing.
+    { native_config: { ...native, config_sha256: pin('b') } },
+    { native_config: { kind: native.kind, home: native.home } },
+  ]) {
+    const changed = second(overrides);
+    changed.profile_revision = 99;
+    const result = compareRuntimeCompatibility(before, changed, otherProfile);
+    assert.equal(result.reason, 'RUNTIME_CHANGED', JSON.stringify(overrides));
+    assert.equal('session_store' in result, false, 'only a directory difference is reported as one');
+  }
+  const claude = compareRuntimeCompatibility(before, snapshot('claude', { id: 'second-agent' }), otherProfile);
+  assert.equal(claude.compatible, false);
+  assert.equal(claude.session_store, undefined);
+  const remote = (node_id: string) => rehash({ ...second(), node_id, node_runtime_hash: pin('d') });
+  assert.equal(compareRuntimeCompatibility(before, remote('server'), otherProfile).compatible, false);
+  assert.equal(compareRuntimeCompatibility(remote('server'), remote('another'), otherProfile).compatible, false);
+  const tampered = second();
+  tampered.executable = 'D:/another/codex.exe';
+  assert.equal(compareRuntimeCompatibility(before, tampered, otherProfile).reason, 'INVALID_RUNTIME_SNAPSHOT');
+  const forged = { ...second(), resume_compatibility: buildResumeCompatibility(before) };
+  assert.equal(compareRuntimeCompatibility(before, forged, otherProfile).reason, 'INVALID_RUNTIME_SNAPSHOT');
+});
+
+test('an omitted remote directory is never filled in from this computer', () => {
+  const remote = (id: string, config_dir?: string) => rehash({
+    ...snapshot('claude', { id, native_config: config_dir ? { kind: 'claude', config_dir } : undefined }),
+    node_id: 'server', node_runtime_hash: pin('d'),
+  });
+  const home = homeDirectory('.claude');
+  assert.equal(compareRuntimeCompatibility(remote('first', '/srv/claude'), remote('second', '/srv/claude/'), otherProfile).compatible, true);
+  assert.equal(compareRuntimeCompatibility(remote('first'), remote('second'), otherProfile).compatible, true);
+  assert.equal(compareRuntimeCompatibility(remote('first'), remote('second', home), otherProfile).session_store, 'unverified');
+  assert.equal(compareRuntimeCompatibility(remote('first', '/srv/claude'), remote('second', '/srv/Claude'), otherProfile).session_store, 'different');
+});
+
+test('every other provider compares the directory that actually holds its sessions', () => {
+  const compare = (provider: string, first: unknown, next: unknown, keys: string[] = []) => {
+    const build = (id: string, native_config: unknown) =>
+      snapshot(provider as 'claude', { id, environment_keys: keys, native_config: native_config as AgentProfile['native_config'] });
+    return compareRuntimeCompatibility(build('first', first), build('second', next), otherProfile);
+  };
+  for (const [provider, field, directory] of [
+    ['antigravity', 'gemini_dir', homeDirectory('.gemini')],
+    ['minimax', 'data_dir', homeDirectory('.minimax')],
+    ['zcode', 'data_dir', homeDirectory()],
+    ['grok', 'grok_home', homeDirectory('.grok')],
+  ] as const) {
+    const native = { kind: provider, [field]: directory };
+    assert.equal(compare(provider, undefined, native).compatible, true, provider);
+    assert.equal(compare(provider, native, native).compatible, true, provider);
+    assert.equal(compare(provider, undefined, { ...native, [field]: 'C:/accounts/two' }).session_store, 'different', provider);
+  }
+  // The value behind an environment override was never saved, so the default is not assumed.
+  assert.equal(compare('minimax', undefined, { kind: 'minimax', data_dir: homeDirectory('.minimax') }, ['MINIMAX_DATA_DIR']).session_store, 'unverified');
+  const pi = { kind: 'pi', agent_dir: 'C:/accounts/pi' };
+  assert.equal(compare('pi', pi, pi).compatible, true);
+  assert.equal(compare('pi', pi, { ...pi, session_dir: 'C:/accounts/pi/sessions' }).session_store, 'unverified');
+});
+
+test('another DSH profile still needs evidence of the same connection, account home and project home', () => {
+  const before = snapshot('dsh'), after = snapshot('dsh', { id: 'second-agent' });
+  const proven = (change: Partial<DshResumeEvidence> = {}) => compareRuntimeCompatibility(before, after, {
+    ...otherProfile, dshEvidence: { previous: evidence(before), current: evidence(after, change) } });
+  assert.equal(proven().compatible, true);
+  assert.equal(proven({ connection_hash: pin('e') }).compatible, false);
+  for (const field of ['native_config', 'dsh'] as const) {
+    const moved = clone(after);
+    (moved.runtime[field] as { home: string }).home = 'C:/another-home';
+    assert.equal(compareRuntimeCompatibility(before, rehash(moved), otherProfile).session_store, 'different', field);
+  }
 });

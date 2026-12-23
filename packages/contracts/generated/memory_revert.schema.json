@@ -20,6 +20,12 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
     },
+    "expected_rev": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Current revision (current_rev) from memory_list or memory_read."
+    },
     "target_rev": {
       "type": "integer",
       "minimum": 1,
@@ -28,12 +34,17 @@
     "reason": {
       "type": "string",
       "maxLength": 400
+    },
+    "owner_requested": {
+      "description": "Set to true only when the user explicitly asked in this conversation to modify this user-authored (manual) entry.",
+      "type": "boolean"
     }
   },
   "required": [
     "idempotency_key",
     "scope_kind",
-    "slug"
+    "slug",
+    "expected_rev"
   ],
   "additionalProperties": false
 }

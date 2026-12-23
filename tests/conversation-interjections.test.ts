@@ -264,6 +264,96 @@ test('Steer mode with an explicit interrupt falls back to interrupt when native 
   } finally {await f.close();}
 });
 
+test('An automatic message joins the running turn behind one still being delivered, but never overtakes a waiting one',async()=>{
+  const f=fixture();
+  f.delivery(()=>new Promise(()=>{}));
+  try {
+    assert.equal(f.store.submit(f.args('one')).status,'dispatching');
+    assert.equal(f.store.submit(f.args('two')).status,'dispatching');
+    f.store.submit({...f.args('waits'),mode:'queue'});
+    assert.equal(f.store.submit(f.args('behind')).status,'queued');
+  } finally {f.db.exec('PRAGMA user_version');f.db.close();}
+});
+
+test('Flush steers every queued message in order when the turn can take them',async()=>{
+  const f=fixture();const delivered:string[]=[];
+  f.delivery(async(_c:string,_s:string,input:any)=>{delivered.push(input.text);return {status:'accepted',delivery:'current_turn'};});
+  try {
+    for(const id of ['a','b','c'])f.store.submit({...f.args(id),mode:'queue',text:id});
+    assert.deepEqual(f.store.flush({conversation_id:'chat',interrupt:'if_unsteerable',session_id:'turn'}),{sent:3,interrupted:false});
+    for(let i=0;i<5;i++)await tick();
+    assert.deepEqual(delivered,['a','b','c']);
+    assert.deepEqual(f.interrupts,[]);
+    assert.deepEqual(f.store.list({conversation_id:'chat'}).map(row=>row.status),['accepted','accepted','accepted']);
+    assert.deepEqual(f.store.flush({conversation_id:'chat',interrupt:'if_unsteerable'}),{sent:0,interrupted:false});
+  } finally {await f.close();}
+});
+
+test('Flush interrupts once and starts one turn with everything when the turn cannot be steered',async()=>{
+  const f=fixture();f.setCapability(false);
+  const refs=(name:string)=>`${name}\n\n<crossnode_directory_refs>\nnote\n${JSON.stringify(['C:/'+name])}\n</crossnode_directory_refs>`;
+  try {
+    f.store.submit({...f.args('a'),mode:'queue',text:refs('a')});
+    f.store.submit({...f.args('b'),mode:'queue',text:refs('b')});
+    f.store.submit({...f.args('held'),mode:'queue',text:'held'});
+    f.store.pauseItem({conversation_id:'chat',id:'held'});
+    assert.deepEqual(f.store.flush({conversation_id:'chat',interrupt:'if_unsteerable',session_id:'turn'}),{sent:2,interrupted:true});
+    assert.deepEqual(f.interrupts,[{conversationId:'chat',sessionId:'turn'}]);
+    f.c.active_session_id=null;f.c.status='cancelled';await f.store.reconcile();
+    assert.equal(f.sends.length,1);
+    assert.equal(f.sends[0].text,'a\n\nb\n\n<crossnode_directory_refs>\nnote\n["C:/a","C:/b"]\n</crossnode_directory_refs>');
+    const rows=f.store.list({conversation_id:'chat'});
+    assert.deepEqual(rows.map(row=>row.status),['accepted','accepted','paused']);
+    assert.equal(rows[0].delivered_session_id,f.sends[0].id);
+    assert.equal(rows[1].delivered_session_id,f.sends[0].id);
+  } finally {await f.close();}
+});
+
+test('A flushed message the runtime cannot take yet holds the later ones back with it',async()=>{
+  const f=fixture();const delivered:string[]=[];
+  f.delivery(async(_c:string,_s:string,input:any)=>{delivered.push(input.text);
+    return input.text==='b'?{status:'rejected',delivery:'current_turn',reason:'TURN_NOT_READY'}:{status:'accepted',delivery:'current_turn'};});
+  try {
+    for(const id of ['a','b','c'])f.store.submit({...f.args(id),mode:'queue',text:id});
+    f.store.flush({conversation_id:'chat',interrupt:'if_unsteerable'});
+    for(let i=0;i<5;i++)await tick();
+    assert.deepEqual(delivered,['a','b']);
+    assert.equal(f.interrupts.length,1);
+    f.c.active_session_id=null;f.c.status='cancelled';await f.store.reconcile();
+    assert.deepEqual(f.sends.map(send=>send.text),['b\n\nc']);
+  } finally {await f.close();}
+});
+
+test('Escape always interrupts the turn it saw, sends the queue next, and never stops a newer turn',async()=>{
+  const f=fixture();
+  try {
+    f.store.submit({...f.args('a'),mode:'queue',text:'a'});
+    f.store.submit({...f.args('command'),mode:'queue',text:'/compact'});
+    assert.deepEqual(f.store.flush({conversation_id:'chat',interrupt:'always',session_id:'older-turn'}),{sent:2,interrupted:false});
+    assert.deepEqual(f.store.flush({conversation_id:'chat',interrupt:'always',session_id:'turn'}),{sent:2,interrupted:true});
+    assert.equal(f.interrupts.length,1);
+    f.c.active_session_id=null;f.c.status='cancelled';await f.store.reconcile();
+    f.c.active_session_id=null;f.c.status='idle';await f.store.reconcile();
+    assert.deepEqual(f.sends.map(send=>send.text),['a','/compact'],'a command keeps its own turn');
+  } finally {await f.close();}
+});
+
+test('Take back withdraws everything undelivered except a message open in its own editor',async()=>{
+  const f=fixture();
+  try {
+    f.store.submit({...f.args('a'),mode:'queue',text:'a'});
+    f.store.submit({...f.args('editing'),mode:'queue',text:'editing'});
+    f.store.pauseItem({conversation_id:'chat',id:'editing'});
+    f.store.submit({...f.args('b'),mode:'queue',text:'b'});
+    const returned=f.store.takeBack({conversation_id:'chat'});
+    assert.deepEqual(returned.map(row=>[row.text,row.status,row.error?.code]),[['a','cancelled','TAKEN_BACK'],['b','cancelled','TAKEN_BACK']]);
+    assert.equal(f.store.get({conversation_id:'chat',id:'editing'}).status,'paused');
+    assert.deepEqual(f.store.takeBack({conversation_id:'chat'}),[]);
+    f.c.active_session_id=null;f.c.status='idle';await f.store.reconcile();
+    assert.equal(f.sends.length,0);
+  } finally {await f.close();}
+});
+
 test('Attachments steer with scoped artifact refs plus inline previews when supported, while visual images stay queued without image steering',async()=>{
   const f=fixture();
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cn-ij-img-'));

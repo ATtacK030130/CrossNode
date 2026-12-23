@@ -383,7 +383,8 @@ test('swarm.member_retry returns no_pending_task without faking queued when pend
   assert.equal(h.sessionsForMember('worker-idle').length, 1);
 });
 
-test('retrying a member that failed with CLAUDE_AUTHENTICATION_FAILED preserves native_session_id and uses resume_from', async (t) => {
+for (const failureCode of ['CLAUDE_AUTHENTICATION_FAILED', 'NATIVE_CONTEXT_UNREADABLE'])
+test(`retrying a member that failed with ${failureCode} preserves native_session_id and uses resume_from`, async (t) => {
   const h = createSwarmRetryHarness();
   t.after(async () => {
     await h.service.close();
@@ -419,7 +420,7 @@ test('retrying a member that failed with CLAUDE_AUTHENTICATION_FAILED preserves 
     native_session_id: 'native_claude_auth_1',
     result: {
       error: {
-        code: 'CLAUDE_AUTHENTICATION_FAILED',
+        code: failureCode,
         message: 'Claude login expired; please re-authenticate.',
       },
     },
@@ -430,7 +431,7 @@ test('retrying a member that failed with CLAUDE_AUTHENTICATION_FAILED preserves 
   const afterFail = h.store.getMember(swarmId, 'worker-auth');
   assert.equal(afterFail.member_state, 'failed');
   assert.equal(afterFail.native_session_id, 'native_claude_auth_1');
-  assert.equal(afterFail.last_error?.code, 'CLAUDE_AUTHENTICATION_FAILED');
+  assert.equal(afterFail.last_error?.code, failureCode);
   assert.equal(h.sessionsForMember('worker-auth').length, 1);
 
   // Targeted retry must resume from turn1Id (no cold-start or self_handoff).
@@ -446,13 +447,13 @@ test('retrying a member that failed with CLAUDE_AUTHENTICATION_FAILED preserves 
   assert.equal(turn2Input.resume_from, turn1Id);
   assert.doesNotMatch(String(turn2Input.prompt), /<swarm_self_handoff_pack/);
 
-  // Even if the resumed turn fails AGAIN with CLAUDE_AUTHENTICATION_FAILED, still no cold-start fallback.
+  // Even if the resumed turn fails AGAIN with the same error, still no cold-start fallback.
   await h.finishRealSession(String(turn2Input.id), {
     status: 'failed',
     native_session_id: 'native_claude_auth_1',
     result: {
       error: {
-        code: 'CLAUDE_AUTHENTICATION_FAILED',
+        code: failureCode,
         message: 'Still unauthenticated.',
       },
     },

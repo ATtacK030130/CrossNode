@@ -55,10 +55,11 @@ export class InferenceOptionsStore {
     return this.get(scope, id);
   }
 }
-/** Inference choices may vary between turns; executable, node and tool policy stay pinned. */
+/** Inference and per-turn runtime preferences may vary between turns; executable, node, account and env bindings stay pinned. */
 export function inferenceIndependentBinding(snapshot: any) {
   if (!snapshot) return null;
-  const { reasoning_effort, model_provider, subagent_policy, ...runtime } = snapshot.runtime ?? {};
+  const { reasoning_effort, model_provider, subagent_policy, web_search, max_turns, ...runtime } =
+    snapshot.runtime ?? {};
   return JSON.parse(
     JSON.stringify({
       profile_id: snapshot.profile_id,

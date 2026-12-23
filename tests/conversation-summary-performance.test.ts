@@ -92,10 +92,12 @@ test('follow-up and Swarm grants inherit only confirmed interjections on the ret
   const grant = t.mock.method(f.chat.ports, 'issueGrant', async (_input: Record<string, unknown>) => ({ id: 'grant' }));
   const launch = t.mock.method(f.chat.ports, 'launch', (_input: Record<string, unknown>) => ({ status: 'accepted' }) as any);
   const send = () => f.chat.send({ conversation_id: 'chat', id: 'next', expected_revision: 1, text: 'continue', idempotency_key: 'next' });
-  await assert.rejects(send(), { code: 'SESSION_RECOVERY_REQUIRES_REVIEW' });
-  assert.equal(grant.mock.callCount(), 0);
-  f.db.exec(`UPDATE conversation_interjections SET status='rejected' WHERE id='not-confirmed'`);
+  assert.deepEqual(f.chat.get('chat').context_recovery, { available: true, reason: 'uncertain_input' });
   await send();
+  const unconfirmed = f.db.prepare("SELECT status,acknowledged_at FROM conversation_interjections WHERE id='not-confirmed'").get()!;
+  assert.equal(unconfirmed.status, 'unknown', 'continuing never claims the input was delivered');
+  assert.ok(unconfirmed.acknowledged_at);
+  assert.equal(launch.mock.callCount(), 1, 'the unconfirmed input is not resent');
   assert.deepEqual(grant.mock.calls[0].arguments[0].artifact_ids, expected);
   assert.deepEqual(launch.mock.calls[0].arguments[0].attachments, []);
 });

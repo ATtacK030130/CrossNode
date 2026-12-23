@@ -7,6 +7,7 @@ test('Claude startup refusals expose only fixed actionable diagnostics',()=>{
   const refused=(reason: string)=>({type:'result',subtype:'error_during_execution',is_error:true,
     startup_failure_reason:reason,errors:['PRIVATE_TOKEN=secret; private/user/path']});
   for(const [reason,code] of [
+    ['resume_target_not_found','NATIVE_SESSION_NOT_FOUND'],
     ['proxy_invalid','CLAUDE_STARTUP_CONFIGURATION'],
     ['org_config_required_unavailable','CLAUDE_STARTUP_POLICY_UNAVAILABLE'],
     ['gateway_access_denied','CLAUDE_STARTUP_POLICY'],

@@ -105,7 +105,7 @@ export class WorkbenchPreferences {
       memory_enabled: memory?.value !== '0',
       usage_limit_auto_continue: usageLimitAutoContinue?.value !== '0',
       last_route,
-      reply_font_style: replyFontStyle?.value === 'sans' ? 'sans' : 'serif',
+      reply_font_style: replyFontStyle?.value === 'serif' ? 'serif' : 'sans',
       local_font_family: this.readFontFamily('local_font_family'),
       ui_font_family: this.readFontFamily('ui_font_family'),
       mono_font_family: this.readFontFamily('mono_font_family'),

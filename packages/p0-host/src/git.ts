@@ -355,47 +355,43 @@ async function probeSafeConfig(
   }
 
   const task = (async (): Promise<CachedSafeConfig> => {
-    const effective = new Map<string, string>();
-    try {
-      const safeResult = await spawnGit({
+    const [safeResult, filterResult] = await Promise.all([
+      // Safe config fallback uses built-in Git defaults.
+      spawnGit({
         cwd,
         args: ['config', '--null', '--get-regexp', SAFE_GIT_CONFIG_REGEX],
         includeSystemConfig: true,
         timeoutMs: 5000,
-      });
-      if (safeResult.code === 0) {
-        const text = safeResult.stdout.toString('utf8');
-        for (const entry of text.split('\0')) {
-          if (!entry) continue;
-          const nl = entry.indexOf('\n');
-          const rawKey = (nl >= 0 ? entry.slice(0, nl) : entry).trim().toLowerCase();
-          const rawVal = (nl >= 0 ? entry.slice(nl + 1) : 'true').trim();
-          if (SAFE_GIT_CONFIG_KEYS.has(rawKey) && SAFE_GIT_CONFIG_VALUE.test(rawVal)) {
-            effective.set(rawKey, rawVal);
-          }
-        }
-      }
-    } catch {
-      /* Safe config fallback uses built-in Git defaults. */
-    }
-
-    const customFilters: string[] = [];
-    try {
+      }).catch(() => null),
       // Check repo-local/worktree custom filters (ignoring unrelated global git-lfs installs).
-      const filterResult = await spawnGit({
+      // Non-git directories have none.
+      spawnGit({
         cwd,
         args: ['config', '--name-only', '--get-regexp', CUSTOM_FILTER_REGEX],
         includeSystemConfig: false,
         timeoutMs: 5000,
-      });
-      if (filterResult.code === 0) {
-        for (const line of filterResult.stdout.toString('utf8').split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (trimmed) customFilters.push(trimmed);
+      }).catch(() => null),
+    ]);
+
+    const effective = new Map<string, string>();
+    if (safeResult?.code === 0) {
+      for (const entry of safeResult.stdout.toString('utf8').split('\0')) {
+        if (!entry) continue;
+        const nl = entry.indexOf('\n');
+        const rawKey = (nl >= 0 ? entry.slice(0, nl) : entry).trim().toLowerCase();
+        const rawVal = (nl >= 0 ? entry.slice(nl + 1) : 'true').trim();
+        if (SAFE_GIT_CONFIG_KEYS.has(rawKey) && SAFE_GIT_CONFIG_VALUE.test(rawVal)) {
+          effective.set(rawKey, rawVal);
         }
       }
-    } catch {
-      /* Non-git directories have no repo-local filters. */
+    }
+
+    const customFilters: string[] = [];
+    if (filterResult?.code === 0) {
+      for (const line of filterResult.stdout.toString('utf8').split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed) customFilters.push(trimmed);
+      }
     }
 
     const args: string[] = [];
@@ -580,6 +576,23 @@ export async function gitRepoInfo(files: Files): Promise<GitRepoInfo> {
   };
 }
 
+/** Current HEAD commit only: one read-only Git process, no status scan or hashing.
+ * Null for a non-Git directory, an unborn branch or an unavailable Git. */
+export async function gitHeadOid(files: Files): Promise<string | null> {
+  try {
+    await files.rootCheck();
+    const res = await spawnGit({
+      cwd: files.root,
+      args: ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+      timeoutMs: 10_000,
+    });
+    const oid = res.stdout.toString('utf8').trim();
+    return res.code === 0 && /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
+  } catch {
+    return null;
+  }
+}
+
 function nthSpaceIndex(text: string, count: number): number {
   let index = -1;
   for (let i = 0; i < count; i++) {
@@ -657,7 +670,10 @@ async function computeGitSummary(
     conflicted: 0,
   };
 
-  const repo = await gitRepoInfo(files);
+  const [repo, probed] = await Promise.all([
+    gitRepoInfo(files),
+    probeSafeConfig(files.root, files.rootIdentity, options),
+  ]);
   if (!repo.is_git_repo) {
     return {
       state: repo.unavailable_reason ? 'unavailable' : 'not_git',
@@ -681,7 +697,6 @@ async function computeGitSummary(
     };
   }
 
-  const probed = await probeSafeConfig(files.root, files.rootIdentity, options);
   let res: SpawnGitResult;
   try {
     res = await spawnGit({
@@ -1579,25 +1594,28 @@ export async function gitStatus(
 }> {
   // Porcelain v1 always reports paths from the repository root, even from a subproject.
   const safeConfig = await safeGitConfigArgs(files.root, files.rootIdentity);
-  const prefix = (await run(files, ['rev-parse', '--show-prefix'], safeConfig)).text.trimEnd();
+  const [prefixResult, result] = await Promise.all([
+    run(files, ['rev-parse', '--show-prefix'], safeConfig),
+    run(
+      files,
+      [
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignore-submodules=all',
+        '--',
+        '.',
+      ],
+      safeConfig,
+    ),
+  ]);
+  const prefix = prefixResult.text.trimEnd();
   const scoped = (name: string) => {
     if (prefix && !name.startsWith(prefix))
       fail('SCOPE_DENIED', 'Git status entry is outside the project.');
     return prefix ? name.slice(prefix.length) : name;
   };
-  const result = await run(
-    files,
-    [
-      'status',
-      '--porcelain=v1',
-      '-z',
-      '--untracked-files=all',
-      '--ignore-submodules=all',
-      '--',
-      '.',
-    ],
-    safeConfig,
-  );
   const chunks = result.text.split('\0');
   const candidates: Array<{ status: string; name: string; original: string | null }> = [];
   let omitted = 0;

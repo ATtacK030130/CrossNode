@@ -209,14 +209,16 @@ test('nonpersistent Claude runner uses native permission ACK and native goal inp
   assert.deepEqual((await f.read()).filter(m=>m.type==='user').map(m=>m.message.content[0].text),['/goal checks pass']);
 });
 
-test('direct Claude runtime defaults CLAUDE_CODE_ENTRYPOINT to sdk-ts and preserves explicit values', async () => {
+test('direct Claude runtime defaults CLAUDE_CODE_ENTRYPOINT and disables native auto memory, preserving explicit values', async () => {
   const observed: Array<string | undefined> = [];
+  const autoMemory: Array<string | undefined> = [];
   const capture = async (env: NodeJS.ProcessEnv) => {
     await assert.rejects(
       createClaudeRuntime(
         { executable: process.execPath, cwd: process.cwd(), mcpConfig: path.resolve('mcp.json'), env },
         async launch => {
           observed.push(launch.env.CLAUDE_CODE_ENTRYPOINT);
+          autoMemory.push(launch.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY);
           throw Object.assign(new Error('captured'), { code: 'CAPTURED' });
         },
       ),
@@ -225,6 +227,7 @@ test('direct Claude runtime defaults CLAUDE_CODE_ENTRYPOINT to sdk-ts and preser
   };
   await capture({ PATH: process.env.PATH });
   await capture({ PATH: process.env.PATH, CLAUDE_CODE_ENTRYPOINT: '' });
-  await capture({ PATH: process.env.PATH, CLAUDE_CODE_ENTRYPOINT: 'custom-entrypoint' });
+  await capture({ PATH: process.env.PATH, CLAUDE_CODE_ENTRYPOINT: 'custom-entrypoint', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0' });
   assert.deepEqual(observed, ['sdk-ts', 'sdk-ts', 'custom-entrypoint']);
+  assert.deepEqual(autoMemory, ['1', '1', '0']);
 });

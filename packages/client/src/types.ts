@@ -305,6 +305,8 @@ type KnownResults = {
   'conversations.interjection.pause': ConversationInterjection;
   'conversations.interjection.edit': ConversationInterjection;
   'conversations.interjection.send_now': ConversationInterjection;
+  'conversations.interjection.flush': { sent: number; interrupted: boolean };
+  'conversations.interjection.take_back': ConversationInterjection[];
   'conversations.list': Conversation[];
   'conversations.list_deleted': Conversation[];
   'conversations.list_archived': Conversation[];

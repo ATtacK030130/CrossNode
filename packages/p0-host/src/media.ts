@@ -8,11 +8,15 @@ import { CrossnodeError, fail, toolSchemas } from '../../contracts/src/index.ts'
 import { MAX_IMAGE_BYTES, MAX_MEDIA_IMAGE_BYTES, MAX_MEDIA_TOTAL_BYTES, normalizeToolResult } from '../../mcp-bridge/src/content.ts';
 import { Files, relativePath } from './files.ts';
 import { hash } from './hash.ts';
+import { webpFirstFrame, type WebpFirstFrame } from './webp-first-frame.ts';
 
 type Crop = { x: number; y: number; width: number; height: number };
 type Transform = { max_width?: number; max_height?: number; crop?: Crop; detail?: 'auto' | 'original' };
-type Format = 'png_pipe' | 'jpeg_pipe' | 'webp_pipe' | 'mov' | 'matroska';
-type Source = { path: string; filename: string; handle: fs.FileHandle; stat: Stats; format: Format; files: Files };
+type Format = 'png_pipe' | 'jpeg_pipe' | 'webp_pipe' | 'gif' | 'mov' | 'matroska';
+type Source = { path: string; filename: string; handle: fs.FileHandle; stat: Stats; format: Format; files: Files;
+  /** Set for animated WebP: decoded from these bytes, then placed on the full canvas. */
+  still?: WebpFirstFrame };
+const IMAGE_MIME: Partial<Record<Format, string>> = { png_pipe: 'image/png', jpeg_pipe: 'image/jpeg', webp_pipe: 'image/webp', gif: 'image/gif' };
 export interface MediaFrame {
   source_path: string; source_width: number; source_height: number;
   mime_type: 'image/png' | 'image/jpeg'; image_base64: string; bytes: number; sha256: string; width: number; height: number;
@@ -91,12 +95,14 @@ export class Media {
         if (bytes.subarray(0, 8).equals(png)) format = 'png_pipe';
         else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) format = 'jpeg_pipe';
         else if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') format = 'webp_pipe';
+        else if (/^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6))) format = 'gif';
       } else {
         if (bytes.length >= 12 && bytes.toString('ascii', 4, 8) === 'ftyp') format = 'mov';
         else if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) format = 'matroska';
       }
-      if (!format) fail('UNSUPPORTED_MEDIA_TYPE', video ? 'Use an MP4/MOV or WebM/Matroska video container; playlists are unsupported.' : 'Use a PNG, JPEG or WebP image.');
-      return { path: relativePath(input), filename, handle, stat, format, files };
+      if (!format) fail('UNSUPPORTED_MEDIA_TYPE', video ? 'Use an MP4/MOV or WebM/Matroska video container; playlists are unsupported.' : 'Use a PNG, JPEG, WebP or GIF image.');
+      const still = format === 'webp_pipe' ? await webpFirstFrame(handle, stat.size) : undefined;
+      return { path: relativePath(input), filename, handle, stat, format, files, ...(still ? { still } : {}) };
     } catch (error) { await handle.close(); throw error; }
   }
   private async verify(source: Source) {
@@ -117,7 +123,13 @@ export class Media {
     await this.verify(source);
     return bytes;
   }
+  /** Filters that rebuild the canvas around an animation's first frame, before any crop or scale. */
+  private canvas({ still }: Source) {
+    if (!still || still.frame.width === still.width && still.frame.height === still.height) return [];
+    return ['format=rgba', `pad=${still.width}:${still.height}:${still.frame.x}:${still.frame.y}:color=black@0`];
+  }
   private input(source: Source) {
+    if (source.still) return ['-protocol_whitelist', 'pipe', '-format_whitelist', 'webp_pipe', '-f', 'webp_pipe', '-i', 'pipe:0'];
     const formatFlags = source.format === 'webp_pipe'
       ? ['-format_whitelist', 'webp_pipe,webp_anim,image2']
       : ['-format_whitelist', source.format, '-f', source.format];
@@ -143,13 +155,15 @@ export class Media {
     }
     fail('MEDIA_PROCESSOR_UNAVAILABLE', `The execution node cannot find ${tool}. Install FFmpeg or set CROSSNODE_${tool.toUpperCase()}_PATH.`);
   }
-  private async run(tool: 'ffmpeg' | 'ffprobe', args: string[], limit: number) {
+  private async run(tool: 'ffmpeg' | 'ffprobe', args: string[], limit: number, stdin?: Buffer) {
     this.check();
     const executable = await this.executable(tool);
     this.check();
     const environment = Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'PATH'].flatMap(key =>
       process.env[key] === undefined ? [] : [[key, process.env[key]!]]));
-    const child = spawn(executable, args, { windowsHide: true, shell: false, cwd: path.dirname(executable), env: environment, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(executable, args, { windowsHide: true, shell: false, cwd: path.dirname(executable), env: environment, stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    // The decoder may stop reading once it has its frame; its exit code is what counts.
+    child.stdin?.on('error', () => {}).end(stdin);
     const pending = new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
       const stdout: Buffer[] = [], stderr: Buffer[] = [];
       let outputBytes = 0, errorBytes = 0, failure: { code: string; message: string } | undefined;
@@ -157,12 +171,12 @@ export class Media {
       const timeout = Math.max(1, Math.min(30000, this.deadline - performance.now()));
       const timer = setTimeout(() => stop('MEDIA_TIMEOUT', 'Media decoding exceeded its process or 45-second call budget. Use fewer timestamps or a smaller source.'), timeout);
       timer.unref();
-      child.stdout.on('data', (chunk: Buffer) => {
+      child.stdout!.on('data', (chunk: Buffer) => {
         outputBytes += chunk.length;
         if (outputBytes > limit) stop('OUTPUT_LIMIT', `Encoded image exceeds the ${limit}-byte transport budget.`);
         else stdout.push(chunk);
       });
-      child.stderr.on('data', (chunk: Buffer) => {
+      child.stderr!.on('data', (chunk: Buffer) => {
         const room = Math.max(0, 128 * 1024 - errorBytes);
         if (room) stderr.push(chunk.subarray(0, room));
         errorBytes += chunk.length;
@@ -191,6 +205,7 @@ export class Media {
     return { ...frame, width: checked.width, height: checked.height };
   }
   private async dimensions(source: Source) {
+    if (source.still) return { width: source.still.width, height: source.still.height, alpha: true, duration_ms: undefined };
     const result = await this.run('ffprobe', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-max_alloc', '67108864',
       ...this.input(source), '-select_streams', 'v:0', '-show_entries', 'stream=width,height,pix_fmt:format=duration', '-of', 'json'], 65536);
     let value: { streams?: Array<{ width?: number; height?: number; pix_fmt?: string }>; format?: { duration?: string } };
@@ -230,6 +245,7 @@ export class Media {
       ...(options.max_width === undefined ? {} : { max_width: options.max_width }), ...(options.crop ? { crop: options.crop } : {}),
       ...(timestamp === undefined ? {} : { requested_timestamp_ms: timestamp }), ...(pts === undefined ? {} : { source_pts_ms: pts }),
       guidance: `Image is ${frame.width}x${frame.height}; source is ${dimensions.width}x${dimensions.height}. Original file is unchanged on the execution node. ` +
+        (source.still || source.format === 'gif' ? 'Only the first frame of an animation is shown. ' : '') +
         (encoding === 'jpeg' ? 'This is a high-quality JPEG viewing copy. ' : '') +
         (frame.width !== width || frame.height !== height ? 'This is a resized overview, not pixel-level evidence. ' : '') +
         'For a full-resolution image, read this path alone with detail:"original". For small text or details call the same tool with crop in ORIGINAL source pixel coordinates and detail:"original"; omit max_width to retain crop pixels.' };
@@ -248,8 +264,8 @@ export class Media {
     const result = await this.run('ffmpeg', [...base, '-loglevel', 'error',
       ...(timestamp === undefined ? [] : ['-ss', (timestamp / 1000).toFixed(3)]), ...this.input(source),
       '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-threads', '1',
-      '-vf', [...target.filters, 'format=rgba', 'alphaextract'].join(','),
-      '-pix_fmt', 'gray', '-c:v', 'rawvideo', '-f', 'rawvideo', 'pipe:1'], target.width * target.height);
+      '-vf', [...this.canvas(source), ...target.filters, 'format=rgba', 'alphaextract'].join(','),
+      '-pix_fmt', 'gray', '-c:v', 'rawvideo', '-f', 'rawvideo', 'pipe:1'], target.width * target.height, source.still?.bytes);
     await this.verify(source);
     return result.stdout.length === target.width * target.height && result.stdout.every(value => value === 255);
   }
@@ -281,9 +297,9 @@ export class Media {
         result = await this.run('ffmpeg', [...base, '-loglevel', timestamp === undefined ? 'error' : 'info',
           ...(timestamp === undefined ? [] : ['-ss', (timestamp / 1000).toFixed(3), '-copyts']), ...this.input(source),
           '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-frames:v', '1', '-threads', '1',
-          '-vf', [...filters, ...(timestamp === undefined ? [] : ['showinfo'])].join(',') || 'null',
+          '-vf', [...this.canvas(source), ...filters, ...(timestamp === undefined ? [] : ['showinfo'])].join(',') || 'null',
           ...(attempt.jpeg ? ['-c:v', 'mjpeg', '-q:v', String(attempt.jpeg), '-pix_fmt', 'yuvj444p']
-            : ['-c:v', 'png', '-compression_level', '9']), '-f', 'image2pipe', 'pipe:1'], budget);
+            : ['-c:v', 'png', '-compression_level', '9']), '-f', 'image2pipe', 'pipe:1'], budget, source.still?.bytes);
       } catch (error) {
         if (error instanceof CrossnodeError && error.code === 'OUTPUT_LIMIT') continue;
         throw error;
@@ -370,16 +386,15 @@ export class Media {
           }
           if (count !== bytes.length) fail('VERSION_CONFLICT', 'Image size changed while reading.');
           await this.verify(source);
-          const mime_type = source.format === 'png_pipe' ? 'image/png' : source.format === 'jpeg_pipe' ? 'image/jpeg' : 'image/webp';
-          return { bytes, mime_type, width: dimensions.width, height: dimensions.height };
+          return { bytes, mime_type: IMAGE_MIME[source.format]!, width: dimensions.width, height: dimensions.height };
         }
         const selected = args.crop;
         if (selected.x + selected.width > dimensions.width || selected.y + selected.height > dimensions.height)
           fail('INVALID_REQUEST', 'Crop lies outside the source image dimensions.');
         const result = await this.run('ffmpeg', [...base, '-loglevel', 'error', ...this.input(source),
           '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-frames:v', '1', '-threads', '1',
-          '-vf', `crop=${selected.width}:${selected.height}:${selected.x}:${selected.y}:exact=1`,
-          '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'], 16 * 1024 * 1024);
+          '-vf', [...this.canvas(source), `crop=${selected.width}:${selected.height}:${selected.x}:${selected.y}:exact=1`].join(','),
+          '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'], 16 * 1024 * 1024, source.still?.bytes);
         await this.verify(source);
         const bytes = result.stdout;
         if (bytes.length < 24 || !bytes.subarray(0, 8).equals(png) ||

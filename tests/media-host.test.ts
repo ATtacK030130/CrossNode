@@ -262,17 +262,55 @@ test('images_read decodes static VP8X WebP files cleanly', async (t) => {
   assert.ok(result.data.frames[0].mime_type === 'image/png' || result.data.frames[0].mime_type === 'image/jpeg');
 });
 
-test('images_read decodes animated VP8X WebP files when FFmpeg supports webp_anim', async (t) => {
-  const demuxers = (await ffmpeg(['-demuxers'])).toString('utf8');
-  if (!/\bwebp_anim\b/.test(demuxers)) {
-    t.skip('Current FFmpeg build lacks webp_anim demuxer');
-    return;
-  }
+const rgba = async (frame: any) => ffmpeg(['-f', 'image2pipe', '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'],
+  Buffer.from(frame.image_base64, 'base64'));
+
+test('images_read places the first frame of an animated WebP on its canvas with any FFmpeg build', async (t) => {
   const f = await setup(t);
-  const srcWebp = path.resolve('docs/assets/card-claude.webp');
-  await fs.copyFile(srcWebp, path.join(f.root, 'card-claude.webp'));
-  const result = await f.call('images_read', { paths: ['card-claude.webp'], detail: 'auto' });
-  assert.equal(result.data.frames.length, 1);
-  assert.ok(result.data.frames[0].width > 100 && result.data.frames[0].height > 100);
-  assert.ok(result.data.frames[0].mime_type === 'image/png' || result.data.frames[0].mime_type === 'image/jpeg');
+  await fs.copyFile(path.resolve('docs/assets/card-claude.webp'), path.join(f.root, 'card.webp'));
+  const frame = (await f.call('images_read', { paths: ['card.webp'] })).data.frames[0];
+  // The stored frame is 490x706 at 20,40 on a transparent 531x755 canvas.
+  assert.deepEqual([frame.width, frame.height, frame.source_width, frame.source_height], [531, 755, 531, 755]);
+  assert.equal(frame.mime_type, 'image/png');
+  assert.match(frame.guidance, /first frame/);
+  const pixels = await rgba(frame), alpha = (x: number, y: number) => pixels[(y * 531 + x) * 4 + 3];
+  assert.equal(pixels.length, 531 * 755 * 4);
+  assert.deepEqual([alpha(5, 5), alpha(19, 400), alpha(520, 400)], [0, 0, 0], 'outside the frame stays transparent');
+  assert.equal(alpha(265, 400), 255);
+  // Crops use canvas coordinates, exactly as seen in the whole image.
+  const crop = { x: 200, y: 300, width: 64, height: 48 };
+  const cropped = await rgba((await f.call('images_read', { paths: ['card.webp'], crop })).data.frames[0]);
+  for (let row = 0; row < crop.height; row++) {
+    const start = ((crop.y + row) * 531 + crop.x) * 4;
+    assert.deepEqual(cropped.subarray(row * crop.width * 4, (row + 1) * crop.width * 4), pixels.subarray(start, start + crop.width * 4));
+  }
+});
+
+test('images_read rejects a damaged animated WebP instead of returning part of it', async (t) => {
+  const f = await setup(t), source = await fs.readFile('docs/assets/card-claude.webp');
+  const at = source.indexOf('ANMF');
+  const outside = Buffer.from(source); outside.writeUIntLE(5000, at + 8, 3);
+  const oversized = Buffer.from(source); oversized.writeUInt32LE(0x7fffffff, at + 4);
+  for (const [name, bytes] of [['cut.webp', source.subarray(0, at + 200)], ['no-frame.webp', source.subarray(0, at)], ['outside.webp', outside], ['oversized.webp', oversized]] as const) {
+    await fs.writeFile(path.join(f.root, name), bytes);
+    await assert.rejects(f.call('images_read', { paths: [name] }), { code: 'MEDIA_DECODE_FAILED' }, name);
+  }
+});
+
+test('images_read returns the first frame of a GIF, whatever the file is called', async (t) => {
+  const f = await setup(t);
+  await ffmpeg(['-f', 'lavfi', '-i', 'color=c=red:s=160x90:r=5:d=1', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=5:d=1',
+    '-filter_complex', '[0:v][1:v]concat=n=2:v=1', path.join(f.root, 'moving.gif')]);
+  await fs.copyFile(path.join(f.root, 'moving.gif'), path.join(f.root, 'renamed.png'));
+  const frames = (await f.call('images_read', { paths: ['moving.gif', 'renamed.png'] })).data.frames;
+  for (const frame of frames) {
+    assert.deepEqual([frame.width, frame.height, frame.mime_type], [160, 90, 'image/png']);
+    assert.match(frame.guidance, /first frame/);
+    const [red, , blue] = await rgba(frame);
+    assert.ok(red > 200 && blue < 50, 'the red opening frame, not the blue one');
+  }
+  const cropped = (await f.call('images_read', { paths: ['moving.gif'], crop: { x: 10, y: 10, width: 40, height: 30 } })).data.frames[0];
+  assert.deepEqual([cropped.width, cropped.height], [40, 30]);
+  await fs.writeFile(path.join(f.root, 'broken.gif'), 'GIF89a');
+  await assert.rejects(f.call('images_read', { paths: ['broken.gif'] }));
 });

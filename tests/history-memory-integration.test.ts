@@ -452,11 +452,13 @@ test('persistent memory auto-write, undo, profile isolation, Swarm worker read-o
     summary: 'Temporary bad summary',
     content: 'Bad overwritten content',
     tags: ['ci'],
+    expected_rev: createdProj.entry.current_rev,
   });
   const reverted = (await f.mcpCall(f.token, 'memory_revert', {
     idempotency_key: 'mem_proj_revert_1',
     scope_kind: 'project',
     slug: 'build-policy',
+    expected_rev: 2,
     reason: 'Undo bad overwrite',
   })) as { entry: any; reverted_from_rev: number; reverted_to_rev: number };
   assert.equal(reverted.reverted_from_rev, 2);
@@ -466,6 +468,37 @@ test('persistent memory auto-write, undo, profile isolation, Swarm worker read-o
   const revisions = await f.call('memory.revisions', { entry_id: createdProj.entry.id, limit: 10 });
   assert.equal(revisions.length, 3);
   assert.equal(revisions[0].action, 'reverted');
+
+  // Agent can retire an entry whatever its revision, see it as archived, and undo that.
+  const archivedByAgent = (await f.mcpCall(f.token, 'memory_archive', {
+    idempotency_key: 'mem_proj_archive_1',
+    slug: 'build-policy',
+    expected_rev: reverted.entry.current_rev,
+    reason: 'Superseded',
+  })) as { entry: any; changed: boolean };
+  assert.equal(archivedByAgent.changed, true);
+  assert.equal(archivedByAgent.entry.status, 'archived');
+  assert.equal(archivedByAgent.entry.updated_by, `session:${baseGrant.session_id}`);
+  const activeAfterArchive = (await f.mcpCall(f.token, 'memory_list', {})) as {
+    entries: Array<{ slug: string }>;
+  };
+  assert.equal(activeAfterArchive.entries.some((e) => e.slug === 'build-policy'), false);
+  const unarchived = (await f.mcpCall(f.token, 'memory_revert', {
+    idempotency_key: 'mem_proj_unarchive_1',
+    slug: 'build-policy',
+    expected_rev: archivedByAgent.entry.current_rev,
+  })) as { entry: any };
+  assert.equal(unarchived.entry.status, 'active');
+  assert.equal(unarchived.entry.title, 'Build Policy');
+  await assert.rejects(
+    () =>
+      f.mcpCall(f.token, 'memory_archive', {
+        idempotency_key: 'mem_archive_missing',
+        slug: 'missing',
+        expected_rev: 1,
+      }),
+    (err: any) => err?.code === 'NOT_FOUND',
+  );
 
   // 2. Profile isolation: owner writes profile_beta memory; profile_alpha session MUST NOT see it!
   await f.call('memory.upsert', {
@@ -538,7 +571,17 @@ test('persistent memory auto-write, undo, profile isolation, Swarm worker read-o
     (err: any) => err?.code === 'SCOPE_DENIED',
   );
 
-  // Read-only grant also blocked from memory_upsert / memory_revert.
+  await assert.rejects(
+    () =>
+      f.mcpCall(workerToken, 'memory_archive', {
+        idempotency_key: 'worker_archive_blocked',
+        slug: 'build-policy',
+        expected_rev: 1,
+      }),
+    (err: any) => err?.code === 'SCOPE_DENIED',
+  );
+
+  // Read-only grant also blocked from memory writes.
   const roToken = 'readonly-secret-token-1-0123456789abcdef';
   const roGrant = {
     ...baseGrant,
@@ -558,6 +601,16 @@ test('persistent memory auto-write, undo, profile isolation, Swarm worker read-o
         title: 'Rogue RO',
         summary: 'Should fail',
         content: 'Blocked',
+      }),
+    (err: any) => err?.code === 'SCOPE_DENIED',
+  );
+
+  await assert.rejects(
+    () =>
+      f.mcpCall(roToken, 'memory_archive', {
+        idempotency_key: 'ro_archive_blocked',
+        slug: 'build-policy',
+        expected_rev: 1,
       }),
     (err: any) => err?.code === 'SCOPE_DENIED',
   );
@@ -630,12 +683,14 @@ test('persistent memory auto-write, undo, profile isolation, Swarm worker read-o
         content: 'Should not write',
       },
     ],
+    ['memory_archive', { idempotency_key: 'mem_disabled_archive', slug: 'build-policy', expected_rev: 1 }],
     [
       'memory_revert',
       {
         idempotency_key: 'mem_disabled_revert',
         scope_kind: 'project',
         slug: 'build-policy',
+        expected_rev: 1,
       },
     ],
   ] as const) {
@@ -683,15 +738,16 @@ test('ToolScope gates history & memory read/write tools accurately across chat, 
     has_artifacts: false,
   };
 
-  // Writable single chat: all 6 tools
+  // Writable single chat: every tool
   const chatTools = filterAgentToolNames(base);
-  for (const name of ['history_search', 'history_read', 'memory_list', 'memory_read', 'memory_upsert', 'memory_revert']) {
+  for (const name of ['history_search', 'history_read', 'memory_list', 'memory_read', 'memory_upsert', 'memory_archive', 'memory_revert']) {
     assert.ok(chatTools.includes(name as any), `single chat missing ${name}`);
   }
 
-  // Swarm Coordinator: all 6 tools
+  // Swarm Coordinator: every tool
   const coordTools = filterAgentToolNames({ ...base, swarm_role: 'coordinator', swarm_depth: 0 });
   assert.ok(coordTools.includes('memory_upsert'));
+  assert.ok(coordTools.includes('memory_archive'));
   assert.ok(coordTools.includes('memory_revert'));
 
   // Swarm Worker: read tools ONLY, NO memory writes
@@ -701,6 +757,7 @@ test('ToolScope gates history & memory read/write tools accurately across chat, 
   assert.ok(workerTools.includes('memory_list'));
   assert.ok(workerTools.includes('memory_read'));
   assert.equal(workerTools.includes('memory_upsert'), false);
+  assert.equal(workerTools.includes('memory_archive'), false);
   assert.equal(workerTools.includes('memory_revert'), false);
 
   // Read-only & Call sidecar: read tools ONLY, NO memory writes
@@ -708,17 +765,199 @@ test('ToolScope gates history & memory read/write tools accurately across chat, 
   assert.ok(roTools.includes('history_search'));
   assert.ok(roTools.includes('memory_read'));
   assert.equal(roTools.includes('memory_upsert'), false);
+  assert.equal(roTools.includes('memory_archive'), false);
   assert.equal(roTools.includes('memory_revert'), false);
 
   const sidecarTools = filterAgentToolNames({ ...base, is_call_sidecar: true });
   assert.ok(sidecarTools.includes('history_search'));
   assert.equal(sidecarTools.includes('memory_upsert'), false);
+  assert.equal(sidecarTools.includes('memory_archive'), false);
 
-  // When memory_enabled is false, all 4 memory_* tools are omitted while history_* tools stay available.
+  // When memory_enabled is false, every memory_* tool is omitted while history_* tools stay available.
   const memoryOffTools = filterAgentToolNames({ ...base, memory_enabled: false });
   assert.ok(memoryOffTools.includes('history_search'));
   assert.ok(memoryOffTools.includes('history_read'));
-  for (const name of ['memory_list', 'memory_read', 'memory_upsert', 'memory_revert']) {
+  for (const name of ['memory_list', 'memory_read', 'memory_upsert', 'memory_archive', 'memory_revert']) {
     assert.equal(memoryOffTools.includes(name as any), false, `memory_enabled=false should hide ${name}`);
   }
+});
+
+test('MCP memory write safety: optimistic concurrency, required expected_rev, manual protection, secret guard, and coverage-based consolidation hint', async (t) => {
+  const f = await setupFixture(t);
+  const baseGrant = f.config.grants[0];
+  seedSessionRow(f.backend, {
+    sessionId: baseGrant.session_id,
+    projectId: f.projectId,
+    grantId: baseGrant.id,
+    profileId: 'profile_alpha',
+  });
+
+  // 1 & 5: Agent creates new entry without expected_rev; updating without expected_rev is rejected; stale expected_rev -> VERSION_CONFLICT; re-read + retry succeeds.
+  const created = (await f.mcpCall(f.token, 'memory_upsert', {
+    idempotency_key: 'safe_create_1',
+    scope_kind: 'project',
+    slug: 'deploy-notes',
+    title: 'Deploy Notes v1',
+    summary: 'Run local verify first.',
+    content: 'Step 1: verify locally.',
+  })) as { entry: any; created: boolean; hint?: string };
+  assert.equal(created.created, true);
+  assert.equal(created.entry.current_rev, 1);
+  assert.equal(created.hint, undefined, 'no consolidation hint while all summaries fit');
+
+  await assert.rejects(
+    () =>
+      f.mcpCall(f.token, 'memory_upsert', {
+        idempotency_key: 'safe_no_rev_update',
+        scope_kind: 'project',
+        slug: 'deploy-notes',
+        title: 'Deploy Notes missing rev',
+        summary: 'Missing expected_rev',
+        content: 'Should be rejected',
+      }),
+    (err: any) => err?.code === 'VERSION_CONFLICT',
+  );
+
+  // First writer updates v1 -> v2.
+  const v2 = (await f.mcpCall(f.token, 'memory_upsert', {
+    idempotency_key: 'safe_v2_ok',
+    scope_kind: 'project',
+    slug: 'deploy-notes',
+    title: 'Deploy Notes v2',
+    summary: 'Updated to v2.',
+    content: 'Step 1 + Step 2.',
+    expected_rev: 1,
+  })) as { entry: any };
+  assert.equal(v2.entry.current_rev, 2);
+
+  // Second writer with stale expected_rev: 1 gets VERSION_CONFLICT; DB stays at v2.
+  await assert.rejects(
+    () =>
+      f.mcpCall(f.token, 'memory_upsert', {
+        idempotency_key: 'safe_v2_stale',
+        scope_kind: 'project',
+        slug: 'deploy-notes',
+        title: 'Stale v2',
+        summary: 'Stale write',
+        content: 'Must not overwrite v2',
+        expected_rev: 1,
+      }),
+    (err: any) => err?.code === 'VERSION_CONFLICT' && /expected_rev: 2/.test(String(err?.message ?? '')),
+  );
+  const reread = (await f.mcpCall(f.token, 'memory_read', {
+    scope_kind: 'project',
+    slug: 'deploy-notes',
+  })) as { current_rev: number; title: string };
+  assert.equal(reread.current_rev, 2);
+  assert.equal(reread.title, 'Deploy Notes v2');
+
+  const v3 = (await f.mcpCall(f.token, 'memory_upsert', {
+    idempotency_key: 'safe_v3_merged',
+    scope_kind: 'project',
+    slug: 'deploy-notes',
+    title: 'Deploy Notes v3',
+    summary: 'Merged v3',
+    content: 'Merged content',
+    expected_rev: reread.current_rev,
+  })) as { entry: any };
+  assert.equal(v3.entry.current_rev, 3);
+
+  // 6: Manual entry protection through MCP.
+  await f.call('memory.upsert', {
+    scope_kind: 'project',
+    scope_id: f.projectId,
+    slug: 'owner-policy',
+    title: 'Owner Policy',
+    summary: 'User-written rule',
+    content: 'Do not alter without explicit request.',
+    source_kind: 'manual',
+    idempotency_key: 'owner_policy_1',
+  });
+  await assert.rejects(
+    () =>
+      f.mcpCall(f.token, 'memory_upsert', {
+        idempotency_key: 'agent_touch_manual_denied',
+        scope_kind: 'project',
+        slug: 'owner-policy',
+        title: 'Modified',
+        summary: 'Modified',
+        content: 'Modified',
+        expected_rev: 1,
+      }),
+    (err: any) => err?.code === 'SCOPE_DENIED' && /owner_requested: true/.test(String(err?.message ?? '')),
+  );
+  const manualUpdated = (await f.mcpCall(f.token, 'memory_upsert', {
+    idempotency_key: 'agent_touch_manual_allowed',
+    scope_kind: 'project',
+    slug: 'owner-policy',
+    title: 'Owner Policy v2',
+    summary: 'Updated at user request',
+    content: 'User asked for this update.',
+    expected_rev: 1,
+    owner_requested: true,
+  })) as { entry: any };
+  assert.equal(manualUpdated.entry.current_rev, 2);
+  assert.equal(manualUpdated.entry.source_kind, 'manual');
+
+  // 7: Secret guard via MCP rejects real-format credentials without echoing value, allows placeholders.
+  const fakeToken = 'ghp_' + 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5';
+  await assert.rejects(
+    () =>
+      f.mcpCall(f.token, 'memory_upsert', {
+        idempotency_key: 'agent_secret_denied',
+        scope_kind: 'project',
+        slug: 'leaked-token',
+        title: 'Token Note',
+        summary: 'Should not save',
+        content: `Token=${fakeToken}`,
+      }),
+    (err: any) =>
+      err?.code === 'INVALID_REQUEST' &&
+      !String(err?.message ?? '').includes(fakeToken) &&
+      !String(err?.message ?? '').includes('Ab3Cd5Ef7Gh9'),
+  );
+  await assert.rejects(
+    () => f.mcpCall(f.token, 'memory_read', { scope_kind: 'project', slug: 'leaked-token' }),
+    (err: any) => err?.code === 'NOT_FOUND',
+  );
+
+  const safePlaceholder = (await f.mcpCall(f.token, 'memory_upsert', {
+    idempotency_key: 'agent_placeholder_ok',
+    scope_kind: 'project',
+    slug: 'token-location',
+    title: 'Token Location',
+    summary: 'token 存在 .env',
+    content: 'Use sk-your-key-here or ${GITHUB_TOKEN} from .env.',
+  })) as { created: boolean };
+  assert.equal(safePlaceholder.created, true);
+
+  // 10: Consolidation hint triggers as soon as summaries overflow the 4000-char session-start index.
+  let firstHint: string | undefined;
+  for (let i = 1; i <= 15; i += 1) {
+    const res = (await f.mcpCall(f.token, 'memory_upsert', {
+      idempotency_key: `hint_overflow_${i}`,
+      scope_kind: 'project',
+      slug: `long-topic-${i}`,
+      title: `Long Topic ${i}`,
+      summary: `Summary ${i} ` + 'S'.repeat(250),
+      content: `Body ${i}`,
+    })) as { hint?: string };
+    const cov = f.backend.memoryStore.promptIndexCoverage({
+      project_id: f.projectId,
+      agent_profile_id: 'profile_alpha',
+      read_only: false,
+      swarm_role: 'none',
+    });
+    if (cov.title_only + cov.omitted === 0) {
+      assert.equal(res.hint, undefined, `unexpected hint while all fit (i=${i})`);
+    } else {
+      assert.ok(typeof res.hint === 'string', `expected hint once overflow starts (i=${i})`);
+      assert.ok(res.hint.includes(String(cov.title_only)), 'hint should include title_only count');
+      assert.ok(res.hint.includes(String(cov.omitted)), 'hint should include omitted count');
+      assert.match(res.hint, /memory_archive/);
+      firstHint = res.hint;
+      break;
+    }
+  }
+  assert.ok(firstHint, 'expected consolidation hint to trigger well before 24 entries');
 });

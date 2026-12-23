@@ -145,7 +145,7 @@ test('archive rejects real preparation, response, cleanup and branch work but pe
     .run('turn', 'chat', 'continuation', '{}', 'preparing', '[]', JSON.stringify({ code: 'BUSY' }), at(2));
   const unresolved = f.db.prepare('SELECT * FROM operations ORDER BY id').all();
   const originalSession = f.db.prepare('SELECT * FROM agent_sessions WHERE id=?').get('turn');
-  assert.deepEqual(f.chat.get('chat').context_recovery, { available: false, reason: 'interruption_unclassified' });
+  assert.deepEqual(f.chat.get('chat').context_recovery, { available: true, reason: 'interruption_unclassified' });
   assert.equal(f.archive('chat').archived, true);
   assert.deepEqual(f.db.prepare('SELECT * FROM agent_sessions WHERE id=?').get('turn'), originalSession);
   assert.deepEqual(f.db.prepare('SELECT * FROM operations ORDER BY id').all(), unresolved,

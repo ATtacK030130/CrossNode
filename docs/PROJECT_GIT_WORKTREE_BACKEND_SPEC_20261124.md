@@ -391,6 +391,8 @@ export interface ProjectWorktreeBootstrapPolicy {
   auto_seed_ignored_paths: string[]; // 例如 ['.env.local', '.env.test']
   /** 可选：Owner 已注册的 command_profile_id（如 pnpm-offline-install），绝不自动执行仓库脚本 */
   bootstrap_command_profile_id: string | null;
+  /** 可选：Owner 在项目设置里填写的准备命令（如 npm ci），设置后优先于上面的 profile；在新工作树根目录用默认 Shell 执行 */
+  bootstrap_command: string | null;
   /** 失败策略：引导命令失败时保留工作树为 ready_degraded（可重试或继续），不浪费已建好的树 */
   on_bootstrap_failure: 'degrade_and_keep' | 'abort_and_cleanup';
   /** 保守回收提示策略（仅提示，永不静默删除脏树或未合并分支） */
@@ -399,6 +401,7 @@ export interface ProjectWorktreeBootstrapPolicy {
 ```
 - **异步无阻塞体验**：建树 + Bootstrap 在后台可观测任务执行（SSE 实时推送阶段：`resolving_ref -> creating_worktree -> copying_seeds -> running_bootstrap -> ready`），**期间不占用模型并发名额**，用户可随时取消！
 - **Bootstrap 命令环境变量**：仅注入 `CROSSNODE_PRIMARY_ROOT`、`CROSSNODE_CHECKOUT_ROOT`、`CROSSNODE_CHECKOUT_BRANCH`、`CROSSNODE_BASE_OID` 与安全最小系统环境。
+- **准备命令 `bootstrap_command`**：最长运行 30 分钟；失败时工作树保留为 `ready_degraded`，`bootstrap_error` 带命令和输出末尾。移除工作树会先停止还在运行的命令；Crossnode 在命令运行中关闭时，下次启动把它记为中断，不自动重跑。
 
 ### 7.3 2-Stage 引用计数与保守清理（零误删保证）
 
@@ -413,7 +416,7 @@ export interface ProjectWorktreeBootstrapPolicy {
    - Staged 改动、Unstaged 改动、Untracked 文件、用户修改过的 Ignored 文件、未合入目标分支的独立提交（`git rev-list --count <base_or_target>..HEAD`）、无分支指向的 Detached 提交、脏 Submodule。
 4. **2-Stage 原子执行**：
    - **Stage 1**：在 `checkout_write_leases` 原子认领 `owner_kind = 'cleanup', state = 'draining'` 租约（立刻阻断任何新会话/任务挂载到正在删除的目录！）。
-   - **Stage 2**：二次核验预览哈希 -> 执行受保护的 `git worktree remove -- <wt_root>`（除非用户显式确认 `force_dirty: true` 且匹配 `preview_id`，否则不传 `--force`；**严禁调用全仓 `git worktree prune`**）。
+   - **Stage 2**：二次核验预览哈希 -> 执行受保护的 `git worktree remove -- <wt_root>`（除非用户显式确认 `force_dirty: true` 且匹配 `preview_id`，否则不传 `--force`；**严禁调用全仓 `git worktree prune`**）。Windows 上先解除树内的目录联接（junction）：Git for Windows 的 `worktree remove --force` 会沿联接删除目标目录里的文件，例如链接到主目录的 `node_modules`。
    - **Stage 3（独立确认项）**：若用户勾选 `delete_managed_branch: true` 且分支确属 `managed_branch_ref`，使用 **`git update-ref -d <branch_ref> <expected_branch_oid>`（CAS 删除）**！若目录已删但分支因期间出现新提交而 CAS 失败，精准落账为 `partial`（`worktree_removed: true, branch_deleted: false`），绝不静默丢提交。
 
 ---

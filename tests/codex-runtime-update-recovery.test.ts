@@ -330,7 +330,6 @@ test('a saved Codex config refresh can coincide with a managed CLI update', asyn
 test('same-installation recovery cannot bypass account references, tool settings, wrappers or node binding', async (t) => {
   const f = await snapshots(t);
   const changes: Partial<AgentProfileRecord>[] = [
-    { web_search: 'live' },
     { environment_keys: ['DIFFERENT_API_KEY'] },
     { native_config: { kind: 'codex', home: path.join(f.directory, 'other-home') } },
     {
@@ -366,6 +365,15 @@ test('same-installation recovery cannot bypass account references, tool settings
       JSON.stringify(change),
     );
   }
+  const webSearchOnly = previewAgentProfile(
+    { ...f.profile, executable: f.current, web_search: 'live' },
+    {} as Nodes,
+  );
+  assert.equal(
+    sameRuntimeAfterCodexUpdate(f.previous, webSearchOnly, true, f.options),
+    true,
+    'web_search preference change does not block same-installation recovery',
+  );
   assert.equal(
     sameRuntimeAfterCodexUpdate(
       f.previous,
@@ -486,14 +494,13 @@ test(
     );
     assert.equal(profiles.get(f.profile.id).executable, f.old);
     profiles.update(f.profile.id, 1, { ...input, web_search: 'live' });
-    assert.throws(
-      () =>
-        sessions.create(
-          request('changed-policy', 2, { runtime_options: { model: 'next-model' } }),
-          host,
-        ),
-      { code: 'AGENT_PROFILE_CHANGED' },
+    const webSearchResumed = sessions.create(
+      request('changed-web-search', 2, { runtime_options: { model: 'next-model' } }),
+      host,
     );
+    assert.equal(webSearchResumed.agent_profile?.runtime.web_search, 'live');
+    assert.equal(webSearchResumed.agent_profile?.model, 'next-model');
+    await new Promise((resolve) => setImmediate(resolve));
     profiles.update(f.profile.id, 2, {
       ...input,
       native_config: { kind: 'codex', home: path.join(f.directory, 'other-account') },
@@ -502,16 +509,16 @@ test(
       code: 'AGENT_PROFILE_CHANGED',
     });
     profiles.update(f.profile.id, 3, { ...input, model: 'next-model' });
-    assert.throws(() => sessions.create(request('changed-model', 4), host), {
-      code: 'AGENT_PROFILE_CHANGED',
-    });
+    const profileModelResumed = sessions.create(request('changed-model', 4), host);
+    assert.equal(profileModelResumed.agent_profile?.model, 'next-model');
+    await new Promise((resolve) => setImmediate(resolve));
     const overridden = sessions.create(
-      request('authorized-model', 4, { runtime_options: { model: 'next-model' } }),
+      request('authorized-model', 4, { runtime_options: { model: 'override-model' } }),
       host,
     );
-    assert.equal(overridden.agent_profile?.model, 'next-model');
+    assert.equal(overridden.agent_profile?.model, 'override-model');
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(launches.length, 2);
+    assert.equal(launches.length, 4);
     assert.equal(
       db.prepare('SELECT agent_profile_json FROM agent_sessions WHERE id=?').get('previous')
         ?.agent_profile_json,

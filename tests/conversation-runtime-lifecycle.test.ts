@@ -14,6 +14,7 @@ import type { ConversationRuntimes } from '../packages/coordinator/src/conversat
 import { CrossnodeError } from '../packages/contracts/src/index.ts';
 import { providerSubagentPolicyContext } from '../packages/agent-host/src/subagent-policy.ts';
 import { ManagedExtensions } from '../packages/coordinator/src/extensions.ts';
+import { MEMORY_PROMPT_MARKER } from '../packages/coordinator/src/memory-store.ts';
 
 const execution = { skip: process.platform !== 'win32', timeout: 30000 };
 const active = new Set(['accepted', 'preparing', 'running', 'cancelling']);
@@ -266,7 +267,8 @@ createInterface({input:process.stdin}).on('line',line=>{
  const content=input.message.content;
  const prompt=typeof content==='string'?content:content.filter(block=>block.type==='text').map(block=>block.text).join('');
  const extensionSuffix=${JSON.stringify(providerSubagentPolicyContext('claude','balanced') + fixtureExtensionSuffix)};
- const userPrompt=prompt.endsWith(extensionSuffix)?prompt.slice(0,-extensionSuffix.length):prompt;
+ const withoutMemory=prompt.split(${JSON.stringify('\n\n' + MEMORY_PROMPT_MARKER + '\n')})[0];
+  const userPrompt=withoutMemory.endsWith(extensionSuffix)?withoutMemory.slice(0,-extensionSuffix.length):withoutMemory;
  log({type:'prompt',prompt,userPrompt,uuid:input.uuid,selectedModel,selectedEffort});
  emit({...input,session_id:nativeId});
  emit({type:'system',subtype:'init',session_id:nativeId});

@@ -79,6 +79,8 @@ async function setup(t: TestContext) {
       native_id?: string | null;
       status?: string;
       control?: 'compact';
+      /** Records the send path's accepted resume_from binding, as every launched turn does. */
+      bound?: boolean;
     } = {},
   ) => {
     const now = new Date().toISOString();
@@ -137,6 +139,10 @@ async function setup(t: TestContext) {
     if (options.control)
       backend.db.prepare('UPDATE conversation_turns SET kind=?,context_json=? WHERE id=?').run(
         options.control, JSON.stringify({ resume_from: options.resume_from }), id,
+      );
+    else if (options.bound)
+      backend.db.prepare('UPDATE conversation_turns SET context_json=? WHERE id=?').run(
+        JSON.stringify({ resume_from: options.resume_from }), id,
       );
     return result;
   };
@@ -318,7 +324,7 @@ test('running commands leave all unknown evidence intact until a later explicit 
   assert.equal(f.launches[0].resume_from, 'old');
 });
 
-test('native Full-access writes need a matching native result before context recovery', async (t) => {
+test('an unfinished native write is reported as unconfirmed without hiding the native context', async (t) => {
   const f = await setup(t);
   await f.create('chat');
   await f.seed('chat', 'old');
@@ -327,15 +333,77 @@ test('native Full-access writes need a matching native result before context rec
     session_id: 'retained-native',
     message: { content: [{ type: 'tool_use', id: 'write', name: 'Write' }] },
   });
-  await assert.rejects(f.send('chat'), { code: 'SESSION_RECOVERY_REQUIRES_REVIEW' });
-  assert.equal(f.backend.sessions.get('old').status, 'unknown');
-  f.event('old', {
-    type: 'user',
-    session_id: 'retained-native',
-    message: { content: [{ type: 'tool_result', tool_use_id: 'write' }] },
-  });
-  await f.send('chat', 'after-native-result');
+  await f.send('chat');
   assert.equal(f.launches[0].resume_from, 'old');
+  assert.equal(f.launches[0].prompt, 'Continue with this NEW message.');
+  const old = f.backend.sessions.get('old');
+  assert.deepEqual(old.result.interruption_recovery.unconfirmed, ['native_effects']);
+  assert.match(old.result.error.message, /未能确认，没有自动重发或重做/);
+
+  await f.create('settled');
+  await f.seed('settled', 'settled-old');
+  for (const [type, block] of [
+    ['assistant', { type: 'tool_use', id: 'write', name: 'Write' }],
+    ['user', { type: 'tool_result', tool_use_id: 'write' }],
+  ] as const)
+    f.event('settled-old', { type, session_id: 'retained-native', message: { content: [block] } });
+  await f.send('settled', 'after-native-result');
+  assert.equal(f.backend.sessions.get('settled-old').result.interruption_recovery.unconfirmed, undefined);
+});
+
+test('a turn interrupted for an unrecorded reason resumes its native context and never resends the old message', async (t) => {
+  const f = await setup(t);
+  await f.create('chat');
+  const original = await f.seed('chat', 'old', { result: { error: { code: 'STATE_UNKNOWN', message: 'No recorded cause.' } } });
+  assert.deepEqual((await f.get('chat')).context_recovery, { available: true, reason: 'interruption_unclassified' });
+  await f.backend.conversations.reconcileApprovals();
+  await f.backend.conversations.reconcileBackgroundCommands();
+  assert.equal(f.launches.length, 0, 'only a new owner message continues it');
+  await f.send('chat');
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches[0].resume_from, 'old');
+  assert.equal(f.launches[0].prompt, 'Continue with this NEW message.');
+  const recovery = f.backend.sessions.get('old').result.interruption_recovery;
+  assert.deepEqual(recovery.unconfirmed, ['interruption_cause']);
+  assert.deepEqual(recovery.original_result, original);
+});
+
+test('a message lost before its native ID was observed continues the session it had resumed', async (t) => {
+  const f = await setup(t);
+  await f.create('chat');
+  await f.seed('chat', 'parent', { status: 'succeeded', result: {} });
+  await f.seed('chat', 'lost', { native_id: null, resume_from: 'parent', bound: true });
+  assert.deepEqual((await f.get('chat')).context_recovery, { available: true });
+  await f.send('chat');
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches[0].resume_from, 'parent');
+  assert.equal(f.launches[0].prompt, 'Continue with this NEW message.');
+  const lost = f.backend.sessions.get('lost');
+  assert.equal(lost.status, 'failed');
+  assert.equal(lost.native_session_id, null, 'an identity the CLI never confirmed is not written to the message');
+  assert.deepEqual(lost.result.interruption_recovery.retained_native_context, {
+    source_session_id: 'parent', native_session_id: 'retained-native', provenance: 'accepted_resume',
+  });
+});
+
+test('an interjection with unconfirmed delivery stops blocking once the owner continues, and is never resent', async (t) => {
+  const f = await setup(t);
+  await f.create('chat');
+  await f.seed('chat', 'old', { status: 'succeeded', result: {} });
+  const now = new Date().toISOString();
+  f.backend.db.prepare(`INSERT INTO conversation_interjections(id,conversation_id,target_session_id,key,request_hash,text,
+    attachments_json,snapshot_json,status,delivery,created_at,updated_at)
+    VALUES('steer','chat','old','steer','hash','UNCONFIRMED STEERING','[]','{}','unknown','current_turn',?,?)`).run(now, now);
+  const view = await f.get('chat');
+  assert.equal(view.status, 'unknown');
+  assert.deepEqual(view.context_recovery, { available: true, reason: 'uncertain_input' });
+  await f.send('chat');
+  assert.equal(f.launches[0].resume_from, 'old');
+  assert.equal(f.launches[0].prompt, 'Continue with this NEW message.');
+  assert.equal(f.backend.db.prepare("SELECT status FROM conversation_interjections WHERE id='steer'").get()!.status, 'unknown');
+  assert.notEqual((await f.get('chat')).status, 'unknown');
+  await f.send('chat', 'ordinary-followup');
+  assert.equal(f.launches.length, 2);
 });
 
 test('multiple unknown turns are recovered atomically and old context resets remain independent', async (t) => {
@@ -344,17 +412,12 @@ test('multiple unknown turns are recovered atomically and old context resets rem
   await f.seed('chat', 'old-a');
   await f.seed('chat', 'old-b');
   const op = f.host.store.create('grant-old-b', 'changes_apply', 'uncertain-write', {}).operation;
-  f.host.store.finish(op.id, 'unknown', {});
-  await assert.rejects(f.send('chat'), { code: 'SESSION_RECOVERY_REQUIRES_REVIEW' });
+  f.host.store.finish(op.id, 'running', {});
+  await assert.rejects(f.send('chat'), { code: 'SESSION_RECOVERY_PENDING' });
   assert.equal(f.backend.sessions.get('old-a').status, 'unknown');
   assert.equal(f.backend.sessions.get('old-b').status, 'unknown');
-  f.host.store.reconcile(
-    op.id,
-    'sha256:' + 'a'.repeat(64),
-    'Owner has verified the external state.',
-    {},
-  );
-  await f.send('chat', 'after-review');
+  f.host.store.finish(op.id, 'unknown', {});
+  await f.send('chat', 'after-operation-ended');
   assert.equal(f.backend.sessions.get('old-a').status, 'failed');
   assert.equal(f.backend.sessions.get('old-b').status, 'failed');
   assert.equal(f.launches[0].resume_from, 'old-b');
@@ -448,7 +511,7 @@ test('a stopped compact with a lost result retains its verified parent identity 
   assert.equal(sent.turn.context_reset, false);
 });
 
-test('compact parent identity is not adopted until both worker stop and native effects are verified', async t => {
+test('compact parent identity is not adopted until the worker stop is verified', async t => {
   const f = await setup(t);
   await f.create('compact-chat');
   await f.seed('compact-chat', 'compact-parent', { status: 'succeeded', result: {} });
@@ -458,15 +521,19 @@ test('compact parent identity is not adopted until both worker stop and native e
   f.stopped.mock.mockImplementation(async () => ({ stopped: true, reason: 'OWNED_RUNTIME_STOPPED' }));
   f.event('lost-compact', { type: 'assistant', session_id: 'retained-native',
     message: { content: [{ type: 'tool_use', id: 'unfinished-write', name: 'Write' }] } });
-  await assert.rejects(f.send('compact-chat', 'still-unconfirmed'), { code: 'SESSION_RECOVERY_REQUIRES_REVIEW' });
   assert.equal(f.backend.sessions.get('lost-compact').status, 'unknown');
   assert.equal(f.backend.sessions.get('lost-compact').native_session_id, null);
   assert.equal(f.launches.length, 0);
+  await f.send('compact-chat', 'after-stop');
+  const recovered = f.backend.sessions.get('lost-compact');
+  assert.equal(recovered.native_session_id, 'retained-native');
+  assert.deepEqual(recovered.result.interruption_recovery.unconfirmed, ['native_effects']);
+  assert.equal(f.launches[0].resume_from, 'lost-compact');
 });
 
-test('compact fallback rejects arbitrary messages, foreign chats, resets, branches and changed execution bindings', async t => {
+for (const kind of ['compact', 'message'] as const) test(kind + ' fallback rejects unbound turns, foreign chats, resets, branches and changed execution bindings', async t => {
   const f = await setup(t);
-  const scenarios = ['message', 'foreign-chat', 'runtime', 'profile', 'node', 'unknown-parent', 'reset', 'branch', 'fork'];
+  const scenarios = ['unbound', 'foreign-chat', 'runtime', 'profile', 'node', 'unknown-parent', 'reset', 'branch', 'fork'];
   await f.create('foreign');
   await f.seed('foreign', 'foreign-parent', { status: 'succeeded', result: {} });
   for (const scenario of scenarios) {
@@ -474,7 +541,7 @@ test('compact fallback rejects arbitrary messages, foreign chats, resets, branch
     await f.create(chat);
     await f.seed(chat, parent, { status: scenario === 'unknown-parent' ? 'unknown' : 'succeeded', result: {} });
     if (scenario === 'reset') await f.seed(chat, chat + '-reset', { context_reset: true, status: 'succeeded', result: {} });
-    await f.seed(chat, compact, { ...(scenario !== 'message' ? { control: 'compact' as const } : {}),
+    await f.seed(chat, compact, { ...(scenario === 'unbound' ? {} : kind === 'compact' ? { control: 'compact' as const } : { bound: true }),
       native_id: null, resume_from: scenario === 'foreign-chat' ? 'foreign-parent' : parent });
     if (scenario === 'runtime')
       f.backend.db.prepare('UPDATE agent_sessions SET runtime_directory=? WHERE id=?').run('another-owned-worker', compact);
@@ -518,7 +585,7 @@ test('a compact parent changed after stop verification invalidates the recovery 
   assert.equal(f.launches.length, 0);
 });
 
-test('worker uncertainty and unclassified unknown results never become successful recovery', async (t) => {
+test('worker uncertainty and a disputed native identity never become successful recovery', async (t) => {
   const f = await setup(t);
   await f.create('chat');
   await f.seed('chat', 'old');
@@ -532,7 +599,7 @@ test('worker uncertainty and unclassified unknown results never become successfu
   await f.seed('invalid', 'mismatch', { result: { error: { code: 'NATIVE_SESSION_MISMATCH' } } });
   assert.deepEqual((await f.get('invalid')).context_recovery, {
     available: false,
-    reason: 'interruption_unclassified',
+    reason: 'native_identity_conflict',
   });
   await assert.rejects(f.send('invalid', 'invalid-next'), {
     code: 'SESSION_RECOVERY_REQUIRES_REVIEW',
@@ -568,3 +635,162 @@ test('a changed resume binding still rejects after recovery rather than silently
   assert.equal(f.launches.length, 0);
   assert.equal(f.backend.sessions.get('old').native_session_id, 'retained-native');
 });
+
+test('persisted session.runtime_stopped proves stop without mutating turns or timing, and skips settled sessions', async (t) => {
+  const f = await setup(t);
+  await f.create('chat');
+  await f.seed('chat', 'stopped-by-proof', {
+    result: { error: { code: 'PERSISTENT_RUNTIME_FAILED', underlying_code: 'NATIVE_RUNTIME_EXITED', message: 'Codex exited.' } },
+  });
+  f.stopped.mock.restore();
+  const row = f.backend.db
+    .prepare('SELECT runtime_directory,provider,node_id FROM agent_sessions WHERE id=?')
+    .get('stopped-by-proof')!;
+  const beforeTurn = f.backend.db
+    .prepare('SELECT status,updated_at FROM conversation_turns WHERE id=?')
+    .get('stopped-by-proof')!;
+  const beforeChat = f.backend.db
+    .prepare('SELECT updated_at FROM conversations WHERE id=?')
+    .get('chat')!;
+  const leaseSha = 'c'.repeat(64);
+  const ok = (f.backend.sessions as any).recordOwnedRuntimeStopped({
+    session_id: 'stopped-by-proof',
+    node_id: String(row.node_id),
+    provider: String(row.provider),
+    runtime_directory: String(row.runtime_directory),
+    lease_sha256: leaseSha,
+  });
+  assert.equal(ok, true);
+  // Deduplicates same session + lease.
+  assert.equal(
+    (f.backend.sessions as any).recordOwnedRuntimeStopped({
+      session_id: 'stopped-by-proof',
+      node_id: String(row.node_id),
+      provider: String(row.provider),
+      runtime_directory: String(row.runtime_directory),
+      lease_sha256: leaseSha,
+    }),
+    true,
+  );
+  const proofEvents = f.backend.db
+    .prepare("SELECT payload_json FROM session_events WHERE session_id=? AND kind='session.runtime_stopped'")
+    .all('stopped-by-proof');
+  assert.equal(proofEvents.length, 1);
+  assert.deepEqual(JSON.parse(String(proofEvents[0].payload_json)), {
+    confirmed_stop: true,
+    lease_sha256: leaseSha,
+    provider: String(row.provider),
+  });
+  const afterTurn = f.backend.db
+    .prepare('SELECT status,updated_at FROM conversation_turns WHERE id=?')
+    .get('stopped-by-proof')!;
+  const afterChat = f.backend.db
+    .prepare('SELECT updated_at FROM conversations WHERE id=?')
+    .get('chat')!;
+  assert.deepEqual(afterTurn, beforeTurn, 'session.runtime_stopped must not touch conversation_turns');
+  assert.deepEqual(afterChat, beforeChat, 'session.runtime_stopped must not touch conversations.updated_at');
+
+  const verified = await f.backend.sessions.verifyRecoveryWorker('stopped-by-proof');
+  assert.deepEqual(verified, { stopped: true, reason: 'OWNED_RUNTIME_STOPPED' });
+
+  // Settled sessions do not accumulate runtime_stopped events on idle shutdown.
+  await f.seed('chat', 'already-done', { status: 'succeeded', result: {} });
+  const doneRow = f.backend.db
+    .prepare('SELECT runtime_directory,provider,node_id FROM agent_sessions WHERE id=?')
+    .get('already-done')!;
+  assert.equal(
+    (f.backend.sessions as any).recordOwnedRuntimeStopped({
+      session_id: 'already-done',
+      node_id: String(doneRow.node_id),
+      provider: String(doneRow.provider),
+      runtime_directory: String(doneRow.runtime_directory),
+      lease_sha256: 'd'.repeat(64),
+    }),
+    true,
+  );
+  assert.equal(
+    f.backend.db
+      .prepare("SELECT COUNT(*) n FROM session_events WHERE session_id=? AND kind='session.runtime_stopped'")
+      .get('already-done')!.n,
+    0,
+  );
+
+  // Legacy session.cleaned_up with confirmed_stop=1 remains recognized.
+  await f.seed('chat', 'legacy-confirmed', {});
+  f.backend.db
+    .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.cleaned_up',?,?)")
+    .run('legacy-confirmed', JSON.stringify({ confirmed_stop: true }), new Date().toISOString());
+  assert.deepEqual(await f.backend.sessions.verifyRecoveryWorker('legacy-confirmed'), {
+    stopped: true,
+    reason: 'OWNED_RUNTIME_STOPPED',
+  });
+});
+
+test('Windows legacy cleaned session without proof/owner passes only when all 5 DB and bootstrap checks hold',
+  { skip: process.platform !== 'win32', timeout: 15000 }, async (t) => {
+    const f = await setup(t);
+    await f.create('chat');
+    await f.seed('chat', 'legacy-win', {
+      result: { error: { code: 'PERSISTENT_RUNTIME_FAILED', underlying_code: 'NATIVE_RUNTIME_EXITED', message: 'Exited.' } },
+    });
+    f.stopped.mock.restore();
+    const runtimeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-legacy-win-'));
+    t.after(() => fs.rm(runtimeDir, { recursive: true, force: true }));
+    await fs.writeFile(
+      path.join(runtimeDir, 'runtime-bootstrap.json'),
+      JSON.stringify({ parent_stdin: false, runtime_directory: runtimeDir, control_lease: 'a'.repeat(48) }),
+    );
+    f.backend.db
+      .prepare('UPDATE agent_sessions SET runtime_directory=? WHERE id=?')
+      .run(runtimeDir, 'legacy-win');
+
+    // Missing session.cleaned_up -> rejected.
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
+
+    // With session.cleaned_up and clean directory -> allowed.
+    const now = new Date().toISOString();
+    f.backend.db
+      .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.cleaned_up','{}',?)")
+      .run('legacy-win', now);
+    assert.deepEqual(await f.backend.sessions.verifyRecoveryWorker('legacy-win'), {
+      stopped: true,
+      reason: 'OWNED_RUNTIME_STOPPED',
+      lease_released: false,
+    });
+
+    // A recorded cleanup error is nested under the native event -> rejected.
+    f.event('legacy-win', { type: 'crossnode.cleanup_error', code: 'RUNTIME_TERMINATION_UNCONFIRMED' });
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
+    f.backend.db.prepare("DELETE FROM session_events WHERE session_id='legacy-win' AND kind='native.event'").run();
+
+    // Adding cleanup.incomplete -> rejected.
+    f.backend.db
+      .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'cleanup.incomplete',?,?)")
+      .run('legacy-win', JSON.stringify({ error: { code: 'RUNTIME_TERMINATION_UNCONFIRMED' } }), now);
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
+
+    // Two interrupted turns in one directory recover together once both were cleaned up.
+    f.backend.db
+      .prepare("DELETE FROM session_events WHERE session_id='legacy-win' AND kind='cleanup.incomplete'")
+      .run();
+    await f.seed('chat', 'unknown-sibling');
+    f.backend.db
+      .prepare('UPDATE agent_sessions SET runtime_directory=? WHERE id=?')
+      .run(runtimeDir, 'unknown-sibling');
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
+    f.backend.db
+      .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.cleaned_up','{}',?)")
+      .run('unknown-sibling', now);
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, true);
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('unknown-sibling')).stopped, true);
+
+    // Remove cleanup.incomplete, add a newer sibling session sharing runtime_directory -> rejected.
+    f.backend.db
+      .prepare("DELETE FROM session_events WHERE session_id='legacy-win' AND kind='cleanup.incomplete'")
+      .run();
+    await f.seed('chat', 'newer-sibling', { status: 'succeeded', result: {} });
+    f.backend.db
+      .prepare('UPDATE agent_sessions SET runtime_directory=?, created_at=? WHERE id=?')
+      .run(runtimeDir, '2099-01-01T00:00:00.000Z', 'newer-sibling');
+    assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
+  });

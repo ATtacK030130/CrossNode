@@ -250,6 +250,7 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
                 input.provider === 'antigravity'
                   ? undefined
                   : input.runtime.web_search,
+              max_turns: undefined,
             }
           : input.runtime,
         metadata,

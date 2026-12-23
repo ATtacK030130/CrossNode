@@ -520,7 +520,7 @@ test('a conversation creation failure after insertion remains unknown and never 
   assert.equal(f.backend.db.prepare('SELECT COUNT(*) n FROM conversations').get()!.n, 1);
 });
 
-test('Recovery of an unconfirmed preparing message keeps an unknown barrier even when no execution row exists', async (t) => {
+test('A message interrupted before launch stays unknown until the owner sends again and is never submitted itself', async (t) => {
   const f = await setup(t);
   const conversation = await f.create('chat-unaccepted-recovery');
   const request = {
@@ -557,9 +557,15 @@ test('Recovery of an unconfirmed preparing message keeps an unknown barrier even
   const grantsBefore = f.host.config.grants.length;
   const replay = await f.call('conversations.send', request);
   assert.equal(replay.turn.status, 'unknown');
-  await assert.rejects(f.send(conversation.id, 'conversation-no-unknown-bypass'), {
-    code: 'SESSION_RECOVERY_REQUIRES_REVIEW',
-  });
+  assert.deepEqual(recovered.context_recovery, { available: true, reason: 'interruption_unclassified' });
+  (f.backend as any).conversations.ports.validate = async () =>
+    fail('INVALID_CONFIG', 'Synthetic stop after recovery and before a grant.');
+  const next = await f.send(conversation.id, 'conversation-after-unlaunched');
+  assert.equal(next.turn.error.code, 'INVALID_CONFIG');
+  const turns = await f.call('conversations.messages', { conversation_id: conversation.id });
+  const interrupted = turns.find((turn: any) => turn.id === request.id);
+  assert.equal(interrupted.status, 'failed');
+  assert.equal(interrupted.error.code, 'SESSION_INTERRUPTED_RECOVERED');
   assert.equal(f.host.config.grants.length, grantsBefore);
   assert.equal(f.backend.sessions.live.size, 0);
   assert.deepEqual(await f.call('sessions.list'), []);
@@ -574,7 +580,7 @@ test(
     const conversation = await f.create('chat-reset-unknown-barrier');
     await f.reopen((db) => {
       const now = new Date().toISOString();
-      // An interrupted intent has no execution evidence or native process.
+      // No execution row and no restart record: whether an Agent ever ran is undecidable.
       db.prepare(
         'INSERT INTO conversation_turns(id,conversation_id,key,request_hash,text,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
       ).run(
@@ -583,7 +589,7 @@ test(
         'conversation-old-unknown-once',
         'synthetic-interrupted-intent',
         'An old interrupted message.',
-        'preparing',
+        'unknown',
         now,
         now,
       );

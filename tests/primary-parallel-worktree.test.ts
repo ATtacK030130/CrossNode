@@ -106,6 +106,33 @@ test('project policy defaults to parallel primary writes and round-trips both se
   assert.equal(kept.default_work_location, 'new_worktree');
 });
 
+test('the project setup command round-trips and can be cleared', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-policy-'));
+  const f = await createFixture(path.join(directory, 'fixture'));
+  const host = await Host.open(f.config);
+  await host.listen();
+  const backend = new Backend(host);
+  t.after(async () => {
+    await backend.close();
+    await host.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const policy = async (method: Procedure, patch: Record<string, unknown> = {}) =>
+    ((await backend.invoke({
+      api_version: '1',
+      request_id: randomUUID(),
+      method,
+      params: { project_id: 'p0-workspace', ...patch },
+    })) as { data: any }).data;
+
+  assert.equal((await policy('workspaces.policy.get')).bootstrap_command, null);
+  const set = await policy('workspaces.policy.set', { bootstrap_command: ' npm ci ' });
+  assert.equal(set.bootstrap_command, 'npm ci');
+  await policy('workspaces.policy.set', { primary_write_policy: 'exclusive' });
+  assert.equal((await policy('workspaces.policy.get')).bootstrap_command, 'npm ci');
+  assert.equal((await policy('workspaces.policy.set', { bootstrap_command: null })).bootstrap_command, null);
+});
+
 test('new worktrees copy .worktreeinclude files and repo-local filters only warn', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-wtinclude-'));
   const f = await createFixture(path.join(directory, 'fixture'));

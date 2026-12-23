@@ -486,6 +486,54 @@ test('previewRpcGuard allowlists files.locate_batch as a safe read', () => {
   );
 });
 
+test('Markdown shows chips for file names written as plain text once the project has them', async () => {
+  const src = path.resolve('packages/workbench/src').replaceAll('\\', '/');
+  const bundled = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import { renderToStaticMarkup } from 'react-dom/server';
+        import { Markdown } from '${src}/ui-markdown.tsx';
+        import { ReplyActionsContext } from '${src}/ui-file-refs.tsx';
+        export function render(text: string, files?: string[]) {
+          const actions = files && {
+            openFile: () => {},
+            locate: async () => [],
+            peekLocate: (name: string) => files.filter((file) => file.split('/').pop() === name),
+          };
+          return renderToStaticMarkup(
+            <ReplyActionsContext.Provider value={actions ?? null}><Markdown text={text} /></ReplyActionsContext.Provider>);
+        }
+      `,
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    external: ['react', 'react-dom'],
+    loader: { '.css': 'empty', '.woff': 'empty', '.woff2': 'empty', '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.svg': 'empty', '.mp4': 'empty' },
+  });
+  const mod = { exports: {} as Record<string, unknown> };
+  new Function('require', 'module', 'exports', bundled.outputFiles[0]!.text)(createRequire(import.meta.url), mod, mod.exports);
+  const { render } = mod.exports as { render: (text: string, files?: string[]) => string };
+  const chips = (html: string) => [...html.matchAll(/<button[^>]*class="md-file".*?<bdi>(.*?)<\/bdi>/g)].map((m) => m[1]);
+
+  const covers = ['16x9', '4x3', '3x4'].map((ratio) => `Claude-Opus-5.6-前端展示-封面-${ratio}.jpg`);
+  const reply = '文件在 `D:\\PythonCode\\Agent\\测试`：\n' + covers.map((name) => `- ${name}`).join('\n');
+  assert.deepEqual(chips(render(reply, covers)), covers);
+  assert.deepEqual(chips(render(reply, [])), [], 'names the project lacks stay text');
+  assert.match(render(reply, []), new RegExp(`<li>${covers[0]}</li>`));
+  assert.match(render(reply), new RegExp(`<li>${covers[0]}</li>`), 'no provider keeps plain text');
+
+  const files = ['src/cover.js', 'src/a.ts', 'b.ts'];
+  assert.deepEqual(chips(render('改cover.js开头，**a.ts和b.ts**也要改', files)), ['cover.js', 'a.ts', 'b.ts']);
+  // Link text is already a control of its own.
+  assert.deepEqual(chips(render('[cover.js](https://example.com/)', files)), []);
+  assert.equal(render('[cover.js](src/cover.js)', files).match(/<button/g)?.length, 1);
+});
+
 test('BareFileChip renders FileChip synchronously on initial paint when peekLocate hits', async () => {
   const uiFileRefsPath = path.resolve('packages/workbench/src/ui-file-refs.tsx').replaceAll('\\', '/');
   const bundled = await build({

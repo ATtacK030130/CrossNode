@@ -304,6 +304,50 @@ test(
 );
 
 test(
+  'Owner RPCs interrupt with the whole queue as one next turn, and take undelivered messages back',
+  execution,
+  async (t) => {
+    const f = await fixture(t, 'claude');
+    const first = await f.send('escape-turn', 'wait until stopped');
+    await f.wait(
+      () => f.history(),
+      (rows) => rows.some((row) => row.method === 'claude/prompt'),
+      'waiting prompt',
+    );
+    const a = await f.input('flush-a', 'first queued');
+    const b = await f.input('flush-b', 'second queued');
+    await f.call('conversations.interject', { ...a, mode: 'queue' });
+    await f.call('conversations.interject', { ...b, mode: 'queue' });
+    assert.deepEqual(
+      await f.call('conversations.interjection.flush', {
+        conversation_id: f.chat.id,
+        interrupt: 'always',
+        session_id: first.turn.id,
+      }),
+      { sent: 2, interrupted: true },
+    );
+    assert.equal((await f.done(first.turn.id)).status, 'cancelled');
+    const delivered = await f.wait(() => f.record(b.id), (row) => row.status === 'accepted', 'flushed queue');
+    assert.equal((await f.record(a.id)).delivered_session_id, delivered.delivered_session_id);
+    assert.equal((await f.done(delivered.delivered_session_id)).status, 'succeeded');
+    assert.deepEqual(
+      (await f.history()).filter((row) => row.method === 'claude/prompt').map((row) => row.userPrompt),
+      ['wait until stopped', 'first queued\n\nsecond queued'],
+    );
+
+    const second = await f.send('take-back-turn', 'wait until stopped');
+    const c = await f.input('take-back', 'changed my mind');
+    await f.call('conversations.interject', { ...c, mode: 'queue' });
+    const returned = await f.call('conversations.interjection.take_back', { conversation_id: f.chat.id });
+    assert.deepEqual(returned.map((row: { id: string; text: string }) => [row.id, row.text]), [[c.id, 'changed my mind']]);
+    await f.call('conversations.cancel', { conversation_id: f.chat.id });
+    await f.done(second.turn.id);
+    await f.backend.conversations.interjections.reconcile();
+    assert.equal((await f.record(c.id)).status, 'cancelled');
+  },
+);
+
+test(
   'Owner RPCs pause, edit, and send_now queued interjections cleanly over real Backend',
   execution,
   async (t) => {

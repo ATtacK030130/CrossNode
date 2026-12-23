@@ -1,5 +1,6 @@
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import { SWARM_COORDINATOR_NAME } from './contracts.ts';
+import { TERMINAL_WORKSTREAM_STATUSES } from './standby.ts';
 import type {
   SwarmMemberRecord,
   SwarmRecord,
@@ -16,12 +17,7 @@ export const SWARM_SILENT_WORKING_SOFT_MS = 180_000;
 export const SWARM_SILENT_WORKING_HARD_MS = 360_000;
 export const SWARM_QUEUE_STARVATION_THRESHOLD_MS = 120_000;
 
-export const TERMINAL_WORKSTREAM_STATUSES: ReadonlySet<string> = new Set<string>([
-  'verified',
-  'completed',
-  'landed',
-  'cancelled',
-]);
+export { TERMINAL_WORKSTREAM_STATUSES };
 const ACTIVE_BUSY_MEMBER_STATES = new Set<string>(['working', 'queued', 'spawning']);
 
 export function isTerminalWorkstreamStatus(status: string): boolean {
@@ -40,6 +36,8 @@ export interface SwarmWatchdogThresholds {
   silent_working_soft_ms?: number;
   silent_working_hard_ms?: number;
   queue_starvation_ms?: number;
+  /** How long a finished round stays idle before the Host wraps the Swarm up. */
+  wrap_up_idle_ms?: number;
 }
 
 export interface SwarmWatchdogSchedulerBlocker {

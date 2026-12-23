@@ -226,6 +226,21 @@ process.stdin.on('data', (chunk) => {
         send({ type: 'agent_settled', aborted: false });
         continue;
       }
+      if (msg.includes('TRIGGER_RETRY_COMPACT')) {
+        send({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'partial' } });
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'overloaded' } });
+        send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: 'overloaded' });
+        send({ type: 'auto_retry_end', success: true, attempt: 1 });
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 1, totalTokens: 126 } } });
+        send({ type: 'compaction_start', reason: 'threshold' });
+        send({ type: 'compaction_end', reason: 'threshold', aborted: true, willRetry: false });
+        send({ type: 'compaction_start', reason: 'threshold' });
+        send({ type: 'compaction_end', reason: 'threshold', result: { summary: 's', tokensBefore: 5000 }, aborted: false, willRetry: false });
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage: { input: 40, output: 30, totalTokens: 70 } } });
+        send({ type: 'agent_settled', aborted: false });
+        continue;
+      }
       if (msg.includes('TRIGGER_SHORT_SLOW')) {
         send({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
         send({ type: 'agent_start' });
@@ -509,6 +524,45 @@ test('Pi runtime supports steer interjection, clear_queue+abort interrupt, confi
   assert.ok(!sentTypes.includes('set_auto_compaction'));
   assert.ok(sentTypes.includes('clear_queue'));
   assert.ok(sentTypes.includes('abort'));
+});
+
+test('Pi runtime reports retries, compaction and per-request usage for the live status line', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-pi-status-'));
+  const mockCli = await createMockPiCli(tmp, FULL_MOCK_PI);
+  const runtime = await createPiRuntime({
+    executable: mockCli,
+    cwd: tmp,
+    nativeControls: { provider: 'pi', permission_mode: 'default' },
+  });
+  t.after(async () => {
+    await runtime.close().catch(() => {});
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  });
+  const events: Array<Record<string, any>> = [];
+  const result = await runtime.prompt({
+    prompt: 'TRIGGER_RETRY_COMPACT',
+    signal: new AbortController().signal,
+    emit: (ev) => events.push(ev),
+  });
+  assert.equal(result.status, 'completed');
+
+  const receipts = events.filter((e) => e.method === 'crossnode/pi').map((e) => e.params);
+  const named = (event: string) => receipts.filter((params) => params.event === event);
+  // The receipt precedes the progress frame, so the activity is already waiting when the count arrives.
+  const scheduled = events.findIndex((e) => e.params?.event === 'retry_scheduled');
+  const progress = events.findIndex((e) => e.method === 'crossnode/runtimeProgress' && e.params?.api_retry);
+  assert.ok(scheduled >= 0 && progress > scheduled);
+  assert.deepEqual(events[progress]!.params, {
+    phase: 'waiting_model',
+    provider: 'pi',
+    api_retry: { attempt: 1, max_retries: 3 },
+  });
+  assert.equal(named('compaction_started').length, 2);
+  assert.deepEqual(named('compaction_finished').map((params) => params.compacted), [false, true]);
+  assert.deepEqual(named('message_usage').map((params) => params.counts), [
+    { inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 1 },
+    { inputTokens: 40, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  ]);
 });
 
 test('preparePiRuntime prewarm hands off cleanly and readPiModelCatalog reads offline catalog', async (t) => {

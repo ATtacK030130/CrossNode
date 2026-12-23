@@ -2,7 +2,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import { executionHome } from '../../agent-host/src/native-config.ts';
 import { savedCodexInstallationChange } from '../../agent-host/src/quota-executable.ts';
+import { grokHomeDirectory } from '../../agent-host/src/grok-account.ts';
+import { minimaxDataDirectory } from '../../agent-host/src/minimax-account.ts';
 import { agentProfileSchema, defaultAntigravityAppDataDir } from '../../agent-host/src/profile.ts';
+import type { NativeConfig } from '../../agent-host/src/profile.ts';
 import { runtimeSettings, runtimeSettingsSchema } from '../../agent-host/src/runtime-settings.ts';
 import {
   dshResumeEvidenceSchema,
@@ -37,13 +40,15 @@ export interface RuntimeCompatibilityResult {
     | 'UNSUPPORTED_COMPATIBILITY_VERSION'
     | 'INVALID_DSH_EVIDENCE';
   changed_fields: string[];
+  /** Set when the native session directory itself is what differs, or cannot be proven equal. */
+  session_store?: 'different' | 'unverified';
 }
 export interface RuntimeCompatibilityOptions {
   allowInferenceChange?: boolean;
   /** An explicit Owner route selection, distinct from inherited inference defaults. */
   allowProviderChange?: boolean;
-  /** An explicit per-conversation web_search override/clear via runtime_options. */
-  allowWebSearchChange?: boolean;
+  /** An Owner turn may continue under another profile. Every execution field is still compared. */
+  allowProfileChange?: boolean;
   dshEvidence?: { previous: DshResumeEvidence; current: DshResumeEvidence };
   nodes?: { previous: unknown; current: NodeConfig; allowHostKeyRotation?: boolean };
 }
@@ -264,9 +269,10 @@ function withoutInference<T>(value: T): T {
   delete copy.runtime.model_provider;
   return copy;
 }
-function withoutWebSearch<T>(value: T): T {
+function withoutPerTurnPreferences<T>(value: T): T {
   const copy = json(value) as any;
   delete copy.runtime.web_search;
+  delete copy.runtime.max_turns;
   return copy;
 }
 function dshStructural(value: ReturnType<typeof binding>) {
@@ -291,6 +297,78 @@ const result = (
   changed_fields: string[] = [],
 ): RuntimeCompatibilityResult => ({ compatible, reason, changed_fields });
 
+/** The directory a local launch uses when the profile omits it. Overrides whose value
+ * was never recorded leave it unknown, and an unknown directory is never aligned. */
+function localStoreDefaults(entry: ReturnType<typeof binding>): Record<string, string> {
+  const home = executionHome().directory;
+  const native = entry.runtime.native_config;
+  const selects = (...names: string[]) =>
+    entry.runtime.environment_keys.some((key) => names.includes(key.toUpperCase()));
+  switch (entry.provider) {
+    case 'claude':
+      return { config_dir: path.join(home, '.claude') };
+    case 'codex':
+      return { home: path.join(home, '.codex') };
+    case 'antigravity':
+      return { gemini_dir: path.join(home, '.gemini') };
+    case 'minimax':
+      return selects('MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR', 'MINIMAX_PROFILE') ? {}
+        : { data_dir: minimaxDataDirectory(native?.kind === 'minimax' ? native : null, { USERPROFILE: home, HOME: home }) };
+    case 'zcode':
+      return selects('ZCODE_DATA_BASE_DIR') ? {} : { data_dir: home };
+    case 'grok': {
+      // Grok also consults its ambient home and the directory beside its executable.
+      const directory = path.join(home, '.grok');
+      return grokHomeDirectory(null, { USERPROFILE: home, HOME: home }, entry.executable) === directory
+        ? { grok_home: directory } : {};
+    }
+    case 'pi':
+      return process.env.PI_CODING_AGENT_DIR?.trim() ? {} : { agent_dir: path.join(home, '.pi', 'agent') };
+    default:
+      return {};
+  }
+}
+
+const storeDirectories = ['home', 'config_dir', 'gemini_dir', 'data_dir', 'grok_home', 'agent_dir', 'session_dir'];
+const storeField = new RegExp(
+  '^runtime\\.(?:native_config\\.(?:' + storeDirectories.join('|') + '|app_data_dir)|dsh\\.home)$',
+);
+
+/** Spelling only. Links are not followed, so a path containing '..' stays exact. */
+function directoryIdentity(value: string) {
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) return value;
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value);
+  const normalized = windows ? path.win32.normalize(value).toLowerCase() : path.posix.normalize(value);
+  return normalized.replace(windows ? /(?<=[^:\\])\\+$/ : /(?<=[^/])\/+$/, '');
+}
+
+/** Make each comparison copy name the session directory it actually uses. */
+function alignSessionStore(entry: ReturnType<typeof binding>) {
+  if (entry.provider !== 'dsh') entry.runtime.native_config ??= { kind: entry.provider } as NativeConfig;
+  const native = entry.runtime.native_config as Record<string, string | undefined> | undefined;
+  if (native) {
+    if (entry.node_id === 'local')
+      for (const [field, directory] of Object.entries(localStoreDefaults(entry))) native[field] ??= directory;
+    for (const field of storeDirectories)
+      if (native[field]) native[field] = directoryIdentity(native[field]);
+  }
+  if (entry.runtime.dsh) entry.runtime.dsh.home = directoryIdentity(entry.runtime.dsh.home);
+}
+
+function runtimeChanged(
+  fields: string[],
+  before: ReturnType<typeof binding>,
+  after: ReturnType<typeof binding>,
+): RuntimeCompatibilityResult {
+  const changed = result(false, 'RUNTIME_CHANGED', fields);
+  const store = fields.filter((field) => storeField.test(field));
+  if (!store.length || before.provider !== after.provider || before.node_id !== after.node_id) return changed;
+  const read = (entry: unknown, field: string) =>
+    field.split('.').reduce<unknown>((value, key) => (object(value) ? value[key] : undefined), entry);
+  const known = store.some((field) => read(before, field) !== undefined && read(after, field) !== undefined);
+  return { ...changed, session_store: known ? 'different' : 'unverified' };
+}
+
 /** The current saved pin is checked against disk before launch. A previous pin
  * identifies a config revision, not a different native thread store. Only
  * normalize freshly verified comparison copies, never persisted snapshots.
@@ -305,13 +383,16 @@ export function alignSavedCodexPin(
   const newConfig = after.native_config;
   if (
     previous.provider !== 'codex' || current.provider !== 'codex' ||
-    previous.profile_id !== current.profile_id ||
-    !(current.profile_revision > previous.profile_revision) ||
     newConfig?.kind !== 'codex' || !newConfig.config_sha256
   ) return false;
 
   const local = previous.node_id === 'local' && current.node_id === 'local';
   const direct = !previous.executable_args.length && !current.executable_args.length;
+  // Revisions only order saves of one profile. Another profile proves nothing
+  // about an older digest, so its own digest must already be the same.
+  if (previous.profile_id !== current.profile_id)
+    return local && direct && oldConfig?.kind === 'codex' && oldConfig.config_sha256 === newConfig.config_sha256;
+  if (!(current.profile_revision > previous.profile_revision)) return false;
   if (oldConfig === undefined && local && direct && !newConfig.profile) {
     // The legacy local launcher strips ambient CODEX_HOME. Only materialize
     // that exact default, never a different account or a named overlay.
@@ -347,8 +428,10 @@ export function compareRuntimeCompatibility(
     // exist. This only compares history, it never changes execution selection.
     if (directLocalCodex && savedCodexInstallationChange(before.executable, after.executable))
       before.executable = after.executable;
+    if (options.allowProfileChange) before.profile_id = after.profile_id;
     // Only align comparison copies after validating each historical v1 binding.
     for (const entry of [before, after]) {
+      alignSessionStore(entry);
       if (entry.provider === 'antigravity' && entry.runtime.native_config?.kind === 'antigravity')
         entry.runtime.native_config.app_data_dir ??= defaultAntigravityAppDataDir;
     }
@@ -369,9 +452,8 @@ export function compareRuntimeCompatibility(
       }))
       before.node_runtime_hash = after.node_runtime_hash;
     const normalize = <T>(value: T): T => {
-      let next = options.allowInferenceChange ? withoutInference(value) : value;
-      if (options.allowWebSearchChange) next = withoutWebSearch(next);
-      return next;
+      const base = withoutPerTurnPreferences(value);
+      return options.allowInferenceChange ? withoutInference(base) : base;
     };
     const beforeBinding = normalize(before),
       afterBinding = normalize(after);
@@ -387,11 +469,7 @@ export function compareRuntimeCompatibility(
     const priorEvidence = supplied?.previous ?? previousContract?.dsh;
     const nextEvidence = supplied?.current ?? currentContract?.dsh;
     if (!dsh)
-      return result(
-        difference.length === 0,
-        difference.length ? 'RUNTIME_CHANGED' : 'COMPATIBLE',
-        difference,
-      );
+      return difference.length ? runtimeChanged(difference, before, after) : result(true, 'COMPATIBLE');
     // Pin and unused-key differences are only candidates for semantic migration.
     // A deliberate route migration can change endpoint/protocol/credential selection,
     // but it cannot silently replace the harness, account home, controlled store, or
@@ -400,7 +478,7 @@ export function compareRuntimeCompatibility(
       return result(false, 'RUNTIME_CHANGED', ['runtime.environment_keys']);
     const routeSelection = providerChange ? withoutDshRouteSelection : <T>(value: T) => value;
     const structural = changes(normalize(routeSelection(dshStructural(before))), normalize(routeSelection(dshStructural(after))));
-    if (structural.length) return result(false, 'RUNTIME_CHANGED', structural);
+    if (structural.length) return runtimeChanged(structural, before, after);
     if (!priorEvidence || !nextEvidence)
       return difference.length === 0 && selectedRoute(previous) === selectedRoute(current)
         ? result(true, 'COMPATIBLE')

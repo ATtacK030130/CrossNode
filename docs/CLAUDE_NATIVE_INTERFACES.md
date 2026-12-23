@@ -230,6 +230,13 @@ Crossnode 的 Owner 控制接口通过原常驻 Claude 的 `mcp_status` 查询�
 - 类型依据：锁定 SDK **0.3.312** `sdk-tools.d.ts` 的 `TodoWriteInput {todos: {content, status: pending|in_progress|completed, activeForm}[]}`。前端 `lib-plan.ts` 只读主线程的 `tool_use`（忽略带 `parent_tool_use_id` 的子 Agent 清单），并与 Codex `turn/plan/updated` 合并为同一张计划卡片；`TodoWrite` 不再计入操作步骤。
 - 尚未验证：真实模型回合的 `TodoWrite` 调用，以及原生模式下 CLI 是否会为其发出 `can_use_tool`。目前只有单元测试和 init 帧证据。
 
+### 原生自动记忆默认关闭（2026-12-21）
+
+- Crossnode 启动 Claude 时默认设置 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`（`claude-runtime.ts`，启动环境已显式设置时保留原值），长期记忆统一写入 Crossnode 的 `memory_*` 工具。不修改用户的 `~/.claude/settings.json`；用户在终端里自行启动的 Claude 不受影响。
+- 原生能力不适用的条件：自动记忆目录按工作目录划分（`~/.claude/projects/<cwd>/memory/`），而远端会话的工作目录是每个会话独立的临时目录，写入后没有其他会话会读到；其他 Provider 也读不到。
+- 实测（Linux/dev，CLI **2.1.354**，`-p "/context" --output-format stream-json`，无模型调用）：默认时 init 帧含 `memory_paths.auto` 并创建该目录，系统提示约 3.5k token；设置后 init 帧没有 `memory_paths`，不创建目录，系统提示约 2.6k token。
+- 类型依据：锁定 SDK **0.3.312** `sdk.d.ts` 的 `autoMemoryEnabled`；环境变量见 [env-vars](https://code.claude.com/docs/en/env-vars)。Windows 本机 CLI 未单独实测。
+
 ## 7. 配置身份和多用户执行
 
 至少区分 SSH 登录用户、CLI 执行用户、HOME、CLAUDE_CONFIG_DIR、项目目录、原生会话 ID 和 CLI 版本。root 登录、dev 执行时，应按 dev 的实际环境解析配置和历史，不能因此在 root 的 HOME 另建上下文。

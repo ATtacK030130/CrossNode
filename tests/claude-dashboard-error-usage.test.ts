@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { createClaudeRuntime } from '../packages/agent-host/src/claude-runtime.ts';
 import {
   ClaudeDashboardCollector,
   claudeInputTokens,
@@ -307,3 +311,126 @@ test('Claude shared telemetry helpers distinguish errors from zero and reject ma
     assert.equal(claudeInputTokens(usage), undefined);
   }
 });
+
+test(
+  'Claude runtime forwards subagent assistant usage to dashboard without leaking child frames or mutating parent context',
+  { timeout: 12000 },
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-claude-subagent-usage-'));
+    const script = path.join(directory, 'fake-claude.mjs');
+    const mcpConfig = path.join(directory, 'mcp.json');
+    await fs.writeFile(mcpConfig, JSON.stringify({ mcpServers: {} }));
+    await fs.writeFile(
+      script,
+      `import { createInterface } from 'node:readline';
+const send = (value) => console.log(JSON.stringify(value));
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'control_request') {
+    send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
+    return;
+  }
+  if (msg.type !== 'user') return;
+  send({ type: 'system', subtype: 'init', session_id: 'root-session', model: 'claude-opus-5-5' });
+  send({ ...msg, session_id: 'root-session' });
+  send({
+    type: 'assistant',
+    session_id: 'root-session',
+    parent_tool_use_id: null,
+    message: {
+      id: 'parent-msg',
+      model: 'claude-opus-5-5',
+      usage: { input_tokens: 2, cache_creation_input_tokens: 3182, cache_read_input_tokens: 823977, output_tokens: 8 },
+      content: [{ type: 'tool_use', id: 'tool-child', name: 'Agent', input: { description: 'Review', prompt: 'Review code' } }],
+    },
+  });
+  send({
+    type: 'system',
+    subtype: 'task_started',
+    session_id: 'root-session',
+    task_id: 'task-child',
+    task_type: 'local_agent',
+    tool_use_id: 'tool-child',
+    description: 'Review',
+  });
+  send({
+    type: 'assistant',
+    session_id: 'root-session',
+    parent_tool_use_id: 'tool-child',
+    message: {
+      id: 'child-msg-parent-ref',
+      model: 'claude-haiku-4-5',
+      usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 50, output_tokens: 25 },
+      content: [{ type: 'text', text: 'Child reply 1' }],
+    },
+  });
+  send({
+    type: 'assistant',
+    session_id: 'root-session',
+    agent_id: 'task-child',
+    message: {
+      id: 'child-msg-agent-ref',
+      model: 'claude-sonnet-4-6',
+      usage: { input_tokens: 200, cache_creation_input_tokens: 10, cache_read_input_tokens: 0, output_tokens: 40 },
+      content: [{ type: 'text', text: 'Child reply 2' }],
+    },
+  });
+  send({
+    type: 'system',
+    subtype: 'task_notification',
+    session_id: 'root-session',
+    task_id: 'task-child',
+    status: 'completed',
+    summary: 'Done',
+  });
+  send({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    session_id: 'root-session',
+    uuid: 'root-result',
+    result: 'Completed',
+  });
+});
+`,
+    );
+    const updates: DashboardUpdate[] = [];
+    const emitted: Array<Record<string, any>> = [];
+    const runtime = await createClaudeRuntime({
+      executable: process.execPath,
+      executableArgs: [script],
+      cwd: directory,
+      mcpConfig,
+      model: 'claude-opus-5-5',
+      dashboard: (update) => updates.push(dashboardUpdateSchema.parse(update)),
+    });
+    t.after(async () => {
+      await runtime.close();
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+    const outcome = await runtime.prompt({
+      prompt: 'Run subagent',
+      signal: AbortSignal.timeout(8000),
+      emit: (event) => emitted.push(event),
+    });
+    assert.equal(outcome.status, 'completed');
+    assert.equal(
+      emitted.some((e) => e.type === 'assistant' && (e.parent_tool_use_id || e.agent_id)),
+      false,
+      'child assistant frames remain isolated from the main transcript stream',
+    );
+    const usageEntries = updates.flatMap((u) => u.usage?.entries ?? []);
+    const byKey = new Map(usageEntries.map((entry) => [entry.entry_key, entry]));
+    assert.equal(byKey.get('claude:parent-msg')?.total_tokens, 827169);
+    assert.equal(byKey.get('claude:child-msg-parent-ref')?.model, 'claude-haiku-4-5');
+    assert.equal(byKey.get('claude:child-msg-parent-ref')?.total_tokens, 195);
+    assert.equal(byKey.get('claude:child-msg-agent-ref')?.model, 'claude-sonnet-4-6');
+    assert.equal(byKey.get('claude:child-msg-agent-ref')?.total_tokens, 250);
+    assert.ok(updates.every((u) => !u.model || u.model === 'claude-opus-5-5'));
+    assert.equal(
+      updates.filter((u) => u.context).at(-1)?.context?.used_tokens,
+      827161,
+      'parent context window reading is unaffected by child assistant frames',
+    );
+  },
+);

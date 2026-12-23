@@ -210,3 +210,17 @@ test('detail query uses the partial expression index on session_events and suppo
     assert.deepEqual(afterPage.events.map(e => e.sequence), [4, 5]);
   } finally { f.db.close(); }
 });
+
+test('detail pages leave status snapshots out in both directions', () => {
+  const f = fixture();
+  try {
+    f.service.update('turn-a', { provider: 'claude', native_id: 'child', status: 'running' });
+    const rec = f.service.list({ project_id: 'p-a' })[0]!;
+    for (let i = 1; i <= 8; i++) f.db.prepare('INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,?,?,?)')
+      .run('turn-a', 'native', JSON.stringify({ native: { method: i % 2 ? 'crossnode/subagent' : 'crossnode/subagentEvent', params: { native_id: 'child', event: { n: i } } } }), new Date().toISOString());
+    const latest = f.service.get({ project_id: 'p-a', subagent_id: rec.id, limit: 3 });
+    assert.deepEqual(latest.events.map(e => e.sequence), [4, 6, 8]);
+    assert.deepEqual(f.service.get({ project_id: 'p-a', subagent_id: rec.id, before: latest.next_before!, limit: 3 }).events.map(e => e.sequence), [2]);
+    assert.deepEqual(f.service.get({ project_id: 'p-a', subagent_id: rec.id, after: 3, limit: 10 }).events.map(e => e.sequence), [4, 6, 8]);
+  } finally { f.db.close(); }
+});

@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { hash } from '../../p0-host/src/hash.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
+import type { MaterializedFork } from './conversation-forks.ts';
+import { nativeIdentityConflict } from './session-recovery.ts';
 
 type Provider = 'codex' | 'claude' | 'dsh' | 'antigravity' | 'minimax' | 'zcode' | 'grok' | 'pi';
 type Rec = Record<string, any>;
@@ -114,6 +116,60 @@ export function sessionForkAnchor(
   // Older Claude adapters omitted echoed UUIDs. The node-local SDK helper must
   // prove a unique full-prompt hash before making a fork, otherwise it rejects.
   return { ...source, expected_prompt_sha256: expectedHash };
+}
+
+/** The CLI answered that this cut cannot be made; the same request would only be refused again. */
+const refusedForks = new Set([
+  'NATIVE_FORK_UNAVAILABLE', 'NATIVE_FORK_UNSUPPORTED', 'NATIVE_FORK_REJECTED', 'CONVERSATION_FORK_UNAVAILABLE',
+]);
+
+/**
+ * A branch message can be interrupted before its own native ID is observed. Its accepted
+ * launch still names the source and cut, or the child session already created for it, so the
+ * next owner message can repeat exactly that. `native_session_id` identifies the evidence
+ * (the source, or the materialized child); a fork source itself must never be resumed.
+ */
+export function interruptedFork(db: DatabaseSync, sessionId: string): {
+  native_session_id: string;
+  fork_from?: { session_id: string; boundary?: 'after' };
+  materialized_fork?: MaterializedFork;
+} | null {
+  try {
+    const row = db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(sessionId);
+    if (!row || row.native_session_id || !['unknown', 'failed', 'cancelled'].includes(String(row.status))) return null;
+    const request = JSON.parse(String(row.request_json));
+    if (!request.fork_from === !request.materialized_fork || request.resume_from) return null;
+    const result = JSON.parse(String(row.result_json ?? '{}'));
+    if (nativeIdentityConflict(result) ||
+        [result?.error?.code, result?.error?.underlying_code].some((code) => refusedForks.has(code))) return null;
+    const turn = db.prepare('SELECT conversation_id,context_reset,context_json FROM conversation_turns WHERE id=?').get(sessionId);
+    if (!turn || turn.context_reset) return null;
+    const context = turn.context_json ? JSON.parse(String(turn.context_json)) : request;
+    const fork = request.fork_from, child = request.materialized_fork;
+    if (context.resume_from || context.new_context ||
+        context.fork_from?.session_id !== fork?.session_id || context.fork_from?.boundary !== fork?.boundary ||
+        context.materialized_fork?.source_session_id !== child?.source_session_id ||
+        context.materialized_fork?.native_session_id !== child?.native_session_id ||
+        context.materialized_fork?.runtime_directory !== child?.runtime_directory) return null;
+    const sourceId = String(fork?.session_id ?? child.source_session_id);
+    const source = db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(sourceId);
+    if (!source?.native_session_id || !['succeeded', 'failed', 'cancelled'].includes(String(source.status)) ||
+        source.project_id !== row.project_id || source.node_id !== row.node_id || source.provider !== row.provider ||
+        child?.native_session_id === source.native_session_id ||
+        !conversationForkSourceAllowed(db, sessionId, sourceId)) return null;
+    const branch = db.prepare(`SELECT b.path_json FROM conversation_branch_heads h
+      JOIN conversation_branches b ON b.id=h.branch_id AND b.conversation_id=h.conversation_id
+      WHERE h.conversation_id=?`).get(turn.conversation_id as string);
+    const path: string[] = branch ? JSON.parse(String(branch.path_json)) : [];
+    const start = path.indexOf(sourceId);
+    if (start >= 0 && path.slice(start + 1, path.indexOf(sessionId) + 1).some((id) =>
+      db.prepare('SELECT context_reset FROM conversation_turns WHERE id=?').get(id)?.context_reset)) return null;
+    return child
+      ? { native_session_id: child.native_session_id, materialized_fork: child }
+      : { native_session_id: String(source.native_session_id), fork_from: fork };
+  } catch {
+    return null;
+  }
 }
 
 /** Cross-chat forks may only reuse turns that the child actually inherited. */

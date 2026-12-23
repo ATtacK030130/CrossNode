@@ -103,8 +103,57 @@ test('only confirmed empty configuration rejections suppress the misleading inte
     'Agent 配置已更新，本轮未能续接原上下文。');
 });
 
+test('a session the CLI could not find can be retried or replaced, and clears once a later turn works', () => {
+  for (const latestErrorCode of ['NATIVE_SESSION_NOT_FOUND', 'SESSION_UNAVAILABLE']) {
+    const state = contextContinuationState({ status: 'failed', unavailable: false, latestErrorCode });
+    assert.equal(state.needsNewContext, false);
+    assert.equal(state.recoveryFallback, true);
+  }
+  for (const latestErrorCode of [undefined, 'NETWORK_ERROR'])
+    assert.equal(contextContinuationState({ status: 'failed', unavailable: false, latestErrorCode }).recoveryFallback, undefined);
+});
+
+test('an interruption with something unconfirmed still keeps the original context as the default', () => {
+  for (const reason of ['interruption_unclassified', 'uncertain_input'])
+    assert.deepEqual(contextContinuationState({ status: 'unknown', unavailable: false,
+      contextRecovery: { available: true, reason } }), { needsNewContext: false, retryableConfiguration: false });
+  for (const reason of ['native_identity_conflict', 'native_context_unavailable'])
+    assert.equal(contextContinuationState({ status: 'unknown', unavailable: false,
+      contextRecovery: { available: false, reason } }).needsNewContext, true);
+});
+
 test('a later successful report clears the interruption without demanding a new context', () => {
   const state = contextContinuationState({ status: 'unknown', unavailable: false,
     contextRecovery: { available: false, reason: 'later_turn_succeeded' } });
   assert.equal(state.needsNewContext, false);
+});
+
+test('recovery rejection codes expose optional new-context fallback without disabling same-context retry', () => {
+  for (const code of ['SESSION_RECOVERY_PENDING', 'SESSION_RECOVERY_REQUIRES_REVIEW']) {
+    const byActionError = contextContinuationState({
+      status: 'unknown',
+      unavailable: false,
+      errorCode: code,
+      contextRecovery: { available: true },
+    });
+    assert.equal(byActionError.needsNewContext, false);
+    assert.equal(byActionError.recoveryFallback, true);
+
+    const byRememberedBlock = contextContinuationState({
+      status: 'unknown',
+      unavailable: false,
+      recoveryBlockedCode: code,
+      contextRecovery: { available: true },
+    });
+    assert.equal(byRememberedBlock.needsNewContext, false);
+    assert.equal(byRememberedBlock.recoveryFallback, true);
+  }
+  const hardUnavailable = contextContinuationState({
+    status: 'failed',
+    unavailable: true,
+    unavailableErrorCode: 'CONVERSATION_CONTEXT_UNAVAILABLE',
+    errorCode: 'SESSION_RECOVERY_PENDING',
+  });
+  assert.equal(hardUnavailable.needsNewContext, true);
+  assert.equal(hardUnavailable.recoveryFallback, undefined);
 });

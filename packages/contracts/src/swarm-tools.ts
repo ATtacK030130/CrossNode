@@ -152,6 +152,10 @@ export const swarmToolSchemas = {
       brief: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BRIEF_CHARS),
       permission: swarmPermissionSchema,
       workspace: swarmWorkspaceModeSchema.default('inherit'),
+      /** Only for workspace="worktree": start from the current content (when omitted), or from the last
+       * commit. No schema default: the bridge would add it to every call, and a Host that is still
+       * running an earlier build rejects unknown fields. */
+      worktree_base: z.enum(['current', 'head']).optional(),
       target_checkout_id: id.optional(),
       authorized_slot_id: id.optional(),
       model: modelIdentifierSchema.optional(),

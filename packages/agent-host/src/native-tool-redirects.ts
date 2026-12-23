@@ -34,7 +34,7 @@ const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
   [['notebookread', 'read_notebook'], { mcpTools: ['files_read'], guidance: 'Read notebooks as JSON text with `files_read`; edit cells with `changes_apply` replacements.' }],
   [['view_file_outline', 'view_code_item', 'document_symbols', 'workspace_symbols'], { mcpTools: ['files_search', 'files_read'], guidance: 'Locate symbols with `files_search` (`regex:true`, `glob`) and inspect them with `files_read` line ranges.' }],
   [['stat', 'file_info', 'get_file_info'], { mcpTools: ['files_stat'], guidance: 'Check file existence, size and sha256 with `files_stat` (cheaper than a full read when you only need the hash for `changes_apply`).' }],
-  [['view_image', 'read_image', 'image_view', 'screenshot_view'], { mcpTools: ['images_read'], guidance: 'Inspect execution-node PNG/JPEG/WebP files with `images_read` (use `crop` or `detail:"original"` for fine detail).' }],
+  [['view_image', 'read_image', 'image_view', 'screenshot_view'], { mcpTools: ['images_read'], guidance: 'Inspect execution-node PNG/JPEG/WebP/GIF files with `images_read` (use `crop` or `detail:"original"` for fine detail).' }],
   [['read_pdf', 'read_document', 'read_docx', 'pdf'], { mcpTools: ['documents_read'], guidance: 'Read PDF/DOCX files with `documents_read` (`mode:"text"` with `pages`/`query`, `mode:"pages"` for layout or scans).' }],
   [['view_video', 'read_video', 'video_frames'], { mcpTools: ['video_frames'], guidance: 'Sample timestamped frames from execution-node videos with `video_frames`.' }],
 

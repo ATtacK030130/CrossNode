@@ -12,7 +12,7 @@ export const executionPermissionPolicy =
 
 /** Image bytes travel through native image blocks, never through model-authored shell text. */
 export const mediaInspectionPolicy =
-  'Use images_read for execution-node PNG/JPEG/WebP files and video_frames for timestamped video frames; both return native image blocks even when the Agent is remote. Use crop, detail:original, or max_width for fine detail or size limits.';
+  'Use images_read for execution-node PNG/JPEG/WebP/GIF files and video_frames for timestamped video frames; both return native image blocks even when the Agent is remote. Use crop, detail:original, or max_width for fine detail or size limits.';
 
 export const documentInspectionPolicy =
   'Use documents_read for PDF and DOCX files on the execution node via path or attached artifact_id. Original documents stay on the execution node, not the remote Agent filesystem. Use mode:info for metadata, mode:text with pages/query (continue via next_offset + expected_hash), and mode:pages for PDF figures, layout, or scans.';

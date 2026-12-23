@@ -419,6 +419,12 @@
                     "$ref": "#/components/schemas/conversations.interjection.send_now"
                   },
                   {
+                    "$ref": "#/components/schemas/conversations.interjection.flush"
+                  },
+                  {
+                    "$ref": "#/components/schemas/conversations.interjection.take_back"
+                  },
+                  {
                     "$ref": "#/components/schemas/conversations.goal.get"
                   },
                   {
@@ -5437,6 +5443,90 @@
               "conversation_id",
               "id",
               "interrupt_if_unsteerable"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.interjection.flush": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.interjection.flush"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "interrupt": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "if_unsteerable"
+                ]
+              },
+              "session_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "interrupt"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.interjection.take_back": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.interjection.take_back"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "conversation_id"
             ],
             "additionalProperties": false
           }
@@ -20140,6 +20230,18 @@
               "reinstall": {
                 "default": false,
                 "type": "boolean"
+              },
+              "target_channel": {
+                "type": "string",
+                "enum": [
+                  "stable",
+                  "latest",
+                  "next"
+                ]
+              },
+              "target_version": {
+                "type": "string",
+                "pattern": "^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}(?:-[A-Za-z0-9.-]{1,60})?$"
               }
             },
             "required": [
@@ -21922,6 +22024,17 @@
                   {
                     "type": "string",
                     "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "bootstrap_command": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 4000
                   },
                   {
                     "type": "null"
@@ -27324,6 +27437,7 @@
                       "memory_list",
                       "memory_read",
                       "memory_upsert",
+                      "memory_archive",
                       "memory_revert"
                     ]
                   },
@@ -28771,6 +28885,11 @@
                 "type": "string",
                 "maxLength": 400
               },
+              "expected_rev": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
               "source_kind": {
                 "type": "string",
                 "enum": [
@@ -28831,6 +28950,11 @@
               "entry_id": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "expected_rev": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "reason": {
                 "type": "string",
@@ -28937,6 +29061,11 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
               },
               "target_rev": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "expected_rev": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
@@ -29214,6 +29343,8 @@
     "conversations.interjection.pause",
     "conversations.interjection.edit",
     "conversations.interjection.send_now",
+    "conversations.interjection.flush",
+    "conversations.interjection.take_back",
     "conversations.goal.get",
     "conversations.goal.set",
     "conversations.goal.update",

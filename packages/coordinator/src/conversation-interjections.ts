@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { Conversation, ConversationTurn } from './conversations.ts';
 import type { SwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
@@ -30,6 +31,30 @@ const MAX_NATIVE_INTERJECTION_INLINE_BYTES = 20 * 1024 * 1024;
 const MAX_NATIVE_INTERJECTION_TEXT_CHARS = 100000;
 // The control envelope adds two ASCII IDs (<=200 each), a 48-byte lease and two numbers.
 const CONTROL_HEADER_RESERVE = 1024;
+/** Same limits as `conversations.send`, which carries a merged batch. */
+const MAX_TURN_TEXT_CHARS = 100000;
+const MAX_TURN_ATTACHMENTS = 1500;
+
+const DIRECTORY_REFS = /(?:^|\n+)<crossnode_directory_refs>\n([^\n]*)\n(\[[^\n]*\])\n<\/crossnode_directory_refs>\s*$/;
+/** Joins queued messages into one turn. Folder references are only recognised at the very end, so they are gathered there. */
+export function mergeInputTexts(texts: readonly string[]): string {
+  if (texts.length < 2) return texts[0] ?? '';
+  const bodies: string[] = [], paths = new Set<string>();
+  let note = '';
+  for (const text of texts) {
+    const match = DIRECTORY_REFS.exec(text);
+    let refs: unknown;
+    try { refs = match ? JSON.parse(match[2]!) : null; } catch { refs = null; }
+    if (match && Array.isArray(refs) && refs.every(ref => typeof ref === 'string')) {
+      note ||= match[1]!;
+      for (const ref of refs) paths.add(ref);
+      bodies.push(text.slice(0, match.index));
+    } else bodies.push(text);
+  }
+  if (paths.size) bodies.push('<crossnode_directory_refs>\n' + note + '\n' +
+    JSON.stringify([...paths]).replaceAll('<', '\\u003c') + '\n</crossnode_directory_refs>');
+  return bodies.map(body => body.trim()).filter(Boolean).join('\n\n');
+}
 
 /** Submission position is presentation evidence, not proof the model has read the input. */
 export interface InterjectionDisplayAnchor {
@@ -105,6 +130,8 @@ export class ConversationInterjections {
       db.exec('ALTER TABLE conversation_interjections ADD COLUMN display_anchor_json TEXT');
     if (!db.prepare('PRAGMA table_info(conversation_interjections)').all().some(row => row.name === 'priority'))
       db.exec('ALTER TABLE conversation_interjections ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
+    if (!db.prepare('PRAGMA table_info(conversation_interjections)').all().some(row => row.name === 'acknowledged_at'))
+      db.exec('ALTER TABLE conversation_interjections ADD COLUMN acknowledged_at TEXT');
     const now = new Date().toISOString();
     db.prepare("UPDATE conversation_interjections SET status='unknown',error_json=?,updated_at=? WHERE status='dispatching'")
       .run(JSON.stringify({code:'DELIVERY_UNCONFIRMED',message:'Delivery was interrupted. This input was not replayed.'}),now);
@@ -163,8 +190,14 @@ export class ConversationInterjections {
   }
   /** Solo and call-sidecar sends own the proposed ID even while preparing. */
   reserveTurn(id: string, session: string) {
-    this.db.prepare(`UPDATE conversation_interjections SET delivered_session_id=?
-      WHERE id=? AND status='dispatching' AND delivery='next_turn'`).run(session, id);
+    const reserve = this.db.prepare(`UPDATE conversation_interjections SET delivered_session_id=?
+      WHERE id=? AND status='dispatching' AND delivery='next_turn'`);
+    for (const item of [id, ...this.mergedInto(id)]) reserve.run(session, item);
+  }
+  /** Inputs whose text travels inside another input's turn. */
+  private mergedInto(id: string): string[] {
+    return this.db.prepare("SELECT id FROM conversation_interjections WHERE json_extract(snapshot_json,'$.merged_into')=?")
+      .all(id).map(row => String(row.id));
   }
   /** The board can accept input while the previous coordinator is still settling. */
   canResumeSwarm(conversationId: string, id: string, previousSession?: string): boolean {
@@ -177,7 +210,7 @@ export class ConversationInterjections {
       (row.target_session_id === previousSession && snapshot.resume_authorized === true);
   }
   bindSwarmTurn(conversationId: string, ids: readonly string[], session: string) {
-    for (const id of ids) {
+    for (const id of ids.flatMap(item => [item, ...this.mergedInto(item)])) {
       const row = this.row(id);
       if (row.conversation_id === conversationId && row.delivery === 'next_turn' &&
           !row.delivered_session_id && (row.status === 'accepted' || row.status === 'dispatching')) {
@@ -189,10 +222,23 @@ export class ConversationInterjections {
     return !!this.db.prepare("SELECT 1 FROM conversation_interjections WHERE conversation_id=? AND id<>? AND status IN ('queued','dispatching') LIMIT 1")
       .get(conversationId,except??'');
   }
-  hasUncertain(conversationId:string, pathIds:string[]) {
+  /** Something ahead in line still waits for a later turn, so an automatic message must not overtake it. */
+  private hasWaiting(conversationId: string, activeSession: string | null) {
+    return !!this.db.prepare(`SELECT 1 FROM conversation_interjections WHERE conversation_id=? AND (status='queued' OR
+      (status='dispatching' AND (delivery='next_turn' OR target_session_id IS NOT ?))) LIMIT 1`).get(conversationId, activeSession);
+  }
+  private uncertain(conversationId:string, pathIds:string[]) {
     const paths = new Set(pathIds);
-    return this.db.prepare("SELECT target_session_id,delivered_session_id FROM conversation_interjections WHERE conversation_id=? AND status='unknown'")
-      .all(conversationId).some(row=>paths.has(String(row.target_session_id))||paths.has(String(row.delivered_session_id)));
+    return this.db.prepare("SELECT id,target_session_id,delivered_session_id FROM conversation_interjections WHERE conversation_id=? AND status='unknown' AND acknowledged_at IS NULL")
+      .all(conversationId).filter(row=>paths.has(String(row.target_session_id))||paths.has(String(row.delivered_session_id)));
+  }
+  hasUncertain(conversationId:string, pathIds:string[]) {
+    return this.uncertain(conversationId, pathIds).length>0;
+  }
+  /** The owner went on with a new message. The input stays unconfirmed and is never resent; it only stops blocking. */
+  acknowledgeUncertain(conversationId:string, pathIds:string[], now:string) {
+    for(const row of this.uncertain(conversationId, pathIds))
+      this.db.prepare('UPDATE conversation_interjections SET acknowledged_at=? WHERE id=?').run(now,row.id!);
   }
   private nextPriority(conversationId: string) {
     const row = this.db.prepare('SELECT COALESCE(MAX(priority), 0) AS max_priority FROM conversation_interjections WHERE conversation_id=?').get(conversationId);
@@ -278,7 +324,7 @@ export class ConversationInterjections {
         ...(isSteer || interruptOnUnsteerable ? { resume_authorized: true } : {})};
       const running=c.active_session_id?this.db.prepare('SELECT agent_profile_json,inference_options_json,status FROM agent_sessions WHERE id=?').get(c.active_session_id):undefined;
       const native=(args.mode==='auto'||isSteer) &&
-        (isSteer || !this.hasOutstanding(c.id)) &&
+        (isSteer || !this.hasWaiting(c.id, c.active_session_id)) &&
         this.planSteering(c, running, args.text, attachments, snapshot);
       const priority = isSteer || interruptOnUnsteerable ? this.nextPriority(c.id) : 0;
       const now=new Date().toISOString();
@@ -302,7 +348,9 @@ export class ConversationInterjections {
     } catch(error) { markRequestRejected(error);throw error; }
   }
   private async deliver(id: string, sessionId: string,
-    plan: Exclude<ReturnType<ConversationInterjections['planSteering']>, false>, interruptOnRetryable = false) {
+    plan: Exclude<ReturnType<ConversationInterjections['planSteering']>, false>, interruptOnRetryable = false,
+    /** Later inputs of the same flush. If this one has to wait, they wait with it. */
+    rest: readonly string[] = []) {
     const row=this.row(id);
     try {
       const requeueRetryable = () => {
@@ -316,11 +364,11 @@ export class ConversationInterjections {
           const nextPriority = this.nextPriority(c.id);
           this.db.prepare('UPDATE conversation_interjections SET snapshot_json=?, priority=? WHERE id=?')
             .run(JSON.stringify(nextSnapshot), nextPriority, id);
-          this.set(id, 'queued', null, { delivery: 'next_turn' });
+          for (const item of [id, ...rest]) this.set(item, 'queued', null, { delivery: 'next_turn' });
           this.ports.interrupt?.(c.id, sessionId);
           this.schedule(c.id);
         } else {
-          this.set(id, shouldPause ? 'paused' : 'queued',
+          for (const item of [id, ...rest]) this.set(item, shouldPause ? 'paused' : 'queued',
             unavailable ? { code: unavailable, message: 'Queued input is paused. Restore the conversation before resuming it explicitly.' } : null, { delivery: 'next_turn' });
           this.schedule(c.id);
         }
@@ -378,6 +426,13 @@ export class ConversationInterjections {
       } else this.set(id,'rejected',{code:result.reason??'INPUT_REJECTED',message:'The Agent rejected this input before delivery.'});
     } catch { this.set(id,'unknown',{code:'DELIVERY_UNCONFIRMED',message:'Delivery ended without a confirmed receipt. This input was not replayed.'}); }
   }
+  private async deliverInOrder(ids: readonly string[], sessionId: string,
+    plans: ReadonlyArray<Exclude<ReturnType<ConversationInterjections['planSteering']>, false>>) {
+    for (const [index, id] of ids.entries()) {
+      await this.deliver(id, sessionId, plans[index]!, true, ids.slice(index + 1));
+      if (['queued', 'paused'].includes(String(this.row(id).status))) return;
+    }
+  }
   schedule(id:string) {
     if(this.closing||this.drains.has(id))return;
     const work=Promise.resolve().then(()=>this.drain(id)).finally(()=>this.drains.delete(id));
@@ -388,6 +443,26 @@ export class ConversationInterjections {
     for(const row of this.db.prepare("SELECT DISTINCT conversation_id FROM conversation_interjections WHERE status='queued'").all())
       this.schedule(String(row.conversation_id));
     await Promise.allSettled([...this.drains.values()]);
+  }
+  /** The queued inputs one turn takes: normally a single message, or as much of a flushed batch as one message can hold. */
+  private turnBatch(c: Conversation, first: Row, batch: unknown) {
+    let rows = [first], text = String(first.text);
+    let attachments = JSON.parse(String(first.attachments_json)) as ConversationTurn['attachments'];
+    // A slash command only works as its own message.
+    if (typeof batch !== 'string' || text.startsWith('/') || !c.agent_profile) return { rows, text, attachments };
+    const limits = imageLimitsForProvider(c.agent_profile.provider);
+    for (const next of this.db.prepare(`SELECT * FROM conversation_interjections WHERE conversation_id=? AND status='queued' AND id<>?
+      AND json_extract(snapshot_json,'$.batch')=? ORDER BY priority DESC, sequence ASC`).all(c.id, first.id!, batch)) {
+      if (String(next.text).startsWith('/')) break;
+      const nextRows = [...rows, next];
+      const nextText = mergeInputTexts(nextRows.map(row => String(row.text)));
+      const known = new Set(attachments.map(file => file.artifact_id));
+      const nextAttachments = [...attachments, ...(JSON.parse(String(next.attachments_json)) as typeof attachments).filter(file => !known.has(file.artifact_id))];
+      if (nextText.length > MAX_TURN_TEXT_CHARS || nextAttachments.length > MAX_TURN_ATTACHMENTS) break;
+      try { validateSessionAttachments(nextAttachments, limits); } catch { break; }
+      rows = nextRows; text = nextText; attachments = nextAttachments;
+    }
+    return { rows, text, attachments };
   }
   private async drain(conversationId:string) {
     const row=this.db.prepare("SELECT * FROM conversation_interjections WHERE conversation_id=? AND status='queued' ORDER BY priority DESC, sequence ASC LIMIT 1").get(conversationId);
@@ -404,10 +479,16 @@ export class ConversationInterjections {
     if((c.branch_id??null)!==row.branch_id||c.agent_profile_id!==snapshot.profile_id||!this.sameProfileRevision(c,snapshot.profile_revision)||
       canonical(c.settings)!==canonical(snapshot.settings)) {this.pause(c.id,'SETTINGS_CHANGED');return;}
     const sessionId='input-turn-'+hash(String(row.id)).slice(7,39);
-    this.set(String(row.id),'dispatching',null,{delivery:'next_turn'});
+    const turn = this.turnBatch(c, row, snapshot.batch);
+    const settle = (...[status, error, extra]: [ConversationInterjection['status'], ConversationInterjection['error'], Parameters<ConversationInterjections['set']>[3]]) => {
+      for (const item of turn.rows) this.set(String(item.id), status, error, extra);
+    };
+    for (const item of turn.rows.slice(1))
+      this.db.prepare("UPDATE conversation_interjections SET snapshot_json=json_set(snapshot_json,'$.merged_into',?) WHERE id=?").run(row.id!, item.id!);
+    settle('dispatching',null,{delivery:'next_turn'});
     try {
       const result = await this.ports.send({conversation_id:c.id,id:sessionId,idempotency_key:sessionId,expected_revision:c.revision,
-        text:String(row.text),attachments:JSON.parse(String(row.attachments_json)).map((a:{artifact_id:string})=>({artifact_id:a.artifact_id})),
+        text:turn.text,attachments:turn.attachments.map(a=>({artifact_id:a.artifact_id})),
         runtime_options:snapshot.runtime_options,settings:snapshot.settings},String(row.id));
       // An attached Swarm turn binds its entire batch, including deferred inputs.
       // A proposed input-turn ID is not evidence of delivery to a running coordinator.
@@ -415,12 +496,12 @@ export class ConversationInterjections {
       const swarm = result && 'swarm_id' in result ? result : undefined;
       const session = !swarm || (swarm.status === 'dispatched' && swarm.turn_id === sessionId)
         ? sessionId : undefined;
-      this.set(String(row.id),'accepted',null,{delivery:'next_turn',session});
+      settle('accepted',null,{delivery:'next_turn',session});
     } catch(error) {
       if (this.row(String(row.id)).status === 'accepted') return;
       const recorded=this.db.prepare('SELECT status FROM conversation_turns WHERE id=?').get(sessionId);
       const safe=publicError(error);
-      this.set(String(row.id),recorded?'accepted':'paused',recorded?null:safe,{delivery:'next_turn',session:recorded ? sessionId : undefined});
+      settle(recorded?'accepted':'paused',recorded?null:safe,{delivery:'next_turn',session:recorded ? sessionId : undefined});
     }
   }
   cancel(input:unknown) {
@@ -522,6 +603,56 @@ export class ConversationInterjections {
       }
       this.schedule(c.id);
       return this.view(this.row(args.id));
+    } catch(error) {markRequestRejected(error);throw error;}
+  }
+  /**
+   * Sends every queued input now, in order. Handling them together keeps their order and interrupts
+   * the reply at most once; whatever cannot join the running turn starts the next one as one message.
+   * Paused inputs stay paused: only their own resume or send action releases them.
+   */
+  flush(input:unknown):{sent:number;interrupted:boolean} {
+    try {
+      const args=conversationProcedures['conversations.interjection.flush'].parse(input);
+      const c=this.current(args.conversation_id);
+      if(c.status==='unknown')fail('CONVERSATION_RESULT_UNKNOWN','Resolve the unknown context before sending input.');
+      const session=c.active_session_id;
+      const interruptible=!!session&&(args.session_id===undefined||args.session_id===session);
+      const rows=this.db.prepare("SELECT * FROM conversation_interjections WHERE conversation_id=? AND status='queued' AND branch_id IS ? ORDER BY priority DESC, sequence ASC")
+        .all(c.id,c.branch_id??null);
+      const snapshot={settings:c.settings,runtime_options:c.runtime_options,profile_id:c.agent_profile_id,
+        profile_revision:c.expected_profile_revision,stop_generation:this.stops.get(c.id)??0,resume_authorized:true,batch:randomUUID()};
+      const running=session?this.db.prepare('SELECT agent_profile_json,inference_options_json,status FROM agent_sessions WHERE id=?').get(session):undefined;
+      const plans=args.interrupt==='always'?[]:rows.map(row=>this.planSteering(c,running,String(row.text),JSON.parse(String(row.attachments_json)),snapshot)).filter(plan=>plan!==false);
+      const native=rows.length>0&&plans.length===rows.length;
+      const displayAnchor=native?this.ports.displayAnchor?.(session!):undefined;
+      const base=this.nextPriority(c.id),now=new Date().toISOString();
+      for(const [index,row] of rows.entries()) {
+        this.db.prepare(`UPDATE conversation_interjections SET status=?,delivery=?,error_json=NULL,target_session_id=COALESCE(?,target_session_id),
+          snapshot_json=?,priority=?,display_anchor_json=COALESCE(?,display_anchor_json),updated_at=? WHERE id=?`)
+          .run(native?'dispatching':'queued',native?null:'next_turn',session,JSON.stringify(snapshot),base+rows.length-1-index,
+            displayAnchor?JSON.stringify(displayAnchor):null,now,row.id!);
+        try {this.onChange?.({conversation_id:c.id,id:String(row.id),status:native?'dispatching':'queued'});} catch { /* Delivery state is durable even if its notification fails. */ }
+      }
+      if(native) {
+        const ids=rows.map(row=>String(row.id)),task=this.deliverInOrder(ids,session!,plans);
+        this.work.set(ids[0]!,task);void task.finally(()=>this.work.delete(ids[0]!)).catch(()=>{});
+        return {sent:rows.length,interrupted:false};
+      }
+      const interrupted=interruptible&&(args.interrupt==='always'||(rows.length>0&&(running?.status==='running'||c.status==='running')));
+      if(interrupted)this.ports.interrupt?.(c.id,session!);
+      if(rows.length)this.schedule(c.id);
+      return {sent:rows.length,interrupted};
+    } catch(error) {markRequestRejected(error);throw error;}
+  }
+  /** Hands every undelivered input back to the owner's composer. One open in its own editor stays where it is. */
+  takeBack(input:unknown):ConversationInterjection[] {
+    try {
+      const args=conversationProcedures['conversations.interjection.take_back'].parse(input);
+      const c=this.ports.get(args.conversation_id);
+      const rows=this.db.prepare(`SELECT * FROM conversation_interjections WHERE conversation_id=? AND branch_id IS ? AND (status='queued' OR
+        (status='paused' AND COALESCE(json_extract(error_json,'$.code'),'')<>'EDITING')) ORDER BY priority DESC, sequence ASC`).all(c.id,c.branch_id??null);
+      for(const row of rows)this.set(String(row.id),'cancelled',{code:'TAKEN_BACK',message:'Returned to the composer before delivery.'});
+      return rows.map(row=>this.view(this.row(String(row.id))));
     } catch(error) {markRequestRejected(error);throw error;}
   }
   pause(conversationId:string,code='INPUT_PAUSED') {

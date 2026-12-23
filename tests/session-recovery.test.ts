@@ -4,6 +4,7 @@ import {
   classifySessionInterruption,
   deriveNativeRecoveryEffects,
   evaluateSessionRecovery,
+  nativeIdentityConflict,
 } from '../packages/coordinator/src/session-recovery.ts';
 import type { SessionRecoveryEvidence } from '../packages/coordinator/src/session-recovery.ts';
 
@@ -56,9 +57,9 @@ test('closed known turns keep their ordinary lifecycle and do not acquire recove
     });
 });
 
-test('generic unknown, missing native context and unsupported providers cannot resume', () => {
+test('a missing or disputed native context and unsupported providers cannot resume', () => {
   for (const [change, reason] of [
-    [{ interruption: 'unclassified' }, 'interruption_unclassified'],
+    [{ native_identity_conflict: true }, 'native_identity_conflict'],
     [{ native_session_id: null }, 'native_context_unavailable'],
     [{ native_session_id: ' ' }, 'native_context_unavailable'],
     [{ runtime_directory: null }, 'native_context_unavailable'],
@@ -81,13 +82,48 @@ test('lost transport or a coordinator restart cannot substitute for confirmed wo
   });
 });
 
-test('pending approvals, unresolved user input and unconfirmed native tools still block', () => {
-  for (const [change, reason] of [
-    [{ pending_approval: true }, 'pending_approval'],
-    [{ uncertain_input: true }, 'uncertain_input'],
-    [{ native_effects: 'unconfirmed' }, 'native_effects_unconfirmed'],
-  ] as const)
-    assert.deepEqual(evaluateSessionRecovery(evidence(change)), { state: 'blocked', reason });
+test('a pending approval blocks until the owner decides it', () => {
+  assert.deepEqual(evaluateSessionRecovery(evidence({ pending_approval: true })), {
+    state: 'blocked',
+    reason: 'pending_approval',
+  });
+});
+
+test('an unproven cause, input or native effect is reported and does not hide the retained context', () => {
+  for (const [change, unconfirmed] of [
+    [{ interruption: 'unclassified' }, ['interruption_cause']],
+    [{ uncertain_input: true }, ['input_delivery']],
+    [{ native_effects: 'unconfirmed' }, ['native_effects']],
+    [
+      { interruption: 'unclassified', uncertain_input: true, native_effects: 'unconfirmed' },
+      ['interruption_cause', 'input_delivery', 'native_effects'],
+    ],
+  ] as const) {
+    const decision = evaluateSessionRecovery(evidence(change));
+    assert.equal(decision.state, 'resumable_interrupted');
+    if (decision.state !== 'resumable_interrupted') continue;
+    assert.deepEqual(decision.recovery.unconfirmed, unconfirmed);
+    assert.equal(decision.recovery.replay_previous_prompt, false);
+    assert.equal(decision.recovery.model_completion_confirmed, false);
+    // Reporting something as unproven never outweighs a process that may still write.
+    assert.equal(evaluateSessionRecovery(evidence({ ...change, worker: 'unconfirmed' })).state, 'blocked');
+  }
+});
+
+test('only an identity mismatch disputes which native session belongs to the conversation', () => {
+  for (const result of [
+    { stop_reason: 'native_session_mismatch' },
+    { error: { code: 'NATIVE_SESSION_MISMATCH' } },
+    { error: { code: 'SESSION_FAILED', underlying_code: 'NATIVE_SESSION_MISMATCH' } },
+  ])
+    assert.equal(nativeIdentityConflict(result), true);
+  for (const result of [
+    null,
+    {},
+    { error: { code: 'NATIVE_SESSION_UNCONFIRMED' } },
+    { error: { code: 'STATE_UNKNOWN', message: 'NATIVE_SESSION_MISMATCH' } },
+  ])
+    assert.equal(nativeIdentityConflict(result), false);
 });
 
 test('active commands remain blockers even after a stale reconciliation record', () => {
@@ -104,7 +140,7 @@ test('active commands remain blockers even after a stale reconciliation record',
     );
 });
 
-test('unconfirmed writes, commands and generic MCP tools require committed operation reconciliation', () => {
+test('writes, commands and MCP tools with an unknown outcome keep their own evidence without blocking', () => {
   for (const tool of [
     'changes_apply',
     'changes_restore',
@@ -115,16 +151,11 @@ test('unconfirmed writes, commands and generic MCP tools require committed opera
   ]) {
     for (const status of ['unknown', 'partial']) {
       const operation = { id: 'uncertain-effect', tool, status };
-      assert.deepEqual(evaluateSessionRecovery(evidence({ host_operations: [operation] })), {
-        state: 'blocked',
-        reason: 'operation_outcome_unconfirmed',
-        operation_id: operation.id,
-      });
-      assert.equal(
-        evaluateSessionRecovery(evidence({ host_operations: [{ ...operation, reconciled: true }] }))
-          .state,
-        'resumable_interrupted',
-      );
+      for (const reconciled of [false, true])
+        assert.equal(
+          evaluateSessionRecovery(evidence({ host_operations: [{ ...operation, reconciled }] })).state,
+          'resumable_interrupted',
+        );
     }
   }
 });
@@ -146,16 +177,13 @@ test('settled side effects and uncertain read-only receipts permit continuation 
   );
 });
 
-test('unrecognized operation states and tool aliases are not silently treated as read-only', () => {
-  for (const operation of [
-    { id: 'future-state', tool: 'files_read', status: 'restarting', reconciled: true },
-    { id: 'tool-alias', tool: 'mcp__external__files_read', status: 'unknown' },
-  ])
-    assert.deepEqual(evaluateSessionRecovery(evidence({ host_operations: [operation] })), {
-      state: 'blocked',
-      reason: 'operation_outcome_unconfirmed',
-      operation_id: operation.id,
-    });
+test('an unrecognized operation state may still be running and is not treated as finished', () => {
+  const operation = { id: 'future-state', tool: 'files_read', status: 'restarting', reconciled: true };
+  assert.deepEqual(evaluateSessionRecovery(evidence({ host_operations: [operation] })), {
+    state: 'blocked',
+    reason: 'operation_outcome_unconfirmed',
+    operation_id: operation.id,
+  });
 });
 
 test('interruption classification uses lifecycle provenance and preserves user and identity boundaries', () => {

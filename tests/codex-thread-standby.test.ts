@@ -32,6 +32,11 @@ async function fixture(t:TestContext,behavior='ok'){
     if(m.method==='hooks/list'&&scenario==='slow-hooks')return;
     if(m.method==='hooks/list')return reply({data:[{cwd,errors:[],warnings:[],hooks:scenario==='hook'?[{eventName:'sessionStart',enabled:true}]:[]}]});
     if(m.method==='thread/read')return reply({thread:{id:m.params.threadId,status:{type:'notLoaded'},cwd}});
+    const refuse=(code,message)=>send({id:m.id,error:{code,message}});
+    if(m.method==='thread/goal/get'&&scenario==='missing-goal')return refuse(-32600,'thread not found: owned');
+    if(m.method==='thread/resume'&&scenario==='missing-rollout')return refuse(-32600,'no rollout found for thread id owned');
+    if(m.method==='thread/resume'&&scenario==='other-refusal')return refuse(-32600,'model is not available');
+    if(m.method==='thread/resume'&&scenario==='other-code')return refuse(-32603,'no rollout found for thread id owned');
     if(m.method==='thread/goal/get')return reply(scenario==='unknown'?{}:{goal:scenario==='active'?{status:'active'}:null});
     if(m.method==='thread/goal/set')return reply({goal:{threadId:m.params.threadId,status:m.params.status}});
     if(m.method==='thread/start'||m.method==='thread/resume'||m.method==='thread/fork'){
@@ -134,6 +139,16 @@ test('hung native standby has a bounded foreground join and cannot replay input'
   await rt.close();
   assert.equal(rt.sessionId,'owned');
   assert.deepEqual(f.observed,['cold']);assert.ok(!(await f.methods()).includes('turn/start'));
+});
+for(const scenario of ['missing-goal','missing-rollout'])test('Codex confirming that the saved thread is gone is reported as exactly that: '+scenario,async t=>{
+  const f=await fixture(t,scenario);
+  await assert.rejects(f.starter.activateSession({...f.options,resume:'owned'}),{code:'NATIVE_SESSION_NOT_FOUND'});
+  const methods=await f.methods();
+  assert.ok(!methods.includes('turn/start'));assert.ok(!methods.includes('thread/start'),'a new thread never silently replaces the old one');
+});
+for(const scenario of ['other-refusal','other-code'])test('another Codex refusal never claims the saved thread is gone: '+scenario,async t=>{
+  const f=await fixture(t,scenario);
+  await assert.rejects(f.starter.activateSession({...f.options,resume:'owned'}),(error:any)=>error.code!=='NATIVE_SESSION_NOT_FOUND');
 });
 test('a different thread returned by Codex is never used for an input',async t=>{
   const f=await fixture(t,'wrong');

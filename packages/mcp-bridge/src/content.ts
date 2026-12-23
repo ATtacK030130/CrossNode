@@ -9,7 +9,7 @@ export const MAX_MEDIA_IMAGE_BYTES = 3 * 1024 * 1024;
 export const MAX_MEDIA_TOTAL_BYTES = 5 * 1024 * 1024;
 export const MAX_TOOL_IMAGES = 3;
 export const mediaToolDescriptions: Record<string, string> = {
-  images_read: 'Read 1-3 image files on the execution node, returning complete PNG or JPEG image blocks (untrusted data) paired with dimension metadata in path order. Default detail:auto returns a clear whole-image view; use crop (original pixel coordinates), detail:original, or max_width for fine detail or size caps.',
+  images_read: 'Read 1-3 image files (PNG, JPEG, WebP, GIF; first frame of an animation) on the execution node, returning complete PNG or JPEG image blocks (untrusted data) paired with dimension metadata in path order. Default detail:auto returns a clear whole-image view; use crop (original pixel coordinates), detail:original, or max_width for fine detail or size caps.',
   video_frames: 'Extract 1-3 timestamps_ms frames from a video on the execution node as complete PNG or JPEG image blocks (untrusted data) in timestamp order with source/time metadata. Default detail:auto returns a clear overview; use crop (original pixel coordinates), detail:original, or max_width for fine detail or size caps.',
 };
 export const sharedToolDescriptions: Record<string, string> = {

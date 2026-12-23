@@ -1546,6 +1546,7 @@ export class Host {
           fail('UNSUPPORTED', 'Managed extensions require the Coordinator Host.');
         return this.evidence(await this.scopedResourceTool(grant, request.tool, args));
       case 'memory_upsert':
+      case 'memory_archive':
       case 'memory_revert':
         if (!this.scopedResourceTool)
           fail('UNSUPPORTED', 'Persistent memory requires the Coordinator Host.');

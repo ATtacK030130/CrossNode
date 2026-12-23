@@ -4,7 +4,9 @@ export interface SessionRecoveryEvidence {
   provider: string;
   native_session_id: string | null;
   runtime_directory: string | null;
-  /** Provenance of the interruption; an arbitrary STATE_UNKNOWN is insufficient. */
+  /** The recorded identity and the running CLI disagreed; which context is ours is undecidable. */
+  native_identity_conflict?: boolean;
+  /** Provenance of the interruption. An unknown cause is reported, it does not hide the context. */
   interruption:
     | 'host_restart'
     | 'runtime_transport_lost'
@@ -17,7 +19,7 @@ export interface SessionRecoveryEvidence {
   /** Includes provider-native tools and descendants that bypass the Crossnode Host. */
   native_effects: 'settled' | 'read_only' | 'unconfirmed';
   pending_approval: boolean;
-  /** Unconfirmed steering, queued input, or a user question must not be silently replayed. */
+  /** Unconfirmed steering is never replayed, but it does not prevent a new explicit message. */
   uncertain_input: boolean;
 }
 
@@ -29,6 +31,9 @@ export interface RecoveryOperation {
   reconciled?: boolean;
 }
 
+/** Facts that stay unproven after recovery. They are told to the owner and never replayed. */
+export type RecoveryUncertainty = 'interruption_cause' | 'input_delivery' | 'native_effects';
+
 /** Stored separately from the original session result and its unknown/error evidence. */
 export interface InterruptedSessionRecovery {
   version: 1;
@@ -37,19 +42,18 @@ export interface InterruptedSessionRecovery {
   requires_explicit_message: true;
   replay_previous_prompt: false;
   model_completion_confirmed: false;
+  unconfirmed?: RecoveryUncertainty[];
 }
 
 export type SessionRecoveryBlockReason =
   | 'unsupported_provider'
   | 'native_context_unavailable'
-  | 'interruption_unclassified'
+  | 'native_identity_conflict'
   | 'worker_running'
   | 'worker_termination_unconfirmed'
   | 'pending_approval'
-  | 'uncertain_input'
   | 'operation_active'
-  | 'operation_outcome_unconfirmed'
-  | 'native_effects_unconfirmed';
+  | 'operation_outcome_unconfirmed';
 
 export type SessionRecoveryDecision =
   | { state: 'not_applicable'; reason: 'session_not_unknown' }
@@ -63,6 +67,14 @@ export type SessionRecoveryDecision =
 type ObjectValue = Record<string, any>;
 const object = (value: unknown): value is ObjectValue =>
   !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** A different native session answered. Resuming the saved ID could continue someone else's context. */
+export function nativeIdentityConflict(result: unknown): boolean {
+  const value = object(result) ? result : {};
+  const error = object(value.error) ? value.error : {};
+  return value.stop_reason === 'native_session_mismatch' ||
+    [error.code, error.underlying_code].includes('NATIVE_SESSION_MISMATCH');
+}
 
 /** Interpret only coordinator/adapter lifecycle fields, never model text. */
 export function classifySessionInterruption(
@@ -311,7 +323,7 @@ const interruptions = new Set([
   'runtime_exited',
   'node_disconnected',
 ]);
-const activeOperations = new Set(['accepted', 'running']);
+const activeOperations = new Set(['accepted', 'running', 'awaiting_approval']);
 const settledOperations = new Set(['succeeded', 'failed', 'cancelled']);
 // Exact Host tool identities only. In particular, a generic MCP call or command
 // is never classified from an Agent-authored name, description, or shell string.
@@ -339,7 +351,9 @@ const readOnlyOperations = new Set([
 
 /**
  * Decide whether the next explicit user message may resume the existing native
- * context after an infrastructure interruption. This function neither replays
+ * context. Only three things prevent it: no context that is certainly ours, a
+ * previous process that may still write to it, and work that is still running.
+ * Everything else unproven is returned as `unconfirmed`. This function neither replays
  * input nor changes the unknown result into a successful/finished model turn.
  * The caller retains the original result and applies ordinary resume binding,
  * permissions, runtime ownership, and native history checks at dispatch time.
@@ -360,19 +374,20 @@ export function evaluateSessionRecovery(
   if (!providers.has(evidence.provider)) return blocked('unsupported_provider');
   if (!evidence.native_session_id?.trim() || !evidence.runtime_directory?.trim())
     return blocked('native_context_unavailable');
-  if (!interruptions.has(evidence.interruption)) return blocked('interruption_unclassified');
+  if (evidence.native_identity_conflict) return blocked('native_identity_conflict');
   if (evidence.worker === 'running') return blocked('worker_running');
   if (evidence.worker !== 'stopped') return blocked('worker_termination_unconfirmed');
   if (evidence.pending_approval) return blocked('pending_approval');
-  if (evidence.uncertain_input) return blocked('uncertain_input');
   for (const operation of evidence.host_operations) {
     // Reconciliation does not authorize resuming while a process is still running.
     if (activeOperations.has(operation.status)) return blocked('operation_active', operation.id);
     if (settledOperations.has(operation.status) || ['unknown', 'partial'].includes(operation.status)) continue;
     return blocked('operation_outcome_unconfirmed', operation.id);
   }
-  if (!['settled', 'read_only'].includes(evidence.native_effects))
-    return blocked('native_effects_unconfirmed');
+  const unconfirmed: RecoveryUncertainty[] = [];
+  if (!interruptions.has(evidence.interruption)) unconfirmed.push('interruption_cause');
+  if (evidence.uncertain_input) unconfirmed.push('input_delivery');
+  if (!['settled', 'read_only'].includes(evidence.native_effects)) unconfirmed.push('native_effects');
   return {
     state: 'resumable_interrupted',
     reason: 'interruption_confirmed',
@@ -383,6 +398,7 @@ export function evaluateSessionRecovery(
       requires_explicit_message: true,
       replay_previous_prompt: false,
       model_completion_confirmed: false,
+      ...(unconfirmed.length ? { unconfirmed } : {}),
     },
   };
 }

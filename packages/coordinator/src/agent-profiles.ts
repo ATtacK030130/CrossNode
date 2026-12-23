@@ -21,6 +21,24 @@ export function withoutDshConfigurationPins<T extends Pick<AgentProfile, 'provid
   return { ...profile, native_config: native };
 }
 
+/** Display names, DSH source pins, and per-turn preferences do not change the native session store or account identity. */
+export function withoutSessionPreferenceFields<
+  T extends Pick<
+    AgentProfile,
+    'provider' | 'native_config' | 'model' | 'reasoning_effort' | 'subagent_policy' | 'web_search' | 'max_turns'
+  >,
+>(profile: T): Omit<T, 'model' | 'reasoning_effort' | 'subagent_policy' | 'web_search' | 'max_turns'> {
+  const {
+    model: _model,
+    reasoning_effort: _effort,
+    subagent_policy: _subagentPolicy,
+    web_search: _webSearch,
+    max_turns: _maxTurns,
+    ...rest
+  } = withoutDshConfigurationPins(profile);
+  return rest;
+}
+
 export class AgentProfiles {
   readonly db: DatabaseSync;
   private readonly identityContext: AgentIdentityContext;
@@ -134,6 +152,20 @@ export class AgentProfiles {
     const { name: _name, revision: _revision, created_at: _created, updated_at: _updated,
       archived_at: _archived, ...execution } = current;
     return canonical(withoutDshConfigurationPins(previous)) === canonical(withoutDshConfigurationPins(execution));
+  }
+
+  /** Preference-only profile edits (model, effort, subagent policy, web search, max turns) keep the same native session store. */
+  matchesSessionIdentityRevision(current: AgentProfileRecord, expectedRevision: number): boolean {
+    if (current.archived_at) return false;
+    if (current.revision === expectedRevision) return true;
+    const row = this.db.prepare(
+      'SELECT config_json,archived_at FROM agent_profile_revisions WHERE profile_id=? AND revision=?',
+    ).get(current.id, expectedRevision);
+    if (!row || row.archived_at !== null) return false;
+    const { name: _previousName, ...previous } = agentProfileSchema.parse(JSON.parse(String(row.config_json)));
+    const { name: _name, revision: _revision, created_at: _created, updated_at: _updated,
+      archived_at: _archived, ...identity } = current;
+    return canonical(withoutSessionPreferenceFields(previous)) === canonical(withoutSessionPreferenceFields(identity));
   }
 
   /** Historical metadata revisions can reproduce an existing continuation binding verbatim. */

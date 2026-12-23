@@ -23,7 +23,7 @@ import {
   type SwarmRuntimeControls,
 } from '../../agent-host/src/swarm-controls.ts';
 import { PRIMARY_CHECKOUT_ID } from '../../p0-host/src/checkouts.ts';
-import { gitHashObjectBatch, gitStatus, gitSummary } from '../../p0-host/src/git.ts';
+import { gitHashObjectBatch, gitHeadOid, gitStatus, gitSummary } from '../../p0-host/src/git.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
@@ -40,6 +40,8 @@ import {
   SWARM_SOFT_ROSTER_WORKER_LIMIT,
   SWARM_TERMINAL_WORKSTREAM_STATUSES,
   SWARM_WATCHDOG_DEFAULT_INTERVAL_MS,
+  SWARM_WRAPPED_REASON,
+  SWARM_WRAP_UP_IDLE_MS,
   SwarmBoardRouter,
   SwarmQuotaCooldownTracker,
   SwarmStore,
@@ -47,6 +49,8 @@ import {
   buildForkBoundaryDelta,
   buildSelfHandoffPack,
   buildStructuredHandoffPack,
+  buildWorkerFailureNotice,
+  canWrapUpSwarm,
   collectPostAttestedEvidence,
   computeSwarmStallFingerprint,
   computeWakeDebounceMs,
@@ -60,6 +64,7 @@ import {
   formatQuotaBucketKey,
   inspectSwarmMemberEvidence,
   isQuotaOrRateLimitError,
+  isSwarmWrapped,
   planSwarmLanding,
   resolveContextTransfer,
   sanitizeSwarmMemberError,
@@ -76,6 +81,7 @@ import {
   type SwarmLandingPipelineDeps,
   type SwarmMemberRecord,
   type SwarmPendingModelSwitch,
+  type SwarmPrimarySnapshotResult,
   type SwarmProvider,
   type SwarmRecord,
   type SwarmRestartLocalProcessProof,
@@ -119,6 +125,9 @@ export interface SwarmTurnDispatchContext {
   resume_from?: string;
   fork_from?: { session_id: string; boundary: 'after' };
 }
+
+/** How often a turn checks whether the ordinary reply or worktree setup it waits for has ended. */
+const DISPATCH_RECHECK_MS = 1_500;
 
 const NON_RESUMABLE_ERRORS = new Set([
   'EXTENSIONS_CHANGED',
@@ -274,7 +283,8 @@ export interface SwarmServicePorts {
   workspaces?: Pick<
     Workspaces,
     'create' | 'rollbackCreated' | 'remove' | 'get' | 'compare' | 'integrate'
-  >;
+  > &
+    Partial<Pick<Workspaces, 'setupRunning' | 'policyGet'>>;
   /** Physical checkout write leases (Batch C). */
   checkoutLeases?: CheckoutLeases;
   /** Execution scheduler for P0–P3 observability & wake nudges (Batch D). */
@@ -618,6 +628,8 @@ export class SwarmService {
   private coldFallbackAttempted = new Set<string>();
   private targetedRetryAllowed = new Set<string>();
   private busyRetryCount = new Map<string, number>();
+  // checkout_id -> snapshot base commit, or null when the base is in primary history.
+  private worktreeSnapshotBases = new Map<string, string | null>();
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private nowMs: () => number;
   private closed = false;
@@ -749,6 +761,35 @@ export class SwarmService {
       cancelledCount++;
     }
     return cancelledCount;
+  }
+
+  /**
+   * The main chat's latest session when it is newer than the coordinator's last turn, i.e. the
+   * owner kept chatting while the Swarm was paused or wrapped up. Resuming the coordinator's own
+   * session would leave those turns out of its context.
+   */
+  private newerHostSession(
+    swarm: SwarmRecord,
+    member: SwarmMemberRecord,
+    lastSettled: { session_id: string } | null,
+  ): string | null {
+    if (member.role !== 'coordinator' || !lastSettled) return null;
+    const latest = this.ports.resolveHostConversationContext?.(
+      swarm.host_conversation_id,
+    )?.last_session_id;
+    if (!latest || latest === lastSettled.session_id) return null;
+    try {
+      const newer = this.db
+        .prepare(
+          `SELECT 1 FROM agent_sessions host, swarm_member_sessions own
+           WHERE host.id = ? AND own.session_id = ? AND host.created_at > own.created_at
+             AND NOT EXISTS (SELECT 1 FROM swarm_member_sessions WHERE session_id = host.id)`,
+        )
+        .get(latest, lastSettled.session_id);
+      return newer ? latest : null;
+    } catch {
+      return null; // agent_sessions may be absent in isolated unit-test DBs.
+    }
   }
 
   private isHostSessionResumable(
@@ -1568,44 +1609,29 @@ export class SwarmService {
       allow_stale_verification: boolean;
     },
   ) {
-    const memberSnapshotsBefore = new Map<
-      string,
-      { checkout_id: string; tree_oid: string | null }
-    >();
-    for (const name of params.member_names) {
-      try {
-        const targetMember = this.store.getMember(swarm.id, name);
-        if (targetMember.workspace_mode === 'worktree') {
-          const snap = await this.getWorkspaceSnapshot(
-            swarm.project_id,
-            targetMember.checkout_id,
-          );
-          memberSnapshotsBefore.set(name, {
-            checkout_id: targetMember.checkout_id,
-            tree_oid: snap.tree_oid,
-          });
-        }
-      } catch {
-        /* Validation runs inside executeSwarmLanding. */
-      }
-    }
-    const executed = await executeSwarmLanding(this.createLandingDeps(swarm.project_id), {
-      swarm_id: swarm.id,
-      idempotency_key: params.idempotency_key,
-      member_names: params.member_names,
-      stage_only: params.stage_only,
-      allow_stale_verification: params.allow_stale_verification,
-    });
+    const inspectedTrees = new Map<string, string | null>();
+    const executed = await executeSwarmLanding(
+      this.createLandingDeps(swarm.project_id, inspectedTrees),
+      {
+        swarm_id: swarm.id,
+        idempotency_key: params.idempotency_key,
+        member_names: params.member_names,
+        stage_only: params.stage_only,
+        allow_stale_verification: params.allow_stale_verification,
+      },
+    );
     if (executed.stage === 'landed' && !executed.replayed) {
-      this.recordLandedMemberTrees(
-        swarm.id,
-        executed.landing.id,
-        Array.from(memberSnapshotsBefore.entries()).map(([member_name, info]) => ({
-          member_name,
-          checkout_id: info.checkout_id,
-          tree_oid: info.tree_oid,
-        })),
+      const landedTrees = await Promise.all(
+        params.member_names.map(async (name) => {
+          const { checkout_id } = this.store.getMember(swarm.id, name);
+          // Landing leaves member worktrees as they were, so a late read gives the same tree.
+          const tree_oid = inspectedTrees.has(checkout_id)
+            ? inspectedTrees.get(checkout_id)!
+            : (await this.getWorkspaceSnapshot(swarm.project_id, checkout_id)).tree_oid;
+          return { member_name: name, checkout_id, tree_oid };
+        }),
       );
+      this.recordLandedMemberTrees(swarm.id, executed.landing.id, landedTrees);
     }
     this.emit(`swarm.landing.${executed.stage}`, {
       swarm_id: swarm.id,
@@ -1615,7 +1641,13 @@ export class SwarmService {
       stage: executed.stage,
       landed_commit_oid: executed.landed_commit_oid ?? null,
     });
-    return executed;
+    return executed.staging_checkout_id &&
+      this.ports.workspaces?.setupRunning?.(executed.staging_checkout_id)
+      ? {
+          ...executed,
+          note: "The owner's worktree setup command is still running in the staging worktree. Files it installs may be missing until it finishes.",
+        }
+      : executed;
   }
 
   private ephemeralDshHomePath(projectId: string, swarmId: string, memberId: string): string {
@@ -1631,6 +1663,24 @@ export class SwarmService {
       return await this.ports.readWorkspaceSnapshot(projectId, checkoutId);
     }
     return await readCheckoutWorkspaceSnapshot(this.ports.host(projectId), checkoutId);
+  }
+
+  /** HEAD only. `swarm.start` answers the owner's click, so it must not pay for a full snapshot. */
+  private async getWorkspaceHeadOid(projectId: string, checkoutId: string): Promise<string | null> {
+    if (this.ports.readWorkspaceSnapshot) {
+      const snap = await this.ports.readWorkspaceSnapshot(projectId, checkoutId);
+      return snap.is_git ? snap.head_oid : null;
+    }
+    const host = this.ports.host(projectId);
+    let files = host.files;
+    if (host.checkouts && typeof host.checkouts.resolveContext === 'function') {
+      try {
+        files = (await host.checkouts.resolveContext(undefined, checkoutId)).files;
+      } catch {
+        if (checkoutId !== PRIMARY_CHECKOUT_ID) return null;
+      }
+    }
+    return files ? await gitHeadOid(files) : null;
   }
 
   /** Lightweight, non-mutating workspace capability summary for `<control><workspace .../></control>`. */
@@ -1687,6 +1737,7 @@ export class SwarmService {
         is_git: true,
         dirty: Boolean(summary.dirty),
         worktree_available: !summary.branch.unborn && Boolean(summary.branch.oid),
+        worktree_setup: this.ports.workspaces?.policyGet?.(projectId).bootstrap_command ?? null,
       };
     } catch {
       return null;
@@ -1766,7 +1817,11 @@ export class SwarmService {
       : null;
   }
 
-  private createHostLandingGitPort(projectId: string): SwarmLandingGitPort {
+  /** `inspectedTrees` receives the first tree read of every checkout, keyed by checkout ID. */
+  private createHostLandingGitPort(
+    projectId: string,
+    inspectedTrees?: Map<string, string | null>,
+  ): SwarmLandingGitPort {
     if (this.ports.landingGitPort) {
       return this.ports.landingGitPort(projectId);
     }
@@ -1799,9 +1854,10 @@ export class SwarmService {
           physical_key: rec.physical_key,
           generation: rec.generation,
           branch: rec.managed_branch_ref,
+          base_oid: rec.base_oid,
         };
       },
-      createWorktree: async ({ checkout_id, base_oid, branch }) => {
+      createWorktree: async ({ checkout_id, base_oid, branch, for_verification }) => {
         if (!workspaces) {
           fail('INVALID_CONFIG', 'Workspaces manager is not configured on SwarmService.');
         }
@@ -1812,6 +1868,8 @@ export class SwarmService {
           ref: base_oid,
           branch,
           checkout_mode: checkoutMode,
+          run_bootstrap: for_verification,
+          defer_bootstrap: true,
         });
         const hostRec = host.checkouts.get(created.id);
         return {
@@ -1835,11 +1893,32 @@ export class SwarmService {
             if (changed_paths.length === 0) {
               return { landed_commit_oid: null };
             }
-            const compared = await workspaces.compare(host, staging_checkout_id, changed_paths);
+            // Landing paths are repository-relative; compare/integrate take project-relative ones.
+            const prefix = host.checkouts.get(staging_checkout_id).subproject_prefix;
+            const outside = prefix
+              ? changed_paths.filter((p) => !p.startsWith(`${prefix}/`))
+              : [];
+            if (outside.length > 0) {
+              fail(
+                'SCOPE_DENIED',
+                `Not landed. These changes are outside this project's directory "${prefix}": ${outside.slice(0, 8).join(', ')}. Revert them in the worktree, then land again.`,
+              );
+            }
+            const names = prefix
+              ? changed_paths.map((p) => p.slice(prefix.length + 1))
+              : changed_paths;
+            const compared = await workspaces.compare(host, staging_checkout_id, names);
+            const binary = compared.files.filter((f) => f.binary).map((f) => f.path);
+            if (binary.length > 0) {
+              fail(
+                'PATH_UNSUPPORTED',
+                `Not landed. The primary checkout has uncommitted tracked edits, so changes are copied file by file, and these are not text files: ${binary.slice(0, 8).join(', ')}. Commit or stash the primary edits and land again to land them as a Git commit.`,
+              );
+            }
             await workspaces.integrate(
               host,
               staging_checkout_id,
-              changed_paths,
+              names,
               compared.inspection_hash,
               idempotency_key,
               { overwrite_conflicts: overwrite_conflicts === true },
@@ -1847,9 +1926,12 @@ export class SwarmService {
             return { landed_commit_oid: null };
           }
         : undefined,
-      computeTreeOid: async ({ checkout_id }) => {
-        const ws = await this.getWorkspaceSnapshot(projectId, checkout_id);
-        return ws.tree_oid;
+      computeTreeOid: async (checkoutId) => {
+        const { tree_oid } = await this.getWorkspaceSnapshot(projectId, checkoutId);
+        if (inspectedTrees && !inspectedTrees.has(checkoutId)) {
+          inspectedTrees.set(checkoutId, tree_oid);
+        }
+        return tree_oid;
       },
     });
   }
@@ -1898,11 +1980,14 @@ export class SwarmService {
     };
   }
 
-  private createLandingDeps(projectId: string): SwarmLandingPipelineDeps {
+  private createLandingDeps(
+    projectId: string,
+    inspectedTrees?: Map<string, string | null>,
+  ): SwarmLandingPipelineDeps {
     const leasePort = this.createHostLandingLeasePort(projectId);
     return {
       store: this.store,
-      gitPort: this.createHostLandingGitPort(projectId),
+      gitPort: this.createHostLandingGitPort(projectId, inspectedTrees),
       ...(leasePort ? { leasePort } : {}),
     };
   }
@@ -1930,6 +2015,11 @@ export class SwarmService {
       if (inspected.dirty_files.length === 0 && inspected.ahead_commits === 0) {
         return false;
       }
+      // A snapshot base is itself one commit ahead of primary, but it holds no worker changes.
+      const base = (await gitPort.resolveCheckoutBase?.(member.checkout_id)) ?? null;
+      if (inspected.dirty_files.length === 0 && base && base.base_oid === inspected.head_oid) {
+        return false;
+      }
       const landedTreeOid = this.getLandedMemberTreeOid(swarm.id, member.name);
       if (landedTreeOid && inspected.tree_oid && landedTreeOid === inspected.tree_oid) {
         return false;
@@ -1937,6 +2027,41 @@ export class SwarmService {
       return true;
     } catch {
       return true;
+    }
+  }
+
+  /**
+   * The worktree's base commit when it is a workspace snapshot rather than a commit in primary
+   * history. Known since the spawn; Git is only asked again after a restart.
+   */
+  private async readWorktreeSnapshotBase(
+    projectId: string,
+    checkoutId: string,
+  ): Promise<string | null> {
+    try {
+      const gitPort = this.createHostLandingGitPort(projectId);
+      const base = (await gitPort.resolveCheckoutBase?.(checkoutId)) ?? null;
+      const snapshotBase = base && !base.in_primary_history ? base.base_oid : null;
+      this.worktreeSnapshotBases.set(checkoutId, snapshotBase);
+      return snapshotBase;
+    } catch {
+      return null; // Only an explanatory prompt line depends on this.
+    }
+  }
+
+  /** Tells a worker whether the owner's setup command prepared its worktree. */
+  private describeWorktreeSetup(projectId: string, checkoutId: string): string | null {
+    try {
+      const record = this.ports.workspaces?.get(this.ports.host(projectId), checkoutId);
+      if (record?.bootstrap_error) {
+        return `The owner's worktree setup did not complete, so installed dependencies or other Git-ignored files may be missing here. ${record.bootstrap_error}`;
+      }
+      return this.ports.workspaces?.policyGet?.(projectId).bootstrap_command &&
+        record?.bootstrap_status === 'ready'
+        ? "The owner's worktree setup command has finished in this worktree, so the dependencies it installs are available."
+        : null;
+    } catch {
+      return null; // Only an explanatory prompt line depends on this.
     }
   }
 
@@ -2746,26 +2871,39 @@ export class SwarmService {
           { checkout_id: string; physical_checkout_key: string }
         >();
         const createdWorktreeIds: string[] = [];
+        let worktreeSnapshot: SwarmPrimarySnapshotResult | null = null;
 
         if (!existingIntent && args.workspace === 'worktree') {
           if (args.permission === 'read_only') {
             fail('INVALID_REQUEST', 'read_only members cannot allocate an isolated worktree.');
           }
           if (this.ports.workspaces || this.ports.readWorkspaceSnapshot) {
-            const primaryWs = await this.getWorkspaceSnapshot(
+            const primaryHeadOid = await this.getWorkspaceHeadOid(
               swarm.project_id,
               PRIMARY_CHECKOUT_ID,
             );
-            if (!primaryWs.is_git) {
+            if (!primaryHeadOid) {
               fail(
                 'NON_GIT_WORKTREE_UNAVAILABLE',
-                'Isolated worktree mode requires a Git repository; use workspace="inherit" for non-Git projects.',
+                'Isolated worktree mode requires a Git repository with at least one commit; use workspace="inherit" for this project.',
               );
             }
             if (this.ports.workspaces) {
               const primaryRec = host.checkouts ? await host.checkouts.ensurePrimary() : null;
               const checkoutMode = primaryRec?.subproject_prefix ? 'sparse_subproject' : 'full';
-              const baseRef = swarm.base_oid ?? primaryWs.head_oid ?? 'HEAD';
+              if (args.worktree_base !== 'head') {
+                try {
+                  const gitPort = this.createHostLandingGitPort(swarm.project_id);
+                  worktreeSnapshot = (await gitPort.snapshotPrimary?.()) ?? null;
+                } catch (err) {
+                  const cause = publicError(err);
+                  fail(
+                    cause.code,
+                    `No worker was created: the current workspace content could not be used as the worktree base. ${cause.message} Alternatives: worktree_base="head" starts from the last commit without uncommitted edits; workspace="inherit" works in the primary checkout.`,
+                  );
+                }
+              }
+              const baseRef = worktreeSnapshot?.commit_oid ?? primaryHeadOid;
               try {
                 for (const targetName of plannedNames) {
                   const wtId = 'wt_' + randomUUID().replaceAll('-', '').slice(0, 12);
@@ -2775,8 +2913,13 @@ export class SwarmService {
                     ref: baseRef,
                     branch,
                     checkout_mode: checkoutMode,
+                    defer_bootstrap: true, // The worker's first turn waits for it.
                   });
                   createdWorktreeIds.push(created.id);
+                  this.worktreeSnapshotBases.set(
+                    created.id,
+                    worktreeSnapshot?.includes_uncommitted ? worktreeSnapshot.commit_oid : null,
+                  );
                   const hostRec = host.checkouts.get(created.id);
                   createdWorktrees.set(targetName, {
                     checkout_id: created.id,
@@ -3049,6 +3192,17 @@ export class SwarmService {
           context_transfer: contextTransfer,
           ...(degradeReason ? { degrade_reason: degradeReason } : {}),
           ...(forkAnchorSessionId ? { fork_anchor_session_id: forkAnchorSessionId } : {}),
+          ...(worktreeSnapshot
+            ? {
+                worktree_base: {
+                  commit: worktreeSnapshot.commit_oid,
+                  includes_uncommitted_edits: worktreeSnapshot.includes_uncommitted,
+                  // Credential-like files and nested repositories stay in the primary checkout.
+                  excluded_path_count: worktreeSnapshot.excluded_paths.length,
+                  excluded_paths: worktreeSnapshot.excluded_paths.slice(0, 50),
+                },
+              }
+            : {}),
           members: spawned.members.map((m) => ({
             name: m.name,
             member_id: m.member_id,
@@ -3501,13 +3655,11 @@ export class SwarmService {
             this.hostParentSessionBySwarm.set(created.swarm.id, hostCtx.last_session_id);
           }
           if (!created.swarm.base_oid) {
-            const baseSnap = await this.getWorkspaceSnapshot(
+            const headOid = await this.getWorkspaceHeadOid(
               input.project_id,
               hostConv.checkout_id,
             ).catch(() => null);
-            if (baseSnap?.is_git && baseSnap.head_oid) {
-              this.store.updateSwarmBaseOid(created.swarm.id, baseSnap.head_oid);
-            }
+            if (headOid) this.store.updateSwarmBaseOid(created.swarm.id, headOid);
           }
           this.scheduleWake(created.swarm.id, SWARM_COORDINATOR_NAME, null, 0);
           this.emit('swarm.started', {
@@ -3579,6 +3731,8 @@ export class SwarmService {
               }
               return { replayed: true as const };
             }
+            const reopened = isSwarmWrapped(this.store.getSwarm(swarm.id));
+            if (reopened) this.store.resumeSwarm(swarm.id);
             const updated = this.store.openNewEpoch(swarm.id);
             if (updated.status === 'needs_attention') {
               const coordCheck = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
@@ -3618,6 +3772,7 @@ export class SwarmService {
             );
             return {
               replayed: false as const,
+              reopened,
               epoch: updated.epoch,
               routed,
               addedSlots,
@@ -3625,6 +3780,13 @@ export class SwarmService {
           });
           if (sendResult.replayed) {
             return this.store.snapshot(swarm.id);
+          }
+          if (sendResult.reopened) {
+            this.emit('swarm.resumed', {
+              swarm_id: swarm.id,
+              project_id: swarm.project_id,
+              epoch: sendResult.epoch,
+            });
           }
           let steeredCoordMidTurn = false;
           if (input.priority === 'urgent' && attachments.length === 0) {
@@ -4718,6 +4880,39 @@ export class SwarmService {
       return;
     }
 
+    if (this.ports.workspaces?.setupRunning?.(member.checkout_id)) {
+      this.clearWakeTimer(swarmId, memberName);
+      this.scheduleWake(
+        swarmId,
+        memberName,
+        this.wakeOrigin.get(key) ?? null,
+        DISPATCH_RECHECK_MS,
+      );
+      return;
+    }
+
+    const lastSettled = this.getLastSettledMemberSession(swarmId, memberName);
+    const newerHostSession = this.newerHostSession(swarm, member, lastSettled);
+    if (newerHostSession && this.ports.sessions.live?.has(newerHostSession)) {
+      // The ordinary reply still owns the native session this turn continues from.
+      if (member.member_state !== 'queued') {
+        this.updateMemberStateAndEmit(
+          swarmId,
+          memberName,
+          { member_state: 'queued' },
+          swarm.project_id,
+        );
+      }
+      this.clearWakeTimer(swarmId, memberName);
+      this.scheduleWake(
+        swarmId,
+        memberName,
+        this.wakeOrigin.get(key) ?? null,
+        DISPATCH_RECHECK_MS,
+      );
+      return;
+    }
+
     this.clearWakeTimer(swarmId, memberName);
     this.inFlightTurns.add(key);
     const wakeOrigin = this.wakeOrigin.get(key) ?? null;
@@ -4766,14 +4961,22 @@ export class SwarmService {
         : undefined;
 
     const transfer = this.pendingTransfer.get(key);
-    const lastSettled = this.getLastSettledMemberSession(swarmId, memberName);
     let forkFrom: { session_id: string; boundary: 'after' } | undefined;
     let resumeFrom: string | undefined;
     let resumedFromHostParent = false;
     let resumedFromFailedMember = false;
+    let ownSessionFallback: string | undefined;
     if (transfer?.kind === 'native_fork') {
       forkFrom = { session_id: transfer.source_session_id, boundary: transfer.boundary };
       this.authorizedForks.set(sessionId, transfer.source_session_id);
+    } else if (
+      transfer?.kind !== 'self_handoff' &&
+      newerHostSession &&
+      this.isHostSessionResumable(newerHostSession, swarm, member)
+    ) {
+      resumeFrom = newerHostSession;
+      resumedFromHostParent = true;
+      if (member.native_session_id) ownSessionFallback = lastSettled?.session_id;
     } else if (transfer?.kind !== 'self_handoff' && lastSettled && member.native_session_id) {
       resumeFrom = lastSettled.session_id;
       resumedFromFailedMember =
@@ -4798,6 +5001,16 @@ export class SwarmService {
         member.depth === 0
           ? await this.getWorkspaceControlInfo(swarm.project_id, member.checkout_id)
           : null;
+      let snapshotBaseOid: string | null = null;
+      let worktreeSetupNote: string | null = null;
+      if (member.role === 'worker' && member.workspace_mode === 'worktree' && !resumeFrom) {
+        worktreeSetupNote = this.describeWorktreeSetup(swarm.project_id, member.checkout_id);
+        const known = this.worktreeSnapshotBases.get(member.checkout_id);
+        snapshotBaseOid =
+          known === undefined
+            ? await this.readWorktreeSnapshotBase(swarm.project_id, member.checkout_id)
+            : known;
+      }
       const handoffCoveredSeq =
         transfer?.kind === 'structured_handoff' && typeof transfer.covered_board_seq === 'number'
           ? transfer.covered_board_seq
@@ -4919,7 +5132,7 @@ export class SwarmService {
               '- User-explicit instructions always take precedence (e.g., if the user explicitly asks to use Swarm, names cross-vendor collaborators, or asks to handle directly).',
               '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel.',
               '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks (via directed `swarm_post` reuse of matching standby workers or `swarm_spawn` for fresh workers — omit `authorized_slot_id` to spawn same-provider helper workers; concurrent turns follow `max_concurrent_workers` in `<capacity>` with automatic queueing and `soft_roster_limit` is a soft reminder; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
-              '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): use `workspace="worktree"` only when `worktree_available="true"` and isolated Git branches from HEAD are desirable (worktrees exclude uncommitted primary edits). When `worktree_available="false"` (e.g., non-Git repo) or when workers must build on current uncommitted primary edits, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation.',
+              '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): when `worktree_available="true"`, `workspace="worktree"` gives a worker its own Git worktree that starts from the project\'s current content, including uncommitted edits, and landing brings back only what that worker changed. Choose it for parallel edits that may touch the same files. Add `worktree_base="head"` when the branch itself will be pushed or opened as a PR, so uncommitted edits stay out of it. When `worktree_available="false"` (e.g., non-Git repo), or when workers need Git-ignored files such as installed dependencies or build output and `<workspace>` has no `worktree_setup`, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation. `worktree_setup` is the owner\'s command that prepares every new worktree; a worker starts once it has finished.',
               'Dual-channel communication:',
               '- Direct assistant reply (User channel): Displayed directly to the user in the main conversation. On launch, concisely summarize your plan (what you handle directly and any team/tasks you dispatched); on completion, present the final deliverables, verified file paths/evidence, and acceptance results directly to the user.',
               '- Swarm Board (`swarm_post` / `swarm_spawn`, Team channel): Strictly for agent-to-agent coordination (task briefs, review feedback, blockers, and `[done]` team closure). Do not duplicate long user summaries onto the Board.',
@@ -4937,6 +5150,12 @@ export class SwarmService {
                 `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native subagent/workflow/swarm tools.`,
                 'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
+                ...(snapshotBaseOid
+                  ? [
+                      `Your worktree starts from commit ${snapshotBaseOid.slice(0, 12)}, a snapshot that includes the user's uncommitted edits. \`git diff ${snapshotBaseOid.slice(0, 12)}\` shows only your own changes. Do not push this branch or open a PR from it, because that would publish those edits; the coordinator lands your changes.`,
+                    ]
+                  : []),
+                ...(worktreeSetupNote ? [worktreeSetupNote] : []),
                 '</swarm_protocol>',
               ].join('\n');
             })();
@@ -5142,8 +5361,8 @@ export class SwarmService {
               (resumedFromFailedMember && errCode === 'NOT_FOUND')) &&
             !sessionAlreadyRegistered;
           if (!canFallbackFromResume) throw createErr;
-          resumeFrom = undefined;
-          this.resumedSessions.delete(sessionId);
+          resumeFrom = ownSessionFallback;
+          if (!resumeFrom) this.resumedSessions.delete(sessionId);
           if (resumedFromFailedMember) {
             this.store.updateMemberState(swarmId, memberName, { native_session_id: null });
           }
@@ -5151,12 +5370,18 @@ export class SwarmService {
             try {
               this.db
                 .prepare('UPDATE conversation_turns SET context_json = ? WHERE id = ?')
-                .run(JSON.stringify({ swarm: attachedSwarmMeta }), sessionId);
+                .run(
+                  JSON.stringify({
+                    ...(resumeFrom ? { resume_from: resumeFrom } : {}),
+                    swarm: attachedSwarmMeta,
+                  }),
+                  sessionId,
+                );
             } catch {
               /* Non-fatal metadata update. */
             }
           }
-          this.ports.sessions.create(buildCreateInput(undefined), host);
+          this.ports.sessions.create(buildCreateInput(resumeFrom), host);
         }
         this.watchRealSessionCompletion(
           swarmId,
@@ -5289,6 +5514,7 @@ export class SwarmService {
         if (this.hasPendingModelSwitch(swarmId, memberName)) {
           await this.applyPendingModelSwitchIfAny(swarmId, memberName);
         }
+        this.reportWorkerFailure(swarmId, memberName, false);
       }
     } finally {
       this.inFlightTurns.delete(key);
@@ -5734,6 +5960,7 @@ export class SwarmService {
       if (this.hasPendingModelSwitch(swarmId, memberName)) {
         await this.applyPendingModelSwitchIfAny(swarmId, memberName);
       }
+      this.reportWorkerFailure(swarmId, memberName, settlement.had_external_evidence === true);
       return;
     }
     if (settlement.outcome === 'cancelled') {
@@ -5796,6 +6023,7 @@ export class SwarmService {
       if (this.hasPendingModelSwitch(swarmId, memberName)) {
         await this.applyPendingModelSwitchIfAny(swarmId, memberName);
       }
+      this.reportWorkerFailure(swarmId, memberName, settlement.had_external_evidence === true);
       return;
     }
 
@@ -6777,10 +7005,156 @@ export class SwarmService {
         }
       }
 
+      if (tickResult.actions.length === 0) {
+        this.wrapUpIfIdle(swarm, members, lastBoardActivityMs, nowMs);
+      }
+
       results.push(tickResult);
     }
 
     return results;
+  }
+
+  /**
+   * Return the main chat to ordinary conversation once a finished round has been idle for a while.
+   * Members and records stay; `/swarm` or Resume reopens the Swarm.
+   */
+  private wrapUpIfIdle(
+    swarm: SwarmRecord,
+    members: SwarmMemberRecord[],
+    lastBoardActivityMs: number | null,
+    nowMs: number,
+  ): void {
+    const idleMs = this.ports.watchdogThresholds?.wrap_up_idle_ms ?? SWARM_WRAP_UP_IDLE_MS;
+    // Member rows are left out: a restart rewrites them without anyone having used the Swarm.
+    const lastUsedMs = Math.max(Date.parse(swarm.updated_at) || 0, lastBoardActivityMs ?? 0);
+    if (nowMs - lastUsedMs < idleMs || !canWrapUpSwarm({ swarm, members })) return;
+    if (
+      this.shuttingDownSwarms.has(swarm.id) ||
+      this.pendingMainTurns.has(swarm.id) ||
+      members.some((m) => {
+        const key = this.memberKey(swarm.id, m.name);
+        return (
+          this.inFlightTurns.has(key) || this.wakeTimers.has(key) || this.pendingWatchdogNudge.has(key)
+        );
+      })
+    ) {
+      return;
+    }
+    const lastTurn = this.db
+      .prepare('SELECT MAX(updated_at) AS at FROM swarm_member_sessions WHERE swarm_id = ?')
+      .get(swarm.id) as { at?: unknown } | undefined;
+    if (typeof lastTurn?.at === 'string' && nowMs - (Date.parse(lastTurn.at) || 0) < idleMs) return;
+    // Re-read everything, including landings, loop edges and budget, right before the write.
+    if (!canWrapUpSwarm(this.store.snapshot(swarm.id, { recent_messages_limit: 0 }))) return;
+    this.store.pauseSwarm(swarm.id, SWARM_WRAPPED_REASON);
+    this.emit('swarm.paused', {
+      swarm_id: swarm.id,
+      project_id: swarm.project_id,
+      reason: SWARM_WRAPPED_REASON,
+    });
+  }
+
+  /**
+   * A failed worker neither posts nor continues, and the watchdog leaves it to the owner,
+   * so without this its manager keeps waiting for a result that never comes. One notice per
+   * assignment: owner retries of the same assignment stay quiet, a new assignment reports again.
+   */
+  private reportWorkerFailure(
+    swarmId: string,
+    memberName: string,
+    hadToolActivity: boolean,
+  ): void {
+    if (this.closed) return;
+    try {
+      const swarm = this.store.getSwarm(swarmId);
+      const member = this.store.getMember(swarmId, memberName);
+      if (member.role !== 'worker' || member.member_state !== 'failed') return;
+      if (
+        swarm.status === 'completed' ||
+        swarm.status === 'cancelled' ||
+        swarm.status === 'shutdown'
+      ) {
+        return;
+      }
+      const members = this.store.listMembers(swarmId);
+      const manager = [member.spawned_by, SWARM_COORDINATOR_NAME].find((name) =>
+        members.some(
+          (m) =>
+            m.name === name &&
+            m.name !== memberName &&
+            !['killed', 'killing', 'unknown', 'failed'].includes(m.member_state),
+        ),
+      );
+      let agentLabel = member.agent_profile_id;
+      try {
+        agentLabel = this.ports.profiles.get(member.agent_profile_id).name || agentLabel;
+      } catch {
+        /* The profile may have been removed; its id still identifies the Agent. */
+      }
+      const fingerprint = hash(
+        canonical({
+          member_id: member.member_id,
+          assignment_seq: member.pending_wake_seq,
+          code: member.last_error?.code ?? null,
+        }),
+      ).slice(7, 39);
+      const idempotencyKey = `worker_failed_${fingerprint}`;
+      if (this.failureNoticePosted(swarmId, idempotencyKey)) return;
+      const routed = this.router.routePost(
+        swarmId,
+        null,
+        {
+          idempotency_key: idempotencyKey,
+          kind: 'system_fallback',
+          priority: 'normal',
+          body: buildWorkerFailureNotice({
+            member_name: memberName,
+            agent_label: agentLabel,
+            error: member.last_error,
+            had_tool_activity: hadToolActivity,
+          }),
+          mentions: manager ? [manager] : [],
+          artifact_ids: [],
+          evidence_op_ids: [],
+        },
+        { is_user_origin: false },
+      );
+      this.emit('swarm.board.posted', {
+        swarm_id: swarmId,
+        project_id: swarm.project_id,
+        seq: routed.message.seq,
+        sender: null,
+        kind: 'system_fallback',
+        priority: 'normal',
+        epoch: routed.message.epoch,
+      });
+      for (const receipt of routed.receipts) {
+        if (receipt.status === 'deferred_working') {
+          this.deferredUncountedWakes.add(this.memberKey(swarmId, receipt.target_name));
+        }
+      }
+      for (const planned of routed.wakes) {
+        this.scheduleWake(swarmId, planned.member_name, memberName, 0);
+      }
+    } catch (error) {
+      // The failure itself is already persisted on the member; a lost notice must not hide it.
+      this.emit('swarm.worker_failure_notice.error', {
+        swarm_id: swarmId,
+        member_name: memberName,
+        error: publicError(error),
+      });
+    }
+  }
+
+  private failureNoticePosted(swarmId: string, idempotencyKey: string): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          'SELECT 1 FROM swarm_board_messages WHERE swarm_id = ? AND sender_name IS NULL AND idempotency_key = ?',
+        )
+        .get(swarmId, idempotencyKey),
+    );
   }
 
   private postWatchdogNoticeOnce(

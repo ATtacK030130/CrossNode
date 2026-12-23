@@ -306,3 +306,39 @@ test('profile configuration, immutable revisions and archives survive a real dat
     db.close();
   }
 });
+
+test('matchesSessionIdentityRevision tolerates preference edits while rejecting account, env and executable changes', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const profiles = new AgentProfiles(db);
+    profiles.create(claude);
+    const updatedPrefs = profiles.update(claude.id, 1, {
+      ...claude,
+      name: 'Renamed Claude',
+      model: 'claude-opus-4-6',
+      reasoning_effort: 'high',
+      subagent_policy: 'aggressive',
+      web_search: 'live',
+      max_turns: 80,
+    });
+    assert.equal(profiles.matchesSessionIdentityRevision(updatedPrefs, 1), true);
+    assert.equal(profiles.matchesExecutionRevision(updatedPrefs, 1), false);
+
+    const changedEnv = profiles.update(claude.id, 2, {
+      ...claude,
+      environment_keys: ['ANTHROPIC_API_KEY'],
+    });
+    assert.equal(profiles.matchesSessionIdentityRevision(changedEnv, 1), false);
+
+    const changedAccount = profiles.update(claude.id, 3, {
+      ...claude,
+      native_config: { kind: 'claude', config_dir: 'C:/accounts/other-claude' },
+    });
+    assert.equal(profiles.matchesSessionIdentityRevision(changedAccount, 1), false);
+
+    const archived = profiles.archive(claude.id, 4);
+    assert.equal(profiles.matchesSessionIdentityRevision(archived, 4), false);
+  } finally {
+    db.close();
+  }
+});

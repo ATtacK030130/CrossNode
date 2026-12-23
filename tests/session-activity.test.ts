@@ -142,6 +142,25 @@ test('Only structured native events provide thinking/response activity; model pr
   );
 });
 
+test('Pi receipts show compaction and retries mid-reply, and its unlabelled tools are classified by name', () => {
+  const receipt = (event: string) => ({ method: 'crossnode/pi', params: { event, sessionId: 'pi-1' } });
+  const advance = (from: ReturnType<typeof activityHint>, native: { method: string; params: unknown }) =>
+    advanceNativeActivity({ native: from }, nativeSessionActivity('pi', 'native.event', native)!, native.method).native.phase;
+  assert.equal(advance(activityHint('responding'), receipt('compaction_started')), 'compacting_context');
+  assert.equal(advance(activityHint('compacting_context', 'lifecycle'), receipt('compaction_finished')), 'waiting_model');
+  assert.equal(advance(activityHint('responding'), receipt('retry_scheduled')), 'waiting_model');
+  assert.equal(nativeSessionActivity('pi', 'native.event', receipt('message_usage')), undefined);
+
+  const tool = (provider: string, update: Record<string, unknown>) => nativeSessionActivity(provider, 'tool.requested', {
+    method: 'session/update', params: { sessionId: 'pi-1', update: { sessionUpdate: 'tool_call', status: 'in_progress', ...update } },
+  })?.phase;
+  assert.equal(tool('pi', { name: 'mcp__crossnode__files_read' }), 'reading');
+  assert.equal(tool('pi', { name: 'mcp__crossnode__files_search' }), 'searching');
+  assert.equal(tool('pi', { name: 'mcp__crossnode__commands_exec' }), 'waiting_model');
+  assert.equal(tool('pi', { name: 'mcp__crossnode__files_read', status: 'completed' }), 'waiting_model');
+  assert.equal(tool('grok', { name: 'mcp__crossnode__files_read' }), 'waiting_model');
+});
+
 test('Antigravity post-end_turn subagent and generated-image waits transition out of responding to finishing', () => {
   for (const event of ['awaiting_subagents', 'awaiting_generated_images'] as const) {
     const native = {
@@ -405,3 +424,166 @@ createInterface({input:process.stdin}).on('line',line=>{
     }
   },
 );
+
+test('Claude CLI 2.1.347 streaming blocks, system states, tool_progress and native tools map cleanly', () => {
+  const claude = (payload: Record<string, unknown>) =>
+    nativeSessionActivity('claude', 'stream.event', payload);
+
+  // thinking -> content_block_stop (keeps phase) -> tool_use(changes_apply) -> input_json_delta (keeps editing) -> message_stop (waiting_model)
+  let state = { native: activityHint('waiting_model') };
+  const push = (payload: Record<string, unknown>) => {
+    const hint = claude(payload);
+    if (hint) state = advanceNativeActivity(state, hint, payload.type);
+    return hint;
+  };
+  assert.equal(
+    push({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'thinking' } } })?.phase,
+    'thinking',
+  );
+  assert.equal(push({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } }), undefined);
+  assert.equal(state.native.phase, 'thinking', 'content_block_stop must not reset back to waiting_model');
+  const startEdit = push({
+    type: 'stream_event',
+    event: {
+      type: 'content_block_start',
+      content_block: { type: 'tool_use', name: 'mcp__crossnode__changes_apply' },
+    },
+  });
+  assert.deepEqual(startEdit, activityHint('editing', 'native', 'changes_apply'));
+  assert.equal(
+    push({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"files":[' } },
+    }),
+    undefined,
+  );
+  assert.equal(state.native.phase, 'editing');
+  assert.equal(state.native.tool, 'changes_apply');
+  assert.equal(push({ type: 'stream_event', event: { type: 'message_stop' } })?.phase, 'waiting_model');
+  assert.equal(state.native.phase, 'waiting_model');
+
+  // redacted_thinking, signature_delta, citations_delta, text block, server_tool_use, and fallback tools
+  assert.equal(
+    claude({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'redacted_thinking' } } })?.phase,
+    'thinking',
+  );
+  assert.equal(
+    claude({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'sig' } } })?.phase,
+    'thinking',
+  );
+  assert.equal(
+    claude({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } })?.phase,
+    'responding',
+  );
+  assert.equal(
+    claude({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'citations_delta' } } })?.phase,
+    'responding',
+  );
+  assert.deepEqual(
+    claude({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'server_tool_use', name: 'web_search' } } }),
+    activityHint('searching', 'native', 'web_search'),
+  );
+  assert.deepEqual(
+    claude({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__crossnode__skills_install' } } }),
+    activityHint('responding', 'native', 'skills_install'),
+  );
+  assert.deepEqual(
+    claude({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__custom__do_work' } } }),
+    activityHint('responding', 'native', 'mcp__custom__do_work'),
+  );
+
+  // compaction_delta & system events (thinking_tokens, status compacting/requesting, compact_boundary)
+  assert.deepEqual(
+    claude({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'compaction_delta' } } }),
+    activityHint('compacting_context', 'lifecycle'),
+  );
+  assert.deepEqual(
+    claude({ type: 'system', subtype: 'thinking_tokens' }),
+    activityHint('thinking'),
+  );
+  assert.deepEqual(
+    claude({ type: 'system', subtype: 'status', status: 'compacting' }),
+    activityHint('compacting_context', 'lifecycle'),
+  );
+  assert.deepEqual(
+    claude({ type: 'system', subtype: 'status', status: 'requesting' }),
+    activityHint('waiting_model'),
+  );
+  assert.deepEqual(
+    claude({ type: 'system', subtype: 'compact_boundary' }),
+    activityHint('waiting_model'),
+  );
+
+  // Main-agent tool_progress heartbeats
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'mcp__crossnode__commands_exec' }),
+    activityHint('running_command', 'native', 'commands_exec'),
+  );
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'Bash' }),
+    activityHint('running_command', 'native', 'Bash'),
+  );
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'Write' }),
+    activityHint('editing', 'native', 'Write'),
+  );
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'mcp__crossnode__browser_action' }),
+    activityHint('browsing', 'native', 'browser_action'),
+  );
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'Read' }),
+    activityHint('reading', 'native', 'Read'),
+  );
+  assert.deepEqual(
+    claude({ type: 'tool_progress', tool_name: 'mcp__third_party__ping' }),
+    activityHint('responding', 'native', 'mcp__third_party__ping'),
+  );
+
+  // Assistant frames with Claude native tools, server_tool_use, and thinking/redacted_thinking blocks
+  const nativeCases: Array<[string, string]> = [
+    ['Read', 'reading'],
+    ['NotebookRead', 'reading'],
+    ['LS', 'reading'],
+    ['Glob', 'searching'],
+    ['Grep', 'searching'],
+    ['ToolSearch', 'searching'],
+    ['WebSearch', 'searching'],
+    ['WebFetch', 'searching'],
+    ['web_search', 'searching'],
+    ['web_fetch', 'searching'],
+    ['Edit', 'editing'],
+    ['Write', 'editing'],
+    ['MultiEdit', 'editing'],
+    ['NotebookEdit', 'editing'],
+    ['Bash', 'running_command'],
+    ['PowerShell', 'running_command'],
+  ];
+  for (const [toolName, expectedPhase] of nativeCases) {
+    assert.deepEqual(
+      claude({
+        type: 'assistant',
+        message: { content: [{ type: toolName.startsWith('web_') ? 'server_tool_use' : 'tool_use', name: toolName }] },
+      }),
+      activityHint(expectedPhase as any, 'native', toolName),
+      `Expected ${toolName} -> ${expectedPhase}`,
+    );
+  }
+  assert.deepEqual(
+    claude({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__crossnode__changes_apply' }] } }),
+    activityHint('waiting_model'),
+    'Crossnode approval-gated tools keep waiting_model in assistant toolActivity',
+  );
+  assert.deepEqual(
+    claude({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'PRIVATE' }] } }),
+    activityHint('thinking'),
+  );
+  assert.deepEqual(
+    claude({ type: 'assistant', message: { content: [{ type: 'redacted_thinking', data: 'OPAQUE' }] } }),
+    activityHint('thinking'),
+  );
+  assert.deepEqual(
+    claude({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1' }] } }),
+    activityHint('waiting_model'),
+  );
+});

@@ -8,6 +8,7 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import { Files, inside, relativePath } from '../../p0-host/src/files.ts';
+import { commandShell } from '../../p0-host/src/command-shell.ts';
 import { commandEnvironment } from '../../p0-host/src/commands.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import {
@@ -41,6 +42,8 @@ export interface WorktreePolicy {
   subproject_checkout_mode: CheckoutMode;
   auto_seed_ignored_paths: string[];
   bootstrap_command_profile_id: string | null;
+  /** Shell command run once in every new worktree, e.g. `npm ci`. Used instead of the profile. */
+  bootstrap_command: string | null;
   on_bootstrap_failure: BootstrapFailureMode;
   primary_write_policy: PrimaryWritePolicy;
   default_work_location: DefaultWorkLocation;
@@ -61,7 +64,19 @@ export interface CreateWorkspaceInput {
   seed_ignored_paths?: string[];
   bootstrap_profile_id?: string | null;
   run_bootstrap?: boolean;
+  /** Return once the worktree exists; `setupRunning` tells when the setup command is done. */
+  defer_bootstrap?: boolean;
 }
+
+type WorktreeSetup = { command: string } | { profile_id: string };
+
+interface RunningSetup {
+  settled: Promise<string | null>;
+  operation_id: string | null;
+  stopped: boolean;
+}
+
+const SETUP_TIMEOUT_MS = 30 * 60_000;
 
 export interface WorkspaceRecord {
   id: string;
@@ -81,6 +96,11 @@ export interface WorkspaceRecord {
 }
 
 type Row = Record<string, SQLOutputValue>;
+
+/** Branches SwarmService creates for member and staging worktrees. */
+function isSwarmBranch(branchRef: string): boolean {
+  return branchRef.startsWith('refs/heads/swarm/');
+}
 
 function sanitizeBranchSlug(input: string): string {
   const slug = input
@@ -313,6 +333,26 @@ async function listWorktreeIncludes(
   return { paths, warnings };
 }
 
+/**
+ * Removes directory links inside a worktree, leaving what they point to alone. Git for Windows
+ * follows junctions when it deletes a worktree, which would empty e.g. a shared `node_modules`.
+ */
+async function detachDirectoryLinks(dir: string): Promise<void> {
+  if (process.platform !== 'win32') return;
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const target = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      const pointsToFile = await fs.stat(target).then(
+        (stat) => !stat.isDirectory(),
+        () => false,
+      );
+      if (!pointsToFile) await fs.unlink(target);
+    } else if (entry.isDirectory()) {
+      await detachDirectoryLinks(target);
+    }
+  }
+}
+
 const DEFAULT_GIT_TIMEOUT_MS = 15_000;
 const CHECKOUT_GIT_TIMEOUT_MS = 120_000;
 
@@ -434,6 +474,8 @@ async function resolveCommitIdentityArgs(codeRoot: string): Promise<string[]> {
 
 export class Workspaces {
   db: DatabaseSync;
+  private runningSetups = new Map<string, RunningSetup>();
+
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`
@@ -483,6 +525,8 @@ export class Workspaces {
       db.exec(
         "ALTER TABLE project_worktree_policies ADD COLUMN default_work_location TEXT NOT NULL DEFAULT 'primary'",
       );
+    if (!policyColumns.has('bootstrap_command'))
+      db.exec('ALTER TABLE project_worktree_policies ADD COLUMN bootstrap_command TEXT');
     const columns = new Set(
       db
         .prepare('PRAGMA table_info(workspaces)')
@@ -507,6 +551,12 @@ export class Workspaces {
     if (!columns.has('bootstrap_error')) {
       db.exec('ALTER TABLE workspaces ADD COLUMN bootstrap_error TEXT');
     }
+    // Commands do not outlive the process that started them.
+    db.exec(
+      `UPDATE workspaces SET bootstrap_status='ready_degraded',
+         bootstrap_error='The setup command was interrupted because Crossnode closed.'
+       WHERE bootstrap_status='running'`,
+    );
   }
 
   private decodeRow(row: Row, includeCreatedAt = false): WorkspaceRecord {
@@ -543,6 +593,7 @@ export class Workspaces {
         subproject_checkout_mode: 'sparse_subproject',
         auto_seed_ignored_paths: [],
         bootstrap_command_profile_id: null,
+        bootstrap_command: null,
         on_bootstrap_failure: 'degrade',
         primary_write_policy: 'parallel',
         default_work_location: 'primary',
@@ -564,6 +615,7 @@ export class Workspaces {
       auto_seed_ignored_paths: seedPaths,
       bootstrap_command_profile_id:
         row.bootstrap_command_profile_id == null ? null : String(row.bootstrap_command_profile_id),
+      bootstrap_command: row.bootstrap_command == null ? null : String(row.bootstrap_command),
       on_bootstrap_failure: row.on_bootstrap_failure === 'fail' ? 'fail' : 'degrade',
       primary_write_policy: row.primary_write_policy === 'exclusive' ? 'exclusive' : 'parallel',
       default_work_location:
@@ -579,6 +631,7 @@ export class Workspaces {
       subproject_checkout_mode?: CheckoutMode;
       auto_seed_ignored_paths?: string[];
       bootstrap_command_profile_id?: string | null;
+      bootstrap_command?: string | null;
       on_bootstrap_failure?: BootstrapFailureMode;
       primary_write_policy?: PrimaryWritePolicy;
       default_work_location?: DefaultWorkLocation;
@@ -621,6 +674,10 @@ export class Workspaces {
         'Bootstrap command profile must be an Owner-registered command profile on this project.',
       );
     }
+    const command =
+      patch.bootstrap_command === undefined
+        ? current.bootstrap_command
+        : patch.bootstrap_command?.trim() || null;
     const mode = patch.subproject_checkout_mode ?? current.subproject_checkout_mode;
     const onFailure = patch.on_bootstrap_failure ?? current.on_bootstrap_failure;
     const writePolicy = patch.primary_write_policy ?? current.primary_write_policy;
@@ -631,13 +688,15 @@ export class Workspaces {
         `INSERT INTO project_worktree_policies(
           project_id, default_base_dir, subproject_checkout_mode,
           auto_seed_ignored_paths_json, bootstrap_command_profile_id,
-          on_bootstrap_failure, primary_write_policy, default_work_location, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?)
+          bootstrap_command, on_bootstrap_failure, primary_write_policy, default_work_location,
+          updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(project_id) DO UPDATE SET
           default_base_dir=excluded.default_base_dir,
           subproject_checkout_mode=excluded.subproject_checkout_mode,
           auto_seed_ignored_paths_json=excluded.auto_seed_ignored_paths_json,
           bootstrap_command_profile_id=excluded.bootstrap_command_profile_id,
+          bootstrap_command=excluded.bootstrap_command,
           on_bootstrap_failure=excluded.on_bootstrap_failure,
           primary_write_policy=excluded.primary_write_policy,
           default_work_location=excluded.default_work_location,
@@ -649,6 +708,7 @@ export class Workspaces {
         mode,
         JSON.stringify(seedPaths),
         profileId,
+        command,
         onFailure,
         writePolicy,
         workLocation,
@@ -676,6 +736,117 @@ export class Workspaces {
     return this.decodeRow(row as Row, false);
   }
 
+  /** True while the owner's setup command still runs in this worktree. */
+  setupRunning(id: string): boolean {
+    return this.runningSetups.has(id);
+  }
+
+  /** Resolves to null on success, otherwise to a description of the failure. */
+  private startSetup(
+    host: Host,
+    id: string,
+    setup: WorktreeSetup,
+    onFailure: BootstrapFailureMode,
+  ): Promise<string | null> {
+    this.db
+      .prepare("UPDATE workspaces SET bootstrap_status='running', bootstrap_error=NULL WHERE id=?")
+      .run(id);
+    const running: RunningSetup = {
+      settled: Promise.resolve(null),
+      operation_id: null,
+      stopped: false,
+    };
+    this.runningSetups.set(id, running);
+    running.settled = this.runSetup(host, id, setup, running)
+      .then((error) => {
+        if (running.stopped) return error; // The worktree is being removed.
+        const outcome =
+          error === null ? 'ready' : onFailure === 'fail' ? 'failed' : 'ready_degraded';
+        this.db
+          .prepare('UPDATE workspaces SET status=?, bootstrap_status=?, bootstrap_error=? WHERE id=?')
+          .run(outcome, outcome, error, id);
+        if (outcome !== 'ready') host.checkouts.markStatus(id, outcome);
+        return error;
+      })
+      .finally(() => this.runningSetups.delete(id));
+    return running.settled;
+  }
+
+  private async runSetup(
+    host: Host,
+    id: string,
+    setup: WorktreeSetup,
+    running: RunningSetup,
+  ): Promise<string | null> {
+    const label = 'command' in setup ? setup.command : setup.profile_id;
+    try {
+      const idempotencyKey = 'bootstrap_' + hash(id + ':' + label).slice(7, 47);
+      let request: { tool: string; arguments: Record<string, unknown> };
+      if ('command' in setup) {
+        const shell = await commandShell();
+        request = {
+          tool: 'commands_exec',
+          arguments: {
+            executable: shell.executable,
+            args: [...shell.args_prefix, setup.command],
+            timeout_ms: SETUP_TIMEOUT_MS,
+            idempotency_key: idempotencyKey,
+          },
+        };
+      } else {
+        request = {
+          tool: 'commands_start',
+          arguments: { profile_id: setup.profile_id, idempotency_key: idempotencyKey },
+        };
+      }
+      const started = (await host.invokeLocalOwner(
+        { protocol_version: '0.1', ...request },
+        { checkout_id: id },
+      )) as { data?: { id?: string }; id?: string };
+      const opId = started?.data?.id ?? started?.id;
+      if (!opId) return 'The setup command did not return an operation ID.';
+      running.operation_id = opId;
+      if (running.stopped) await this.cancelSetupCommand(host, opId);
+      await host.commands.running.get(opId)?.done;
+      const op = host.store.localGet(opId);
+      const result = op.result as {
+        exit_code?: number | null;
+        timed_out?: boolean;
+        stdout?: string;
+        stderr?: string;
+        error?: { message?: string } | null;
+      } | null;
+      if (op.status === 'succeeded' && result?.exit_code === 0) return null;
+      const reason = result?.timed_out
+        ? `did not finish within ${SETUP_TIMEOUT_MS / 60_000} minutes`
+        : (result?.error?.message ??
+          `exited with status=${op.status} exit_code=${String(result?.exit_code ?? 'null')}`);
+      const output = `${result?.stdout ?? ''}\n${result?.stderr ?? ''}`.trim().slice(-1500);
+      return `Setup command \`${label}\`: ${reason}.${output ? `\n${output}` : ''}`;
+    } catch (err) {
+      return `Setup command \`${label}\`: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private async cancelSetupCommand(host: Host, operationId: string): Promise<void> {
+    await host
+      .invokeLocalOwner({
+        protocol_version: '0.1',
+        tool: 'commands_cancel',
+        arguments: { operation_id: operationId },
+      })
+      .catch(() => undefined); // It may have just finished.
+  }
+
+  /** A running command would keep files of the worktree open. */
+  private async stopSetup(host: Host, id: string): Promise<void> {
+    const running = this.runningSetups.get(id);
+    if (!running) return;
+    running.stopped = true;
+    if (running.operation_id) await this.cancelSetupCommand(host, running.operation_id);
+    await running.settled.catch(() => undefined);
+  }
+
   async create(host: Host, p: CreateWorkspaceInput) {
     const progress = { effects: false };
     try {
@@ -699,16 +870,16 @@ export class Workspaces {
     if (this.db.prepare('SELECT 1 FROM workspaces WHERE id=?').get(p.id))
       fail('VERSION_CONFLICT', 'Worktree ID already exists.');
 
-    const repositoryRaw = (
-      await git(host.files.root, ['rev-parse', '--show-toplevel']).catch(() =>
+    const [toplevel, filters] = await Promise.all([
+      git(host.files.root, ['rev-parse', '--show-toplevel']).catch(() =>
         fail(
           'GIT_UNAVAILABLE',
           'This project is not inside a Git repository, so a worktree cannot be created.',
         ),
-      )
-    )
-      .toString('utf8')
-      .trim();
+      ),
+      detectCustomGitFilters(host.files.root, host.files.rootIdentity, { bypassCache: true }),
+    ]);
+    const repositoryRaw = toplevel.toString('utf8').trim();
     const repository = await fs.realpath(repositoryRaw);
     const relSub = path.relative(repository, host.files.root);
     const isSubproject =
@@ -747,11 +918,19 @@ export class Workspaces {
     )
       fail('VERSION_CONFLICT', 'Worktree target must not exist.');
 
+    const runsPolicySetup = p.bootstrap_profile_id === undefined && p.run_bootstrap !== false;
+    const setupCommand = runsPolicySetup ? policy.bootstrap_command : null;
     const effectiveProfile =
-      p.bootstrap_profile_id !== undefined
-        ? p.bootstrap_profile_id
-        : p.run_bootstrap !== false
+      setupCommand !== null
+        ? null
+        : runsPolicySetup
           ? policy.bootstrap_command_profile_id
+          : (p.bootstrap_profile_id ?? null);
+    const setup: WorktreeSetup | null =
+      setupCommand !== null
+        ? { command: setupCommand }
+        : effectiveProfile
+          ? { profile_id: effectiveProfile }
           : null;
     if (
       effectiveProfile &&
@@ -778,14 +957,10 @@ export class Workspaces {
     const warnings: string[] = [];
     // Filters live in the owner's own Git config, not in repository content;
     // Git runs them exactly as it would in the owner's terminal.
-    const filters = await detectCustomGitFilters(host.files.root, host.files.rootIdentity, {
-      bypassCache: true,
-    });
     if (filters.length)
       warnings.push(`Repository-local Git filters run during checkout: ${filters.join(', ')}.`);
-    const safeConfig = await safeGitConfigArgs(host.files.root, host.files.rootIdentity, {
-      bypassCache: true,
-    });
+    // Cached: read together with the filters above.
+    const safeConfig = await safeGitConfigArgs(host.files.root, host.files.rootIdentity);
     const ref = p.ref ?? 'HEAD';
     let commit: string;
     try {
@@ -952,59 +1127,15 @@ export class Workspaces {
           p.id,
         );
 
-      if (effectiveProfile) {
-        this.db
-          .prepare("UPDATE workspaces SET bootstrap_status='running', bootstrap_error=NULL WHERE id=?")
-          .run(p.id);
-        let bootstrapFailed: string | null = null;
-        try {
-          const started = (await host.invokeLocalOwner(
-            {
-              protocol_version: '0.1',
-              tool: 'commands_start',
-              arguments: {
-                profile_id: effectiveProfile,
-                idempotency_key: 'bootstrap_' + hash(p.id + ':' + effectiveProfile).slice(7, 47),
-              },
-            },
-            { checkout_id: p.id },
-          )) as { data?: { id?: string }; id?: string };
-          const opId = started?.data?.id ?? started?.id;
-          if (!opId) {
-            bootstrapFailed = 'Bootstrap command did not return an operation ID.';
-          } else {
-            await host.commands.running.get(opId)?.done;
-            const op = host.store.localGet(opId);
-            const result = op.result as { exit_code?: number; error?: { message?: string } } | null;
-            if (op.status !== 'succeeded' || result?.exit_code !== 0) {
-              bootstrapFailed =
-                result?.error?.message ??
-                `Bootstrap command exited with status=${op.status} exit_code=${String(result?.exit_code ?? 'null')}.`;
-            }
-          }
-        } catch (err) {
-          bootstrapFailed = err instanceof Error ? err.message : String(err);
-        }
-
-        if (bootstrapFailed === null) {
-          this.db
-            .prepare("UPDATE workspaces SET bootstrap_status='ready', bootstrap_error=NULL WHERE id=?")
-            .run(p.id);
-        } else if (policy.on_bootstrap_failure === 'fail') {
-          this.db
-            .prepare(
-              "UPDATE workspaces SET status='failed', bootstrap_status='failed', bootstrap_error=? WHERE id=?",
-            )
-            .run(bootstrapFailed, p.id);
-          host.checkouts.markStatus(p.id, 'failed');
-          fail('BOOTSTRAP_FAILED', bootstrapFailed);
+      if (setup) {
+        const settled = this.startSetup(host, p.id, setup, policy.on_bootstrap_failure);
+        if (p.defer_bootstrap) {
+          settled.catch(() => undefined); // Only recording the outcome can fail, e.g. while closing.
         } else {
-          this.db
-            .prepare(
-              "UPDATE workspaces SET status='ready_degraded', bootstrap_status='ready_degraded', bootstrap_error=? WHERE id=?",
-            )
-            .run(bootstrapFailed, p.id);
-          host.checkouts.markStatus(p.id, 'ready_degraded');
+          const failure = await settled;
+          if (failure !== null && policy.on_bootstrap_failure === 'fail') {
+            fail('BOOTSTRAP_FAILED', failure);
+          }
         }
       } else if (seededFiles.length > 0) {
         this.db
@@ -1044,6 +1175,8 @@ export class Workspaces {
       .then((buf) => buf.toString('utf8').trim())
       .catch(() => '');
     const gitCwd = repoRaw || host.files.root;
+    await this.stopSetup(host, id);
+    await detachDirectoryLinks(record.root).catch(() => undefined);
     await git(gitCwd, ['worktree', 'remove', '--force', '--', record.root], false, safeConfig).catch(
       async () => {
         await fs.rm(record.root, { recursive: true, force: true }).catch(() => {});
@@ -1198,7 +1331,14 @@ export class Workspaces {
         workspace.branch_ref
           ? git(
               host.files.root,
-              ['rev-list', '--count', `HEAD..${workspace.branch_ref}`],
+              [
+                'rev-list',
+                '--count',
+                workspace.branch_ref,
+                '^HEAD',
+                // A Swarm base may be a workspace snapshot; it is not a commit made in the worktree.
+                ...(isSwarmBranch(workspace.branch_ref) ? [`^${workspace.base_commit}`] : []),
+              ],
               false,
               primarySafeConfig,
             ).catch(() => Buffer.alloc(0))
@@ -1362,24 +1502,31 @@ export class Workspaces {
 
     // Only compute Git-canonical working-tree blob OIDs when both sides diverged on disk
     // and no custom filters are configured, so CRLF/LF equivalent edits don't false-conflict.
-    const semanticCheckPaths: string[] = [];
+    // The target side is also compared with the base: Git reports a file that exists on disk
+    // but not in the index (untracked in primary) as changed even when its content is the base.
+    const sourceHashPaths: string[] = [];
+    const targetHashPaths: string[] = [];
     if (customFilters.length === 0) {
       for (const { name, content, target, binaryReason } of readEntries) {
-        if (binaryReason || !content || !target || target.hash === content.hash) continue;
+        if (binaryReason || !target || target.hash === content?.hash) continue;
         const repoName = repoRelative(name);
         const baseEntry = lsTreeMap.get(repoName) ?? lsTreeMap.get(name);
         const targetChanged = baseEntry
           ? targetDiffMap.has(repoName) || targetDiffMap.has(name)
           : true;
-        if (targetChanged) semanticCheckPaths.push(name);
+        if (!targetChanged) continue;
+        targetHashPaths.push(name);
+        if (content) sourceHashPaths.push(name);
       }
     }
-    const [sourceGitOids, targetGitOids] = semanticCheckPaths.length
-      ? await Promise.all([
-          gitHashObjectBatch(workspace.code_root, source.rootIdentity, semanticCheckPaths),
-          gitHashObjectBatch(host.files.root, host.files.rootIdentity, semanticCheckPaths),
-        ])
-      : [new Map<string, string>(), new Map<string, string>()];
+    const [sourceGitOids, targetGitOids] = await Promise.all([
+      sourceHashPaths.length
+        ? gitHashObjectBatch(workspace.code_root, source.rootIdentity, sourceHashPaths)
+        : new Map<string, string>(),
+      targetHashPaths.length
+        ? gitHashObjectBatch(host.files.root, host.files.rootIdentity, targetHashPaths)
+        : new Map<string, string>(),
+    ]);
 
     const files = readEntries.map(({ name, content, sourceMissing, binaryReason, target }) => {
       const repoName = repoRelative(name);
@@ -1389,7 +1536,9 @@ export class Workspaces {
       const targetHash = target?.hash ?? null;
 
       const targetChanged = baseEntry
-        ? targetDiffMap.has(repoName) || targetDiffMap.has(name) || target === null
+        ? target === null ||
+          ((targetDiffMap.has(repoName) || targetDiffMap.has(name)) &&
+            targetGitOids.get(name) !== baseEntry.oid)
         : target !== null;
       const sourceChanged = baseEntry
         ? sourceDiffMap.has(repoName) || sourceDiffMap.has(name) || sourceMissing
@@ -2000,6 +2149,24 @@ export class Workspaces {
         .trim();
       const gitCwd = repoRaw || host.files.root;
 
+      if (isSwarmBranch(workspace.branch_ref)) {
+        const baseInHistory = await git(
+          gitCwd,
+          ['merge-base', '--is-ancestor', workspace.base_commit, 'HEAD'],
+          false,
+          safeConfig,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (!baseInHistory) {
+          fail(
+            'VERSION_CONFLICT',
+            'Not merged. This Swarm worktree started from a snapshot that includes edits you had not committed, so merging its branch would commit those edits too. Use Integrate to copy only the changes made in this worktree, or ask the Swarm coordinator to land it.',
+          );
+        }
+      }
+
       const aheadRaw = (
         await git(gitCwd, ['rev-list', '--count', `HEAD..${workspace.branch_ref}`], false, safeConfig)
       )
@@ -2168,12 +2335,14 @@ export class Workspaces {
     const progress = { effects: false };
     try {
       const workspace = this.get(host, id);
-      const safeConfig = await safeGitConfigArgs(host.files.root, host.files.rootIdentity, {
-        bypassCache: true,
-      }).catch(() => [] as string[]);
-      const repoRaw = await git(host.files.root, ['rev-parse', '--show-toplevel'], false, safeConfig)
-        .then((buf) => buf.toString('utf8').trim())
-        .catch(() => '');
+      const [safeConfig, repoRaw] = await Promise.all([
+        safeGitConfigArgs(host.files.root, host.files.rootIdentity, { bypassCache: true }).catch(
+          () => [] as string[],
+        ),
+        git(host.files.root, ['rev-parse', '--show-toplevel'])
+          .then((buf) => buf.toString('utf8').trim())
+          .catch(() => ''),
+      ]);
       const gitCwd = repoRaw || host.files.root;
       const rootExists = await fs
         .lstat(workspace.root)
@@ -2201,7 +2370,9 @@ export class Workspaces {
       }
 
       progress.effects = true;
+      await this.stopSetup(host, id);
       if (rootExists) {
+        await detachDirectoryLinks(workspace.root);
         const removeArgs = options.force
           ? ['worktree', 'remove', '--force', '--', workspace.root]
           : ['worktree', 'remove', '--', workspace.root];
@@ -2218,7 +2389,7 @@ export class Workspaces {
         options.delete_branch !== false &&
         workspace.branch_ref &&
         (workspace.branch_ref.startsWith('refs/heads/crossnode/') ||
-          workspace.branch_ref.startsWith('refs/heads/swarm/'))
+          isSwarmBranch(workspace.branch_ref))
       ) {
         const currentOid = (
           await git(gitCwd, ['rev-parse', '--verify', '--quiet', workspace.branch_ref], true, safeConfig).catch(

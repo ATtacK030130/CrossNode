@@ -172,11 +172,24 @@ test('Full view returns original image bytes and an unscaled crop independently 
   assert.deepEqual(changed, await fs.readFile(filename), 'full cache follows changes to the current source file');
 });
 
-test('JPEG and WebP preview use the restricted media decoder', { timeout: 30000 }, async t => {
+test('An animated WebP preview is a still thumbnail of its canvas, and the full view keeps the animation', { timeout: 30000 }, async t => {
+  const f = await setup(t), source = await fs.readFile('docs/assets/card-claude.webp');
+  await fs.writeFile(path.join(f.fixture.root, 'card.webp'), source);
+  const thumb = await f.read('card.webp'); assert.equal(thumb.status, 200);
+  const bytes = Buffer.from(await thumb.arrayBuffer());
+  assert.equal(bytes.readUInt32BE(16), 168); assert.equal(bytes.readUInt32BE(20), 240);
+  const full = await f.read('card.webp', undefined, 'full');
+  assert.equal(full.headers.get('content-type'), 'image/webp');
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), source);
+  const cropped = Buffer.from(await (await f.read('card.webp', { x: 200, y: 300, width: 64, height: 48 }, 'full')).arrayBuffer());
+  assert.equal(cropped.readUInt32BE(16), 64); assert.equal(cropped.readUInt32BE(20), 48);
+});
+
+test('JPEG, WebP and GIF preview use the restricted media decoder', { timeout: 30000 }, async t => {
   const f = await setup(t), source = path.join(f.fixture.root, 'source.png');
   await fs.writeFile(source, png(720, 360));
   const executable = path.resolve('dist/native/media-tools/ffmpeg' + (process.platform === 'win32' ? '.exe' : ''));
-  for (const extension of ['jpg', 'webp']) {
+  for (const extension of ['jpg', 'webp', 'gif']) {
     const destination = path.join(f.fixture.root, 'source.' + extension);
     await new Promise<void>((resolve, reject) => {
       const child = spawn(executable, ['-hide_banner', '-loglevel', 'error', '-y', '-i', source, '-frames:v', '1', destination], { windowsHide: true, stdio: 'ignore' });
@@ -186,7 +199,7 @@ test('JPEG and WebP preview use the restricted media decoder', { timeout: 30000 
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(bytes.readUInt32BE(16), 360); assert.equal(bytes.readUInt32BE(20), 180);
     const full = await f.read('source.' + extension, undefined, 'full'); assert.equal(full.status, 200);
-    assert.equal(full.headers.get('content-type'), extension === 'jpg' ? 'image/jpeg' : 'image/webp');
+    assert.equal(full.headers.get('content-type'), extension === 'jpg' ? 'image/jpeg' : 'image/' + extension);
     assert.equal(full.headers.get('x-crossnode-preview-width'), '720'); assert.equal(full.headers.get('x-crossnode-preview-height'), '360');
     assert.deepEqual(Buffer.from(await full.arrayBuffer()), await fs.readFile(destination));
   }

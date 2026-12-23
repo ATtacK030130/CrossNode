@@ -145,14 +145,31 @@ function residentQuotaKey(
     }),
   );
 }
-type LocalRecoveryInput = { expected_lease_sha256?: string; node_id: string; provider: string; runtime_directory: string; dsh_home?: string };
-type ProcessObservation = { supervisor: ProcessIdentity | null; matching_workers: number };
+export interface OwnedRuntimeStopProof {
+  session_id: string;
+  node_id: string;
+  provider: string;
+  runtime_directory: string;
+  lease_sha256: string;
+}
+type LocalRecoveryInput = { expected_lease_sha256?: string; node_id: string; provider: string; runtime_directory: string; dsh_home?: string;
+  /** Legacy records have no owner identity, so their scan also covers the directory and unreadable processes. */
+  full_scan?: boolean };
+type ProcessObservation = {
+  supervisor: ProcessIdentity | null;
+  matching_workers: number;
+  incomplete?: boolean;
+  self_observed?: boolean;
+  incomplete_candidates?: number;
+};
 type LocalRuntimeOwner = { version: 1; directory: string; provider: string; lease: string;
   dsh_home?: string; boot: RuntimeBootIdentity; supervisor: ProcessIdentity };
 type RecoveryDependencies = {
   bootIdentity?: () => Promise<RuntimeBootIdentity | null>;
   observe?: (input: LocalRecoveryInput, pid?: number) => Promise<ProcessObservation>;
   expectedLease?: string;
+  allowCleanedLegacy?: boolean;
+  platform?: NodeJS.Platform;
 };
 
 const samePath = (left: unknown, right: string) => typeof left === 'string' &&
@@ -161,7 +178,7 @@ const samePath = (left: unknown, right: string) => typeof left === 'string' &&
 const sameMachine = (left: RuntimeBootIdentity | undefined, right: RuntimeBootIdentity) =>
   left?.source === right.source && left.machine_id === right.machine_id;
 
-async function recoveryJson(file: string, maxBytes = 8192): Promise<any | null> {
+async function recoveryJsonWithHash(file: string, maxBytes = 8192): Promise<{ value: any; sha256: string } | null> {
   const stat = await fs.lstat(file).catch(error => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -169,7 +186,13 @@ async function recoveryJson(file: string, maxBytes = 8192): Promise<any | null> 
   if (!stat) return null;
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > maxBytes)
     throw new Error('Invalid runtime recovery record.');
-  return JSON.parse(await fs.readFile(file, 'utf8'));
+  const text = await fs.readFile(file, 'utf8');
+  return { value: JSON.parse(text), sha256: createHash('sha256').update(text, 'utf8').digest('hex') };
+}
+
+async function recoveryJson(file: string, maxBytes = 8192): Promise<any | null> {
+  const read = await recoveryJsonWithHash(file, maxBytes);
+  return read ? read.value : null;
 }
 
 /** The home lease belongs to an earlier runtime, not necessarily the new
@@ -251,19 +274,29 @@ async function observeLocalRuntime(input: LocalRecoveryInput, pid?: number): Pro
   if (process.platform !== 'win32') throw new Error('Local runtime process evidence is unavailable.');
   // Query only: a reused PID never selects a process to stop. Arguments are data
   // in a private child environment, not interpolated PowerShell source.
+  // Do not name a variable $matches here: every successful -match overwrites it.
   const { stdout } = await execute('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; $ErrorActionPreference='Stop'; $q=$env:CROSSNODE_RUNTIME_RECOVERY_QUERY|ConvertFrom-Json; $all=@(Get-CimInstance Win32_Process -ErrorAction Stop); $owner=@($all|Where-Object {$_.ProcessId -eq $q.pid}); $identity=$null; if($owner.Count -eq 1){$p=$owner[0]; $identity=@{pid=[int]$p.ProcessId;created_at=$p.CreationDate.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture);executable=$p.ExecutablePath}}; $needles=@($q.bootstrap,$q.home)|Where-Object {$_}; $matches=@($all|Where-Object {$line=$_.CommandLine; if(!$line){return $false}; $line=$line.Replace('/','\\'); foreach($needle in $needles){if($line.IndexOf($needle.Replace('/','\\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){return $true}}; return $false}); @{supervisor=$identity;matching_workers=$matches.Count}|ConvertTo-Json -Depth 4 -Compress",
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; $ErrorActionPreference='Stop'; $q=$env:CROSSNODE_RUNTIME_RECOVERY_QUERY|ConvertFrom-Json; $all=@(Get-CimInstance Win32_Process -ErrorAction Stop); $self=@($all|Where-Object {$_.ProcessId -eq $q.selfPid}); $selfObserved=($self.Count -eq 1); $selfSession=if($selfObserved){[int]$self[0].SessionId}else{-1}; $owner=@($all|Where-Object {$_.ProcessId -eq $q.pid}); $identity=$null; if($owner.Count -eq 1){$p=$owner[0]; $identity=@{pid=[int]$p.ProcessId;created_at=$p.CreationDate.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture);executable=$p.ExecutablePath}}; $needles=@($q.bootstrap,$q.home)|Where-Object {$_}; $dir=if($q.full -and $q.directory){$q.directory.Replace('/','\\').TrimEnd('\\')}else{''}; $candidateRe='^(?:crossnode(?:-agent-process)?|node(?:js)?|codex|claude|dsh|deepseek|antigravity|agy|gemini|mcode|minimax|zcode|grok|pi)(?:\\.exe)?$|^(?:crossnode|node|codex|claude|dsh|deepseek|antigravity|agy|gemini|mcode|minimax|zcode|grok|pi)[-_.]'; $hits=0; $incomplete=0; foreach($proc in $all){if($q.full -and [int]$proc.ProcessId -eq [int]$q.selfPid){continue}; $line=$proc.CommandLine; if(!$line){if($q.full -and $selfObserved -and [int]$proc.SessionId -eq $selfSession){$name=[string]$proc.Name; if(!$name -and $proc.ExecutablePath){$name=[IO.Path]::GetFileName([string]$proc.ExecutablePath)}; if(!$name -or ($name -match $candidateRe)){$incomplete++}}; continue}; $norm=$line.Replace('/','\\'); $hit=$false; foreach($needle in $needles){if($norm.IndexOf($needle.Replace('/','\\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){$hit=$true; break}}; if(!$hit -and $dir){$idx=$norm.IndexOf($dir,[StringComparison]::OrdinalIgnoreCase); while($idx -ge 0){$end=$idx+$dir.Length; if($end -eq $norm.Length -or $norm[$end] -in @('\\',' ','\"','''')){$hit=$true; break}; $idx=$norm.IndexOf($dir,$idx+1,[StringComparison]::OrdinalIgnoreCase)}}; if($hit){$hits++}}; @{supervisor=$identity;matching_workers=$hits;self_observed=$selfObserved;incomplete_candidates=$incomplete}|ConvertTo-Json -Depth 4 -Compress",
   ], { windowsHide: true, timeout: 5000, maxBuffer: 4096, encoding: 'utf8',
-    env: { ...process.env, CROSSNODE_RUNTIME_RECOVERY_QUERY: JSON.stringify({ pid: pid ?? -1,
-      bootstrap: path.join(input.runtime_directory, 'runtime-bootstrap.json'), home: input.dsh_home }) } });
+    env: { ...process.env, CROSSNODE_RUNTIME_RECOVERY_QUERY: JSON.stringify({ pid: pid ?? -1, selfPid: process.pid, full: input.full_scan === true,
+      bootstrap: path.join(input.runtime_directory, 'runtime-bootstrap.json'),
+      directory: path.resolve(input.runtime_directory), home: input.dsh_home }) } });
   const observation = JSON.parse(stdout.trim());
   if (!Number.isInteger(observation.matching_workers) || observation.matching_workers < 0 ||
+      typeof observation.self_observed !== 'boolean' ||
+      !Number.isInteger(observation.incomplete_candidates) || observation.incomplete_candidates < 0 ||
       (observation.supervisor !== null && (!Number.isInteger(observation.supervisor?.pid) ||
         typeof observation.supervisor?.created_at !== 'string' ||
         !Number.isFinite(Date.parse(observation.supervisor.created_at)))))
     throw new Error('Invalid process evidence.');
-  return observation;
+  return {
+    supervisor: observation.supervisor,
+    matching_workers: observation.matching_workers,
+    self_observed: observation.self_observed,
+    incomplete_candidates: observation.incomplete_candidates,
+    incomplete: !observation.self_observed || observation.incomplete_candidates > 0,
+  };
 }
 
 /** Called only for an explicit continuation/start, never a read request. No model
@@ -276,8 +309,11 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
   try {
     const boot = await (deps.bootIdentity ?? runtimeBootIdentity)();
     if (!boot) return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
-    const owner = await recoveryJson(path.join(input.runtime_directory, ownerFilename)) as LocalRuntimeOwner | null;
-    const bootstrap = await recoveryJson(path.join(input.runtime_directory, 'runtime-bootstrap.json'));
+    const ownerFile = path.join(input.runtime_directory, ownerFilename);
+    const bootstrapFile = path.join(input.runtime_directory, 'runtime-bootstrap.json');
+    const owner = await recoveryJson(ownerFile) as LocalRuntimeOwner | null;
+    const bootstrapRecord = await recoveryJsonWithHash(bootstrapFile);
+    const bootstrap = bootstrapRecord?.value ?? null;
     if (!bootstrap || bootstrap.parent_stdin !== (boot.source !== 'windows') || !samePath(bootstrap.runtime_directory, input.runtime_directory) ||
         !/^[a-f0-9]{48}$/.test(bootstrap.control_lease ?? '') ||
         (deps.expectedLease!==undefined && bootstrap.control_lease!==deps.expectedLease))
@@ -295,11 +331,11 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       if (observed.matching_workers || (owner.boot.id === boot.id && sameProcessInstance(owner.supervisor, observed.supervisor)))
         return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
-    } else {
+    } else if (input.provider === 'dsh') {
       // Older local DSH workers recorded the exact command/lease/home and boot,
       // but no process identity. Absence must cover both the owned bootstrap and
       // every worker using this adapter home, not a guessed/saved PID.
-      if (input.provider !== 'dsh' || !input.dsh_home || !sameMachine(bootstrap.local_boot_identity, boot))
+      if (!input.dsh_home || !sameMachine(bootstrap.local_boot_identity, boot))
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       const command = await recoveryJson(path.join(input.runtime_directory, 'runtime-command-' + lease + '.json'), 64 * 1024 * 1024);
       if (command?.input?.provider !== 'dsh' || command.input.dsh_lease_id !== lease ||
@@ -307,6 +343,30 @@ export async function verifyLocalRuntimeStopped(input: LocalRecoveryInput, deps:
         return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
       if ((await (deps.observe ?? observeLocalRuntime)(input)).matching_workers)
         return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
+    } else {
+      // Legacy cleaned local Windows non-DSH sessions had runtime-owner.json removed
+      // by drop() before stop proofs were persisted. Only allow when the coordinator
+      // explicitly proves session.cleaned_up with no newer/active sibling in this directory.
+      if (deps.allowCleanedLegacy !== true || (deps.platform ?? process.platform) !== 'win32')
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
+      if (bootstrap.local_boot_identity !== undefined && !sameMachine(bootstrap.local_boot_identity, boot))
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
+      const scan = () => (deps.observe ?? observeLocalRuntime)({ ...input, full_scan: true });
+      let observed = await scan();
+      if (!observed.matching_workers && observed.incomplete !== false) {
+        // An unrelated process that is just exiting has no readable command line. Look once more.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        observed = await scan();
+      }
+      if (observed.matching_workers)
+        return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
+      if (observed.incomplete !== false)
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
+      const ownerAfter = await recoveryJson(ownerFile);
+      const bootstrapAfter = await recoveryJsonWithHash(bootstrapFile);
+      if (ownerAfter || !bootstrapAfter || bootstrapAfter.sha256 !== bootstrapRecord?.sha256 ||
+          bootstrapAfter.value?.control_lease !== lease)
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
     }
     const released = input.provider === 'dsh' && input.dsh_home
       ? await releaseDshLease(input.dsh_home, lease) : false;
@@ -737,6 +797,7 @@ export class ConversationRuntimes {
   retainedDurableRuntime?: (conversationId: string, nodeId: string, directory: string) => RetainedDurableRuntime | undefined;
   onDurableRuntimeRetired?: (record: DurableTurnRecord) => void;
   onOwnedDurableRuntimeStopped?: (record: DurableTurnRecord) => void;
+  onOwnedRuntimeStopped?: (proof: OwnedRuntimeStopProof) => boolean;
   nodeMemoryBytes?: (nodeId: string) => { total_bytes: number; available_bytes: number } | undefined;
   isSidecarConversation?: (conversationId: string) => boolean;
   /** Lower score is evicted first on warm-pool capacity overflow; 0 is default for ordinary chats. */
@@ -4555,7 +4616,24 @@ export class ConversationRuntimes {
           );
         }
         if (terminated && entry.node === 'local' && entry.dshHome) await releaseDshLease(entry.dshHome, entry.lease);
-        if (terminated && entry.node === 'local') {
+        let ownerRemovalAllowed = true;
+        if (entry.transport && terminated && (entry.node === 'local' || entry.transport.verifiesStop === true)) {
+          const stoppedSessionId = turn?.id ?? entry.lastSessionId;
+          if (stoppedSessionId && this.onOwnedRuntimeStopped) {
+            try {
+              ownerRemovalAllowed = this.onOwnedRuntimeStopped({
+                session_id: stoppedSessionId,
+                node_id: entry.node,
+                provider: entry.provider,
+                runtime_directory: entry.directory,
+                lease_sha256: createHash('sha256').update(entry.lease).digest('hex'),
+              }) === true;
+            } catch {
+              ownerRemovalAllowed = false;
+            }
+          }
+        }
+        if (terminated && entry.node === 'local' && ownerRemovalAllowed) {
           const filename = path.join(entry.directory, ownerFilename);
           const owner = await recoveryJson(filename).catch(() => null);
           if (owner?.lease === entry.lease && samePath(owner.directory, entry.directory))

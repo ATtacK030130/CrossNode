@@ -76,6 +76,47 @@ export function sanitizeSwarmMemberError(raw: unknown): SwarmMemberErrorSummary 
   return { code, message, ...(code === 'NATIVE_PROVIDER_FAILED' ? dshFailureCause(record.subcode) : {}) };
 }
 
+export type SwarmWorkerFailureKind = 'authentication' | 'configuration' | 'other';
+
+/** Only selects the "next step" wording; it never blocks, delays or retries a turn. */
+export function classifySwarmWorkerFailure(code: string | null | undefined): SwarmWorkerFailureKind {
+  if (!code) return 'other';
+  if (code === 'NATIVE_CONFIG_CHANGED') return 'configuration';
+  return /AUTHENTICATION|AUTH_REQUIRED|AUTH_FAILED|CREDENTIAL/.test(code) ? 'authentication' : 'other';
+}
+
+/**
+ * Board notice for the member that manages a worker whose turn ended in `failed`.
+ * Such a worker does not continue by itself, so the notice says whether any work was
+ * done, what stopped it, and what can be done next.
+ */
+export function buildWorkerFailureNotice(input: {
+  member_name: string;
+  agent_label: string;
+  error: unknown;
+  had_tool_activity: boolean;
+}): string {
+  const summary = sanitizeSwarmMemberError(input.error);
+  const agent = cleanField(input.agent_label, SWARM_MEMBER_ERROR_CODE_MAX_CHARS) ?? 'unknown';
+  const cause = formatSwarmMemberErrorSummary(summary) ?? 'the turn failed without an error message';
+  const work = input.had_tool_activity
+    ? `It ran tools before failing: check the current files or swarm_inspect_evidence(member_name="${input.member_name}") before reassigning, so finished work is not repeated.`
+    : 'No tool activity was recorded in this turn, so the assignment has not been carried out.';
+  const kind = classifySwarmWorkerFailure(summary?.code);
+  const next =
+    kind === 'authentication'
+      ? `Next step: every worker on Agent "${agent}" fails the same way until the user fixes its login or credentials. Reassign the task to a different Agent, do it yourself, or tell the user which Agent needs to sign in.`
+      : kind === 'configuration'
+        ? `Next step: the configuration of Agent "${agent}" changed after it was approved, and only the user can reload it (this member's card in the Swarm panel). Tell the user, or reassign the task to a different Agent.`
+        : 'Next step: re-brief it with a directed swarm_post, reassign the task, do it yourself, or tell the user.';
+  return [
+    `[Host] Worker "${input.member_name}" stopped and will not continue by itself.`,
+    `Cause: ${cause}`,
+    work,
+    next,
+  ].join('\n');
+}
+
 /** One-line `CODE: message` summary for the `<roster>` `error` attribute (not yet XML-escaped). */
 export function formatSwarmMemberErrorSummary(
   summary: SwarmMemberErrorSummary | null,

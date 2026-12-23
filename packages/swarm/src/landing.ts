@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { commandEnvironment } from '../../p0-host/src/commands.ts';
+import { relativePath } from '../../p0-host/src/files.ts';
 import { safeGitConfigArgs } from '../../p0-host/src/git.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
 import type {
@@ -19,6 +20,12 @@ export const SWARM_LANDING_DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const SWARM_LANDING_MAX_GIT_BUFFER_BYTES = 16 * 1024 * 1024;
 const SWARM_FALLBACK_GIT_AUTHOR_NAME = 'Crossnode Swarm';
 const SWARM_FALLBACK_GIT_AUTHOR_EMAIL = 'swarm@crossnode.local';
+const SWARM_WORKSPACE_SNAPSHOT_MESSAGE = [
+  'Crossnode worktree base: current workspace content',
+  '',
+  'Snapshot of the project files when an isolated worktree was created, including edits',
+  'that were not committed yet. It is only a starting point: do not push or merge it.',
+].join('\n');
 
 const BUSY_MEMBER_STATES = new Set<string>(['working', 'queued', 'spawning', 'killing']);
 const ACTIVE_STAGING_LANDING_STATUSES = new Set<SwarmLandingStatus>([
@@ -107,6 +114,24 @@ export interface SwarmDryRunMergeTreeResult {
   conflict_files: string[];
 }
 
+/** The commit a checkout was created from. */
+export interface SwarmCheckoutBase {
+  base_oid: string;
+  /**
+   * False when primary's current HEAD does not contain that commit, e.g. it is a snapshot of
+   * uncommitted edits. Such a history must not be merged into primary.
+   */
+  in_primary_history: boolean;
+}
+
+export interface SwarmPrimarySnapshotResult {
+  commit_oid: string;
+  head_oid: string;
+  includes_uncommitted: boolean;
+  /** Changed paths left out: credential-like files and nested Git repositories. */
+  excluded_paths: string[];
+}
+
 export interface SwarmStagingWorktreeInfo {
   checkout_id: string;
   physical_key: string;
@@ -128,6 +153,8 @@ export interface SwarmLandStagingInput {
   staging_checkout_id: string;
   primary_checkout_id: string;
   staging_head_oid: string;
+  /** Set when staging started from a workspace snapshot instead of primary HEAD. */
+  staging_base_oid?: string | null;
   changed_paths: string[];
   mode: 'merge' | 'integrate';
   overwrite_conflicts?: boolean;
@@ -141,9 +168,14 @@ export interface SwarmLandStagingResult {
 }
 
 export interface SwarmLandingGitPort {
+  /**
+   * `status_only` reads HEAD and the changed files and leaves `tree_oid`, `ahead_commits` and
+   * `changed_paths_from_base` empty.
+   */
   inspectCheckout(
     checkoutId: string,
     baseOid: string | null,
+    options?: { status_only?: boolean },
   ): Promise<SwarmCheckoutInspectResult>;
   snapshotWorktreeCommit(
     checkoutId: string,
@@ -158,6 +190,8 @@ export interface SwarmLandingGitPort {
     checkout_id: string;
     base_oid: string;
     branch: string;
+    /** The landing will pause so commands can run in this worktree. */
+    for_verification: boolean;
   }): Promise<SwarmStagingWorktreeInfo>;
   mergeCommitIntoStaging(
     stagingCheckoutId: string,
@@ -174,6 +208,20 @@ export interface SwarmLandingGitPort {
     options?: { force?: boolean; delete_branch?: boolean },
   ): Promise<void>;
   createPrimaryDirtySnapshot?(primaryCheckoutId: string): Promise<string | null>;
+  resolveCheckoutBase?(checkoutId: string): Promise<SwarmCheckoutBase | null>;
+  /**
+   * Commits primary's current content (tracked and untracked edits) without touching its
+   * index, files or refs. Returns HEAD itself when there is nothing uncommitted.
+   */
+  snapshotPrimary?(input?: { extra_parents?: string[] }): Promise<SwarmPrimarySnapshotResult>;
+  /** Paths whose content in primary now differs from `baseOid`. */
+  primaryPathsChangedSince?(baseOid: string): Promise<string[]>;
+  /** Applies `staging_base..staging_head` onto primary HEAD as one commit; null if it does not apply cleanly. */
+  replayStagingOntoPrimaryHead?(input: {
+    staging_base_oid: string;
+    staging_head_oid: string;
+    commit_message: string;
+  }): Promise<string | null>;
 }
 
 export interface SwarmLandingLeaseTarget {
@@ -499,6 +547,108 @@ function settleSupersededStagingLandings(
   }
 }
 
+const MEMBER_CONCURRENCY = 4;
+
+/**
+ * Runs `fn` for every item, a few at a time. A failure is thrown only after all have finished, and
+ * it is the first one in item order.
+ */
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(MEMBER_CONCURRENCY, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        [results[index]] = await Promise.allSettled([fn(items[index]!)]);
+      }
+    }),
+  );
+  return results.map((result) => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+}
+
+async function resolveCheckoutBase(
+  gitPort: SwarmLandingGitPort,
+  checkoutId: string,
+): Promise<SwarmCheckoutBase | null> {
+  return gitPort.resolveCheckoutBase ? await gitPort.resolveCheckoutBase(checkoutId) : null;
+}
+
+function basesOutsidePrimaryHistory(bases: Iterable<SwarmCheckoutBase | null>): string[] {
+  return deduplicateSorted(
+    [...bases].flatMap((base) => (base && !base.in_primary_history ? [base.base_oid] : [])),
+  );
+}
+
+/**
+ * Landing paths that would overwrite primary content staging has not seen. Staging created from
+ * HEAD has seen none of the uncommitted edits; staging created from a snapshot has already merged
+ * them, so only later edits count.
+ */
+async function findPrimaryOverlaps(
+  gitPort: SwarmLandingGitPort,
+  changedPaths: readonly string[],
+  livePrimary: SwarmCheckoutInspectResult,
+  stagingBaseOid: string | null,
+): Promise<string[]> {
+  if (stagingBaseOid === null || !gitPort.primaryPathsChangedSince) {
+    return computeDirtyOverlaps(changedPaths, livePrimary.dirty_files);
+  }
+  const changedSince = await gitPort.primaryPathsChangedSince(stagingBaseOid);
+  return computeDirtyOverlaps(
+    changedPaths,
+    changedSince.map((p) => ({ path: p, status: ' M' })),
+  );
+}
+
+async function landStaging(
+  gitPort: SwarmLandingGitPort,
+  input: Omit<SwarmLandStagingInput, 'mode'> & {
+    staging_base_oid: string | null;
+    overlaps: readonly string[];
+    live_primary: SwarmCheckoutInspectResult;
+  },
+): Promise<SwarmLandStagingResult> {
+  const { overlaps, live_primary: livePrimary, ...target } = input;
+  const trackedDirty = primaryHasTrackedDirtyChanges(livePrimary.dirty_files);
+  const canCommit = overlaps.length === 0 && !trackedDirty;
+
+  if (target.staging_base_oid === null) {
+    return await gitPort.landStagingToPrimary({
+      ...target,
+      mode: canCommit ? 'merge' : 'integrate',
+    });
+  }
+
+  // Staging history contains a snapshot of uncommitted edits. Merging it would commit those
+  // edits, so either replay only the workers' changes onto HEAD or copy the files.
+  if (
+    canCommit &&
+    gitPort.replayStagingOntoPrimaryHead &&
+    computeDirtyOverlaps(target.changed_paths, livePrimary.dirty_files).length === 0
+  ) {
+    const replayed = await gitPort.replayStagingOntoPrimaryHead({
+      staging_base_oid: target.staging_base_oid,
+      staging_head_oid: target.staging_head_oid,
+      commit_message: target.commit_message,
+    });
+    if (replayed) {
+      return await gitPort.landStagingToPrimary({
+        ...target,
+        staging_head_oid: replayed,
+        mode: 'merge',
+      });
+    }
+  }
+  return await gitPort.landStagingToPrimary({ ...target, mode: 'integrate' });
+}
+
 function extractRemainingMemberNames(
   errorObj: Record<string, unknown> | null | undefined,
 ): string[] {
@@ -582,7 +732,9 @@ export async function planSwarmLanding(
   const swarm = deps.store.getSwarm(input.swarm_id);
   const targetMembers = memberNames.map((name) => deps.store.getMember(swarm.id, name));
 
-  const primary = await deps.gitPort.inspectCheckout(primaryCheckoutId, swarm.base_oid);
+  const primary = await deps.gitPort.inspectCheckout(primaryCheckoutId, null, {
+    status_only: true,
+  });
   if (!primary.is_git) {
     fail(
       'NON_GIT_WORKTREE_UNAVAILABLE',
@@ -611,15 +763,16 @@ export async function planSwarmLanding(
 
   interface InspectedPlanMember {
     member: SwarmMemberRecord;
+    base: SwarmCheckoutBase | null;
     inspected: SwarmCheckoutInspectResult | null;
     snapshot: SwarmWorktreeSnapshotResult | null;
     changed_paths: string[];
     eligible_for_merge: boolean;
+    blockers: SwarmLandPlanBlocker[];
   }
 
-  const inspectedMembers: InspectedPlanMember[] = [];
-
-  for (const member of targetMembers) {
+  const inspectMember = async (member: SwarmMemberRecord): Promise<InspectedPlanMember> => {
+    const blockers: SwarmLandPlanBlocker[] = [];
     let eligible = true;
 
     if (member.workspace_mode !== 'worktree' || member.checkout_id === primaryCheckoutId) {
@@ -647,10 +800,15 @@ export async function planSwarmLanding(
       eligible = false;
     }
 
+    let base: SwarmCheckoutBase | null = null;
     let inspected: SwarmCheckoutInspectResult | null = null;
     if (member.workspace_mode === 'worktree' && member.checkout_id !== primaryCheckoutId) {
       try {
-        inspected = await deps.gitPort.inspectCheckout(member.checkout_id, memberBaseOid);
+        base = await resolveCheckoutBase(deps.gitPort, member.checkout_id);
+        inspected = await deps.gitPort.inspectCheckout(
+          member.checkout_id,
+          base?.base_oid ?? memberBaseOid,
+        );
       } catch (err) {
         blockers.push({
           code: err instanceof CrossnodeError ? err.code : 'CHECKOUT_UNAVAILABLE',
@@ -703,14 +861,18 @@ export async function planSwarmLanding(
         ])
       : [];
 
-    inspectedMembers.push({
+    return {
       member,
+      base,
       inspected,
       snapshot,
       changed_paths: changedPaths,
       eligible_for_merge: eligible && snapshot !== null,
-    });
-  }
+      blockers,
+    };
+  };
+  const inspectedMembers = await mapConcurrent(targetMembers, inspectMember);
+  blockers.push(...inspectedMembers.flatMap((entry) => entry.blockers));
 
   const freshness = evaluateVerificationFreshness({
     swarm,
@@ -729,21 +891,50 @@ export async function planSwarmLanding(
       entry.eligible_for_merge && entry.snapshot !== null,
   );
 
-  if (mergeBaseOid && mergeable.length > 0) {
-    let pair01Result: SwarmDryRunMergeTreeResult | null = null;
+  // Members that started from a workspace snapshot land on primary's current content, not on HEAD.
+  const landsOnSnapshot =
+    basesOutsidePrimaryHistory(inspectedMembers.map((entry) => entry.base)).length > 0;
+  const landingTarget: string | null =
+    landsOnSnapshot &&
+    deps.gitPort.snapshotPrimary &&
+    primary.head_oid &&
+    !primary.has_unmerged_conflicts
+      ? (await deps.gitPort.snapshotPrimary()).commit_oid
+      : primary.head_oid;
+
+  if (mergeBaseOid && landingTarget && mergeable.length > 0) {
+    const baseOf = (entry: InspectedPlanMember) => entry.base?.base_oid ?? mergeBaseOid;
+    const dryRuns = new Map<string, Promise<SwarmDryRunMergeTreeResult>>();
+    const dryRun = (base: string, ours: string, theirs: string) => {
+      // Merging into the base itself is a fast-forward.
+      if (ours === base) {
+        return Promise.resolve({ clean: true, merged_tree_oid: theirs, conflict_files: [] });
+      }
+      const key = `${base}|${ours}|${theirs}`;
+      let pending = dryRuns.get(key);
+      if (!pending) {
+        pending = deps.gitPort.dryRunMergeTree(base, ours, theirs);
+        dryRuns.set(key, pending);
+      }
+      return pending;
+    };
 
     for (let i = 0; i < mergeable.length; i++) {
       for (let j = i + 1; j < mergeable.length; j++) {
         const left = mergeable[i]!;
         const right = mergeable[j]!;
-        const res = await deps.gitPort.dryRunMergeTree(
-          mergeBaseOid,
-          left.snapshot.commit_oid,
-          right.snapshot.commit_oid,
-        );
-        if (i === 0 && j === 1) {
-          pair01Result = res;
+        let ours = left.snapshot.commit_oid;
+        if (baseOf(left) !== baseOf(right)) {
+          // Different starting points: compare both on top of the landing target. A member that
+          // already conflicts with the target is reported by the sequential pass below.
+          const [leftOnTarget, rightOnTarget] = [
+            await dryRun(baseOf(left), landingTarget, left.snapshot.commit_oid),
+            await dryRun(baseOf(right), landingTarget, right.snapshot.commit_oid),
+          ];
+          if (!leftOnTarget.clean || !leftOnTarget.merged_tree_oid || !rightOnTarget.clean) continue;
+          ours = leftOnTarget.merged_tree_oid;
         }
+        const res = await dryRun(baseOf(right), ours, right.snapshot.commit_oid);
         if (!res.clean) {
           pairwiseConflicts.push({
             member_a: left.member.name,
@@ -754,55 +945,15 @@ export async function planSwarmLanding(
       }
     }
 
-    const primaryHead = primary.head_oid;
-    if (primaryHead && primaryHead !== mergeBaseOid) {
-      let currentTarget: string = primaryHead;
-      for (const entry of mergeable) {
-        const res = await deps.gitPort.dryRunMergeTree(
-          mergeBaseOid,
-          currentTarget,
-          entry.snapshot.commit_oid,
-        );
-        if (res.clean && res.merged_tree_oid) {
-          currentTarget = res.merged_tree_oid;
-        } else if (!res.clean) {
-          for (const f of res.conflict_files) {
-            const norm = normalizeRepoPath(f);
-            if (norm) sequentialConflictSet.add(norm);
-          }
-        }
-      }
-    } else if (mergeable.length >= 2) {
-      let currentTarget: string = mergeable[0]!.snapshot.commit_oid;
-      const firstMerge =
-        pair01Result ??
-        (await deps.gitPort.dryRunMergeTree(
-          mergeBaseOid,
-          mergeable[0]!.snapshot.commit_oid,
-          mergeable[1]!.snapshot.commit_oid,
-        ));
-      if (firstMerge.clean && firstMerge.merged_tree_oid) {
-        currentTarget = firstMerge.merged_tree_oid;
-      } else if (!firstMerge.clean) {
-        for (const f of firstMerge.conflict_files) {
+    let currentTarget: string = landingTarget;
+    for (const entry of mergeable) {
+      const res = await dryRun(baseOf(entry), currentTarget, entry.snapshot.commit_oid);
+      if (res.clean && res.merged_tree_oid) {
+        currentTarget = res.merged_tree_oid;
+      } else if (!res.clean) {
+        for (const f of res.conflict_files) {
           const norm = normalizeRepoPath(f);
           if (norm) sequentialConflictSet.add(norm);
-        }
-      }
-
-      for (let k = 2; k < mergeable.length; k++) {
-        const res = await deps.gitPort.dryRunMergeTree(
-          mergeBaseOid,
-          currentTarget,
-          mergeable[k]!.snapshot.commit_oid,
-        );
-        if (res.clean && res.merged_tree_oid) {
-          currentTarget = res.merged_tree_oid;
-        } else if (!res.clean) {
-          for (const f of res.conflict_files) {
-            const norm = normalizeRepoPath(f);
-            if (norm) sequentialConflictSet.add(norm);
-          }
         }
       }
     }
@@ -813,7 +964,10 @@ export async function planSwarmLanding(
   const allMemberChangedPaths = deduplicateSorted(
     inspectedMembers.flatMap((entry) => entry.changed_paths),
   );
-  const primaryDirtyOverlaps = computeDirtyOverlaps(allMemberChangedPaths, primary.dirty_files);
+  // A snapshot landing merges with the uncommitted edits instead of overwriting them.
+  const primaryDirtyOverlaps = landsOnSnapshot
+    ? []
+    : computeDirtyOverlaps(allMemberChangedPaths, primary.dirty_files);
 
   const memberSummaries: SwarmLandPlanMemberSummary[] = inspectedMembers.map((entry) => {
     const currentTreeOid = entry.inspected?.tree_oid ?? entry.snapshot?.tree_oid ?? null;
@@ -1065,7 +1219,9 @@ export async function executeSwarmLanding(
     }
   }
 
-  const primary = await deps.gitPort.inspectCheckout(primaryCheckoutId, swarm.base_oid);
+  const primary = await deps.gitPort.inspectCheckout(primaryCheckoutId, null, {
+    status_only: true,
+  });
   if (!primary.is_git) {
     fail(
       'NON_GIT_WORKTREE_UNAVAILABLE',
@@ -1081,9 +1237,18 @@ export async function executeSwarmLanding(
   }
 
   const memberBaseOid = swarm.base_oid ?? primary.head_oid;
+  const memberBases: Array<SwarmCheckoutBase | null> = [];
   const memberInspections = new Map<string, SwarmCheckoutInspectResult>();
-  for (const member of members) {
-    const inspected = await deps.gitPort.inspectCheckout(member.checkout_id, memberBaseOid);
+  const inspections = await mapConcurrent(members, async (member) => {
+    const base = await resolveCheckoutBase(deps.gitPort, member.checkout_id);
+    const inspected = await deps.gitPort.inspectCheckout(
+      member.checkout_id,
+      base?.base_oid ?? memberBaseOid,
+    );
+    return { member, base, inspected };
+  });
+  for (const { member, base, inspected } of inspections) {
+    memberBases.push(base);
     if (!inspected.is_git) {
       fail(
         'NON_GIT_WORKTREE_UNAVAILABLE',
@@ -1132,10 +1297,15 @@ export async function executeSwarmLanding(
 
   // Inspect existing staging worktree if resuming, so we can include it in lease acquisition.
   let resumedStagingInspect: SwarmCheckoutInspectResult | null = null;
+  // Non-null when staging did not start from primary history (see landStaging).
+  let stagingBaseOid: string | null = null;
   if (resumedLanding?.staging_checkout_id) {
+    const resumedBase = await resolveCheckoutBase(deps.gitPort, resumedLanding.staging_checkout_id);
+    if (resumedBase && !resumedBase.in_primary_history) stagingBaseOid = resumedBase.base_oid;
     resumedStagingInspect = await deps.gitPort.inspectCheckout(
       resumedLanding.staging_checkout_id,
-      primary.head_oid,
+      null,
+      { status_only: true },
     );
     if (!resumedStagingInspect.is_git) {
       fail(
@@ -1180,19 +1350,20 @@ export async function executeSwarmLanding(
     let lastTreeOid: string | null = null;
     let finalizedChangedPaths: string[] | null = null;
 
+    const snapshotMembers = (targets: readonly SwarmMemberRecord[]) =>
+      mapConcurrent(targets, (member) =>
+        deps.gitPort.snapshotWorktreeCommit(member.checkout_id, `swarm-snapshot:${member.name}`),
+      );
     const mergeMembersIntoStaging = async (
       targetStagingId: string,
       membersToMerge: SwarmMemberRecord[],
+      snapshots: readonly SwarmWorktreeSnapshotResult[],
     ): Promise<SwarmLandExecuteResult | null> => {
       for (let i = 0; i < membersToMerge.length; i++) {
         const member = membersToMerge[i]!;
-        const snapshot = await deps.gitPort.snapshotWorktreeCommit(
-          member.checkout_id,
-          `swarm-snapshot:${member.name}`,
-        );
         const merged = await deps.gitPort.mergeCommitIntoStaging(
           targetStagingId,
-          snapshot.commit_oid,
+          snapshots[i]!.commit_oid,
           `Swarm stage merge: ${member.name}`,
         );
         if (!merged.ok) {
@@ -1229,10 +1400,9 @@ export async function executeSwarmLanding(
       stagingCheckoutId = resumedLanding.staging_checkout_id;
 
       // Re-inspect under lease before finalizing.
-      const preFinalizeInspect = await deps.gitPort.inspectCheckout(
-        stagingCheckoutId,
-        primary.head_oid,
-      );
+      const preFinalizeInspect = await deps.gitPort.inspectCheckout(stagingCheckoutId, null, {
+        status_only: true,
+      });
       if (preFinalizeInspect.has_unmerged_conflicts) {
         const conflictFiles = deduplicateSorted(
           preFinalizeInspect.dirty_files
@@ -1274,7 +1444,7 @@ export async function executeSwarmLanding(
           (err.code === 'MERGE_CONFLICT' || err.code === 'VERSION_CONFLICT')
         ) {
           const postErrInspect = await deps.gitPort
-            .inspectCheckout(stagingCheckoutId, primary.head_oid)
+            .inspectCheckout(stagingCheckoutId, null, { status_only: true })
             .catch(() => null);
           const conflictFiles = deduplicateSorted(
             (postErrInspect?.dirty_files ?? [])
@@ -1311,7 +1481,11 @@ export async function executeSwarmLanding(
         const remainingMembers = remainingNames
           .map((name) => membersByName.get(name))
           .filter((m): m is SwarmMemberRecord => Boolean(m));
-        const conflictOutcome = await mergeMembersIntoStaging(stagingCheckoutId, remainingMembers);
+        const conflictOutcome = await mergeMembersIntoStaging(
+          stagingCheckoutId,
+          remainingMembers,
+          await snapshotMembers(remainingMembers),
+        );
         if (conflictOutcome) {
           return conflictOutcome;
         }
@@ -1324,24 +1498,49 @@ export async function executeSwarmLanding(
       const newStagingId = `wt_integrate_${shortRand}`;
       const stagingBranch = `swarm/${shortSwarmId}/integrate-${seq}`;
 
-      const createdStaging = await deps.gitPort.createStagingWorktree({
-        checkout_id: newStagingId,
-        base_oid: baseOid,
-        branch: stagingBranch,
-      });
-      stagingCheckoutId = createdStaging.checkout_id;
+      const createStaging = async () => {
+        const snapshotBases = basesOutsidePrimaryHistory(memberBases);
+        // With the members' bases as parents, Git finds each base as the merge base, so only
+        // what a worker changed is merged on top of primary's current content.
+        const snapshotOid =
+          snapshotBases.length > 0 && deps.gitPort.snapshotPrimary
+            ? (await deps.gitPort.snapshotPrimary({ extra_parents: snapshotBases })).commit_oid
+            : null;
+        const created = await deps.gitPort.createStagingWorktree({
+          checkout_id: newStagingId,
+          base_oid: snapshotOid ?? baseOid,
+          branch: stagingBranch,
+          for_verification: stageOnly,
+        });
+        return { checkout_id: created.checkout_id, snapshot_oid: snapshotOid };
+      };
+      const [staging, snapshots] = await Promise.allSettled([
+        createStaging(),
+        snapshotMembers(members),
+      ]);
+      if (staging.status === 'rejected') throw staging.reason;
+      stagingBaseOid = staging.value.snapshot_oid;
+      stagingCheckoutId = staging.value.checkout_id;
       landing = deps.store.updateLanding(swarm.id, landing.id, {
         staging_checkout_id: stagingCheckoutId,
       });
+      if (snapshots.status === 'rejected') throw snapshots.reason;
 
-      const conflictOutcome = await mergeMembersIntoStaging(stagingCheckoutId, members);
+      const conflictOutcome = await mergeMembersIntoStaging(
+        stagingCheckoutId,
+        members,
+        snapshots.value,
+      );
       if (conflictOutcome) {
         return conflictOutcome;
       }
     }
 
     // ---------------- Stage 3: Whole-Tree Verification Gate ----------------
-    const stagingInspect = await deps.gitPort.inspectCheckout(stagingCheckoutId, primary.head_oid);
+    const stagingInspect = await deps.gitPort.inspectCheckout(
+      stagingCheckoutId,
+      stagingBaseOid ?? primary.head_oid,
+    );
     const stagingTreeOid = stagingInspect.tree_oid ?? lastTreeOid;
     const stagingHeadOid = stagingInspect.head_oid ?? lastHeadOid;
 
@@ -1401,17 +1600,25 @@ export async function executeSwarmLanding(
     }
 
     // ---------------- Stage 4: Auto-Land with Primary Dirty-Draft Protection (Option 2.A) ----------------
-    const livePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, swarm.base_oid);
+    const livePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, null, {
+      status_only: true,
+    });
     if (livePrimary.has_unmerged_conflicts) {
       fail('VERSION_CONFLICT', 'Primary checkout has unresolved Git merge conflicts.');
     }
 
     const changedPaths = deduplicateSorted([
-      ...(finalizedChangedPaths ?? []),
+      // Measured from HEAD, so for a snapshot it would also list the user's own edits.
+      ...(stagingBaseOid === null ? (finalizedChangedPaths ?? []) : []),
       ...stagingInspect.changed_paths_from_base.map(normalizeRepoPath),
     ]);
 
-    const primaryDirtyOverlaps = computeDirtyOverlaps(changedPaths, livePrimary.dirty_files);
+    const primaryDirtyOverlaps = await findPrimaryOverlaps(
+      deps.gitPort,
+      changedPaths,
+      livePrimary,
+      stagingBaseOid,
+    );
     if (primaryDirtyOverlaps.length > 0) {
       landing = deps.store.updateLanding(swarm.id, landing.id, {
         status: 'held_for_user',
@@ -1420,7 +1627,10 @@ export async function executeSwarmLanding(
         conflict_files: primaryDirtyOverlaps,
         error: {
           code: 'PRIMARY_DIRTY_OVERLAP',
-          message: `Primary checkout has uncommitted changes overlapping landing paths: ${primaryDirtyOverlaps.join(', ')}.`,
+          message:
+            stagingBaseOid === null
+              ? `Primary checkout has uncommitted changes overlapping landing paths: ${primaryDirtyOverlaps.join(', ')}.`
+              : `Primary files changed after this landing was prepared: ${primaryDirtyOverlaps.join(', ')}. Abort it and land again to merge the newer edits, or confirm to overwrite them.`,
         },
       });
       return {
@@ -1434,22 +1644,18 @@ export async function executeSwarmLanding(
       };
     }
 
-    const landingMode: 'merge' | 'integrate' = primaryHasTrackedDirtyChanges(
-      livePrimary.dirty_files,
-    )
-      ? 'integrate'
-      : 'merge';
-
     if (livePrimary.dirty_files.length > 0 && deps.gitPort.createPrimaryDirtySnapshot) {
       await deps.gitPort.createPrimaryDirtySnapshot(primaryCheckoutId).catch(() => null);
     }
 
-    const landed = await deps.gitPort.landStagingToPrimary({
+    const landed = await landStaging(deps.gitPort, {
       staging_checkout_id: stagingCheckoutId,
       primary_checkout_id: primaryCheckoutId,
       staging_head_oid: stagingHeadOid,
+      staging_base_oid: stagingBaseOid,
       changed_paths: changedPaths,
-      mode: landingMode,
+      overlaps: primaryDirtyOverlaps,
+      live_primary: livePrimary,
       overwrite_conflicts: false,
       commit_message: commitMessage,
       idempotency_key: idempotencyKey,
@@ -1566,11 +1772,17 @@ export async function confirmHeldLanding(
   }
 
   const swarm = deps.store.getSwarm(input.swarm_id);
-  const prePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, swarm.base_oid);
+  const prePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, null, {
+    status_only: true,
+  });
   if (!prePrimary.is_git) {
     fail('NON_GIT_WORKTREE_UNAVAILABLE', 'Primary checkout is not a Git repository.');
   }
-  const preStaging = await deps.gitPort.inspectCheckout(stagingCheckoutId, prePrimary.head_oid);
+  const stagingBase = await resolveCheckoutBase(deps.gitPort, stagingCheckoutId);
+  const stagingBaseOid = stagingBase && !stagingBase.in_primary_history ? stagingBase.base_oid : null;
+  const preStaging = await deps.gitPort.inspectCheckout(stagingCheckoutId, null, {
+    status_only: true,
+  });
   if (!preStaging.is_git || !preStaging.head_oid) {
     fail(
       'CHECKOUT_UNAVAILABLE',
@@ -1590,12 +1802,17 @@ export async function confirmHeldLanding(
   const releaseLeases = await acquireLeasesOrThrow(deps.leasePort, leaseTargets, leaseOwnerId);
 
   try {
-    const livePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, swarm.base_oid);
+    const livePrimary = await deps.gitPort.inspectCheckout(primaryCheckoutId, null, {
+      status_only: true,
+    });
     if (livePrimary.has_unmerged_conflicts) {
       fail('VERSION_CONFLICT', 'Primary checkout has unresolved Git merge conflicts.');
     }
 
-    const liveStaging = await deps.gitPort.inspectCheckout(stagingCheckoutId, livePrimary.head_oid);
+    const liveStaging = await deps.gitPort.inspectCheckout(
+      stagingCheckoutId,
+      stagingBaseOid ?? livePrimary.head_oid,
+    );
     if (!liveStaging.is_git || !liveStaging.head_oid) {
       fail(
         'CHECKOUT_UNAVAILABLE',
@@ -1606,19 +1823,22 @@ export async function confirmHeldLanding(
     const changedPaths = deduplicateSorted(
       liveStaging.changed_paths_from_base.map(normalizeRepoPath),
     );
-    const overlaps = computeDirtyOverlaps(changedPaths, livePrimary.dirty_files);
+    const overlaps = await findPrimaryOverlaps(
+      deps.gitPort,
+      changedPaths,
+      livePrimary,
+      stagingBaseOid,
+    );
     const overwrite = input.overwrite_primary_conflicts === true;
 
     if (overlaps.length > 0 && !overwrite) {
       fail(
         'VERSION_CONFLICT',
-        `Primary checkout still has uncommitted changes overlapping landing paths: ${overlaps.join(', ')}. Clean/commit them or confirm with overwrite_primary_conflicts=true.`,
+        stagingBaseOid === null
+          ? `Primary checkout still has uncommitted changes overlapping landing paths: ${overlaps.join(', ')}. Clean/commit them or confirm with overwrite_primary_conflicts=true.`
+          : `Not landed. Primary files changed after this landing was prepared: ${overlaps.join(', ')}. Abort it and land again to merge the newer edits, or confirm with overwrite_primary_conflicts=true.`,
       );
     }
-
-    const primaryTrackedDirty = primaryHasTrackedDirtyChanges(livePrimary.dirty_files);
-    const mode: 'merge' | 'integrate' =
-      overlaps.length > 0 ? 'integrate' : primaryTrackedDirty ? 'integrate' : 'merge';
 
     const primaryDirtySnapshotOid =
       livePrimary.dirty_files.length > 0 && deps.gitPort.createPrimaryDirtySnapshot
@@ -1629,12 +1849,14 @@ export async function confirmHeldLanding(
       input.commit_message?.trim() ||
       `Swarm landing (${swarm.id}): ${landing.member_names.join(', ')}`;
 
-    const landed = await deps.gitPort.landStagingToPrimary({
+    const landed = await landStaging(deps.gitPort, {
       staging_checkout_id: stagingCheckoutId,
       primary_checkout_id: primaryCheckoutId,
       staging_head_oid: liveStaging.head_oid,
+      staging_base_oid: stagingBaseOid,
       changed_paths: changedPaths,
-      mode,
+      overlaps,
+      live_primary: livePrimary,
       overwrite_conflicts: overwrite && overlaps.length > 0,
       commit_message: commitMessage,
       idempotency_key: idempotencyKey,
@@ -1724,7 +1946,9 @@ export async function abortSwarmLanding(
   const stagingCheckoutId = landing.staging_checkout_id;
 
   if (stagingCheckoutId && deps.leasePort) {
-    const inspected = await deps.gitPort.inspectCheckout(stagingCheckoutId, null).catch(() => null);
+    const inspected = await deps.gitPort
+      .inspectCheckout(stagingCheckoutId, null, { status_only: true })
+      .catch(() => null);
     if (inspected) {
       const leaseTargets = buildLeaseTargets([inspected]);
       const leaseOwnerId =
@@ -1782,6 +2006,8 @@ export interface GitLandingResolvedCheckout {
   physical_key: string | null;
   generation: number;
   branch?: string | null;
+  /** Commit the checkout was created from. */
+  base_oid?: string | null;
 }
 
 export interface GitLandingPortDeps {
@@ -1791,11 +2017,7 @@ export interface GitLandingPortDeps {
   resolveCheckout: (
     checkoutId: string,
   ) => Promise<GitLandingResolvedCheckout> | GitLandingResolvedCheckout;
-  createWorktree: (input: {
-    checkout_id: string;
-    base_oid: string;
-    branch: string;
-  }) => Promise<SwarmStagingWorktreeInfo> | SwarmStagingWorktreeInfo;
+  createWorktree: SwarmLandingGitPort['createStagingWorktree'];
   removeWorktree: (
     checkoutId: string,
     options?: { force?: boolean; delete_branch?: boolean },
@@ -1809,12 +2031,7 @@ export interface GitLandingPortDeps {
     commit_message: string;
     idempotency_key: string;
   }) => Promise<{ landed_commit_oid?: string | null }>;
-  computeTreeOid?: (input: {
-    checkout_id: string;
-    code_root: string;
-    head_oid: string | null;
-    dirty_files: SwarmCheckoutDirtyFile[];
-  }) => Promise<string | null>;
+  computeTreeOid?: (checkoutId: string) => Promise<string | null>;
   timeoutMs?: number;
 }
 
@@ -1944,29 +2161,22 @@ async function resolveGitCommitIdentityEnv(
   safeConfig: readonly string[],
   timeoutMs: number,
 ): Promise<Record<string, string>> {
-  const [nameRes, emailRes] = await Promise.all([
-    execGit({
-      cwd,
-      args: ['config', '--get', 'user.name'],
-      safeConfig,
-      includeSystemConfig: true,
-      timeoutMs: Math.min(timeoutMs, 10_000),
+  const res = await execGit({
+    cwd,
+    args: ['config', '--null', '--get-regexp', '^user\\.(name|email)$'],
+    safeConfig,
+    includeSystemConfig: true,
+    timeoutMs: Math.min(timeoutMs, 10_000),
+  });
+  // Entries are `key\nvalue`, most specific scope last.
+  const values = new Map(
+    (res.code === 0 ? res.stdout.toString('utf8') : '').split('\0').map((entry) => {
+      const newline = entry.indexOf('\n');
+      return [entry.slice(0, newline), entry.slice(newline + 1).trim()] as const;
     }),
-    execGit({
-      cwd,
-      args: ['config', '--get', 'user.email'],
-      safeConfig,
-      includeSystemConfig: true,
-      timeoutMs: Math.min(timeoutMs, 10_000),
-    }),
-  ]);
-
-  const name =
-    (nameRes.code === 0 ? nameRes.stdout.toString('utf8').trim() : '') ||
-    SWARM_FALLBACK_GIT_AUTHOR_NAME;
-  const email =
-    (emailRes.code === 0 ? emailRes.stdout.toString('utf8').trim() : '') ||
-    SWARM_FALLBACK_GIT_AUTHOR_EMAIL;
+  );
+  const name = values.get('user.name') || SWARM_FALLBACK_GIT_AUTHOR_NAME;
+  const email = values.get('user.email') || SWARM_FALLBACK_GIT_AUTHOR_EMAIL;
 
   return {
     GIT_AUTHOR_NAME: name,
@@ -2042,6 +2252,22 @@ function isPathInsideRoot(root: string, target: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+/** Fixed author and date, so the same content on the same parents always gives the same commit. */
+function syntheticCommitEnv(unixSeconds: string): Record<string, string> {
+  const date = `@${/^\d+$/.test(unixSeconds) ? unixSeconds : '0'} +0000`;
+  return {
+    GIT_AUTHOR_NAME: SWARM_FALLBACK_GIT_AUTHOR_NAME,
+    GIT_AUTHOR_EMAIL: SWARM_FALLBACK_GIT_AUTHOR_EMAIL,
+    GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_NAME: SWARM_FALLBACK_GIT_AUTHOR_NAME,
+    GIT_COMMITTER_EMAIL: SWARM_FALLBACK_GIT_AUTHOR_EMAIL,
+    GIT_COMMITTER_DATE: date,
+  };
+}
+
+/** `git merge-tree --merge-base` needs Git 2.40; older versions go straight to the fallback. */
+let mergeTreeAcceptsBase = true;
+
 /**
  * Builds a real Git subprocess implementation of `SwarmLandingGitPort`.
  * All Stage 1–3 reads and snapshots execute with zero side effects on primary
@@ -2066,19 +2292,88 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
     return oid || null;
   };
 
-  const resolveWorktreeRoot = async (
-    codeRoot: string,
-    safeConfig: readonly string[],
-  ): Promise<string | null> => {
+  /** Looks a value up once per directory. A port serves one plan or landing, so it stays valid. */
+  const oncePerDirectory = <T>(load: (cwd: string) => Promise<T>) => {
+    const known = new Map<string, Promise<T>>();
+    return (cwd: string): Promise<T> => {
+      let value = known.get(cwd);
+      if (!value) {
+        value = load(cwd);
+        known.set(cwd, value);
+        value.catch(() => known.delete(cwd));
+      }
+      return value;
+    };
+  };
+
+  interface CheckoutPaths {
+    root: string;
+    /** Project directory inside the repository, with a trailing slash; empty at the root. */
+    prefix: string;
+    index: string;
+  }
+
+  /** Null when the directory is not inside a Git working tree. */
+  const checkoutPaths = oncePerDirectory(async (codeRoot): Promise<CheckoutPaths | null> => {
     const res = await execGit({
       cwd: codeRoot,
-      args: ['rev-parse', '--show-toplevel'],
+      args: ['rev-parse', '--show-toplevel', '--show-prefix', '--git-path', 'index'],
+      timeoutMs,
+    });
+    const [root, prefix = '', index] = res.stdout.toString('utf8').split(/\r?\n/);
+    if (res.code !== 0 || !root || !index) return null;
+    return { root: path.resolve(root), prefix, index: path.resolve(codeRoot, index) };
+  });
+
+  const commitIdentity = oncePerDirectory((cwd) => resolveGitCommitIdentityEnv(cwd, [], timeoutMs));
+
+  const openCheckout = async (checkoutId: string) => {
+    const resolved = await deps.resolveCheckout(checkoutId);
+    const [safeConfig, paths] = await Promise.all([
+      safeGitConfigArgs(resolved.code_root, resolved.physical_key ?? undefined),
+      checkoutPaths(resolved.code_root),
+    ]);
+    return { resolved, safeConfig, paths };
+  };
+
+  interface CheckoutHead {
+    oid: string | null;
+    tree_oid: string | null;
+    branch: string | null;
+  }
+
+  const readHead = async (cwd: string, safeConfig: readonly string[]): Promise<CheckoutHead> => {
+    const res = await execGit({
+      cwd,
+      args: ['rev-parse', 'HEAD', 'HEAD^{tree}', '--symbolic-full-name', 'HEAD'],
       safeConfig,
       timeoutMs,
     });
-    if (res.code !== 0) return null;
-    const top = res.stdout.toString('utf8').trim();
-    return top ? path.resolve(top) : null;
+    const branchName = (ref: string) =>
+      ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
+    if (res.code === 0) {
+      const [oid, treeOid, ref = ''] = res.stdout.toString('utf8').split(/\r?\n/);
+      return { oid: oid || null, tree_oid: treeOid || null, branch: branchName(ref) };
+    }
+    // No commit yet: only the branch name exists.
+    const refRes = await execGit({ cwd, args: ['symbolic-ref', '-q', 'HEAD'], safeConfig, timeoutMs });
+    return { oid: null, tree_oid: null, branch: branchName(refRes.stdout.toString('utf8').trim()) };
+  };
+
+  /**
+   * Copies the real index so its stat cache is reused and only changed files are hashed. The
+   * original mtime is kept: Git compares it with file times to spot same-tick edits.
+   */
+  const copyIndex = async (indexPath: string, target: string): Promise<boolean> => {
+    try {
+      const stat = await fs.stat(indexPath);
+      await fs.copyFile(indexPath, target);
+      await fs.utimes(target, stat.atime, stat.mtime);
+      return true;
+    } catch {
+      await fs.rm(target, { force: true });
+      return false;
+    }
   };
 
   /**
@@ -2087,15 +2382,16 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
    * Never touches the worktree's real `.git/index`, working files, or `HEAD`.
    */
   const writeTempWorkingTreeOid = async (
-    worktreeRoot: string,
+    paths: CheckoutPaths,
     headOid: string | null,
     safeConfig: readonly string[],
   ): Promise<string> => {
+    const worktreeRoot = paths.root;
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-swarm-idx-'));
     const tempIndexFile = path.join(tmpDir, 'index');
     try {
       const indexEnv = { GIT_INDEX_FILE: tempIndexFile };
-      if (headOid) {
+      if (!(await copyIndex(paths.index, tempIndexFile)) && headOid) {
         const readRes = await execGit({
           cwd: worktreeRoot,
           args: ['read-tree', headOid],
@@ -2115,7 +2411,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       // drafts on Windows never abort snapshots while still honoring core.autocrlf/.gitattributes.
       const addRes = await execGit({
         cwd: worktreeRoot,
-        args: ['-c', 'core.safecrlf=false', 'add', '-A', '--', '.'],
+        args: ['-c', 'core.safecrlf=false', '-c', 'core.splitIndex=false', 'add', '-A', '--', '.'],
         safeConfig,
         extraEnv: indexEnv,
         timeoutMs,
@@ -2196,18 +2492,289 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
     return await diffChangedPathsBetween(stagingRoot, diffBase, stagingHeadOid, safeConfig);
   };
 
-  return {
+  const commitTree = async (input: {
+    cwd: string;
+    tree: string;
+    parents: readonly string[];
+    message: string;
+    identityEnv: Record<string, string>;
+    safeConfig: readonly string[];
+  }): Promise<string> => {
+    const res = await execGit({
+      cwd: input.cwd,
+      args: [
+        'commit-tree',
+        input.tree,
+        ...input.parents.flatMap((parent) => ['-p', parent]),
+        '-m',
+        input.message,
+      ],
+      safeConfig: input.safeConfig,
+      extraEnv: input.identityEnv,
+      timeoutMs,
+    });
+    const oid = res.stdout.toString('utf8').trim();
+    if (res.code !== 0 || !GIT_OID_RE.test(oid)) {
+      fail('GIT_UNAVAILABLE', `git commit-tree failed: ${summarizeStderr(res.stderr)}`);
+    }
+    return oid;
+  };
+
+  interface PrimaryContent {
+    tree_oid: string;
+    head_oid: string;
+    head_tree_oid: string;
+    excluded_paths: string[];
+    worktree_root: string;
+    safe_config: readonly string[];
+  }
+
+  /** The owner's personal ignore file lives in global config, which execGit leaves out. */
+  const personalExcludesFile = oncePerDirectory(async (cwd) => {
+    const res = await execGit({
+      cwd,
+      args: ['config', '--type=path', '--get', 'core.excludesFile'],
+      includeSystemConfig: true,
+      timeoutMs,
+    });
+    return res.code === 0 ? res.stdout.toString('utf8').trim() : '';
+  });
+
+  /**
+   * Writes primary's current project content as a Git tree. The index, files and refs stay
+   * untouched.
+   */
+  const writePrimaryContentTree = async (): Promise<PrimaryContent> => {
+    const [safeConfig, paths] = await Promise.all([
+      safeGitConfigArgs(deps.primaryRoot, deps.primaryIdentity),
+      checkoutPaths(deps.primaryRoot),
+    ]);
+    if (!paths) {
+      fail('NON_GIT_WORKTREE_UNAVAILABLE', 'Primary checkout is not a Git repository.');
+    }
+    const { root: worktreeRoot, prefix } = paths;
+    const [head, excludesFile] = await Promise.all([
+      readHead(worktreeRoot, safeConfig),
+      personalExcludesFile(worktreeRoot),
+    ]);
+    const { oid: headOid, tree_oid: headTreeOid } = head;
+    if (!headOid || !headTreeOid) {
+      fail('GIT_UNAVAILABLE', 'Primary checkout has an unborn HEAD (no commits yet).');
+    }
+
+    const isExcluded = (repoPath: string): boolean => {
+      if (repoPath.endsWith('/')) return true; // Nested repository: Git would store only a link.
+      try {
+        relativePath(repoPath.startsWith(prefix) ? repoPath.slice(prefix.length) : repoPath);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    for (let attempt = 1; ; attempt++) {
+      const statusRes = await execGit({
+        cwd: deps.primaryRoot,
+        args: [
+          ...(excludesFile ? ['-c', `core.excludesFile=${excludesFile}`] : []),
+          'status',
+          '--porcelain=v1',
+          '-z',
+          '-uall',
+          '--no-renames',
+          '--ignore-submodules=all',
+          '--',
+          '.',
+        ],
+        safeConfig,
+        timeoutMs,
+      });
+      if (statusRes.code !== 0) {
+        fail('GIT_UNAVAILABLE', `git status failed: ${summarizeStderr(statusRes.stderr)}`);
+      }
+      const entries = statusRes.stdout
+        .toString('utf8')
+        .split('\0')
+        .filter((token) => token.length > 3)
+        .map((token) => ({ index: token[0]!, worktree: token[1]!, path: token.slice(3) }));
+      if (entries.some((e) => isConflictPorcelainStatus(`${e.index}${e.worktree}`))) {
+        fail('VERSION_CONFLICT', 'Primary checkout has unresolved Git merge conflicts.');
+      }
+      const excluded = entries.filter((e) => isExcluded(e.path));
+      const included = entries.filter((e) => !isExcluded(e.path));
+      const result = {
+        head_oid: headOid,
+        head_tree_oid: headTreeOid,
+        excluded_paths: excluded.map((e) => e.path),
+        worktree_root: worktreeRoot,
+        safe_config: safeConfig,
+      };
+      if (included.length === 0) return { ...result, tree_oid: headTreeOid };
+
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-swarm-base-'));
+      try {
+        const tempIndexFile = path.join(tmpDir, 'index');
+        const runOnTempIndex = (args: string[]) =>
+          execGit({
+            cwd: worktreeRoot,
+            args,
+            safeConfig,
+            extraEnv: { GIT_INDEX_FILE: tempIndexFile },
+            timeoutMs,
+          });
+        const pathspecArgs = async (name: string, paths: readonly string[]) => {
+          const file = path.join(tmpDir, name);
+          await fs.writeFile(file, paths.join('\0'), 'utf8');
+          return [`--pathspec-from-file=${file}`, '--pathspec-file-nul'];
+        };
+
+        const copied = await copyIndex(paths.index, tempIndexFile);
+        if (!copied) {
+          const readRes = await runOnTempIndex(['read-tree', headOid]);
+          if (readRes.code !== 0) {
+            fail('GIT_UNAVAILABLE', `git read-tree failed: ${summarizeStderr(readRes.stderr)}`);
+          }
+        }
+
+        // A copied index already holds staged content; an excluded file goes back to HEAD.
+        const stagedExcluded = copied
+          ? excluded.filter((e) => e.index !== ' ' && e.index !== '?').map((e) => e.path)
+          : [];
+        if (stagedExcluded.length > 0) {
+          const resetRes = await runOnTempIndex([
+            'reset',
+            '-q',
+            ...(await pathspecArgs('reset-paths', stagedExcluded)),
+            headOid,
+          ]);
+          if (resetRes.code !== 0) {
+            fail('GIT_UNAVAILABLE', `git reset failed: ${summarizeStderr(resetRes.stderr)}`);
+          }
+        }
+
+        const toAdd = included.filter((e) => !copied || e.worktree !== ' ').map((e) => e.path);
+        if (toAdd.length > 0) {
+          const addRes = await runOnTempIndex([
+            '-c',
+            'core.safecrlf=false',
+            '-c',
+            'core.splitIndex=false',
+            'add',
+            '-A',
+            ...(await pathspecArgs('add-paths', toAdd)),
+          ]);
+          if (addRes.code !== 0) {
+            // A listed file may have disappeared meanwhile; list once more before giving up.
+            if (attempt === 1) continue;
+            fail(
+              'GIT_UNAVAILABLE',
+              `Could not read the current workspace content: ${summarizeStderr(addRes.stderr)}`,
+            );
+          }
+        }
+
+        const writeRes = await runOnTempIndex(['write-tree']);
+        const treeOid = writeRes.stdout.toString('utf8').trim();
+        if (writeRes.code !== 0 || !GIT_OID_RE.test(treeOid)) {
+          fail('GIT_UNAVAILABLE', `git write-tree failed: ${summarizeStderr(writeRes.stderr)}`);
+        }
+        return { ...result, tree_oid: treeOid };
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  };
+
+  const primaryPathsChangedSince = async (baseOid: string): Promise<string[]> => {
+    const content = await writePrimaryContentTree();
+    const res = await execGit({
+      cwd: content.worktree_root,
+      args: ['diff', '--name-only', '-z', '--no-renames', baseOid, content.tree_oid],
+      safeConfig: content.safe_config,
+      timeoutMs,
+    });
+    if (res.code !== 0) {
+      fail('GIT_UNAVAILABLE', `git diff failed: ${summarizeStderr(res.stderr)}`);
+    }
+    return parseNulPaths(res.stdout);
+  };
+
+  const port: SwarmLandingGitPort = {
+    async resolveCheckoutBase(checkoutId: string): Promise<SwarmCheckoutBase | null> {
+      const resolved = await deps.resolveCheckout(checkoutId);
+      const baseOid = normalizeNonEmptyString(resolved.base_oid);
+      if (!baseOid) return null;
+      const safeConfig = await safeGitConfigArgs(deps.primaryRoot, deps.primaryIdentity);
+      const res = await execGit({
+        cwd: deps.primaryRoot,
+        args: ['merge-base', '--is-ancestor', baseOid, 'HEAD'],
+        safeConfig,
+        timeoutMs,
+      });
+      return { base_oid: baseOid, in_primary_history: res.code === 0 };
+    },
+
+    async snapshotPrimary(input = {}): Promise<SwarmPrimarySnapshotResult> {
+      const content = await writePrimaryContentTree();
+      const extraParents = deduplicatePreserveOrder(input.extra_parents ?? []).filter(
+        (oid) => oid !== content.head_oid,
+      );
+      const includesUncommitted = content.tree_oid !== content.head_tree_oid;
+      const result = {
+        head_oid: content.head_oid,
+        includes_uncommitted: includesUncommitted,
+        excluded_paths: content.excluded_paths,
+      };
+      if (!includesUncommitted && extraParents.length === 0) {
+        return { ...result, commit_oid: content.head_oid };
+      }
+      const headTimeRes = await execGit({
+        cwd: content.worktree_root,
+        args: ['show', '-s', '--format=%ct', content.head_oid],
+        safeConfig: content.safe_config,
+        timeoutMs,
+      });
+      const commitOid = await commitTree({
+        cwd: content.worktree_root,
+        tree: content.tree_oid,
+        parents: [content.head_oid, ...extraParents],
+        message: SWARM_WORKSPACE_SNAPSHOT_MESSAGE,
+        identityEnv: syntheticCommitEnv(headTimeRes.stdout.toString('utf8').trim()),
+        safeConfig: content.safe_config,
+      });
+      return { ...result, commit_oid: commitOid };
+    },
+
+    primaryPathsChangedSince,
+
+    async replayStagingOntoPrimaryHead(input): Promise<string | null> {
+      const safeConfig = await safeGitConfigArgs(deps.primaryRoot, deps.primaryIdentity);
+      const { oid: headOid, tree_oid: headTreeOid } = await readHead(deps.primaryRoot, safeConfig);
+      if (!headOid) return null;
+      const merged = await port.dryRunMergeTree(
+        input.staging_base_oid,
+        headOid,
+        input.staging_head_oid,
+      );
+      if (!merged.clean || !merged.merged_tree_oid) return null;
+      if (merged.merged_tree_oid === headTreeOid) return headOid;
+      return await commitTree({
+        cwd: deps.primaryRoot,
+        tree: merged.merged_tree_oid,
+        parents: [headOid],
+        message: input.commit_message || 'Swarm landing',
+        identityEnv: await commitIdentity(deps.primaryRoot),
+        safeConfig,
+      });
+    },
+
     async inspectCheckout(
       checkoutId: string,
       baseOid: string | null,
+      options: { status_only?: boolean } = {},
     ): Promise<SwarmCheckoutInspectResult> {
-      const resolved = await deps.resolveCheckout(checkoutId);
-      const safeConfig = await safeGitConfigArgs(
-        resolved.code_root,
-        resolved.physical_key ?? undefined,
-      );
-      const worktreeRoot = await resolveWorktreeRoot(resolved.code_root, safeConfig);
-      if (!worktreeRoot) {
+      const { resolved, safeConfig, paths } = await openCheckout(checkoutId);
+      if (!paths) {
         return {
           checkout_id: resolved.checkout_id,
           physical_key: resolved.physical_key,
@@ -2224,22 +2791,44 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         };
       }
 
-      const [headOid, headTreeOid, branchRes, statusRes] = await Promise.all([
-        revParseOptional(worktreeRoot, 'HEAD', safeConfig),
-        revParseOptional(worktreeRoot, 'HEAD^{tree}', safeConfig),
-        execGit({
-          cwd: worktreeRoot,
-          args: ['symbolic-ref', '--short', '-q', 'HEAD'],
-          safeConfig,
-          timeoutMs,
-        }),
+      const worktreeRoot = paths.root;
+      const full = options.status_only !== true;
+
+      /** Where the checkout left `baseOid`; null when that commit is not available here. */
+      const readForkPoint = async (headOid: string) => {
+        if (!baseOid) return null;
+        if (baseOid === headOid) return { oid: baseOid, ahead: 0 };
+        const [mergeBaseRes, countRes] = await Promise.all([
+          execGit({ cwd: worktreeRoot, args: ['merge-base', baseOid, headOid], safeConfig, timeoutMs }),
+          execGit({
+            cwd: worktreeRoot,
+            args: ['rev-list', '--count', `${baseOid}..${headOid}`],
+            safeConfig,
+            timeoutMs,
+          }),
+        ]);
+        // Exit code 1 means both commits exist but share no history.
+        if (mergeBaseRes.code !== 0 && mergeBaseRes.code !== 1) return null;
+        const ahead = Number.parseInt(countRes.stdout.toString('utf8').trim(), 10);
+        return {
+          oid: mergeBaseRes.stdout.toString('utf8').trim() || baseOid,
+          ahead: countRes.code === 0 && ahead > 0 ? ahead : 0,
+        };
+      };
+
+      const headRead = readHead(worktreeRoot, safeConfig);
+      const [head, statusRes, hostTreeOid, forkPoint] = await Promise.all([
+        headRead,
         execGit({
           cwd: worktreeRoot,
           args: ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=all'],
           safeConfig,
           timeoutMs,
         }),
+        full && deps.computeTreeOid ? deps.computeTreeOid(resolved.checkout_id) : null,
+        full ? headRead.then(({ oid }) => (oid ? readForkPoint(oid) : null)) : null,
       ]);
+      const headOid = head.oid;
 
       if (statusRes.code !== 0) {
         fail(
@@ -2248,82 +2837,38 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         );
       }
 
-      const branch =
-        branchRes.code === 0 ? branchRes.stdout.toString('utf8').trim() || null : null;
       const dirtyFiles = parsePorcelainV1Z(statusRes.stdout);
       const hasUnmergedConflicts = dirtyFiles.some((entry) =>
         isConflictPorcelainStatus(entry.status),
       );
 
-      let treeOid: string | null = null;
-      if (deps.computeTreeOid) {
-        treeOid = await deps.computeTreeOid({
-          checkout_id: resolved.checkout_id,
-          code_root: worktreeRoot,
-          head_oid: headOid,
-          dirty_files: dirtyFiles,
-        });
-      } else if (hasUnmergedConflicts) {
-        treeOid = null;
-      } else if (dirtyFiles.length === 0) {
-        treeOid = headTreeOid;
-      } else {
-        treeOid = await writeTempWorkingTreeOid(worktreeRoot, headOid, safeConfig);
-      }
-
-      let aheadCommits = 0;
+      let treeOid: string | null = hostTreeOid;
       let changedPathsFromBase: string[] = [];
-
-      if (headOid && baseOid) {
-        const validBase = await revParseOptional(worktreeRoot, `${baseOid}^{commit}`, safeConfig);
-        if (validBase) {
-          const countRes = await execGit({
-            cwd: worktreeRoot,
-            args: ['rev-list', '--count', `${validBase}..${headOid}`],
-            safeConfig,
-            timeoutMs,
-          });
-          if (countRes.code === 0) {
-            const parsed = Number.parseInt(countRes.stdout.toString('utf8').trim(), 10);
-            if (Number.isFinite(parsed) && parsed >= 0) aheadCommits = parsed;
-          }
-
-          const mbRes = await execGit({
-            cwd: worktreeRoot,
-            args: ['merge-base', validBase, headOid],
-            safeConfig,
-            timeoutMs,
-          });
-          const diffBase =
-            mbRes.code === 0 && mbRes.stdout.toString('utf8').trim()
-              ? mbRes.stdout.toString('utf8').trim()
-              : validBase;
-
-          if (treeOid && !deps.computeTreeOid) {
-            // Exact net diff from fork point to live working tree (committed + dirty + untracked).
-            changedPathsFromBase = await diffChangedPathsBetween(
-              worktreeRoot,
-              diffBase,
-              treeOid,
-              safeConfig,
-            );
-          } else {
-            const committedDiff = await diffChangedPathsBetween(
-              worktreeRoot,
-              diffBase,
-              headOid,
-              safeConfig,
-            );
-            changedPathsFromBase = deduplicateSorted([
-              ...committedDiff,
-              ...dirtyFiles.map((f) => f.path),
-            ]);
-          }
-        } else {
-          changedPathsFromBase = deduplicateSorted(dirtyFiles.map((f) => f.path));
+      if (full) {
+        if (!deps.computeTreeOid && !hasUnmergedConflicts) {
+          treeOid =
+            dirtyFiles.length === 0
+              ? head.tree_oid
+              : await writeTempWorkingTreeOid(paths, headOid, safeConfig);
         }
-      } else {
-        changedPathsFromBase = deduplicateSorted(dirtyFiles.map((f) => f.path));
+        const dirtyPaths = dirtyFiles.map((f) => f.path);
+        if (!headOid || !forkPoint) {
+          changedPathsFromBase = deduplicateSorted(dirtyPaths);
+        } else if (treeOid && !deps.computeTreeOid) {
+          // Exact net diff from fork point to live working tree (committed + dirty + untracked).
+          changedPathsFromBase = await diffChangedPathsBetween(
+            worktreeRoot,
+            forkPoint.oid,
+            treeOid,
+            safeConfig,
+          );
+        } else {
+          const committedPaths =
+            forkPoint.oid === headOid
+              ? []
+              : await diffChangedPathsBetween(worktreeRoot, forkPoint.oid, headOid, safeConfig);
+          changedPathsFromBase = deduplicateSorted([...committedPaths, ...dirtyPaths]);
+        }
       }
 
       return {
@@ -2332,12 +2877,12 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         generation: resolved.generation,
         code_root: worktreeRoot,
         is_git: true,
-        branch,
+        branch: head.branch,
         head_oid: headOid,
         tree_oid: treeOid,
         dirty_files: dirtyFiles,
         changed_paths_from_base: changedPathsFromBase,
-        ahead_commits: aheadCommits,
+        ahead_commits: forkPoint?.ahead ?? 0,
         has_unmerged_conflicts: hasUnmergedConflicts,
       };
     },
@@ -2346,19 +2891,14 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       checkoutId: string,
       label: string,
     ): Promise<SwarmWorktreeSnapshotResult> {
-      const resolved = await deps.resolveCheckout(checkoutId);
-      const safeConfig = await safeGitConfigArgs(
-        resolved.code_root,
-        resolved.physical_key ?? undefined,
-      );
-      const worktreeRoot = await resolveWorktreeRoot(resolved.code_root, safeConfig);
-      if (!worktreeRoot) {
+      const { safeConfig, paths } = await openCheckout(checkoutId);
+      if (!paths) {
         fail('NON_GIT_WORKTREE_UNAVAILABLE', `Checkout "${checkoutId}" is not a Git repository.`);
       }
+      const worktreeRoot = paths.root;
 
-      const [headOid, headTreeOid, statusRes] = await Promise.all([
-        revParseOptional(worktreeRoot, 'HEAD', safeConfig),
-        revParseOptional(worktreeRoot, 'HEAD^{tree}', safeConfig),
+      const [{ oid: headOid, tree_oid: headTreeOid }, statusRes] = await Promise.all([
+        readHead(worktreeRoot, safeConfig),
         execGit({
           cwd: worktreeRoot,
           args: ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=all'],
@@ -2390,7 +2930,10 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         };
       }
 
-      const treeOid = await writeTempWorkingTreeOid(worktreeRoot, headOid, safeConfig);
+      const [treeOid, identityEnv] = await Promise.all([
+        writeTempWorkingTreeOid(paths, headOid, safeConfig),
+        commitIdentity(worktreeRoot),
+      ]);
       if (headOid && headTreeOid && treeOid === headTreeOid) {
         return {
           commit_oid: headOid,
@@ -2399,7 +2942,6 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         };
       }
 
-      const identityEnv = await resolveGitCommitIdentityEnv(worktreeRoot, safeConfig, timeoutMs);
       const commitArgs = [
         'commit-tree',
         treeOid,
@@ -2471,61 +3013,38 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       let res: ExecGitResult;
 
       if (hasBase) {
-        res = await execGit({
-          cwd: deps.primaryRoot,
-          args: [
-            'merge-tree',
-            '--write-tree',
-            '--name-only',
-            '--no-messages',
-            `--merge-base=${baseCommitOid}`,
-            commitA,
-            commitB,
-          ],
-          safeConfig,
-          timeoutMs,
-        });
-
-        const unsupportedMergeBase =
-          res.code !== 0 &&
-          res.code !== 1 &&
-          /unknown option|merge-base|usage:/i.test(res.stderr);
-
-        if (unsupportedMergeBase) {
-          // Fallback for Git 2.38–2.39 which lacks `--merge-base`: wrap any raw tree OIDs
-          // into ephemeral commits parented by `baseCommitOid` without mutating any ref.
-          const ensureCommitOid = async (ref: string): Promise<string> => {
-            const typeRes = await execGit({
+        const direct = mergeTreeAcceptsBase
+          ? await execGit({
               cwd: deps.primaryRoot,
-              args: ['cat-file', '-t', ref],
+              args: [
+                'merge-tree',
+                '--write-tree',
+                '--name-only',
+                '--no-messages',
+                `--merge-base=${baseCommitOid}`,
+                commitA,
+                commitB,
+              ],
               safeConfig,
               timeoutMs,
+            })
+          : null;
+        if (direct && (direct.code === 0 || direct.code === 1)) {
+          res = direct;
+        } else {
+          if (direct && /unknown option|usage:/i.test(direct.stderr)) mergeTreeAcceptsBase = false;
+          // Give both sides the requested base as their only parent, so Git 2.38+ picks exactly
+          // that merge base. This also covers versions that reject plain trees. No ref changes.
+          const asChildOfBase = (ref: string) =>
+            commitTree({
+              cwd: deps.primaryRoot,
+              tree: `${ref}^{tree}`,
+              parents: [baseCommitOid],
+              message: 'swarm-dry-run-merge',
+              identityEnv: syntheticCommitEnv('0'),
+              safeConfig,
             });
-            if (typeRes.code === 0 && typeRes.stdout.toString('utf8').trim() === 'tree') {
-              const identityEnv = await resolveGitCommitIdentityEnv(
-                deps.primaryRoot,
-                safeConfig,
-                timeoutMs,
-              );
-              const wrapRes = await execGit({
-                cwd: deps.primaryRoot,
-                args: ['commit-tree', ref, '-p', baseCommitOid, '-m', 'swarm-dry-run-merge'],
-                safeConfig,
-                extraEnv: identityEnv,
-                timeoutMs,
-              });
-              if (wrapRes.code === 0) {
-                const wrapped = wrapRes.stdout.toString('utf8').trim();
-                if (GIT_OID_RE.test(wrapped)) return wrapped;
-              }
-            }
-            return ref;
-          };
-
-          const [effA, effB] = await Promise.all([
-            ensureCommitOid(commitA),
-            ensureCommitOid(commitB),
-          ]);
+          const [effA, effB] = await Promise.all([asChildOfBase(commitA), asChildOfBase(commitB)]);
           res = await execGit({
             cwd: deps.primaryRoot,
             args: ['merge-tree', '--write-tree', '--name-only', '--no-messages', effA, effB],
@@ -2552,33 +3071,23 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       );
     },
 
-    async createStagingWorktree(input: {
-      checkout_id: string;
-      base_oid: string;
-      branch: string;
-    }): Promise<SwarmStagingWorktreeInfo> {
-      return await deps.createWorktree(input);
-    },
+    createStagingWorktree: deps.createWorktree,
 
     async mergeCommitIntoStaging(
       stagingCheckoutId: string,
       sourceCommitOid: string,
       label: string,
     ): Promise<SwarmStagingMergeResult> {
-      const resolved = await deps.resolveCheckout(stagingCheckoutId);
-      const safeConfig = await safeGitConfigArgs(
-        resolved.code_root,
-        resolved.physical_key ?? undefined,
-      );
-      const worktreeRoot = await resolveWorktreeRoot(resolved.code_root, safeConfig);
-      if (!worktreeRoot) {
+      const { safeConfig, paths } = await openCheckout(stagingCheckoutId);
+      if (!paths) {
         fail(
           'CHECKOUT_UNAVAILABLE',
           `Staging checkout "${stagingCheckoutId}" is not a Git worktree.`,
         );
       }
+      const worktreeRoot = paths.root;
 
-      const identityEnv = await resolveGitCommitIdentityEnv(worktreeRoot, safeConfig, timeoutMs);
+      const identityEnv = await commitIdentity(worktreeRoot);
       const mergeRes = await execGit({
         cwd: worktreeRoot,
         args: ['merge', '--no-edit', '-m', label || `Merge ${sourceCommitOid}`, sourceCommitOid],
@@ -2588,10 +3097,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       });
 
       if (mergeRes.code === 0) {
-        const [headOid, treeOid] = await Promise.all([
-          revParseOptional(worktreeRoot, 'HEAD', safeConfig),
-          revParseOptional(worktreeRoot, 'HEAD^{tree}', safeConfig),
-        ]);
+        const { oid: headOid, tree_oid: treeOid } = await readHead(worktreeRoot, safeConfig);
         if (!headOid || !treeOid) {
           fail(
             'GIT_UNAVAILABLE',
@@ -2648,18 +3154,14 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       stagingCheckoutId: string,
       message: string,
     ): Promise<SwarmFinalizeStagingResult> {
-      const resolved = await deps.resolveCheckout(stagingCheckoutId);
-      const safeConfig = await safeGitConfigArgs(
-        resolved.code_root,
-        resolved.physical_key ?? undefined,
-      );
-      const worktreeRoot = await resolveWorktreeRoot(resolved.code_root, safeConfig);
-      if (!worktreeRoot) {
+      const { safeConfig, paths } = await openCheckout(stagingCheckoutId);
+      if (!paths) {
         fail(
           'CHECKOUT_UNAVAILABLE',
           `Staging checkout "${stagingCheckoutId}" is not a Git worktree.`,
         );
       }
+      const worktreeRoot = paths.root;
 
       const statusRes = await execGit({
         cwd: worktreeRoot,
@@ -2728,11 +3230,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         const hasStagedChanges = stagedDiffRes.code === 1;
 
         if (hasStagedChanges || hasMergeHead) {
-          const identityEnv = await resolveGitCommitIdentityEnv(
-            worktreeRoot,
-            safeConfig,
-            timeoutMs,
-          );
+          const identityEnv = await commitIdentity(worktreeRoot);
           const commitRes = await execGit({
             cwd: worktreeRoot,
             args: [
@@ -2753,10 +3251,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
         }
       }
 
-      const [headOid, treeOid] = await Promise.all([
-        revParseOptional(worktreeRoot, 'HEAD', safeConfig),
-        revParseOptional(worktreeRoot, 'HEAD^{tree}', safeConfig),
-      ]);
+      const { oid: headOid, tree_oid: treeOid } = await readHead(worktreeRoot, safeConfig);
       if (!headOid || !treeOid) {
         fail(
           'GIT_UNAVAILABLE',
@@ -2792,11 +3287,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
           return { landed_commit_oid: currentHead, method: 'merge' };
         }
 
-        const identityEnv = await resolveGitCommitIdentityEnv(
-          deps.primaryRoot,
-          primarySafeConfig,
-          timeoutMs,
-        );
+        const identityEnv = await commitIdentity(deps.primaryRoot);
         const mergeRes = await execGit({
           cwd: deps.primaryRoot,
           args: [
@@ -2847,16 +3338,23 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       }
 
       // Standalone pure-Git scoped integration fallback (binary & CRLF safe).
-      const stagingResolved = await deps.resolveCheckout(input.staging_checkout_id);
-      const stagingSafeConfig = await safeGitConfigArgs(
-        stagingResolved.code_root,
-        stagingResolved.physical_key ?? undefined,
-      );
-      const stagingRoot =
-        (await resolveWorktreeRoot(stagingResolved.code_root, stagingSafeConfig)) ??
-        stagingResolved.code_root;
+      const staging = await openCheckout(input.staging_checkout_id);
+      const stagingSafeConfig = staging.safeConfig;
+      const stagingRoot = staging.paths?.root ?? staging.resolved.code_root;
 
-      if (!input.overwrite_conflicts) {
+      if (!input.overwrite_conflicts && input.staging_base_oid) {
+        const changedSince = await primaryPathsChangedSince(input.staging_base_oid);
+        const overlaps = computeDirtyOverlaps(
+          input.changed_paths,
+          changedSince.map((p) => ({ path: p, status: ' M' })),
+        );
+        if (overlaps.length > 0) {
+          fail(
+            'VERSION_CONFLICT',
+            `Refusing to overwrite primary files changed after staging was prepared: ${overlaps.join(', ')}.`,
+          );
+        }
+      } else if (!input.overwrite_conflicts) {
         const primaryStatusRes = await execGit({
           cwd: deps.primaryRoot,
           args: ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=all'],
@@ -2947,11 +3445,7 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
 
     async createPrimaryDirtySnapshot(_primaryCheckoutId: string): Promise<string | null> {
       const primarySafeConfig = await safeGitConfigArgs(deps.primaryRoot, deps.primaryIdentity);
-      const identityEnv = await resolveGitCommitIdentityEnv(
-        deps.primaryRoot,
-        primarySafeConfig,
-        timeoutMs,
-      );
+      const identityEnv = await commitIdentity(deps.primaryRoot);
       const res = await execGit({
         cwd: deps.primaryRoot,
         args: ['stash', 'create', 'crossnode-swarm-primary-backup'],
@@ -2964,4 +3458,5 @@ export function createGitLandingPort(deps: GitLandingPortDeps): SwarmLandingGitP
       return GIT_OID_RE.test(oid) ? oid : null;
     },
   };
+  return port;
 }

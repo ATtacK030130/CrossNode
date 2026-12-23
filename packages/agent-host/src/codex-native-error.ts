@@ -26,6 +26,18 @@ const reasons:Record<string,{code:string;label:string}>={
   activeTurnNotSteerable:{code:'CODEX_TURN_NOT_STEERABLE',label:'Codex 当前轮次不接受插话'},
 };
 
+/** Codex passes a provider 400 body through verbatim, or after its own remote
+ * compaction prefix. Only the code in that body counts, never matching prose. */
+export function codexContextUnreadable(error:unknown):boolean {
+  return record(error)&&[error.message,error.additionalDetails].some(value=>{
+    if(typeof value!=='string')return false;
+    try {
+      const body:unknown=JSON.parse(value.trim().replace(/^Error running remote compact task:\s*/,''));
+      return record(body)&&record(body.error)&&body.error.code==='invalid_encrypted_content';
+    }catch{ return false; }
+  });
+}
+
 /** Keep the public SDK explanation, not raw provider configuration or headers. */
 function diagnostic(value:unknown):string {
   if(typeof value!=='string')return '';
@@ -34,6 +46,7 @@ function diagnostic(value:unknown):string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi,'$1 [redacted]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g,'[redacted]')
+    .replace(/\bgAAA[A-Za-z0-9_.=-]+/g,'[redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[redacted]')
     .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|client_secret)["']?\s*[:=]\s*)"(?:\\.|[^"\\])*"/gi,'$1"[redacted]"')
     .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|client_secret)["']?\s*[:=]\s*)'(?:\\.|[^'\\])*'/gi,"$1'[redacted]'")
@@ -49,6 +62,9 @@ export function codexNativeTurnError(native:unknown):{code:string;message:string
   const turn=native.params.turn;
   if(!['failed','interrupted'].includes(String(turn.status))||!record(turn.error))return;
   const error=turn.error,info=error.codexErrorInfo;
+  // Fixed text: the provider explanation quotes part of the ciphertext.
+  if(codexContextUnreadable(error))return {code:'NATIVE_CONTEXT_UNREADABLE',
+    message:'当前账号或服务商无法读取这段会话中的加密内容，本轮未完成。原会话仍保留，可以切回原来的账号或服务商后重试，或改用新上下文。'};
   const kind=typeof info==='string'?info:record(info)&&Object.keys(info).length===1?Object.keys(info)[0]:undefined;
   let reason=kind&&Object.hasOwn(reasons,kind)?reasons[kind]:{code:'CODEX_TURN_FAILED',label:'Codex 未能完成本轮回复'};
   const extra=kind&&record(info)&&record(info[kind])?info[kind]:undefined;

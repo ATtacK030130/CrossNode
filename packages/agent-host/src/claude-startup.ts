@@ -3,6 +3,7 @@
  */
 export const claudeStartupCauses: Record<string, {reason: string; message: string}> = {
   NATIVE_FORK_REJECTED: {reason:'native_fork_rejected',message:'Claude 拒绝从该位置建立分支，因为截断范围包含未确认的其它消息或结果。原上下文已保留，本次没有向模型发送消息。请重新核对分支位置，不要重复提交同一分支请求。'},
+  NATIVE_SESSION_NOT_FOUND: {reason: 'native_session_not_found', message: '执行节点上没有找到这个对话的原生会话，本轮消息未发送。可以恢复原来的账号目录后重试，或改用新上下文。'},
   CLAUDE_STARTUP_FAILED: {reason: 'claude_startup_failed', message: 'Claude Code 拒绝启动。请检查其原生配置与运行环境；Crossnode 不会自动重发消息。'},
   CLAUDE_STARTUP_CONFIGURATION: {reason: 'claude_startup_configuration', message: 'Claude Code 的配置文件或代理设置无效，请修复原生配置后重试。'},
   CLAUDE_STARTUP_POLICY: {reason: 'claude_startup_policy', message: 'Claude Code 的账号或管理员策略不允许启动，请检查登录状态、服务选择和组织配置。'},
@@ -28,6 +29,7 @@ export function claudeNativeForkFailure(frame:Record<string,any>):(Error&{code:s
 }
 
 const reasonCodes: Record<string, string> = {
+  resume_target_not_found: 'NATIVE_SESSION_NOT_FOUND',
   config_file_invalid: 'CLAUDE_STARTUP_CONFIGURATION',
   proxy_invalid: 'CLAUDE_STARTUP_CONFIGURATION',
   managed_settings_invalid: 'CLAUDE_STARTUP_CONFIGURATION',

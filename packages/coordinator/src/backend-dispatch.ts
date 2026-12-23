@@ -887,6 +887,13 @@ export async function dispatchManagementProcedure(
     backend.conversationGoals.pauseForUser(p.conversation_id);
     return backend.conversations.interjections.sendNow(p);
   }
+  if (method === 'conversations.interjection.flush') {
+    backend.assertConversationInput(p.conversation_id);
+    backend.conversationGoals.pauseForUser(p.conversation_id);
+    return backend.conversations.interjections.flush(p);
+  }
+  if (method === 'conversations.interjection.take_back')
+    return backend.conversations.interjections.takeBack(p);
   if (method === 'conversations.goal.get') return backend.conversationGoals.visible(p.conversation_id);
   if (method === 'conversations.goal.set') {
     const chat = backend.conversations.get(p.conversation_id);

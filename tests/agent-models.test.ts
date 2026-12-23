@@ -237,10 +237,22 @@ test('Conversation preferences use revisions and persist separately from pinned 
       canonical(inferenceIndependentBinding(old)),
       canonical(inferenceIndependentBinding({ ...next, executable: 'other' })),
     );
+    assert.equal(
+      canonical(inferenceIndependentBinding(old)),
+      canonical(
+        inferenceIndependentBinding({
+          ...next,
+          runtime: { ...next.runtime, web_search: 'live', max_turns: 40 },
+        }),
+      ),
+    );
     assert.notEqual(
       canonical(inferenceIndependentBinding(old)),
       canonical(
-        inferenceIndependentBinding({ ...next, runtime: { ...next.runtime, web_search: 'live' } }),
+        inferenceIndependentBinding({
+          ...next,
+          runtime: { ...next.runtime, environment_keys: ['OPENAI_API_KEY'] },
+        }),
       ),
     );
   } finally {

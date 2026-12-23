@@ -6,6 +6,12 @@ export type MemoryScopeKind = (typeof MEMORY_SCOPE_KINDS)[number];
 
 export const memoryScopeKindSchema = z.enum(MEMORY_SCOPE_KINDS);
 export const memorySlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const memoryOwnerRequestedSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'Set to true only when the user explicitly asked in this conversation to modify this user-authored (manual) entry.',
+  );
 
 export const historyMemoryToolNames = [
   'history_search',
@@ -13,6 +19,7 @@ export const historyMemoryToolNames = [
   'memory_list',
   'memory_read',
   'memory_upsert',
+  'memory_archive',
   'memory_revert',
 ] as const;
 export type HistoryMemoryToolName = (typeof historyMemoryToolNames)[number];
@@ -26,6 +33,7 @@ export const HISTORY_MEMORY_READ_TOOL_NAMES = [
 
 export const HISTORY_MEMORY_MUTATING_TOOL_NAMES = [
   'memory_upsert',
+  'memory_archive',
   'memory_revert',
 ] as const;
 
@@ -75,6 +83,29 @@ export const historyMemoryToolSchemas = {
       content: z.string().trim().min(1).max(16_000),
       tags: z.array(z.string().trim().min(1).max(48)).max(16).default([]),
       reason: z.string().trim().max(400).optional(),
+      expected_rev: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe(
+          'Expected current_rev from memory_list/memory_read. Required when updating an existing entry (including archived); omit or pass 0 only to create a new entry.',
+        ),
+      owner_requested: memoryOwnerRequestedSchema,
+    })
+    .strict(),
+  memory_archive: z
+    .object({
+      idempotency_key: idempotencyKeySchema,
+      scope_kind: memoryScopeKindSchema.default('project'),
+      slug: memorySlugSchema,
+      expected_rev: z
+        .number()
+        .int()
+        .min(1)
+        .describe('Current revision (current_rev) from memory_list or memory_read.'),
+      reason: z.string().trim().max(400).optional(),
+      owner_requested: memoryOwnerRequestedSchema,
     })
     .strict(),
   memory_revert: z
@@ -82,8 +113,14 @@ export const historyMemoryToolSchemas = {
       idempotency_key: idempotencyKeySchema,
       scope_kind: memoryScopeKindSchema.default('project'),
       slug: memorySlugSchema,
+      expected_rev: z
+        .number()
+        .int()
+        .min(1)
+        .describe('Current revision (current_rev) from memory_list or memory_read.'),
       target_rev: z.number().int().min(1).optional(),
       reason: z.string().trim().max(400).optional(),
+      owner_requested: memoryOwnerRequestedSchema,
     })
     .strict(),
 } as const;

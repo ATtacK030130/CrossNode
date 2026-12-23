@@ -160,7 +160,11 @@ import { TeamConversations } from './team-conversations.ts';
 import { TeamPermissions } from './team-permissions.ts';
 import { ProjectionStore, type ThreadCheckoutSummary } from './projection-store.ts';
 import { HistorySearch, type HistorySourceKind } from './history-search.ts';
-import { MemoryStore, type MemoryEntryRecord, type MemoryScopeKind } from './memory-store.ts';
+import {
+  MemoryStore,
+  type MemoryEntryRecord,
+  type MemoryScopeKind,
+} from './memory-store.ts';
 import { CheckoutStatusCache, PRIMARY_CHECKOUT_ID } from './checkout-status-cache.ts';
 import { providerCapabilitiesFor, resolveRemoteProviderExecutable } from './provider-capabilities.ts';
 import { eventState } from '../../p0-host/src/event-cursor.ts';
@@ -2113,8 +2117,15 @@ export class Backend {
       const row = this.db.prepare('SELECT title FROM conversations WHERE id=?').get(conversationId);
       return row ? String(row.title) : null;
     };
-    this.sessions.memoryPromptContext = (input) =>
-      this.preferences.get().memory_enabled ? this.memoryStore.buildPromptContext(input) : '';
+    this.sessions.memoryPromptContext = ({ conversation_id, ...input }) =>
+      this.preferences.get().memory_enabled
+        ? this.memoryStore.buildPromptContext({
+            ...input,
+            // Call sidecars have no memory write tools, so they must not be told to save.
+            read_only:
+              input.read_only || Boolean(conversation_id && this.isSidecarConversationId(conversation_id)),
+          })
+        : '';
     this.historySearch = new HistorySearch(this.db, {
       indexPath: path.join(host.config.state_dir, 'history-search.sqlite'),
     });
@@ -2609,6 +2620,8 @@ export class Backend {
         'conversations.interjection.pause',
         'conversations.interjection.edit',
         'conversations.interjection.send_now',
+        'conversations.interjection.flush',
+        'conversations.interjection.take_back',
         'grants.revoke',
         'extensions.update',
         'extensions.archive',
@@ -2778,6 +2791,8 @@ export class Backend {
             'conversations.interjection.pause',
             'conversations.interjection.edit',
             'conversations.interjection.send_now',
+            'conversations.interjection.flush',
+            'conversations.interjection.take_back',
             'conversations.usage_limit_continue.cancel',
             'teams.member_options.set',
             'appearances.set',
@@ -3798,7 +3813,7 @@ export class Backend {
         });
       }
       if (
-        ['memory_list', 'memory_read', 'memory_upsert', 'memory_revert'].includes(tool) &&
+        ['memory_list', 'memory_read', 'memory_upsert', 'memory_archive', 'memory_revert'].includes(tool) &&
         !this.preferences.get().memory_enabled
       ) {
         fail('SCOPE_DENIED', 'Persistent memory is disabled in Workstation Settings.');
@@ -3873,7 +3888,7 @@ export class Backend {
         if (!entry) fail('NOT_FOUND', 'Memory entry was not found.');
         return entry;
       }
-      if (tool === 'memory_upsert' || tool === 'memory_revert') {
+      if (tool === 'memory_upsert' || tool === 'memory_archive' || tool === 'memory_revert') {
         if (grant.permission_mode === 'read_only') {
           fail('SCOPE_DENIED', 'Persistent memory writes are unavailable in read-only mode.');
         }
@@ -3915,9 +3930,13 @@ export class Backend {
           source_conversation_id: ctx.conversation_id,
           source_swarm_id: ctx.swarm_id,
           source_session_id: grant.session_id ? String(grant.session_id) : null,
+          agent_write: true,
+          ...(typeof args.owner_requested === 'boolean'
+            ? { owner_requested: args.owner_requested }
+            : {}),
         };
         if (tool === 'memory_upsert') {
-          return this.memoryStore.upsert(
+          const saved = this.memoryStore.upsert(
             {
               scope_kind: scopeKind,
               scope_id: scopeId,
@@ -3926,6 +3945,36 @@ export class Backend {
               summary: String(args.summary),
               content: String(args.content),
               tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+              ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+              ...(typeof args.expected_rev === 'number' ? { expected_rev: args.expected_rev } : {}),
+              idempotency_key: String(args.idempotency_key),
+            },
+            meta,
+          );
+          const coverage = this.memoryStore.promptIndexCoverage({
+            project_id: ctx.project_id,
+            agent_profile_id: ctx.agent_profile_id,
+            read_only: false,
+            swarm_role: grant.swarm?.role === 'coordinator' ? 'coordinator' : 'none',
+          });
+          return coverage.title_only + coverage.omitted > 0
+            ? {
+                ...saved,
+                hint: `Saved. In the session-start index (project + profile + global), ${coverage.title_only} ${coverage.title_only === 1 ? 'entry fits' : 'entries fit'} as title-only and ${coverage.omitted} ${coverage.omitted === 1 ? 'is' : 'are'} omitted. Consider merging related entries or retiring obsolete ones with memory_archive.`,
+              }
+            : saved;
+        }
+        if (tool === 'memory_archive') {
+          const target = this.memoryStore.get({
+            scope_kind: scopeKind,
+            scope_id: scopeId,
+            slug: String(args.slug),
+          });
+          if (!target) fail('NOT_FOUND', 'Memory entry was not found.');
+          return this.memoryStore.archive(
+            {
+              entry_id: target.id,
+              expected_rev: Number(args.expected_rev),
               ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
               idempotency_key: String(args.idempotency_key),
             },
@@ -3937,6 +3986,7 @@ export class Backend {
             scope_kind: scopeKind,
             scope_id: scopeId,
             slug: String(args.slug),
+            expected_rev: Number(args.expected_rev),
             ...(typeof args.target_rev === 'number' ? { target_rev: args.target_rev } : {}),
             ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
             idempotency_key: String(args.idempotency_key),
@@ -4399,7 +4449,7 @@ export class Backend {
     if(expectedSession&&sessionId!==expectedSession)return null;
     const session=this.sessions.get(sessionId),profile=this.agentProfiles.get(conversation.agent_profile_id);
     if(session.project_id!==conversation.project_id||!session.native_session_id||profile.archived_at||
-       !session.agent_profile||session.agent_profile.profile_id!==profile.id||!this.agentProfiles.matchesExecutionRevision(profile,session.agent_profile.profile_revision))return null;
+       !session.agent_profile||session.agent_profile.profile_id!==profile.id||!this.agentProfiles.matchesSessionIdentityRevision(profile,session.agent_profile.profile_revision))return null;
     const metadataSignal = AbortSignal.any([AbortSignal.timeout(5000),this.shutdownAbort.signal]);
     let metadata=await this.sessions.conversationRuntimes.readNativeMetadata(
       id,sessionId,session.native_session_id,title,metadataSignal,

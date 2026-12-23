@@ -207,7 +207,7 @@ for (const status of ['unknown', 'cancelled'])
     assert.equal(f.sessions.get('original').status, status, 'approval cannot rewrite uncertain/cancelled history');
     assert.equal(f.conversations.messages({ conversation_id: 'chat' }).length, 1);
     if (status === 'unknown') assert.deepEqual(f.conversations.get('chat').context_recovery,
-      { available: false, reason: 'interruption_unclassified' });
+      { available: true, reason: 'interruption_unclassified' }, 'only a new owner message may continue it');
   });
 test('explicit technical shutdown can continue after approval, while owner cancellation cannot', async (t) => {
   const f = await fixture(t);

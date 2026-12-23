@@ -215,7 +215,8 @@ stateDiagram-v2
 
 ### 4.2 四项工作区边界护栏
 
-1. **脏主目录基线**：主目录干净时统一锚定 `swarm_base_oid = HEAD`；主目录有未提交改动时默认 `base_mode = 'head'` 并明示脏文件清单（可选零副作用 `git stash create` 生成 `snapshot_patch`），绝不覆盖用户草稿。
+1. **工作树起点**：`swarm_spawn(worktree)` 默认 `worktree_base = 'current'`，从主目录当前内容开始，包含已暂存、未暂存和未跟踪的改动；主目录干净时就是当前 `HEAD`。快照是一个不挂分支的提交，生成时不改主目录的文件、索引和 `HEAD`。Git 忽略的文件、凭据类文件（如 `.env`）和嵌套仓库不进快照，后两类在回执 `worktree_base.excluded_paths` 列出。要推送分支或开 PR 时用 `worktree_base = 'head'`，未提交改动不会带进去。每个成员的起点记在自己的 `checkout.base_oid`，合入时按各自起点计算改动。
+   - **准备命令**：项目设置了 `bootstrap_command`（如 `npm ci`）时，每个新成员工作树先跑完它，成员才启动，等待期间状态仍是启动中或排队中。命令失败不阻止成员启动，首条提示带失败原因。`<workspace>` 的 `worktree_setup` 告诉 @coordinator 有这条命令。`wt_integrate` 只在 `stage_only` 时跑，因为只有这时会有人在里面跑验证；`swarm_land_execute` 不等它跑完，回执的 `note` 会说明。
 2. **本机写 Worker 强防越狱（已选 1.A）**：
    - 进程 `cwd` 与原生工作区根切到 `<wt_root>/<subproject_prefix>`；
    - `grant_id` 单根锁死 `(checkout_id, checkout_generation, physical_checkout_key)`；
@@ -239,7 +240,8 @@ flowchart LR
     Land --> Clean["解锁 swarm_kill 清理 wt_1..3 与 wt_integrate"]
 ```
 
-- **自动落地与草稿保护（已选 2.A）**：整体验证通过后，主目录无重叠脏改动时通过 `Workspaces.merge` / `Workspaces.integrate` 自动落地并完整保留未跟踪草稿与 CRLF；若检测到与用户主目录脏草稿重叠冲突，立刻停在 `wt_integrate` 等待用户确认。
+- **从快照开始的成员**：`wt_integrate` 建在主目录当前内容的新快照上，只合入成员自己的改动，与用户的未提交改动合并。主目录没有已跟踪的改动时，落成一个只含成员改动的提交；否则写回主目录文件，保持未提交。同一行两边都改过时停在 `conflict`，主目录不变。`wt_integrate` 建好后用户又改了要合入的文件，则停在 `held_for_user`；放弃后重新合入即可带上新改动。
+- **从 `HEAD` 开始的成员：自动落地与草稿保护（已选 2.A）**：整体验证通过后，主目录无重叠脏改动时通过 `Workspaces.merge` / `Workspaces.integrate` 自动落地并完整保留未跟踪草稿与 CRLF；若检测到与用户主目录脏草稿重叠冲突，立刻停在 `wt_integrate` 等待用户确认。
 - **`swarm_kill` 未合流防误删护栏**：目标拥有未合流提交或脏改动的独立 Worktree 时，默认拒绝删树并返回 `UNLANDED_WORKTREE_CHANGES`，除非已落地确认、传 `worktree_action: 'keep_branch'` 或显式 `force_discard: true`。
 
 ---
@@ -251,7 +253,7 @@ flowchart LR
 | 故障桶 | 状态与处置 |
 |---|---|
 | **瞬态断连（`reconnecting`）** | Linux SSH Durable Worker 按字节游标续传 + HTTP 幂等工具门；逻辑态保持 `working`，绝不重复唤醒。 |
-| **确定性失败（`failed`）** | 立刻撤销 `grant_id` 并按三证明释放 `CheckoutLease`；上板报 Coordinator，不盲目重试。 |
+| **确定性失败（`failed`）** | 立刻撤销 `grant_id` 并按三证明释放 `CheckoutLease`；由 Host 以 `system_fallback` 上板报给派生它的成员（不可用时报 Coordinator），写明原因、是否动过工具和下一步，不盲目重试。同一项任务只报一次，用户手动重试同一任务不再重复。登录失效、配置变更只影响提示文字，不暂停同账号的其他成员。 |
 | **诚实未知（`unknown`）** | **切片级局部隔离**：仅锁死该成员及其 `physical_checkout_key`（禁重唤、禁他写、禁删树），**其他健康 Worktree 与只读切片继续运行不连坐**。 |
 | **Host 重启 / 休眠恢复** | 原 `SessionAuthority` 失效；原 `waiting` 成员落 `stopped (cold)`；在途 Linux Durable Worker 只读重挂并**同步恢复其 `checkout_physical_key` 写租约护栏**（补齐 [CHECKOUT_LEASE_QUEUE_HANDOFF_20261124.md](CHECKOUT_LEASE_QUEUE_HANDOFF_20261124.md) 遗留洞）；本机非 Durable 在途成员采用**双证明安全自动减震（已选 2.A）**——仅当同时证实 **① 原 OS 进程已灭活（Job Object 证据）AND ② 本地 `operations` 表中该 `grant_id` 无任何 `unknown` 写回执**时自动降级 `stopped`，否则严格保持 `unknown` 等人工核对。 |
 
@@ -261,6 +263,8 @@ flowchart LR
   - 先排除全部健康态（流式输出中、`commands_exec` 跑着、`reconnecting`、合法排队、`Coordinator == waiting_for_user`）。
   - 精准捕获 3 类真异常：① **`GLOBAL_QUIESCENT_STALL`**（全员休眠但 Overview 有未完成项 > 15s → 确定性唤醒唯一解锁者）；② **`SILENT_WORKING_HANG`**（无输出且无在跑子进程超 180s/360s → 底层探活后报 Coordinator）；③ **`QUEUE_STARVATION`**（排队 > 120s 透出真实 `ConstraintSource` 与 `SchedulingHolder`）。
   - **状态指纹去重**：对同一 `hash(workstreams + board_head_seq + member_states)` 最多唤醒 1 次；仍无推进则转 `needs_attention (STALL_UNRESOLVED)` 交用户。
+  - **自动收尾**：工作项全部结束并闲置 30 分钟后，Host 把 Swarm 置为 `paused (ROUND_COMPLETE)`，主会话回到普通对话，成员和记录保留。没有工作项、有成员在跑或失败、有合入在进行或等用户、防循环暂停、额度用完时都不收尾。闲置时间取最近一次板上消息、Swarm 更新和成员回合，Host 重启不重新计时。发送 `/swarm` 会自动恢复，点「继续」也可以；用户自己暂停的只能由用户恢复。规则在 [standby.ts](../packages/swarm/src/standby.ts)，Host 与界面共用。
+  - **恢复时的上下文**：暂停或收尾期间主会话又有普通回合时，Coordinator 从最新的那个会话续接，不能续接时再用自己上次的会话；普通回合还在运行时先排队等它结束。
 - **第 2 层（可选）**：仅在长跑复杂任务确需语义审视时按需挂载低频只读 Worker，且仅在 `board_head_seq` 有推进时触发，空闲期 0 消耗。
 
 ### 5.3 四级优先级调度、暖池权重与配额隔离
@@ -290,7 +294,7 @@ flowchart LR
 | `swarm_read_board` | depth 0 / 1 / 2 | `{ from_seq?, to_seq?, limit?, sender?, mentions_me? }`；按需拉取历史并推进 `delivered_seq` |
 | `swarm_inspect_evidence` | depth 0 / 1 / 2 | `{ member_name, op_id?, include_output?, stdout_offset?, stderr_offset?, limit? }`；同 Swarm 同项目无总量窄限游标分页只读查证（不泄凭据/私有原生日志，带 `source_member_log_not_independent_verification` 标记） |
 | `swarm_models` | depth 0 / 1 | 仅返回调用者自身 `agent_profile_id` 的同厂商模型与思考强度清单 |
-| `swarm_spawn` | depth 0 / 1（**depth 2 不暴露**） | `{ idempotency_key, name, brief, permission: 'read_only' \| 'workspace_full', workspace: 'inherit' \| 'worktree' \| 'target_checkout', target_checkout_id?, authorized_slot_id?, model?, reasoning_effort?, context_mode?: 'fresh' \| 'fork', fork_from?, n?, tasks? }`；未传 `authorized_slot_id` 时硬锁调用者自身 `agent_profile_id`；传入 `authorized_slot_id`（仅 depth 0 允许）时强制核验 `swarm_authorized_slots` 归属与剩余名额，且首次启动严格锁定用户在该 `@` 胶囊选定的 `agent_profile_id / model / reasoning_effort` |
+| `swarm_spawn` | depth 0 / 1（**depth 2 不暴露**） | `{ idempotency_key, name, brief, permission: 'read_only' \| 'workspace_full', workspace: 'inherit' \| 'worktree' \| 'target_checkout', worktree_base?: 'current' \| 'head', target_checkout_id?, authorized_slot_id?, model?, reasoning_effort?, context_mode?: 'fresh' \| 'fork', fork_from?, n?, tasks? }`；未传 `authorized_slot_id` 时硬锁调用者自身 `agent_profile_id`；传入 `authorized_slot_id`（仅 depth 0 允许）时强制核验 `swarm_authorized_slots` 归属与剩余名额，且首次启动严格锁定用户在该 `@` 胶囊选定的 `agent_profile_id / model / reasoning_effort` |
 | `swarm_switch_model` | depth 0 / 1 | `{ idempotency_key, target_name, model, reasoning_effort?, reason }`；`canManage` + 同厂商 + 非 `working/unknown`；DSH 自动走 `handoff_reincarnated` |
 | `swarm_cancel_turn` | depth 0 / 1 | `{ idempotency_key, target_name, reason }`；`canManage`；先撤单轮 `grant_id` 再原生中断 |
 | `swarm_kill` | depth 0 / 1 | `{ idempotency_key, target_name, worktree_action?: 'require_landed' \| 'keep_branch' \| 'force_discard' }`；`canManage` + 非 `unknown` + 未合流护栏；不级联销毁下级 |

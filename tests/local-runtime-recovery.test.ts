@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ConversationRuntimes, verifyLocalRuntimeStopped, recoverLocalDshHome } from '../packages/coordinator/src/conversation-runtimes.ts';
 import type { Nodes } from '../packages/coordinator/src/nodes.ts';
@@ -218,4 +218,208 @@ test('real Windows DSH startup in a fresh directory recovers only its stopped pr
     assert.equal(newOwner.provider,'dsh');assert.equal(newOwner.lease,entry.lease);
     assert.equal((await fs.readdir(fresh)).some(name=>name.startsWith('runtime-command-')),false,'no command or model request was published');
     await pool.drop(entry,true);
+  });
+
+test('drop persists owned stop proof before deleting runtime-owner.json, and retains owner if proof persistence fails', async (t) => {
+  const f = await fixture(t, false);
+  const ownerFile = path.join(f.runtime, 'runtime-owner.json');
+  const existingOwner = JSON.parse(await fs.readFile(ownerFile, 'utf8'));
+  existingOwner.provider = 'codex';
+  await fs.writeFile(ownerFile, JSON.stringify(existingOwner));
+  const pool = new ConversationRuntimes({} as Nodes) as any;
+  const events: string[] = [];
+  let allowPersist = true;
+  pool.onOwnedRuntimeStopped = (proof: { session_id: string; provider: string; lease_sha256: string }) => {
+    events.push('proof:' + proof.session_id + ':' + proof.provider + ':' + proof.lease_sha256.length);
+    return allowPersist;
+  };
+  const makeEntry = (key: string, lease: string, withTransport = true) => ({
+    key,
+    binding: 'fixture',
+    node: 'local',
+    provider: 'codex',
+    directory: f.runtime,
+    lease,
+    lastSessionId: 'session-stop-proof',
+    alive: true,
+    preparing: false,
+    idleAt: Date.now(),
+    intentionalStop: false,
+    shutdown: async () => {},
+    readyResolve: () => {},
+    readyReject: () => {},
+    host: { shutdownHooks: new Set() },
+    transport: withTransport
+      ? {
+          close: async () => {
+            events.push('transport.close');
+          },
+        }
+      : undefined,
+  });
+
+  // Failure to persist proof must retain runtime-owner.json.
+  allowPersist = false;
+  const firstEntry = makeEntry('fail-proof', 'a'.repeat(48), true);
+  pool.entries.set(firstEntry.key, firstEntry);
+  await pool.drop(firstEntry, false);
+  assert.equal(pool.entries.has(firstEntry.key), false, 'entry cleanup still finishes when proof fails');
+  assert.equal(await fs.access(ownerFile).then(() => true, () => false), true, 'owner file must be retained on proof failure');
+
+  // Absence of transport must not emit a stop proof even though terminated starts true.
+  events.length = 0;
+  allowPersist = true;
+  const noTransport = makeEntry('no-transport', 'a'.repeat(48), false);
+  pool.entries.set(noTransport.key, noTransport);
+  await pool.drop(noTransport, false);
+  assert.deepEqual(events, []);
+
+  // Successful proof persistence allows owner removal afterwards.
+  const secondEntry = makeEntry('ok-proof', 'a'.repeat(48), true);
+  pool.entries.set(secondEntry.key, secondEntry);
+  await pool.drop(secondEntry, false);
+  assert.deepEqual(events, ['transport.close', 'proof:session-stop-proof:codex:64']);
+  assert.equal(await fs.access(ownerFile).then(() => true, () => false), false);
+});
+
+test('legacy cleaned Windows non-DSH recovery verifies bootstrap, complete process observation, and unchanged files', async (t) => {
+  const f = await fixture(t, true);
+  const codexInput = { node_id: 'local', provider: 'codex', runtime_directory: f.runtime };
+  const bootstrapFile = path.join(f.runtime, 'runtime-bootstrap.json');
+  // Legacy non-DSH bootstrap without local_boot_identity must still be accepted when allowCleanedLegacy=true on win32.
+  const legacyBootstrap = JSON.parse(await fs.readFile(bootstrapFile, 'utf8'));
+  delete legacyBootstrap.local_boot_identity;
+  await fs.writeFile(bootstrapFile, JSON.stringify(legacyBootstrap));
+
+  // Denied without explicit allowCleanedLegacy flag.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 0, incomplete: false }),
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+  // Denied on non-Windows even with allowCleanedLegacy.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 0, incomplete: false }),
+      allowCleanedLegacy: true,
+      platform: 'linux',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+  // Allowed on Windows when observation is complete and clean.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 0, incomplete: false }),
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).stopped,
+    true,
+  );
+  // Denied when self PID was not observed or same-session candidate command line was unreadable.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: false, incomplete_candidates: 0, incomplete: true }),
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 1, incomplete: true }),
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+  // Denied when a matching worker is still alive.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 1, self_observed: true, incomplete_candidates: 0, incomplete: false }),
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_STILL_RUNNING',
+  );
+  // Denied when bootstrap changes mid-scan.
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => {
+        await fs.writeFile(bootstrapFile, JSON.stringify({ ...legacyBootstrap, control_lease: 'b'.repeat(48) }));
+        return { supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 0, incomplete: false };
+      },
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+  // Denied when local_boot_identity is present for a different machine.
+  await fs.writeFile(
+    bootstrapFile,
+    JSON.stringify({ ...legacyBootstrap, local_boot_identity: { source: 'windows', id: 'other-boot', machine_id: 'other-machine' } }),
+  );
+  assert.equal(
+    (await verifyLocalRuntimeStopped(codexInput, {
+      bootIdentity: async () => boot,
+      observe: async () => ({ supervisor: null, matching_workers: 0, self_observed: true, incomplete_candidates: 0, incomplete: false }),
+      allowCleanedLegacy: true,
+      platform: 'win32',
+    })).reason,
+    'RUNTIME_OWNER_UNVERIFIED',
+  );
+});
+
+test('real Windows PowerShell legacy scan succeeds without false positives from session-0 services',
+  { skip: process.platform !== 'win32', timeout: 15000 }, async (t) => {
+    const f = await fixture(t, true);
+    const currentBoot = await runtimeBootIdentity();
+    assert.ok(currentBoot);
+    const bootstrapFile = path.join(f.runtime, 'runtime-bootstrap.json');
+    const bootstrap = JSON.parse(await fs.readFile(bootstrapFile, 'utf8'));
+    delete bootstrap.local_boot_identity;
+    await fs.writeFile(bootstrapFile, JSON.stringify(bootstrap));
+    const result = await verifyLocalRuntimeStopped(
+      { node_id: 'local', provider: 'codex', runtime_directory: f.runtime },
+      { allowCleanedLegacy: true },
+    );
+    assert.equal(result.stopped, true);
+    assert.equal(result.reason, 'OWNED_RUNTIME_STOPPED');
+  });
+
+test('real Windows directory matching applies to legacy records only, never to a recorded owner',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async (t) => {
+    const f = await fixture(t);
+    const currentBoot = await runtimeBootIdentity();
+    assert.ok(currentBoot);
+    const ownerFile = path.join(f.runtime, 'runtime-owner.json');
+    const owner = JSON.parse(await fs.readFile(ownerFile, 'utf8'));
+    await fs.writeFile(ownerFile, JSON.stringify({
+      ...owner, provider: 'codex', dsh_home: undefined, boot: currentBoot,
+      supervisor: { ...owner.supervisor, pid: 2147483000 },
+    }));
+    const bootstrapFile = path.join(f.runtime, 'runtime-bootstrap.json');
+    const bootstrap = JSON.parse(await fs.readFile(bootstrapFile, 'utf8'));
+    delete bootstrap.local_boot_identity;
+    await fs.writeFile(bootstrapFile, JSON.stringify(bootstrap));
+    // Mentions the directory without being its worker, e.g. a user's own terminal command.
+    const visitor = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', f.runtime], { stdio: 'ignore', windowsHide: true });
+    const exited = new Promise<void>((resolve) => visitor.once('close', () => resolve()));
+    t.after(async () => { visitor.kill(); await exited; });
+    await new Promise<void>((resolve, reject) => { visitor.once('spawn', resolve); visitor.once('error', reject); });
+    const input = { node_id: 'local', provider: 'codex', runtime_directory: f.runtime };
+    assert.equal((await verifyLocalRuntimeStopped(input)).stopped, true);
+    await fs.rm(ownerFile);
+    assert.equal((await verifyLocalRuntimeStopped(input, { allowCleanedLegacy: true })).reason, 'RUNTIME_STILL_RUNNING');
+    visitor.kill();
+    await exited;
+    assert.equal((await verifyLocalRuntimeStopped(input, { allowCleanedLegacy: true })).stopped, true);
   });

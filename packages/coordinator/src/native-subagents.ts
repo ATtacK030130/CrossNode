@@ -585,6 +585,7 @@ export class NativeSubagents {
     const sessionIds = [...new Set([record.session_id, ...attemptRows.map(a => String(a.session_id))])];
     const nativeIds = [...new Set([record.native_id, ...(record.aliases ?? [])])];
 
+    // Status snapshots already live in the record; left in, they crowd half of each page out.
     const collected = new Map<number, { seq: number; kind: string; payload_json: string; created_at: string }>();
     if (args.after !== undefined) {
       const stmt = this.db.prepare(
@@ -592,6 +593,7 @@ export class NativeSubagents {
          WHERE session_id=?
            AND json_extract(payload_json,'$.native.params.native_id') IS NOT NULL
            AND json_extract(payload_json,'$.native.params.native_id')=?
+           AND json_extract(payload_json,'$.native.method') IS NOT 'crossnode/subagent'
            AND seq>?
          ORDER BY seq ASC LIMIT ?`,
       );
@@ -633,6 +635,7 @@ export class NativeSubagents {
        WHERE session_id=?
          AND json_extract(payload_json,'$.native.params.native_id') IS NOT NULL
          AND json_extract(payload_json,'$.native.params.native_id')=?
+         AND json_extract(payload_json,'$.native.method') IS NOT 'crossnode/subagent'
          AND seq<?
        ORDER BY seq DESC LIMIT ?`,
     );

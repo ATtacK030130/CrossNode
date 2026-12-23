@@ -84,6 +84,7 @@
         "memory_list",
         "memory_read",
         "memory_upsert",
+        "memory_archive",
         "memory_revert"
       ]
     },

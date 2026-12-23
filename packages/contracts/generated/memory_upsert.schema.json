@@ -48,6 +48,16 @@
     "reason": {
       "type": "string",
       "maxLength": 400
+    },
+    "expected_rev": {
+      "description": "Expected current_rev from memory_list/memory_read. Required when updating an existing entry (including archived); omit or pass 0 only to create a new entry.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "owner_requested": {
+      "description": "Set to true only when the user explicitly asked in this conversation to modify this user-authored (manual) entry.",
+      "type": "boolean"
     }
   },
   "required": [

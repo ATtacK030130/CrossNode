@@ -274,6 +274,9 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
     CLAUDE_CODE_ENTRYPOINT: effectiveEnvironment.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts',
+    // Crossnode owns long-term memory. Native auto memory is keyed by cwd, which is a private
+    // per-session directory here, so whatever it saved was never read again.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: effectiveEnvironment.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? '1',
     // Keep Claude CLI version upgrades centrally managed by Crossnode.
     DISABLE_AUTOUPDATER: effectiveEnvironment.DISABLE_AUTOUPDATER ?? '1' };
   const child:ClaudeRuntimeTransport = transportFactory ? await transportFactory({executable:resolved.executable,
@@ -1207,7 +1210,11 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
         await finishResult(turn, turn.pendingResult);
         return;
       }
-      if (childEvent) return;
+      if (childEvent) {
+        if (value.type === 'assistant' && (value.parent_tool_use_id || value.agent_id))
+          dashboard?.observe(value);
+        return;
+      }
     }
     if (value.type === 'command_lifecycle') {
       if (turn.dialogExit && value.command_uuid === turn.id && value.state === 'cancelled') {
@@ -1887,7 +1894,7 @@ export function isClaudeNativeImageReadTool(name: unknown, rawInput: unknown): b
     filePath.length <= 4096 &&
     !filePath.includes('\0') &&
     !/^(?:https?:|data:|file:|blob:)/i.test(filePath) &&
-    /\.(png|jpe?g|webp)$/i.test(filePath)
+    /\.(png|jpe?g|webp|gif)$/i.test(filePath)
   );
 }
 

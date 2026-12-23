@@ -209,6 +209,7 @@ function liveInferenceRuntimeHash(snapshot: AgentRuntimeSnapshot): string | unde
       reasoning_effort: _effort,
       subagent_policy: _subagentPolicy,
       web_search: _webSearch,
+      max_turns: _maxTurns,
       ...restRuntime
     } = binding.runtime;
     const runtime =
@@ -225,8 +226,9 @@ export function sameRuntimeAfterCodexUpdate(
   current: AgentRuntimeSnapshot | null | undefined,
   allowInferenceChange = false,
   options: ExecutableResolutionOptions = {},
+  allowProfileChange = false,
 ) {
-  if (!previous || !current || previous.profile_id !== current.profile_id) return false;
+  if (!previous || !current || (!allowProfileChange && previous.profile_id !== current.profile_id)) return false;
   if (previous.executable === current.executable) return false;
   const recovered = resolveAgentExecutable(previous, options);
   if (recovered === previous.executable || recovered !== current.executable) return false;

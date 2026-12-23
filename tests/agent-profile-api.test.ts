@@ -706,11 +706,79 @@ test(
       expected_revision: 1,
       profile: changedProfile,
     });
-    const unsafe = await f.request('options-no-policy-bypass', 2, {
+    const resumedWebSearch = await f.request('options-allow-web-search-change', 2, {
+      resume_from: first.id,
+      runtime_options: { model: 'synthetic-model-next', reasoning_effort: 'high' },
+    });
+    await f.call('sessions.create', resumedWebSearch);
+    assert.equal((await f.finished(resumedWebSearch.id)).agent_profile.runtime.web_search, 'live');
+    await f.call('agent_profiles.update', {
+      id: f.profile.id,
+      expected_revision: 2,
+      profile: {
+        ...changedProfile,
+        executable_args: [path.join(path.dirname(f.profile.executable_args[0]), 'other-entry.mjs')],
+      },
+    });
+    const unsafe = await f.request('options-no-policy-bypass', 3, {
       resume_from: first.id,
       runtime_options: { model: 'synthetic-model-next', reasoning_effort: 'high' },
     });
     await assert.rejects(f.call('sessions.create', unsafe), { code: 'AGENT_PROFILE_CHANGED' });
+  },
+);
+
+test(
+  'another profile continues the same native session with its own settings, but not from another account directory',
+  { skip: process.platform !== 'win32', timeout: 30000 },
+  async (t) => {
+    const f = await setup(t);
+    // The omitted Claude directory resolves inside this fixture, never the developer's account.
+    withEnvironment(t, 'USERPROFILE', f.directory);
+    const own = path.join(f.directory, '.claude'), other = path.join(f.directory, 'other-account');
+    await fs.mkdir(own);
+    await fs.mkdir(other);
+    await f.call('agent_profiles.create', f.profile);
+    const first = await f.request('first-profile-turn', 1);
+    await f.call('sessions.create', first);
+    const original = await f.finished(first.id);
+    assert.equal(original.native_session_id, 'profile-fixture-native');
+    await f.call('sessions.options.set', {
+      session_id: first.id, expected_revision: 0,
+      options: { model: 'first-profile-choice', reasoning_effort: 'high' },
+    });
+    await f.call('agent_profiles.archive', { id: f.profile.id, expected_revision: 1 });
+    const archived = await f.request('archived-profile-turn', 2, { resume_from: first.id });
+    await assert.rejects(f.call('sessions.create', archived), { code: 'AGENT_PROFILE_ARCHIVED' });
+
+    const second = { ...f.profile, id: 'second-profile', name: 'Second profile', model: 'synthetic-model-b',
+      native_config: { kind: 'claude', config_dir: own } };
+    await f.call('agent_profiles.create', second);
+    const next = await f.request('second-profile-turn', 1, { agent_profile_id: second.id, resume_from: first.id });
+    await f.call('sessions.create', next);
+    const continued = await f.finished(next.id);
+    assert.equal(continued.status, 'succeeded');
+    assert.equal(continued.native_session_id, original.native_session_id);
+    assert.equal(continued.agent_profile.profile_id, second.id);
+    assert.equal(continued.agent_profile.model, 'synthetic-model-b');
+    assert.notEqual(continued.grant_id, original.grant_id);
+    const launch = (await f.launches()).filter((entry) => entry.mode === 'model').at(-1);
+    assert.equal(launch.argv[launch.argv.indexOf('--resume') + 1], 'profile-fixture-native');
+    assert.equal(launch.argv[launch.argv.indexOf('--model') + 1], 'synthetic-model-b');
+    assert.ok(!launch.argv.includes('high'), 'choices saved for the first profile are not carried over');
+    assert.deepEqual((await f.call('sessions.get', { session_id: first.id })).agent_profile, original.agent_profile);
+
+    await f.call('agent_profiles.create', { ...second, id: 'other-account', name: 'Other account',
+      native_config: { kind: 'claude', config_dir: other } });
+    const moved = await f.request('other-account-turn', 1, { agent_profile_id: 'other-account', resume_from: next.id });
+    await assert.rejects(f.call('sessions.create', moved), (error: unknown) => {
+      const shown = publicError(error);
+      assert.equal(shown.code, 'AGENT_PROFILE_CHANGED');
+      assert.match(shown.message, /保存在另一个账号目录.*切回原来的.*新上下文/);
+      assert.ok(!shown.message.includes(f.directory) && !shown.message.includes('other-account'));
+      return true;
+    });
+    assert.equal((await f.launches()).filter((entry) => entry.mode === 'model').length, 2);
   },
 );
 
@@ -753,9 +821,25 @@ test(
     await f.call('agent_profiles.update', {
       id: f.profile.id,
       expected_revision: 2,
-      profile: { ...renamed, model: 'synthetic-model-b' },
+      profile: { ...renamed, model: 'synthetic-model-b', web_search: 'live' },
     });
-    const incompatible = await f.request('incompatible-resume', 3, { resume_from: request.id });
+    const compatibleModelResume = await f.request('compatible-model-resume', 3, {
+      resume_from: request.id,
+    });
+    await f.call('sessions.create', compatibleModelResume);
+    const resumedModel = await f.finished(compatibleModelResume.id);
+    assert.equal(resumedModel.status, 'succeeded');
+    assert.equal(resumedModel.agent_profile.model, 'synthetic-model-b');
+    assert.equal(resumedModel.agent_profile.runtime.web_search, 'live');
+    await f.call('agent_profiles.update', {
+      id: f.profile.id,
+      expected_revision: 3,
+      profile: {
+        ...renamed,
+        executable_args: [path.join(path.dirname(f.profile.executable_args[0]), 'different-entry.mjs')],
+      },
+    });
+    const incompatible = await f.request('incompatible-resume', 4, { resume_from: request.id });
     await assert.rejects(f.call('sessions.create', incompatible), {
       code: 'AGENT_PROFILE_CHANGED',
     });
@@ -766,8 +850,8 @@ test(
     const replayed = await f.call('sessions.create', request);
     assert.equal(replayed.id, request.id);
     assert.deepEqual(replayed.agent_profile, snapshot);
-    assert.equal((await f.call('sessions.list')).length, 2);
-    assert.equal((await f.launches()).filter((entry) => entry.mode === 'model').length, 2);
+    assert.equal((await f.call('sessions.list')).length, 3);
+    assert.equal((await f.launches()).filter((entry) => entry.mode === 'model').length, 3);
   },
 );
 

@@ -1064,6 +1064,28 @@ export async function preparePiRuntime(options: PiRuntimeOptions) {
       return;
     }
 
+    if (type === 'auto_retry_start') {
+      // The receipt first returns the activity to waiting (a runtimeProgress hint alone is dropped while
+      // the reply is still marked as responding); the progress frame then carries the retry count.
+      lifecycle('retry_scheduled');
+      const whole = (value: unknown) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+      const attempt = whole(ev.attempt);
+      const maxRetries = whole(ev.maxAttempts);
+      emit({
+        method: 'crossnode/runtimeProgress',
+        params: {
+          phase: 'waiting_model',
+          provider: 'pi',
+          api_retry: {
+            ...(attempt === undefined ? {} : { attempt }),
+            ...(maxRetries === undefined ? {} : { max_retries: maxRetries }),
+          },
+        },
+      });
+      return;
+    }
+
     if (type === 'auto_retry_end') {
       if (ev.success === true && active) {
         active.assistantError = undefined;
@@ -1075,6 +1097,19 @@ export async function preparePiRuntime(options: PiRuntimeOptions) {
       const msg = ev.message;
       if (msg.role === 'assistant') {
         dashboard?.observeAssistantMessageEnd(msg, currentContextWindow());
+        if (active && record(msg.usage)) {
+          const usage = msg.usage;
+          const tokens = (value: unknown) =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+          const counts = {
+            inputTokens: tokens(usage.input),
+            outputTokens: tokens(usage.output),
+            cacheReadTokens: tokens(usage.cacheRead),
+            cacheWriteTokens: tokens(usage.cacheWrite),
+          };
+          // One receipt per model request, so the live status line can add them up.
+          if (Object.values(counts).some((value) => value > 0)) lifecycle('message_usage', { counts });
+        }
         if (active) {
           if (msg.stopReason === 'error') {
             const errText =
@@ -1143,8 +1178,19 @@ export async function preparePiRuntime(options: PiRuntimeOptions) {
       return;
     }
 
-    if (type === 'auto_compaction_end' && ev.aborted !== true) {
-      dashboard?.onCompacted();
+    // Pi before 1.x named these events auto_compaction_*.
+    if (type === 'compaction_start' || type === 'auto_compaction_start') {
+      lifecycle('compaction_started');
+      return;
+    }
+
+    if (type === 'compaction_end' || type === 'auto_compaction_end') {
+      // An aborted or failed compaction leaves the context as it was: Pi then omits the result.
+      const compacted =
+        ev.aborted !== true && (type === 'auto_compaction_end' || record(ev.result));
+      // control('compact') resets the dashboard itself once Pi confirms the command.
+      if (compacted && active?.kind !== 'compact') dashboard?.onCompacted();
+      lifecycle('compaction_finished', { compacted });
       return;
     }
 

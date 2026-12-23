@@ -94,7 +94,7 @@ const SWARM_COORDINATOR_ONLY_TOOLS = new Set<string>([
 ]);
 
 const MEMORY_READ_TOOLS = new Set<string>(['memory_list', 'memory_read']);
-const MEMORY_MUTATION_TOOLS = new Set<string>(['memory_upsert', 'memory_revert']);
+const MEMORY_MUTATION_TOOLS = new Set<string>(['memory_upsert', 'memory_archive', 'memory_revert']);
 
 export function parseToolScope(value: unknown): ToolScope | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
