@@ -835,7 +835,7 @@ export class Backend {
       return;
     }
     const claudeHistory = mode==='resume' && profile.provider==='claude';
-    if (claudeHistory && (!remoteHistory || trigger!=='selected')) { skipped('history_not_selected'); return; }
+    if (claudeHistory && (trigger!=='selected' || !conversation.last_session_id)) { skipped('history_not_selected'); return; }
     if (profile.provider === 'claude' && !claudeHistory && !conversation.settings.native_controls) {
       skipped('native_controls_missing');
       return;

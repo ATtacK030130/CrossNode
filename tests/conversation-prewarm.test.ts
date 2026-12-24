@@ -159,6 +159,57 @@ test(`a model or effort change ${supported?'keeps':'replaces'} the Claude histor
   assert.equal(f.commands[0].input.model,'second');
   assert.equal(f.commands[0].input.runtime.reasoning_effort,'high');
 });
+test('a local Claude history spare keeps its saved directory, runs in the project and serves the next message',async t=>{
+  const f=await fixture(t);
+  f.liveSettings();
+  const state=f.host.config.state_dir, host:any={...f.host,files:{root:path.join(state,'project')}};
+  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'p',name:'isolated',provider:'claude',
+    node_id:'local',executable:process.execPath,model:'first',...changes}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,{} as any);
+  const history={source:'last',native:'original',directory:path.join(state,'agent-runs','prewarm-first')};
+  const prepare=(target=history)=>f.pool.prepareFreshConversation({conversationId:'chat',host,profile:snapshot(),mode:'resume',
+    nativeControls:controls,history:target,valid:()=>true});
+  await prepare({...history,directory:path.join(state,'elsewhere')});
+  assert.equal(f.starts.length,0);
+  await prepare();
+  assert.equal(f.starts.length,1);
+  assert.equal(f.starts[0].durable,false);
+  assert.equal(f.starts[0].directory,history.directory);
+  assert.equal(f.starts[0].prewarm.input.native_cwd,host.files.root);
+  assert.equal(f.starts[0].prewarm.input.history_native_id,'original');
+  const changed=snapshot({model:'second'});
+  assert.equal(f.pool.freshConversationDirectory('chat',changed,controls,'resume',history,'next'),history.directory);
+  await f.send('next',history.directory,{host,resume:history.native,profile:changed,
+    args:{id:'next',provider:'claude',node_id:'local',grant_id:'next',native_controls:controls,model:'second'}});
+  assert.equal(f.starts.length,1);
+  assert.equal(f.commands[0].input.native_cwd,host.files.root);
+  assert.equal(f.commands[0].input.resume,'original');
+});
+test('selecting an old local Claude chat prepares its history; an update does not start another',async()=>{
+  const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',node_id:'local',executable:process.execPath}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null};
+  const current:any={id:'chat',project_id:'project',agent_profile_id:'profile',turn_count:2,last_session_id:'previous',
+    settings:{native_controls:controls},runtime_options:{}};
+  const calls:any[]=[],reasons:string[]=[],history={source:'previous',native:'original',directory:'saved'};
+  let target:any=history;
+  const fake:any={closing:false,pendingPrewarmOpens:new Map(),recordClaudePrewarm:(e:any)=>reasons.push(e.reason),
+    agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>({closed:false}),
+    nodes:{live:new Map(),config:()=>assert.fail('no remote node is involved')},swarmService:{mainChatLaunch:()=>null},
+    sessions:{claudeHistoryTarget:()=>target,prepareHistoryDirectory:()=>assert.fail('no remote owner is involved'),
+      conversationRuntimes:{hasAliveResident:()=>false,prepareFreshConversation:async(input:any)=>{calls.push(input);}}}};
+  const prepare=(Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
+  await prepare(current,'updated');
+  assert.equal(calls.length,0);
+  await prepare(current,'selected');
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].history,history);
+  assert.equal(calls[0].mode,'resume');
+  assert.equal(calls[0].valid(),true);
+  target={miss:'history_checkout_changed'};
+  await prepare(current,'selected');
+  assert.equal(calls.length,1);
+  assert.equal(reasons.at(-1),'history_checkout_changed');
+});
 test('a fresh Claude spare still belongs to one exact model and effort',async t=>{
   const f=await fixture(t);f.liveSettings();
   await f.prepare();

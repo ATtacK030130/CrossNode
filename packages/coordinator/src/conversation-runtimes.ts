@@ -12,6 +12,7 @@ import { CrossnodeError, fail, publicError } from '../../contracts/src/index.ts'
 import { readRuntimeStopDiagnostic, type RuntimeStopDiagnostic, type RuntimeStopResult } from '../../contracts/src/runtime-stop-diagnostic.ts';
 import { RuntimeStopVerificationError } from './remote-runtime-stop-verification.ts';
 import { hash, canonical } from '../../p0-host/src/hash.ts';
+import { inside } from '../../p0-host/src/files.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import { localAgentExecution, localAgentSupervisorPath, linuxSupervisorIdentity, observePosixRuntime, type LocalProcessIdentity as ProcessIdentity } from './local-agent-execution.ts';
 import { hasWindowsSysHelper, sysHelperProcessIdentity } from '../../platform/src/windows-syshelper.ts';
@@ -2086,7 +2087,7 @@ export class ConversationRuntimes {
     }
     if (profile.provider === 'claude') {
       if (mode==='resume'
-        ? !options.history || profile.node_id==='local' || !options.history.source || !options.history.native ||
+        ? !options.history || !options.history.source || !options.history.native ||
           (!!options.nativeControls && options.nativeControls.provider!=='claude')
         : !!options.history || options.nativeControls?.provider !== 'claude' ||
           options.nativeControls.permission_mode === 'crossnode_read_only') {
@@ -2181,7 +2182,10 @@ export class ConversationRuntimes {
         this.freshSelectionSequence.get(profile.node_id)!==selection) { observe('selection_changed'); return; }
     const history=profile.provider==='claude' ? options.history : undefined;
     const original = history ?? (!isLocal && codexThread!=='new' ? codexThread : undefined);
-    if (original && (!remoteConfig || !original.directory.startsWith(remoteConfig.remote_root+'/') ||
+    if (isLocal && original && !inside(path.join(host.config.state_dir, 'agent-runs'), original.directory)) {
+      observe('history_not_confirmed'); return;
+    }
+    if (!isLocal && original && (!remoteConfig || !original.directory.startsWith(remoteConfig.remote_root+'/') ||
         original.directory.split('/').includes('..') || original.directory.includes('\\') ||
         this.retainedDurableRuntime?.(conversationId,profile.node_id,original.directory))) {
       observe('history_not_confirmed'); return;
@@ -2217,7 +2221,8 @@ export class ConversationRuntimes {
         const currentRemoteConfig = isLocal ? null : this.nodes.config(profile.node_id);
         const nodeBinding = currentRemoteConfig ? nodeRuntimeHash(currentRemoteConfig) : null;
         if (codexThread && (profile.node_runtime_hash??null)!==nodeBinding) return;
-        if (original && ((profile.node_runtime_hash && profile.node_runtime_hash!==nodeBinding) ||
+        if (isLocal && original && this.admissions.has(conversationId) && !candidate.claimed) return;
+        if (!isLocal && original && ((profile.node_runtime_hash && profile.node_runtime_hash!==nodeBinding) ||
             this.retainedDurableRuntime?.(conversationId,profile.node_id,directory) ||
             this.admissions.has(conversationId) && !candidate.claimed)) return;
         const checkoutBinding =
@@ -2239,7 +2244,7 @@ export class ConversationRuntimes {
           ...checkoutBinding,
         };
         const binding = hash(canonical(runtimeBinding));
-        const nativeCwd = original ? original.directory : isLocal
+        const nativeCwd = original && !isLocal ? original.directory : isLocal
           ? (options.nativeCwd ?? options.checkout?.code_root ?? host.files?.root ?? host.config?.workspace?.root)
           : (options.nativeCwd ?? directory);
         const mcpConfig = profile.provider === 'claude'

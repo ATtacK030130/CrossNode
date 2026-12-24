@@ -20,6 +20,9 @@ const cases=[
   {provider:'claude',variant:'reset',boots:2,reason:'prewarmed_history_session',turn:{model:undefined},next:'replace'},
   // A launch flag changed: the parked process is refused.
   {provider:'claude',variant:'relaunch',boots:2,reason:undefined,turn:{web_search:'live'}},
+  // On this computer the CLI runs in the project, not in the runtime directory, and has no durable journal.
+  {provider:'claude',variant:'local',boots:1,reason:'prewarmed_history_session'},
+  {provider:'claude',variant:'local-changed',boots:1,reason:'prewarmed_history_session',turn:{model:'other',effort:'high'},next:'reconfigure'},
   {provider:'zcode',variant:'idle',boots:1,reason:'prewarmed_resume_session'},
 ] as {provider:'claude'|'zcode';variant:string;boots:number;reason?:string;next?:string;
   turn?:{model?:string;effort?:string;web_search?:string}}[];
@@ -30,15 +33,17 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
   const log=path.join(root,'log'),lease='4'.repeat(48),boot=path.join(dir,'runtime-bootstrap.json');
   await fs.mkdir(dir,{mode:0o700});await fs.mkdir(config,{mode:0o700});
   const command=path.join(dir,'runtime-command-'+lease+'.json'),journal=path.join(dir,durableJournalFilename(durableLeaseDigest(lease)));
-  const early=variant.startsWith('early');
-  const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:dir,
+  const early=variant.startsWith('early'),local=variant.startsWith('local');
+  const cwd=local?path.join(root,'project'):dir;
+  await fs.mkdir(cwd,{recursive:true});
+  const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:cwd,
     ...(variant==='reset'?{model:'first'}:{}),
     native_controls:{provider,permission_mode:'default'},
     runtime:{environment_keys:[],web_search:'disabled',native_config:provider==='claude'?{kind:'claude',config_dir:config}:{kind:'zcode',data_dir:config}}};
   const mcp={command:process.execPath,args:['unused.mjs']};
   const template=path.join(dir,'runtime-prewarm-mcp.json');
   await fs.writeFile(template,'prior-bundle');
-  await fs.writeFile(boot,JSON.stringify({protocol_version:3,durable:true,parent_stdin:false,safe_prewarm_expiry:true,
+  await fs.writeFile(boot,JSON.stringify({protocol_version:3,...(local?{}:{durable:true}),parent_stdin:false,safe_prewarm_expiry:true,
     runtime_directory:dir,command_file:command,control_lease:lease,
     prewarm:{expires_at:Date.now()+20000,...(provider==='claude'?{mcp}:{}),input:{...input,
       ...(provider==='claude'?{history_native_id:'original',mcp_config:template}:{})}}}),{mode:0o600});
@@ -51,7 +56,7 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
     let previous;try{previous=Number(readFileSync(first,'utf8'));}catch{writeFileSync(first,String(process.pid));}
     if(previous){try{process.kill(previous,0);log('overlap');}catch{}}
     log('boot');
-    if (process.cwd()!==${JSON.stringify(dir)})process.exit(9);
+    if (process.cwd()!==${JSON.stringify(cwd)})process.exit(9);
     if (${JSON.stringify(provider)}==='claude' && process.argv[process.argv.indexOf('--resume')+1]!==sessionId)process.exit(10);
     createInterface({input:process.stdin}).on('line',raw=>{
       const m=JSON.parse(raw);log(m.method??m.type);
@@ -74,8 +79,9 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
     });
   `);
   const child=spawn(process.execPath,[path.resolve('dist/remote/crossnode-persistent-session.mjs'),boot],
-    {cwd:dir,windowsHide:true,stdio:['ignore','ignore','pipe']});
-  let err='';child.stderr.on('data',buf=>{err+=buf;});
+    {cwd:dir,windowsHide:true,stdio:['ignore',local?'pipe':'ignore','pipe']});
+  let out='';child.stdout?.on('data',buf=>{out+=buf;});
+  let err='';child.stderr!.on('data',buf=>{err+=buf;});
   const closed=new Promise<void>(resolve=>child.once('close',()=>resolve()));
   t.after(async()=>{
     if(child.exitCode===null)await fs.writeFile(path.join(dir,runtimeShutdownFilename(lease)),JSON.stringify({version:1,lease,action:'close'}),{mode:0o600});
@@ -87,7 +93,7 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
   const calls=async()=> (await fs.readFile(log,'utf8').catch(()=>'')).split(/\r?\n/).filter(Boolean);
   const until=async(predicate:(f:any)=>boolean)=>{
     for(let i=0;i<450;i++){
-      const frames=await fs.readFile(journal,'utf8').then(s=>s.trim().split('\n').map(l=>JSON.parse(l).frame),()=>[]).catch(()=>[]);
+      const frames=local?out.split('\n').slice(0,-1).map(l=>JSON.parse(l)):await fs.readFile(journal,'utf8').then(s=>s.trim().split('\n').map(l=>JSON.parse(l).frame),()=>[]).catch(()=>[]);
       if(frames.some(predicate))return frames;
       if(child.exitCode!==null||frames.some(f=>f.state==='failed'||f.type==='crossnode.runtime.error'))
         throw Error(JSON.stringify(frames.slice(-2))+err.slice(-250));

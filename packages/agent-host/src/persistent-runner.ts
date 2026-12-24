@@ -837,7 +837,7 @@ function startPrewarm() {
   const trySafeExpiry = (): boolean => {
     if (lifetime.signal.aborted) return true;
     if (!bootstrap.durable) {
-      if (!runtime && !dashboardSessionId && retirementInputIdle()) { stop(); return true; }
+      if (!runtime && !dashboardSessionId && retirementInputIdle() && historyStandbyIdle?.() !== false) { stop(); return true; }
       return false;
     }
     if (!runtime && !dashboardSessionId && retirementInputIdle() &&
@@ -891,8 +891,10 @@ function startPrewarm() {
           // quick send joins that same process instead of starting a second one.
           // Resuming runs SessionStart hooks but submits no input. An unused CLI is
           // killed, not closed gracefully, so it appends nothing to the transcript.
-          if (!bootstrap.durable || bootstrap.initial_context || request.input.native_cwd!==bootstrap.runtime_directory)
-            throw Error('History preparation requires the original durable directory.');
+          // Claude finds a history by its cwd: the runtime directory on a remote node, the project locally.
+          if (bootstrap.initial_context || (bootstrap.durable
+            ? request.input.native_cwd!==bootstrap.runtime_directory : !request.input.native_cwd))
+            throw Error('History preparation requires the original working directory.');
           const [before] = await Promise.all([
             runtimePrewarmIdentity(request.input,request.mcp), import('./claude-runtime.ts')
           ]);
