@@ -12,9 +12,105 @@ import {
   loadAgentUpdatesInventory,
   startAgentUpdate,
   useAgentUpdates,
+  type AgentUpdateChannel,
   type AgentUpdateInstallationItem,
   type AgentUpdateJobState,
+  type ExtendedAgentUpdateInstallation,
 } from './lib-agent-updates.ts';
+
+function asExtended(item: AgentUpdateInstallationItem): ExtendedAgentUpdateInstallation {
+  return item as ExtendedAgentUpdateInstallation;
+}
+
+const KNOWN_CHANNELS: readonly AgentUpdateChannel[] = ['latest', 'stable', 'next', 'beta', 'alpha'];
+
+const PACKAGE_OWNERS = new Set<AgentUpdateInstallationItem['owner']>([
+  'npm_global',
+  'pnpm_global',
+  'bun_global',
+  'npm_local_dir',
+  'npm_prefix',
+]);
+
+function isAgentUpdateChannel(value: string | null | undefined): value is AgentUpdateChannel {
+  return !!value && (KNOWN_CHANNELS as readonly string[]).includes(value);
+}
+
+function shortCommit(commit: string | null | undefined): string | null {
+  const trimmed = commit?.trim();
+  return trimmed ? trimmed.slice(0, 7) : null;
+}
+
+function isClaudeNative(item: ExtendedAgentUpdateInstallation): boolean {
+  return item.provider === 'claude' && item.owner === 'native_self_updater';
+}
+
+function isGrokNative(item: ExtendedAgentUpdateInstallation): boolean {
+  return item.provider === 'grok' && item.owner === 'native_self_updater';
+}
+
+function resolveChannelCapabilities(item: ExtendedAgentUpdateInstallation): {
+  channels: AgentUpdateChannel[];
+  supportsVersionPin: boolean;
+} {
+  const ch = item.channel_versions ?? null;
+  const isStandaloneCodex = item.provider === 'codex' && item.owner === 'standalone_versioned';
+  const isFallbackManaged = isClaudeNative(item) || isGrokNative(item) || PACKAGE_OWNERS.has(item.owner) || isStandaloneCodex;
+
+  const channels: AgentUpdateChannel[] = [];
+  if (Array.isArray(item.supported_channels)) {
+    const seen = new Set<AgentUpdateChannel>();
+    for (const raw of item.supported_channels) {
+      if (isAgentUpdateChannel(raw) && !seen.has(raw)) {
+        seen.add(raw);
+        channels.push(raw);
+      }
+    }
+  } else if (isFallbackManaged) {
+    const seen = new Set<AgentUpdateChannel>();
+    const add = (c: AgentUpdateChannel) => {
+      if (!seen.has(c)) {
+        seen.add(c);
+        channels.push(c);
+      }
+    };
+    if (isClaudeNative(item)) {
+      add('latest');
+      add('stable');
+      if (ch?.next) add('next');
+    } else if (isGrokNative(item)) {
+      add('stable');
+      add('alpha');
+    }
+    if (ch) {
+      for (const c of KNOWN_CHANNELS) {
+        if (ch[c]) add(c);
+      }
+    }
+    if (!channels.length) {
+      if (isAgentUpdateChannel(item.dist_tag)) add(item.dist_tag);
+      else add('latest');
+    }
+  }
+
+  const supportsVersionPin = typeof item.supports_version_pin === 'boolean'
+    ? item.supports_version_pin
+    : isFallbackManaged;
+
+  return { channels, supportsVersionPin };
+}
+
+function activeChannelFor(item: ExtendedAgentUpdateInstallation): AgentUpdateChannel | null {
+  if (isAgentUpdateChannel(item.dist_tag)) return item.dist_tag;
+  if (isClaudeNative(item)) return 'latest';
+  return null;
+}
+
+function packageManagerName(owner: AgentUpdateInstallationItem['owner']): string {
+  if (owner === 'pnpm_global') return 'pnpm';
+  if (owner === 'bun_global') return 'Bun';
+  return 'npm';
+}
 
 function ownerLabel(item: AgentUpdateInstallationItem): string {
   switch (item.owner) {
@@ -80,17 +176,20 @@ function jobItemStatusLabel(status: JobItem['status']): { label: string; tone: T
   }
 }
 
-function updateAction(item: AgentUpdateInstallationItem) {
-  const status = installationStatus(item);
+function updateAction(rawItem: AgentUpdateInstallationItem) {
+  const item = asExtended(rawItem);
+  const status = installationStatus(rawItem);
   if (status === 'broken' && item.can_reinstall) return 'reinstall';
   if (item.capability !== 'auto_update' || (status !== 'ok' && status !== 'unchecked')) return 'check';
+  if (item.check_mode === 'git_source' && item.source_dirty === true) return 'check';
   if (item.update_available === false) return 'check';
   if (item.check_mode === 'update_only') return 'onDemand';
   return status === 'ok' && item.update_available === true ? 'update' : 'check';
 }
 
-function statusBadge(item: AgentUpdateInstallationItem) {
-  switch (installationStatus(item)) {
+function statusBadge(rawItem: AgentUpdateInstallationItem) {
+  const item = asExtended(rawItem);
+  switch (installationStatus(rawItem)) {
     case 'offline':
       return <Pill tone="wait">{t('节点离线', 'Node offline')}</Pill>;
     case 'error':
@@ -101,6 +200,9 @@ function statusBadge(item: AgentUpdateInstallationItem) {
       return <Pill tone="wait">{t('结果待核对', 'Result unconfirmed')}</Pill>;
     case 'unchecked':
       return <Pill tone="muted">{t('未检查', 'Not checked')}</Pill>;
+  }
+  if (item.check_mode === 'git_source' && item.source_dirty === true) {
+    return <Pill tone="wait">{t('有未提交改动', 'Uncommitted changes')}</Pill>;
   }
   if (item.update_available === true) return <Pill tone="wait">{t('可更新', 'Update available')}</Pill>;
   if (item.update_available === false) return <Pill tone="ended">{t('已是最新', 'Up to date')}</Pill>;
@@ -114,10 +216,15 @@ const SEMVER_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[A-Za-z0-9.-]{1,60})?$/;
 
 function compareSimpleSemver(a: string | null | undefined, b: string | null | undefined): number | null {
   if (!a || !b) return null;
-  const parse = (v: string) => {
-    const [core, pre = ''] = v.split('-', 2);
+  const parse = (raw: string) => {
+    const clean = raw.trim().replace(/^v/i, '').split('+', 1)[0] ?? '';
+    const dashIndex = clean.indexOf('-');
+    const core = dashIndex >= 0 ? clean.slice(0, dashIndex) : clean;
+    const pre = dashIndex >= 0 ? clean.slice(dashIndex + 1) : '';
     const parts = core.split('.').map(Number);
-    return parts.length === 3 && parts.every(Number.isFinite) ? { parts, pre } : null;
+    return parts.length === 3 && parts.every(Number.isFinite)
+      ? { parts, prerelease: pre ? pre.split('.') : [] }
+      : null;
   };
   const left = parse(a);
   const right = parse(b);
@@ -125,10 +232,28 @@ function compareSimpleSemver(a: string | null | undefined, b: string | null | un
   for (let i = 0; i < 3; i++) {
     if (left.parts[i]! !== right.parts[i]!) return left.parts[i]! < right.parts[i]! ? -1 : 1;
   }
-  if (left.pre === right.pre) return 0;
-  if (!left.pre) return 1;
-  if (!right.pre) return -1;
-  return left.pre < right.pre ? -1 : 1;
+  if (left.prerelease.length === 0 && right.prerelease.length === 0) return 0;
+  if (left.prerelease.length === 0) return 1;
+  if (right.prerelease.length === 0) return -1;
+  const maxLen = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < maxLen; i++) {
+    const lp = left.prerelease[i];
+    const rp = right.prerelease[i];
+    if (lp === undefined) return -1;
+    if (rp === undefined) return 1;
+    if (lp === rp) continue;
+    const lNum = /^\d+$/.test(lp);
+    const rNum = /^\d+$/.test(rp);
+    if (lNum && rNum) {
+      const diff = Number(lp) - Number(rp);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else {
+      return lp < rp ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 function localizeResultMessage(message: string | null | undefined): string | null {
@@ -140,14 +265,48 @@ function localizeResultMessage(message: string | null | undefined): string | nul
   return message;
 }
 
-function isClaudeNative(item: AgentUpdateInstallationItem): boolean {
-  return item.provider === 'claude' && item.owner === 'native_self_updater';
-}
-
-function installationNote(item: AgentUpdateInstallationItem): string | null {
+function installationNote(rawItem: AgentUpdateInstallationItem): string | null {
+  const item = asExtended(rawItem);
   if (item.check_error) return item.check_error;
   if (item.last_update_result?.status === 'uncertain') {
     return t('更新结果尚未确认。请先复测版本。', 'The update result is unknown. Recheck the version first.');
+  }
+  if (item.check_mode === 'git_source') {
+    const branch = item.source_branch || t('当前分支', 'current branch');
+    const local = shortCommit(item.source_commit);
+    const remote = shortCommit(item.source_remote_commit);
+    if (item.source_dirty === true) {
+      if (item.update_available === true && local && remote && local !== remote) {
+        return t(
+          '源码仓库有未提交改动，自动更新前需先提交或暂存（上游 {branch} 已有新提交 {local} → {remote}）。',
+          'Source repository has uncommitted changes. Commit or stash them before auto-updating (upstream {branch} has {local} → {remote}).',
+          { branch, local, remote },
+        );
+      }
+      return t(
+        '源码仓库有未提交改动，自动更新前需先提交或暂存。',
+        'Source repository has uncommitted changes. Commit or stash them before auto-updating.',
+      );
+    }
+    if (item.update_available === true) {
+      if (local && remote && local !== remote) {
+        return t(
+          '上游 {branch} 有新提交（{local} → {remote}），点击「更新」将快进拉取并构建。',
+          'Upstream {branch} has new commits ({local} → {remote}). Click Update to fast-forward pull and rebuild.',
+          { branch, local, remote },
+        );
+      }
+      return t(
+        '上游 {branch} 有新提交，点击「更新」将快进拉取并构建。',
+        'Upstream {branch} has new commits. Click Update to fast-forward pull and rebuild.',
+        { branch },
+      );
+    }
+    if (item.update_available === false) {
+      return local
+        ? t('已与 {branch} 同步（{local}）。', 'Up to date with {branch} ({local}).', { branch, local })
+        : t('已与 {branch} 同步。', 'Up to date with {branch}.', { branch });
+    }
   }
   if (item.capability === 'check_only') {
     return item.owner === 'standalone_versioned'
@@ -160,160 +319,272 @@ function installationNote(item: AgentUpdateInstallationItem): string | null {
   if (item.capability === 'source_checkout') {
     return t('请在源码仓库中拉取并构建新版。', 'Pull and build the new version in the source repository.');
   }
-  if (item.check_mode === 'claude_native_release') {
+  if (item.capability === 'auto_update' && item.channel_versions) {
     const ch = item.channel_versions;
-    if (item.dist_tag === 'stable' && ch?.latest && compareSimpleSemver(item.current_version, ch.latest) === -1) {
-      return t(
-        '当前跟随 stable 通道（v{stable}）；latest 通道已有 v{latest}，可在右侧切换。',
-        'Following stable (v{stable}); latest has v{latest}. Switch channel on the right.',
-        { stable: item.latest_version ?? ch.stable ?? item.current_version ?? '', latest: ch.latest },
-      );
+    const { channels } = resolveChannelCapabilities(item);
+    const active = activeChannelFor(item);
+    const baseline = item.latest_version ?? item.current_version;
+    if (channels.length > 0 && baseline) {
+      if (active === 'stable' && channels.includes('latest') && ch.latest && compareSimpleSemver(baseline, ch.latest) === -1) {
+        return t(
+          '当前跟随 stable 通道（v{stable}）；latest 通道已有 v{latest}，可在右侧「通道与版本」切换。',
+          'Following stable (v{stable}); latest has v{latest}. Switch via Channel & version.',
+          { stable: item.latest_version ?? ch.stable ?? item.current_version ?? '', latest: ch.latest },
+        );
+      }
+      let best: { channel: AgentUpdateChannel; version: string } | null = null;
+      for (const candidate of channels) {
+        if (candidate === active) continue;
+        const ver = ch[candidate];
+        if (!ver || ver === item.current_version) continue;
+        if (compareSimpleSemver(baseline, ver) !== -1) continue;
+        if (!best || compareSimpleSemver(best.version, ver) === -1) {
+          best = { channel: candidate, version: ver };
+        }
+      }
+      if (best) {
+        return active
+          ? t(
+              '当前跟随 {active} 通道；{channel} 通道已有 v{ver}，可在右侧「通道与版本」切换。',
+              'Following {active}; {channel} channel has v{ver}. Switch via Channel & version.',
+              { active, channel: best.channel, ver: best.version },
+            )
+          : t(
+              '{channel} 通道已有 v{ver}，可在右侧「通道与版本」切换。',
+              '{channel} channel has v{ver}. Switch via Channel & version.',
+              { channel: best.channel, ver: best.version },
+            );
+      }
     }
-    if (ch?.next && ch.next !== item.current_version && compareSimpleSemver(item.latest_version ?? item.current_version, ch.next) === -1) {
-      return t(
-        '预览通道 next 已有 v{next}，可从右侧「通道与版本」安装。',
-        'Preview channel next has v{next}. Install from Channel & version.',
-        { next: ch.next },
-      );
-    }
-    return null;
   }
   if (item.check_mode === 'update_only') return localizeResultMessage(item.last_update_result?.message);
   return null;
 }
 
-function ClaudeChannelMenu({ item, busy }: { item: AgentUpdateInstallationItem; busy: boolean }) {
+function channelItemDescription(item: ExtendedAgentUpdateInstallation, channel: AgentUpdateChannel): string {
+  if (isClaudeNative(item)) {
+    if (channel === 'latest') return t('最新正式版（写入 settings.json）', 'Latest release (updates settings.json)');
+    if (channel === 'stable') return t('稳定版通道（写入 settings.json）', 'Stable release (updates settings.json)');
+    if (channel === 'next') return t('预览版（仅安装该版本，不改动默认通道）', 'Preview build (install without changing default channel)');
+    return t('预发布版本（仅安装该版本，不改动默认通道）', 'Pre-release build (install without changing default channel)');
+  }
+  if (isGrokNative(item)) {
+    if (channel === 'stable') return t('稳定版通道（写入 config.toml 并更新）', 'Stable channel (updates config.toml)');
+    if (channel === 'alpha') return t('Alpha 预览通道（写入 config.toml 并更新）', 'Alpha preview channel (updates config.toml)');
+    return t('切换到 {channel} 通道并更新', 'Switch to {channel} channel and update', { channel });
+  }
+  if (item.owner === 'standalone_versioned') {
+    if (channel === 'latest') return t('最新正式版（下载并切换到新版本目录）', 'Latest release (download & switch version dir)');
+    if (channel === 'stable') return t('稳定版（下载并切换到新版本目录）', 'Stable release (download & switch version dir)');
+    return t('{channel} 预览版（下载并切换到新版本目录）', '{channel} pre-release (download & switch version dir)', { channel });
+  }
+  if (item.owner === 'npm_prefix') {
+    if (channel === 'latest') return t('最新正式版（安装到新发行目录并切换）', 'Latest release (install new release dir & switch)');
+    if (channel === 'stable') return t('稳定版（安装到新发行目录并切换）', 'Stable release (install new release dir & switch)');
+    return t('{channel} 通道版本（安装到新发行目录并切换）', '{channel} channel (install new release dir & switch)', { channel });
+  }
+  if (PACKAGE_OWNERS.has(item.owner)) {
+    const manager = packageManagerName(item.owner);
+    if (channel === 'latest') return t('最新正式版（通过 {manager} 按 latest 安装）', 'Latest release (install @latest via {manager})', { manager });
+    if (channel === 'stable') return t('稳定版（通过 {manager} 按 stable 安装）', 'Stable release (install @stable via {manager})', { manager });
+    return t('预发布通道（通过 {manager} 按 {channel} 安装）', 'Pre-release channel (install @{channel} via {manager})', { manager, channel });
+  }
+  if (channel === 'stable') return t('切换到稳定版通道并更新', 'Switch to stable channel and update');
+  if (channel === 'latest') return t('切换到最新版通道并更新', 'Switch to latest channel and update');
+  return t('按 {channel} 通道更新', 'Update via {channel} channel', { channel });
+}
+
+function versionPinMenuDescription(item: ExtendedAgentUpdateInstallation): string {
+  if (isClaudeNative(item)) return t('输入版本号直接通过 claude install 安装', 'Install a specific version via claude install');
+  if (isGrokNative(item)) return t('输入版本号直接通过 grok update 安装', 'Install a specific version via grok update');
+  if (item.owner === 'standalone_versioned') return t('下载指定版本并切换到新版本目录', 'Download and switch to a new version directory');
+  if (item.owner === 'npm_prefix') return t('安装指定版本到新发行目录并切换', 'Install into a new release directory and switch');
+  if (PACKAGE_OWNERS.has(item.owner)) {
+    return t('通过 {manager} 安装指定版本', 'Install a specific version via {manager}', { manager: packageManagerName(item.owner) });
+  }
+  return t('输入版本号安装指定版本', 'Enter a version number to install');
+}
+
+function versionPinDialogDescription(item: ExtendedAgentUpdateInstallation): string {
+  if (isClaudeNative(item)) {
+    return t(
+      '将在所选节点执行 claude install <版本>，不会修改默认更新通道。',
+      'Runs claude install <version> on the selected node without changing the default channel.',
+    );
+  }
+  if (isGrokNative(item)) {
+    return t(
+      '将在所选节点执行 grok update --version <版本>。',
+      'Runs grok update --version <version> on the selected node.',
+    );
+  }
+  if (item.owner === 'standalone_versioned') {
+    return t(
+      '将在所选节点下载指定版本的 {provider} 到新的独立版本目录，校验通过后自动切换档案路径。',
+      'Downloads the specified {provider} version into a new standalone version directory and switches profile paths after verification.',
+      { provider: item.provider_label },
+    );
+  }
+  if (item.owner === 'npm_prefix') {
+    return t(
+      '将在所选节点将指定版本安装到新的发行目录，校验通过后自动切换 current 指向。',
+      'Installs the specified version into a new release directory and switches the current pointer after verification.',
+    );
+  }
+  if (PACKAGE_OWNERS.has(item.owner)) {
+    const manager = packageManagerName(item.owner);
+    const pkg = item.package_name ?? item.provider_label;
+    return t(
+      '将在所选节点通过 {manager} 安装 {pkg}@<版本>。',
+      'Installs {pkg}@<version> on the selected node via {manager}.',
+      { manager, pkg },
+    );
+  }
+  return t(
+    '将在所选节点安装指定版本的 {provider}。',
+    'Installs the specified {provider} version on the selected node.',
+    { provider: item.provider_label },
+  );
+}
+
+function ChannelVersionMenu({ item, busy }: { item: ExtendedAgentUpdateInstallation; busy: boolean }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [versionInput, setVersionInput] = useState('');
   const [versionError, setVersionError] = useState<string | null>(null);
   const ch = item.channel_versions ?? null;
-  const activeChannel = item.dist_tag === 'stable' ? 'stable' : 'latest';
+  const { channels, supportsVersionPin } = resolveChannelCapabilities(item);
+  const activeChannel = activeChannelFor(item);
   const key = item.installation_key;
 
-  const sections: MenuSection[] = [
-    {
+  const writesConfig = isClaudeNative(item) || isGrokNative(item);
+  const sections: MenuSection[] = [];
+  if (channels.length > 0) {
+    sections.push({
       id: 'channels',
-      label: t('切换更新通道', 'Switch update channel'),
+      label: writesConfig ? t('切换更新通道', 'Switch update channel') : t('按通道安装', 'Install from channel'),
+      items: channels.map((channel) => ({
+        id: channel,
+        label: channel,
+        meta: ch?.[channel] ? `v${ch[channel]}` : undefined,
+        description: channelItemDescription(item, channel),
+        checked: activeChannel === channel,
+        onSelect: () => void startAgentUpdate({ installation_keys: [key], skip_busy: false, target_channel: channel }),
+      })),
+    });
+  }
+  if (supportsVersionPin) {
+    const defaultVersion = item.latest_version
+      ?? (activeChannel ? ch?.[activeChannel] : null)
+      ?? ch?.latest
+      ?? ch?.stable
+      ?? ch?.next
+      ?? ch?.beta
+      ?? ch?.alpha
+      ?? item.current_version
+      ?? '';
+    sections.push({
+      id: 'version',
+      label: t('指定版本', 'Specific version'),
       items: [
-        {
-          id: 'latest',
-          label: 'latest',
-          meta: ch?.latest ? `v${ch.latest}` : undefined,
-          description: t('最新正式版（写入 settings.json）', 'Latest release (updates settings.json)'),
-          checked: activeChannel === 'latest',
-          onSelect: () => void startAgentUpdate({ installation_keys: [key], skip_busy: false, target_channel: 'latest' }),
-        },
-        {
-          id: 'stable',
-          label: 'stable',
-          meta: ch?.stable ? `v${ch.stable}` : undefined,
-          description: t('稳定版通道（写入 settings.json）', 'Stable release (updates settings.json)'),
-          checked: activeChannel === 'stable',
-          onSelect: () => void startAgentUpdate({ installation_keys: [key], skip_busy: false, target_channel: 'stable' }),
-        },
-      ],
-    },
-    {
-      id: 'custom',
-      label: t('预览与指定版本', 'Preview & specific version'),
-      items: [
-        ...(ch?.next
-          ? [{
-              id: 'next',
-              label: t('安装 next 预览版', 'Install next preview'),
-              meta: `v${ch.next}`,
-              description: t('仅安装该版本，不改动默认通道', 'Install without changing default channel'),
-              onSelect: () => void startAgentUpdate({ installation_keys: [key], skip_busy: false, target_channel: 'next' }),
-            }]
-          : []),
         {
           id: 'exact',
           label: t('安装指定版本…', 'Install specific version…'),
-          description: t('输入版本号直接通过原生安装器安装', 'Install any version via native installer'),
+          description: versionPinMenuDescription(item),
           onSelect: () => {
-            setVersionInput(ch?.next ?? ch?.latest ?? item.current_version ?? '');
+            setVersionInput(defaultVersion);
             setVersionError(null);
             setDialogOpen(true);
           },
         },
       ],
-    },
-  ];
+    });
+  }
+
+  const channelSummary = KNOWN_CHANNELS
+    .filter((c) => !!ch?.[c])
+    .map((c) => `${c} v${ch![c]}`)
+    .join(' · ');
+  const exampleVersion = ch?.alpha ?? ch?.next ?? ch?.latest ?? ch?.stable ?? item.current_version ?? '2.0.28';
 
   const submitVersion = () => {
     const trimmed = versionInput.trim().replace(/^v/i, '');
     if (!SEMVER_RE.test(trimmed)) {
-      setVersionError(t('请输入标准版本号，例如 2.1.354。', 'Enter a valid version number, e.g. 2.1.354.'));
+      setVersionError(t(
+        '请输入标准版本号或预发布号，例如 0.181.0-alpha.15、2.0.28。',
+        'Enter a valid semver or pre-release version, e.g. 0.181.0-alpha.15, 2.0.28.',
+      ));
       return;
     }
     setDialogOpen(false);
     void startAgentUpdate({ installation_keys: [key], skip_busy: false, target_version: trimmed });
   };
 
+  const buttonTitle = channels.length > 0 && supportsVersionPin
+    ? t('切换 {provider} 更新通道或安装指定版本', 'Switch {provider} update channel or install a specific version', { provider: item.provider_label })
+    : channels.length > 0
+      ? t('切换 {provider} 更新通道', 'Switch {provider} update channel', { provider: item.provider_label })
+      : t('安装指定版本 {provider}', 'Install specific {provider} version', { provider: item.provider_label });
+
   return (
     <>
       <MenuButton
         label={t('通道与版本', 'Channel & version')}
-        title={t('切换 Claude 更新通道或安装指定版本', 'Switch Claude update channel or install a specific version')}
+        title={buttonTitle}
         sections={sections}
         disabled={busy}
         align="end"
         className="agent-updates-channel-btn"
       />
-      <Dialog
-        open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
-        title={t('安装指定版本 Claude Code', 'Install specific Claude Code version')}
-        description={t(
-          '将在所选节点执行 claude install <版本>，不会修改默认更新通道。',
-          'Runs claude install <version> on the selected node without changing the default channel.',
-        )}
-        onSubmit={submitVersion}
-        footer={(
-          <>
-            <Button variant="quiet" onClick={() => setDialogOpen(false)}>
-              {t('取消', 'Cancel')}
-            </Button>
-            <Button variant="primary" type="submit">
-              {t('开始安装', 'Install')}
-            </Button>
-          </>
-        )}
-      >
-        <div className="agent-updates-version-dialog-body">
-          <Field
-            label={t('目标版本号', 'Target version')}
-            hint={ch?.latest
-              ? t('当前官方通道：stable v{stable} · latest v{latest}{next}', 'Channels: stable v{stable} · latest v{latest}{next}', {
-                  stable: ch.stable ?? '—',
-                  latest: ch.latest,
-                  next: ch.next ? ` · next v${ch.next}` : '',
-                })
-              : t('例如 2.1.354', 'e.g. 2.1.354')}
-            error={versionError}
-          >
-            <input
-              className="input mono"
-              value={versionInput}
-              placeholder="2.1.354"
-              autoFocus
-              onChange={(e) => {
-                setVersionInput(e.target.value);
-                if (versionError) setVersionError(null);
-              }}
-            />
-          </Field>
-        </div>
-      </Dialog>
+      {supportsVersionPin && (
+        <Dialog
+          open={dialogOpen}
+          onClose={() => setDialogOpen(false)}
+          title={t('安装指定版本 {provider}', 'Install specific {provider} version', { provider: item.provider_label })}
+          description={versionPinDialogDescription(item)}
+          onSubmit={submitVersion}
+          footer={(
+            <>
+              <Button variant="quiet" onClick={() => setDialogOpen(false)}>
+                {t('取消', 'Cancel')}
+              </Button>
+              <Button variant="primary" type="submit">
+                {t('开始安装', 'Install')}
+              </Button>
+            </>
+          )}
+        >
+          <div className="agent-updates-version-dialog-body">
+            <Field
+              label={t('目标版本号', 'Target version')}
+              hint={channelSummary
+                ? t('可用通道：{summary}', 'Available channels: {summary}', { summary: channelSummary })
+                : t('支持标准版本号或预发布号，例如 0.181.0-alpha.15、2.0.28、0.9.2', 'Supports standard or pre-release versions, e.g. 0.181.0-alpha.15, 2.0.28, 0.9.2')}
+              error={versionError}
+            >
+              <input
+                className="input mono"
+                value={versionInput}
+                placeholder={exampleVersion}
+                autoFocus
+                onChange={(e) => {
+                  setVersionInput(e.target.value);
+                  if (versionError) setVersionError(null);
+                }}
+              />
+            </Field>
+          </div>
+        </Dialog>
+      )}
     </>
   );
 }
 
-function InstallationRow({ item, busyLabel }: { item: AgentUpdateInstallationItem; busyLabel?: string }) {
+function InstallationRow({ item: rawItem, busyLabel }: { item: AgentUpdateInstallationItem; busyLabel?: string }) {
+  const item = asExtended(rawItem);
   const path = item.display_path ?? item.resolved_path;
-  const status = installationStatus(item);
-  const action = updateAction(item);
-  const note = installationNote(item);
+  const status = installationStatus(rawItem);
+  const action = updateAction(rawItem);
+  const note = installationNote(rawItem);
   const key = item.installation_key;
   const checkLabel = status === 'uncertain' ? t('复测版本', 'Recheck version')
     : status === 'unchecked' ? t('检查', 'Check')
@@ -324,20 +595,35 @@ function InstallationRow({ item, busyLabel }: { item: AgentUpdateInstallationIte
     onDemand: t('检查并更新', 'Check & update'),
     reinstall: t('重新安装', 'Reinstall'),
   };
-  const showChannelMenu = isClaudeNative(item) && item.capability === 'auto_update' && status !== 'offline';
+  const { channels, supportsVersionPin } = resolveChannelCapabilities(item);
+  const showChannelMenu = item.capability === 'auto_update'
+    && status !== 'offline'
+    && (channels.length > 0 || supportsVersionPin);
+  const isGitSource = item.check_mode === 'git_source';
+  const isDirtyGit = isGitSource && item.source_dirty === true;
+  const localCommit = isGitSource ? shortCommit(item.source_commit) : null;
+  const remoteCommit = isGitSource ? shortCommit(item.source_remote_commit) : null;
+  const hasCommitChange = status === 'ok' && isGitSource && item.update_available === true
+    && !!localCommit && !!remoteCommit && localCommit !== remoteCommit;
+  const hasSemverArrow = status === 'ok' && item.update_available === true && !!item.latest_version
+    && (!hasCommitChange || item.latest_version !== item.current_version);
   return (
-    <div className="agent-updates-row" data-status={status}>
+    <div className="agent-updates-row" data-status={status} data-dirty={isDirtyGit ? 'true' : undefined}>
       <div className="agent-updates-row-main">
         <div className="agent-updates-row-title">
           <ProviderMark provider={item.provider} size={18} />
           <strong>{item.provider_label}</strong>
-          {statusBadge(item)}
-          <span className="agent-updates-owner">{ownerLabel(item)}</span>
-          {item.dist_tag && (
+          {statusBadge(rawItem)}
+          <span className="agent-updates-owner">{ownerLabel(rawItem)}</span>
+          {item.dist_tag ? (
             <span className="agent-updates-channel mono">
               {t('{channel} 通道', '{channel} channel', { channel: item.dist_tag })}
             </span>
-          )}
+          ) : isGitSource && item.source_branch ? (
+            <span className="agent-updates-channel mono" title={t('Git 分支', 'Git branch')}>
+              {item.source_branch}
+            </span>
+          ) : null}
         </div>
         <div className="agent-updates-row-info">
           <span className="agent-updates-version mono">
@@ -348,12 +634,31 @@ function InstallationRow({ item, busyLabel }: { item: AgentUpdateInstallationIte
                 {(status === 'error' || status === 'offline' || status === 'uncertain') && t('上次记录 ', 'Last known ')}
                 v{item.current_version}
               </span>
+            ) : localCommit ? (
+              <span>{localCommit}</span>
             ) : t('版本未知', 'Unknown version')}
-            {status === 'ok' && item.update_available === true && item.latest_version && (
+            {hasSemverArrow && (
               <>
                 <span className="agent-updates-arrow" aria-hidden="true">→</span>
                 <strong>v{item.latest_version}</strong>
               </>
+            )}
+            {hasCommitChange && (
+              item.current_version ? (
+                <span className="agent-updates-commit mono">
+                  <span>{localCommit}</span>
+                  <span className="agent-updates-arrow" aria-hidden="true">→</span>
+                  <strong>{remoteCommit}</strong>
+                </span>
+              ) : (
+                <>
+                  <span className="agent-updates-arrow" aria-hidden="true">→</span>
+                  <strong>{remoteCommit}</strong>
+                </>
+              )
+            )}
+            {!hasCommitChange && status !== 'broken' && isGitSource && item.current_version && localCommit && (
+              <span className="agent-updates-commit mono">{localCommit}</span>
             )}
           </span>
           <span className="agent-updates-sep" aria-hidden="true">·</span>
@@ -363,7 +668,7 @@ function InstallationRow({ item, busyLabel }: { item: AgentUpdateInstallationIte
         {note && <p className="agent-updates-note">{note}</p>}
       </div>
       <div className="agent-updates-row-actions">
-        {showChannelMenu && <ClaudeChannelMenu item={item} busy={!!busyLabel} />}
+        {showChannelMenu && <ChannelVersionMenu item={item} busy={!!busyLabel} />}
         <Button
           small
           variant={action === 'update' || action === 'reinstall' ? 'primary' : 'quiet'}
@@ -391,9 +696,11 @@ function NodeGroup({ items, busy, checking }: {
   const name = local ? t('本机', 'This computer') : items[0].node_name || nodeId;
   const lastCheckedAt = items.map((item) => item.checked_at).filter((v): v is string => !!v).sort().at(-1);
   const hasBusyItem = items.some((item) => busy.has(item.installation_key));
-  const idleKeys = items.filter((item) => {
-    const action = updateAction(item);
+  const idleKeys = items.filter((rawItem) => {
+    const item = asExtended(rawItem);
+    const action = updateAction(rawItem);
     if (busy.has(item.installation_key)) return false;
+    if (item.check_mode === 'git_source' && item.source_dirty === true) return false;
     if (action === 'update') return true;
     if (action === 'onDemand') {
       const confirmedUpToDate = item.last_update_result?.status === 'up_to_date'

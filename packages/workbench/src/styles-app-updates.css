@@ -478,6 +478,24 @@
   color: var(--brick);
 }
 
+.agent-updates-commit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+}
+
+.agent-updates-commit strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .agent-updates-arrow {
   color: var(--ink-3);
 }
@@ -514,7 +532,8 @@
 }
 
 .agent-updates-row[data-status='offline'] .agent-updates-note,
-.agent-updates-row[data-status='uncertain'] .agent-updates-note {
+.agent-updates-row[data-status='uncertain'] .agent-updates-note,
+.agent-updates-row[data-dirty='true'] .agent-updates-note {
   color: var(--saffron-ink);
 }
 
@@ -649,6 +668,7 @@
 
   .agent-updates-row-actions {
     justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   .agent-updates-version {

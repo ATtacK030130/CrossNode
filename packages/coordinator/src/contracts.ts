@@ -242,7 +242,7 @@ export const procedures = {
       installation_keys: z.array(z.string().min(1).max(200)).min(1),
       skip_busy: z.boolean().default(true),
       reinstall: z.boolean().default(false),
-      target_channel: z.enum(['stable', 'latest', 'next']).optional(),
+      target_channel: z.enum(['stable', 'latest', 'next', 'alpha', 'beta']).optional(),
       target_version: z
         .string()
         .regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[A-Za-z0-9.-]{1,60})?$/)

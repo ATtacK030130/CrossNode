@@ -9,7 +9,7 @@ import { readBoundedRegularText } from '../../agent-host/src/bounded-regular-tex
 import { minimaxCurrentScriptForRelease } from '../../agent-host/src/minimax-launcher.ts';
 import { DISCOVERY_ADAPTERS } from './agent-discovery-adapters.ts';
 import type {
-  AgentUpdateLastKnownMeta, AgentUpdateOwner, ClaudeReleaseChannel, InstallationClassification, UpdateCommandPlan,
+  AgentUpdateChannel, AgentUpdateLastKnownMeta, AgentUpdateOwner, InstallationClassification, UpdateCommandPlan,
 } from './agent-updates-types.ts';
 export type * from './agent-updates-types.ts';
 
@@ -395,6 +395,54 @@ export async function resolveReinstallMeta(
   return { ...meta, registry: publicRegistry(meta.registry), install_dir: layout.dir };
 }
 
+export function standaloneCodexToolsRoot(entry: string | null, platform: NodeJS.Platform = process.platform): string | null {
+  if (!entry) return null;
+  const normalized = entry.replaceAll('\\', '/');
+  if (!/\/Crossnode\/tools\/codex-cli-\d+\.\d+\.\d+(?:[-+][\w.-]+)?\/codex(?:\.exe)?$/i.test(normalized) || /\.partial\//i.test(normalized)) {
+    return null;
+  }
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return paths.dirname(paths.dirname(entry));
+}
+
+const STANDARD_CHANNELS: readonly AgentUpdateChannel[] = ['stable', 'latest', 'next', 'alpha', 'beta'];
+
+export function computeInstallationCapabilities(
+  provider: AgentProvider,
+  classification: Pick<InstallationClassification, 'owner' | 'capability' | 'package_name'>,
+  channelVersions?: Record<string, string> | null,
+): { supported_channels: AgentUpdateChannel[]; supports_version_pin: boolean } {
+  if (classification.capability !== 'auto_update') {
+    return { supported_channels: [], supports_version_pin: false };
+  }
+  if (provider === 'claude' && classification.owner === 'native_self_updater') {
+    return { supported_channels: ['stable', 'latest', 'next'], supports_version_pin: true };
+  }
+  if (provider === 'grok' && classification.owner === 'native_self_updater') {
+    return { supported_channels: ['stable', 'alpha'], supports_version_pin: true };
+  }
+  if (provider === 'codex' && classification.owner === 'standalone_versioned') {
+    return { supported_channels: ['latest', 'alpha'], supports_version_pin: true };
+  }
+  if (provider === 'minimax' && classification.owner === 'npm_prefix') {
+    const discovered = STANDARD_CHANNELS.filter((ch) => Boolean(channelVersions?.[ch]));
+    return {
+      supported_channels: discovered.length ? discovered : ['latest'],
+      supports_version_pin: true,
+    };
+  }
+  if (isPackageOwner(classification.owner)) {
+    if (provider === 'claude') return { supported_channels: ['stable', 'latest', 'next'], supports_version_pin: true };
+    if (provider === 'codex') return { supported_channels: ['latest', 'alpha'], supports_version_pin: true };
+    const discovered = STANDARD_CHANNELS.filter((ch) => Boolean(channelVersions?.[ch]));
+    return {
+      supported_channels: discovered.length ? discovered : ['latest'],
+      supports_version_pin: true,
+    };
+  }
+  return { supported_channels: [], supports_version_pin: false };
+}
+
 export async function classifyLocalInstallation(options: {
   provider: AgentProvider;
   executable: string | null;
@@ -419,9 +467,9 @@ export async function classifyLocalInstallation(options: {
   if (candidates.some((p) => /\/(?:\.vscode|\.vscode-insiders|\.cursor|\.windsurf|\.antigravity)\/extensions\//i.test(p))) {
     return { ...base, owner: 'vscode_extension', capability: 'managed_externally' };
   }
-  if (provider === 'codex' && /\/Crossnode\/tools\/codex-cli-\d+\.\d+\.\d+(?:[-+][\w.-]+)?\/codex\.exe$/i.test(normalized) && !/\.partial\//i.test(normalized)) {
-    return { ...base, owner: 'standalone_versioned', capability: 'check_only', check_mode: 'npm_registry',
-      package_name: '@openai/codex', install_dir: paths.dirname(real) };
+  if (provider === 'codex' && /\/Crossnode\/tools\/codex-cli-\d+\.\d+\.\d+(?:[-+][\w.-]+)?\/codex(?:\.exe)?$/i.test(normalized) && !/\.partial\//i.test(normalized)) {
+    return { ...base, owner: 'standalone_versioned', capability: 'auto_update', check_mode: 'npm_registry',
+      package_name: '@openai/codex', install_dir: paths.dirname(real), dist_tag: 'latest' };
   }
   if (!/\/node_modules\//i.test(normalized)) {
     let git = await findGitRoot(paths.dirname(real));
@@ -429,7 +477,16 @@ export async function classifyLocalInstallation(options: {
       const repo = paths.join(paths.dirname(real), 'repo');
       if (await fileExists(paths.join(repo, '.git')) && /%~dp0repo[\\/]/i.test((await readBoundedRegularText(real, 32768).catch(() => null)) ?? '')) git = repo;
     }
-    if (git) return { ...base, owner: 'source_checkout', capability: 'source_checkout', install_dir: git };
+    if (git) {
+      const managedSource = provider === 'dsh' || provider === 'zcode';
+      return {
+        ...base,
+        owner: 'source_checkout',
+        capability: managedSource ? 'auto_update' : 'source_checkout',
+        check_mode: 'git_source',
+        install_dir: git,
+      };
+    }
   }
   if (provider === 'minimax') {
     const prefix = await inspectMinimaxInstallJson(real, platform);
@@ -448,9 +505,21 @@ export async function classifyLocalInstallation(options: {
   if (!plan) return base;
   const distTag = provider === 'claude'
     ? await readClaudeUpdateChannel({ configDir: options.configDir, homeDir: options.homeDir, platform })
-    : base.dist_tag;
+    : provider === 'antigravity'
+      ? 'stable'
+      : base.dist_tag;
+  const checkMode = provider === 'grok'
+    ? 'grok_cli_json'
+    : provider === 'claude'
+      ? 'claude_native_release'
+      : provider === 'antigravity'
+        ? 'antigravity_release'
+        : provider === 'pi'
+          ? 'npm_registry'
+          : 'update_only';
   return { ...base, owner: 'native_self_updater', capability: 'auto_update',
-    check_mode: provider === 'grok' ? 'grok_cli_json' : provider === 'claude' ? 'claude_native_release' : 'update_only',
+    check_mode: checkMode,
+    package_name: provider === 'pi' ? '@earendil-works/pi-coding-agent' : base.package_name,
     dist_tag: distTag,
     install_dir: managed?.installationRoot ?? paths.dirname(entry), update_executable: updateExecutable };
 }
@@ -482,7 +551,7 @@ export function buildUpdateCommandPlan(options: {
   installDir: string | null;
   registry: string | null;
   distTag?: string | null;
-  targetChannel?: ClaudeReleaseChannel | null;
+  targetChannel?: AgentUpdateChannel | null;
   exactVersion: string | null;
   reinstall?: boolean;
   platform?: NodeJS.Platform;
@@ -501,19 +570,28 @@ export function buildUpdateCommandPlan(options: {
     if (owner === 'pnpm_global' && installDir) args.push('--global-dir', installDir);
     const displayCommand = `${executable} ${args.join(' ')}`;
     if (options.registry) args.push('--registry', options.registry);
+    const extraEnv = (owner === 'npm_global' || owner === 'npm_local_dir') && packageName === '@anthropic-ai/claude-code'
+      ? { npm_config_allow_scripts: packageName }
+      : undefined;
     return { executable, args, ...(owner === 'npm_local_dir' && installDir ? { cwd: installDir } : {}),
+      ...(extraEnv ? { extraEnv } : {}),
       displayCommand, targetVersion: exactVersion, inPlace: true };
   }
   const executable = options.updateExecutable ?? options.executable;
   if (!executable) return null;
   if (owner === 'npm_prefix' && provider === 'minimax') {
     if (!/^mcode(?:\.cmd)?$/i.test(pathApi(executable).basename(executable))) return null;
-    return { executable, args: ['update'], displayCommand: 'mcode update', targetVersion: null, inPlace: false };
+    return { executable, args: ['update'], displayCommand: 'mcode update', targetVersion: exactVersion, inPlace: false };
   }
   if (owner !== 'native_self_updater') return null;
   if (provider === 'grok') {
     const args = ['update'];
-    if (options.distTag === 'stable' || options.distTag === 'alpha') args.push(`--${options.distTag}`);
+    const ch = options.targetChannel === 'stable' || options.targetChannel === 'alpha'
+      ? options.targetChannel
+      : options.distTag === 'stable' || options.distTag === 'alpha'
+        ? options.distTag
+        : null;
+    if (ch) args.push(`--${ch}`);
     if (options.reinstall) args.push('--force-reinstall');
     if (exactVersion) args.push('--version', exactVersion);
     return { executable, args, displayCommand: `grok ${args.join(' ')}`, targetVersion: exactVersion, inPlace: true };

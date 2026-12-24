@@ -1338,6 +1338,16 @@ export class Backend {
         await this.sessions.conversationRuntimes.drainProvider(nodeId, provider);
       },
       remoteUpdater: createRemoteAgentUpdater(this.nodes),
+      updateProfileExecutable: async (profileIds, nextExecutable) => {
+        for (const profileId of profileIds) {
+          try {
+            const current = this.agentProfiles.get(profileId);
+            if (!current || current.archived_at || current.executable === nextExecutable) continue;
+            const { revision, created_at, updated_at, archived_at, ...editable } = current;
+            this.agentProfiles.update(profileId, revision, { ...editable, executable: nextExecutable });
+          } catch {}
+        }
+      },
       invalidateCachesAfterUpdate: async (profiles) => {
         for (const profile of profiles) {
           try {

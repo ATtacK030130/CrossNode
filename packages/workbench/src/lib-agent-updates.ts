@@ -1,8 +1,12 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import type { AgentUpdateInstallation, AgentUpdateJob } from '../../coordinator/src/agent-updates-types.ts';
+import type { AgentUpdateChannel, AgentUpdateInstallation, AgentUpdateJob } from '../../coordinator/src/agent-updates-types.ts';
 import { mutate, read, toApiError, type ApiError, type Data } from './lib-api.ts';
 import { t } from './lib-i18n.ts';
 import { toast } from './lib-store.ts';
+
+export type { AgentUpdateChannel };
+export type ExtendedAgentUpdateCheckMode = AgentUpdateInstallation['check_mode'];
+export type ExtendedAgentUpdateInstallation = AgentUpdateInstallation;
 
 export type AgentUpdatesInventoryData = Data<'agent_updates.inventory'>;
 export type AgentUpdateInstallationItem = AgentUpdateInstallation;
@@ -112,7 +116,7 @@ export async function startAgentUpdate(options: {
   installation_keys: string[];
   skip_busy?: boolean;
   reinstall?: boolean;
-  target_channel?: 'stable' | 'latest' | 'next';
+  target_channel?: AgentUpdateChannel;
   target_version?: string;
 }): Promise<AgentUpdateJob | null> {
   if (!options.installation_keys.length) return null;

@@ -221,8 +221,25 @@ test('classifyLocalInstallation handles MiniMax 6-level unwrapped cli.js, Codex 
       platform: 'win32',
     });
     assert.equal(dshCls.owner, 'source_checkout');
-    assert.equal(dshCls.capability, 'source_checkout');
+    assert.equal(dshCls.capability, 'auto_update');
+    assert.equal(dshCls.check_mode, 'git_source');
     assert.equal(dshCls.display_path, dshBin);
+
+    // Non-DSH/ZCode source checkout stays source_checkout (manual)
+    const claudeGitDir = path.join(tmpRoot, 'claude-src');
+    await fs.mkdir(path.join(claudeGitDir, '.git'), { recursive: true });
+    const claudeGitBin = path.join(claudeGitDir, 'cli.js');
+    await fs.writeFile(claudeGitBin, 'console.log("2.0.0");\n');
+    const claudeGitCls = await classifyLocalInstallation({
+      provider: 'claude',
+      executable: 'C:\\Program Files\\nodejs\\node.exe',
+      executableArgs: [claudeGitBin],
+      resolvedPath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+    });
+    assert.equal(claudeGitCls.owner, 'source_checkout');
+    assert.equal(claudeGitCls.capability, 'source_checkout');
+    assert.equal(claudeGitCls.check_mode, 'git_source');
 
     // 4. Claude global npm native exe inside node_modules/@anthropic-ai/claude-code/bin/claude.exe
     const fakeClaude = await makeFakeGlobalNpmClaude(tmpRoot);
@@ -238,7 +255,7 @@ test('classifyLocalInstallation handles MiniMax 6-level unwrapped cli.js, Codex 
     assert.equal(claudeCls.check_mode, 'npm_registry');
     assert.equal(claudeCls.package_name, '@anthropic-ai/claude-code');
 
-    // 5. Codex Crossnode/tools/codex-cli-0.177.1/codex.exe -> standalone_versioned + check_only (@openai/codex)
+    // 5. Codex Crossnode/tools/codex-cli-0.177.1/codex.exe -> standalone_versioned + auto_update (@openai/codex)
     const codexToolsDir = path.join(tmpRoot, 'AppData', 'Local', 'Crossnode', 'tools', 'codex-cli-0.177.1');
     await fs.mkdir(codexToolsDir, { recursive: true });
     const codexToolsExe = path.join(codexToolsDir, 'codex.exe');
@@ -251,7 +268,7 @@ test('classifyLocalInstallation handles MiniMax 6-level unwrapped cli.js, Codex 
       platform: 'win32',
     });
     assert.equal(codexToolsCls.owner, 'standalone_versioned');
-    assert.equal(codexToolsCls.capability, 'check_only');
+    assert.equal(codexToolsCls.capability, 'auto_update');
     assert.equal(codexToolsCls.check_mode, 'npm_registry');
     assert.equal(codexToolsCls.package_name, '@openai/codex');
 
@@ -826,6 +843,201 @@ test('Claude native channel detection, release fetch, command plan, channel swit
       () => updates.start({ installation_keys: [claudeItem.installation_key], target_version: 'not-a-ver' }),
       /版本号格式无效/,
     );
+
+    await updates.close();
+  } finally {
+    db.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AgentUpdates end-to-end: Antigravity release check, Grok GROK_HOME dual-channel, npm Claude allow-scripts, and DSH git_source clean vs dirty', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-all-providers-'));
+  const db = new DatabaseSync(':memory:');
+  try {
+    // 1. Antigravity binary
+    const agyBin = path.join(tmpRoot, 'AntigravityCLI', 'bin');
+    await fs.mkdir(agyBin, { recursive: true });
+    const agyExe = path.join(agyBin, process.platform === 'win32' ? 'agy.exe' : 'agy');
+    await fs.writeFile(agyExe, 'stub');
+    if (process.platform !== 'win32') await fs.chmod(agyExe, 0o755);
+
+    // 2. Grok binary with sibling config.toml (GROK_HOME)
+    const grokRoot = path.join(tmpRoot, 'GrokCLI');
+    const grokBin = path.join(grokRoot, 'bin');
+    await fs.mkdir(grokBin, { recursive: true });
+    const grokExe = path.join(grokBin, process.platform === 'win32' ? 'grok.exe' : 'grok');
+    await fs.writeFile(grokExe, 'stub');
+    if (process.platform !== 'win32') await fs.chmod(grokExe, 0o755);
+    await fs.writeFile(path.join(grokRoot, 'config.toml'), '[cli]\nchannel = "unified"\n');
+
+    // 3. Local npm Claude
+    const fakeClaude = await makeFakeGlobalNpmClaude(tmpRoot);
+
+    // 4. DSH git source checkout
+    const dshDir = path.join(tmpRoot, 'deepseek-harness');
+    await fs.mkdir(path.join(dshDir, '.git'), { recursive: true });
+    await fs.mkdir(path.join(dshDir, 'apps', 'cli', 'lib'), { recursive: true });
+    const dshBin = path.join(dshDir, 'apps', 'cli', 'lib', 'bin.js');
+    await fs.writeFile(dshBin, 'console.log("0.2.3-alpha.2");\n');
+
+    let agyVer = '1.5.32';
+    let grokVer = '2.0.15';
+    let npmClaudeVer = '2.1.347';
+    let dshVer = '0.2.3-alpha.2';
+    let dshDirty = false;
+    let dshLocalSha = '4b399c39a6000000000000000000000000000000';
+    const dshRemoteSha = 'e018ed8b99000000000000000000000000000000';
+
+    const recordedCalls: Array<{ executable: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
+    const updates = new AgentUpdates(db, fakeNodes(db), {
+      listProfiles: () => [
+        fakeProfile({ id: 'p-agy', name: 'Agy', provider: 'antigravity', executable: agyExe }),
+        fakeProfile({ id: 'p-grok', name: 'Grok', provider: 'grok', executable: grokExe }),
+        fakeProfile({ id: 'p-claude-npm', name: 'Claude npm', provider: 'claude', executable: fakeClaude.exe }),
+        fakeProfile({ id: 'p-dsh', name: 'DSH', provider: 'dsh', executable: process.execPath, executable_args: [dshBin] }),
+      ],
+      assertAppUpdateAvailable: () => {},
+      listActiveBlockers: () => [],
+      invalidateCachesAfterUpdate: async () => {},
+      scanExternalProcesses: async () => [],
+      fetchAntigravityReleaseChannels: async () => ({ channels: { stable: '1.6.4', latest: '1.6.4' }, error: null }),
+      fetchNpmDistTags: async (pkg) => {
+        if (pkg === '@anthropic-ai/claude-code') {
+          return { channels: { stable: '2.1.352', latest: '2.1.358', next: '2.1.359-next.1' } as Record<string, string>, error: null };
+        }
+        return { channels: {} as Record<string, string>, error: 'unknown' };
+      },
+      probeVersion: async (profile) => {
+        if (profile.provider === 'antigravity') return { available: true, version: agyVer, reason: null };
+        if (profile.provider === 'grok') return { available: true, version: grokVer, reason: null };
+        if (profile.provider === 'claude') return { available: true, version: npmClaudeVer, reason: null };
+        return { available: true, version: dshVer, reason: null };
+      },
+      runCommand: async (opts) => {
+        recordedCalls.push({ executable: opts.executable, args: opts.args, env: opts.env });
+        // Grok checks & update
+        if (opts.executable === grokExe) {
+          if (opts.args[0] === 'leader') return { exitCode: 0, stdout: 'No background service processes found.\n', stderr: '' };
+          if (opts.args.includes('--check')) {
+            if (opts.args.includes('--alpha')) {
+              return { exitCode: 0, stdout: JSON.stringify({ currentVersion: grokVer, latestVersion: '2.0.28', updateAvailable: grokVer !== '2.0.28' }), stderr: '' };
+            }
+            return { exitCode: 0, stdout: JSON.stringify({ currentVersion: grokVer, latestVersion: '2.0.25', updateAvailable: grokVer !== '2.0.25' }), stderr: '' };
+          }
+          if (opts.args.includes('--alpha')) grokVer = '2.0.28';
+          else grokVer = '2.0.25';
+          return { exitCode: 0, stdout: `Updated grok to ${grokVer}\n`, stderr: '' };
+        }
+        // Antigravity update
+        if (opts.executable === agyExe && opts.args[0] === 'update') {
+          agyVer = '1.6.4';
+          return { exitCode: 0, stdout: 'Updated to 1.6.4\n', stderr: '' };
+        }
+        // npm Claude install
+        if (/npm(?:\.cmd)?$/i.test(path.basename(opts.executable)) && opts.args.includes('install')) {
+          const spec = opts.args.find((a) => a.startsWith('@anthropic-ai/claude-code@'));
+          const ver = spec?.split('@').at(-1);
+          if (ver) npmClaudeVer = ver;
+          return { exitCode: 0, stdout: `installed ${npmClaudeVer}\n`, stderr: '' };
+        }
+        // Git & pnpm for DSH
+        if (/git(?:\.exe)?$/i.test(path.basename(opts.executable))) {
+          if (opts.args[0] === 'rev-parse' && opts.args[1] === 'HEAD') return { exitCode: 0, stdout: `${dshLocalSha}\n`, stderr: '' };
+          if (opts.args[0] === 'rev-parse' && opts.args.includes('@{u}')) return { exitCode: 0, stdout: 'origin/master\n', stderr: '' };
+          if (opts.args[0] === 'rev-parse' && opts.args[1] === '--abbrev-ref') return { exitCode: 0, stdout: 'master\n', stderr: '' };
+          if (opts.args[0] === 'status') return { exitCode: 0, stdout: dshDirty ? ' M README.md\n' : '', stderr: '' };
+          if (opts.args[0] === 'ls-remote') return { exitCode: 0, stdout: `${dshRemoteSha}\trefs/heads/master\n`, stderr: '' };
+          if (opts.args[0] === 'pull') {
+            dshLocalSha = dshRemoteSha;
+            return { exitCode: 0, stdout: 'Fast-forward\n', stderr: '' };
+          }
+        }
+        if (/pnpm(?:\.cmd)?$/i.test(path.basename(opts.executable))) {
+          if (opts.args.includes('build:artifacts')) dshVer = '0.4.0-alpha.1';
+          return { exitCode: 0, stdout: 'built\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    await updates.check({ force: true });
+    const inv = await updates.inventory();
+    const byProvider = new Map(inv.installations.map((i) => [i.provider, i]));
+
+    // Verify Antigravity release check
+    const agyItem = byProvider.get('antigravity')!;
+    assert.equal(agyItem.check_mode, 'antigravity_release');
+    assert.equal(agyItem.latest_version, '1.6.4');
+    assert.equal(agyItem.update_available, true);
+
+    // Verify Grok dual-channel & GROK_HOME
+    const grokItem = byProvider.get('grok')!;
+    assert.deepEqual(grokItem.channel_versions, { stable: '2.0.25', alpha: '2.0.28' });
+    assert.deepEqual(grokItem.supported_channels, ['stable', 'alpha']);
+    assert.equal(grokItem.supports_version_pin, true);
+    assert.equal(grokItem.update_available, true);
+    assert.ok(recordedCalls.some((c) => c.executable === grokExe && c.env?.GROK_HOME === grokRoot));
+
+    // Switch Grok to alpha channel
+    const grokAlphaJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [grokItem.installation_key], skip_busy: false, target_channel: 'alpha' })).id,
+    );
+    assert.equal(grokAlphaJob.state, 'completed');
+    assert.equal(grokAlphaJob.items[0]?.status, 'updated');
+    assert.equal(grokAlphaJob.items[0]?.to_version, '2.0.28');
+    assert.ok(recordedCalls.some((c) => c.executable === grokExe && c.args.includes('--alpha') && !c.args.includes('--check') && c.env?.GROK_HOME === grokRoot));
+
+    // Update Antigravity -> 1.6.4
+    const agyJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [agyItem.installation_key], skip_busy: false })).id,
+    );
+    assert.equal(agyJob.state, 'completed');
+    assert.equal(agyJob.items[0]?.to_version, '1.6.4');
+
+    // Local npm Claude channel switch + npm_config_allow_scripts
+    const npmClaudeItem = byProvider.get('claude')!;
+    assert.deepEqual(npmClaudeItem.supported_channels, ['stable', 'latest', 'next']);
+    assert.equal(npmClaudeItem.supports_version_pin, true);
+    const npmClaudeJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [npmClaudeItem.installation_key], skip_busy: false, target_channel: 'next' })).id,
+    );
+    assert.equal(npmClaudeJob.state, 'completed');
+    assert.equal(npmClaudeJob.items[0]?.to_version, '2.1.359-next.1');
+    assert.ok(
+      recordedCalls.some(
+        (c) => c.args.includes('@anthropic-ai/claude-code@2.1.359-next.1') && c.env?.npm_config_allow_scripts === '@anthropic-ai/claude-code',
+      ),
+    );
+
+    // DSH git_source: dirty working tree is cleanly blocked (bidirectional over-defense test)
+    const dshItem = byProvider.get('dsh')!;
+    assert.equal(dshItem.check_mode, 'git_source');
+    assert.equal(dshItem.update_available, true);
+    assert.equal(dshItem.source_branch, 'origin/master');
+    assert.equal(dshItem.source_commit, '4b399c3');
+    assert.equal(dshItem.source_remote_commit, 'e018ed8');
+
+    dshDirty = true;
+    const dirtyJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [dshItem.installation_key], skip_busy: false })).id,
+    );
+    assert.equal(dirtyJob.items[0]?.status, 'blocked');
+    assert.equal(dirtyJob.items[0]?.blockers[0]?.code, 'SOURCE_DIRTY');
+
+    // Clean working tree succeeds with git pull --ff-only + pnpm build:artifacts
+    dshDirty = false;
+    const cleanJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [dshItem.installation_key], skip_busy: false })).id,
+    );
+    assert.equal(cleanJob.state, 'completed');
+    assert.equal(cleanJob.items[0]?.status, 'updated');
+    assert.equal(cleanJob.items[0]?.to_version, '0.4.0-alpha.1');
 
     await updates.close();
   } finally {
