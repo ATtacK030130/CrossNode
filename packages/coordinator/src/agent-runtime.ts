@@ -189,15 +189,20 @@ export function claudeLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | 
   return liveInferenceRuntimeHash(snapshot);
 }
 
-/** True when a resumed Claude process launched for one snapshot can serve the other:
- * identical, or different only in choices it can switch before the next input. */
-export function claudeLiveCompatible(left: AgentRuntimeSnapshot, right: AgentRuntimeSnapshot): boolean {
-  if (left.runtime_hash === right.runtime_hash) return true;
-  const live = claudeLiveRuntimeHash(left);
-  return live !== undefined && live === claudeLiveRuntimeHash(right);
+/** The live key of the providers whose old chats are resumed before a message arrives. */
+export function historyLiveRuntimeHash(snapshot: AgentRuntimeSnapshot): string | undefined {
+  return claudeLiveRuntimeHash(snapshot) ?? antigravityLiveRuntimeHash(snapshot);
 }
 
-/** Conversation options without the model and effort, which a resumed Claude process can switch. */
+/** True when a resumed process launched for one snapshot can serve the other:
+ * identical, or different only in choices it can switch before the next input. */
+export function historyLiveCompatible(left: AgentRuntimeSnapshot, right: AgentRuntimeSnapshot): boolean {
+  if (left.runtime_hash === right.runtime_hash) return true;
+  const live = historyLiveRuntimeHash(left);
+  return live !== undefined && live === historyLiveRuntimeHash(right);
+}
+
+/** Conversation options without the model and effort, which a resumed process can switch. */
 export function withoutLiveInference(options: object): object {
   const { model: _model, reasoning_effort: _effort, ...fixed } = options as Record<string, unknown>;
   return fixed;

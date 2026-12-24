@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { nativeControlsSchema } from './native-controls.ts';
 import { runtimeSettingsSchema } from './runtime-settings.ts';
+import { seededSubagentSchema } from '../../contracts/src/native-subagents.ts';
 import { runtimeConfigurationSnapshot } from './runtime-config-stamp.ts';
 
 export const PREWARM_PROVIDERS = ['claude', 'codex', 'antigravity', 'grok', 'minimax', 'zcode', 'pi'] as const;
@@ -24,6 +25,8 @@ export const runtimePrewarmInputSchema = z.object({
   executable_args: z.array(z.string()).max(10).default([]),
   mcp_config: absolutePath.optional(),
   history_native_id: z.string().min(1).max(200).optional(),
+  /** Antigravity history only: the children a cold resume would also be told about. */
+  known_subagents: z.array(seededSubagentSchema).max(256).optional(),
   codex_thread: z.discriminatedUnion('kind',[
     z.object({kind:z.literal('fresh')}).strict(),
     z.object({kind:z.literal('resume'),thread_id:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/)}).strict(),
@@ -35,6 +38,8 @@ export const runtimePrewarmInputSchema = z.object({
 }).strict().superRefine((data, ctx) => {
   if (data.codex_thread && (data.provider!=='codex' || data.runtime?.swarm))
     ctx.addIssue({code:'custom',path:['codex_thread'],message:'A native standby belongs to one Codex conversation.'});
+  if (data.known_subagents && (data.provider !== 'antigravity' || !data.history_native_id))
+    ctx.addIssue({code:'custom',path:['known_subagents'],message:'Known subagents belong to one Antigravity history.'});
   if (data.provider === 'claude') {
     if (!data.mcp_config) {
       ctx.addIssue({ code: 'custom', path: ['mcp_config'], message: 'Claude prewarm requires mcp_config.' });
@@ -43,7 +48,7 @@ export const runtimePrewarmInputSchema = z.object({
       : !data.native_controls || data.native_controls.provider !== 'claude' || data.native_controls.permission_mode === 'crossnode_read_only') {
       ctx.addIssue({ code: 'custom', path: ['native_controls'], message: 'Claude prewarm requires Claude native_controls outside crossnode_read_only.' });
     }
-  } else if (data.history_native_id || (data.native_controls && data.native_controls.provider !== data.provider)) {
+  } else if ((data.history_native_id && data.provider !== 'antigravity') || (data.native_controls && data.native_controls.provider !== data.provider)) {
     ctx.addIssue({ code: 'custom', path: ['native_controls'], message: `Prewarm native_controls provider must match ${data.provider}.` });
   }
 });
@@ -52,8 +57,8 @@ export const runtimePrewarmSchema = z.object({
   input: runtimePrewarmInputSchema,
   mcp: z.object({ command: z.string().min(1), args: z.array(z.string()).max(20) }).strict().optional(),
 }).strict().superRefine((data, ctx) => {
-  if (data.input.provider === 'claude' && !data.mcp) {
-    ctx.addIssue({ code: 'custom', path: ['mcp'], message: 'Claude prewarm requires mcp executable metadata.' });
+  if ((data.input.provider === 'claude' || data.input.history_native_id) && !data.mcp) {
+    ctx.addIssue({ code: 'custom', path: ['mcp'], message: 'This prewarm requires mcp executable metadata.' });
   }
 });
 export type RuntimePrewarmInput = z.infer<typeof runtimePrewarmInputSchema>;
@@ -71,27 +76,28 @@ export function canFallbackClaudePrewarm(error: unknown, submitted: boolean): bo
     ['cwd_not_found','env_key_not_claimable','project_settings_not_claimable','permission_mode_not_claimable'].includes(String(proof.reason));
 }
 
+/** The bridge launch a parked CLI is bound to, without the per-gate endpoint variables. */
+async function mcpLaunch(input: RuntimePrewarmInput, template?: {command:string;args:string[]}) {
+  const raw = template ? undefined : input.mcp_config && await fs.readFile(input.mcp_config, 'utf8');
+  const entry = template ?? (raw ? JSON.parse(raw)?.mcpServers?.crossnode : undefined);
+  if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args) ||
+      !entry.args.every((arg: unknown) => typeof arg === 'string'))
+    throw new Error('Prewarm needs a Crossnode MCP executable template.');
+  const environment = Object.entries(entry.env ?? {}).filter(([key]) =>
+    key !== 'CROSSNODE_BRIDGE_CONFIG' && key !== 'CROSSNODE_GATE_WAIT' &&
+    key !== 'CROSSNODE_TOOL_CATALOG_SIGNAL').sort(([a], [b]) => a.localeCompare(b));
+  return { command: entry.command, args: entry.args, environment };
+}
+
 /** Bind the parked CLI to the future turn's configuration, never to a grant.
  * The gate replaces only its own endpoint variables when it activates. */
 export async function runtimePrewarmIdentity(input: RuntimePrewarmInput, template?: {command:string;args:string[]}) {
   if (input.provider === 'claude') {
-    if (!input.mcp_config) throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
-    const [snapshot, raw] = await Promise.all([
-      runtimeConfigurationSnapshot(input),
-      template ? JSON.stringify({mcpServers:{crossnode:template}}) : fs.readFile(input.mcp_config, 'utf8'),
-    ]);
+    const [snapshot, mcp] = await Promise.all([runtimeConfigurationSnapshot(input), mcpLaunch(input, template)]);
     const scope = snapshot.claudeScope?.stamp;
     if (!scope) throw new Error('Claude prewarm configuration scope is unavailable.');
-    const entry = JSON.parse(raw)?.mcpServers?.crossnode;
-    if (!entry || typeof entry.command !== 'string' || !Array.isArray(entry.args) ||
-        !entry.args.every((arg: unknown) => typeof arg === 'string'))
-      throw new Error('Claude prewarm needs a Crossnode MCP executable template.');
-    const environment = Object.entries(entry.env ?? {}).filter(([key]) =>
-      key !== 'CROSSNODE_BRIDGE_CONFIG' && key !== 'CROSSNODE_GATE_WAIT' &&
-      key !== 'CROSSNODE_TOOL_CATALOG_SIGNAL').sort(([a], [b]) => a.localeCompare(b));
     const identity = (stamp: string) => createHash('sha256').update(JSON.stringify({
-      stamp, scope, controls: input.native_controls, history:input.history_native_id,
-      mcp: { command: entry.command, args: entry.args, environment },
+      stamp, scope, controls: input.native_controls, history:input.history_native_id, mcp,
     })).digest('hex');
     // A resumed CLI has a session, so the turn can still switch its model or effort before
     // any input. The caller compares the full stamp and applies or replaces accordingly.
@@ -106,6 +112,7 @@ export async function runtimePrewarmIdentity(input: RuntimePrewarmInput, templat
     provider: input.provider,
     invariant: input.codex_thread ? snapshot.stamp : snapshot.inferenceInvariantStamp,
     ...(input.codex_thread ? {target:input.codex_thread,controlsExact:input.native_controls} : {}),
+    ...(input.history_native_id ? {history:input.history_native_id,mcp:await mcpLaunch(input,template)} : {}),
     controls: input.native_controls
       ? { provider: input.native_controls.provider, permission_mode: input.native_controls.permission_mode }
       : null,

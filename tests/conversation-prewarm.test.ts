@@ -35,7 +35,7 @@ async function fixture(t: TestContext) {
     const receive=internals.receiver(entry);
     if (!omitReady) receive('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.ready',protocol_version:3,
       control_lease:entry.lease,claude_prewarm:true,claude_initial_context:true,
-      ...(liveSettings ? {claude_live_settings:true} : {})})+'\n'));
+      ...(liveSettings ? {claude_live_settings:true,antigravity_live_settings:true} : {})})+'\n'));
     return {endpoint:'http://127.0.0.1:1234',mcpCommand:'/usr/bin/node',mcpScript:'/owned/mcp.mjs',
       write:async()=>{},remove:async()=>{},close:async()=>{closes.push(entry.directory);return stoppedContext?.(entry);},
       prepareTurn:async(files:any[],command:any,prepared:()=>void,publish:()=>void)=>{
@@ -185,6 +185,71 @@ test('a local Claude history spare keeps its saved directory, runs in the projec
   assert.equal(f.commands[0].input.native_cwd,host.files.root);
   assert.equal(f.commands[0].input.resume,'original');
 });
+for(const node of ['local','server'])
+test(`an Antigravity history spare on ${node} resumes in its own directory and serves only that history`,async t=>{
+  const f=await fixture(t);f.liveSettings();
+  const state=f.host.config.state_dir, host:any={...f.host,files:{root:path.join(state,'project')}};
+  const executable=node==='local'?process.execPath:'/usr/bin/agy';
+  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'p',name:'isolated',provider:'antigravity',
+    node_id:node,executable,model:'first',...changes}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,{config:()=>f.node,live:f.live} as any);
+  const saved=node==='local'?path.join(state,'agent-runs','prewarm-first'):'/owned/old-runtime';
+  const history={source:'last',native:'original',directory:saved};
+  const knownSubagents=[{native_id:'child',attempt_seq:2}];
+  await f.pool.prepareFreshConversation({conversationId:'chat',host,profile:snapshot(),mode:'resume',history,knownSubagents,valid:()=>true});
+  const started=f.starts[0];
+  assert.notEqual(started.directory,saved);
+  assert.equal(started.prewarm.input.history_native_id,'original');
+  assert.deepEqual(started.prewarm.input.known_subagents,knownSubagents);
+  assert.equal(f.pool.sparesInferenceChange('chat'),true);
+  const changed=snapshot({model:'second'});
+  const reserve=(target:any,profile:any=changed)=>f.pool.freshConversationDirectory('chat',profile,undefined,'resume',target,'next');
+  for(const mismatch of [{source:'other'},{native:'other'},{directory:saved+'-other'}])assert.equal(reserve({...history,...mismatch}),undefined);
+  assert.equal(reserve(history,snapshot({executable:executable+'-other'})),undefined);
+  assert.equal(reserve(history),started.directory);
+  await f.send('next',started.directory,{host,resume:'original',profile:changed,
+    args:{id:'next',provider:'antigravity',node_id:node,grant_id:'next',model:'second'}});
+  assert.equal(f.starts.length,1);
+  assert.equal(f.commands[0].input.resume,'original');
+  assert.equal(f.commands[0].input.model,'second');
+});
+test('an old Antigravity chat prepares its history, or its process alone when the history is unusable',async()=>{
+  const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'antigravity',node_id:'local',executable:process.execPath}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null};
+  const current:any={id:'chat',project_id:'project',agent_profile_id:'profile',turn_count:2,last_session_id:'previous',settings:{},runtime_options:{model:'first'}};
+  const calls:any[]=[],events:any[]=[],history={source:'previous',native:'original',directory:'saved'};
+  const controls={role:'coordinator',depth:0,unattended:false,worktree_jailed_writes:false};
+  let target=():any=>history, swarm:any=null;
+  const fake:any={closing:false,pendingPrewarmOpens:new Map(),recordClaudePrewarm:(e:any)=>events.push(e),
+    agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>({closed:false}),
+    nodes:{live:new Map(),config:()=>null},swarmService:{mainChatLaunch:()=>swarm},
+    sessions:{historyTarget:()=>target(),knownSubagents:(_p:string,native:string)=>[{native_id:'child-of-'+native}],
+      conversationRuntimes:{hasAliveResident:()=>false,prepareFreshConversation:async(input:any)=>{calls.push(input);}}}};
+  const prepare=(trigger='selected')=>(Backend.prototype as any).prepareFreshClaudeConversation.call(fake,{...current},trigger);
+  await prepare();
+  assert.deepEqual(calls[0].history,history);
+  assert.deepEqual(calls[0].knownSubagents,[{native_id:'child-of-original'}]);
+  current.runtime_options={model:'second'};
+  assert.equal(calls[0].valid(),true);
+  target=()=>({miss:'history_after_compact'});
+  await prepare();
+  assert.equal(calls[1].history,undefined);
+  assert.equal(calls[1].knownSubagents,undefined);
+  assert.equal(events.at(-1).history_miss,'history_after_compact');
+  // Without a resumed session nothing can switch the model later.
+  current.runtime_options={model:'third'};
+  assert.equal(calls[1].valid(),false);
+  target=()=>{throw new Error('unverified');};
+  await prepare();
+  assert.equal(calls[2].history,undefined);
+  // An open Swarm launches its main chat with its own controls, with or without a history.
+  swarm={swarm_controls:controls,runtime_options:{model:'first'}};
+  await prepare();
+  assert.deepEqual(calls[3].profile.runtime.swarm,controls);
+  assert.equal(calls[3].valid(),true);
+  swarm=null;
+  assert.equal(calls[3].valid(),false);
+});
 test('selecting an old local Claude chat prepares its history; an update does not start another',async()=>{
   const profile={...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',node_id:'local',executable:process.execPath}),
     revision:1,created_at:'now',updated_at:'now',archived_at:null};
@@ -195,7 +260,7 @@ test('selecting an old local Claude chat prepares its history; an update does no
   const fake:any={closing:false,pendingPrewarmOpens:new Map(),recordClaudePrewarm:(e:any)=>reasons.push(e.reason),
     agentProfiles:{get:()=>profile},conversations:{get:()=>current},open:async()=>({closed:false}),
     nodes:{live:new Map(),config:()=>assert.fail('no remote node is involved')},swarmService:{mainChatLaunch:()=>null},
-    sessions:{claudeHistoryTarget:()=>target,prepareHistoryDirectory:()=>assert.fail('no remote owner is involved'),
+    sessions:{historyTarget:()=>target,prepareHistoryDirectory:()=>assert.fail('no remote owner is involved'),
       conversationRuntimes:{hasAliveResident:()=>false,prepareFreshConversation:async(input:any)=>{calls.push(input);}}}};
   const prepare=(Backend.prototype as any).prepareFreshClaudeConversation.bind(fake);
   await prepare(current,'updated');
@@ -751,7 +816,9 @@ test('backend prepares local codex/grok/antigravity/minimax for fresh and idle-r
       conversations: { get: () => current },
       open: async () => ({ closed: false, files: { root: process.cwd() } }),
       nodes: { live: new Map(), config: () => null },
+      swarmService: { mainChatLaunch: () => null },
       sessions: {
+        historyTarget: () => ({ miss: 'history_not_confirmed' }),
         conversationRuntimes: {
           hasAliveResident: () => residentAlive,
           noteResidentSelection: (id: string) => assert.equal(id,current.id),

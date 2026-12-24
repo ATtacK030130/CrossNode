@@ -1026,7 +1026,7 @@ export async function dispatchManagementProcedure(
         (updated.agent_profile?.provider!=='codex' || updated.settings.work_mode===previous.settings.work_mode)
       )
         return updated;
-      // A resumed Claude spare switches model and effort when the message arrives.
+      // A resumed spare switches model and effort when the message arrives.
       if (
         canonical(withoutLiveInference(updated.runtime_options)) ===
           canonical(withoutLiveInference(previous.runtime_options)) &&

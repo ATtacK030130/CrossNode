@@ -125,7 +125,7 @@ test('late history check cannot release a replacement or a pending owner',async 
 test('Claude restart prewarm accepts only an explicitly retired, successful, unchanged branch head',t=>{
   const f=catalogue(t);
   const profile={provider:'claude',node_id:'remote',profile_id:'profile',runtime_hash:'saved'};
-  const target=(changes={})=>f.sessions.claudeHistoryTarget('chat','project',{...profile,...changes} as any,'previous');
+  const target=(changes={})=>f.sessions.historyTarget('chat','project',{...profile,...changes} as any,'previous');
   assert.deepEqual(target(),{miss:'history_not_confirmed'});
   f.sessions.markDurableRuntimeRetired(f.record);
   assert.deepEqual(target(),{source:'previous',native:'native-original',directory:'/owned/runtime'});
@@ -141,33 +141,35 @@ test('Claude restart prewarm accepts a new model or effort, and nothing else tha
     node_id:'remote',executable:'/usr/bin/claude',model:'first',reasoning_effort:'high',...changes}),
     revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,f.nodes);
   f.add('recorded',{state:'retired',created_at:'2026-11-08T13:00:00.000Z',profile:snapshot()});
-  const target=(changes={})=>f.sessions.claudeHistoryTarget('chat','project',snapshot(changes),'recorded');
+  const target=(changes={})=>f.sessions.historyTarget('chat','project',snapshot(changes),'recorded');
   for(const changes of [{},{reasoning_effort:'medium'},{model:'second'},{model:undefined,reasoning_effort:undefined}])
     assert.deepEqual(target(changes),{source:'recorded',native:'native-original',directory:'/owned/runtime'});
   for(const changes of [{web_search:'live'},{executable:'/opt/claude'}])
     assert.deepEqual(target(changes),{miss:'history_config_changed'});
 });
 
-test('a local Claude chat resumes from its own finished head, in the same checkout only',t=>{
+for(const provider of ['claude','antigravity'] as const)test(`a local ${provider} chat resumes from its own finished head, in the same checkout only`,t=>{
   const f=catalogue(t);
   for(const table of ['conversations','conversation_turns'])
     f.db.exec(`ALTER TABLE ${table} ADD COLUMN checkout_id TEXT; ALTER TABLE ${table} ADD COLUMN checkout_generation INTEGER;`);
-  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',
+  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'profile',name:'isolated',provider,
     node_id:'local',executable:process.execPath,model:'first',reasoning_effort:'high',...changes}),
     revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,f.nodes);
   const add=(id:string,status='succeeded',request:object={})=>{
     f.db.prepare(`INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,
-      native_session_id,created_at,updated_at,runtime_directory,agent_profile_json) VALUES(?,'project','local',?,'claude',?,?,?,?,'native-local','now','now','/state/agent-runs/first',?)`)
+      native_session_id,created_at,updated_at,runtime_directory,agent_profile_json) VALUES(?,'project','local',?,'${provider}',?,?,?,?,'native-local','now','now','/state/agent-runs/first',?)`)
       .run(id,'grant-'+id,'key-'+id,'hash-'+id,JSON.stringify(request),status,JSON.stringify(snapshot()));
     f.db.prepare("INSERT INTO conversation_turns(id,conversation_id,kind,grant_id,context_reset,status,context_json) VALUES(?,'chat','message',?,0,?,'{}')")
       .run(id,'grant-'+id,status);
   };
-  const target=(id:string,changes={},chat='chat',project='project')=>f.sessions.claudeHistoryTarget(chat,project,snapshot(changes),id);
+  const target=(id:string,changes={},chat='chat',project='project')=>f.sessions.historyTarget(chat,project,snapshot(changes),id);
   add('done');
   const found={source:'done',native:'native-local',directory:'/state/agent-runs/first'};
   assert.deepEqual(target('done'),found);
   assert.deepEqual(target('done',{model:'second',reasoning_effort:'low'}),found);
-  assert.deepEqual(target('done',{web_search:'live'}),{miss:'history_config_changed'});
+  // Antigravity switches web search on the running process; for Claude it is a launch flag.
+  assert.deepEqual(target('done',{web_search:'live'}),provider==='claude'?{miss:'history_config_changed'}:found);
+  assert.deepEqual(target('done',{executable:path.join(path.dirname(process.execPath),'another')}),{miss:'history_config_changed'});
   assert.deepEqual(target('done',{},'other-chat'),{miss:'history_not_confirmed'});
   assert.deepEqual(target('done',{},'chat','other-project'),{miss:'history_not_confirmed'});
   // A cloud turn never stands in for a local one.
@@ -185,7 +187,7 @@ test('a local Claude chat resumes from its own finished head, in the same checko
 
 test('Claude restart prewarm resumes a Swarm main chat only under the same Swarm controls, and names each miss',t=>{
   const f=catalogue(t);
-  const target=(session:string,runtime_hash:string)=>f.sessions.claudeHistoryTarget('chat','project',
+  const target=(session:string,runtime_hash:string)=>f.sessions.historyTarget('chat','project',
     {provider:'claude',node_id:'remote',profile_id:'profile',runtime_hash} as any,session);
   const swarm={role:'coordinator',depth:0,unattended:false,worktree_jailed_writes:false};
   f.add('swarm-turn',{state:'retired',created_at:'2026-11-08T13:00:00.000Z',

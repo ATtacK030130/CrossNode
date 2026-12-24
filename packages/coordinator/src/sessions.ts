@@ -52,7 +52,7 @@ import { agentEnvironment } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
 import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
-import { claudeLiveCompatible, previewAgentProfile, sameRuntimeAfterCodexUpdate, withSwarmControls } from './agent-runtime.ts';
+import { historyLiveCompatible, previewAgentProfile, sameRuntimeAfterCodexUpdate, withSwarmControls } from './agent-runtime.ts';
 import { providerSupportsPlatform } from './provider-capabilities.ts';
 import { buildResumeCompatibility, compareRuntimeCompatibility, explicitDshProviderChange } from './runtime-compatibility.ts';
 import type { RuntimeCompatibilityResult } from './runtime-compatibility.ts';
@@ -903,15 +903,15 @@ export class Sessions {
     return {source,native:row.native_session_id,directory:row.runtime_directory};
   }
 
-  /** Only an exact, finished head may be reused for speculative Claude startup.
+  /** Only an exact, finished head may be resumed before a message arrives (Claude, Antigravity).
    * On a remote node its durable owner must be retired, and the native cwd is also the
-   * runtime directory. Locally the native cwd is the project, so the checkout must match.
+   * Claude runtime directory. Locally the native cwd is the project, so the checkout must match.
    * A Swarm main chat qualifies only when the caller bound the same Swarm controls,
    * which the runtime hash covers. A different model or effort still qualifies: the spare
    * launches with the current choice. `miss` is a diagnostic code, never shown to the model. */
-  claudeHistoryTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string):
+  historyTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string):
     {source:string;native:string;directory:string;miss?:undefined} | {miss:string} {
-    if (profile.provider!=='claude') return {miss:'history_not_confirmed'};
+    if (profile.provider!=='claude' && profile.provider!=='antigravity') return {miss:'history_not_confirmed'};
     if (profile.node_id==='local') {
       const row=this.db.prepare(`SELECT s.*,(COALESCE(c.checkout_id,'primary')=COALESCE(t.checkout_id,'primary')
           AND COALESCE(c.checkout_generation,1)=COALESCE(t.checkout_generation,1)) AS same_checkout
@@ -920,7 +920,7 @@ export class Sessions {
         .get(sessionId,conversationId,projectId);
       if (!row || typeof row.runtime_directory!=='string' || !row.runtime_directory) return {miss:'history_not_confirmed'};
       if (!row.same_checkout) return {miss:'history_checkout_changed'};
-      return this.claudeHistoryHead(row,profile,sessionId,row.runtime_directory);
+      return this.historyHead(row,profile,sessionId,row.runtime_directory);
     }
     const saved=this.db.prepare("SELECT record_json,binding_json FROM session_durable_turns WHERE session_id=? AND state='retired'").get(sessionId);
     if (!saved) {
@@ -934,20 +934,20 @@ export class Sessions {
         record.project_id!==projectId || record.node_id!==profile.node_id) return {miss:'history_not_confirmed'};
     const {row,binding}=this.durableBinding(record);
     this.assertDurableBinding(record,saved.binding_json,binding);
-    const target=this.claudeHistoryHead(row,profile,sessionId,record.runtime_directory);
+    const target=this.historyHead(row,profile,sessionId,record.runtime_directory);
     if (target.miss===undefined && this.retainedDurableRuntime(conversationId,profile.node_id,record.runtime_directory))
       return {miss:'history_runtime_busy'};
     return target;
   }
 
-  private claudeHistoryHead(row:Record<string,unknown>,profile:AgentRuntimeSnapshot,source:string,directory:string):
+  private historyHead(row:Record<string,unknown>,profile:AgentRuntimeSnapshot,source:string,directory:string):
     {source:string;native:string;directory:string;miss?:undefined} | {miss:string} {
     const previous=JSON.parse(String(row.agent_profile_json ?? 'null'));
     const request=JSON.parse(String(row.request_json));
     if (request.control==='compact') return {miss:'history_after_compact'};
     if (row.status!=='succeeded') return {miss:'history_turn_not_succeeded'};
-    if (row.provider!=='claude' || previous?.profile_id!==profile.profile_id ||
-        !previous?.runtime_hash || !claudeLiveCompatible(previous,profile)) return {miss:'history_config_changed'};
+    if (row.provider!==profile.provider || previous?.profile_id!==profile.profile_id ||
+        !previous?.runtime_hash || !historyLiveCompatible(previous,profile)) return {miss:'history_config_changed'};
     if (request.control || request.fork_from || request.materialized_fork || request.native_goal)
       return {miss:'history_special_turn'};
     if (typeof row.native_session_id!=='string' || !row.native_session_id || row.native_session_id.length>200)

@@ -24,7 +24,14 @@ const cases=[
   {provider:'claude',variant:'local',boots:1,reason:'prewarmed_history_session'},
   {provider:'claude',variant:'local-changed',boots:1,reason:'prewarmed_history_session',turn:{model:'other',effort:'high'},next:'reconfigure'},
   {provider:'zcode',variant:'idle',boots:1,reason:'prewarmed_resume_session'},
-] as {provider:'claude'|'zcode';variant:string;boots:number;reason?:string;next?:string;
+  {provider:'antigravity',variant:'idle',boots:1,reason:'prewarmed_history_session'},
+  {provider:'antigravity',variant:'early',boots:1,reason:'prewarmed_history_session'},
+  {provider:'antigravity',variant:'died',boots:2,reason:'prewarmed_history_bridge'},
+  {provider:'antigravity',variant:'changed',boots:1,reason:'prewarmed_history_session',turn:{model:'other',effort:'high'},next:'reconfigure'},
+  // Web search is a policy file for Antigravity, not a launch flag.
+  {provider:'antigravity',variant:'web',boots:1,reason:'prewarmed_history_session',turn:{web_search:'live'},next:'reconfigure'},
+  {provider:'antigravity',variant:'local',boots:1,reason:'prewarmed_history_session'},
+] as {provider:'claude'|'zcode'|'antigravity';variant:string;boots:number;reason?:string;next?:string;
   turn?:{model?:string;effort?:string;web_search?:string}}[];
 for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} parked worker (${variant}) waits for ownership, then resumes the exact previous ID once`,
   {timeout:25000},async t=>{
@@ -34,19 +41,23 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
   await fs.mkdir(dir,{mode:0o700});await fs.mkdir(config,{mode:0o700});
   const command=path.join(dir,'runtime-command-'+lease+'.json'),journal=path.join(dir,durableJournalFilename(durableLeaseDigest(lease)));
   const early=variant.startsWith('early'),local=variant.startsWith('local');
-  const cwd=local?path.join(root,'project'):dir;
-  await fs.mkdir(cwd,{recursive:true});
-  const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:cwd,
+  const project=local?path.join(root,'project'):dir;
+  await fs.mkdir(project,{recursive:true});
+  // Antigravity never runs in the project; its tools reach it through the bridge.
+  const cwd=provider==='antigravity'?dir:project,resumes=provider!=='zcode';
+  const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:project,
     ...(variant==='reset'?{model:'first'}:{}),
-    native_controls:{provider,permission_mode:'default'},
-    runtime:{environment_keys:[],web_search:'disabled',native_config:provider==='claude'?{kind:'claude',config_dir:config}:{kind:'zcode',data_dir:config}}};
+    ...(provider==='antigravity'?{}:{native_controls:{provider,permission_mode:'default'}}),
+    runtime:{environment_keys:[],web_search:'disabled',native_config:provider==='claude'?{kind:'claude',config_dir:config}
+      :provider==='antigravity'?{kind:'antigravity',gemini_dir:config}:{kind:'zcode',data_dir:config}}};
   const mcp={command:process.execPath,args:['unused.mjs']};
   const template=path.join(dir,'runtime-prewarm-mcp.json');
   await fs.writeFile(template,'prior-bundle');
   await fs.writeFile(boot,JSON.stringify({protocol_version:3,...(local?{}:{durable:true}),parent_stdin:false,safe_prewarm_expiry:true,
     runtime_directory:dir,command_file:command,control_lease:lease,
-    prewarm:{expires_at:Date.now()+20000,...(provider==='claude'?{mcp}:{}),input:{...input,
-      ...(provider==='claude'?{history_native_id:'original',mcp_config:template}:{})}}}),{mode:0o600});
+    prewarm:{expires_at:Date.now()+20000,...(resumes?{mcp}:{}),input:{...input,
+      ...(resumes?{history_native_id:'original'}:{}),...(provider==='claude'?{mcp_config:template}:{}),
+      ...(provider==='antigravity'?{known_subagents:[{native_id:'child',status:'completed',attempt_seq:2}]}:{})}}}),{mode:0o600});
   await fs.writeFile(cli,`
     import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';import {createInterface} from 'node:readline';
     const log=value=>appendFileSync(${JSON.stringify(log)},value+'\\n');
@@ -58,8 +69,27 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
     log('boot');
     if (process.cwd()!==${JSON.stringify(cwd)})process.exit(9);
     if (${JSON.stringify(provider)}==='claude' && process.argv[process.argv.indexOf('--resume')+1]!==sessionId)process.exit(10);
+    const option=(id,values)=>({id,category:id,type:'select',currentValue:values[0],options:values.map(value=>({value,name:value}))});
+    const configOptions=[option('model',['first','other']),option('thought_level',['low','high'])];
     createInterface({input:process.stdin}).on('line',raw=>{
       const m=JSON.parse(raw);log(m.method??m.type);
+      if(${JSON.stringify(provider)}==='antigravity'){
+        const reply=result=>send({jsonrpc:'2.0',id:m.id,result});
+        if(m.method==='initialize')reply({protocolVersion:1,agentInfo:{name:'Antigravity ACP Server',version:'1.5.32'},
+          agentCapabilities:{loadSession:true,sessionCapabilities:{resume:{}}}});
+        else if(m.method==='session/resume')setTimeout(()=>{
+          reply({sessionId:m.params.sessionId,configOptions,modes:{currentModeId:'default',availableModes:[{id:'default'},{id:'plan'}]}});
+          if(variant==='died'&&!previous)setTimeout(()=>{log('exit');process.exit(0);},50);
+        },variant==='early'?1500:0);
+        else if(m.method==='session/set_config_option'){
+          log('set '+m.params.configId+' '+m.params.value);
+          configOptions.find(o=>o.id===m.params.configId).currentValue=m.params.value;reply({configOptions});
+        }else if(m.method==='session/prompt'){
+          send({jsonrpc:'2.0',method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ok'}}}});
+          reply({stopReason:'end_turn'});
+        }else if(m.id!==undefined)reply({});
+        return;
+      }
        if(m.request?.subtype==='apply_flag_settings')log('apply '+JSON.stringify(m.request.settings));
       if(m.type==='control_request')setTimeout(()=>{
         send({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{}}});
@@ -106,7 +136,7 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
   if(provider==='zcode')assert.deepEqual(await calls(),['boot','runtime/capabilities']);
   else if(!early){
     // The CLI resumes behind the ready bridge and receives no user input.
-    const expected=['boot','control_request',...(variant==='died'?['exit']:[])];
+    const expected=['boot',...(provider==='antigravity'?['initialize','session/resume']:['control_request']),...(variant==='died'?['exit']:[])];
     for(let i=0;i<450&&(await calls()).length<expected.length;i++)await delay(20);
     await delay(300);
     assert.deepEqual(await calls(),expected);
@@ -127,11 +157,18 @@ for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} 
     .map(f=>f.event.params.decision),next?[next]:[]);
   const methods=await calls();
   const applied=methods.filter(x=>x.startsWith('apply '));
-  assert.deepEqual(applied,next==='reconfigure'?['apply '+JSON.stringify({model:turn!.model,effortLevel:turn!.effort})]:[]);
+  assert.deepEqual(applied,provider==='claude'&&next==='reconfigure'?['apply '+JSON.stringify({model:turn!.model,effortLevel:turn!.effort})]:[]);
   if(applied.length)assert.ok(methods.indexOf(applied[0]!)<methods.indexOf('user'));
   assert.equal(methods.filter(x=>x==='boot').length,boots);
   assert.equal(methods.includes('overlap'),false);
-  assert.equal(methods.filter(x=>x===(provider==='claude'?'user':'session/send')).length,1);
+  assert.equal(methods.filter(x=>x===(provider==='claude'?'user':provider==='antigravity'?'session/prompt':'session/send')).length,1);
+  if(provider==='antigravity'){
+    assert.equal(methods.filter(x=>x==='session/resume').length,boots);
+    assert.equal(methods.some(x=>x==='session/new'||x==='session/load'),false);
+    const sets=methods.filter(x=>x.startsWith('set '));
+    assert.deepEqual(sets,turn?.model?['set model other','set thought_level high']:[]);
+    if(sets.length)assert.ok(methods.indexOf(sets[1]!)<methods.indexOf('session/prompt'));
+  }
   if(provider==='zcode'){
     assert.equal(methods.filter(x=>x==='session/resume').length,1);
     const zcodeEvents=frames.filter(f=>f.type==='crossnode.runtime.event').map(f=>f.event);

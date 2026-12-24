@@ -29,7 +29,7 @@ import { releaseDshLease } from '../../agent-host/src/dsh.ts';
 import { runtimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { RuntimeBootIdentity } from '../../agent-host/src/runtime-lease.ts';
 import type { AgentRuntimeSnapshot } from './agent-runtime.ts';
-import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash, piLiveRuntimeHash } from './agent-runtime.ts';
+import { antigravityLiveRuntimeHash, claudeLiveRuntimeHash, codexLiveRuntimeHash, historyLiveRuntimeHash, minimaxLiveRuntimeHash, zcodeLiveRuntimeHash, grokLiveRuntimeHash, piLiveRuntimeHash } from './agent-runtime.ts';
 import type { SessionInput } from './sessions.ts';
 import { onboardingCommand } from './onboarding-remote.ts';
 import { Nodes, durableNodeRuntimeMatches, nodeControlBinding, nodeRuntimeHash, remoteCommand, sameRemoteExecutionUser, shellQuote, windowsFramedNodeStdinCommand } from './nodes.ts';
@@ -729,20 +729,20 @@ async function waitForWorkerReady(entry: Entry) {
   try { await entry.ready; } finally { clearTimeout(timer); }
 }
 
-type ClaudeHistoryTarget = {source:string; native:string; directory:string};
+type HistoryTarget = {source:string; native:string; directory:string};
 interface FreshPreparation {
   provider: string;
   reservedBy?: string;
-  codexThread?: 'new' | ClaudeHistoryTarget;
+  codexThread?: 'new' | HistoryTarget;
   codexRevision?: number;
-  history?: ClaudeHistoryTarget;
+  history?: HistoryTarget;
   codexProfileId?: string;
   codexRoute?: string;
   node: string;
   mode: 'fresh' | 'resume';
   directory: string;
   profile: string;
-  /** Claude history only: the launch key without choices that switch at send. */
+  /** Resumed history only: the launch key without choices that switch at send. */
   liveProfile?: string;
   controls: string;
   claimed: boolean;
@@ -2067,8 +2067,10 @@ export class ConversationRuntimes {
     profile: AgentRuntimeSnapshot;
     nativeControls?: NativeControls;
     mode?: 'fresh' | 'resume';
-    history?: ClaudeHistoryTarget;
-    codexThread?: 'new' | ClaudeHistoryTarget;
+    history?: HistoryTarget;
+    codexThread?: 'new' | HistoryTarget;
+    /** Antigravity history only: what a cold resume would also be told. */
+    knownSubagents?: SeededSubagent[];
     nativeCwd?: string;
     checkout?: CheckoutIdentity;
     valid: () => boolean;
@@ -2180,8 +2182,9 @@ export class ConversationRuntimes {
     }
     if (this.closed || this.admissions.has(conversationId) || !options.valid()||
         this.freshSelectionSequence.get(profile.node_id)!==selection) { observe('selection_changed'); return; }
-    const history=profile.provider==='claude' ? options.history : undefined;
-    const original = history ?? (!isLocal && codexThread!=='new' ? codexThread : undefined);
+    const history=profile.provider==='claude'||(profile.provider==='antigravity'&&mode==='resume') ? options.history : undefined;
+    // Antigravity finds a history by its ID alone, so its spare gets a directory of its own.
+    const original = (profile.provider==='claude' ? history : undefined) ?? (!isLocal && codexThread!=='new' ? codexThread : undefined);
     if (isLocal && original && !inside(path.join(host.config.state_dir, 'agent-runs'), original.directory)) {
       observe('history_not_confirmed'); return;
     }
@@ -2199,7 +2202,7 @@ export class ConversationRuntimes {
     const candidate: FreshPreparation = { codexRoute, history, codexThread, codexRevision:profile.profile_revision,
       codexProfileId: profile.provider === 'codex' ? profile.profile_id : undefined,
       node: profile.node_id, provider: profile.provider, mode, directory, profile: profile.runtime_hash,
-      ...(history ? { liveProfile: claudeLiveRuntimeHash(profile) } : {}),
+      ...(history ? { liveProfile: historyLiveRuntimeHash(profile) } : {}),
       controls, claimed: false, expiresAt: Date.now() + 300_000, abort: new AbortController(), done: Promise.resolve(),valid:options.valid };
     this.freshPreparations.set(conversationId, candidate);
     observe('started');
@@ -2222,6 +2225,7 @@ export class ConversationRuntimes {
         const nodeBinding = currentRemoteConfig ? nodeRuntimeHash(currentRemoteConfig) : null;
         if (codexThread && (profile.node_runtime_hash??null)!==nodeBinding) return;
         if (isLocal && original && this.admissions.has(conversationId) && !candidate.claimed) return;
+        if (!isLocal && history && this.retainedDurableRuntime?.(conversationId,profile.node_id,history.directory)) return;
         if (!isLocal && original && ((profile.node_runtime_hash && profile.node_runtime_hash!==nodeBinding) ||
             this.retainedDurableRuntime?.(conversationId,profile.node_id,directory) ||
             this.admissions.has(conversationId) && !candidate.claimed)) return;
@@ -2279,6 +2283,8 @@ export class ConversationRuntimes {
             input: {
               provider: profile.provider as PrewarmProvider,
               ...(history ? {history_native_id:history.native} : {}),
+              ...(history && profile.provider==='antigravity' && options.knownSubagents?.length
+                ? {known_subagents:options.knownSubagents} : {}),
               ...(codexThread ? {codex_thread:codexThread==='new'?{kind:'fresh' as const}:
                 {kind:'resume' as const,thread_id:codexThread.native}} : {}),
               executable: profile.executable,
@@ -2320,7 +2326,7 @@ export class ConversationRuntimes {
 
   private spareServesProfile(candidate: FreshPreparation, profile: AgentRuntimeSnapshot): boolean {
     return candidate.profile === profile.runtime_hash ||
-      (candidate.liveProfile !== undefined && candidate.liveProfile === claudeLiveRuntimeHash(profile));
+      (candidate.liveProfile !== undefined && candidate.liveProfile === historyLiveRuntimeHash(profile));
   }
 
   /** Whether this conversation's spare stays usable when only its model or effort changes. */
@@ -2335,7 +2341,7 @@ export class ConversationRuntimes {
     profile: AgentRuntimeSnapshot,
     controls?: NativeControls,
     mode: 'fresh' | 'resume' = 'fresh',
-    history?: ClaudeHistoryTarget,
+    history?: HistoryTarget,
     turnId?:string,
   ): string | undefined {
     const caps = providerCapabilitiesFor(profile.provider);
@@ -2353,8 +2359,8 @@ export class ConversationRuntimes {
       candidate.codexThread && (candidate.codexProfileId!==profile.profile_id || candidate.codexRevision!==profile.profile_revision ||
         (candidate.codexThread==='new' ? mode!=='fresh' : mode!=='resume'||canonical(candidate.codexThread)!==canonical(history)))
         ? 'context_changed' :
-      profile.provider==='claude' && mode==='resume' && (!candidate.history ||
-        canonical(candidate.history)!==canonical(history)) ? 'context_changed' :
+      mode==='resume' && (candidate.history ? canonical(candidate.history)!==canonical(history)
+        : profile.provider==='claude') ? 'context_changed' :
       this.admissions.has(conversationId) ? 'input_admitted' : undefined;
     if (reason || !candidate) { this.prewarmDiagnostic(conversationId, profile.node_id, 'reserve', reason ?? 'not_prepared'); return; }
     const entry = this.entries.get(conversationId);
@@ -4040,7 +4046,8 @@ export class ConversationRuntimes {
             safe_prewarm_expiry: true,
             prewarm: {
               ...entry.prewarm,
-              ...(entry.provider === 'claude' ? { mcp: { command: localMcpCommand, args: [localMcpScript] } } : {}),
+              ...(entry.provider === 'claude' || entry.prewarm.input.history_native_id
+                ? { mcp: { command: localMcpCommand, args: [localMcpScript] } } : {}),
             },
           }
         : {}),
@@ -4538,7 +4545,7 @@ export class ConversationRuntimes {
               safe_prewarm_expiry: true,
               prewarm: {
                 ...entry.prewarm,
-                ...(entry.provider === 'claude'
+                ...(entry.provider === 'claude' || entry.prewarm.input.history_native_id
                   ? { mcp: { command: config.remote_node, args: [record.mcpScript] } }
                   : {}),
               },

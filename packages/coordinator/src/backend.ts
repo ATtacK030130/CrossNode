@@ -844,8 +844,10 @@ export class Backend {
       skipped('node_disconnected');
       return;
     }
+    const antigravityHistory = mode==='resume' && profile.provider==='antigravity' && !!conversation.last_session_id;
     // An open Swarm launches its main chat with its own controls; prepare exactly that.
-    const swarmLaunch = claudeHistory ? this.swarmService.mainChatLaunch(conversation.id) : null;
+    const matchesSwarm = claudeHistory || profile.provider==='antigravity';
+    const swarmLaunch = matchesSwarm ? this.swarmService.mainChatLaunch(conversation.id) : null;
     const launchControls = swarmLaunch ? swarmLaunch.native_controls : conversation.settings.native_controls;
     const inference = swarmLaunch?.runtime_options ?? conversation.runtime_options;
     const { revision, created_at, updated_at, archived_at, ...base } = profile;
@@ -866,9 +868,19 @@ export class Backend {
         skipped('saved_runtime_retained'); return;
       }
       if (this.pendingPrewarmOpens.get(profile.node_id) !== selection) { skipped('selection_changed'); return; }
-      const history = claudeHistory ? this.sessions.claudeHistoryTarget(
-        conversation.id,conversation.project_id,snapshot,conversation.last_session_id!) : undefined;
-      if (history?.miss !== undefined) { skipped(history.miss); return; }
+      const target = claudeHistory || antigravityHistory ? (() => {
+        try {
+          return this.sessions.historyTarget(conversation.id,conversation.project_id,snapshot,conversation.last_session_id!);
+        } catch (error) {
+          if (claudeHistory) throw error;
+          return { miss: 'history_not_confirmed' };
+        }
+      })() : undefined;
+      if (claudeHistory && target?.miss !== undefined) { skipped(target.miss); return; }
+      // Without a usable history, Antigravity still prepares its process alone.
+      const history = target?.miss === undefined ? target : undefined;
+      const knownSubagents = history && antigravityHistory
+        ? this.sessions.knownSubagents?.(conversation.project_id,history.native,{conversation_id:conversation.id}) : undefined;
       const host = await this.open(conversation.project_id);
       if (this.pendingPrewarmOpens.get(profile.node_id) !== selection) { skipped('selection_changed'); return; }
       const checkoutId = conversation.checkout_id ?? PRIMARY_CHECKOUT_ID;
@@ -885,11 +897,11 @@ export class Backend {
           catch { /* An unverified history can still use process-only prewarming. */ }
         }
       }
-      // A resumed Claude spare switches model and effort at send; every other choice is fixed at launch.
-      const launchOptions = (value: Conversation) =>
-        canonical(claudeHistory ? withoutLiveInference(value.runtime_options) : value.runtime_options);
+      // A resumed spare switches model and effort at send; every other choice is fixed at launch.
+      const fixedOptions = (options: object) => history ? withoutLiveInference(options) : options;
+      const launchOptions = (value: Conversation) => canonical(fixedOptions(value.runtime_options));
       const swarmChoices = (launch: typeof swarmLaunch) =>
-        canonical(launch && { ...launch, runtime_options: withoutLiveInference(launch.runtime_options) });
+        canonical(launch && { ...launch, runtime_options: fixedOptions(launch.runtime_options) });
       const runtimeOptions = launchOptions(conversation);
       const nativeControls = canonical(conversation.settings.native_controls ?? null);
       const valid = () => {
@@ -901,16 +913,17 @@ export class Backend {
           (!codexThread || (current.settings.work_mode??'default')==='default') &&
           launchOptions(current) === runtimeOptions &&
           canonical(current.settings.native_controls ?? null) === nativeControls &&
-          (!claudeHistory || swarmChoices(this.swarmService.mainChatLaunch(conversation.id)) === swarmChoices(swarmLaunch)) &&
+          (!matchesSwarm || swarmChoices(this.swarmService.mainChatLaunch(conversation.id)) === swarmChoices(swarmLaunch)) &&
           current.agent_profile_id === profile.id && this.agentProfiles.get(profile.id).revision === profile.revision;
       };
       this.recordClaudePrewarm({ conversation_id: conversation.id, node_id: profile.node_id,
-        stage: 'selection', trigger, reason: 'eligible' });
+        stage: 'selection', trigger, reason: 'eligible', ...(target?.miss === undefined ? {} : { history_miss: target.miss }) });
       await this.sessions.conversationRuntimes.prepareFreshConversation({
         conversationId: conversation.id,
         host,
         profile: snapshot,
         history, codexThread,
+        ...(knownSubagents?.length ? { knownSubagents } : {}),
         ...(launchControls ? { nativeControls: launchControls } : {}),
         mode,
         ...(checkout ? { checkout: { id: checkoutId, generation: checkout.generation,

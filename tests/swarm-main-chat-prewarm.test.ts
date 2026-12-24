@@ -85,7 +85,7 @@ test('opening a Swarm main chat prepares a worker that its next message can clai
     agentProfiles: { get: () => profile }, conversations: { get: () => f.chat },
     open: async () => ({ closed: false, config: { state_dir: '/unused', workspace: { id: 'project' } }, shutdownHooks: new Set() }),
     sessions: { prepareHistoryDirectory: async () => true,
-      claudeHistoryTarget: (_chat: string, _project: string, snapshot: any) => { requested.push(snapshot); return miss ? { miss } : history; },
+      historyTarget: (_chat: string, _project: string, snapshot: any) => { requested.push(snapshot); return miss ? { miss } : history; },
       conversationRuntimes: { hasAliveResident: () => false,
         prepareFreshConversation: (input: any) => { valid = input.valid; return pool.prepareFreshConversation(input); } } } };
   const open = () => (Backend.prototype as any).prepareFreshClaudeConversation.call(backend, f.chat, 'selected');
