@@ -147,7 +147,7 @@ test('a broken plugin is reported, stays installed and works once fixed', async 
   assert.equal(fixed.error, null);
 
   for (const [files, pattern] of [
-    [{}, /plugin\.json/], [{ 'plugin.json': '{}' }, /id/],
+    [{}, /plugin\.json/], [{ 'plugin.json': '{"name":"other"}' }, /id/],
     [{ 'plugin.json': manifest('x', { client: 'none.js' }) }, /none\.js/],
   ] as const)
     await assert.rejects(f.call('plugins.install', { source: await plugin(path.join(f.directory, randomUUID()), files as Record<string, string>) }),

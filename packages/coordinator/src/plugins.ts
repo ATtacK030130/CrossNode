@@ -12,7 +12,7 @@ import { pluginIdSchema } from './plugin-contracts.ts';
 import { pluginTemplate } from './plugin-template.ts';
 
 const text = (max: number) => z.string().trim().max(max);
-/** Unknown keys are kept: a plugin may carry data for other hosts in the same file. */
+/** Unknown keys are kept: a plugin reads its own from `cn.manifest`. */
 const manifestSchema = z.looseObject({
   id: text(64).optional(),
   name: text(200).optional(),
@@ -382,7 +382,7 @@ export class Plugins {
     if (!parsed.success)
       fail('PLUGIN_INVALID', 'plugin.json 有误：' + parsed.error.issues.map((issue) => `${issue.path.join('.')} ${issue.message}`).join('；'));
     const manifest = parsed.data;
-    const id = manifest.id ?? manifest.name?.toLowerCase().replace(/\s+/g, '-');
+    const { id } = manifest;
     if (!pluginIdSchema.safeParse(id).success)
       fail('PLUGIN_INVALID', 'plugin.json 需要 id，只能用小写字母、数字、- 和 _，最长 64 个字符。');
     if (expected && id !== expected) fail('PLUGIN_INVALID', `plugin.json 里的 id 变成了 ${id}，原来是 ${expected}。`);
