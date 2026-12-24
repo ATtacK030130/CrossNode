@@ -107,6 +107,13 @@
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
   --agent-dot: #7cc0e0;
 }
+/* ZCode: the sky blue of its app. */
+:is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+  --agent-dot: #0ea5e9;
+}
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+  --agent-dot: #38bdf8;
+}
 :root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
   --agent-dot: #3fcf9f;
 }
@@ -137,6 +144,9 @@
   }
   :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
     --agent-dot: #7cc0e0;
+  }
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+    --agent-dot: #38bdf8;
   }
 }
 .status-dot {

@@ -18,7 +18,7 @@
   position: relative;
 }
 /* Codex is monochrome and keeps the plain greys, as does an agent without colours of its own. */
-.turn-work:is([data-provider='claude'], [data-provider='antigravity'], [data-provider='dsh'], [data-provider='minimax'], [data-provider='grok'], [data-provider='pi']) {
+.turn-work:is([data-provider='claude'], [data-provider='antigravity'], [data-provider='dsh'], [data-provider='minimax'], [data-provider='grok'], [data-provider='pi'], [data-provider='zcode']) {
   --live-tone-lit: color-mix(in srgb, var(--live-tone) 82%, var(--ink));
 }
 .turn-work[data-provider='claude'] {
@@ -39,6 +39,9 @@
 .turn-work[data-provider='pi'] {
   --live-tone: #2f7698;
 }
+.turn-work[data-provider='zcode'] {
+  --live-tone: #0278b8;
+}
 :root[data-theme='dark'] .turn-work[data-provider='claude'] {
   --live-tone: #de7c5a;
 }
@@ -56,6 +59,9 @@
 }
 :root[data-theme='dark'] .turn-work[data-provider='pi'] {
   --live-tone: #7cc0e0;
+}
+:root[data-theme='dark'] .turn-work[data-provider='zcode'] {
+  --live-tone: #4cc2fb;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .turn-work[data-provider='claude'] {
@@ -75,6 +81,9 @@
   }
   :root[data-theme='auto'] .turn-work[data-provider='pi'] {
     --live-tone: #7cc0e0;
+  }
+  :root[data-theme='auto'] .turn-work[data-provider='zcode'] {
+    --live-tone: #4cc2fb;
   }
 }
 .turn-work[data-provider='codex'] {
@@ -123,10 +132,30 @@
   width: 21px;
   height: 21px;
 }
-.ag-crystal > canvas {
+.ag-crystal > canvas,
+.zcode-dots > canvas {
   position: absolute;
   display: block;
   max-width: none;
+}
+/* ZCode's own sky blue: the plain dots, and the ones the light is on. */
+.zcode-dots {
+  --zd-base: #38a9e4;
+  --zd-lit: #0369a1;
+  position: relative;
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+:root[data-theme='dark'] .zcode-dots {
+  --zd-base: #1b9fe0;
+  --zd-lit: #c4ecff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .zcode-dots {
+    --zd-base: #1b9fe0;
+    --zd-lit: #c4ecff;
+  }
 }
 
 .turn-work[data-live='1'] > .steps-heading {

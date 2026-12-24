@@ -2,7 +2,7 @@ import { englishPendingLabel, type SpinnerActivityLike } from './lib-agent-activ
 import { resolveAntigravitySpinnerText, extractAntigravityTurnTokens } from './lib-antigravity-spinner.ts';
 import { extractClaudeTurnTokens, resolveClaudeSpinnerText, type ClaudeStreamUsageEntry } from './lib-claude-spinner.ts';
 import {
-  CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS,
+  CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS, ZCODE_SPINNER_VERBS,
   extractCodexTurnTokens, extractDshTurnTokens, extractGrokTurnTokens, extractMinimaxTurnTokens, extractPiTurnTokens,
   resolveProviderSpinnerText, type ProviderTurnTokens,
 } from './lib-provider-spinner.ts';
@@ -86,6 +86,7 @@ const VERBS: Record<string, readonly string[]> = {
   minimax: MINIMAX_SPINNER_VERBS,
   grok: GROK_SPINNER_VERBS,
   pi: PI_SPINNER_VERBS,
+  zcode: ZCODE_SPINNER_VERBS,
 };
 
 /** The reported phase in words, or the agent's own verb while it only thinks. */

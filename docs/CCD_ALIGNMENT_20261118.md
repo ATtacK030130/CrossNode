@@ -175,13 +175,14 @@
 - **收尾**：正文开始输出时，运行行留在最下面不动，汇总和正文插在它上面（见 8.1 节）。
 - **汇总**：先写改动的文件名，再写命令和搜索次数，并显示增删行数。改过的文件不再重复列为“读取”。
 - **展开列表**：细线分隔的卡片，不带图标和竖线。
-- **图标**：各 Agent 沿用自己的图标，没有专属图标的（如 ZCode）显示圆点；形态随当前操作变化，每种至少停留 0.6 秒。等待审批时文字不闪光；系统开启“减少动态效果”时图标静止。
+- **图标**：各 Agent 沿用自己的图标，没有专属图标的显示圆点；形态随当前操作变化，每种至少停留 0.6 秒。等待审批时文字不闪光；系统开启“减少动态效果”时图标静止。
 - **Claude 专属**：思考、读取、搜索网页、编辑、写文档、运行命令、等待审批各有一种形态的图标动画，只用于 Claude。图形为自行绘制，没有使用 Anthropic 的素材。
 - **Antigravity 专属**：沿用原来的像素水晶，思考、回复、读取、搜索网页、编辑、写文档、运行命令、等待审批各有一种形态。水晶的像素不重画，各形态由它的碎片移动或分开得到；新增部件用同一套色阶、像素大小和棱面。
+- **ZCode 专属**（2026-12-24）：沿用 ZCode 自己加载动画里“点阵球聚成点阵 Z”的形象，始终是同样的 40 颗点，按操作排成不同形状：思考是自转的球，读取是带折角的文件，搜索网页是放大镜，编辑和写文档是代码行，运行命令是沿 Z 斜笔飞驰的光点，回复是飘动的布，等待审批是静止的 Z。换状态时点直接流向新位置（约 0.4 秒）。颜色取 ZCode 默认主题的天蓝。
 - **文字**：状态词（动词、思考和等待文字）用各 Agent 的品牌色（`--live-tone`；Codex 和没有专属配色的 Agent 为灰色），操作对象用正文色，“用时 · token”为灰色；思考时仍用各自的动词。Claude 和 Antigravity 动词后的三个点依次跳动，其他 Agent 为静止的“…”。
 - **未改**：Swarm 成员抽屉、执行记录里的操作列表。
 
-**文件**：共用部分 `lib-live-row.ts`、`ui-live-row.tsx`、`ui-turn-work.tsx`、`styles-live-row.css`、`ui-thinking.tsx`；Claude 图标 `lib-claude-mark.ts`、`ui-claude-mark.tsx`；Antigravity 图标 `lib-antigravity-crystal.ts`、`ui-antigravity-crystal.tsx`（与 Claude 图标共用 `lib-motion.ts`）；其他 Agent 图标 `ui-provider-spinner.tsx` 及其样式（只保留图标）；修改 `ui-turn-timeline.tsx`、`ui-steps.tsx`（仅导出）、`lib-steps.ts`、`lib-step-presentation.ts`、`ui-conversation.tsx`、`ui-assistant-output.tsx`、`styles-conversation-edit.css`；测试 `tests/live-row.test.ts`、`tests/turn-timeline-claude-flow-browser.test.ts`、`tests/pi-live-ui-browser.test.ts`
+**文件**：共用部分 `lib-live-row.ts`、`ui-live-row.tsx`、`ui-turn-work.tsx`、`styles-live-row.css`、`ui-thinking.tsx`；Claude 图标 `lib-claude-mark.ts`、`ui-claude-mark.tsx`；Antigravity 图标 `lib-antigravity-crystal.ts`、`ui-antigravity-crystal.tsx`；ZCode 图标 `lib-zcode-dots.ts`、`ui-zcode-dots.tsx`（三者共用 `lib-motion.ts`）；其他 Agent 图标 `ui-provider-spinner.tsx` 及其样式（只保留图标）；修改 `ui-turn-timeline.tsx`、`ui-steps.tsx`（仅导出）、`lib-steps.ts`、`lib-step-presentation.ts`、`ui-conversation.tsx`、`ui-assistant-output.tsx`、`styles-conversation-edit.css`；测试 `tests/live-row.test.ts`、`tests/turn-timeline-claude-flow-browser.test.ts`、`tests/pi-live-ui-browser.test.ts`
 
 ### 8.1 衔接过渡（2026-12-24）
 

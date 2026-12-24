@@ -9,6 +9,7 @@ export const MINIMAX_SPINNER_VERBS: readonly string[] = ['Resonating', 'Harmoniz
 export const GROK_SPINNER_VERBS: readonly string[] = ['Grokking', 'Orbiting', 'Reasoning', 'Computing'];
 
 export const PI_SPINNER_VERBS: readonly string[] = ['Assembling', 'Stacking', 'Slotting', 'Tinkering'];
+export const ZCODE_SPINNER_VERBS: readonly string[] = ['Zeroing in', 'Coalescing', 'Aligning', 'Plotting'];
 
 /** What the glyph draws. Only recorded phases pick a shape; anything else reads as thinking. */
 export type SpinnerShape = 'think' | 'read' | 'run' | 'edit' | 'reply';

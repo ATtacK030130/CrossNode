@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { CrystalMotion, type CrystalState } from '../packages/workbench/src/lib-antigravity-crystal.ts';
 import { MarkMotion, type MarkState } from '../packages/workbench/src/lib-claude-mark.ts';
 import { liveLine, runningStep, stepState } from '../packages/workbench/src/lib-live-row.ts';
-import { CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS } from '../packages/workbench/src/lib-provider-spinner.ts';
+import { CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS, ZCODE_SPINNER_VERBS } from '../packages/workbench/src/lib-provider-spinner.ts';
 import { buildSteps, summarizeSteps, type StepEvent } from '../packages/workbench/src/lib-steps.ts';
+import { COUNT, DotsMotion, type DotsState } from '../packages/workbench/src/lib-zcode-dots.ts';
 
 type Call = { name: string; input: Record<string, unknown>; done?: boolean };
 
@@ -97,8 +98,8 @@ test('a pending call stops counting once something has come after it', () => {
   assert.equal(runningStep(buildSteps('grok', [acpCall('pending'), later], false)), undefined);
 });
 
-test('while it only thinks, each agent keeps its own verb; one without any says Thinking', () => {
-  const own: Record<string, readonly string[]> = { codex: CODEX_SPINNER_VERBS, dsh: DSH_SPINNER_VERBS, grok: GROK_SPINNER_VERBS, minimax: MINIMAX_SPINNER_VERBS, pi: PI_SPINNER_VERBS, zcode: ['Thinking'] };
+test('while it only thinks, each agent keeps its own verb', () => {
+  const own: Record<string, readonly string[]> = { codex: CODEX_SPINNER_VERBS, dsh: DSH_SPINNER_VERBS, grok: GROK_SPINNER_VERBS, minimax: MINIMAX_SPINNER_VERBS, pi: PI_SPINNER_VERBS, zcode: ZCODE_SPINNER_VERBS };
   for (const [provider, verbs] of Object.entries(own)) {
     const { state, verb } = liveLine({ provider, seed: 's', activity: { phase: 'thinking' } });
     assert.equal(state, 'think');
@@ -141,6 +142,41 @@ test('the crystal keeps every shard finite, near its field and whole through eve
   motion.go('gone');
   motion.advance(1);
   assert.ok(motion.slots.every((slot) => slot.al < 0.02), 'it leaves completely');
+});
+
+test('the dots stay finite, in their row and never jump while they can be seen', () => {
+  const states: DotsState[] = ['think', 'reply', 'read', 'search', 'edit', 'run', 'compose', 'wait'];
+  const motion = new DotsMotion('think'), step = 1 / 60;
+  const early = new DotsMotion('edit');
+  early.advance(-0.004); // a frame may be dated just before it was asked for
+  assert.equal(early.dots.length, COUNT);
+  const frame = (what: string) => {
+    const before = motion.dots;
+    motion.advance(step);
+    assert.equal(motion.dots.length, COUNT, what);
+    motion.dots.forEach((d, i) => {
+      const was = before[i]!;
+      assert.ok([d.x, d.y, d.r, d.a, d.lit].every(Number.isFinite) && d.r > 0 && d.a >= 0 && d.a <= 1.001, what);
+      if (d.a > 0.05) assert.ok(Math.abs(d.x - 10) < 12.5 && Math.abs(d.y - 10) < 12.5, `${what} leaves the row`);
+      if (d.a > 0.3 && was.a > 0.3) assert.ok(Math.hypot(d.x - was.x, d.y - was.y) < 5, `${what} jumps`);
+    });
+  };
+  for (const from of states) for (const to of states) for (const frames of [6, 24, 90]) {
+    motion.go(from);
+    for (let i = 0; i < frames; i++) frame(`${from} before ${to}`);
+    motion.go(to);
+    for (let i = 0; i < 40; i++) frame(`${from} to ${to}`);
+  }
+  for (const state of states) { // long enough for every pose to come round
+    motion.go(state);
+    for (let i = 0; i < 60 * 20; i++) frame(state);
+    motion.hold(state);
+    assert.ok(motion.dots.filter((d) => d.a > 0.2).length >= 12, `${state} can be seen when held`);
+  }
+  motion.go('gone');
+  motion.advance(0.2);
+  motion.advance(0.3);
+  assert.ok(motion.dots.every((d) => d.a < 0.02), 'it leaves completely');
 });
 
 test('the mark stays finite and inside its row through every change of state', () => {

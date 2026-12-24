@@ -5,6 +5,7 @@ import { piSpinnerShape, type SpinnerShape } from './lib-provider-spinner.ts';
 import { AntigravityCrystal } from './ui-antigravity-crystal.tsx';
 import { ClaudeMark } from './ui-claude-mark.tsx';
 import { GrokOrbitGlyph, HalftoneWhale, InkPoint, MinimaxWaveGlyph, PiBlocksGlyph } from './ui-provider-spinner.tsx';
+import { ZcodeDots } from './ui-zcode-dots.tsx';
 import './styles-live-row.css';
 
 /** A run of very short operations changes the words at once, but each shape of the glyph stays this long. */
@@ -121,7 +122,7 @@ const SHAPES: Record<LiveState, SpinnerShape> = {
 
 /**
  * Each agent keeps its own glyph, in the shape of what it is doing. `gone` is the moment after the work
- * has settled: the marks of Claude and Antigravity leave by themselves, the others fade in the shape they had.
+ * has settled: the marks of Claude, Antigravity and ZCode leave by themselves, the others fade in the shape they had.
  */
 export function AgentIcon({ provider, state, activity }: Pick<LiveInfo, 'provider' | 'activity'> & { state: LiveState | 'gone' }) {
   const still = useReducedMotion();
@@ -135,6 +136,7 @@ export function AgentIcon({ provider, state, activity }: Pick<LiveInfo, 'provide
       glyph = <ClaudeMark state={state === 'gone' ? 'gone' : last.current === 'reply' ? 'think' : last.current} still={still} />;
       break;
     case 'antigravity': glyph = <AntigravityCrystal state={shown} still={still} />; break;
+    case 'zcode': glyph = <ZcodeDots state={state === 'gone' ? 'gone' : last.current} still={still} />; break;
     case 'codex': glyph = <InkPoint shape={shape} />; break;
     case 'dsh': glyph = <HalftoneWhale shape={shape} reducedMotion={still} />; break;
     case 'minimax': glyph = <MinimaxWaveGlyph shape={shape} reducedMotion={still} />; break;
