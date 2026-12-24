@@ -121,6 +121,7 @@ import {
   prospectiveDirectory,
   diagnoseAgentProfile,
   withSwarmControls,
+  withoutLiveInference,
 } from './agent-runtime.ts';
 import type { AgentProfile, AgentProfileRecord } from '../../agent-host/src/profile.ts';
 import { agentProfileSchema } from '../../agent-host/src/profile.ts';
@@ -884,7 +885,12 @@ export class Backend {
           catch { /* An unverified history can still use process-only prewarming. */ }
         }
       }
-      const runtimeOptions = canonical(conversation.runtime_options);
+      // A resumed Claude spare switches model and effort at send; every other choice is fixed at launch.
+      const launchOptions = (value: Conversation) =>
+        canonical(claudeHistory ? withoutLiveInference(value.runtime_options) : value.runtime_options);
+      const swarmChoices = (launch: typeof swarmLaunch) =>
+        canonical(launch && { ...launch, runtime_options: withoutLiveInference(launch.runtime_options) });
+      const runtimeOptions = launchOptions(conversation);
       const nativeControls = canonical(conversation.settings.native_controls ?? null);
       const valid = () => {
         if (host.closed || (profile.node_id !== 'local' && !this.nodes.live.has(profile.node_id))) return false;
@@ -893,9 +899,9 @@ export class Backend {
         return eligible(current) && current.last_session_id === conversation.last_session_id && (current.checkout_id ?? PRIMARY_CHECKOUT_ID) === checkoutId &&
           (!checkout || host.checkouts.getOptional(checkoutId)?.generation === checkout.generation) &&
           (!codexThread || (current.settings.work_mode??'default')==='default') &&
-          canonical(current.runtime_options) === runtimeOptions &&
+          launchOptions(current) === runtimeOptions &&
           canonical(current.settings.native_controls ?? null) === nativeControls &&
-          (!claudeHistory || canonical(this.swarmService.mainChatLaunch(conversation.id)) === canonical(swarmLaunch)) &&
+          (!claudeHistory || swarmChoices(this.swarmService.mainChatLaunch(conversation.id)) === swarmChoices(swarmLaunch)) &&
           current.agent_profile_id === profile.id && this.agentProfiles.get(profile.id).revision === profile.revision;
       };
       this.recordClaudePrewarm({ conversation_id: conversation.id, node_id: profile.node_id,

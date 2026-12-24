@@ -24,6 +24,7 @@ import {
   probeAgentProfile,
   prospectiveDirectory,
   diagnoseAgentProfile,
+  withoutLiveInference,
 } from './agent-runtime.ts';
 import type { AgentProfile, AgentProfileRecord } from '../../agent-host/src/profile.ts';
 import {
@@ -1023,6 +1024,14 @@ export async function dispatchManagementProcedure(
         canonical(updated.runtime_options) === canonical(previous.runtime_options) &&
         canonical(updated.settings.native_controls) === canonical(previous.settings.native_controls) &&
         (updated.agent_profile?.provider!=='codex' || updated.settings.work_mode===previous.settings.work_mode)
+      )
+        return updated;
+      // A resumed Claude spare switches model and effort when the message arrives.
+      if (
+        canonical(withoutLiveInference(updated.runtime_options)) ===
+          canonical(withoutLiveInference(previous.runtime_options)) &&
+        canonical(updated.settings.native_controls) === canonical(previous.settings.native_controls) &&
+        backend.sessions.conversationRuntimes.sparesInferenceChange(p.conversation_id)
       )
         return updated;
       // The conversation update is already durable; speculative prewarm teardown must not block

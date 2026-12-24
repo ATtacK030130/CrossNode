@@ -741,6 +741,8 @@ interface FreshPreparation {
   mode: 'fresh' | 'resume';
   directory: string;
   profile: string;
+  /** Claude history only: the launch key without choices that switch at send. */
+  liveProfile?: string;
   controls: string;
   claimed: boolean;
   expiresAt: number;
@@ -2145,7 +2147,7 @@ export class ConversationRuntimes {
     if (
       existing &&
       existing.node === profile.node_id &&
-      existing.profile === profile.runtime_hash && existing.codexRoute === codexRoute &&
+      this.spareServesProfile(existing, profile) && existing.codexRoute === codexRoute &&
       existing.controls === controls && canonical(existing.history)===canonical(options.history) &&
       canonical(existing.codexThread)===canonical(codexThread) &&
       (!codexThread || (existing.codexRevision===profile.profile_revision && existing.codexProfileId===profile.profile_id)) &&
@@ -2193,6 +2195,7 @@ export class ConversationRuntimes {
     const candidate: FreshPreparation = { codexRoute, history, codexThread, codexRevision:profile.profile_revision,
       codexProfileId: profile.provider === 'codex' ? profile.profile_id : undefined,
       node: profile.node_id, provider: profile.provider, mode, directory, profile: profile.runtime_hash,
+      ...(history ? { liveProfile: claudeLiveRuntimeHash(profile) } : {}),
       controls, claimed: false, expiresAt: Date.now() + 300_000, abort: new AbortController(), done: Promise.resolve(),valid:options.valid };
     this.freshPreparations.set(conversationId, candidate);
     observe('started');
@@ -2226,7 +2229,7 @@ export class ConversationRuntimes {
                 ...(isLocal ? { native_cwd: options.checkout.code_root } : {}),
               }
             : {};
-        const binding = hash(canonical({
+        const runtimeBinding = {
           directory,
           runtime: profile.runtime_hash,
           ...(codexRoute ? {codexRoute} : {}),
@@ -2234,7 +2237,8 @@ export class ConversationRuntimes {
           environment,
           bundleVersion,
           ...checkoutBinding,
-        }));
+        };
+        const binding = hash(canonical(runtimeBinding));
         const nativeCwd = original ? original.directory : isLocal
           ? (options.nativeCwd ?? options.checkout?.code_root ?? host.files?.root ?? host.config?.workspace?.root)
           : (options.nativeCwd ?? directory);
@@ -2252,6 +2256,8 @@ export class ConversationRuntimes {
           host,
           directory,
           binding,
+          ...(candidate.liveProfile
+            ? { liveSettingsBinding: hash(canonical({ ...runtimeBinding, runtime: candidate.liveProfile })) } : {}),
           nodeBinding,
           lease: randomBytes(24).toString('hex'),
           ready,
@@ -2307,6 +2313,17 @@ export class ConversationRuntimes {
     return candidate.done;
   }
 
+  private spareServesProfile(candidate: FreshPreparation, profile: AgentRuntimeSnapshot): boolean {
+    return candidate.profile === profile.runtime_hash ||
+      (candidate.liveProfile !== undefined && candidate.liveProfile === claudeLiveRuntimeHash(profile));
+  }
+
+  /** Whether this conversation's spare stays usable when only its model or effort changes. */
+  sparesInferenceChange(conversationId: string): boolean {
+    const candidate = this.freshPreparations.get(conversationId);
+    return candidate?.liveProfile !== undefined && !candidate.abort.signal.aborted && candidate.expiresAt > Date.now();
+  }
+
   /** Called before recording a session's directory for fresh or idle-resume prewarm adoption. */
   freshConversationDirectory(
     conversationId: string,
@@ -2325,7 +2342,7 @@ export class ConversationRuntimes {
     const reason = !candidate ? 'not_prepared' : candidate.abort.signal.aborted ? 'cancelled' :
       candidate.reservedBy && candidate.reservedBy!==turnId ? 'already_reserved' :
       candidate.expiresAt <= Date.now() ? 'expired' : candidate.node !== profile.node_id ? 'node_changed' :
-      candidate.profile !== profile.runtime_hash ? 'profile_changed' : candidate.controls !== canonical(controls ?? null) ? 'controls_changed' :
+      !this.spareServesProfile(candidate, profile) ? 'profile_changed' : candidate.controls !== canonical(controls ?? null) ? 'controls_changed' :
       candidate.codexRoute !== this.codexRoute?.(profile) ? 'route_changed' :
       !modeMatches ? 'mode_changed' :
       candidate.codexThread && (candidate.codexProfileId!==profile.profile_id || candidate.codexRevision!==profile.profile_revision ||
@@ -3125,7 +3142,8 @@ export class ConversationRuntimes {
       fail('BUSY', 'This conversation runtime is still executing.');
     const liveSettingsReuse = entry?.liveSettingsSupported && !!liveSettingsBinding &&
       entry.liveSettingsBinding === liveSettingsBinding && !options.fork &&
-      !!options.resume && entry.completedNativeId === options.resume;
+      !!options.resume && options.resume ===
+        (unclaimedPrewarm ? entry.prewarm?.input.history_native_id : entry.completedNativeId);
     if (entry && (!entry.alive || !!entry.closing || (unclaimedPrewarm && entry.preparing) || entry.mcpUncertain || (entry.binding !== binding && !liveSettingsReuse) ||
         (entry.forkedNativeSessionId !== undefined && options.resume !== entry.forkedNativeSessionId))) {
       const cleanupStarted = performance.now();

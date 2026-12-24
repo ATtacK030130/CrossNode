@@ -9,6 +9,8 @@ import { Sessions, type SessionDurableTurn } from '../packages/coordinator/src/s
 import { ConversationRuntimes } from '../packages/coordinator/src/conversation-runtimes.ts';
 import { Nodes, nodeRuntimeHash } from '../packages/coordinator/src/nodes.ts';
 import { CrossnodeError } from '../packages/contracts/src/index.ts';
+import { previewAgentProfile } from '../packages/coordinator/src/agent-runtime.ts';
+import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
 
 function catalogue(t: TestContext) {
   const db = new DatabaseSync(':memory:'), nodes = new Nodes(db);
@@ -131,6 +133,19 @@ test('Claude restart prewarm accepts only an explicitly retired, successful, unc
   assert.deepEqual(target({profile_id:'other'}),{miss:'history_config_changed'});
   f.add('replacement',{created_at:'2026-11-08T13:00:00.000Z'});
   assert.throws(()=>target(),{code:'VERSION_CONFLICT'});
+});
+
+test('Claude restart prewarm accepts a new model or effort, and nothing else that changed since the last turn',t=>{
+  const f=catalogue(t);
+  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'profile',name:'isolated',provider:'claude',
+    node_id:'remote',executable:'/usr/bin/claude',model:'first',reasoning_effort:'high',...changes}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,f.nodes);
+  f.add('recorded',{state:'retired',created_at:'2026-11-08T13:00:00.000Z',profile:snapshot()});
+  const target=(changes={})=>f.sessions.claudeHistoryTarget('chat','project',snapshot(changes),'recorded');
+  for(const changes of [{},{reasoning_effort:'medium'},{model:'second'},{model:undefined,reasoning_effort:undefined}])
+    assert.deepEqual(target(changes),{source:'recorded',native:'native-original',directory:'/owned/runtime'});
+  for(const changes of [{web_search:'live'},{executable:'/opt/claude'}])
+    assert.deepEqual(target(changes),{miss:'history_config_changed'});
 });
 
 test('Claude restart prewarm resumes a Swarm main chat only under the same Swarm controls, and names each miss',t=>{

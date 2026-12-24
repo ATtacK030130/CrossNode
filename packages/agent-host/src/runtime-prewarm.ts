@@ -93,8 +93,13 @@ export async function runtimePrewarmIdentity(input: RuntimePrewarmInput, templat
       stamp, scope, controls: input.native_controls, history:input.history_native_id,
       mcp: { command: entry.command, args: entry.args, environment },
     })).digest('hex');
-    // The SDK can refresh credentials during startup. Only the final claim uses the full stamp.
-    return { snapshot, scope, startupIdentity: identity(snapshot.startupInvariantStamp), identity: identity(snapshot.stamp) };
+    // A resumed CLI has a session, so the turn can still switch its model or effort before
+    // any input. The caller compares the full stamp and applies or replaces accordingly.
+    const live = !!input.history_native_id;
+    // The SDK can refresh credentials during startup. Only the final claim covers them.
+    return { snapshot, scope,
+      startupIdentity: identity(live ? snapshot.startupInferenceInvariantStamp : snapshot.startupInvariantStamp),
+      identity: identity(live ? snapshot.inferenceInvariantStamp : snapshot.stamp) };
   }
   const snapshot = await runtimeConfigurationSnapshot(input);
   const identity = createHash('sha256').update(JSON.stringify({

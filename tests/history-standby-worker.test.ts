@@ -13,17 +13,26 @@ const cases=[
   // Sent before the parked CLI finished starting: join it, never start a second one.
   {provider:'claude',variant:'early',boots:1,reason:'prewarmed_history_session'},
   {provider:'claude',variant:'died',boots:2,reason:'prewarmed_history_bridge'},
-  {provider:'claude',variant:'changed',boots:2,reason:undefined},
+  // Only the model and effort changed: the same process switches before it gets the message.
+  {provider:'claude',variant:'changed',boots:1,reason:'prewarmed_history_session',turn:{model:'other',effort:'high'},next:'reconfigure'},
+  {provider:'claude',variant:'early-changed',boots:1,reason:'prewarmed_history_session',turn:{model:'other',effort:'high'},next:'reconfigure'},
+  // Back to the default model: a running CLI cannot do that, so it closes before the next one starts.
+  {provider:'claude',variant:'reset',boots:2,reason:'prewarmed_history_session',turn:{model:undefined},next:'replace'},
+  // A launch flag changed: the parked process is refused.
+  {provider:'claude',variant:'relaunch',boots:2,reason:undefined,turn:{web_search:'live'}},
   {provider:'zcode',variant:'idle',boots:1,reason:'prewarmed_resume_session'},
-] as const;
-for(const {provider,variant,boots,reason} of cases) test(`${provider} parked worker (${variant}) waits for ownership, then resumes the exact previous ID once`,
+] as {provider:'claude'|'zcode';variant:string;boots:number;reason?:string;next?:string;
+  turn?:{model?:string;effort?:string;web_search?:string}}[];
+for(const {provider,variant,boots,reason,turn,next} of cases) test(`${provider} parked worker (${variant}) waits for ownership, then resumes the exact previous ID once`,
   {timeout:25000},async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'cn-standby-'));
   const dir=path.join(root,'runtime'),config=path.join(root,'data'),cli=path.join(root,'fixture.mjs');
   const log=path.join(root,'log'),lease='4'.repeat(48),boot=path.join(dir,'runtime-bootstrap.json');
   await fs.mkdir(dir,{mode:0o700});await fs.mkdir(config,{mode:0o700});
   const command=path.join(dir,'runtime-command-'+lease+'.json'),journal=path.join(dir,durableJournalFilename(durableLeaseDigest(lease)));
+  const early=variant.startsWith('early');
   const input={provider,executable:process.execPath,executable_args:[cli],native_cwd:dir,
+    ...(variant==='reset'?{model:'first'}:{}),
     native_controls:{provider,permission_mode:'default'},
     runtime:{environment_keys:[],web_search:'disabled',native_config:provider==='claude'?{kind:'claude',config_dir:config}:{kind:'zcode',data_dir:config}}};
   const mcp={command:process.execPath,args:['unused.mjs']};
@@ -46,10 +55,11 @@ for(const {provider,variant,boots,reason} of cases) test(`${provider} parked wor
     if (${JSON.stringify(provider)}==='claude' && process.argv[process.argv.indexOf('--resume')+1]!==sessionId)process.exit(10);
     createInterface({input:process.stdin}).on('line',raw=>{
       const m=JSON.parse(raw);log(m.method??m.type);
+       if(m.request?.subtype==='apply_flag_settings')log('apply '+JSON.stringify(m.request.settings));
       if(m.type==='control_request')setTimeout(()=>{
         send({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{}}});
         if(variant==='died'&&!previous)setTimeout(()=>{log('exit');process.exit(0);},50);
-      },variant==='early'?1500:0);
+      },variant.startsWith('early')?1500:0);
       if(m.type==='user'){
         send({type:'system',subtype:'init',session_id:sessionId});
         send({...m,session_id:sessionId});
@@ -88,7 +98,7 @@ for(const {provider,variant,boots,reason} of cases) test(`${provider} parked wor
   const initial=await until(f=>f.type==='crossnode.runtime.prewarm'&&f.state==='ready');
   assert.equal(initial.some(f=>f.type==='crossnode.runtime.initial_context'||f.type==='crossnode.runtime.accepted'),false);
   if(provider==='zcode')assert.deepEqual(await calls(),['boot','runtime/capabilities']);
-  else if(variant!=='early'){
+  else if(!early){
     // The CLI resumes behind the ready bridge and receives no user input.
     const expected=['boot','control_request',...(variant==='died'?['exit']:[])];
     for(let i=0;i<450&&(await calls()).length<expected.length;i++)await delay(20);
@@ -99,14 +109,20 @@ for(const {provider,variant,boots,reason} of cases) test(`${provider} parked wor
   const token=path.join(dir,'turn.token'),bridge=path.join(dir,'turn.bridge.json'),mcpFile=path.join(dir,'turn.mcp.json');
   await fs.writeFile(token,'fixture-'.repeat(8));await fs.writeFile(bridge,JSON.stringify({endpoint:'http://127.0.0.1:1',token_file:token}));
   await fs.writeFile(mcpFile,JSON.stringify({mcpServers:{crossnode:{...mcp,env:{CROSSNODE_BRIDGE_CONFIG:bridge}}}}));
-  await fs.writeFile(command+'.new',JSON.stringify({id:'turn',input:{...input,...(variant==='changed'?{model:'other'}:{}),dsh_lease_id:lease,resume:'original',mcp_config:mcpFile,prompt:'test'}}),{mode:0o600});
+  await fs.writeFile(command+'.new',JSON.stringify({id:'turn',input:{...input,...(turn&&'model' in turn?{model:turn.model}:{}),
+    runtime:{...input.runtime,...(turn?.effort?{reasoning_effort:turn.effort}:{}),...(turn?.web_search?{web_search:turn.web_search}:{})},dsh_lease_id:lease,resume:'original',mcp_config:mcpFile,prompt:'test'}}),{mode:0o600});
   await fs.rename(command+'.new',command);
   const frames=await until(f=>f.type==='crossnode.runtime.done');
   assert.equal(frames.at(-1).status,'completed',JSON.stringify(frames.slice(-3)));
   assert.ok(frames.some(f=>f.type==='crossnode.runtime.prewarm'&&f.state===(reason?'claimed':'discarded')));
   assert.deepEqual(frames.filter(f=>f.event?.method==='crossnode/runtimeDecision'&&f.event.params.decision==='reuse')
     .map(f=>f.event.params.reason),reason?[reason]:[]);
+  assert.deepEqual(frames.filter(f=>f.event?.method==='crossnode/runtimeDecision'&&f.event.params.decision!=='reuse')
+    .map(f=>f.event.params.decision),next?[next]:[]);
   const methods=await calls();
+  const applied=methods.filter(x=>x.startsWith('apply '));
+  assert.deepEqual(applied,next==='reconfigure'?['apply '+JSON.stringify({model:turn!.model,effortLevel:turn!.effort})]:[]);
+  if(applied.length)assert.ok(methods.indexOf(applied[0]!)<methods.indexOf('user'));
   assert.equal(methods.filter(x=>x==='boot').length,boots);
   assert.equal(methods.includes('overlap'),false);
   assert.equal(methods.filter(x=>x===(provider==='claude'?'user':'session/send')).length,1);

@@ -52,7 +52,7 @@ import { agentEnvironment } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
 import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
-import { previewAgentProfile, sameRuntimeAfterCodexUpdate, withSwarmControls } from './agent-runtime.ts';
+import { claudeLiveCompatible, previewAgentProfile, sameRuntimeAfterCodexUpdate, withSwarmControls } from './agent-runtime.ts';
 import { providerSupportsPlatform } from './provider-capabilities.ts';
 import { buildResumeCompatibility, compareRuntimeCompatibility, explicitDshProviderChange } from './runtime-compatibility.ts';
 import type { RuntimeCompatibilityResult } from './runtime-compatibility.ts';
@@ -906,7 +906,8 @@ export class Sessions {
   /** Only an exact, retired head may be reused for speculative Claude startup.
    * The native cwd is also the runtime directory and cannot be substituted.
    * A Swarm main chat qualifies only when the caller bound the same Swarm controls,
-   * which the runtime hash covers. `miss` is a diagnostic code, never shown to the model. */
+   * which the runtime hash covers. A different model or effort still qualifies: the spare
+   * launches with the current choice. `miss` is a diagnostic code, never shown to the model. */
   claudeHistoryTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string):
     {source:string;native:string;directory:string;miss?:undefined} | {miss:string} {
     if (profile.provider!=='claude' || profile.node_id==='local') return {miss:'history_not_confirmed'};
@@ -926,7 +927,7 @@ export class Sessions {
     const request=JSON.parse(String(row.request_json));
     if (row.status!=='succeeded') return {miss:'history_turn_not_succeeded'};
     if (row.provider!=='claude' || previous?.profile_id!==profile.profile_id ||
-        !previous?.runtime_hash || previous.runtime_hash!==profile.runtime_hash) return {miss:'history_config_changed'};
+        !previous?.runtime_hash || !claudeLiveCompatible(previous,profile)) return {miss:'history_config_changed'};
     if (request.control || request.fork_from || request.materialized_fork || request.native_goal)
       return {miss:'history_special_turn'};
     if (typeof row.native_session_id!=='string' || !row.native_session_id || row.native_session_id.length>200)

@@ -104,6 +104,14 @@ test('opening a Swarm main chat prepares a worker that its next message can clai
   assert.equal(requested[0].runtime_hash, bound.runtime_hash);
   assert.equal(pool.freshConversationDirectory('chat', bound, sent.native_controls, 'resume', history, 'turn'), history.directory);
 
+  // Only the model and effort can switch on the prepared process.
+  const chosen = f.chat.runtime_options;
+  f.chat.runtime_options = { ...chosen, model: 'other-model', reasoning_effort: 'low' };
+  assert.equal(valid(), true);
+  f.chat.runtime_options = { ...chosen, web_search: 'live' };
+  assert.equal(valid(), false);
+  f.chat.runtime_options = chosen;
+
   // Ending the Swarm changes how the next message launches, so the spare no longer applies.
   assert.equal(valid(), true);
   f.store.pauseSwarm(f.swarmId);

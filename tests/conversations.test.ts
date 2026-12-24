@@ -1523,6 +1523,24 @@ test('conversations.update preserves fresh prewarm on non-runtime edits and re-p
  assert.equal(prepares.length, 4);
  assert.deepEqual(prepares[3], { trigger: 'updated', effort: 'medium', mode: 'acceptEdits' });
  assert.equal(modeUpdated.settings.native_controls?.permission_mode, 'acceptEdits');
+
+ // A resumed Claude spare switches model and effort itself; any other choice still replaces it.
+ t.mock.method(f.backend.sessions.conversationRuntimes, 'sparesInferenceChange', () => true);
+ const kept = await f.call('conversations.update', {
+  conversation_id: chat.id,
+  expected_revision: modeUpdated.revision,
+  runtime_options: { ...modeUpdated.runtime_options, model: 'sonnet', reasoning_effort: 'high' },
+ });
+ assert.equal(kept.runtime_options.reasoning_effort, 'high');
+ assert.equal(discards.length, 3);
+ assert.equal(prepares.length, 4);
+ await f.call('conversations.update', {
+  conversation_id: chat.id,
+  expected_revision: kept.revision,
+  runtime_options: { ...kept.runtime_options, reasoning_effort: 'low', web_search: 'live' },
+ });
+ assert.equal(discards.length, 4);
+ assert.equal(prepares.length, 5);
 });
 
 test('conversations.update marks pre-commit rejections as rejected and keeps committed updates succeeded when prewarm discard throws', async t => {

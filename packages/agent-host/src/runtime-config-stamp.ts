@@ -94,6 +94,7 @@ export async function runtimeConfigurationStamp(input: RuntimeConfigurationInput
 export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationInput): Promise<{
   stamp: string;
   startupInvariantStamp: string;
+  startupInferenceInvariantStamp: string;
   inferenceInvariantStamp: string;
   claudeScope?: { stamp: string; hasProjectSettings: boolean };
 }> {
@@ -275,5 +276,6 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
     startupInvariantStamp: claudeCredentials
       ? stamp(metadata.filter(item => item[0] !== claudeCredentials))
       : full,
+    startupInferenceInvariantStamp: stamp(metadata.filter(item => item[0] !== claudeCredentials), true),
   };
 }

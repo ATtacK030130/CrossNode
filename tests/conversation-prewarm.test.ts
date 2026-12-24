@@ -6,6 +6,7 @@ import {test, type TestContext} from 'node:test';
 import {ConversationRuntimes} from '../packages/coordinator/src/conversation-runtimes.ts';
 import {Backend} from '../packages/coordinator/src/backend.ts';
 import {agentProfileSchema} from '../packages/agent-host/src/profile.ts';
+import {previewAgentProfile} from '../packages/coordinator/src/agent-runtime.ts';
 import {createHash} from 'node:crypto';
 import {hash} from '../packages/p0-host/src/hash.ts';
 
@@ -26,14 +27,15 @@ async function fixture(t: TestContext) {
   const collected:any[]=[];
   let stoppedContext:((entry:any)=>any)|undefined;
   let startWait:Promise<void>|undefined;
-  let omitReady = false;
+  let omitReady = false, liveSettings = false;
   let receiveTurn:((emit:()=>void)=>void)|undefined;
   internals.start=async(entry:any,_environment:unknown,signal:AbortSignal)=>{
     starts.push(entry);
     await startWait;
     const receive=internals.receiver(entry);
     if (!omitReady) receive('stdout',Buffer.from(JSON.stringify({type:'crossnode.runtime.ready',protocol_version:3,
-      control_lease:entry.lease,claude_prewarm:true,claude_initial_context:true})+'\n'));
+      control_lease:entry.lease,claude_prewarm:true,claude_initial_context:true,
+      ...(liveSettings ? {claude_live_settings:true} : {})})+'\n'));
     return {endpoint:'http://127.0.0.1:1234',mcpCommand:'/usr/bin/node',mcpScript:'/owned/mcp.mjs',
       write:async()=>{},remove:async()=>{},close:async()=>{closes.push(entry.directory);return stoppedContext?.(entry);},
       prepareTurn:async(files:any[],command:any,prepared:()=>void,publish:()=>void)=>{
@@ -67,7 +69,7 @@ async function fixture(t: TestContext) {
   });
   return {pool,internals,profile,host,node,live,starts,commands,grants,closes,collected,prepare,send,
     waitStart(value:Promise<void>){startWait=value;},onTurn(value:typeof receiveTurn){receiveTurn=value;},
-    omitReady(value=true){omitReady=value;},stopReceipt(factory:(entry:any)=>any){stoppedContext=factory;}};
+    omitReady(value=true){omitReady=value;},liveSettings(){liveSettings=true;},stopReceipt(factory:(entry:any)=>any){stoppedContext=factory;}};
 }
 
 test('Codex native standby is reserved by source, native ID, profile revision and one receiving turn',async t=>{
@@ -127,6 +129,40 @@ test('Claude history binds one standby worker to the previous directory and nati
   assert.equal(f.commands.length,1);
   assert.equal(f.commands[0].input.resume,history.native);
   assert.equal(f.commands[0].input.native_cwd,history.directory);
+});
+for (const supported of [true,false])
+test(`a model or effort change ${supported?'keeps':'replaces'} the Claude history spare when its worker ${supported?'can':'cannot'} switch them`,async t=>{
+  const f=await fixture(t);
+  if(supported)f.liveSettings();
+  const nodes:any={config:()=>f.node,live:f.live};
+  const snapshot=(changes={})=>previewAgentProfile({...agentProfileSchema.parse({id:'p',name:'isolated',provider:'claude',
+    node_id:'server',executable:'/usr/bin/claude',model:'first',reasoning_effort:'low',...changes}),
+    revision:1,created_at:'now',updated_at:'now',archived_at:null} as any,nodes);
+  const history={source:'last',native:'original',directory:'/owned/old-runtime'};
+  const prepare=(profile:any)=>f.pool.prepareFreshConversation({conversationId:'chat',host:f.host,profile,mode:'resume',
+    nativeControls:controls,history,valid:()=>true});
+  assert.equal(f.pool.sparesInferenceChange('chat'),false);
+  await prepare(snapshot());
+  assert.equal(f.pool.sparesInferenceChange('chat'),true);
+  const changed=snapshot({model:'second',reasoning_effort:'high'});
+  // Selecting the chat again after the change keeps the same worker.
+  await prepare(changed);
+  assert.equal(f.starts.length,1);
+  const reserve=(profile:any,nativeControls:any=controls)=>f.pool.freshConversationDirectory('chat',profile,nativeControls,'resume',history,'next');
+  assert.equal(reserve(snapshot({web_search:'live'})),undefined);
+  assert.equal(reserve(changed,{provider:'claude',permission_mode:'bypassPermissions'}),undefined);
+  assert.equal(reserve(changed),history.directory);
+  await f.send('next',history.directory,{resume:history.native,profile:changed,
+    args:{id:'next',provider:'claude',node_id:'server',grant_id:'next',native_controls:controls,model:'second'}});
+  assert.equal(f.starts.length,supported?1:2);
+  assert.equal(f.commands.length,1);
+  assert.equal(f.commands[0].input.model,'second');
+  assert.equal(f.commands[0].input.runtime.reasoning_effort,'high');
+});
+test('a fresh Claude spare still belongs to one exact model and effort',async t=>{
+  const f=await fixture(t);f.liveSettings();
+  await f.prepare();
+  assert.equal(f.pool.sparesInferenceChange('chat'),false);
 });
 test('fresh preparation starts one scoped worker without a model command or grant',async t=>{
   const f=await fixture(t);
