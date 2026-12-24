@@ -238,7 +238,9 @@ type PreparedPrewarmValue =
       liveScope: string;
       close(): Promise<void>;
     }
-  | { kind:'claude_history'; gate:RuntimeBridgeGate; close():Promise<void> }
+  | { kind:'claude_history'; gate:RuntimeBridgeGate; pending():boolean;
+      /** Join the one resumed CLI. An aborted turn stops it before returning. */
+      claim(signal:AbortSignal):Promise<ResumedHistory|undefined>; close():Promise<void> }
   | {
       kind: 'session_starter';
       provider: 'codex' | 'antigravity' | 'grok' | 'minimax' | 'zcode' | 'pi';
@@ -246,7 +248,10 @@ type PreparedPrewarmValue =
       invariant: string;
       close(): Promise<void>;
     };
+interface ResumedHistory { runtime:Runtime; stamp:string; inferenceInvariantStamp:string; liveScope:string }
 let prewarm: RuntimePrewarmSlot<PreparedPrewarmValue> | undefined;
+/** Whether an unclaimed resumed CLI is absent or proven idle. */
+let historyStandbyIdle: (()=>boolean) | undefined;
 let unsafeStandby=false;
 function assertStandbyQuiet(){
   if(unsafeStandby)throw Object.assign(new Error('Unexpected activity on a parked Codex thread; input was not submitted.'),
@@ -517,7 +522,7 @@ const canRetireIdle = (expected: IdleRetirementExpected): boolean => {
         candidate.runtime.alive && candidate.runtime.idleForRetirement === true && candidate.gate.idleForRetirement &&
         (candidate.runtime.sessionId ?? null) === expected.native_session_id;
     }
-    return !runtime && !dashboardSessionId && initialContextSettled &&
+    return !runtime && !dashboardSessionId && initialContextSettled && historyStandbyIdle?.() !== false &&
       !!bootstrap.prewarm && (bootstrap.prewarm.input.provider !== 'claude' || !!bootstrap.prewarm.input.history_native_id) &&
       expected.native_session_id === null;
   }
@@ -807,7 +812,8 @@ async function create(
     return createPiRuntime(piOptions);
   }
   if (input.provider === 'claude') {
-    const createRuntime = preparing
+    // The SDK spare is fresh-only. A known history resumes through the ordinary CLI transport.
+    const createRuntime = preparing && !input.resume
       ? (await import('./claude-sdk-runtime.ts')).prepareClaudeSdkRuntime
       : (await import('./claude-runtime.ts')).createClaudeRuntime;
     return createRuntime({
@@ -870,7 +876,7 @@ function startPrewarm() {
       write({type:'crossnode.runtime.prewarm', state:nextState, ...(reason ? {reason} : {})});
       if(nextState==='ready')void readInitialContext();
       else if(nextState==='claimed'||nextState==='discarded'||nextState==='failed'){
-        initialCandidate=undefined; initialContextSettled=false;
+        initialCandidate=undefined; initialContextSettled=false; historyStandbyIdle=undefined;
       }
     },
     prepare: async (signal, identify) => {
@@ -881,8 +887,10 @@ function startPrewarm() {
         const expected = path.join(bootstrap.runtime_directory, 'runtime-prewarm-mcp.json');
         if (!samePlatformPath(request.input.mcp_config, expected)) throw new Error('Invalid prewarm MCP template location.');
         if (request.input.history_native_id) {
-          // Opening a real --resume or SDK startup may run session hooks. Park only
-          // the owned worker, loaded adapter, configuration and inactive bridge.
+          // The bridge is ready at once; the real --resume CLI starts behind it, so a
+          // quick send joins that same process instead of starting a second one.
+          // Resuming runs SessionStart hooks but submits no input. An unused CLI is
+          // killed, not closed gracefully, so it appends nothing to the transcript.
           if (!bootstrap.durable || bootstrap.initial_context || request.input.native_cwd!==bootstrap.runtime_directory)
             throw Error('History preparation requires the original durable directory.');
           const [before] = await Promise.all([
@@ -892,8 +900,40 @@ function startPrewarm() {
           signal.throwIfAborted();
           const bridge=await RuntimeBridgeGate.openTemplate(bootstrap.runtime_directory,request.mcp);
           initialContextSettled=true;
-          const value:PreparedPrewarmValue={kind:'claude_history',gate:bridge,close:()=>bridge.close()};
-          return {identity:before.identity,value,close:value.close};
+          const stopping=new AbortController();
+          let settled=false, resumed:ResumedHistory|undefined, identity=before.identity;
+          const starting=(async()=>{
+            let owner:Runtime|undefined;
+            try {
+              owner=await create({...request.input,mcp_config:bridge.mcpConfig,resume:request.input.history_native_id},
+                AbortSignal.any([signal,stopping.signal]),()=>{},{gate:bridge,current:()=>!!owner&&runtime===owner});
+              const after=await runtimePrewarmIdentity(request.input,request.mcp);
+              if(signal.aborted||stopping.signal.aborted||!owner.alive||after.scope!==before.scope||!after.scope||
+                  after.snapshot.startupInvariantStamp!==before.snapshot.startupInvariantStamp)
+                throw Error('The resumed CLI is not usable.');
+              // The CLI may refresh its own credentials while starting.
+              identity=after.identity;
+              resumed={runtime:owner,stamp:after.snapshot.stamp,
+                inferenceInvariantStamp:after.snapshot.inferenceInvariantStamp,liveScope:after.scope};
+            } catch {
+              // Optional: the turn keeps the bridge and starts its own CLI, reporting any real error.
+              await owner?.close().catch(()=>{});
+            } finally { settled=true; }
+          })();
+          historyStandbyIdle=()=>settled&&(!resumed||!resumed.runtime.alive||resumed.runtime.idleForRetirement===true);
+          const release=async()=>{ stopping.abort(); await starting; await resumed?.runtime.close(); };
+          const value:PreparedPrewarmValue={kind:'claude_history',gate:bridge,pending:()=>!settled,
+            claim:async claimSignal=>{
+              const cancel=()=>stopping.abort();
+              claimSignal.addEventListener('abort',cancel,{once:true});
+              if(claimSignal.aborted)cancel();
+              try { await starting; } finally { claimSignal.removeEventListener('abort',cancel); }
+              if(!claimSignal.aborted&&resumed?.runtime.alive)return resumed;
+              await release();
+              return undefined;
+            },
+            close:async()=>{ try { await release(); } finally { await bridge.close(); } }};
+          return {get identity(){return identity;},value,close:value.close};
         }
         const bytes = JSON.stringify({mcpServers:{crossnode:request.mcp}});
         try { await fs.writeFile(expected, bytes, {mode:0o600, flag:'wx'}); }
@@ -1264,11 +1304,29 @@ async function execute(command: Command): Promise<void> {
         const prepared = candidate?.success
           ? await prewarm.handoff(() => runtimePrewarmIdentity(candidate.data), abort.signal) : undefined;
         if (!candidate?.success) prewarm.discard();
+        // Never let a rejected spare and a cold CLI hold the same history at once.
+        if (history && !prepared) await prewarm.close().catch(() => {});
         if (prepared) {
           if (history && prepared.kind==='claude_history' && !prepared.gate.poisoned) {
             gate=prepared.gate;
-            historyBridge=true;
-            emit({method:'crossnode/runtimeDecision',params:{decision:'reuse',provider:'claude',reason:'prewarmed_history_bridge'}});
+            if(prepared.pending())emit({method:'crossnode/runtimeProgress',params:{phase:'initializing_agent',provider:'claude'}});
+            const resumed=await prepared.claim(abort.signal);
+            abort.signal.throwIfAborted();
+            if(gate.poisoned){
+              // A parked CLI used a tool without a turn. Neither it nor its bridge may continue.
+              await prepared.close().catch(()=>{});
+              gate=undefined;
+            }else if(resumed){
+              runtime=resumed.runtime;
+              runtimeStamp=resumed.stamp;
+              runtimeInferenceInvariant=resumed.inferenceInvariantStamp;
+              runtimeLiveScope=resumed.liveScope;
+              adoptedPrewarm=true;
+              emit({method:'crossnode/runtimeDecision',params:{decision:'reuse',provider:'claude',reason:'prewarmed_history_session'}});
+            }else{
+              historyBridge=true;
+              emit({method:'crossnode/runtimeDecision',params:{decision:'reuse',provider:'claude',reason:'prewarmed_history_bridge'}});
+            }
           } else if (!history && prepared.kind === 'claude' && prepared.runtime.alive && !prepared.gate.poisoned) {
             runtime = prepared.runtime;
             gate = prepared.gate;
