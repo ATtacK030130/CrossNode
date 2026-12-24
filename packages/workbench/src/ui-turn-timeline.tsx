@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { Fragment, cloneElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { SpinnerActivityLike } from './lib-agent-activity.ts';
 import { buildPlan, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
 import { buildSteps } from './lib-steps.ts';
@@ -67,7 +67,9 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   memberName?: (memberId: string) => string | undefined;
 }) {
   const locale = useLocale();
-  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence, opening, caughtUp } = useStepEvents(sessionId, live, provider, undefined, starting);
+  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence, opening, caughtUp, addArrivals } = useStepEvents(sessionId, live, provider, undefined, starting);
+  // New text never shows ahead of the operations that came before it, which would then push it down.
+  useLayoutEffect(addArrivals, [parts, addArrivals]);
   // Text and operations come from separate reads. Until both are up to date the turn stays as the last
   // visit left it (or shows only its live row), and then takes everything it missed in one step.
   const [waited, setWaited] = useState(false);

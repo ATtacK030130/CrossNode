@@ -76,7 +76,7 @@ async function openPage(t: Parameters<typeof testBrowser>[0]) {
           const output = { version: 1, messages: view.messages, final_message_id: null, status: view.live ? 'streaming' : 'completed', truncated: false };
           return <Profiler id="turn" onRender={() => { window.commits++; }}><TurnTimeline key={view.id}
             element={<ChatMessage role="assistant" agentName="Claude" hideHeader text="" assistantOutput={output} streaming={view.live} pending={false} />}
-            parts={[{ kind: 'reply', text: '', output }]} projectId="p"
+            parts={view.parts ?? [{ kind: 'reply', text: '', output }]} projectId="p"
             execution={{ provider: 'claude', sessionId: view.id, live: view.live, refreshing: view.refreshing }}
             renderInput={() => null} onQuestionChanged={() => {}} /></Profiler>;
         }
@@ -219,7 +219,7 @@ test('a subagent at work does not render the main turn again', { timeout: 45000 
     return { events: events.length, commits: window.commits - before, rows: window.rows() };
   })()`) as Promise<{ events: number; commits: number; rows: string }>;
   const own = await publish(`event => event.payload.native.type === 'assistant'`);
-  assert.ok(own.commits >= own.events, 'the turn follows its own events');
+  assert.ok(own.commits >= 1, 'the turn follows its own events');
   // What the last operation started has to end first; the clock of the live row ticks on.
   await page.waitForTimeout(1500);
   const subagent = `event => !event.payload.native.type`;
@@ -231,6 +231,72 @@ test('a subagent at work does not render the main turn again', { timeout: 45000 
   // The command the turn starts next still shows in its live row.
   await page.evaluate(() => { const w = window as any; for (const event of w.beat(151).slice(0, 2)) w.publish('child', event); });
   await page.waitForFunction(() => /run 151/.test(document.querySelector('[data-live]')?.textContent ?? ''), undefined, { timeout: 5000 });
+  assert.deepEqual(errors, []);
+});
+
+test('a burst of events shows its first at once and the rest in a few steps', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(`const turn = window.turn(20); window.host.events = turn.events; window.share('burst'); window.show({ id: 'burst', messages: turn.messages });`, running(20));
+  await page.waitForTimeout(1000);
+  const burst = await page.evaluate(async () => {
+    const w = window as any, pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const shows = async (text: string) => {
+      const start = performance.now();
+      while (!document.querySelector('[data-live]')?.textContent?.includes(text) && performance.now() - start < 3000) await pause(1);
+      return performance.now() - start;
+    };
+    const before = w.commits, [, call, result] = w.beat(20);
+    w.publish('burst', call);
+    const first = await shows('run 20');
+    w.publish('burst', result);
+    let events = 2;
+    for (let index = 21; index < 60; index++) for (const event of w.beat(index).slice(1, index === 59 ? 2 : 3)) { w.publish('burst', event); events++; await pause(1); }
+    return { events, first, last: await shows('run 59'), commits: w.commits - before };
+  });
+  assert.ok(burst.first < 80, `the first event shows after ${burst.first} ms`);
+  assert.ok(burst.last < 1000, `the last event shows after ${burst.last} ms`);
+  assert.ok(burst.commits * 2 < burst.events, `${burst.commits} renders for ${burst.events} events`);
+  assert.deepEqual(errors, []);
+});
+
+/** A turn of three beats whose fourth has just arrived in one go: its first event is on screen, the others wait. */
+const arriving = (id: string) => `window.next = window.turn(5); window.host.events = window.next.events.slice(0, 4 * window.beat(0).length);
+  window.host.delay = 400; for (const event of window.beat(3).slice(0, 3)) window.publish('${id}', event);`;
+const openThree = (id: string) => `const turn = window.turn(3); window.host.events = turn.events; window.release = window.share('${id}'); window.show({ id: '${id}', messages: turn.messages });`;
+
+test('leaving while events wait to be added does not lose them', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(openThree('leave'), running(3));
+  await page.evaluate(`(async () => { ${arriving('leave')} await new Promise(resolve => setTimeout(resolve, 20)); window.show(null); window.release(); window.host.delay = 25; })()`);
+  const frames = await watch(`window.show({ id: 'leave', messages: window.next.messages.slice(0, 4), live: false });`, 'tw'.repeat(4));
+  assert.equal(frames.at(-1)!.rows, 'tw'.repeat(4));
+  assert.deepEqual(errors, []);
+});
+
+test('a turn that ends while results wait to be added never shows them as missing', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(openThree('end'), running(3));
+  // The text is in already, so the end of the turn is all that changes.
+  await page.evaluate(() => { const w = window as any; w.show({ parts: [{ kind: 'reply', text: '', output: { version: 1, messages: w.turn(4).messages, final_message_id: null, status: 'streaming', truncated: false } }] }); });
+  const ended = await page.evaluate(`(() => { ${arriving('end')} window.show({ live: false }); return { rows: window.rows(), text: document.body.textContent }; })()`) as { rows: string; text: string };
+  assert.equal(ended.rows, 'tw'.repeat(4));
+  assert.doesNotMatch(ended.text, /incomplete/i);
+  assert.deepEqual(errors, []);
+});
+
+test('new text does not show ahead of operations that wait to be added', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(openThree('order'), running(3));
+  const rows = await page.evaluate(`(() => { ${arriving('order')} window.show({ messages: window.next.messages }); return window.rows(); })()`);
+  assert.equal(rows, running(5));
   assert.deepEqual(errors, []);
 });
 

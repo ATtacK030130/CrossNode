@@ -1,6 +1,6 @@
 // Operation rows read in English regardless of the app language; see `opT`.
 import { t, opT as tr, useLocale, getLocale } from './lib-i18n.ts';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
 import { client } from "./lib-api.ts";
 import { read, toApiError, type ApiError } from "./lib-api.ts";
 import { pretty } from "./lib-format.ts";
@@ -83,6 +83,8 @@ export function DiffStats({ additions, deletions }: { additions: number | null; 
 const PAGE = 200;
 const MAX_PAGES = 25;
 const TAIL_PAGES = 5;
+/** Every change to the events builds the whole turn again, so events in quick succession share one. */
+const ARRIVALS_MS = 100;
 /** Text deltas and activity heartbeats carry state the turn already has; steps never need them. */
 const NOISE = new Set(["message.delta", "stream.event", "session.activity"]);
 const EXCLUDE_STEP_NOISE = ["stream.event", "message.delta", "session.activity"];
@@ -188,6 +190,25 @@ export function useStepEvents(
     ? { events: cached?.events ?? null, through: cached?.last ?? 0 } : null);
   const [caughtUp, setCaughtUp] = useState(!opening);
   const resumeCatchUpInFlight = useRef(false);
+  /** Live events that have not been added yet. `last` is already past them, `lastSequence` is not. */
+  const arrivals = useRef<{ events: StepEvent[]; timer?: number; addedAt: number }>({ events: [], addedAt: -Infinity });
+  const takeArrivals = useCallback(() => {
+    const { events: batch, timer } = arrivals.current;
+    clearTimeout(timer);
+    arrivals.current = { events: [], addedAt: batch.length ? performance.now() : arrivals.current.addedAt };
+    return batch;
+  }, []);
+  const addArrivals = useCallback(() => {
+    const batch = takeArrivals();
+    if (!batch.length) return;
+    setLastSequence((prev) => Math.max(prev, batch[batch.length - 1].sequence));
+    setEvents((previous) => previous && mergeStepEvents(previous, batch));
+  }, [takeArrivals]);
+  useEffect(() => () => void takeArrivals(), [sessionId, takeArrivals]);
+  // A finished turn calls what has no result incomplete, so the last results have to be in first.
+  useLayoutEffect(() => {
+    if (!live) addArrivals();
+  }, [live, addArrivals]);
   const liveRef = useRef(live);
   liveRef.current = live;
   const providerRef = useRef(provider);
@@ -230,6 +251,7 @@ export function useStepEvents(
       return;
     }
     const controller = new AbortController();
+    takeArrivals();
     missingFrom.current = null;
     setHistoryLoaded(false);
     setEvents(null);
@@ -291,7 +313,7 @@ export function useStepEvents(
       },
     );
     return () => controller.abort();
-  }, [visible, sessionId, reload]);
+  }, [visible, sessionId, reload, takeArrivals]);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const handleIncomingEvent = useCallback((event: StepEvent & { sequence: number }) => {
@@ -313,13 +335,13 @@ export function useStepEvents(
       return;
     }
     if (isNoise(event)) return;
-    setLastSequence((prev) => Math.max(prev, event.sequence));
-    setEvents((previous) =>
-      previous && !previous.some((e) => e.sequence === event.sequence)
-        ? [...previous, event].sort((a, b) => a.sequence - b.sequence)
-        : previous,
-    );
-  }, []);
+    // The first of a burst shows at once, the rest together.
+    const waiting = arrivals.current;
+    waiting.events.push(event);
+    const wait = waiting.addedAt + ARRIVALS_MS - performance.now();
+    if (wait <= 0) addArrivals();
+    else waiting.timer ??= window.setTimeout(addArrivals, wait);
+  }, [addArrivals]);
 
   const handleStreamReset = useCallback(() => {
     last.current = 0;
@@ -510,8 +532,9 @@ export function useStepEvents(
   useEffect(() => {
     if (!events || !historyLoaded) return;
     stepCache.delete(sessionId);
-    // The stream may have added rows past a gap that is still being read; the next view starts at the gap.
-    stepCache.set(sessionId, { events, last: missingFrom.current ?? last.current, truncated, live });
+    // The next view reads on from what is in `events`, not from what has arrived. The stream may also have
+    // added rows past a gap that is still being read; then it starts at the gap.
+    stepCache.set(sessionId, { events, last: missingFrom.current ?? lastSequence, truncated, live });
     if (stepCache.size > STEP_CACHE_LIMIT) stepCache.delete(stepCache.keys().next().value!);
   }, [events, truncated, historyLoaded, lastSequence, sessionId, live]);
   return {
@@ -525,6 +548,7 @@ export function useStepEvents(
     lastSequence,
     opening,
     caughtUp,
+    addArrivals,
     retry: () => setReload((value) => value + 1),
   };
 }
