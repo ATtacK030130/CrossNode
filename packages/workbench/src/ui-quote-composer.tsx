@@ -52,6 +52,14 @@ import {
   stripStrayCharsWithOffset,
 } from './lib-composer-keys.ts';
 import { splitTextWithSentMentions, type SentMentionInfo } from './lib-swarm-core.ts';
+import {
+  isScrollbarPress,
+  placeSelectionToolbar,
+  readableView,
+  sameRange,
+  selectionExtent,
+  type ToolbarSide,
+} from './lib-selection-toolbar.ts';
 import './styles-side-questions.css';
 
 const isMac =
@@ -2124,7 +2132,7 @@ function isSelectableMessageNode(node: Node | null, container: HTMLElement): boo
 
 export function captureMessageSelection(container: HTMLElement): {
   capture: SelectionQuoteCapture;
-  anchorRect: DOMRect;
+  range: Range;
 } | null {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
@@ -2136,10 +2144,8 @@ export function captureMessageSelection(container: HTMLElement): {
   }
   const text = normalizeQuoteText(selection.toString());
   if (!text) return null;
-  const range = selection.getRangeAt(0);
-  const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0);
-  const anchorRect = rects.at(-1) ?? range.getBoundingClientRect();
-  if (!anchorRect || (anchorRect.width === 0 && anchorRect.height === 0)) return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  if (!selectionExtent(range)) return null;
 
   const anchorEl = elementFromNode(selection.anchorNode);
   const turnEl = anchorEl?.closest<HTMLElement>('[data-turn-id]');
@@ -2156,12 +2162,13 @@ export function captureMessageSelection(container: HTMLElement): {
       ...(turnId ? { turnId } : {}),
       ...(role ? { role } : {}),
     },
-    anchorRect,
+    range,
   };
 }
 
 /**
  * Floating `[ Quote Ctrl+L | Side Question Ctrl+E ]` pill anchored near the selected message text.
+ * It stays with the selection while the log scrolls, and hides only while no selected line is in view.
  */
 export function TextSelectionQuotePopover({
   containerRef,
@@ -2177,9 +2184,8 @@ export function TextSelectionQuotePopover({
   useLocale();
   const [active, setActive] = useState<{
     capture: SelectionQuoteCapture;
-    anchorRect: DOMRect;
+    range: Range;
   } | null>(null);
-  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -2190,7 +2196,6 @@ export function TextSelectionQuotePopover({
 
   const clearSelectionAndClose = () => {
     setActive(null);
-    setCoords(null);
     try {
       window.getSelection()?.removeAllRanges();
     } catch {
@@ -2213,13 +2218,15 @@ export function TextSelectionQuotePopover({
           setActive(null);
           return;
         }
-        setActive(captureMessageSelection(container));
+        const next = captureMessageSelection(container);
+        setActive((previous) => (previous && next && sameRange(previous.range, next.range) ? previous : next));
       });
     };
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (popoverRef.current && target && popoverRef.current.contains(target)) return;
+      if (isScrollbarPress(event)) return;
       if (activeRef.current) setActive(null);
     };
 
@@ -2249,6 +2256,8 @@ export function TextSelectionQuotePopover({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && activeRef.current) {
+        // A check still queued by the last mouseup would open it again.
+        cancelAnimationFrame(frame);
         setActive(null);
         return;
       }
@@ -2268,18 +2277,11 @@ export function TextSelectionQuotePopover({
       else onSideQuestionRef.current(capture);
     };
 
-    const onScroll = () => {
-      if (activeRef.current) setActive(null);
-    };
-
-    const container = containerRef.current;
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('keyup', onKeyUp, true);
     document.addEventListener('selectionchange', onSelectionChange);
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('resize', onScroll);
-    container?.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener('pointerdown', onPointerDown, true);
@@ -2287,31 +2289,44 @@ export function TextSelectionQuotePopover({
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('selectionchange', onSelectionChange);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', onScroll);
-      container?.removeEventListener('scroll', onScroll);
     };
   }, [enabled, containerRef]);
 
   useLayoutEffect(() => {
-    if (!active) {
-      setCoords(null);
-      return;
-    }
-    const pop = popoverRef.current;
-    const width = pop?.offsetWidth || 256;
-    const height = pop?.offsetHeight || 38;
-    const margin = 10;
-    const gap = 8;
-    const rect = active.anchorRect;
-    const preferredLeft = rect.right - width + 16;
-    const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin));
-    const belowTop = rect.bottom + gap;
-    const top =
-      belowTop + height <= window.innerHeight - margin
-        ? belowTop
-        : Math.max(margin, rect.top - height - gap);
-    setCoords({ left, top });
-  }, [active]);
+    const container = containerRef.current;
+    if (!enabled || !active || !container) return;
+    let side: ToolbarSide | undefined;
+    // Written straight to the element: a render per scroll event would trail behind the text.
+    const place = () => {
+      const pop = popoverRef.current;
+      if (!pop) return;
+      const extent = selectionExtent(active.range);
+      const spot = extent && placeSelectionToolbar(
+        extent,
+        readableView(container),
+        { width: pop.offsetWidth, height: pop.offsetHeight },
+        side,
+      );
+      side = spot?.side;
+      pop.dataset.away = spot ? '0' : '1';
+      if (!spot) return;
+      pop.style.left = `${spot.left}px`;
+      pop.style.top = `${spot.top}px`;
+    };
+    place();
+    // Capture also hears code blocks and tables that scroll inside the log.
+    container.addEventListener('scroll', place, { capture: true, passive: true });
+    window.addEventListener('resize', place);
+    // Panels, the composer and unfolding steps move the text without a scroll.
+    const resized = new ResizeObserver(place);
+    resized.observe(container);
+    for (const child of container.children) resized.observe(child);
+    return () => {
+      container.removeEventListener('scroll', place, { capture: true });
+      window.removeEventListener('resize', place);
+      resized.disconnect();
+    };
+  }, [active, enabled, containerRef]);
 
   if (!enabled || !active) return null;
 
@@ -2324,11 +2339,6 @@ export function TextSelectionQuotePopover({
       className="quote-selection-popover"
       role="toolbar"
       aria-label={tr('选中内容操作', 'Selection actions')}
-      style={{
-        left: coords?.left ?? 0,
-        top: coords?.top ?? 0,
-        visibility: coords ? 'visible' : 'hidden',
-      }}
       onMouseDown={(event) => event.preventDefault()}
     >
       <button

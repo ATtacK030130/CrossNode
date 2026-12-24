@@ -6,7 +6,8 @@ import { build } from 'esbuild';
 import { testBrowser } from './helpers/browser.ts';
 
 test('Text selection popover supports inline Quote and Side Question right-panel across Antigravity, Claude, Codex, and DeepSeek (DSH)', { timeout: 60000 }, async (t) => {
-  const browser = await testBrowser(t);
+  // Real scrollbars: dragging one is part of what is tested.
+  const browser = await testBrowser(t, { ignoreDefaultArgs: ['--hide-scrollbars'] });
   if (!browser) return;
   const source = path.resolve('packages/workbench/src').replaceAll('\\', '/');
   const bundle = await build({
@@ -238,6 +239,16 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await headerBtn.waitFor({ state: 'visible' });
 
   const selectAssistantText = async () => {
+    // The popover shows only beside text in view, and the log may still be following a sent message.
+    await page.evaluate(async () => {
+      const target = document.querySelector('.chat-turn .md p')!;
+      for (let still = 0, tries = 0; still < 4 && tries < 60; tries += 1) {
+        const before = target.getBoundingClientRect().top;
+        target.scrollIntoView({ block: 'center' });
+        still = Math.abs(target.getBoundingClientRect().top - before) < 1 ? still + 1 : 0;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    });
     await page.evaluate(() => {
       const target = document.querySelector('.chat-turn .md p');
       if (!target || !target.firstChild) throw new Error('missing assistant text node');
@@ -256,6 +267,81 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await popover.waitFor({ state: 'visible' });
   const buttons = popover.locator('.quote-selection-btn');
   assert.equal(await buttons.count(), 2);
+
+  // 2b. Scrolling keeps the popover with the selected text; it hides only while that text is out of view.
+  await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>('.chat-log')!;
+    for (const place of ['prepend', 'append'] as const) {
+      const spacer = document.createElement('div');
+      spacer.className = 'test-spacer';
+      spacer.style.cssText = 'flex: none; height: 1600px';
+      log[place](spacer);
+    }
+  });
+  await page.mouse.move(680, 300);
+  // The wheel, as a reader would: the log follows its tail until it is scrolled up from there.
+  await page.mouse.wheel(0, 5000);
+  await page.waitForTimeout(400);
+  const scrollTextTo = async (top: number) => {
+    const textTop = () => page.evaluate(() => document.querySelector('.chat-turn .md p')!.getBoundingClientRect().top);
+    await page.waitForTimeout(150);
+    await page.mouse.wheel(0, (await textTop()) - top);
+    await page.waitForTimeout(400);
+    assert.ok(Math.abs((await textTop()) - top) <= 2, `the log scrolled the text to ${top}, got ${await textTop()}`);
+    return popoverState();
+  };
+  const popoverState = () =>
+    page.evaluate(() => {
+      const pop = document.querySelector<HTMLElement>('.quote-selection-popover');
+      const rects = window.getSelection()!.getRangeAt(0).getClientRects();
+      return {
+        visible: !!pop && getComputedStyle(pop).visibility === 'visible',
+        top: pop?.getBoundingClientRect().top ?? 0,
+        bottom: pop?.getBoundingClientRect().bottom ?? 0,
+        textBottom: rects[rects.length - 1]!.bottom,
+        footTop: document.querySelector('.chat-foot')!.getBoundingClientRect().top,
+      };
+    });
+  for (const y of [420, 300, 200]) {
+    const at = await scrollTextTo(y);
+    assert.ok(at.visible && Math.abs(at.top - at.textBottom - 8) <= 1, `popover follows the text: ${JSON.stringify(at)}`);
+  }
+  assert.equal((await scrollTextTo(-600)).visible, false, 'hidden while the text is above the view');
+  assert.equal((await scrollTextTo(1500)).visible, false, 'hidden while the text is below the view');
+  const returned = await scrollTextTo(300);
+  assert.ok(returned.visible, 'returns with the text');
+  const edge = await page.evaluate(() => document.querySelector('.chat-foot')!.getBoundingClientRect().top - 40);
+  const resting = await scrollTextTo(edge);
+  assert.ok(resting.visible && resting.bottom <= resting.footTop, `rests above the composer: ${JSON.stringify(resting)}`);
+  // Dragging the log's scrollbar keeps the popover with the text as well.
+  const beforeDrag = await scrollTextTo(300);
+  const thumb = await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>('.chat-log')!;
+    const rect = log.getBoundingClientRect();
+    return {
+      width: log.offsetWidth - log.clientWidth,
+      x: rect.right - 6,
+      y: rect.top + ((log.scrollTop + log.clientHeight / 2) / log.scrollHeight) * rect.height,
+    };
+  });
+  assert.ok(thumb.width > 0, 'the log shows a real scrollbar');
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x, thumb.y + 10, { steps: 5 });
+  await page.waitForTimeout(150);
+  const dragging = await popoverState();
+  assert.ok(dragging.textBottom < beforeDrag.textBottom - 5, `the drag scrolled the log: ${JSON.stringify({ beforeDrag, dragging })}`);
+  assert.ok(dragging.visible && Math.abs(dragging.top - dragging.textBottom - 8) <= 1, `popover follows a scrollbar drag: ${JSON.stringify(dragging)}`);
+  await page.mouse.up();
+  // Escape dismisses it for good; scrolling does not bring it back.
+  await page.keyboard.press('Escape');
+  await popover.waitFor({ state: 'detached' });
+  await page.mouse.move(680, 300);
+  await scrollTextTo(260);
+  assert.equal(await popover.count(), 0);
+  await page.evaluate(() => document.querySelectorAll('.test-spacer').forEach((el) => el.remove()));
+  await selectAssistantText();
+  await popover.waitFor({ state: 'visible' });
 
   // 3. Click Quote -> inline quote token is inserted INSIDE .chat-input (equal to text, not a separate column)
   await buttons.nth(0).click();
@@ -320,6 +406,7 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await selectAssistantText();
   await popover.waitFor({ state: 'visible' });
   await popover.locator('.quote-selection-btn').nth(0).click();
+  await chatInput.locator('.composer-quote-inline').nth(0).waitFor({ state: 'visible' });
   assert.equal(await chatInput.locator('.composer-quote-inline').count(), 1);
 
   await page.keyboard.press('Shift+Enter');
@@ -327,6 +414,7 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await selectAssistantText();
   await popover.waitFor({ state: 'visible' });
   await popover.locator('.quote-selection-btn').nth(0).click();
+  await chatInput.locator('.composer-quote-inline').nth(1).waitFor({ state: 'visible' });
   assert.equal(await chatInput.locator('.composer-quote-inline').count(), 2);
 
   await page.keyboard.press('Shift+Enter');
@@ -398,6 +486,7 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await selectAssistantText();
   await popover.waitFor({ state: 'visible' });
   await popover.locator('.quote-selection-btn').nth(0).click();
+  await chatInput.locator('.composer-quote-inline').first().waitFor({ state: 'visible' });
   await page.keyboard.press('Enter');
   await page.waitForFunction(
     () => (window as any).recordedRpcs.filter((r: any) => r.method === 'conversations.send').length === 2,
@@ -585,6 +674,7 @@ test('Text selection popover supports inline Quote and Side Question right-panel
   await selectSideReplyText();
   await popover.waitFor({ state: 'visible' });
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+l' : 'Control+l');
+  await sqPane.locator('.sq-input .composer-quote-inline').nth(1).waitFor({ state: 'visible' });
   assert.equal(await sqPane.locator('.sq-input .composer-quote-inline').count(), 2);
 
   await selectSideReplyText();
