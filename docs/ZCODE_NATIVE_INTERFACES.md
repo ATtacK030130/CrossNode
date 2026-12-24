@@ -1,6 +1,6 @@
 # ZCode 原生接口档案与适配现状
 
-> 更新日期：2026-12-14  
+> 更新日期：2026-12-24  
 > 上游标的：`zai-org/ZCode`（本机验证版本：CLI `0.18.4` / source `v4.2.0`，位于 `D:/zcode/repo`）  
 > Crossnode 适配入口：[zcode-runtime.ts](../packages/agent-host/src/zcode-runtime.ts)、[zcode-events.ts](../packages/agent-host/src/zcode-events.ts)、[zcode-credentials.ts](../packages/agent-host/src/zcode-credentials.ts)、[zcode-account.ts](../packages/agent-host/src/zcode-account.ts)、[zcode-model-catalog.ts](../packages/agent-host/src/zcode-model-catalog.ts)、[zcode-diagnostics.ts](../packages/agent-host/src/zcode-diagnostics.ts)、[dashboard-zcode.ts](../packages/agent-host/src/dashboard-zcode.ts)、[provider-capabilities.ts](../packages/coordinator/src/provider-capabilities.ts)
 
@@ -70,3 +70,14 @@
 - **旧版本**：这份回答按严格 schema 校验，不认识该字段的版本会让打开会话失败，错误信息里带字段名。此时去掉该字段重试一次；那些版本的 subagent 行为没有验证。
 - **策略为 `off`**：`toolDenylist` 去掉 `Agent`，模型看不到该工具。
 - **证据**：真实 CLI 0.18.4 经 `zcode-runtime.ts` 启动，模型端用本机假服务（本机账号返回 `[1113]` 余额不足，没有用真实模型验证）。改动前 5.8 秒结束本轮，subagent 结果 8.9 秒才到；改动后结果先到，再结束本轮。
+
+---
+
+## 6. 用量事件（2026-12-24）
+
+- **一次请求报两次**：每次模型请求完成时，线上先后到达两条 `session.updated`，`usage` 相同。第一条是请求状态，`payload.type` 为 `model_request_completed`，带 `requestId`、`durationMs`；第二条是模型步骤完成，没有 `type`，带 `stopReason`、`contextWindow`。
+- **处理**：只按第一条计用量，第二条只取 `contextWindow`。如果 CLI 的状态事件不带用量，才按第二条计。此前两条都计，ZCode 的用量统计因此翻倍，改动前已写入的记录没有修正。
+- **实时 token**：每计一次请求，发一条 `crossnode/zcode` 的 `message_usage`，工作台运行行累加输出；标题生成的请求只进用量统计，不进运行行。请求进行中没有用量，所以数字按请求跳动，不随每个字增长。
+- **输入含缓存**：ZCode 的 `inputTokens` 已包含缓存读写，`message_usage` 里的输入是扣除缓存后的值。
+- **缺口**：自带 subagent 的用量没有出现在父会话的任何事件里，也不在 `turn.completed` 的用量里，目前没有统计。
+- **证据**：真实 CLI 0.18.4 加本机假模型。3 次主请求，官方合计 6077；改动前记成 12154。没有用真实模型验证。

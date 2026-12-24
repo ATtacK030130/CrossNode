@@ -296,14 +296,14 @@ export function extractGrokTurnTokens(events: readonly StepEvent[], sessionId?: 
   return { inputTokens, outputTokens };
 }
 
-/** Pi reports one `message_usage` receipt per model request; the turn's output is their sum. */
-export function extractPiTurnTokens(events: readonly StepEvent[]): ProviderTurnTokens {
+/** Pi and ZCode report one `message_usage` receipt per model request; the turn's output is their sum. */
+export function extractReceiptTurnTokens(provider: 'pi' | 'zcode', events: readonly StepEvent[]): ProviderTurnTokens {
   let inputTokens = 0;
   let outputTokens = 0;
   for (const event of events) {
     const native = record(record(event.payload)?.native);
     const params = record(native?.params);
-    if (native?.method !== 'crossnode/pi' || params?.event !== 'message_usage') continue;
+    if (native?.method !== `crossnode/${provider}` || params?.event !== 'message_usage') continue;
     const usage = readUsageCounts(record(params.counts));
     inputTokens = Math.max(inputTokens, usage.inputTokens);
     outputTokens += usage.outputTokens;

@@ -315,6 +315,24 @@ rl.on('line', (line) => {
         return;
       }
 
+      if (scenario === 'usage-events' || scenario === 'usage-steps-only') {
+        // As ZCode 0.18.4 sends them: the request's status event, then the finished model step.
+        const step = (querySource, usage, status = {}) => {
+          if (scenario === 'usage-events')
+            sessionEvent('session.updated', { type: 'model_request_completed', requestId: querySource + usage.totalTokens, querySource, usage, durationMs: 500, ...status });
+          sessionEvent('session.updated', { content: '', querySource, stopReason: 'stop', usage, contextWindow: 1000000 });
+        };
+        step('main_turn', { inputTokens: 1000, outputTokens: 11, totalTokens: 1011, cacheReadTokens: 600 });
+        step('session_title', { inputTokens: 50, outputTokens: 5, totalTokens: 55 });
+        step('main_turn', { inputTokens: 2000, outputTokens: 22, totalTokens: 2022 });
+        activeTurn = false;
+        sessionEvent('turn.completed', {
+          resultType: 'success',
+          usage: { inputTokens: 3000, outputTokens: 33, totalTokens: 3033, cacheReadTokens: 600 },
+        });
+        return;
+      }
+
       if (scenario === 'reverse-rpcs') {
         send({
           id: 'rev-prefs',
@@ -730,6 +748,26 @@ test('ZCode app-server handshake omits jsonrpc, passes user-scoped mcpServers an
   assert.ok(anchorEvent && typeof (anchorEvent.params as Record<string, unknown>)?.prompt_sha256 === 'string');
 
   assert.ok(dashboards.some((d) => (d.provider as string) === 'zcode'));
+});
+
+test('ZCode counts a model request once, although it reports each one twice, and shows the turn its tokens', async (t) => {
+  for (const scenario of ['usage-events', 'usage-steps-only']) {
+    const dashboards: DashboardUpdate[] = [];
+    const emitted: Record<string, any>[] = [];
+    const f = await setupFixture(t, scenario, { onDashboard: (u) => dashboards.push(u) });
+    const runtime = await f.create();
+    const result = await runtime.prompt({
+      prompt: 'count', signal: new AbortController().signal, emit: (ev) => emitted.push(ev as Record<string, any>),
+    });
+    assert.equal(result.status, 'completed');
+    const recorded = dashboards.flatMap((u) => u.usage?.entries ?? []);
+    assert.deepEqual(recorded.map((entry) => entry.total_tokens), [1011, 55, 2022], scenario);
+    assert.ok(dashboards.some((u) => u.context?.window_tokens === 1_000_000), 'the model step still gives the context window');
+    assert.deepEqual(emitted.filter((ev) => ev.params?.event === 'message_usage').map((ev) => ev.params.counts), [
+      { inputTokens: 400, outputTokens: 11, cacheReadTokens: 600, cacheWriteTokens: 0 },
+      { inputTokens: 2000, outputTokens: 22, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    ], scenario);
+  }
 });
 
 test('ZCode reverse RPCs handle runtime preferences, reply language, provider headers, permissions, and AskUserQuestion', async (t) => {

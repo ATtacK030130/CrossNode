@@ -5,7 +5,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
 import type { UserQuestion } from '../../contracts/src/user-input.ts';
-import { ZcodeDashboardCollector } from './dashboard-zcode.ts';
+import { ZcodeDashboardCollector, zcodeUsageEntry } from './dashboard-zcode.ts';
 import type { AgentImageInput } from './image-input.ts';
 import { attachmentTransportLimits, isCanonicalBase64, rasterMediaTypes } from './image-input.ts';
 import type { NativeApprovalHandler } from './native-controls.ts';
@@ -694,6 +694,25 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
   };
 
   let dashboard: ZcodeDashboardCollector | undefined;
+  let requestUsageReported = false;
+
+  /** Counts one model request, and tells the live status line about it. */
+  const observeModelUsage = (payload: ObjectValue) => {
+    dashboard?.observeModelRequestCompleted(payload);
+    // A title is written beside the turn; its tokens are not part of the reply.
+    if (!active || ['session_title', 'goal_summary_title'].includes(String(payload.querySource))) return;
+    const entry = zcodeUsageEntry(payload, 'live');
+    if (!entry) return;
+    lifecycle('message_usage', {
+      counts: {
+        // Without the cached part, which ZCode includes in its own input count.
+        inputTokens: entry.input_tokens,
+        outputTokens: entry.output_tokens,
+        cacheReadTokens: entry.cache_read_tokens,
+        cacheWriteTokens: entry.cache_write_tokens,
+      },
+    });
+  };
 
   const updateNativeSessionFromSnapshot = (snapshot: unknown) => {
     if (!record(snapshot)) return;
@@ -1348,13 +1367,21 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
     }
 
     if (type === 'model_request_completed' || type === 'model.completed') {
-      dashboard?.observeModelRequestCompleted(payload);
+      observeModelUsage(payload);
       return;
     }
 
     if (type === 'session.updated') {
       if (record(payload.usage) || typeof payload.outputTokens === 'number') {
-        dashboard?.observeModelRequestCompleted(payload);
+        // ZCode reports a request twice: a status event, which has a `type`, when the provider answers,
+        // then the finished model step, which has a `stopReason`, with the same usage. The step counts
+        // only for a CLI that sends no usage in its status events.
+        if (typeof payload.type === 'string') requestUsageReported = true;
+        else if (requestUsageReported && payload.stopReason !== undefined) {
+          dashboard?.observe({ sessionUpdate: 'usage_update', contextWindow: payload.contextWindow });
+          return;
+        }
+        observeModelUsage(payload);
       } else if (record(payload.contextUsage)) {
         emitSessionUpdate({
           sessionUpdate: 'usage_update',

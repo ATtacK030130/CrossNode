@@ -3,7 +3,7 @@ import { resolveAntigravitySpinnerText, extractAntigravityTurnTokens } from './l
 import { extractClaudeTurnTokens, resolveClaudeSpinnerText, type ClaudeStreamUsageEntry } from './lib-claude-spinner.ts';
 import {
   CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS, ZCODE_SPINNER_VERBS,
-  extractCodexTurnTokens, extractDshTurnTokens, extractGrokTurnTokens, extractMinimaxTurnTokens, extractPiTurnTokens,
+  extractCodexTurnTokens, extractDshTurnTokens, extractGrokTurnTokens, extractMinimaxTurnTokens, extractReceiptTurnTokens,
   resolveProviderSpinnerText, type ProviderTurnTokens,
 } from './lib-provider-spinner.ts';
 import { conciseStep, objectText } from './lib-step-presentation.ts';
@@ -107,7 +107,8 @@ export function turnTokens(provider: string, sessionId: string, events: readonly
     case 'dsh': return extractDshTurnTokens(sessionId, events);
     case 'minimax': return extractMinimaxTurnTokens(events, sessionId);
     case 'grok': return extractGrokTurnTokens(events, sessionId);
-    case 'pi': return extractPiTurnTokens(events);
+    case 'pi':
+    case 'zcode': return extractReceiptTurnTokens(provider, events);
     default: return undefined;
   }
 }

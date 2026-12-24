@@ -256,7 +256,7 @@ const startupPhases = new Set([
   'configuring_permissions','reusing_runtime','waiting_model',
 ]);
 
-const piStatusReceipts = new Set(['message_usage', 'retry_scheduled', 'compaction_started', 'compaction_finished']);
+const statusReceipts = new Set(['message_usage', 'retry_scheduled', 'compaction_started', 'compaction_finished']);
 
 export function isStartupProgress(event: SessionEvent) {
   if (event.kind === 'session.preparation') return true;
@@ -290,8 +290,9 @@ export function extractLiveTextDelta(
   // Nor can a subagent's own progress, which may come hundreds of times in one turn.
   if (isSubagentEvent(event)) return { kind: 'ignore' };
 
-  // Pi: usage, retry and compaction receipts feed the status line only.
-  if (native?.method === 'crossnode/pi' && piStatusReceipts.has(String(asRecord(native.params)?.event)))
+  // Pi and ZCode: usage, retry and compaction receipts feed the status line only.
+  if ((native?.method === 'crossnode/pi' || native?.method === 'crossnode/zcode') &&
+      statusReceipts.has(String(asRecord(native.params)?.event)))
     return { kind: 'ignore' };
 
   // Antigravity: session/update chunks, tool updates, and thoughts.

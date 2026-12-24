@@ -165,6 +165,9 @@ test('ZCode tools, which carry no ACP kind, are classified by name from scheduli
   const phase = (update: Record<string, unknown>) => nativeSessionActivity('zcode', 'native.event', {
     method: 'session/update', params: { sessionId: 'z-1', update: { sessionUpdate: 'tool_call_update', status: 'in_progress', ...update } },
   })?.phase;
+  assert.equal(nativeSessionActivity('zcode', 'native.event', {
+    method: 'crossnode/zcode', params: { event: 'message_usage', sessionId: 'z-1' },
+  }), undefined, 'a token count is not an activity');
   // Built-in tool names of ZCode 0.18.4 (packages/contracts/src/tools).
   for (const [name, expected] of [
     ['Read', 'reading'], ['Glob', 'searching'], ['Grep', 'searching'], ['WebFetch', 'searching'], ['WebSearch', 'searching'],

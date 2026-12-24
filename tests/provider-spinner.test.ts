@@ -6,11 +6,13 @@ import {
   DSH_SPINNER_VERBS,
   extractCodexTurnTokens,
   extractDshTurnTokens,
-  extractPiTurnTokens,
+  extractReceiptTurnTokens,
   piSpinnerShape,
   resolveProviderSpinnerText,
   spinnerShape,
 } from '../packages/workbench/src/lib-provider-spinner.ts';
+import { turnTokens } from '../packages/workbench/src/lib-live-row.ts';
+import { extractLiveTextDelta } from '../packages/workbench/src/lib-live-stream.ts';
 import type { StepEvent } from '../packages/workbench/src/lib-steps.ts';
 
 const events = (...natives: unknown[]) =>
@@ -52,20 +54,24 @@ test('Codex turn tokens add each request once and skip another turn', () => {
   );
 });
 
-test('Pi blocks show compaction and retries, and turn tokens add every request', () => {
+test('Pi blocks show compaction and retries, and Pi and ZCode turn tokens add every request', () => {
   assert.equal(piSpinnerShape({ phase: 'compacting_context' }), 'pack');
   assert.equal(piSpinnerShape({ phase: 'waiting_model', transport: 'retry' }), 'retry');
   assert.equal(piSpinnerShape({ phase: 'reading' }), 'read');
   assert.equal(piSpinnerShape(null), 'think');
-  const usage = (counts: unknown) => ({ method: 'crossnode/pi', params: { event: 'message_usage', counts } });
-  assert.deepEqual(
-    extractPiTurnTokens(events(
-      { method: 'crossnode/pi', params: { event: 'turn_started' } },
+  for (const provider of ['pi', 'zcode'] as const) {
+    const method = `crossnode/${provider}`;
+    const usage = (counts: unknown) => ({ method, params: { event: 'message_usage', counts } });
+    const turn = events(
+      { method, params: { event: 'turn_started' } },
       usage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 1 }),
       usage({ inputTokens: 40, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 }),
-    )),
-    { inputTokens: 106, outputTokens: 50 },
-  );
+    );
+    assert.deepEqual(extractReceiptTurnTokens(provider, turn), { inputTokens: 106, outputTokens: 50 });
+    assert.deepEqual(turnTokens(provider, 's', turn), { inputTokens: 106, outputTokens: 50 });
+    const receipt = { ...turn[1], session_id: 's' } as unknown as Parameters<typeof extractLiveTextDelta>[1];
+    assert.equal(extractLiveTextDelta('s', receipt).kind, 'ignore', 'a count must not pause or reload the live reply');
+  }
 });
 
 test('DSH turn tokens come from the live stream and from failed attempts in the step events', () => {
