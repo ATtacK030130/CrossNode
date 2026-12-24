@@ -133,3 +133,32 @@ test('sessions.events exclude_kinds filters noise rows in SQLite while preservin
   );
   assert.equal(sessions.events('session-noisy', 0, 200, false).length, 6);
 });
+
+test("sessions.events stream_events 'usage' keeps the token frames of a stream and drops its deltas", async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const sessions = new Sessions(db, new Nodes(db));
+  t.after(async () => { await sessions.close(); db.close(); });
+  const now = '2026-12-24T00:00:00.000Z';
+  db.prepare(
+    `INSERT INTO agent_sessions
+      (id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,created_at,updated_at)
+      VALUES('streaming','p','local','g','claude','k','h','{}','running',?,?)`,
+  ).run(now, now);
+  const insert = db.prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES('streaming',?,?,?)");
+  const frame = (type: string) => insert.run('stream.event', JSON.stringify({ native: { type: 'stream_event', event: { type } } }), now);
+  frame('message_start');
+  frame('content_block_start');
+  for (let i = 0; i < 300; i++) frame('content_block_delta');
+  insert.run('native.event', '{}', now);
+  frame('message_delta');
+  frame('message_stop');
+  const call = (extra: object) => {
+    const p = procedures['sessions.events'].parse({ session_id: 'streaming', limit: 200, ...extra });
+    return sessions.events(p.session_id, p.after, p.limit, p.latest, p.exclude_kinds, p.stream_events)
+      .map((event) => event.payload.native?.event.type ?? event.kind);
+  };
+  assert.deepEqual(call({ stream_events: 'usage' }), ['message_start', 'native.event', 'message_delta', 'message_stop']);
+  assert.deepEqual(call({ stream_events: 'usage', exclude_kinds: ['native.event'] }), ['message_start', 'message_delta', 'message_stop']);
+  assert.equal(call({}).length, 200, 'other callers still read every row');
+  assert.equal(call({ stream_events: 'all' }).length, 200);
+});

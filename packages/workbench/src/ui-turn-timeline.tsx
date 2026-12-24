@@ -2,7 +2,7 @@ import { Fragment, cloneElement, memo, useEffect, useMemo, useRef, useState, typ
 import type { SpinnerActivityLike } from './lib-agent-activity.ts';
 import { buildPlan, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
 import { buildSteps } from './lib-steps.ts';
-import { timelineSegments, type TimelineSegment } from './lib-turn-timeline.ts';
+import { partsThrough, timelineSegments, type TimelineSegment } from './lib-turn-timeline.ts';
 import { t as tr, opT, useLocale } from './lib-i18n.ts';
 import { href } from './lib-hooks.ts';
 import type { Interjection, ReplyTimelinePart } from './lib-interjection-transcript.ts';
@@ -31,6 +31,8 @@ export type TurnExecution = {
   dockPlan?: boolean;
   initialPlan?: Plan | null;
   onPlanChange?: (sessionId: string, plan: Plan | null) => void;
+  /** The reply text is what was remembered from the last visit; a fresh read is on its way. */
+  refreshing?: boolean;
   /** Hide the live spinner's elapsed time when a surrounding header already shows it. */
   hideElapsed?: boolean;
 };
@@ -48,7 +50,10 @@ function LegacyTimelineText({ scopeKey, snapshots, children }: {
 /** Where the live row stands while the turn has no operations at the end: a block with nothing in it yet. */
 const EMPTY_WORK: TimelineSegment = { kind: 'steps', id: 'live', steps: [] };
 
-export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, starting = false, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, hideElapsed },
+/** A turn being opened waits this long for its operations, then shows the text it has. */
+const OPENING_LIMIT_MS = 3000;
+
+export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, starting = false, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, refreshing = false, hideElapsed },
   renderInput, onQuestionChanged, onAsyncQuestionReply, memberName, renderCall }: {
   element: ReplyElement;
   parts: ReplyTimelinePart[];
@@ -62,11 +67,24 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   memberName?: (memberId: string) => string | undefined;
 }) {
   const locale = useLocale();
-  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence } = useStepEvents(sessionId, live, provider, undefined, starting);
+  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence, opening, caughtUp } = useStepEvents(sessionId, live, provider, undefined, starting);
+  // Text and operations come from separate reads. Until both are up to date the turn stays as the last
+  // visit left it (or shows only its live row), and then takes everything it missed in one step.
+  const [waited, setWaited] = useState(false);
+  const opened = useRef(!opening);
+  if (waited || caughtUp && !refreshing) opened.current = true;
+  const before = opened.current ? null : opening;
+  const waiting = !!before;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setWaited(true), OPENING_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  const shownEvents = before ? before.events : events;
   const steps = useMemo(() => {
     void locale;
-    return events ? buildSteps(provider, events, !live) : [];
-  }, [events, live, provider, locale]);
+    return shownEvents ? buildSteps(provider, shownEvents, !live) : [];
+  }, [shownEvents, live, provider, locale]);
   const cachedPlan = getCachedPlan(sessionId);
   const fallbackPlan = initialPlan ?? cachedPlan ?? null;
   const eventsPlan = useMemo(() => (events ? buildPlan(provider, events) : null), [events, provider]);
@@ -87,9 +105,10 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   // right before the final answer (or at the bottom of the turn's work).
   // A turn always ends in a block of work while it runs: that block is its one live row.
   const segments = useMemo(() => {
-    const list = timelineSegments(parts, steps, null);
+    const shown = !before ? parts : before.events ? partsThrough(parts, before.through) : [];
+    const list = timelineSegments(shown, steps, null);
     return live && list.at(-1)?.kind !== 'steps' ? [...list, EMPTY_WORK] : list;
-  }, [parts, steps, live]);
+  }, [parts, steps, live, before]);
   useEffect(() => {
     if (!dockPlan || !onPlanChange) return;
     if (!plan && !historyLoaded) return;
@@ -119,7 +138,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const openRows = useRef(new Set<string>());
   // A turn sent from here has no history to wait for.
   const startedHere = useRef(starting);
-  useLiveInsertions(root, live, historyLoaded || startedHere.current);
+  useLiveInsertions(root, live, !waiting && (historyLoaded || startedHere.current));
   const showInlinePlan = !!plan && !dockPlan;
   const answerIndex = showInlinePlan
     ? segments.findLastIndex(

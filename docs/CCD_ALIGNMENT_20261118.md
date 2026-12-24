@@ -198,6 +198,19 @@
 
 **文件**：新增 `lib-transcript-motion.ts`；修改 `sessions/ConversationDetail.tsx`、`ui-turn-timeline.tsx`、`ui-turn-work.tsx`、`ui-steps.tsx`、`ui-subagent-chat.tsx`、`styles-chat.css`、`styles-live-row.css`、`styles-conversation-motion.css`；测试 `tests/transcript-motion-browser.test.ts`、`tests/conversation-optimistic-send-browser.test.ts`
 
+### 8.2 打开正在执行的会话（2026-12-24）
+
+**问题**：很久没点开的会话正在执行时，点开后回复先堆在一起，操作记录再一页一页插进来，把回复慢慢挤开。
+
+**原因**：回复和操作分两次读取。操作每 200 条一页从头串行读，每读一页就重画一次。运行中的 Claude 回合还连同逐字的流事件一起读：实测一轮 14,419 条里有 12,209 条是流事件，要读 70 页，而读取上限是 25 页，后面的操作根本加载不到。
+
+**改动**
+- **一次到位**：打开时，回复不越过已经加载的操作。以前看过的先显示上次离开时的样子，第一次打开的先只显示运行行；回复和操作都更新后，一次补齐，不播放插入动画。最多等 3 秒，读取失败或超时就先显示回复。
+- **不读噪声**：`sessions.events` 新增可选参数 `stream_events: 'usage'`，只保留统计 token 用的流事件，上面那一轮降到 10 页。旧 Host 不认识这个参数时改为完全排除流事件，此时运行中的 token 数会偏低，重启 Crossnode 后恢复。
+- **不留缺口**：补读时实时事件可能先到；缓存记录的续读位置停在缺口处，中途离开再回来不会漏掉中间的操作。
+
+**文件**：`ui-steps.tsx`、`ui-turn-timeline.tsx`、`lib-turn-timeline.ts`、`sessions/ConversationDetail.tsx`；`packages/coordinator/src/sessions.ts`、`contracts.ts`、`backend-dispatch.ts`；测试 `tests/turn-opening-browser.test.ts`、`tests/session-pagination.test.ts`
+
 ---
 
 ## 验证情况

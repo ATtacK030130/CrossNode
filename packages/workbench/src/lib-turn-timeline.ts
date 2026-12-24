@@ -15,6 +15,30 @@ export type TimelineSegment =
   | { kind: 'plan'; id: string }
   | Exclude<ReplyTimelinePart, { kind: 'reply' }>;
 
+/**
+ * The reply up to an event. A turn that is being opened shows its text no further than the operations it
+ * has loaded: later text would first stand in one pile and then be pushed apart by the operations between.
+ */
+export function partsThrough(parts: ReplyTimelinePart[], through: number): ReplyTimelinePart[] {
+  const kept: ReplyTimelinePart[] = [];
+  for (const part of parts) {
+    if (part.kind !== 'reply') {
+      if (part.sequence !== undefined && part.sequence > through) break;
+      kept.push(part);
+      continue;
+    }
+    const at = part.output?.messages.findIndex(message => message.event_sequence !== undefined && message.event_sequence > through) ?? -1;
+    if (at < 0) {
+      kept.push(part);
+      continue;
+    }
+    const cut = <T extends { messages: AssistantOutputMessage[] }>(output: T): T => ({ ...output, messages: output.messages.slice(0, at) });
+    kept.push({ ...part, output: cut(part.output!), ...(part.render_output ? { render_output: cut(part.render_output) } : {}) });
+    break;
+  }
+  return kept;
+}
+
 /** Preserve the text slices around user input, then merge in the operations on the same event clock. */
 export function timelineSegments(parts: ReplyTimelinePart[], steps: Step[],
   plan?: { id: string; sequence: number } | null): TimelineSegment[] {

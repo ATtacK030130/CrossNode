@@ -568,6 +568,8 @@ export const procedures = {
       limit: z.number().int().min(1).max(200).default(100),
       latest: z.boolean().default(false),
       exclude_kinds: z.array(z.string().min(1).max(80)).max(20).optional(),
+      /** 'usage' leaves out the text deltas of a stream and keeps the frames that carry token counts. */
+      stream_events: z.enum(['all', 'usage']).optional(),
     })
     .strict(),
   'projects.list': z.object({}).strict(),

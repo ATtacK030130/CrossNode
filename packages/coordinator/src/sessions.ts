@@ -1987,13 +1987,15 @@ export class Sessions {
       .all(...values, limit);
     return rows.map((r) => this.get(String(r.id)));
   }
-  events(id: string, after: number, limit: number, latest = false, excludeKinds?: string[]) {
+  events(id: string, after: number, limit: number, latest = false, excludeKinds?: string[], streamEvents: 'all' | 'usage' = 'all') {
     const exists = this.db.prepare('SELECT 1 FROM agent_sessions WHERE id=?').get(id);
     if (!exists) fail('NOT_FOUND', 'Session not found.');
     const excluded = excludeKinds?.filter((kind) => kind.length > 0) ?? [];
-    const filter = excluded.length
+    const filter = (excluded.length
       ? ` AND kind NOT IN (${excluded.map(() => '?').join(',')})`
-      : '';
+      : '') + (streamEvents === 'usage'
+      ? " AND (kind<>'stream.event' OR json_extract(payload_json,'$.native.event.type') IN ('message_start','message_delta','message_stop'))"
+      : '');
     const rows = this.db
       .prepare(
         'SELECT * FROM session_events WHERE session_id=? AND seq>?' +

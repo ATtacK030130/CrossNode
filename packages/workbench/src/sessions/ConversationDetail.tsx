@@ -660,6 +660,8 @@ export function ConversationDetail({
   // Only the owner-confirmed, contiguous new turn can extend the existing
   // page. Never seed a fork, older scope, Swarm delivery or uncertain receipt.
   const submittedTail = useRef<{scope:string; id:string} | null>(null);
+  /** The scope whose rows were read since this view opened, rather than remembered from the last visit. */
+  const [messagesReadFor, setMessagesReadFor] = useState(bootstrapMessages === undefined ? null : messageScope);
   const messagesResource = useLiveResource(
     'conversation-messages:' + messageScope,
     async (signal) => {
@@ -688,6 +690,7 @@ export function ConversationDetail({
         if (signal.aborted || messageScopeRef.current !== scope) return last;
         if (latest && last.at(-1)?.id === latest.id) {
           syncLiveStreamOverlayFromTurns([latest]);
+          setMessagesReadFor(scope);
           if (sameSnapshot(last.at(-1), latest)) return last;
           rows = [...last.slice(0, -1), latest];
         }
@@ -704,6 +707,7 @@ export function ConversationDetail({
         }
       }
       syncLiveStreamOverlayFromTurns(rows);
+      setMessagesReadFor(scope);
       if (last && sameSnapshot(last, rows)) {
         return last;
       }
@@ -4591,6 +4595,7 @@ export function ConversationDetail({
                         dockPlan: !!turn.session && turn.session.id === dockedPlanSessionId,
                         initialPlan: turn.assistant_output?.plan ?? null,
                         onPlanChange: handleLivePlanChange,
+                        refreshing: messagesReadFor !== messageScope && !messages.error,
                       } : undefined}
                       renderInput={item => renderInterjections([item])}
                       renderCall={(batchId) => {

@@ -1,0 +1,206 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createServer } from 'node:http';
+import { build } from 'esbuild';
+import { testBrowser } from './helpers/browser.ts';
+
+/** Rows of the open turn in one painted frame: 'w' for a block of operations, 't' for a text, 'L' for the live row. */
+type Frame = { t: number; rows: string };
+
+async function openPage(t: Parameters<typeof testBrowser>[0]) {
+  const browser = await testBrowser(t);
+  if (!browser) return null;
+  const source = path.resolve(process.env.WORKBENCH_SRC ?? 'packages/workbench/src').replaceAll('\\', '/');
+  const from = (file: string) => JSON.stringify(source + '/' + file);
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import React, { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { flushSync } from 'react-dom';
+        import { TurnTimeline } from ${from('ui-turn-timeline.tsx')};
+        import { ChatMessage } from ${from('ui-conversation.tsx')};
+        import { publishSharedSessionEvent, registerSharedSessionStream } from ${from('lib-live-stream.ts')};
+        const native = (sequence, type, id, content) => ({ sequence, kind: 'native.event', payload: { native: { type, message: { id, content } } } });
+        // One beat: a text, a command with its result, and the stream noise that goes with them.
+        const NOISE = 20, BEAT = NOISE + 3;
+        window.beat = (index) => {
+          const at = index * BEAT;
+          return [
+            native(at + 1, 'assistant', 'text' + index, [{ type: 'text', text: 'Text ' + index }]),
+            native(at + 2, 'assistant', 'use' + index, [{ type: 'tool_use', id: 'c' + index, name: 'Bash', input: { command: 'run ' + index } }]),
+            native(at + 3, 'user', undefined, [{ type: 'tool_result', tool_use_id: 'c' + index, content: 'ok' }]),
+            ...Array.from({ length: NOISE }, (_, i) => ({ sequence: at + 4 + i, kind: 'stream.event', payload: { native: { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'x' } } } } })),
+          ];
+        };
+        window.turn = (beats) => ({
+          events: Array.from({ length: beats }, (_, i) => window.beat(i)).flat(),
+          messages: Array.from({ length: beats }, (_, i) => ({ id: 'claude:text' + i, text: 'Text ' + i, channel: 'progress', status: 'complete', basis: 'protocol', event_sequence: i * BEAT + 1 })),
+        });
+        window.host = { events: [], delay: 25, mode: 'new', reads: 0 };
+        window.fetch = async (_url, init = {}) => {
+          const request = JSON.parse(init.body), host = window.host;
+          const reply = (body, status = 200) => new Response(JSON.stringify({ api_version: '1', request_id: request.request_id, ...body }), { status, headers: { 'Content-Type': 'application/json' } });
+          if (request.method !== 'sessions.events') return reply({ ok: true, data: {} });
+          const { after = 0, limit, exclude_kinds = [], stream_events } = request.params;
+          if (host.mode === 'old' && stream_events) return reply({ ok: false, error: { code: 'INVALID_PARAMS', message: 'Unrecognized key: stream_events' } }, 400);
+          await new Promise((resolve, reject) => {
+            const timer = host.mode === 'stuck' ? 0 : setTimeout(resolve, host.delay);
+            init.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+          });
+          if (host.mode === 'broken') return reply({ ok: false, error: { code: 'INTERNAL', message: 'Read failed' } }, 500);
+          const data = host.events.filter(event => event.sequence > after && !exclude_kinds.includes(event.kind) &&
+            !(stream_events === 'usage' && event.kind === 'stream.event')).slice(0, limit);
+          if (data.length) host.reads++;
+          return reply({ ok: true, data });
+        };
+        window.publish = (id, event) => publishSharedSessionEvent(id, event);
+        window.share = (id) => registerSharedSessionStream(id);
+        function Harness() {
+          const [view, setView] = useState(null);
+          window.show = (next) => flushSync(() => setView(previous => next && { ...previous, live: true, refreshing: false, ...next }));
+          if (!view) return <p>Another conversation</p>;
+          const output = { version: 1, messages: view.messages, final_message_id: null, status: view.live ? 'streaming' : 'completed', truncated: false };
+          return <TurnTimeline key={view.id}
+            element={<ChatMessage role="assistant" agentName="Claude" hideHeader text="" assistantOutput={output} streaming={view.live} pending={false} />}
+            parts={[{ kind: 'reply', text: '', output }]} projectId="p"
+            execution={{ provider: 'claude', sessionId: view.id, live: view.live, refreshing: view.refreshing }}
+            renderInput={() => null} onQuestionChanged={() => {}} />;
+        }
+        createRoot(document.getElementById('root')).render(<Harness />);
+        window.rows = () => [...document.querySelectorAll('.turn-timeline > :is(.turn-work, .timeline-message)')]
+          .map(row => row.matches('[data-live]') ? 'L' : row.matches('.turn-work') ? 'w' : 't').join('');
+        /** Every distinct state the page paints until it shows \`until\` and has stayed so for a moment. */
+        window.watch = (act, until, limit = 5000) => new Promise(resolve => {
+          const frames = [], start = performance.now();
+          let since = 0;
+          const sample = () => {
+            const rows = window.rows(), t = performance.now() - start;
+            if (frames.at(-1)?.rows !== rows) { frames.push({ t, rows }); since = t; }
+            if (t > limit || rows === until && t - since > 400) resolve(frames);
+            else requestAnimationFrame(() => setTimeout(sample));
+          };
+          act();
+          sample();
+        });
+      `,
+    },
+    bundle: true, write: false, format: 'esm', platform: 'browser', jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'empty', '.jpg': 'empty', '.webp': 'empty', '.mp4': 'empty', '.svg': 'empty', '.woff': 'empty', '.woff2': 'empty' },
+  });
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', req.url === '/app.js' ? 'text/javascript' : 'text/html');
+    res.end(req.url === '/app.js' ? bundle.outputFiles[0]!.contents : '<!doctype html><div id="root"></div><script type="module" src="/app.js"></script>');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
+  await page.waitForFunction(() => typeof (window as any).show === 'function');
+  const watch = (act: string, until: string, limit?: number) =>
+    page.evaluate(`window.watch(() => { ${act} }, ${JSON.stringify(until)}, ${limit ?? 5000})`) as Promise<Frame[]>;
+  return { page, errors, watch };
+}
+
+/** Texts and operations of `beats` beats in their places, the last operation in the live row. */
+const running = (beats: number) => 'tw'.repeat(beats - 1) + 'tL';
+const states = (frames: Frame[]) => frames.map(frame => frame.rows);
+
+test('a running turn opened for the first time appears in one step, with operations and text in place', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  // 150 beats: 450 rows that matter, 3000 of stream noise.
+  const frames = await watch(`const turn = window.turn(150); window.host.events = turn.events; window.show({ id: 'cold', messages: turn.messages });`, running(150));
+  assert.deepEqual(states(frames), ['L', running(150)], 'only the live row shows until everything is in');
+  assert.ok(await page.evaluate(() => (window as any).host.reads) <= 3, 'stream noise costs no reads');
+  assert.deepEqual(errors, []);
+});
+
+test('a running turn left long ago shows what it had and then takes what it missed in one step', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { errors, watch } = opened;
+  await watch(`const turn = window.turn(5); window.host.events = turn.events; window.show({ id: 'back', messages: turn.messages });`, running(5));
+  const frames = await watch(`window.show(null); const turn = window.turn(200); window.host.events = turn.events; window.show({ id: 'back', messages: turn.messages });`, running(200));
+  assert.deepEqual(states(frames), [running(5), running(200)]);
+  assert.deepEqual(errors, []);
+});
+
+test('operations wait for remembered reply text to be read again', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { errors, watch } = opened;
+  await watch(`window.old = window.turn(3); window.host.events = window.old.events; window.show({ id: 'text', messages: window.old.messages });`, running(3));
+  const frames = await watch(`window.show(null); const turn = window.turn(20); window.host.events = turn.events;
+    window.show({ id: 'text', messages: window.old.messages, refreshing: true });
+    setTimeout(() => window.show({ messages: turn.messages }), 400);`, running(20));
+  assert.deepEqual(states(frames), [running(3), running(20)]);
+  assert.deepEqual(errors, []);
+});
+
+test('a turn that finished while the reader was away also moves once', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { errors, watch } = opened;
+  await watch(`const turn = window.turn(4); window.host.events = turn.events; window.show({ id: 'done', messages: turn.messages });`, running(4));
+  const frames = await watch(`window.show(null); const turn = window.turn(100); window.host.events = turn.events; window.show({ id: 'done', messages: turn.messages, live: false });`, 'tw'.repeat(100));
+  assert.deepEqual(states(frames), ['tw'.repeat(4), 'tw'.repeat(100)]);
+  assert.deepEqual(errors, []);
+});
+
+test('the reply shows even when its operations cannot be read or do not arrive', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { errors, watch } = opened;
+  const text = 't'.repeat(6) + 'L';
+  const broken = await watch(`const turn = window.turn(6); window.host.mode = 'broken'; window.show({ id: 'broken', messages: turn.messages });`, text);
+  assert.equal(broken.at(-1)!.rows, text);
+  assert.ok(broken.at(-1)!.t < 2500, 'a failed read is not waited out');
+  const stuck = await watch(`const turn = window.turn(6); window.host.mode = 'stuck'; window.show({ id: 'stuck', messages: turn.messages });`, text, 8000);
+  assert.equal(stuck.at(-1)!.rows, text);
+  assert.ok(stuck.at(-1)!.t < 4500, `the text appears after ${stuck.at(-1)!.t} ms`);
+  assert.deepEqual(errors, []);
+});
+
+test('a Host that does not know the new parameter still opens the turn in one step', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  const frames = await watch(`const turn = window.turn(150); window.host.mode = 'old'; window.host.events = turn.events; window.show({ id: 'old', messages: turn.messages });`, running(150));
+  assert.deepEqual(states(frames), ['L', running(150)]);
+  assert.ok(await page.evaluate(() => (window as any).host.reads) <= 3, 'stream noise costs no reads here either');
+  assert.deepEqual(errors, []);
+});
+
+test('leaving during the catch-up does not lose the rows between it and the live stream', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(`const turn = window.turn(3); window.host.events = turn.events; window.show({ id: 'gap', messages: turn.messages });`, running(3));
+  await page.evaluate(async () => {
+    const w = window as any;
+    w.show(null);
+    w.next = w.turn(30);
+    w.host.events = w.next.events.slice(0, -w.beat(0).length);
+    w.host.delay = 400;
+    const release = w.share('gap');
+    w.show({ id: 'gap', messages: w.next.messages });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The stream delivers the newest beat while the rows before it are still being read.
+    for (const event of w.beat(29)) w.publish('gap', event);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    w.show(null);
+    release();
+    w.host.events = w.next.events;
+    w.host.delay = 25;
+  });
+  const frames = await watch(`window.show({ id: 'gap', messages: window.next.messages });`, running(30));
+  assert.equal(frames.at(-1)!.rows, running(30));
+  assert.deepEqual(errors, []);
+});

@@ -86,8 +86,9 @@ const TAIL_PAGES = 5;
 const NOISE = new Set(["message.delta", "stream.event", "session.activity"]);
 const EXCLUDE_STEP_NOISE = ["stream.event", "message.delta", "session.activity"];
 const EXCLUDE_LIVE_CLAUDE_NOISE = ["message.delta", "session.activity"];
-/** Older coordinator builds reject `exclude_kinds` under `.strict()`; fall back once if seen. */
+/** Older coordinator builds reject parameters they do not know under `.strict()`; fall back once if seen. */
 let excludeKindsUnsupported = false;
+let usageFramesUnsupported = false;
 
 async function readStepEventsPage(
   sessionId: string,
@@ -96,23 +97,26 @@ async function readStepEventsPage(
   signal: AbortSignal,
   provider?: string,
 ) {
-  const excludeKinds =
-    !live || (!!provider && provider !== 'claude')
-      ? EXCLUDE_STEP_NOISE
-      : EXCLUDE_LIVE_CLAUDE_NOISE;
+  const page = { session_id: sessionId, after, limit: PAGE };
+  // A running Claude turn counts its tokens from the stream. The text deltas around those frames can be
+  // nine rows out of ten, and an operation list has no use for them.
+  if (live && (!provider || provider === 'claude') && !excludeKindsUnsupported && !usageFramesUnsupported) {
+    try {
+      return await read("sessions.events", { ...page, exclude_kinds: EXCLUDE_LIVE_CLAUDE_NOISE, stream_events: 'usage' }, signal);
+    } catch (error) {
+      if (toApiError(error).code !== "INVALID_PARAMS") throw error;
+      usageFramesUnsupported = true;
+    }
+  }
   if (!excludeKindsUnsupported) {
     try {
-      return await read(
-        "sessions.events",
-        { session_id: sessionId, after, limit: PAGE, exclude_kinds: excludeKinds },
-        signal,
-      );
+      return await read("sessions.events", { ...page, exclude_kinds: EXCLUDE_STEP_NOISE }, signal);
     } catch (error) {
       if (toApiError(error).code !== "INVALID_PARAMS") throw error;
       excludeKindsUnsupported = true;
     }
   }
-  return read("sessions.events", { session_id: sessionId, after, limit: PAGE }, signal);
+  return read("sessions.events", page, signal);
 }
 
 function mergeStepEvents(previous: StepEvent[] | null, pageFresh: StepEvent[]): StepEvent[] {
@@ -138,7 +142,7 @@ const STATUS: Record<string, string> = {
  * Loaded steps outlive a remount (an input inlined into the reply, a turn re-keyed),
  * so the block keeps its size instead of flashing back to "loading" and refetching.
  */
-const stepCache = new Map<string, { events: StepEvent[]; last: number; truncated: boolean }>();
+const stepCache = new Map<string, { events: StepEvent[]; last: number; truncated: boolean; live: boolean }>();
 const STEP_CACHE_LIMIT = 80;
 
 function clip(value: string, max = 4000) {
@@ -172,7 +176,12 @@ export function useStepEvents(
   const root = useRef<HTMLDivElement>(null);
   const last = useRef(cached?.last ?? 0);
   const initialTruncated = useRef(cached?.truncated ?? false);
-  const needsResumeCatchUp = useRef(!!cached);
+  /** Set while rows after this one may still be missing here, whatever the live stream has added since. */
+  const missingFrom = useRef<number | null>(cached ? cached.last : null);
+  /** What this view knew when it opened, for a turn that has moved on or may have since. */
+  const [opening] = useState(() => !paused && (cached ? cached.live && !cached.truncated : live)
+    ? { events: cached?.events ?? null, through: cached?.last ?? 0 } : null);
+  const [caughtUp, setCaughtUp] = useState(!opening);
   const resumeCatchUpInFlight = useRef(false);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -210,13 +219,13 @@ export function useStepEvents(
       last.current = nextLast;
       setLastSequence((prev) => Math.max(prev, nextLast));
       initialTruncated.current = resume.truncated;
-      needsResumeCatchUp.current = true;
+      missingFrom.current ??= resume.last;
       setEvents(previous => previous ?? resume.events);
       setHistoryLoaded(true);
       return;
     }
     const controller = new AbortController();
-    needsResumeCatchUp.current = false;
+    missingFrom.current = null;
     setHistoryLoaded(false);
     setEvents(null);
     last.current = 0;
@@ -249,7 +258,8 @@ export function useStepEvents(
         if (batch.length) after = batch[batch.length - 1].sequence;
         if (controller.signal.aborted) return null;
         if (batch.length < PAGE) return { loaded, after, full: true };
-        if (added > 0 && page + 1 < MAX_PAGES) {
+        // A running turn can show its plan before the rest is in. A finished one grows once, not per page.
+        if (added > 0 && page + 1 < MAX_PAGES && liveRef.current) {
           last.current = after;
           setLastSequence(after);
           setEvents(loaded.slice());
@@ -267,9 +277,12 @@ export function useStepEvents(
         setTruncated(!full);
         setError(null);
         setHistoryLoaded(true);
+        setCaughtUp(true);
       },
       (failure) => {
-        if (!controller.signal.aborted) setError(toApiError(failure));
+        if (controller.signal.aborted) return;
+        setError(toApiError(failure));
+        setCaughtUp(true);
       },
     );
     return () => controller.abort();
@@ -306,19 +319,24 @@ export function useStepEvents(
   const handleStreamReset = useCallback(() => {
     last.current = 0;
     setLastSequence(0);
-    needsResumeCatchUp.current = false;
+    missingFrom.current = null;
     setHistoryLoaded(false);
     setReload((value) => value + 1);
   }, []);
 
+  /** Reads what was missed and adds it in one go, so the rows on screen move once and not per page. */
   const runCatchUpPages = useCallback(
     async (
       signal: AbortSignal,
       liveMode: boolean,
+      pages = TAIL_PAGES,
     ): Promise<{ complete: boolean; aborted: boolean }> => {
-      let after = last.current;
+      let after = missingFrom.current ?? last.current;
+      missingFrom.current = after;
+      const fresh: StepEvent[] = [];
+      const usage: unknown[] = [];
       let complete = false;
-      for (let page = 0; page < TAIL_PAGES; page++) {
+      for (let page = 0; page < pages && !complete; page++) {
         const batch = await readStepEventsPage(
           sessionId,
           after,
@@ -327,30 +345,21 @@ export function useStepEvents(
           providerRef.current,
         );
         if (signal.aborted) return { complete: false, aborted: true };
-        if (batch.length) {
-          const pageFresh: StepEvent[] = [];
-          for (const event of batch) {
-            if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
-              if (captureClaudeLiveStreamUsage(sessionId, event.payload))
-                setLiveUsageTick((value) => value + 1);
-              continue;
-            }
-            if (!NOISE.has(event.kind)) pageFresh.push(event);
-          }
-          if (signal.aborted) return { complete: false, aborted: true };
-          after = batch[batch.length - 1].sequence;
-          last.current = Math.max(last.current, after);
-          setLastSequence((prev) => Math.max(prev, after));
-          if (pageFresh.length) {
-            setEvents((previous) => mergeStepEvents(previous, pageFresh));
-          }
+        for (const event of batch) {
+          if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) usage.push(event.payload);
+          else if (!NOISE.has(event.kind)) fresh.push(event);
         }
-        if (batch.length < PAGE) {
-          complete = true;
-          break;
-        }
+        if (batch.length) after = batch[batch.length - 1].sequence;
+        complete = batch.length < PAGE;
       }
-      return { complete, aborted: signal.aborted };
+      missingFrom.current = complete ? null : after;
+      let counted = false;
+      for (const payload of usage) counted = captureClaudeLiveStreamUsage(sessionId, payload) || counted;
+      if (counted) setLiveUsageTick((value) => value + 1);
+      last.current = Math.max(last.current, after);
+      setLastSequence((prev) => Math.max(prev, after));
+      if (fresh.length) setEvents((previous) => mergeStepEvents(previous, fresh));
+      return { complete, aborted: false };
     },
     [sessionId],
   );
@@ -358,18 +367,19 @@ export function useStepEvents(
   // Dedicated one-shot catch-up after resuming from stepCache on a live turn.
   // Deliberately independent of effectiveStreamStatus so SSE onOpen does not abort it mid-flight.
   useEffect(() => {
-    if (!visible || !historyLoaded || !live || !needsResumeCatchUp.current) return;
+    if (!visible || !historyLoaded || !live || missingFrom.current === null) return;
     const controller = new AbortController();
     resumeCatchUpInFlight.current = true;
     void (async () => {
       try {
-        const result = await runCatchUpPages(controller.signal, true);
+        const result = await runCatchUpPages(controller.signal, true, MAX_PAGES);
         if (result.aborted || controller.signal.aborted) return;
-        needsResumeCatchUp.current = false;
         if (!result.complete) setTruncated(true);
         setError(null);
+        setCaughtUp(true);
       } catch {
         /* fallback poll or final turn refresh recovers on transient failure */
+        if (!controller.signal.aborted) setCaughtUp(true);
       } finally {
         resumeCatchUpInFlight.current = false;
       }
@@ -442,7 +452,10 @@ export function useStepEvents(
     if (!visible || !historyLoaded || (live && effectiveStreamStatus === "live")) return;
     // A finished turn whose initial read already hit MAX_PAGES is intentionally capped;
     // do not drip additional pages every 5 seconds and shift the idle scroll log.
-    if (!live && initialTruncated.current) return;
+    if (!live && initialTruncated.current) {
+      setCaughtUp(true);
+      return;
+    }
     const controller = new AbortController();
     let reading = false;
     let caughtUp = false;
@@ -452,6 +465,7 @@ export function useStepEvents(
       try {
         const result = await runCatchUpPages(controller.signal, live);
         if (result.aborted || controller.signal.aborted) return;
+        setCaughtUp(true);
         caughtUp = result.complete;
         setTruncated(!result.complete);
         setError(null);
@@ -460,7 +474,10 @@ export function useStepEvents(
           stopPolling();
         }
       } catch (failure) {
-        if (!controller.signal.aborted) setError(toApiError(failure));
+        if (!controller.signal.aborted) {
+          setError(toApiError(failure));
+          setCaughtUp(true);
+        }
       } finally {
         reading = false;
       }
@@ -488,9 +505,10 @@ export function useStepEvents(
   useEffect(() => {
     if (!events || !historyLoaded) return;
     stepCache.delete(sessionId);
-    stepCache.set(sessionId, { events, last: last.current, truncated });
+    // The stream may have added rows past a gap that is still being read; the next view starts at the gap.
+    stepCache.set(sessionId, { events, last: missingFrom.current ?? last.current, truncated, live });
     if (stepCache.size > STEP_CACHE_LIMIT) stepCache.delete(stepCache.keys().next().value!);
-  }, [events, truncated, historyLoaded, lastSequence, sessionId]);
+  }, [events, truncated, historyLoaded, lastSequence, sessionId, live]);
   return {
     events,
     truncated,
@@ -500,6 +518,8 @@ export function useStepEvents(
     liveUsageTick,
     historyLoaded,
     lastSequence,
+    opening,
+    caughtUp,
     retry: () => setReload((value) => value + 1),
   };
 }

@@ -20245,7 +20245,9 @@
                 "enum": [
                   "stable",
                   "latest",
-                  "next"
+                  "next",
+                  "alpha",
+                  "beta"
                 ]
               },
               "target_version": {
@@ -25902,6 +25904,13 @@
                   "minLength": 1,
                   "maxLength": 80
                 }
+              },
+              "stream_events": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "usage"
+                ]
               }
             },
             "required": [
