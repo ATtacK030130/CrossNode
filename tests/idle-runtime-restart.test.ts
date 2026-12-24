@@ -20,13 +20,13 @@ function catalogue(t: TestContext) {
     CREATE TABLE conversation_turns(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,conversation_id TEXT,kind TEXT,grant_id TEXT,context_reset INTEGER,status TEXT,context_json TEXT);`);
   db.prepare('INSERT INTO conversations VALUES(?,?,?,NULL,NULL)').run('chat', 'project', 'profile');
   const hash = nodeRuntimeHash(nodes.config('remote'));
-  function add(id: string, options: { state?: string; status?: string; lease?: string; kind?: string; created_at?: string } = {}) {
+  function add(id: string, options: { state?: string; status?: string; lease?: string; kind?: string; created_at?: string; profile?: object } = {}) {
     const at = options.created_at ?? '2026-11-08T09:42:00.000Z', status = options.status ?? 'succeeded';
     db.prepare(`INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,
       native_session_id,created_at,updated_at,runtime_directory,node_runtime_hash,agent_profile_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, 'project', 'remote', 'grant-' + id, 'claude', 'key-' + id, 'hash-' + id,
         JSON.stringify({ prompt: 'Do not replay this accepted message' }), 'running', 'native-original', at, at,
-        '/owned/runtime', hash, JSON.stringify({ profile_id: 'profile', runtime_hash: 'saved' }));
+        '/owned/runtime', hash, JSON.stringify(options.profile ?? { profile_id: 'profile', runtime_hash: 'saved' }));
     db.prepare('INSERT INTO conversation_turns(id,conversation_id,kind,grant_id,context_reset,status,context_json) VALUES(?,?,?,?,?,?,?)')
       .run(id, 'chat', options.kind ?? 'message', 'grant-' + id, 0, 'running', '{}');
     const record: SessionDurableTurn = { session_id: id, conversation_id: 'chat', project_id: 'project', node_id: 'remote',
@@ -124,13 +124,30 @@ test('Claude restart prewarm accepts only an explicitly retired, successful, unc
   const f=catalogue(t);
   const profile={provider:'claude',node_id:'remote',profile_id:'profile',runtime_hash:'saved'};
   const target=(changes={})=>f.sessions.claudeHistoryTarget('chat','project',{...profile,...changes} as any,'previous');
-  assert.equal(target(),undefined);
+  assert.deepEqual(target(),{miss:'history_not_confirmed'});
   f.sessions.markDurableRuntimeRetired(f.record);
   assert.deepEqual(target(),{source:'previous',native:'native-original',directory:'/owned/runtime'});
-  assert.equal(target({runtime_hash:'changed'}),undefined);
-  assert.equal(target({profile_id:'other'}),undefined);
+  assert.deepEqual(target({runtime_hash:'changed'}),{miss:'history_config_changed'});
+  assert.deepEqual(target({profile_id:'other'}),{miss:'history_config_changed'});
   f.add('replacement',{created_at:'2026-11-08T13:00:00.000Z'});
   assert.throws(()=>target(),{code:'VERSION_CONFLICT'});
+});
+
+test('Claude restart prewarm resumes a Swarm main chat only under the same Swarm controls, and names each miss',t=>{
+  const f=catalogue(t);
+  const target=(session:string,runtime_hash:string)=>f.sessions.claudeHistoryTarget('chat','project',
+    {provider:'claude',node_id:'remote',profile_id:'profile',runtime_hash} as any,session);
+  const swarm={role:'coordinator',depth:0,unattended:false,worktree_jailed_writes:false};
+  f.add('swarm-turn',{state:'retired',created_at:'2026-11-08T13:00:00.000Z',
+    profile:{profile_id:'profile',runtime_hash:'with-swarm',runtime:{swarm}}});
+  assert.equal(target('swarm-turn','with-swarm').miss,undefined);
+  // The Swarm was paused or ended: the next ordinary send launches differently.
+  assert.deepEqual(target('swarm-turn','without-swarm'),{miss:'history_config_changed'});
+  f.add('failed-turn',{state:'retired',status:'failed',created_at:'2026-11-08T14:00:00.000Z'});
+  assert.deepEqual(target('failed-turn','saved'),{miss:'history_turn_not_succeeded'});
+  f.db.prepare(`INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,created_at,updated_at)
+    VALUES('compacted','project','remote','grant-c','claude','key-c','hash-c','{"control":"compact"}','succeeded','now','now')`).run();
+  assert.deepEqual(target('compacted','saved'),{miss:'history_after_compact'});
 });
 
 test('a settled resident owner survives Host restart as a cleanup candidate with its original identity and byte cursor', t => {

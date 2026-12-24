@@ -120,6 +120,7 @@ import {
   probeAgentProfile,
   prospectiveDirectory,
   diagnoseAgentProfile,
+  withSwarmControls,
 } from './agent-runtime.ts';
 import type { AgentProfile, AgentProfileRecord } from '../../agent-host/src/profile.ts';
 import { agentProfileSchema } from '../../agent-host/src/profile.ts';
@@ -842,7 +843,10 @@ export class Backend {
       skipped('node_disconnected');
       return;
     }
-    const inference = conversation.runtime_options;
+    // An open Swarm launches its main chat with its own controls; prepare exactly that.
+    const swarmLaunch = claudeHistory ? this.swarmService.mainChatLaunch(conversation.id) : null;
+    const launchControls = swarmLaunch ? swarmLaunch.native_controls : conversation.settings.native_controls;
+    const inference = swarmLaunch?.runtime_options ?? conversation.runtime_options;
     const { revision, created_at, updated_at, archived_at, ...base } = profile;
     const effective = agentProfileSchema.parse({ ...base,
       ...(inference.model === undefined ? {} : { model: inference.model ?? undefined }),
@@ -851,7 +855,8 @@ export class Backend {
       ...(inference.subagent_policy === undefined ? {} : { subagent_policy: inference.subagent_policy ?? undefined }),
       ...(inference.web_search === undefined ? {} : { web_search: inference.web_search ?? base.web_search }),
     });
-    const snapshot = previewAgentProfile({ ...effective, revision, created_at, updated_at, archived_at }, this.nodes);
+    const preview = previewAgentProfile({ ...effective, revision, created_at, updated_at, archived_at }, this.nodes);
+    const snapshot = swarmLaunch ? withSwarmControls(preview, swarmLaunch.swarm_controls) : preview;
     const selection = {conversationId:conversation.id};
     this.pendingPrewarmOpens.set(profile.node_id, selection);
     await (async () => {
@@ -862,7 +867,7 @@ export class Backend {
       if (this.pendingPrewarmOpens.get(profile.node_id) !== selection) { skipped('selection_changed'); return; }
       const history = claudeHistory ? this.sessions.claudeHistoryTarget(
         conversation.id,conversation.project_id,snapshot,conversation.last_session_id!) : undefined;
-      if (claudeHistory && !history) { skipped('history_not_confirmed'); return; }
+      if (history?.miss !== undefined) { skipped(history.miss); return; }
       const host = await this.open(conversation.project_id);
       if (this.pendingPrewarmOpens.get(profile.node_id) !== selection) { skipped('selection_changed'); return; }
       const checkoutId = conversation.checkout_id ?? PRIMARY_CHECKOUT_ID;
@@ -890,6 +895,7 @@ export class Backend {
           (!codexThread || (current.settings.work_mode??'default')==='default') &&
           canonical(current.runtime_options) === runtimeOptions &&
           canonical(current.settings.native_controls ?? null) === nativeControls &&
+          (!claudeHistory || canonical(this.swarmService.mainChatLaunch(conversation.id)) === canonical(swarmLaunch)) &&
           current.agent_profile_id === profile.id && this.agentProfiles.get(profile.id).revision === profile.revision;
       };
       this.recordClaudePrewarm({ conversation_id: conversation.id, node_id: profile.node_id,
@@ -899,7 +905,7 @@ export class Backend {
         host,
         profile: snapshot,
         history, codexThread,
-        ...(conversation.settings.native_controls ? { nativeControls: conversation.settings.native_controls } : {}),
+        ...(launchControls ? { nativeControls: launchControls } : {}),
         mode,
         ...(checkout ? { checkout: { id: checkoutId, generation: checkout.generation,
           code_root: checkout.code_root, root_fs_id: checkout.root_fs_id } } : {}),

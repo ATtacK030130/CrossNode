@@ -14,6 +14,7 @@ import {
 import type { NativeDiagnosticResult } from '../../agent-host/src/native-diagnostics.ts';
 import { agentEnvironment, runtimeSettings } from '../../agent-host/src/runtime-settings.ts';
 import { swarmRuntimeControlsSchema } from '../../agent-host/src/swarm-controls.ts';
+import type { SwarmRuntimeControls } from '../../agent-host/src/swarm-controls.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
 import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import { resolveAgentExecutable } from '../../agent-host/src/quota-executable.ts';
@@ -131,6 +132,24 @@ export function previewAgentProfile(
 export type AgentRuntimeSnapshot = ReturnType<typeof previewAgentProfile> & {
   resume_compatibility?: ResumeCompatibility;
 };
+
+/** Bind Swarm launch controls. Sending and speculative startup must produce the same hash. */
+export function withSwarmControls(
+  snapshot: AgentRuntimeSnapshot,
+  swarm: SwarmRuntimeControls,
+): AgentRuntimeSnapshot {
+  const runtime = { ...snapshot.runtime, swarm };
+  const binding = {
+    provider: snapshot.provider,
+    node_id: snapshot.node_id,
+    node_runtime_hash: snapshot.node_runtime_hash,
+    executable: snapshot.executable,
+    executable_args: snapshot.executable_args,
+    model: snapshot.model,
+    runtime,
+  };
+  return { ...snapshot, runtime, runtime_hash: hash(canonical(binding)) };
+}
 
 /** Reconstruct the exact launch binding, including keys omitted by JSON persistence. */
 function verifiedRuntimeBinding(snapshot: AgentRuntimeSnapshot) {

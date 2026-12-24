@@ -12,6 +12,7 @@ import { nativePermissionAuthoritySchema } from '../../contracts/src/permissions
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { defaultNativeControls } from '../../agent-host/src/native-controls.ts';
+import type { NativeControls } from '../../agent-host/src/native-controls.ts';
 import type { InferenceOptions } from '../../agent-host/src/inference-options.ts';
 import type {
   NativeInterjectionCapability,
@@ -717,6 +718,57 @@ export class SwarmService {
     } catch {
       return null;
     }
+  }
+
+  /** Permission-derived launch choices of a member's next turn. */
+  private memberTurnControls(swarm: SwarmRecord, member: SwarmMemberRecord) {
+    const hostPermissionMode = this.readHostConversationPermissionMode(
+      swarm.project_id,
+      swarm.host_conversation_id,
+    );
+    const effectivePermission: SwarmPermission =
+      member.role === 'coordinator' && hostPermissionMode === 'read_only'
+        ? 'read_only'
+        : member.permission;
+    const permissionMode: 'full_access' | 'read_only' =
+      effectivePermission === 'workspace_full' ? 'full_access' : 'read_only';
+    const swarmControls = buildSwarmRuntimeControls(member);
+    // A read-only Swarm member grant is a Crossnode execution boundary, not a Claude-native
+    // interactive plan mode (which triggers ExitPlanMode and blocks swarm_post). Match team-service.ts.
+    const nativeControls =
+      member.provider === 'claude' && permissionMode === 'read_only'
+        ? undefined
+        : clampSwarmNativeControls(
+            member.provider,
+            defaultNativeControls(member.provider, permissionMode),
+            swarmControls,
+            effectivePermission,
+          );
+    return { hostPermissionMode, effectivePermission, permissionMode, swarmControls, nativeControls };
+  }
+
+  /**
+   * How the next main-chat message will launch while its Swarm is open, or null when it is an
+   * ordinary send. Read-only: speculative startup uses it to prepare the same configuration.
+   */
+  mainChatLaunch(conversationId: string): {
+    swarm_controls: SwarmRuntimeControls;
+    native_controls?: NativeControls;
+    runtime_options: InferenceOptions;
+  } | null {
+    const swarm = this.findOpenSwarmForConversation(conversationId);
+    if (!swarm) return null;
+    const member = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+    const { swarmControls, nativeControls } = this.memberTurnControls(swarm, member);
+    return {
+      swarm_controls: swarmControls,
+      ...(nativeControls ? { native_controls: nativeControls } : {}),
+      runtime_options: memberRuntimeOptions(
+        member,
+        this.ports.profiles.get(member.agent_profile_id),
+        this.ports.resolveHostConversationContext?.(conversationId)?.runtime_options,
+      ),
+    };
   }
 
   /**
@@ -5044,15 +5096,8 @@ export class SwarmService {
       }
     }
     const schedulingPriority = this.computeSchedulingPriority(member);
-    const hostPermissionMode = this.readHostConversationPermissionMode(
-      swarm.project_id,
-      swarm.host_conversation_id,
-    );
-    const effectivePermission: SwarmPermission =
-      member.role === 'coordinator' && hostPermissionMode === 'read_only'
-        ? 'read_only'
-        : member.permission;
-    const permissionMode = effectivePermission === 'workspace_full' ? 'full_access' : 'read_only';
+    const { hostPermissionMode, effectivePermission, permissionMode, swarmControls, nativeControls } =
+      this.memberTurnControls(swarm, member);
     const modes: Array<'read' | 'edit' | 'execute'> =
       effectivePermission === 'workspace_full' ? ['read', 'edit', 'execute'] : ['read'];
     const workspaceJailed = isSwarmWorkerWorkspaceJailed(
@@ -5060,18 +5105,6 @@ export class SwarmService {
       hostPermissionMode,
     );
     const grantMeta = buildGrantMetadata(member);
-    const swarmControls = buildSwarmRuntimeControls(member);
-    // A read-only Swarm member grant is a Crossnode execution boundary, not a Claude-native
-    // interactive plan mode (which triggers ExitPlanMode and blocks swarm_post). Match team-service.ts.
-    const nativeControls =
-      member.provider === 'claude' && permissionMode === 'read_only'
-        ? undefined
-        : clampSwarmNativeControls(
-            member.provider,
-            defaultNativeControls(member.provider, permissionMode),
-            swarmControls,
-            effectivePermission,
-          );
     const claudeNativePerm: Grant['native_permissions'] =
       member.provider === 'claude' &&
       permissionMode === 'full_access' &&

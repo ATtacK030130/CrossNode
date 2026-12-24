@@ -52,7 +52,7 @@ import { agentEnvironment } from '../../agent-host/src/runtime-settings.ts';
 import { nativeAgentEnvironment } from '../../agent-host/src/native-config.ts';
 import { dshNativeResolutionOptions } from '../../agent-host/src/dsh-native.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
-import { previewAgentProfile, sameRuntimeAfterCodexUpdate } from './agent-runtime.ts';
+import { previewAgentProfile, sameRuntimeAfterCodexUpdate, withSwarmControls } from './agent-runtime.ts';
 import { providerSupportsPlatform } from './provider-capabilities.ts';
 import { buildResumeCompatibility, compareRuntimeCompatibility, explicitDshProviderChange } from './runtime-compatibility.ts';
 import type { RuntimeCompatibilityResult } from './runtime-compatibility.ts';
@@ -904,24 +904,35 @@ export class Sessions {
   }
 
   /** Only an exact, retired head may be reused for speculative Claude startup.
-   * The native cwd is also the runtime directory and cannot be substituted. */
-  claudeHistoryTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string) {
-    if (profile.provider!=='claude' || profile.node_id==='local') return;
+   * The native cwd is also the runtime directory and cannot be substituted.
+   * A Swarm main chat qualifies only when the caller bound the same Swarm controls,
+   * which the runtime hash covers. `miss` is a diagnostic code, never shown to the model. */
+  claudeHistoryTarget(conversationId:string,projectId:string,profile:AgentRuntimeSnapshot,sessionId:string):
+    {source:string;native:string;directory:string;miss?:undefined} | {miss:string} {
+    if (profile.provider!=='claude' || profile.node_id==='local') return {miss:'history_not_confirmed'};
     const saved=this.db.prepare("SELECT record_json,binding_json FROM session_durable_turns WHERE session_id=? AND state='retired'").get(sessionId);
-    if (!saved) return;
+    if (!saved) {
+      // Compaction runs in its own job and leaves no durable turn behind.
+      const last=this.db.prepare("SELECT status,json_extract(request_json,'$.control') AS control FROM agent_sessions WHERE id=?").get(sessionId);
+      return {miss:last?.control==='compact' ? 'history_after_compact' :
+        last?.status==='failed'||last?.status==='cancelled' ? 'history_turn_not_succeeded' : 'history_not_confirmed'};
+    }
     const record=durableTurnSchema.parse(JSON.parse(String(saved.record_json)));
     if (record.session_id!==sessionId || record.conversation_id!==conversationId ||
-        record.project_id!==projectId || record.node_id!==profile.node_id) return;
+        record.project_id!==projectId || record.node_id!==profile.node_id) return {miss:'history_not_confirmed'};
     const {row,binding}=this.durableBinding(record);
     this.assertDurableBinding(record,saved.binding_json,binding);
     const previous=JSON.parse(String(row.agent_profile_json));
     const request=JSON.parse(String(row.request_json));
-    if (row.status!=='succeeded' || row.provider!=='claude' || previous?.profile_id!==profile.profile_id ||
-        !previous?.runtime_hash || previous.runtime_hash!==profile.runtime_hash || request.control || request.fork_from ||
-        request.materialized_fork || request.native_goal || typeof row.native_session_id!=='string' ||
-        !row.native_session_id || row.native_session_id.length>200 || previous.runtime?.swarm ||
-        this.retainedDurableRuntime(conversationId,profile.node_id,record.runtime_directory) ||
-        [...this.live.values()].some(s=>s.runtimeDirectory===record.runtime_directory)) return;
+    if (row.status!=='succeeded') return {miss:'history_turn_not_succeeded'};
+    if (row.provider!=='claude' || previous?.profile_id!==profile.profile_id ||
+        !previous?.runtime_hash || previous.runtime_hash!==profile.runtime_hash) return {miss:'history_config_changed'};
+    if (request.control || request.fork_from || request.materialized_fork || request.native_goal)
+      return {miss:'history_special_turn'};
+    if (typeof row.native_session_id!=='string' || !row.native_session_id || row.native_session_id.length>200)
+      return {miss:'history_not_confirmed'};
+    if (this.retainedDurableRuntime(conversationId,profile.node_id,record.runtime_directory) ||
+        [...this.live.values()].some(s=>s.runtimeDirectory===record.runtime_directory)) return {miss:'history_runtime_busy'};
     return {source:sessionId,native:row.native_session_id,directory:record.runtime_directory};
   }
 
@@ -2772,23 +2783,7 @@ export class Sessions {
         { ...effective, revision, created_at, updated_at, archived_at },
         this.nodes,
       );
-      if (task.swarm_controls) {
-        const swarmRuntime = { ...agentProfile.runtime, swarm: task.swarm_controls };
-        const swarmBinding = {
-          provider: agentProfile.provider,
-          node_id: agentProfile.node_id,
-          node_runtime_hash: agentProfile.node_runtime_hash,
-          executable: agentProfile.executable,
-          executable_args: agentProfile.executable_args,
-          model: agentProfile.model,
-          runtime: swarmRuntime,
-        };
-        agentProfile = {
-          ...agentProfile,
-          runtime: swarmRuntime,
-          runtime_hash: hash(canonical(swarmBinding)),
-        };
-      }
+      if (task.swarm_controls) agentProfile = withSwarmControls(agentProfile, task.swarm_controls);
       agentProfile.resume_compatibility = buildResumeCompatibility(agentProfile);
       args = sessionSchema.parse({
         ...task,
