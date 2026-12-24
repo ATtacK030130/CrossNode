@@ -5,11 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
 import { build as esbuild } from 'esbuild';
 import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { Files } from '../packages/p0-host/src/files.ts';
-import { previewProjectFile, PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES } from '../packages/coordinator/src/file-preview-read.ts';
+import { checkDocxZipBounds, previewProjectFile, PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES } from '../packages/coordinator/src/file-preview-read.ts';
 import { WorkbenchServer } from '../packages/workbench/server.ts';
 import { isBrowserPreviewFilePath, WEB_PREVIEW_EXTENSIONS } from '../packages/workbench/src/lib-file-browser-preview.ts';
 
@@ -29,20 +30,27 @@ function crc32(buf: Buffer): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** Build a valid stored (uncompressed) ZIP archive for testing DOCX parsing and zip-bomb guards. */
+/** Build a ZIP archive, stored unless `deflate` is set, for testing DOCX parsing and zip-bomb guards. */
 function buildStoredZip(
-  entries: Array<{ name: string; content: Buffer; declaredUncompressedSize?: number }>,
+  sources: Array<{ name: string; content: Buffer; declaredUncompressedSize?: number; deflate?: boolean }>,
 ): Buffer {
+  const entries = sources.map((entry) => ({
+    ...entry,
+    crc: crc32(entry.content),
+    declaredUncompressedSize: entry.declaredUncompressedSize ?? entry.content.length,
+    content: entry.deflate ? deflateRawSync(entry.content) : entry.content,
+  }));
   const localParts: Buffer[] = [];
   const cdParts: Buffer[] = [];
   let offset = 0;
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
-    const crc = crc32(entry.content);
-    const declaredSize = entry.declaredUncompressedSize ?? entry.content.length;
+    const crc = entry.crc;
+    const declaredSize = entry.declaredUncompressedSize;
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
     localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(entry.deflate ? 8 : 0, 8);
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(entry.content.length, 18);
     localHeader.writeUInt32LE(declaredSize, 22);
@@ -53,6 +61,7 @@ function buildStoredZip(
     cdHeader.writeUInt32LE(0x02014b50, 0);
     cdHeader.writeUInt16LE(20, 4);
     cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(entry.deflate ? 8 : 0, 10);
     cdHeader.writeUInt32LE(crc, 16);
     cdHeader.writeUInt32LE(entry.content.length, 20);
     cdHeader.writeUInt32LE(declaredSize, 24);
@@ -72,7 +81,7 @@ function buildStoredZip(
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-function minimalValidDocx(text: string): Buffer {
+function minimalValidDocx(text: string, options: { deflate?: boolean; declaredDocumentSize?: number } = {}): Buffer {
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -88,9 +97,14 @@ function minimalValidDocx(text: string): Buffer {
   <w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body>
 </w:document>`;
   return buildStoredZip([
-    { name: '[Content_Types].xml', content: Buffer.from(contentTypes, 'utf8') },
-    { name: '_rels/.rels', content: Buffer.from(rels, 'utf8') },
-    { name: 'word/document.xml', content: Buffer.from(doc, 'utf8') },
+    { name: '[Content_Types].xml', content: Buffer.from(contentTypes, 'utf8'), deflate: options.deflate },
+    { name: '_rels/.rels', content: Buffer.from(rels, 'utf8'), deflate: options.deflate },
+    {
+      name: 'word/document.xml',
+      content: Buffer.from(doc, 'utf8'),
+      deflate: options.deflate,
+      declaredUncompressedSize: options.declaredDocumentSize,
+    },
   ]);
 }
 
@@ -249,6 +263,40 @@ test('previewProjectFile classifies PDF, audio/video, SVG, ICO/BMP, HTML, and ex
     assert.equal(bombDocx.reason, 'too_large');
     assert.equal(bombDocx.max_bytes, PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES);
   }
+});
+
+test('DOCX preview reads compressed files and refuses archives that hide their real size', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-docx-bounds-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = await Files.open(root);
+  const preview = async (name: string, bytes: Buffer) => {
+    await fs.writeFile(path.join(root, name), bytes);
+    return previewProjectFile(files, name);
+  };
+  // The check itself must refuse them: mammoth would also fail, but only after unpacking everything.
+  const refused = async (name: string, bytes: Buffer) => {
+    assert.equal(await checkDocxZipBounds(bytes), 'invalid', name);
+    const result = await preview(name, bytes);
+    assert.equal(result.kind, 'unsupported', name);
+  };
+
+  const text = 'Compressed DOCX '.repeat(20_000);
+  const good = minimalValidDocx(text, { deflate: true });
+  assert.equal(await checkDocxZipBounds(good), 'ok');
+  const shown = await preview('good.docx', good);
+  assert.equal(shown.kind, 'docx');
+  if (shown.kind === 'docx') assert.match(shown.content, /Compressed DOCX/);
+
+  await refused('lie.docx', minimalValidDocx(text, { deflate: true, declaredDocumentSize: 1_000 }));
+  const end = good.length - 22;
+  const hiddenEntries = Buffer.from(good);
+  hiddenEntries.writeUInt16LE(1, end + 8);
+  hiddenEntries.writeUInt16LE(1, end + 10);
+  await refused('hidden-entries.docx', hiddenEntries);
+  const zip64Sentinel = Buffer.from(good);
+  zip64Sentinel.writeUInt16LE(0xffff, end + 4);
+  await refused('zip64-sentinel.docx', zip64Sentinel);
+  await refused('prepended.docx', Buffer.concat([Buffer.alloc(64), good]));
 });
 
 test('/api/v1/project-media serves PDF Range, sandboxed SVG, external absolute PDF, and blocks traversal/symlinks/HTML', async (t) => {

@@ -2,6 +2,8 @@ import * as fs from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { inflateRaw } from 'node:zlib';
 import { fail } from '../../contracts/src/index.ts';
 import { decodeTextBytes, inside, relativePath, type Files } from '../../p0-host/src/files.ts';
 import { hash } from '../../p0-host/src/hash.ts';
@@ -34,11 +36,16 @@ export const PREVIEW_DOCX_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
 export const PREVIEW_DOCX_MAX_ENTRIES = 2_000;
 export const PREVIEW_DOCX_MAX_OUTPUT_CHARS = 512 * 1024;
 
+const inflateRawAsync = promisify(inflateRaw);
+
 /**
- * Inspect ZIP Central Directory uncompressed sizes before handing a `.docx` buffer to `mammoth`,
- * rejecting deflate bombs and malformed/ZIP64 archives without allocating decompressed payloads.
+ * Bound what `mammoth` will unpack from a `.docx`. Declared sizes come first, so an honest oversized
+ * file is refused without unpacking it. Declared sizes can lie, so every part is then inflated with
+ * its declared size as the hard limit. The layout checks keep this reading the same entries JSZip
+ * does: JSZip ignores the entry count, shifts offsets when bytes are prepended, and switches to a
+ * ZIP64 directory when any end-record field holds its sentinel.
  */
-function checkDocxZipBounds(bytes: Buffer): 'ok' | 'too_large' | 'invalid' {
+export async function checkDocxZipBounds(bytes: Buffer): Promise<'ok' | 'too_large' | 'invalid'> {
   const minEocd = 22;
   if (bytes.length < minEocd) return 'invalid';
   const searchStart = Math.max(0, bytes.length - 0xffff - minEocd);
@@ -56,11 +63,17 @@ function checkDocxZipBounds(bytes: Buffer): 'ok' | 'too_large' | 'invalid' {
   // Fail closed on ZIP64 sentinel values or absurd entry counts.
   if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return 'too_large';
   if (entryCount > PREVIEW_DOCX_MAX_ENTRIES) return 'too_large';
-  if (cdOffset + cdSize > eocdOffset) return 'invalid';
+  // Disk numbers are 0 and both counts agree in every single-file archive.
+  if (bytes.readUInt32LE(eocdOffset + 4) !== 0 || bytes.readUInt16LE(eocdOffset + 8) !== entryCount) return 'invalid';
+  if (cdOffset + cdSize !== eocdOffset) return 'invalid';
   let cursor = cdOffset;
   let totalUncompressed = 0;
+  const deflated: Array<{ start: number; end: number; size: number }> = [];
   for (let i = 0; i < entryCount; i += 1) {
-    if (cursor + 46 > bytes.length || bytes.readUInt32LE(cursor) !== 0x02014b50) return 'invalid';
+    if (cursor + 46 > eocdOffset || bytes.readUInt32LE(cursor) !== 0x02014b50) return 'invalid';
+    const method = bytes.readUInt16LE(cursor + 10);
+    const compressed = bytes.readUInt32LE(cursor + 20);
+    const local = bytes.readUInt32LE(cursor + 42);
     const uncompressed = bytes.readUInt32LE(cursor + 24);
     const nameLen = bytes.readUInt16LE(cursor + 28);
     const extraLen = bytes.readUInt16LE(cursor + 30);
@@ -68,7 +81,19 @@ function checkDocxZipBounds(bytes: Buffer): 'ok' | 'too_large' | 'invalid' {
     if (uncompressed === 0xffffffff || uncompressed > PREVIEW_DOCX_MAX_ENTRY_BYTES) return 'too_large';
     totalUncompressed += uncompressed;
     if (totalUncompressed > PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES) return 'too_large';
+    if (local + 30 > cdOffset) return 'invalid';
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    if (start + compressed > cdOffset) return 'invalid';
+    // Stored parts cannot grow, and JSZip refuses every other method.
+    if (method === 8) deflated.push({ start, end: start + compressed, size: uncompressed });
     cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  if (cursor !== eocdOffset) return 'invalid';
+  for (const part of deflated) {
+    const data = await inflateRawAsync(bytes.subarray(part.start, part.end), {
+      maxOutputLength: Math.max(1, part.size),
+    }).catch(() => null);
+    if (data?.length !== part.size) return 'invalid';
   }
   return 'ok';
 }
@@ -505,7 +530,7 @@ export async function previewProjectFile(files: Files, input: string): Promise<P
       if (!canRead) return { kind: 'unsupported', ...base, reason: 'binary' };
     }
     const bytes = await fs.readFile(resolved.filename);
-    const zipState = checkDocxZipBounds(bytes);
+    const zipState = await checkDocxZipBounds(bytes);
     if (zipState === 'too_large') {
       return { kind: 'unsupported', ...base, reason: 'too_large', max_bytes: PREVIEW_DOCX_MAX_UNCOMPRESSED_BYTES };
     }
