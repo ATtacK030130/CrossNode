@@ -180,7 +180,7 @@ function toolActivity(name: unknown): ActivityHint | undefined {
     ].includes(tool)
   )
     return activityHint('searching', 'native', tool);
-  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool))
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'ApplyPatch'].includes(tool))
     return activityHint('editing', 'native', tool);
   if (['Bash', 'PowerShell'].includes(tool))
     return activityHint('running_command', 'native', tool);
@@ -304,8 +304,8 @@ export function nativeSessionActivity(
       const update = record(params.update);
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
         if (['completed', 'failed'].includes(update.status)) return activityHint('waiting_model');
-        // Pi's tool events carry a name but no ACP kind.
-        if (provider === 'pi' && update.kind === undefined)
+        // Tool events of Pi and ZCode carry a name but no ACP kind.
+        if ((provider === 'pi' || provider === 'zcode') && update.kind === undefined)
           return toolActivity(update.name) ?? activityHint('waiting_model');
         const phase = update.kind === 'read' ? 'reading' : update.kind === 'edit' ? 'editing' :
           update.kind === 'execute' ? 'running_command' : 'waiting_model';

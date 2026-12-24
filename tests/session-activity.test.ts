@@ -161,6 +161,27 @@ test('Pi receipts show compaction and retries mid-reply, and its unlabelled tool
   assert.equal(tool('grok', { name: 'mcp__crossnode__files_read' }), 'waiting_model');
 });
 
+test('ZCode tools, which carry no ACP kind, are classified by name from scheduling to the result', () => {
+  const phase = (update: Record<string, unknown>) => nativeSessionActivity('zcode', 'native.event', {
+    method: 'session/update', params: { sessionId: 'z-1', update: { sessionUpdate: 'tool_call_update', status: 'in_progress', ...update } },
+  })?.phase;
+  // Built-in tool names of ZCode 0.18.4 (packages/contracts/src/tools).
+  for (const [name, expected] of [
+    ['Read', 'reading'], ['Glob', 'searching'], ['Grep', 'searching'], ['WebFetch', 'searching'], ['WebSearch', 'searching'],
+    ['Edit', 'editing'], ['Write', 'editing'], ['ApplyPatch', 'editing'], ['Bash', 'running_command'],
+    ['mcp__crossnode__files_read', 'reading'], ['mcp__crossnode__files_search', 'searching'],
+    // The Host reports the phase of its own commands and edits, once they are approved.
+    ['mcp__crossnode__commands_exec', 'waiting_model'], ['mcp__crossnode__changes_apply', 'waiting_model'],
+    ['Agent', 'waiting_model'], ['TodoWrite', 'waiting_model'],
+  ] as const) {
+    assert.equal(phase({ sessionUpdate: 'tool_call', status: 'pending', name }), expected, name);
+    assert.equal(phase({ name }), expected, name);
+    assert.equal(phase({ name, status: 'completed' }), 'waiting_model', name);
+    assert.equal(phase({ name, status: 'failed' }), 'waiting_model', name);
+  }
+  assert.equal(phase({}), 'waiting_model');
+});
+
 test('Antigravity post-end_turn subagent and generated-image waits transition out of responding to finishing', () => {
   for (const event of ['awaiting_subagents', 'awaiting_generated_images'] as const) {
     const native = {
