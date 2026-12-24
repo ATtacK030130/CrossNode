@@ -2087,8 +2087,10 @@ export class Backend {
       stop: (id, nativeId, requestId, expectedAttemptId) =>
         this.sessions.conversationRuntimes.stopSubagent(id, nativeId, requestId, expectedAttemptId),
       changed: (record) => {
+        // Also called while the projection reconciles itself at startup, before it is assigned.
+        const member = record.conversation_id || record.team_id ? null : this.subagents?.swarmMember(record.session_id);
         const payload = {project_id:record.project_id, session_id:record.session_id, conversation_id:record.conversation_id,
-          team_id:record.team_id, subagent_id:record.id, status:record.status, attempt_seq:record.attempt_seq ?? 1,
+          team_id:record.team_id, ...(member ? {swarm_id:member.swarm_id, member_name:member.member_name} : {}), subagent_id:record.id, status:record.status, attempt_seq:record.attempt_seq ?? 1,
           observation_state:record.observation_state ?? 'live'};
         const host = this.hosts.get(record.project_id);
         if (host && !host.closed) host.store.event('local-owner', null, 'subagent.updated', payload);

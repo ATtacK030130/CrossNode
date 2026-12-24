@@ -69,6 +69,7 @@ import { effortName, useModelCatalog } from './ui-model-options.tsx';
 import { Select } from './ui-select.tsx';
 import { SwarmMemberTelemetryPopover } from './ui-swarm-member-telemetry.tsx';
 import { SwarmMemberChatDrawer } from './ui-swarm-member-chat.tsx';
+import { RosterSubagentBadge, SpotlightSubagents, useSwarmSubagents, type SwarmSubagents } from './ui-swarm-subagents.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import { classifySwarmWorkerFailure, type SwarmWorkerFailureKind } from '../../swarm/src/member-error.ts';
 import type { CatalogModel } from '../../agent-host/src/model-catalog.ts';
@@ -480,6 +481,10 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [switchingMemberName, setSwitchingMemberName] = useState<string | null>(null);
   const [chatMemberName, setChatMemberName] = useState<string | null>(null);
+  const [chatSubagentId, setChatSubagentId] = useState<string | null>(null);
+  // Counts requests, so asking again returns to the running ones after another filter was picked.
+  const [chatShowRunning, setChatShowRunning] = useState(0);
+  const subagents = useSwarmSubagents(host.projectId, host.swarmId);
   const [telemetryTarget, setTelemetryTarget] = useState<{ memberName: string; anchorEl: HTMLElement } | null>(null);
   const pendingHistoryJump = useStore(historyJumpStore);
   const pendingDockOpen = useStore(dockToolOpenStore);
@@ -489,8 +494,10 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     [data],
   );
 
-  const openMemberChat = useEventCallback((memberName: string) => {
+  const openMemberChat = useEventCallback((memberName: string, subagentId: string | null = null, showRunning = false) => {
     setTelemetryTarget(null);
+    setChatSubagentId(subagentId);
+    setChatShowRunning(previous => showRunning ? previous + 1 : 0);
     setChatMemberName(memberName);
   });
 
@@ -515,7 +522,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
     ) {
       return;
     }
-    openMemberChat(pendingDockOpen.memberName);
+    openMemberChat(pendingDockOpen.memberName, pendingDockOpen.subagentId ?? null, pendingDockOpen.runningSubagents ?? false);
     consumeDockToolOpen(pendingDockOpen.nonce);
   }, [pendingDockOpen, host.swarmId, openMemberChat]);
 
@@ -683,6 +690,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             onChanged={snapshot.reload}
             onOpenBoard={openBoard}
             onOpenChat={openMemberChat}
+            subagents={subagents}
             onOpenTelemetry={openMemberTelemetry}
             onSwitchModel={(member) => setSwitchingMemberName(member.name)}
           />
@@ -738,6 +746,10 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             conversationId={host.conversationId}
             swarm={data}
             member={chatMember}
+            subagents={subagents}
+            subagentId={chatSubagentId}
+            showRunningSubagents={chatShowRunning}
+            onOpenSubagent={setChatSubagentId}
             onClose={() => setChatMemberName(null)}
             onChanged={snapshot.reload}
             onOpenTelemetry={(anchorEl) => openMemberTelemetry(chatMember.name, anchorEl)}
@@ -867,6 +879,7 @@ function OverviewTab({
   onChanged,
   onOpenBoard,
   onOpenChat,
+  subagents,
   onOpenTelemetry,
   onSwitchModel,
 }: {
@@ -877,7 +890,8 @@ function OverviewTab({
   host: SwarmHostConfig;
   onChanged: () => void;
   onOpenBoard: (memberName?: string | null) => void;
-  onOpenChat: (memberName: string) => void;
+  onOpenChat: (memberName: string, subagentId?: string | null, showRunning?: boolean) => void;
+  subagents: SwarmSubagents;
   onOpenTelemetry: (memberName: string, anchorEl: HTMLElement) => void;
   onSwitchModel: (member: SwarmMember) => void;
 }) {
@@ -1263,6 +1277,12 @@ function OverviewTab({
                   <StateLine member={focusedMember} calmStandby={focusedCalmStandby} />
                 </div>
               </div>
+              <SpotlightSubagents
+                key={focusedMember.name}
+                subagents={subagents}
+                memberName={focusedMember.name}
+                onOpen={(id) => onOpenChat(focusedMember.name, id, id === null)}
+              />
               {focusedError ? <p className="swarm-member-error">{focusedError}</p> : null}
               {focusedSummary?.active_workstream_title && !echoesGoal(focusedSummary.active_workstream_title) ? (
                 <div className="swarm-spotlight-task">{focusedSummary.active_workstream_title}</div>
@@ -1338,6 +1358,7 @@ function OverviewTab({
                       waitingForUser={member.member_state === 'waiting_for_user' && !calmStandby}
                     />
                     <i className="swarm-roster-dot" data-tone={tone} aria-hidden="true" />
+                    <RosterSubagentBadge subagents={subagents} memberName={member.name} />
                   </span>
                   <span className="swarm-roster-name">@{member.name}</span>
                 </button>

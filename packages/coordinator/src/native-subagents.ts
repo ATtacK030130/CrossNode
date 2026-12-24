@@ -10,6 +10,10 @@ import {
   type NativeSubagentUpdate,
   type SeededSubagent,
   type SubagentObservationState,
+  type SwarmSubagentOverview,
+  type TurnSubagentCounts,
+  type TurnSubagentFilter,
+  type TurnSubagents,
 } from '../../contracts/src/native-subagents.ts';
 
 type Scope = Pick<NativeSubagentRecord, 'project_id' | 'session_id' | 'conversation_id' | 'team_id' | 'member_id' | 'owner_name' | 'execution_node'>;
@@ -30,6 +34,20 @@ type Ports = {
 
 const CONFIRMED_TERMINAL = new Set<NativeSubagentUpdate['status']>(['completed', 'failed', 'cancelled']);
 const ACTIVE_SESSION_STATUSES = new Set(['accepted', 'queued', 'preparing', 'running', 'cancelling', 'cleaning']);
+
+const STATUS_SQL = "json_extract(n.record_json,'$.status')";
+const RUNNING_SQL = `${STATUS_SQL} NOT IN ('completed','failed','cancelled','unknown')`;
+/** Failed, unconfirmed, or stopped on a question: what a reader should look at first. */
+const ISSUE_SQL = `${STATUS_SQL} IN ('failed','unknown','waiting_input','waiting_approval')`;
+const COUNTS_SQL = `COUNT(*) AS total,COALESCE(SUM(${RUNNING_SQL}),0) AS running,COALESCE(SUM(${STATUS_SQL}='failed'),0) AS failed,
+  COALESCE(SUM(${STATUS_SQL}='unknown'),0) AS unknown,COALESCE(SUM(${ISSUE_SQL}),0) AS issue`;
+const countsOf = (row?: Row): TurnSubagentCounts => ({
+  total: Number(row?.total ?? 0), running: Number(row?.running ?? 0), failed: Number(row?.failed ?? 0),
+  unknown: Number(row?.unknown ?? 0), issue: Number(row?.issue ?? 0),
+});
+/** Launch ids are only needed for operations the transcript shows, and it shows far fewer than this. */
+const LAUNCH_LIMIT = 2000;
+const FAMILY_LIMIT = 300;
 
 function mergeAliases(nativeId: string, existing?: string[], incoming?: string[]): string[] {
   const out = new Set<string>();
@@ -110,6 +128,21 @@ export class NativeSubagents {
     }
   }
 
+  private swarmSessions = false;
+  /** The Swarm service creates its table after this one, and small test databases never do. */
+  private hasSwarmSessions(): boolean {
+    return this.swarmSessions ||= !!this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='swarm_member_sessions'")
+      .get();
+  }
+
+  /** The Swarm member whose turn a session was. A member's turns are separate sessions outside any conversation. */
+  swarmMember(sessionId: string): { swarm_id: string; member_id: string; member_name: string } | null {
+    if (!this.hasSwarmSessions()) return null;
+    const row = this.db.prepare('SELECT swarm_id,member_id,member_name FROM swarm_member_sessions WHERE session_id=?').get(sessionId);
+    return row ? { swarm_id: String(row.swarm_id), member_id: String(row.member_id), member_name: String(row.member_name) } : null;
+  }
+
   private normalizeRecord(raw: NativeSubagentRecord): NativeSubagentRecord {
     const attemptSeq = typeof raw.attempt_seq === 'number' && raw.attempt_seq >= 1 ? raw.attempt_seq : 1;
     const attemptId = raw.attempt_id ?? null;
@@ -186,8 +219,16 @@ export class NativeSubagents {
       }
     }
     // Cross-turn continuity: a resumed/reconnected child belonging to the same native root updates the original card.
-    if (update.root_native_id && (scope.conversation_id || scope.team_id)) {
-      const candidates = scope.conversation_id
+    if (update.root_native_id) {
+      const member = scope.conversation_id || scope.team_id ? null : this.swarmMember(sessionId);
+      if (!scope.conversation_id && !scope.team_id && !member) return undefined;
+      const candidates = member
+        ? this.db
+            .prepare(`SELECT n.* FROM swarm_member_sessions s JOIN native_subagents n ON n.session_id=s.session_id
+              WHERE s.swarm_id=? AND s.member_id=? AND n.project_id=? AND json_extract(n.record_json,'$.root_native_id')=?
+              ORDER BY n.sequence DESC`)
+            .all(member.swarm_id, member.member_id, scope.project_id, update.root_native_id)
+        : scope.conversation_id
         ? this.db
             .prepare('SELECT * FROM native_subagents WHERE project_id=? AND conversation_id=? ORDER BY sequence DESC')
             .all(scope.project_id, scope.conversation_id)
@@ -536,7 +577,11 @@ export class NativeSubagents {
     if (!rootNativeId) return [];
     const clauses = ['project_id=?'];
     const values: string[] = [projectId];
-    if (scope.conversation_id) { clauses.push('conversation_id=?'); values.push(scope.conversation_id); }
+    if (scope.conversation_id && this.hasSwarmSessions()) {
+      // A Swarm member keeps one runtime key across turns; its records carry no conversation themselves.
+      clauses.push('(conversation_id=? OR session_id IN (SELECT session_id FROM swarm_member_sessions WHERE conversation_id=?))');
+      values.push(scope.conversation_id, scope.conversation_id);
+    } else if (scope.conversation_id) { clauses.push('conversation_id=?'); values.push(scope.conversation_id); }
     else if (scope.team_id) { clauses.push('team_id=?'); values.push(scope.team_id); }
     else return [];
     const rows = this.db
@@ -564,13 +609,109 @@ export class NativeSubagents {
     return result;
   }
 
-  list(args: { project_id: string; conversation_id?: string; team_id?: string }): NativeSubagentRecord[] {
+  /**
+   * What the workers of one Swarm have launched, in numbers per turn, with the few each member started
+   * last that still run. The coordinator's own belong to the conversation that hosts it and are left out.
+   */
+  swarmOverview(args: { project_id: string; swarm_id: string; recent?: number }): SwarmSubagentOverview {
+    if (!this.hasSwarmSessions()) return { turns: [], members: [] };
+    const from = `FROM swarm_member_sessions s JOIN native_subagents n ON n.session_id=s.session_id
+      WHERE s.swarm_id=? AND n.project_id=? AND n.conversation_id IS NULL`;
+    const turns = this.db
+      .prepare(`SELECT s.member_name,s.session_id,${COUNTS_SQL} ${from} GROUP BY s.session_id ORDER BY s.created_at,s.session_id`)
+      .all(args.swarm_id, args.project_id)
+      .map(row => ({ member_name: String(row.member_name), session_id: String(row.session_id), ...countsOf(row) }));
+    const members = new Map<string, SwarmSubagentOverview['members'][number]>();
+    for (const turn of turns) {
+      if (!turn.running) continue;
+      const known = members.get(turn.member_name);
+      if (known) known.running += turn.running;
+      else members.set(turn.member_name, { member_name: turn.member_name, running: turn.running, recent: [] });
+    }
+    if (members.size) {
+      const rows = this.db
+        .prepare(`SELECT member_name,record_json FROM (
+            SELECT s.member_name,n.record_json,ROW_NUMBER() OVER (PARTITION BY s.member_name
+              ORDER BY json_extract(n.record_json,'$.started_at') DESC,n.sequence DESC) AS place
+            ${from} AND ${RUNNING_SQL}) WHERE place<=? ORDER BY member_name,place`)
+        .all(args.swarm_id, args.project_id, args.recent ?? 5);
+      for (const row of rows) members.get(String(row.member_name))?.recent.push(this.record(row));
+    }
+    return { turns, members: [...members.values()] };
+  }
+
+  /** One turn's subagents: counts for all of them, rows for the first `limit`, trouble and running ones first. */
+  turn(args: { project_id: string; session_id: string; filter?: TurnSubagentFilter; limit?: number }): TurnSubagents {
+    const scope = 'FROM native_subagents n WHERE n.project_id=? AND n.session_id=?';
+    const values = [args.project_id, args.session_id];
+    const counts = countsOf(this.db.prepare(`SELECT ${COUNTS_SQL} ${scope}`).get(...values));
+    const filter = args.filter ?? 'all';
+    const matching = filter === 'all' ? counts.total : counts[filter];
+    // A single leftover takes the same room as the control that would reveal it.
+    const limit = matching === (args.limit ?? 5) + 1 ? matching : args.limit ?? 5;
+    const records = this.db
+      .prepare(`SELECT n.record_json ${scope}${filter === 'all' ? '' : ' AND ' + (filter === 'running' ? RUNNING_SQL : ISSUE_SQL)}
+        ORDER BY ${ISSUE_SQL} DESC,${RUNNING_SQL} DESC,json_extract(n.record_json,'$.started_at'),n.sequence LIMIT ?`)
+      .all(...values, limit)
+      .map(row => this.record(row));
+    // A later turn may have taken a subagent over; the operation that launched it still leads to it.
+    const launched = this.db
+      .prepare(`SELECT n.id,n.native_id,json_extract(n.record_json,'$.aliases') AS aliases,n.session_id
+        FROM native_subagents n WHERE n.project_id=? AND (n.session_id=?
+          OR n.id IN (SELECT subagent_id FROM native_subagent_attempts WHERE session_id=?))
+        ORDER BY n.sequence LIMIT ${LAUNCH_LIMIT}`)
+      .all(...values, args.session_id)
+      .map(row => ({
+        subagent_id: String(row.id),
+        launch_ids: [String(row.native_id), ...(row.aliases ? (JSON.parse(String(row.aliases)) as string[]) : [])],
+        here: String(row.session_id) === args.session_id,
+      }));
+    return { counts, matching, records, launched };
+  }
+
+  /** A subagent with everything above and below it in the same turn, for reading its transcript on its own. */
+  family(args: { project_id: string; subagent_id: string }): NativeSubagentRecord[] {
+    const row = this.db.prepare('SELECT session_id FROM native_subagents WHERE project_id=? AND id=?').get(args.project_id, args.subagent_id);
+    if (!row) fail('NOT_FOUND', 'This subagent does not belong to this project.');
+    const rows = this.db
+      .prepare(`SELECT id,native_id,json_extract(record_json,'$.aliases') AS aliases,json_extract(record_json,'$.parent_native_id') AS parent
+        FROM native_subagents WHERE project_id=? AND session_id=? ORDER BY sequence`)
+      .all(args.project_id, String(row.session_id));
+    const byNative = new Map<string, Row>();
+    for (const item of rows)
+      for (const key of [String(item.native_id), ...(item.aliases ? (JSON.parse(String(item.aliases)) as string[]) : [])]) byNative.set(key, item);
+    const children = new Map<string, Row[]>();
+    for (const item of rows) {
+      const parent = item.parent ? byNative.get(String(item.parent)) : undefined;
+      if (!parent || parent === item) continue;
+      const siblings = children.get(String(parent.id));
+      if (siblings) siblings.push(item);
+      else children.set(String(parent.id), [item]);
+    }
+    const picked = new Set([args.subagent_id]);
+    let above: Row | undefined = rows.find(item => item.id === args.subagent_id);
+    while ((above = above?.parent ? byNative.get(String(above.parent)) : undefined) && !picked.has(String(above.id))) picked.add(String(above.id));
+    const below = [args.subagent_id];
+    for (let index = 0; index < below.length && picked.size < FAMILY_LIMIT; index++) {
+      for (const child of children.get(below[index]!) ?? []) {
+        const id = String(child.id);
+        if (picked.has(id) || picked.size >= FAMILY_LIMIT) continue;
+        picked.add(id);
+        below.push(id);
+      }
+    }
+    const read = this.db.prepare('SELECT record_json FROM native_subagents WHERE id=?');
+    return [...picked].map(id => this.record(read.get(id)!));
+  }
+
+  list(args: { project_id: string; conversation_id?: string; team_id?: string; running?: boolean }): NativeSubagentRecord[] {
     const clauses = ['project_id=?'];
     const values = [args.project_id];
     if (args.conversation_id) { clauses.push('conversation_id=?'); values.push(args.conversation_id); }
     if (args.team_id) { clauses.push('team_id=?'); values.push(args.team_id); }
+    if (args.running) clauses.push(RUNNING_SQL);
     // Metadata-only reads: polling a hundred tasks never retransmits their transcripts.
-    return this.db.prepare(`SELECT record_json FROM native_subagents WHERE ${clauses.join(' AND ')} ORDER BY sequence`).all(...values)
+    return this.db.prepare(`SELECT record_json FROM native_subagents n WHERE ${clauses.join(' AND ')} ORDER BY sequence`).all(...values)
       .map(row => this.record(row));
   }
 

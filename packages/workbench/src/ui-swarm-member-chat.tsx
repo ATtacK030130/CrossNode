@@ -28,6 +28,10 @@ import { Icon } from './ui-icons.tsx';
 import { Button, ErrorNote, Loading, useAction } from './ui-kit.tsx';
 import { Markdown } from './ui-markdown.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
+import { SubagentLinkContext } from './ui-subagent-link.tsx';
+import {
+  MemberSubagentChat, NO_SUBAGENTS, TurnSubagentCount, TurnSubagentList, useReturnFocus, useTurnLinks, useTurnSubagents, type SwarmSubagents,
+} from './ui-swarm-subagents.tsx';
 import { messageMenu, useTranscriptMenu } from './ui-transcript-menu.tsx';
 
 export interface SwarmMemberChatDrawerProps {
@@ -35,6 +39,12 @@ export interface SwarmMemberChatDrawerProps {
   conversationId: string;
   swarm: SwarmSnapshot;
   member: SwarmMember;
+  subagents?: SwarmSubagents;
+  /** The subagent whose transcript is shown in place of the member's own chat. */
+  subagentId?: string | null;
+  /** Grows with each request to see what is running in the live turn; 0 when nobody asked. */
+  showRunningSubagents?: number;
+  onOpenSubagent?: (id: string | null) => void;
   onClose: () => void;
   onChanged?: () => void;
   onOpenTelemetry?: (anchorEl: HTMLElement) => void;
@@ -268,8 +278,11 @@ interface LiveDeltaChunk {
 }
 
 function SessionTurnBody({
-  projectId, provider, entry, live, onRefreshSessions,
+  projectId, provider, entry, live, subagents, showRunning, onOpenSubagent, onRefreshSessions,
 }: {
+  subagents: SwarmSubagents;
+  showRunning: number;
+  onOpenSubagent: (id: string) => void;
   projectId: string;
   provider: string;
   entry: MemberSessionEntry;
@@ -348,6 +361,9 @@ function SessionTurnBody({
     void locale;
     return events ? buildSteps(provider, events, !live) : [];
   }, [events, live, provider, locale]);
+  const turn = useTurnSubagents(subagents, sessionId, showRunning);
+  const { links, listed } = useTurnLinks(turn.data?.launched, onOpenSubagent);
+  const shownSteps = useMemo(() => listed.size ? steps.filter((step) => !listed.has(step.id)) : steps, [steps, listed]);
 
   const baseReplyText = useMemo(
     () =>
@@ -396,17 +412,20 @@ function SessionTurnBody({
         <span className="swarm-mc-turn-loading">
           {live ? tr('连接实时步骤流…', 'Streaming live steps…') : tr('读取执行步骤…', 'Loading steps…')}
         </span>
-      ) : steps.length > 0 ? (
-        <StepGroup
-          projectId={projectId}
-          steps={steps}
-          live={live}
-          open={stepsOpen}
-          provider={provider}
-          onToggle={() => setStepsOpen((value) => !value)}
-          foot={truncated ? <div className="steps-foot">{tr('步骤较多，仅展示前一部分。', 'Showing the first steps of this turn.')}</div> : null}
-        />
+      ) : shownSteps.length > 0 ? (
+        <SubagentLinkContext.Provider value={links}>
+          <StepGroup
+            projectId={projectId}
+            steps={shownSteps}
+            live={live}
+            open={stepsOpen}
+            provider={provider}
+            onToggle={() => setStepsOpen((value) => !value)}
+            foot={truncated ? <div className="steps-foot">{tr('步骤较多，仅展示前一部分。', 'Showing the first steps of this turn.')}</div> : null}
+          />
+        </SubagentLinkContext.Provider>
       ) : null}
+      <TurnSubagentList turn={turn} subagents={subagents} onOpen={onOpenSubagent} />
       {replyText ? (
         <div className="swarm-mc-reply" onContextMenu={replyMenu.onContextMenu}><Markdown text={replyText} streaming={live} />{replyMenu.element}</div>
       ) : !live && events && steps.length === 0 && !sessionError ? (
@@ -420,8 +439,11 @@ function SessionTurnBody({
 }
 
 function SessionTurnView({
-  projectId, provider, entry, turnIndex, isLive, defaultExpanded, onRefreshSessions,
+  projectId, provider, entry, turnIndex, isLive, defaultExpanded, subagents, showRunning, onOpenSubagent, onRefreshSessions,
 }: {
+  subagents: SwarmSubagents;
+  showRunning: number;
+  onOpenSubagent: (id: string) => void;
   projectId: string;
   provider: string;
   entry: MemberSessionEntry;
@@ -431,7 +453,7 @@ function SessionTurnView({
   onRefreshSessions?: () => void;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  useEffect(() => { if (isLive) setExpanded(true); }, [isLive]);
+  useEffect(() => { if (isLive || showRunning) setExpanded(true); }, [isLive, showRunning]);
   const meta = sessionStatusMeta(entry.status, isLive);
 
   return (
@@ -440,6 +462,7 @@ function SessionTurnView({
         <Icon name="chev" size={13} className="swarm-mc-chev" />
         <span className="swarm-mc-turn-title">{tr(`轮次 #${turnIndex}`, `Turn #${turnIndex}`)}</span>
         <span className="swarm-mc-turn-pill" data-tone={meta.tone}><i aria-hidden="true" />{meta.label}</span>
+        <TurnSubagentCount counts={subagents.turns.get(entry.session_id)} />
         {entry.board_seq_at_settle !== null ? <span className="swarm-mc-turn-seq">#{entry.board_seq_at_settle}</span> : null}
         <span className="swarm-mc-turn-time">{ago(entry.created_at)}</span>
       </button>
@@ -449,6 +472,9 @@ function SessionTurnView({
           provider={provider}
           entry={entry}
           live={isLive}
+          subagents={subagents}
+          showRunning={showRunning}
+          onOpenSubagent={onOpenSubagent}
           onRefreshSessions={onRefreshSessions}
         />
       ) : null}
@@ -461,6 +487,10 @@ export function SwarmMemberChatDrawer({
   conversationId,
   swarm,
   member,
+  subagents = NO_SUBAGENTS,
+  subagentId = null,
+  showRunningSubagents = 0,
+  onOpenSubagent,
   onClose,
   onChanged,
   onOpenTelemetry,
@@ -486,6 +516,13 @@ export function SwarmMemberChatDrawer({
     }
   }, [triggerKey, refreshSessions]);
 
+  const { root, back } = useReturnFocus();
+  const closeSubagent = () => {
+    if (subagentId) back(subagentId);
+    onOpenSubagent?.(null);
+  };
+  const openSubagent = useCallback((id: string) => onOpenSubagent?.(id), [onOpenSubagent]);
+
   const [briefOpen, setBriefOpen] = useState(false);
   const [text, setText] = useState('');
   const [priority, setPriority] = useState<'urgent' | 'normal'>('urgent');
@@ -502,14 +539,15 @@ export function SwarmMemberChatDrawer({
   useEffect(() => { if (!showInterruptToggle) setInterruptIfUnsteerable(false); }, [showInterruptToggle]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) onClose(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) (subagentId ? closeSubagent : onClose)(); };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  });
 
   const fullBrief = sessionsRes.data?.full_brief ?? (member.role === 'coordinator' ? swarm.swarm.goal : null);
   const briefSeq = sessionsRes.data?.brief_seq ?? null;
-  const sessions = sessionsRes.data?.sessions ?? [];
+  // The service lists turns oldest first; the newest one is what a reader opens this for.
+  const sessions = useMemo(() => [...(sessionsRes.data?.sessions ?? [])].reverse(), [sessionsRes.data]);
   const recentDirectives = useMemo<SwarmBoardMessage[]>(
     () => swarm.recent_messages.filter((m) => m.kind === 'directive' && (m.mentions.includes(member.name) || m.sender_name === member.name)).slice(-4).reverse(),
     [swarm.recent_messages, member.name],
@@ -565,6 +603,8 @@ export function SwarmMemberChatDrawer({
 
   return (
     <aside
+      ref={root}
+      data-subagent={subagentId ?? undefined}
       className="swarm-member-chat"
       role="region"
       aria-label={tr(`@${member.name} 成员对话`, `Direct chat with @${member.name}`)}
@@ -611,6 +651,16 @@ export function SwarmMemberChatDrawer({
           <Button small variant="quiet" icon="close" iconOnly aria-label={tr('关闭成员对话', 'Close member chat')} onClick={onClose}>{tr('关闭', 'Close')}</Button>
         </div>
       </header>
+
+      {subagentId ? (
+        <MemberSubagentChat
+          subagents={subagents}
+          subagentId={subagentId}
+          backLabel={tr(`返回 @${member.name} 的对话`, `Back to @${member.name}`)}
+          onOpen={openSubagent}
+          onBack={closeSubagent}
+        />
+      ) : null}
 
       <div className="swarm-mc-body" onContextMenu={transcriptMenu.onContextMenu}>
         {transcriptMenu.element}
@@ -676,6 +726,9 @@ export function SwarmMemberChatDrawer({
                     turnIndex={sessions.length - index}
                     isLive={isLive}
                     defaultExpanded={isLive || index === 0}
+                    subagents={subagents}
+                    showRunning={subagents.turns.get(entry.session_id)?.running ? showRunningSubagents : 0}
+                    onOpenSubagent={openSubagent}
                     onRefreshSessions={refreshSessions}
                   />
                 );

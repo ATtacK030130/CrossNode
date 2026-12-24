@@ -1,6 +1,7 @@
 import { nativePermissionAuthoritySchema } from '../../contracts/src/permissions.ts';
 import { z } from 'zod';
 import { attachmentTransportLimits } from '../../agent-host/src/image-input.ts';
+import { turnSubagentFilterSchema } from '../../contracts/src/native-subagents.ts';
 import { userAnswersSchema } from '../../contracts/src/user-input.ts';
 import { elicitationResponseSchema } from '../../contracts/src/elicitation.ts';
 import { dashboardProcedures } from './dashboard-contracts.ts';
@@ -629,6 +630,13 @@ export const procedures = {
   'questions.respond': project.extend({ question_id: id, response: elicitationResponseSchema }),
   'questions.cancel': project.extend({ question_id: id }),
   'subagents.list': project.extend({ conversation_id: id.optional(), team_id: id.optional() }),
+  'subagents.swarm.get': project.extend({ swarm_id: id }),
+  'subagents.turn.get': project.extend({
+    session_id: id,
+    filter: turnSubagentFilterSchema.default('all'),
+    limit: z.number().int().min(1).max(1000).default(5),
+  }),
+  'subagents.family.get': project.extend({ subagent_id: id }),
   'subagents.get': project.extend({
     subagent_id: id,
     before: z.number().int().positive().optional(),

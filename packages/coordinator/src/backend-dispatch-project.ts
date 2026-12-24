@@ -752,6 +752,12 @@ export async function dispatchProjectProcedure(
     }
     case 'subagents.list':
       return backend.subagents.list(p);
+    case 'subagents.swarm.get':
+      return backend.subagents.swarmOverview(p);
+    case 'subagents.turn.get':
+      return backend.subagents.turn(p);
+    case 'subagents.family.get':
+      return backend.subagents.family(p);
     case 'subagents.get':
       return backend.subagents.get(p);
     case 'subagents.stop': {

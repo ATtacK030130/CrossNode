@@ -771,6 +771,84 @@ test('background_tasks.stop enforces real DB project ownership, blocks preparing
   }
 });
 
+test('a Swarm worker\'s subagents sit under it, open in its chat, and fold past the first three', async (t) => {
+  const { backend, projectA, projectB, call } = await setupHarness(t);
+  const now = '2026-12-15T05:00:00.000Z';
+  const conv = await call<{ id: string }>('conversations.create', {
+    id: 'conv-swarm-host',
+    project_id: projectA,
+    agent_profile_id: 'prof-cc',
+    expected_profile_revision: 1,
+  });
+  backend.db
+    .prepare(
+      `INSERT INTO swarms (id, project_id, host_conversation_id, title, status, permission_ceiling, epoch_wake_limit, overview_json, board_head_seq, created_at, updated_at)
+       VALUES ('swarm-subs', ?, ?, 'Audit', 'active', 'read_only', 30, '{}', 1, ?, ?)`,
+    )
+    .run(projectA, conv.id, now, now);
+  for (const name of ['worker-a', 'worker-b']) {
+    const session = 'sess-' + name;
+    backend.db
+      .prepare(
+        `INSERT INTO swarm_members (
+           swarm_id, name, member_id, role, depth, origin, agent_profile_id, provider, node_id, model,
+           permission, workspace_mode, checkout_id, conversation_id, active_session_id,
+           member_state, runtime_state, created_at, updated_at
+         ) VALUES ('swarm-subs', ?, ?, 'worker', 1, 'spawn', 'prof-cc', 'claude', 'local', 'claude-opus-4-6',
+                   'read_only', 'inherit', 'primary', ?, ?, 'working', 'active', ?, ?)`,
+      )
+      .run(name, 'mem-' + name, 'member-' + name, session, now, now);
+    backend.db
+      .prepare(
+        `INSERT INTO agent_sessions (id, project_id, node_id, grant_id, provider, key, request_hash, request_json, status, created_at, updated_at)
+         VALUES (?, ?, 'local', 'grant-w', 'claude', ?, ?, '{}', 'running', ?, ?)`,
+      )
+      .run(session, projectA, 'k-' + session, 'h-' + session, now, now);
+    backend.db
+      .prepare(
+        `INSERT INTO swarm_member_sessions(session_id, swarm_id, member_id, member_name, conversation_id, grant_id, status, created_at, updated_at)
+         VALUES (?, 'swarm-subs', ?, ?, ?, 'grant-w', 'active', ?, ?)`,
+      )
+      .run(session, 'mem-' + name, name, 'member-' + name, now, now);
+  }
+  const run = (session: string, index: number, status: 'running' | 'completed' = 'running') =>
+    backend.subagents.update(session, {
+      provider: 'claude', native_id: 'child-' + index, title: 'Check ' + index, status, can_stop: true,
+      started_at: `2026-12-15T05:00:0${index}.000Z`,
+    });
+  for (let index = 1; index <= 5; index++) run('sess-worker-a', index);
+  run('sess-worker-a', 6, 'completed');
+  run('sess-worker-b', 1);
+
+  const { tasks } = await call<BackgroundTasksListResult>('background_tasks.list', {});
+  const rows = groupBackgroundTasks(tasks).running.map((task) => [task.member_name, task.kind, task.title]);
+  assert.deepEqual(rows.filter(([name, kind]) => name === 'worker-a' && kind === 'subagent').map(([, , title]) => title), [
+    'Check 5', 'Check 4', 'Check 3', '另有 2 个子任务运行中',
+  ]);
+  assert.equal(rows.length, 7);
+  assert.equal(rows.findIndex(([, , title]) => title === 'Check 5'), rows.findIndex(([name, kind]) => name === 'worker-a' && kind === 'swarm_member') + 1);
+  assert.equal(summarizeBackgroundTasks(tasks).runningCount, 2, 'only the members count as running');
+
+  const latest = tasks.find((task) => task.title === 'Check 5')!;
+  const target = { kind: 'swarm', project_id: projectA, conversation_id: conv.id, swarm_id: 'swarm-subs', member_name: 'worker-a' };
+  assert.equal(latest.parent_task_id, 'swarm_member:swarm-subs:worker-a');
+  assert.match(latest.subtitle!, /@worker-a 的子任务$/);
+  assert.deepEqual(latest.navigation, { ...target, subagent_id: latest.id.split(':')[2] });
+  const more = tasks.find((task) => task.title.startsWith('另有'))!;
+  assert.equal(more.can_stop, false);
+  assert.deepEqual(more.navigation, { ...target, subagent_id: null, running_subagents: true });
+  assert.deepEqual((await call<BackgroundTasksListResult>('background_tasks.list', { project_id: projectB })).tasks, []);
+
+  // The workbench reads the same turn through its own procedures.
+  const overview = await call<{ members: Array<{ member_name: string; running: number }> }>('subagents.swarm.get', { project_id: projectA, swarm_id: 'swarm-subs' });
+  assert.deepEqual(overview.members.map((item) => [item.member_name, item.running]), [['worker-a', 5], ['worker-b', 1]]);
+  const turn = await call<{ counts: { total: number }; records: unknown[] }>('subagents.turn.get', { project_id: projectA, session_id: 'sess-worker-a', filter: 'running', limit: 2 });
+  assert.equal(turn.counts.total, 6);
+  assert.equal(turn.records.length, 2);
+  const family = await call<Array<{ title: string }>>('subagents.family.get', { project_id: projectA, subagent_id: latest.id.split(':')[2]! });
+  assert.deepEqual(family.map((item) => item.title), ['Check 5']);
+});
+
 test('lib-background-tasks keeps resident resources and child commands out of the primary running count', () => {
   const zh = (z: string) => z;
   const en = (_z: string, e: string) => e;

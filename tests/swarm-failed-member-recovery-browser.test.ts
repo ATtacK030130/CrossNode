@@ -55,6 +55,7 @@ async function app() {
           const request = JSON.parse(init.body);
           window.rpcs.push({ method: request.method, params: request.params });
           const data = request.method === 'swarm.member_retry' ? { target_name: request.params.target_name, queued: true, reason: null }
+            : request.method === 'subagents.swarm.get' ? { turns: [], members: [] }
             : request.method.startsWith('swarm.') ? ${JSON.stringify(snapshot)}
             : request.method === 'agent_profiles.list' ? ${JSON.stringify(profiles)}
             : [];

@@ -6,7 +6,7 @@ import { mutate, read, toApiError, type ApiError } from './lib-api.ts';
 import { useLiveResource } from './lib-live-resource.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
-import { useSubagentScopeTick } from './lib-store.ts';
+import { useEventCallback, useSubagentScopeTick } from './lib-store.ts';
 import { useApp } from './view-shell.tsx';
 
 export function useProjectStreamSafe() {
@@ -123,6 +123,38 @@ export function resolvedStopState(
     return { state: persisted.status, message: stopStateMessage(persisted.status, persisted.reason) };
   }
   return undefined;
+}
+
+/** Stop requests in flight or answered, per attempt; the runtime confirms the end itself. */
+export function useSubagentStops({projectId, teamId, readOnly = false, onSettled}: {
+  projectId: string; teamId?: string; readOnly?: boolean; onSettled: () => void;
+}) {
+  const [stopStates, setStopStates] = useState<Record<string, StopState>>({});
+  const pending = useRef(new Set<string>());
+  const stop = useEventCallback(async (item: NativeSubagentRecord) => {
+    const key = subagentStopKey(item);
+    if (readOnly || !item.can_stop || subagentTerminal(item.status) || pending.current.has(key)) return;
+    pending.current.add(key);
+    setStopStates(previous => ({...previous, [key]: {state: 'sending'}}));
+    try {
+      const result = await mutate('subagents.stop', {
+        project_id: projectId,
+        subagent_id: item.id,
+        ...(item.attempt_id ? { attempt_id: item.attempt_id } : {}),
+        ...(item.attempt_seq ? { attempt_seq: item.attempt_seq } : {}),
+      }, tr('停止子任务', 'Stop subagent'), {project_id: projectId, ...(teamId ? {team_id: teamId} : {})});
+      setStopStates(previous => ({
+        ...previous,
+        [key]: { state: result.status, message: stopStateMessage(result.status, result.reason) },
+      }));
+      if (result.status === 'rejected') pending.current.delete(key);
+    } catch (error) {
+      const failure = toApiError(error);
+      setStopStates(previous => ({...previous, [key]: {state: failure.uncertain ? 'unknown' : 'rejected', message: failure.message}}));
+      if (!failure.uncertain) pending.current.delete(key);
+    } finally { onSettled(); }
+  });
+  return {stopStates, stop};
 }
 
 /** The chat subtree stays mounted when tasks appear, finish, or refresh. */
@@ -248,34 +280,8 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
     if (pollMs !== null) source.reload(false);
   }, pollMs ?? 60_000);
 
-  const [stopStates, setStopStates] = useState<Record<string, StopState>>({});
-  const pending = useRef(new Set<string>());
+  const {stopStates, stop} = useSubagentStops({projectId, teamId, readOnly, onSettled: () => source.reload(true)});
   const current = selected ? records.find(item => item.id === selected.id) ?? selected : null;
-  const stop = async (item: NativeSubagentRecord) => {
-    const key = subagentStopKey(item);
-    if (readOnly || !item.can_stop || subagentTerminal(item.status) || pending.current.has(key)) return;
-    pending.current.add(key);
-    setStopStates(previous => ({...previous, [key]: {state: 'sending'}}));
-    try {
-      const result = await mutate('subagents.stop', {
-        project_id: projectId,
-        subagent_id: item.id,
-        ...(item.attempt_id ? { attempt_id: item.attempt_id } : {}),
-        ...(item.attempt_seq ? { attempt_seq: item.attempt_seq } : {}),
-      }, tr('停止子任务', 'Stop subagent'), {project_id: projectId, ...(teamId ? {team_id: teamId} : {})});
-      setStopStates(previous => ({
-        ...previous,
-        [key]: { state: result.status, message: stopStateMessage(result.status, result.reason) },
-      }));
-      if (result.status === 'rejected') pending.current.delete(key);
-    } catch (error) {
-      const failure = toApiError(error);
-      setStopStates(previous => ({...previous, [key]: {state: failure.uncertain ? 'unknown' : 'rejected', message: failure.message}}));
-      if (!failure.uncertain) pending.current.delete(key);
-    } finally { source.reload(true); }
-  };
-  const stopRef = useRef(stop);
-  stopRef.current = stop;
   const reloadRef = useRef(source.reload);
   reloadRef.current = source.reload;
   useEffect(() => {
@@ -287,10 +293,10 @@ function NativeSubagentScope({scope, projectId, conversationId, teamId, refreshK
       stopStates,
       error: source.error,
       onSelect: openRecord,
-      onStop: readOnly ? undefined : (item) => void stopRef.current(item),
+      onStop: readOnly ? undefined : (item) => void stop(item),
       onRefresh: () => reloadRef.current(true),
     });
-  }, [hostedInOverview, registerSubagentHost, records, scope, teamId, stopStates, source.error, readOnly, openRecord]);
+  }, [hostedInOverview, registerSubagentHost, records, scope, teamId, stopStates, source.error, readOnly, openRecord, stop]);
   useEffect(() => {
     if (!hostedInOverview || !registerSubagentHost) return;
     return () => registerSubagentHost(null);
@@ -774,7 +780,7 @@ function SubagentSpinner() {
   </svg>;
 }
 
-function SubagentMark({status, provider}: {status: NativeSubagentRecord['status']; provider?: NativeSubagentRecord['provider']}) {
+export function SubagentMark({status, provider}: {status: NativeSubagentRecord['status']; provider?: NativeSubagentRecord['provider']}) {
   // Only Claude Code conversations use the animated glyph for now.
   if (status === 'running' && provider === 'claude')
     return <span className="native-subagent-mark" data-status={status} data-provider="claude" aria-hidden="true"><SubagentSpinner /></span>;

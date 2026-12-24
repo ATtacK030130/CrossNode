@@ -481,6 +481,9 @@ type KnownResults = {
   'conversations.mcp.reload':ConversationMcpReloadResult;
   'conversations.mcp.reload.get':ConversationMcpReloadResult;
   'subagents.list': ReturnType<NativeSubagents['list']>;
+  'subagents.swarm.get': ReturnType<NativeSubagents['swarmOverview']>;
+  'subagents.turn.get': ReturnType<NativeSubagents['turn']>;
+  'subagents.family.get': ReturnType<NativeSubagents['family']>;
   'subagents.get': ReturnType<NativeSubagents['get']>;
   'subagents.stop': Awaited<ReturnType<NativeSubagents['stop']>>;
   'operations.lookup': {

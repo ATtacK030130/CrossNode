@@ -113,4 +113,31 @@ export interface NativeSubagentRecord {
   stop_state?: NativeSubagentStopState | null;
 }
 
+export interface TurnSubagentCounts {
+  total: number;
+  running: number;
+  failed: number;
+  unknown: number;
+  /** Failed, unconfirmed, or waiting for an answer or approval. */
+  issue: number;
+}
+export const turnSubagentFilterSchema = z.enum(['all', 'running', 'issue']);
+export type TurnSubagentFilter = z.infer<typeof turnSubagentFilterSchema>;
+
+export interface SwarmSubagentOverview {
+  /** Turns that hold subagents, oldest first. */
+  turns: Array<TurnSubagentCounts & { member_name: string; session_id: string }>;
+  /** Members with subagents running now; `recent` holds the latest few, newest first. */
+  members: Array<{ member_name: string; running: number; recent: NativeSubagentRecord[] }>;
+}
+
+export interface TurnSubagents {
+  counts: TurnSubagentCounts;
+  /** How many the filter lets through; `records` may hold fewer. */
+  matching: number;
+  records: NativeSubagentRecord[];
+  /** Which operation ids lead to which subagent; `here` is false once a later turn continued it. */
+  launched: Array<{ subagent_id: string; launch_ids: string[]; here: boolean }>;
+}
+
 export { subagentTerminal } from './native-subagents-terminal.ts';

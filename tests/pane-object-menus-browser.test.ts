@@ -61,6 +61,7 @@ async function app() {
           const data = request.method === 'task_browsers.list'
             ? { tabs: [${JSON.stringify(browserTab)}], services: [], service_ids: [], auto_open: false, web_enabled: true }
             : request.method === 'swarm.board_read' ? { messages: [], next_before_seq: null, has_more: false }
+            : request.method === 'subagents.swarm.get' ? { turns: [], members: [] }
             : request.method.startsWith('swarm.') ? ${JSON.stringify(snapshot)}
             : request.method === 'conversations.changes_summary' ? { files: [], additions: 0, deletions: 0 }
             : request.method === 'conversations.side_questions.list' ? { items: [] }

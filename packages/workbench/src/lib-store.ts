@@ -121,12 +121,15 @@ export function subagentScopeKey(projectId: string, conversationId?: string | nu
   return projectId + ':' + (teamId ? 'team:' + teamId : conversationId ? 'chat:' + conversationId : 'all');
 }
 
+const swarmSubagentScopeKey = (projectId: string, swarmId: string) => projectId + ':swarm:' + swarmId;
+
 export function bumpSubagentSignal(payload: unknown): void {
   if (!payload || typeof payload !== 'object') return;
   const data = payload as {
     project_id?: unknown;
     conversation_id?: unknown;
     team_id?: unknown;
+    swarm_id?: unknown;
     subagent_id?: unknown;
   };
   const projectId = typeof data.project_id === 'string' && data.project_id ? data.project_id : null;
@@ -134,7 +137,10 @@ export function bumpSubagentSignal(payload: unknown): void {
   const conversationId = typeof data.conversation_id === 'string' && data.conversation_id ? data.conversation_id : null;
   const teamId = typeof data.team_id === 'string' && data.team_id ? data.team_id : null;
   const subagentId = typeof data.subagent_id === 'string' && data.subagent_id ? data.subagent_id : null;
-  const scopeKey = subagentScopeKey(projectId, conversationId, teamId);
+  // A Swarm worker's subagents belong to no conversation; they are followed through their Swarm.
+  const scopeKey = typeof data.swarm_id === 'string' && data.swarm_id
+    ? swarmSubagentScopeKey(projectId, data.swarm_id)
+    : subagentScopeKey(projectId, conversationId, teamId);
   const projectAllKey = subagentScopeKey(projectId);
   workbenchLiveStore.update((current) => ({
     ...current,
@@ -154,6 +160,11 @@ export function bumpSubagentSignal(payload: unknown): void {
 
 export function useSubagentScopeTick(projectId: string, conversationId?: string, teamId?: string): number {
   const key = subagentScopeKey(projectId, conversationId, teamId);
+  return useStoreSelector(workbenchLiveStore, (state) => state.subagentScopeTicks[key] ?? 0);
+}
+
+export function useSwarmSubagentTick(projectId: string, swarmId: string): number {
+  const key = swarmSubagentScopeKey(projectId, swarmId);
   return useStoreSelector(workbenchLiveStore, (state) => state.subagentScopeTicks[key] ?? 0);
 }
 
@@ -220,6 +231,8 @@ export interface DockToolOpenRequest {
   swarmId?: string | null;
   memberName?: string | null;
   subagentId?: string | null;
+  /** Open the member's chat on the subagents it has running. */
+  runningSubagents?: boolean;
   nonce: number;
 }
 

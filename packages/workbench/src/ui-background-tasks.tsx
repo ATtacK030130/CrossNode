@@ -316,6 +316,8 @@ export function BackgroundTasksIndicator({
               tool: 'swarm',
               swarmId: nav.swarm_id ?? task.swarm_id ?? null,
               memberName: nav.member_name ?? task.member_name ?? null,
+              subagentId: nav.subagent_id ?? null,
+              runningSubagents: nav.running_subagents ?? false,
             });
             app.go({ project: targetProject, view: 'sessions', item: nav.conversation_id });
           }

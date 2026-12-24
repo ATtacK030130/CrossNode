@@ -537,13 +537,18 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
   2. **`Board`（1 级扁平留言板）**：支持关键词搜索（`#seq`/发送方/提及/类型/正文/改动路径）、`All / Attention` 筛选、`@member` 胶囊过滤、历史分页加载（`swarm.board_read`）、超长正文自动折叠（>158px），以及可展开的 **Host 认证证据抽屉**（显示 `Host-verified` / `Evidence stale`、操作 `exit_code`/`op_id` 与可点击文件芯片）。
   3. **`Members`（成员运维列表）**：展示 Epoch 预算条与按深度排序的名册行（角色/模型/双轴状态/错误/工作区模式/权限/派生父级），提供确定性运维按钮：**Board**、**Retry**（`swarm.resume`）、**Stop turn**（`swarm.member_cancel`）、**Remove**（`swarm.member_kill` 附带 `keep_branch / require_landed / force_discard` 三选）。
   4. **`Graph`（三层 SVG 派生拓扑图）**：按 `depth 0 / 1 / 2` 分层渲染 Bezier 连线与状态着色节点，点击任意节点直接跳至该成员的 Board 过滤视图。
+- **Worker 自带 subagent 的显示（[ui-swarm-subagents.tsx](../packages/workbench/src/ui-swarm-subagents.tsx)，2026-12-24 用户确认的设计）**：subagent 不是 Swarm 成员，不进成员列表、看板和关系图。
+  - Overview：成员头像角标显示运行中数量（最多 `99+`）；聚焦卡片一行显示“N 个子任务运行中”，1 个直接进入它的对话，2–5 个原地展开，更多时只列最近 5 个，其余到成员对话中查看。
+  - 成员对话：轮次最新在最上；每轮标题显示总数、运行中、失败、待核对，展开后默认 5 行，失败与待核对优先；点击后原位切换为该 subagent 的完整对话，运行中的可单独停止。跨轮续用的 subagent 只算在最近一轮。
+  - 后台任务列表：缩进在所属成员下，每个成员最多 3 行，其余合并为一行。
+  - 数据：归属经 `swarm_member_sessions` 由 session 推出；`subagents.swarm.get` 返回各轮数量，`subagents.turn.get` 分批返回一轮的行，`subagents.family.get` 返回单个 subagent 及其上下级。`@coordinator` 的 subagent 归宿主会话，仍显示在会话的 Overview。Grok、MiniMax、ZCode 尚未上报 subagent 状态，因此不显示。
 - **安全解散对话框（`ShutdownDialog`）**：存在未核对 `unknown` 成员时直接禁用确认按钮；存在未合流 Worktree 时强制用户统一选择 `WorktreeChoice` 后才调用 `swarm.shutdown`。
 
 ---
 
 ## 8. 测试验证矩阵、实机验收现状与后续演进台账
 
-### 8.1 自动化测试覆盖矩阵（14 份专项套件）
+### 8.1 自动化测试覆盖矩阵（16 份专项套件）
 
 | 批次 / 领域 | 专项测试文件 | 核心覆盖内容 |
 |---|---|---|
@@ -552,6 +557,7 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
 | **Batch B · 跨厂商与证据** | [swarm-batch-b.test.ts](../tests/swarm-batch-b.test.ts)、[swarm-attachments.test.ts](../tests/swarm-attachments.test.ts)、[swarm-follow-up-slots.test.ts](../tests/swarm-follow-up-slots.test.ts) | 两级 `fork/handoff`、DSH 原子重生切模型、`<host_attested_evidence>` 与分页查证、`urgent` 双轨插话、附件透传与运行期追加 `@` 授权槽位 |
 | **Batch C · Worktree 与合流** | [swarm-batch-c.test.ts](../tests/swarm-batch-c.test.ts) | 独立 Worktree 隔离、多分支 `swarm_land_plan/execute`、`wt_integrate` 冲突保留与续跑、验证新鲜度拦截、主目录草稿保护与 `held_for_user` 确认/中止 |
 | **Batch D · 容错与调度** | [swarm-batch-d.test.ts](../tests/swarm-batch-d.test.ts)、[swarm-watchdog-activity.test.ts](../tests/swarm-watchdog-activity.test.ts)、[swarm-worker-resilience.test.ts](../tests/swarm-worker-resilience.test.ts) | 0-Token Watchdog 三类异常与静默唤醒、重启 6 规则与双证明自动减震、`P0–P3` 调度控制面预留、账号级 429 冷却、Worker 异常容错 |
+| **Worker 的 subagent** | [swarm-subagents.test.ts](../tests/swarm-subagents.test.ts)、[swarm-subagents-browser.test.ts](../tests/swarm-subagents-browser.test.ts) | 归属与计数、跨轮续用、分批读取、角标与聚焦卡片、成员对话内的筛选与直达、单独停止、后台任务跳转 |
 | **前端与抽屉持久化** | [swarm-frontend-readiness.test.ts](../tests/swarm-frontend-readiness.test.ts)、[swarm-workbench.test.ts](../tests/swarm-workbench.test.ts)、[task-browser-swarm-persist.test.ts](../tests/task-browser-swarm-persist.test.ts) | MCP JSON Schema 兼容与端到端前后端就绪契约、`/swarm` 槽位解析与 Call 提升、Board 过滤与静默待命判断、`TaskBrowser` Swarm 抽屉无闪烁恢复 |
 
 ### 8.2 待实机验证与演进台账
@@ -564,4 +570,5 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
 2. **Antigravity (`agy acp`) 实机复核**：在真实 Worker 模式下验证 PreToolUse Hook 精确拦截原生 Subagent/`ask_question` 且 `image-generator` 保持可用。
 3. **DSH 多开与重生实机复核**：两个 Swarm DSH Worker 分别使用独立 `ephemeral_dsh_home` 并发运行验证无独占锁争抢，并实测 `swarm_switch_model` 触发的 `handoff_reincarnated` 无旧进程残留。
 4. **多厂商并发 Worktree 写隔离与 Staging 合流实机复核**：双编码 Worker（含本机 Claude `worktree_jailed_writes`）并发修改同名与不同名文件，实测主目录未跟踪草稿零损坏与 `wt_integrate` 冲突解决闭环。
+5. **Worker subagent 显示实机复核**：真实 Worker 派生 subagent，核对角标、轮次计数、跨轮续用和单独停止。目前只有接真实投影与内存库的自动化测试。
 5. **跨主机断连与重启恢复实机复核**：实测 Linux SSH Durable Worker 断连重连期间零重复唤醒，以及 Host 重启后同步恢复 `checkout_physical_key` 写租约与本机双证明减震。

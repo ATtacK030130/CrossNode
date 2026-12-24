@@ -1,0 +1,84 @@
+/* Subagents launched by Swarm members: a count on the portrait, one line on the member's card,
+   and rows inside the turn that launched them. The rows themselves are the overview pane's. */
+.swarm-sub-glyph { flex: none; }
+
+.swarm-roster-subs {
+  position: absolute;
+  top: -3px;
+  right: -7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 17px;
+  padding: 0 5px 0 4px;
+  border: 2px solid var(--paper);
+  box-sizing: content-box;
+  border-radius: 999px;
+  background: var(--persimmon-tint);
+  color: var(--persimmon-ink, var(--persimmon));
+  font: 600 10.5px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-spotlight-subs-box { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border-radius: 10px; }
+.swarm-spotlight-subs-box[data-open] { gap: 3px; padding: 3px; border: 1px solid var(--line); }
+.swarm-spotlight-subs[aria-expanded] > svg:last-child { transform: rotate(90deg); transition: transform 140ms var(--ease, ease); }
+.swarm-spotlight-subs[aria-expanded='true'] > svg:last-child { transform: rotate(-90deg); }
+.swarm-spotlight-subs[aria-expanded='true'] { background: none; }
+.swarm-spotlight-subs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--persimmon-tint) 58%, transparent);
+  color: var(--ink-2);
+  font: 400 12px/1.35 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms var(--ease, ease);
+}
+.swarm-spotlight-subs:hover { background: color-mix(in srgb, var(--persimmon-tint) 90%, transparent); }
+.swarm-spotlight-subs:focus-visible,
+.swarm-sub-more:focus-visible { outline: 2px solid var(--persimmon); outline-offset: -2px; }
+.swarm-spotlight-subs > .swarm-sub-glyph { color: var(--persimmon); }
+.swarm-spotlight-subs > b { flex: none; color: var(--ink); font-weight: 600; }
+.swarm-spotlight-subs > span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-spotlight-subs > svg:last-child { flex: none; color: var(--ink-3); }
+
+.swarm-mc-turn-subs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.swarm-mc-turn-subs em { font-style: normal; }
+.swarm-mc-turn-subs em[data-tone='bad'] { color: var(--brick); }
+.swarm-mc-turn-subs em[data-tone='warn'] { color: var(--saffron-ink); }
+.swarm-mc-turn-head > :not(.swarm-mc-turn-subs) { flex: none; }
+
+.swarm-sub-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.swarm-mc-turn-body > .swarm-sub-list { padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.swarm-sub-tag { flex: none; padding: 0 5px; border-radius: 4px; background: var(--paper-3); color: var(--ink-2); font-size: 10px; line-height: 16px; }
+.swarm-sub-status { flex: none; color: var(--ink-3); font-size: 11px; }
+.swarm-sub-status[data-tone='bad'] { color: var(--brick); }
+.swarm-sub-status[data-tone='warn'] { color: var(--saffron-ink); }
+.swarm-sub-more { justify-self: start; margin: 1px 0 2px; padding: 4px 9px 4px 35px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); font: 400 11.5px/1.4 var(--sans); cursor: pointer; }
+.swarm-sub-foot { display: flex; align-items: center; }
+.swarm-sub-foot > .swarm-sub-more + .swarm-sub-more { padding-left: 9px; }
+.swarm-sub-filter { display: flex; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }
+.swarm-sub-filter button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); font: 500 11.5px/1.4 var(--sans); cursor: pointer; }
+.swarm-sub-filter button:hover { color: var(--ink); }
+.swarm-sub-filter button[aria-pressed='true'] { background: var(--paper-3); color: var(--ink); }
+.swarm-sub-filter small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.swarm-sub-more:hover { color: var(--ink); }
+
+/* A subagent's transcript takes the member's place; the member's own chat keeps its scroll and drafts. */
+.swarm-member-chat[data-subagent] > :is(.swarm-mc-body, .swarm-mc-composer) { display: none; }
+.swarm-mc-sub-wait { display: grid; justify-items: start; gap: 10px; padding: 16px; }

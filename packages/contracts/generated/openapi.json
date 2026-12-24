@@ -1256,6 +1256,15 @@
                     "$ref": "#/components/schemas/subagents.list"
                   },
                   {
+                    "$ref": "#/components/schemas/subagents.swarm.get"
+                  },
+                  {
+                    "$ref": "#/components/schemas/subagents.turn.get"
+                  },
+                  {
+                    "$ref": "#/components/schemas/subagents.family.get"
+                  },
+                  {
                     "$ref": "#/components/schemas/subagents.get"
                   },
                   {
@@ -27045,6 +27054,146 @@
           }
         }
       },
+      "subagents.swarm.get": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "subagents.swarm.get"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "swarm_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "project_id",
+              "swarm_id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "subagents.turn.get": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "subagents.turn.get"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "session_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "filter": {
+                "default": "all",
+                "type": "string",
+                "enum": [
+                  "all",
+                  "running",
+                  "issue"
+                ]
+              },
+              "limit": {
+                "default": 5,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              }
+            },
+            "required": [
+              "project_id",
+              "session_id",
+              "filter",
+              "limit"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "subagents.family.get": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "subagents.family.get"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              "subagent_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "project_id",
+              "subagent_id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
       "subagents.get": {
         "type": "object",
         "required": [
@@ -29623,6 +29772,9 @@
     "questions.respond",
     "questions.cancel",
     "subagents.list",
+    "subagents.swarm.get",
+    "subagents.turn.get",
+    "subagents.family.get",
     "subagents.get",
     "subagents.stop",
     "pending.summary",

@@ -2,7 +2,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { fail, id } from '../../contracts/src/index.ts';
-import { subagentTerminal } from '../../contracts/src/native-subagents.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Backend } from './backend.ts';
 import { classifySessionInterruption } from './session-recovery.ts';
@@ -53,6 +52,8 @@ export interface BackgroundTaskNavigation {
   terminal_id?: string | null;
   service_id?: string | null;
   subagent_id?: string | null;
+  /** Open the member's chat on the subagents it has running. */
+  running_subagents?: boolean;
 }
 
 export interface BackgroundTaskItem {
@@ -189,6 +190,9 @@ function formatCommandSummary(payload: Record<string, unknown> | null, fallbackT
   }
   return fallbackTool;
 }
+
+/** A member with hundreds of subagents must not push every other activity out of the list. */
+const MEMBER_SUBAGENT_ROWS = 3;
 
 interface SessionConversationBinding {
   conversation_id: string | null;
@@ -990,10 +994,21 @@ export function listBackgroundTasks(
 
   // 5. Native subagents (`subagent`) across open projects.
   const targetProjectIds = filterProjectId ? [filterProjectId] : [...projectNames.keys()];
+  const swarmHosts = new Map<string, string | null>();
+  const swarmHostConversation = (swarmId: string): string | null => {
+    let host = swarmHosts.get(swarmId);
+    if (host === undefined) {
+      const row = backend.db.prepare('SELECT host_conversation_id FROM swarms WHERE id=?').get(swarmId);
+      swarmHosts.set(swarmId, host = row?.host_conversation_id ? String(row.host_conversation_id) : null);
+    }
+    return host;
+  };
   for (const projectId of targetProjectIds) {
     if (!includeProject(projectId)) continue;
-    for (const rec of backend.subagents.list({ project_id: projectId })) {
-      if (subagentTerminal(rec.status)) continue;
+    const runningByMember = new Map<string, BackgroundTaskItem[]>();
+    for (const rec of backend.subagents.list({ project_id: projectId, running: true })) {
+      const member = rec.conversation_id || rec.team_id ? null : backend.subagents.swarmMember(rec.session_id);
+      const memberHost = member ? swarmHostConversation(member.swarm_id) : null;
       const sessRow = backend.db
         .prepare('SELECT node_id FROM agent_sessions WHERE id=?')
         .get(rec.session_id) as { node_id?: unknown } | undefined;
@@ -1010,16 +1025,23 @@ export function listBackgroundTasks(
       if (rec.model) subParts.push(rec.model);
       if (rec.activity?.trim()) subParts.push(summarizeOneLine(rec.activity, 28));
 
-      tasks.push({
+      const item: BackgroundTaskItem = {
         id: `subagent:${projectId}:${rec.id}`,
         tier: status === 'waiting' ? 'waiting' : 'running',
         kind: 'subagent',
         status,
         title: summarizeOneLine(rec.title, 64),
-        subtitle: formatSubtitle(projectId, node, subParts.join(' · ')),
+        subtitle: formatSubtitle(projectId, node, member ? `@${member.member_name} 的子任务` : subParts.join(' · ')),
         project_id: projectId,
         project_name: projectNames.get(projectId) ?? null,
         ...node,
+        ...(member
+          ? {
+              parent_task_id: activeSessionTaskId.get(rec.session_id) ?? null,
+              swarm_id: member.swarm_id,
+              member_name: member.member_name,
+            }
+          : {}),
         started_at: rec.started_at,
         provider: rec.provider,
         model: rec.model,
@@ -1042,7 +1064,51 @@ export function listBackgroundTasks(
                 team_conversation_id: rec.team_id,
                 subagent_id: rec.id,
               }
-            : null,
+            : member && memberHost
+              ? {
+                  kind: 'swarm',
+                  project_id: projectId,
+                  conversation_id: memberHost,
+                  swarm_id: member.swarm_id,
+                  member_name: member.member_name,
+                  subagent_id: rec.id,
+                }
+              : null,
+      };
+      if (!member || item.tier !== 'running') {
+        tasks.push(item);
+        continue;
+      }
+      const key = JSON.stringify([member.swarm_id, member.member_name]);
+      const siblings = runningByMember.get(key);
+      if (siblings) siblings.push(item);
+      else runningByMember.set(key, [item]);
+    }
+    for (const items of runningByMember.values()) {
+      items.sort((a, b) => parseTaskTimestamp(b.started_at) - parseTaskTimestamp(a.started_at) || a.id.localeCompare(b.id));
+      tasks.push(...items.slice(0, MEMBER_SUBAGENT_ROWS));
+      const rest = items.length - MEMBER_SUBAGENT_ROWS;
+      if (rest <= 0) continue;
+      const first = items[0]!;
+      tasks.push({
+        id: `subagent_more:${projectId}:${first.swarm_id}:${first.member_name}`,
+        tier: 'running',
+        kind: 'subagent',
+        status: 'running',
+        title: `另有 ${rest} 个子任务运行中`,
+        subtitle: `@${first.member_name} 的子任务`,
+        project_id: projectId,
+        project_name: first.project_name,
+        node_id: first.node_id,
+        node_name: first.node_name,
+        node_connected: first.node_connected,
+        parent_task_id: items.find((item) => item.parent_task_id)?.parent_task_id ?? null,
+        swarm_id: first.swarm_id,
+        member_name: first.member_name,
+        // No start time of its own, which also sorts it after the rows it stands behind.
+        started_at: null,
+        can_stop: false,
+        navigation: first.navigation ? { ...first.navigation, subagent_id: null, running_subagents: true } : null,
       });
     }
   }

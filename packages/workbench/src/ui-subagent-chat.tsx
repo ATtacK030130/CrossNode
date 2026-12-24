@@ -140,13 +140,14 @@ function endNote(record: NativeSubagentRecord, hasText: boolean): string | null 
 const EMPTY_WORK: TimelineSegment = { kind: 'steps', id: 'live', steps: [] };
 
 /** A subagent read as a conversation: its task, then its text and folded operations in order. */
-export function SubagentChat({ record, records, projectId, onOpen, onBack, onStop, stopState }: {
+export function SubagentChat({ record, records, projectId, onOpen, onBack, backLabel = tr('返回子任务列表', 'Back to subtasks'), onStop, stopState }: {
   record: NativeSubagentRecord;
   records: NativeSubagentRecord[];
   projectId: string;
   onOpen: (record: NativeSubagentRecord) => void;
   /** Absent where a dialog already carries the title and the way out. */
   onBack?: () => void;
+  backLabel?: string;
   onStop?: () => void;
   stopState?: SubagentStopState;
 }) {
@@ -252,8 +253,8 @@ export function SubagentChat({ record, records, projectId, onOpen, onBack, onSto
   return <SubagentLinkContext.Provider value={links}>
     <section className="subagent-chat" data-status={current.status} aria-label={title}>
       <div className="subagent-chat-head" onContextMenu={(event: ReactMouseEvent<HTMLElement>) => { infoMenu.show(event, infoSpec()); }}>
-        {onBack ? <Button small variant="quiet" iconOnly icon="back" title={tr('返回子任务列表', 'Back to subtasks')} onClick={onBack}>
-          {tr('返回子任务列表', 'Back to subtasks')}
+        {onBack ? <Button small variant="quiet" iconOnly icon="back" title={backLabel} onClick={onBack}>
+          {backLabel}
         </Button> : null}
         <span className="subagent-chat-title" title={onBack ? title : undefined}>{onBack ? title : status}</span>
         {onStop && current.can_stop && !finished ? <Button small variant="quiet" iconOnly icon="stop" title={stopLabel}
