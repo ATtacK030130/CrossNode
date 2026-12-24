@@ -8,6 +8,7 @@ import { href, useEventStream, type StreamStatus } from "./lib-hooks.ts";
 import {
   getSharedSessionStreamLastSequence,
   getSharedSessionStreamStatus,
+  isSubagentEvent,
   subscribeSharedSessionStream,
   useHasSharedSessionStream,
 } from "./lib-live-stream.ts";
@@ -86,9 +87,12 @@ const TAIL_PAGES = 5;
 const NOISE = new Set(["message.delta", "stream.event", "session.activity"]);
 const EXCLUDE_STEP_NOISE = ["stream.event", "message.delta", "session.activity"];
 const EXCLUDE_LIVE_CLAUDE_NOISE = ["message.delta", "session.activity"];
-/** Older coordinator builds reject parameters they do not know under `.strict()`; fall back once if seen. */
-let excludeKindsUnsupported = false;
-let usageFramesUnsupported = false;
+const isNoise = (event: StepEvent) => NOISE.has(event.kind) || isSubagentEvent(event);
+/**
+ * What the Host can leave out of a page: 3 subagent rows, 2 stream deltas, 1 event kinds, 0 nothing.
+ * Older builds reject parameters they do not know under `.strict()`, so each refusal steps down once.
+ */
+let hostFilters = 3;
 
 async function readStepEventsPage(
   sessionId: string,
@@ -100,20 +104,21 @@ async function readStepEventsPage(
   const page = { session_id: sessionId, after, limit: PAGE };
   // A running Claude turn counts its tokens from the stream. The text deltas around those frames can be
   // nine rows out of ten, and an operation list has no use for them.
-  if (live && (!provider || provider === 'claude') && !excludeKindsUnsupported && !usageFramesUnsupported) {
+  const countsTokens = live && (!provider || provider === 'claude');
+  while (hostFilters > 0) {
+    const subagents = hostFilters >= 3;
+    const usage = countsTokens && hostFilters >= 2;
     try {
-      return await read("sessions.events", { ...page, exclude_kinds: EXCLUDE_LIVE_CLAUDE_NOISE, stream_events: 'usage' }, signal);
+      return await read("sessions.events", {
+        ...page,
+        exclude_kinds: usage ? EXCLUDE_LIVE_CLAUDE_NOISE : EXCLUDE_STEP_NOISE,
+        ...(usage && { stream_events: 'usage' as const }),
+        ...(subagents && { exclude_subagents: true }),
+      }, signal);
     } catch (error) {
       if (toApiError(error).code !== "INVALID_PARAMS") throw error;
-      usageFramesUnsupported = true;
-    }
-  }
-  if (!excludeKindsUnsupported) {
-    try {
-      return await read("sessions.events", { ...page, exclude_kinds: EXCLUDE_STEP_NOISE }, signal);
-    } catch (error) {
-      if (toApiError(error).code !== "INVALID_PARAMS") throw error;
-      excludeKindsUnsupported = true;
+      // Several turns read at once, so another refusal may already have stepped further down.
+      hostFilters = Math.min(hostFilters, subagents ? 2 : usage ? 1 : 0);
     }
   }
   return read("sessions.events", page, signal);
@@ -250,7 +255,7 @@ export function useStepEvents(
               setLiveUsageTick((value) => value + 1);
             continue;
           }
-          if (!NOISE.has(event.kind)) {
+          if (!isNoise(event)) {
             loaded.push(event);
             added++;
           }
@@ -307,7 +312,7 @@ export function useStepEvents(
         setLiveUsageTick((value) => value + 1);
       return;
     }
-    if (NOISE.has(event.kind)) return;
+    if (isNoise(event)) return;
     setLastSequence((prev) => Math.max(prev, event.sequence));
     setEvents((previous) =>
       previous && !previous.some((e) => e.sequence === event.sequence)
@@ -347,7 +352,7 @@ export function useStepEvents(
         if (signal.aborted) return { complete: false, aborted: true };
         for (const event of batch) {
           if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) usage.push(event.payload);
-          else if (!NOISE.has(event.kind)) fresh.push(event);
+          else if (!isNoise(event)) fresh.push(event);
         }
         if (batch.length) after = batch[batch.length - 1].sequence;
         complete = batch.length < PAGE;

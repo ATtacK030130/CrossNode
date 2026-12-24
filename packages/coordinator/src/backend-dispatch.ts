@@ -1223,7 +1223,7 @@ export async function dispatchManagementProcedure(
     return backend.sessions.setOptions(p.session_id, p.expected_revision, p.options);
   if (method === 'sessions.cancel') return backend.sessions.cancel(p.session_id, 'session_cancelled', { nativeInterrupt: true });
   if (method === 'sessions.events')
-    return backend.sessions.events(p.session_id, p.after, p.limit, p.latest, p.exclude_kinds, p.stream_events);
+    return backend.sessions.events(p.session_id, p.after, p.limit, p.latest, p.exclude_kinds, p.stream_events, p.exclude_subagents);
   if (method === 'sessions.create') {
     const sourceId = p.resume_from ?? p.fork_from?.session_id ?? p.materialized_fork?.source_session_id;
     if (sourceId) {

@@ -207,9 +207,10 @@
 **改动**
 - **一次到位**：打开时，回复不越过已经加载的操作。以前看过的先显示上次离开时的样子，第一次打开的先只显示运行行；回复和操作都更新后，一次补齐，不播放插入动画。最多等 3 秒，读取失败或超时就先显示回复。
 - **不读噪声**：`sessions.events` 新增可选参数 `stream_events: 'usage'`，只保留统计 token 用的流事件，上面那一轮降到 10 页。旧 Host 不认识这个参数时改为完全排除流事件，此时运行中的 token 数会偏低，重启 Crossnode 后恢复。
+- **不处理子代理的内部事件**：`crossnode/subagent` 和 `crossnode/subagentEvent` 记在主回合名下，但主时间线不显示它们。`sessions.events` 新增可选参数 `exclude_subagents`，读取时跳过；实时到达的也不再重算时间线、不再重读回复。实测一轮里这类事件最多 2,276 条；跳过后，两个用了子代理的回合打开时分别从 6.9 MB / 389 ms 降到 1.2 MB / 198 ms、从 7.1 MB / 349 ms 降到 3.1 MB / 273 ms。子代理面板和 Swarm 成员视图跟随项目事件流，不受影响。旧 Host 不认识这个参数时仍会读到这些记录，由前端丢弃。
 - **不留缺口**：补读时实时事件可能先到；缓存记录的续读位置停在缺口处，中途离开再回来不会漏掉中间的操作。
 
-**文件**：`ui-steps.tsx`、`ui-turn-timeline.tsx`、`lib-turn-timeline.ts`、`sessions/ConversationDetail.tsx`；`packages/coordinator/src/sessions.ts`、`contracts.ts`、`backend-dispatch.ts`；测试 `tests/turn-opening-browser.test.ts`、`tests/session-pagination.test.ts`
+**文件**：`ui-steps.tsx`、`ui-turn-timeline.tsx`、`lib-turn-timeline.ts`、`lib-live-stream.ts`、`sessions/ConversationDetail.tsx`；`packages/coordinator/src/sessions.ts`、`contracts.ts`、`backend-dispatch.ts`；测试 `tests/turn-opening-browser.test.ts`、`tests/session-pagination.test.ts`
 
 ---
 

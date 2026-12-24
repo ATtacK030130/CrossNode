@@ -175,6 +175,6 @@ test('idle finished turns and unchanged live resources do not poll-drip or churn
     eventCalls: (window as any).requests.filter((r: any) => r.method === 'sessions.events').length,
   }));
   assert.equal(legacyResult.polls, 0, 'legacy truncated finished turn does not start a 5s drip-poll timer');
-  assert.equal(legacyResult.eventCalls, 26, '1 rejected probe + 25 capped pages, then stopped');
+  assert.equal(legacyResult.eventCalls, 27, '2 rejected probes + 25 capped pages, then stopped');
   assert.deepEqual(errors, []);
 });

@@ -18,7 +18,7 @@ async function openPage(t: Parameters<typeof testBrowser>[0]) {
       resolveDir: process.cwd(),
       loader: 'tsx',
       contents: `
-        import React, { useState } from 'react';
+        import React, { Profiler, useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import { flushSync } from 'react-dom';
         import { TurnTimeline } from ${from('ui-turn-timeline.tsx')};
@@ -40,20 +40,30 @@ async function openPage(t: Parameters<typeof testBrowser>[0]) {
           events: Array.from({ length: beats }, (_, i) => window.beat(i)).flat(),
           messages: Array.from({ length: beats }, (_, i) => ({ id: 'claude:text' + i, text: 'Text ' + i, channel: 'progress', status: 'complete', basis: 'protocol', event_sequence: i * BEAT + 1 })),
         });
-        window.host = { events: [], delay: 25, mode: 'new', reads: 0 };
+        /** The same turn with the work of a subagent in the place of its stream noise. */
+        window.delegated = (events) => events.map(event => event.kind !== 'stream.event' ? event : { ...event, kind: 'native.event', payload: { native: event.sequence % 2
+          ? { method: 'crossnode/subagent', params: { native_id: 'child', status: 'running', activity: 'Step ' + event.sequence } }
+          : { method: 'crossnode/subagentEvent', params: { native_id: 'child', event: { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'child' + event.sequence, name: 'Bash', input: { command: 'child' } }] } } } } } });
+        window.commits = 0;
+        window.host = { events: [], delay: 25, mode: 'new', reads: 0, refused: 0 };
+        const childRow = (event) => /^crossnode\\/subagent/.test(event.payload.native.method ?? '');
         window.fetch = async (_url, init = {}) => {
           const request = JSON.parse(init.body), host = window.host;
           const reply = (body, status = 200) => new Response(JSON.stringify({ api_version: '1', request_id: request.request_id, ...body }), { status, headers: { 'Content-Type': 'application/json' } });
           if (request.method !== 'sessions.events') return reply({ ok: true, data: {} });
-          const { after = 0, limit, exclude_kinds = [], stream_events } = request.params;
-          if (host.mode === 'old' && stream_events) return reply({ ok: false, error: { code: 'INVALID_PARAMS', message: 'Unrecognized key: stream_events' } }, 400);
+          const { after = 0, limit, exclude_kinds = [], stream_events, exclude_subagents } = request.params;
+          // 'previous' knows every parameter but the newest one, 'old' only exclude_kinds.
+          if (host.mode === 'old' && stream_events || ['old', 'previous'].includes(host.mode) && exclude_subagents) {
+            host.refused++;
+            return reply({ ok: false, error: { code: 'INVALID_PARAMS', message: 'Unrecognized key' } }, 400);
+          }
           await new Promise((resolve, reject) => {
             const timer = host.mode === 'stuck' ? 0 : setTimeout(resolve, host.delay);
             init.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
           });
           if (host.mode === 'broken') return reply({ ok: false, error: { code: 'INTERNAL', message: 'Read failed' } }, 500);
           const data = host.events.filter(event => event.sequence > after && !exclude_kinds.includes(event.kind) &&
-            !(stream_events === 'usage' && event.kind === 'stream.event')).slice(0, limit);
+            !(stream_events === 'usage' && event.kind === 'stream.event') && !(exclude_subagents && childRow(event))).slice(0, limit);
           if (data.length) host.reads++;
           return reply({ ok: true, data });
         };
@@ -64,11 +74,11 @@ async function openPage(t: Parameters<typeof testBrowser>[0]) {
           window.show = (next) => flushSync(() => setView(previous => next && { ...previous, live: true, refreshing: false, ...next }));
           if (!view) return <p>Another conversation</p>;
           const output = { version: 1, messages: view.messages, final_message_id: null, status: view.live ? 'streaming' : 'completed', truncated: false };
-          return <TurnTimeline key={view.id}
+          return <Profiler id="turn" onRender={() => { window.commits++; }}><TurnTimeline key={view.id}
             element={<ChatMessage role="assistant" agentName="Claude" hideHeader text="" assistantOutput={output} streaming={view.live} pending={false} />}
             parts={[{ kind: 'reply', text: '', output }]} projectId="p"
             execution={{ provider: 'claude', sessionId: view.id, live: view.live, refreshing: view.refreshing }}
-            renderInput={() => null} onQuestionChanged={() => {}} />;
+            renderInput={() => null} onQuestionChanged={() => {}} /></Profiler>;
         }
         createRoot(document.getElementById('root')).render(<Harness />);
         window.rows = () => [...document.querySelectorAll('.turn-timeline > :is(.turn-work, .timeline-message)')]
@@ -168,13 +178,59 @@ test('the reply shows even when its operations cannot be read or do not arrive',
   assert.deepEqual(errors, []);
 });
 
-test('a Host that does not know the new parameter still opens the turn in one step', { timeout: 45000 }, async t => {
+for (const [mode, refused] of [['previous', 1], ['old', 2]] as const)
+  test(`a Host that does not know the newest parameters (${mode}) still opens the turn in one step`, { timeout: 45000 }, async t => {
+    const opened = await openPage(t);
+    if (!opened) return;
+    const { page, errors, watch } = opened;
+    const frames = await watch(`const turn = window.turn(150); window.host.mode = '${mode}'; window.host.events = turn.events; window.show({ id: 'old', messages: turn.messages });`, running(150));
+    assert.deepEqual(states(frames), ['L', running(150)]);
+    const host = await page.evaluate(() => (window as any).host);
+    assert.ok(host.reads <= 3, 'stream noise costs no reads here either');
+    assert.equal(host.refused, refused, 'each parameter is refused once and not tried again');
+    // Such a Host still sends subagent rows; they are left out here.
+    const delegated = await watch(`const turn = window.turn(100); window.host.events = window.delegated(turn.events); window.show({ id: 'old-delegated', messages: turn.messages });`, running(100));
+    assert.equal(delegated.at(-1)!.rows, running(100));
+    assert.equal(await page.evaluate(() => (window as any).host.refused), refused);
+    assert.deepEqual(errors, []);
+  });
+
+test('opening a turn whose subagents did most of the work costs no reads for theirs', { timeout: 45000 }, async t => {
   const opened = await openPage(t);
   if (!opened) return;
   const { page, errors, watch } = opened;
-  const frames = await watch(`const turn = window.turn(150); window.host.mode = 'old'; window.host.events = turn.events; window.show({ id: 'old', messages: turn.messages });`, running(150));
+  const frames = await watch(`const turn = window.turn(150); window.host.events = window.delegated(turn.events);
+    window.show({ id: 'child', messages: turn.messages });`, running(150));
   assert.deepEqual(states(frames), ['L', running(150)]);
-  assert.ok(await page.evaluate(() => (window as any).host.reads) <= 3, 'stream noise costs no reads here either');
+  assert.ok(await page.evaluate(() => (window as any).host.reads) <= 3, 'subagent rows cost no reads');
+  assert.deepEqual(errors, []);
+});
+
+test('a subagent at work does not render the main turn again', { timeout: 45000 }, async t => {
+  const opened = await openPage(t);
+  if (!opened) return;
+  const { page, errors, watch } = opened;
+  await watch(`const turn = window.turn(150); window.host.events = turn.events; window.share('child');
+    window.show({ id: 'child', messages: turn.messages });`, running(150));
+  // One event per frame, as a stream delivers them.
+  const publish = (select: string, deliver = true) => page.evaluate(`(async () => {
+    const before = window.commits, events = window.delegated(window.beat(150)).filter(${select});
+    for (const event of events) { if (${deliver}) window.publish('child', event); await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve))); }
+    return { events: events.length, commits: window.commits - before, rows: window.rows() };
+  })()`) as Promise<{ events: number; commits: number; rows: string }>;
+  const own = await publish(`event => event.payload.native.type === 'assistant'`);
+  assert.ok(own.commits >= own.events, 'the turn follows its own events');
+  // What the last operation started has to end first; the clock of the live row ticks on.
+  await page.waitForTimeout(1500);
+  const subagent = `event => !event.payload.native.type`;
+  const idle = await publish(subagent, false);
+  const child = await publish(subagent);
+  assert.equal(child.events, 20);
+  assert.ok(child.commits <= idle.commits + 1, `${child.commits} renders for ${child.events} subagent events, ${idle.commits} without them`);
+  assert.equal(child.rows, own.rows);
+  // The command the turn starts next still shows in its live row.
+  await page.evaluate(() => { const w = window as any; for (const event of w.beat(151).slice(0, 2)) w.publish('child', event); });
+  await page.waitForFunction(() => /run 151/.test(document.querySelector('[data-live]')?.textContent ?? ''), undefined, { timeout: 5000 });
   assert.deepEqual(errors, []);
 });
 

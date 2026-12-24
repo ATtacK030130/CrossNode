@@ -570,6 +570,8 @@ export const procedures = {
       exclude_kinds: z.array(z.string().min(1).max(80)).max(20).optional(),
       /** 'usage' leaves out the text deltas of a stream and keeps the frames that carry token counts. */
       stream_events: z.enum(['all', 'usage']).optional(),
+      /** Leaves out what subagents report about themselves; `native_subagents.*` serves that. */
+      exclude_subagents: z.boolean().optional(),
     })
     .strict(),
   'projects.list': z.object({}).strict(),

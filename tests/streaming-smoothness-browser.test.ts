@@ -118,6 +118,17 @@ test('progress-only events never invalidate a live reply, even when they arrive 
   }
 });
 
+test('a subagent reporting its own progress leaves the main reply alone, while the main turn still updates it', () => {
+  const kindOf = (native: object) => extractLiveTextDelta('s', { session_id: 's', kind: 'native.event', sequence: 1,
+    created_at: new Date().toISOString(), payload: { native } }).kind;
+  const command = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c', name: 'Bash', input: {} }] } };
+  assert.equal(kindOf({ method: 'crossnode/subagent', params: { native_id: 'child', status: 'running' } }), 'ignore');
+  assert.equal(kindOf({ method: 'crossnode/subagentEvent', params: { native_id: 'child', event: command } }), 'ignore');
+  assert.equal(kindOf(command), 'structural');
+  assert.equal(kindOf({ method: 'item/completed', params: {} }), 'structural');
+  assert.equal(kindOf({ method: 'crossnode/nativeControlState', params: {} }), 'structural');
+});
+
 test('projected startup progress does not pause the live overlay or swallow interactive events',()=>{
   const activity=(phase:string)=>extractLiveTextDelta('s',{session_id:'s',kind:'session.activity',
     sequence:1,created_at:new Date().toISOString(),payload:{phase,source:'lifecycle'}});

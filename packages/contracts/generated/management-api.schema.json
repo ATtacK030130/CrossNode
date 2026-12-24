@@ -18034,6 +18034,9 @@
             "all",
             "usage"
           ]
+        },
+        "exclude_subagents": {
+          "type": "boolean"
         }
       },
       "required": [

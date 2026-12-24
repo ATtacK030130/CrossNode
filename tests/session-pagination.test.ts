@@ -162,3 +162,34 @@ test("sessions.events stream_events 'usage' keeps the token frames of a stream a
   assert.equal(call({}).length, 200, 'other callers still read every row');
   assert.equal(call({ stream_events: 'all' }).length, 200);
 });
+
+test('sessions.events exclude_subagents drops only what subagents report about themselves', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const sessions = new Sessions(db, new Nodes(db));
+  t.after(async () => { await sessions.close(); db.close(); });
+  const now = '2026-12-24T00:00:00.000Z';
+  db.prepare(
+    `INSERT INTO agent_sessions
+      (id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,created_at,updated_at)
+      VALUES('parent','p','local','g','claude','k','h','{}','running',?,?)`,
+  ).run(now, now);
+  const insert = db.prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES('parent',?,?,?)");
+  const add = (payload: unknown, kind = 'native.event') => insert.run(kind, JSON.stringify(payload), now);
+  add({ native: { type: 'assistant' } });
+  for (let i = 0; i < 150; i++) {
+    add({ native: { method: 'crossnode/subagent', params: { native_id: 'child' } } });
+    add({ native: { method: 'crossnode/subagentEvent', params: { native_id: 'child' } } });
+  }
+  add({ native: { method: 'item/completed' } });
+  add({ text: 'crossnode/subagent' });
+  add(null, 'turn.finished');
+  const call = (extra: object) => {
+    const p = procedures['sessions.events'].parse({ session_id: 'parent', limit: 200, ...extra });
+    return sessions.events(p.session_id, p.after, p.limit, p.latest, p.exclude_kinds, p.stream_events, p.exclude_subagents)
+      .map((event) => event.sequence);
+  };
+  assert.deepEqual(call({ exclude_subagents: true }), [1, 302, 303, 304]);
+  assert.deepEqual(call({ exclude_subagents: true, stream_events: 'usage', exclude_kinds: ['turn.finished'] }), [1, 302, 303]);
+  assert.equal(call({}).length, 200, 'other callers still read every row');
+  assert.equal(call({ exclude_subagents: false }).length, 200);
+});
