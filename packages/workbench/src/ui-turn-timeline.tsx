@@ -12,15 +12,18 @@ import type { ReplyImageSnapshot } from '../../contracts/src/assistant-output.ts
 import type { ChatMessage } from './ui-conversation.tsx';
 import { ErrorNote } from './ui-kit.tsx';
 import { PlanCard } from './ui-plan.tsx';
-import { useStepEvents } from './ui-steps.tsx';
+import { OpenRowsContext, useStepEvents } from './ui-steps.tsx';
 import { AsyncQuestionCard, UserQuestionEntries } from './ui-user-questions.tsx';
 import { runningStep, turnTokens } from './lib-live-row.ts';
 import { TurnWork } from './ui-turn-work.tsx';
+import { useLiveInsertions } from './lib-transcript-motion.ts';
 
 export type TurnExecution = {
   provider: string;
   sessionId: string;
   live: boolean;
+  /** Sent, but not confirmed by the Host yet: the live row shows, and there is no session to read. */
+  starting?: boolean;
   interrupted?: boolean;
   startedAt?: string | null;
   activity?: SpinnerActivityLike | null;
@@ -45,7 +48,7 @@ function LegacyTimelineText({ scopeKey, snapshots, children }: {
 /** Where the live row stands while the turn has no operations at the end: a block with nothing in it yet. */
 const EMPTY_WORK: TimelineSegment = { kind: 'steps', id: 'live', steps: [] };
 
-export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, hideElapsed },
+export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, starting = false, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, hideElapsed },
   renderInput, onQuestionChanged, onAsyncQuestionReply, memberName, renderCall }: {
   element: ReplyElement;
   parts: ReplyTimelinePart[];
@@ -59,7 +62,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   memberName?: (memberId: string) => string | undefined;
 }) {
   const locale = useLocale();
-  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence } = useStepEvents(sessionId, live, provider);
+  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence } = useStepEvents(sessionId, live, provider, undefined, starting);
   const steps = useMemo(() => {
     void locale;
     return events ? buildSteps(provider, events, !live) : [];
@@ -105,12 +108,18 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const streamText = !!streaming && assistantOutput?.status === 'streaming' && !assistantOutput.rebuilding;
   const lastGroup = segments.findLastIndex(segment => segment.kind === 'steps' && segment.steps.length > 0);
   const current = useMemo(() => (live ? runningStep(steps) : undefined), [live, steps]);
-  // Blocks of work are keyed by their place in the turn, so the live row stays the same element when its
-  // first operation arrives and when it settles. They count from the block that was live once history was
-  // in, so loading the earlier ones does not rename it.
+  // The live row is one element for the whole turn: its glyph, clock and tokens run on while text is
+  // inserted above it. Settled blocks are keyed by their place in the turn. They count from the block that
+  // was live once history was in, so loading the earlier ones does not rename them.
   const workIndex = (at: number) => segments.reduce((count, segment, index) => count + (index < at && segment.kind === 'steps' ? 1 : 0), 0);
   const origin = useRef({ fixed: false, at: 0 });
   if (!origin.current.fixed) origin.current = { fixed: historyLoaded, at: live ? workIndex(segments.length - 1) : 0 };
+  const liveBlock = useRef<number | null>(null);
+  if (live) liveBlock.current = workIndex(segments.length - 1) - origin.current.at;
+  const openRows = useRef(new Set<string>());
+  // A turn sent from here has no history to wait for.
+  const startedHere = useRef(starting);
+  useLiveInsertions(root, live, historyLoaded || startedHere.current);
   const showInlinePlan = !!plan && !dockPlan;
   const answerIndex = showInlinePlan
     ? segments.findLastIndex(
@@ -122,7 +131,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   // Without an answer yet the plan closes the turn, but never below the live row.
   const inlinePlanBeforeIndex = showInlinePlan && live && answerIndex === -1 ? segments.length - 1 : answerIndex;
   const recordHref = href({ project: projectId, view: 'sessions', item: sessionId });
-  return <div ref={root} className="turn-timeline" data-live={live ? '1' : undefined} data-provider={provider}>
+  return <OpenRowsContext.Provider value={openRows.current}><div ref={root} className="turn-timeline" data-live={live ? '1' : undefined} data-provider={provider}>
     {error ? <ErrorNote error={error} onRetry={retry} /> : null}
     {segments.map((segment, index) => {
       const planBefore = showInlinePlan && index === inlinePlanBeforeIndex && plan
@@ -136,13 +145,17 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
           records={[segment.item]} onChanged={onQuestionChanged} memberName={memberName} />; break;
         case 'plan': node = plan ? <PlanCard key={segment.id} plan={plan} live={live} interrupted={interrupted} /> : null; break;
         case 'steps': {
-          const key = 'work:' + (workIndex(index) - origin.current.at);
+          const block = workIndex(index) - origin.current.at;
+          const id = 'work:' + block;
           // Folded by default, live or not: the row names the current action; the list opens on demand.
-          node = <TurnWork key={key} provider={provider} projectId={projectId} steps={segment.steps} current={current}
+          node = <TurnWork key={block === liveBlock.current ? 'live' : id} blockId={id} provider={provider} projectId={projectId} steps={segment.steps} current={current}
             live={live && index === segments.length - 1
               ? { provider, seed: sessionId, startedAt, tokens, activity, hideElapsed } : null}
-            open={expanded[key] ?? false}
-            onToggle={() => setExpanded(previous => ({ ...previous, [key]: !previous[key] }))}
+            open={expanded[id] ?? false}
+            onToggle={() => {
+              if (expanded[id]) openRows.current.clear();
+              setExpanded(previous => ({ ...previous, [id]: !previous[id] }));
+            }}
             foot={truncated && index === lastGroup ? <div className="steps-foot">
               {opT('步骤较多，这里只列出前一部分，完整内容见', 'Only the first steps are shown. See all in')}{' '}
               <a className="steps-link" href={recordHref}>{opT('执行记录', 'Execution records')}</a>.
@@ -209,5 +222,5 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
       before: null,
       pending: !live && pending && (!!assistantOutput || !text),
     })}
-  </div>;
+  </div></OpenRowsContext.Provider>;
 });

@@ -34,10 +34,13 @@ function Summary({ steps }: { steps: Step[] }) {
 
 /**
  * One block of an agent's work. The block at the foot of a running turn is the live row (`live`): its glyph,
- * the running operation, the time and the tokens. When text follows, the same element settles where it
- * stands into a one-line summary, a single row, or the thoughts it was made of.
+ * the running operation, the time and the tokens. It stays that one element for the whole turn: when text
+ * follows, what it did so far moves into a block of its own above the text, as a one-line summary, a single
+ * row, or the thoughts it was made of. Only a turn that ends right here settles the live row itself.
  */
-export function TurnWork({ provider, projectId, steps, live, current, open, onToggle, foot }: {
+export function TurnWork({ blockId, provider, projectId, steps, live, current, open, onToggle, foot }: {
+  /** Which block of the turn this is; the live row keeps its element while this changes. */
+  blockId: string;
   provider: string;
   projectId: string;
   steps: Step[];
@@ -51,6 +54,8 @@ export function TurnWork({ provider, projectId, steps, live, current, open, onTo
   const isLive = !!live;
   const [wasLive, setWasLive] = useState(isLive);
   const [leaving, setLeaving] = useState(false);
+  // A block that arrives open was open under the live row a moment ago: it goes on instead of fading in.
+  const [carried] = useState(!isLive && open);
   if (wasLive !== isLive) {
     setWasLive(isLive);
     setLeaving(wasLive);
@@ -72,7 +77,7 @@ export function TurnWork({ provider, projectId, steps, live, current, open, onTo
   const shown = open && steps.length > 0;
   return <PresentationContext.Provider value={context}>
     <div className="turn-steps turn-work" data-provider={provider} data-presentation="concise" data-live={live ? '1' : undefined}
-      data-leaving={leaving ? '1' : undefined} data-single={single ? '1' : undefined} data-open={single || thoughts ? undefined : shown ? '1' : '0'}>
+      data-leaving={leaving ? '1' : undefined} data-carried={carried ? '1' : undefined} data-single={single ? '1' : undefined} data-open={single || thoughts ? undefined : shown ? '1' : '0'}>
       {line || leaving ? <AgentIcon key="icon" provider={provider} state={line?.state ?? 'gone'} activity={live?.activity} /> : null}
       {thoughts ? steps.map((step) => <Thinking key={step.id} text={step.detail ?? ''} />)
         : single ? <ol className="steps-list steps-single"><Rows items={items} projectId={projectId} /></ol>
@@ -84,7 +89,7 @@ export function TurnWork({ provider, projectId, steps, live, current, open, onTo
             </button>
             {!live && !shown && images.length > 0 ? <StepImages projectId={projectId} images={images} /> : null}
           </div>
-          <SmoothHeight>
+          <SmoothHeight key={blockId}>
             {shown ? <div className="steps-body">
               <ol className="steps-list"><Rows items={items} projectId={projectId} /></ol>
               {foot}

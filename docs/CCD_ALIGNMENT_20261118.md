@@ -172,7 +172,7 @@
 
 **改动**
 - **一行**：每轮只有一行运行状态，固定在最下面：图标 + 正在执行的操作 + 用时 · token。图标和文字取自同一个步骤，优先取正在运行的那一步。空间不够时只截断操作文字。
-- **就地收尾**：正文开始输出时，这一行在原位变成汇总，新的运行行出现在正文下面。
+- **收尾**：正文开始输出时，运行行留在最下面不动，汇总和正文插在它上面（见 8.1 节）。
 - **汇总**：先写改动的文件名，再写命令和搜索次数，并显示增删行数。改过的文件不再重复列为“读取”。
 - **展开列表**：细线分隔的卡片，不带图标和竖线。
 - **图标**：各 Agent 沿用自己的图标，没有专属图标的（如 ZCode）显示圆点；形态随当前操作变化，每种至少停留 0.6 秒。等待审批时文字不闪光；系统开启“减少动态效果”时图标静止。
@@ -182,6 +182,21 @@
 - **未改**：Swarm 成员抽屉、执行记录里的操作列表。
 
 **文件**：共用部分 `lib-live-row.ts`、`ui-live-row.tsx`、`ui-turn-work.tsx`、`styles-live-row.css`、`ui-thinking.tsx`；Claude 图标 `lib-claude-mark.ts`、`ui-claude-mark.tsx`；Antigravity 图标 `lib-antigravity-crystal.ts`、`ui-antigravity-crystal.tsx`（与 Claude 图标共用 `lib-motion.ts`）；其他 Agent 图标 `ui-provider-spinner.tsx` 及其样式（只保留图标）；修改 `ui-turn-timeline.tsx`、`ui-steps.tsx`（仅导出）、`lib-steps.ts`、`lib-step-presentation.ts`、`ui-conversation.tsx`、`ui-assistant-output.tsx`、`styles-conversation-edit.css`；测试 `tests/live-row.test.ts`、`tests/turn-timeline-claude-flow-browser.test.ts`、`tests/pi-live-ui-browser.test.ts`
+
+### 8.1 衔接过渡（2026-12-24）
+
+**问题**：命令结束、Agent 说一句话再继续时，运行行被拆掉重建，上方内容同一帧跳约 70px，看起来像刷新了一下。发送消息时也是直接出现。
+
+**改动**
+- **运行行全程是同一个元素**：从发送后的 Connecting 到回合结束，图标、位置和不透明度都不重置，只换文字。
+- **插入新行**：滚动仍一步到位；原有内容从原位置平滑移到新位置（240ms，`cubic-bezier(0.165, 0.84, 0.44, 1)`，不回弹），新行只淡入。前一次没走完又来新行时，从当前位置接着走。
+- **发送消息**：气泡从输入框（或上方的排队托盘）升到对话里，带轻微回弹（450ms，`cubic-bezier(0.34, 1.3, 0.64, 1)`，从 0.92 倍放大，最多升 140px）。服务端确认后沿用同一个气泡，不再入场第二次。
+- **不做动画的情况**：加载历史、翻到更早的消息、页面在后台、系统开启“减少动态效果”；正在往上看的人位置不动。
+- **回合高度**：最后一个回合也记住自己的高度（`contain-intrinsic-size`），否则下一回合出现时它会先按 240px 计算，滚动位置被压掉。
+
+曲线取自 Claude Code 桌面版：行间滑动沿用其曲线，时长由 200ms 调为 240ms；发送气泡沿用其时长、曲线和缩放，升起的距离是本项目加的。
+
+**文件**：新增 `lib-transcript-motion.ts`；修改 `sessions/ConversationDetail.tsx`、`ui-turn-timeline.tsx`、`ui-turn-work.tsx`、`ui-steps.tsx`、`ui-subagent-chat.tsx`、`styles-chat.css`、`styles-live-row.css`、`styles-conversation-motion.css`；测试 `tests/transcript-motion-browser.test.ts`、`tests/conversation-optimistic-send-browser.test.ts`
 
 ---
 

@@ -150,7 +150,7 @@ A restrained monochromatic surface ladder keeps focus on transcripts, code, and 
 - **Headline** (`600`, `24px`, `1.25`, `-0.03em`): Top-of-page view titles in `.page-head`.
 - **Title** (`600`, `14px`, `1.4`, `-0.01em`): Section headers, detail panel headings, dialog titles.
 - **Body** (`400`, `13.5px`, `1.55`, `-0.003em`): Default prose, form inputs (`14px`), list titles.
-- **Transcript** (`400`, `15px`, `1.65`): Conversation messages; operation and thinking lines are `14px` in `ink-3` on the same left edge. A running turn has a single live row at the bottom (the agent's own glyph, current operation, time and tokens) that settles in place into the summary; it is the same for every agent, only the glyph and the brand colour of its status words differ.
+- **Transcript** (`400`, `15px`, `1.65`): Conversation messages; operation and thinking lines are `14px` in `ink-3` on the same left edge. A running turn has a single live row at the bottom (the agent's own glyph, current operation, time and tokens) that stays one element for the whole turn while summaries and text slide in above it; it is the same for every agent, only the glyph and the brand colour of its status words differ.
 - **Label** (`600`, `12px`, `1.35`, `+0.02em`): Table headers, metadata keys, badge labels, muted subtitles.
 - **Mono** (`400`, `12px / 0.88em`, `1.5`): File paths, commit hashes, operation/agent IDs, node hosts, diffs.
 

@@ -158,12 +158,14 @@ export function useStepEvents(
   live: boolean,
   provider?: string,
   onLiveEvent?: (event: StepEvent & { sequence: number }) => void,
+  /** The session is not known to the Host yet, so there is nothing to read. */
+  paused = false,
 ) {
   const cached = stepCache.get(sessionId);
   const [events, setEvents] = useState<StepEvent[] | null>(cached?.events ?? null);
   const [truncated, setTruncated] = useState(cached?.truncated ?? false);
   const [error, setError] = useState<ApiError | null>(null);
-  const [visible, setVisible] = useState(live || !!cached);
+  const [visible, setVisible] = useState(!paused && (live || !!cached));
   const [reload, setReload] = useState(0);
   const [historyLoaded, setHistoryLoaded] = useState(!!cached);
   const [lastSequence, setLastSequence] = useState(cached?.last ?? 0);
@@ -185,7 +187,12 @@ export function useStepEvents(
   }, [sessionId]);
 
   useEffect(() => {
-    if (visible || !root.current) return;
+    if (paused || visible) return;
+    if (liveRef.current) {
+      setVisible(true);
+      return;
+    }
+    if (!root.current) return;
     const observer = new IntersectionObserver(
       (entries) =>
         entries.some((entry) => entry.isIntersecting) && setVisible(true),
@@ -193,7 +200,7 @@ export function useStepEvents(
     );
     observer.observe(root.current);
     return () => observer.disconnect();
-  }, [visible]);
+  }, [visible, paused]);
   useEffect(() => {
     if (!visible) return;
     // A remount resumes from the cached tail; the catch-up read below fetches what is new.
@@ -842,11 +849,27 @@ export function clusterSteps(steps: Step[]): Step[][] {
 
 const MAX_CLUSTER_TARGETS = 3;
 
+/**
+ * The rows a reader has opened in the live block. When text follows, the block moves to an element of its
+ * own above the live row, and its rows open again as they were.
+ */
+export const OpenRowsContext = createContext<Set<string> | null>(null);
+
+function useRowOpen(id: string): [boolean, (open: boolean) => void] {
+  const kept = useContext(OpenRowsContext);
+  const [open, setOpen] = useState(() => !!kept?.has(id));
+  return [open, (next) => {
+    setOpen(next);
+    if (next) kept?.add(id);
+    else kept?.delete(id);
+  }];
+}
+
 export function StepCluster({ steps, projectId }: { steps: Step[]; projectId: string }) {
   useLocale();
   const { mode, ambiguous } = useContext(PresentationContext);
-  const [open, setOpen] = useState(false);
   const head = steps[0];
+  const [open, setOpen] = useRowOpen('cluster:' + head.id);
   const concise = mode === 'concise' ? conciseStep(head, ambiguous) : null;
   const targets = concise
     ? steps.map((step) => objectText(conciseStep(step, ambiguous)?.object)).filter(Boolean)
@@ -856,7 +879,7 @@ export function StepCluster({ steps, projectId }: { steps: Step[]; projectId: st
   return (
     <li className="step step-cluster" data-kind={head.kind} data-status="ok" data-open={open ? '1' : undefined}>
       <div className="step-row-heading">
-        <button type="button" className="step-line" aria-expanded={open} onClick={() => setOpen((value) => !value)}
+        <button type="button" className="step-line" aria-expanded={open} onClick={() => setOpen(!open)}
           title={concise ? steps.map((step) => conciseStep(step, ambiguous)?.full).join('\n') : undefined}>
           <StepIcon step={head} />
           <span className="step-verb">{concise ? concise.verb : head.verb}</span>
@@ -883,7 +906,7 @@ export function StepRow({ step, projectId }: { step: Step; projectId: string }) 
   const { mode, ambiguous } = useContext(PresentationContext);
   const concise = mode === 'concise' ? conciseStep(step, ambiguous) : null;
   // Detail stays folded until the reader asks for it, even while the call runs.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useRowOpen(step.id);
   // Compute heavy views and JSON formatting lazily only when expanded.
   const view = useMemo(() => (open ? stepView(step) : null), [open, step]);
   // A successful call reads as its command, diff, matches or text; failures keep the raw exchange in view.

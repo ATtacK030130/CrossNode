@@ -20,6 +20,7 @@ import {
 } from '../ui-conversation-interjections.tsx';
 import { replyTimelineParts, mergeInterjectionReceipts, renderedCallBatchIds, renderedInterjectionIds, tailOrphanInterjections, type ReplyCallAnchor } from '../lib-interjection-transcript.ts';
 import { InterleavedReply } from '../ui-interleaved-reply.tsx';
+import { animateInsertion } from '../lib-transcript-motion.ts';
 import { PlanCard } from '../ui-plan.tsx';
 import { getCachedPlan, samePlan, type Plan } from '../lib-plan.ts';
 import { sessionExtensionChanges, type TurnExtensionChanges } from '../lib-extension-changes.ts';
@@ -224,6 +225,8 @@ const replyPartsCache = new WeakMap<ConversationTurn, { items: unknown; question
 const turnNavPreviewCache = new WeakMap<ConversationTurn, { locale: string; preview: string; replyPreview: string }>();
 // Retain recently viewed conversations in memory so switching chats renders immediately and revalidates quietly.
 const CONVERSATION_CACHE_LIMIT = 24;
+/** The reply of a message that is still on its way: nothing but the live row. */
+const PENDING_REPLY: ReplyParts = [{ kind: 'reply', text: '' }];
 const conversationDetailCache = new Map<string, Conversation>();
 const conversationMessagesCache = new Map<string, ConversationTurn[]>();
 const conversationCallsCache = new Map<string, Data<'conversations.calls.list'>>();
@@ -1581,6 +1584,21 @@ export function ConversationDetail({
     !!currentConversation &&
     currentConversation.project_id === project.id &&
     !currentConversation.deleted;
+  // A turn that starts while the reader watches is lifted out of the composer. This runs before the
+  // effect below moves the transcript to its new bottom.
+  const lastTurnRow = useRef<{ scope: string; row: HTMLElement | null }>({ scope: '', row: null });
+  useLayoutEffect(() => {
+    const scope = messageScope + ':' + (editing?.id ?? '');
+    const rows = messageLog.current?.querySelectorAll<HTMLElement>("[role='log'] > .chat-turn");
+    const row = rows?.[rows.length - 1] ?? null;
+    const last = lastTurnRow.current;
+    lastTurnRow.current = { scope, row };
+    if (!row?.parentElement || row === last.row || last.scope !== scope) return;
+    // Loading a transcript, or taking its last turns away, starts nothing.
+    if (last.row ? !last.row.isConnected || !(last.row.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) : !pendingSend) return;
+    row.dataset.entered = '1';
+    animateInsertion(row.parentElement, new Set([row]));
+  }, [turns, logReady, messageScope, editing?.id, pendingSend, pendingSwarmSends.length]);
   useLayoutEffect(() => {
     if (prevScrollScope.current !== messageScope) {
       prevScrollScope.current = messageScope;
@@ -4238,8 +4256,11 @@ export function ConversationDetail({
                 title={tr('准备好了，发出第一条消息', 'Ready for your first message')}
                 seedId={c.agent_profile_id}
               />
-            ) : (
-              visibleTurns.map((turn, index) => {
+            ) : null}
+            {/* A sent message is listed under the id of the turn it becomes, and with the same parts, so the
+                confirmed turn takes over its bubble and live row instead of replacing them. */}
+            {[
+              ...(!messages.data && messages.loading ? [] : visibleTurns).map((turn, index) => {
                 if (turn.kind === 'compact')
                   return (
                     <Fragment key={turn.id}>
@@ -4326,6 +4347,7 @@ export function ConversationDetail({
                       </div>
                     ) : hideSwarmUserBubble ? null : (
                       <ChatMessage
+                        key="user"
                         role="user"
                         text={
                           turn.goal
@@ -4428,6 +4450,7 @@ export function ConversationDetail({
                       </>
                     ) : null}
                     <InterleavedReply
+                      key="reply"
                       element={
                     <ChatMessage
                       role="assistant"
@@ -4668,11 +4691,11 @@ export function ConversationDetail({
                     {renderCallBatches(placedCalls.after.get(turn.id))}
                   </div>
                 );
-              })
-            )}
-            {showPendingSend && pendingSend ? (
-              <div className="chat-turn" data-pending-send="1" aria-busy="true">
+              }),
+              showPendingSend && pendingSend ? (
+              <div className="chat-turn" key={pendingSend.turnId ?? pendingSend.key} data-pending-send="1" aria-busy="true">
                 <ChatMessage
+                  key="user"
                   role="user"
                   text={pendingSend.text}
                   agentName={agentName}
@@ -4700,20 +4723,23 @@ export function ConversationDetail({
                   {pendingSegments.length ? <CallSegments calls={pendingSegments} projectId={project.id} /> : null}
                 </ChatMessage>
                 {pendingCalls.length ? renderCallEntries(pendingCalls) : null}
-                <ChatMessage
-                  role="assistant"
-                  text=""
-                  agentName={agentName}
-                  seedId={pendingSend.turnId ?? c.agent_profile_id}
-                  provider={c.agent_profile?.provider}
-                  hideHeader
-                  pending
-                  pendingLabel="Connecting"
-                  pendingStartedAt={pendingSend.at}
-                  pendingActivity={{ phase: 'connecting', label: 'Connecting' }}
+                <InterleavedReply
+                  key="reply"
+                  element={<ChatMessage role="assistant" text="" agentName={agentName} provider={c.agent_profile?.provider} hideHeader pending />}
+                  parts={PENDING_REPLY}
+                  projectId={project.id}
+                  execution={{
+                    provider: c.agent_profile?.provider ?? '',
+                    sessionId: pendingSend.turnId ?? pendingSend.key,
+                    live: true,
+                    starting: true,
+                    startedAt: pendingSend.at,
+                    activity: { phase: 'connecting', label: 'Connecting' },
+                  }}
                 />
               </div>
-            ) : null}
+              ) : null,
+            ]}
             {visiblePendingSwarmSends.map((item) => {
               const deliveryTone =
                 item.status === 'coordinator_unavailable'

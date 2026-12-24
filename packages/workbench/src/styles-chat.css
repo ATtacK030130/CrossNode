@@ -132,10 +132,14 @@
   min-width: 0;
 }
 /* Skip offscreen layout/paint for settled historical turns while preserving
- * exact measured heights via `auto` intrinsic sizing and keeping the live tail eager. */
+ * exact measured heights via `auto` intrinsic sizing and keeping the live tail eager.
+ * The tail already remembers its height: when the next turn follows it, it would otherwise
+ * count as 240px for one layout, and the transcript would lose its scroll position. */
+.chat-turn {
+  contain-intrinsic-size: auto 240px;
+}
 .chat-turn:not(:last-child) {
   content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
 }
 .msg-user {
   container: msg-user / inline-size;

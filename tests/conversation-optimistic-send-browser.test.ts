@@ -110,7 +110,7 @@ test('a sent message shows at once, needs no extension preview round trip, and r
   const bubble = await pending.locator('.msg-user-bubble').innerText();
   assert.match(bubble, new RegExp(firstText));
   assert.doesNotMatch(bubble, /发送中|Sending/);
-  const pendingStatus = await pending.locator('.msg-agent').innerText();
+  const pendingStatus = await pending.locator('.turn-work[data-live]').innerText();
   assert.match(pendingStatus, /Connecting/);
   assert.equal(await readInputText(), '');
   for (let i = 0; i < 50 && !sends.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
@@ -118,10 +118,19 @@ test('a sent message shows at once, needs no extension preview round trip, and r
   assert.equal(previews.length, 0, 'the Host resolves the turn\'s extensions; the client sends no preview first');
 
   // Once confirmed, the real turn takes the optimistic bubble's place: one message, no duplicate.
+  await pending.evaluate(turn => {
+    const w = window as any;
+    w.sentBubble = turn.querySelector('.msg-user-bubble');
+    w.entrances = [];
+    turn.addEventListener('animationstart', event => { if ((event.target as Element).matches('.msg-user, .turn-timeline, .live-icon')) w.entrances.push((event as AnimationEvent).animationName); });
+  });
   releaseSend();
   await page.getByText('Synthetic answer', { exact: true }).waitFor();
   await pending.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.chat-turn').filter({ hasText: firstText }).count(), 1);
+  assert.equal(await page.locator('.chat-turn .msg-user-bubble').first().evaluate(node => node === (window as any).sentBubble), true,
+    'the confirmed turn keeps the bubble on screen instead of drawing a new one');
+  assert.deepEqual(await page.evaluate(() => (window as any).entrances), [], 'nothing enters a second time');
   assert.equal(await page.locator('[data-extension-changes="1"]').count(), 0);
 
   // A skill assigned mid-conversation applies from the next turn, in the same context, and the

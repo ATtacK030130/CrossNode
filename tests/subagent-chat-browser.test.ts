@@ -60,7 +60,7 @@ test('a subagent opens beside the chat and reads like a conversation', { skip: p
           <section className="panel chat-pane" style={{ height: '100%', display: 'block' }}>
             <TaskBrowserHeaderTools />
             <textarea aria-label="main composer" style={{ height: 60 }} />
-            <div className="turn-timeline" style={{ padding: 20 }}><TurnWork provider="claude" projectId="proj" steps={steps} live={null} open={open} onToggle={() => setOpen(!open)} /></div>
+            <div className="turn-timeline" style={{ padding: 20 }}><TurnWork blockId="work:0" provider="claude" projectId="proj" steps={steps} live={null} open={open} onToggle={() => setOpen(!open)} /></div>
           </section>
         </NativeSubagentLayout>;
       }

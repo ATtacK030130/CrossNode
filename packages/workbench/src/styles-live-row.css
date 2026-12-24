@@ -3,8 +3,9 @@
  * status words (--live-tone) are its own.
  *
  * The live row is one line at the foot of the turn: the glyph, what is running, the time and the tokens.
- * Its words change in place, so the line never moves. When text follows it, it settles where it stands:
- * the glyph leaves and the summary slides to the text edge.
+ * Its words change in place, so the line never moves, and it is never replaced while the turn runs: text
+ * and finished work are inserted above it (lib-transcript-motion.ts). When the turn ends on it, it settles
+ * where it stands: the glyph leaves and the summary slides to the text edge.
  *
  * Geometry: 26px, the same as a settled heading. The words follow 8px after the glyph, whose width is --live-icon.
  */
@@ -282,6 +283,9 @@
 @media (prefers-reduced-motion: no-preference) {
   .turn-timeline[data-provider] > .turn-steps.turn-work {
     animation: conversation-fade 220ms var(--ease) both;
+  }
+  .turn-timeline[data-provider] > .turn-steps.turn-work[data-carried='1'] {
+    animation: none;
   }
   /* The sweep is a mask, so the verb and the dark target keep their own colours beneath it. The verb is a
      step stronger here, and reads as its usual colour while the light is elsewhere. */

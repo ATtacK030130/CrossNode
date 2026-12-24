@@ -25,6 +25,8 @@ import {
 } from './ui-native-subagents.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { SubagentLinkContext, useSubagentLinks } from './ui-subagent-link.tsx';
+import { OpenRowsContext } from './ui-steps.tsx';
+import { useLiveInsertions } from './lib-transcript-motion.ts';
 import { messageMenu, useTranscriptMenu } from './ui-transcript-menu.tsx';
 import { TurnWork } from './ui-turn-work.tsx';
 import './styles-subagent-chat.css';
@@ -165,6 +167,12 @@ export function SubagentChat({ record, records, projectId, onOpen, onBack, onSto
   const keys = useMemo(() => workKeys(segments), [workKeys, segments]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const links = useSubagentLinks(records, onOpen);
+  // The live row is one element for the whole run, as in the main conversation.
+  const liveKey = useRef<string | null>(null);
+  if (!finished) liveKey.current = keys[segments.length - 1] ?? null;
+  const openRows = useRef(new Set<string>());
+  const timeline = useRef<HTMLDivElement>(null);
+  useLiveInsertions(timeline, !finished, loaded);
 
   const log = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
@@ -265,13 +273,16 @@ export function SubagentChat({ record, records, projectId, onOpen, onBack, onSto
           {current.task ? <TaskBubble text={current.task} /> : null}
           {hasOlder && olderBusy ? <p className="subagent-chat-older" role="status">{tr('正在加载更早记录…', 'Loading earlier events…')}</p> : null}
           <ErrorNote error={olderError} onRetry={() => void loadOlder()} />
-          {!loaded && !error ? <Loading /> : <div className="turn-timeline" data-live={live ? '1' : undefined} data-provider={record.provider}>
+          {!loaded && !error ? <Loading /> : <OpenRowsContext.Provider value={openRows.current}><div ref={timeline} className="turn-timeline" data-live={live ? '1' : undefined} data-provider={record.provider}>
             {segments.map((segment, index) => {
               if (segment.kind === 'steps') {
                 const key = keys[index]!;
-                return <TurnWork key={key} provider={record.provider} projectId={projectId} steps={segment.steps} current={running}
+                return <TurnWork key={key === liveKey.current ? 'live' : key} blockId={key} provider={record.provider} projectId={projectId} steps={segment.steps} current={running}
                   live={index === segments.length - 1 ? live : null} open={expanded[key] ?? false}
-                  onToggle={() => setExpanded(previous => ({ ...previous, [key]: !previous[key] }))} />;
+                  onToggle={() => {
+                    if (expanded[key]) openRows.current.clear();
+                    setExpanded(previous => ({ ...previous, [key]: !previous[key] }));
+                  }} />;
               }
               if (segment.kind !== 'message') return null;
               return <div key={segment.id} className="timeline-message" data-progress={segment.progress ? '1' : undefined}
@@ -280,7 +291,7 @@ export function SubagentChat({ record, records, projectId, onOpen, onBack, onSto
                   imageScopeKey={`${record.id}:${segment.message.id}`} />
               </div>;
             })}
-          </div>}
+          </div></OpenRowsContext.Provider>}
           {ending ? <p className="subagent-chat-ending" data-status={current.status}>{ending}</p> : null}
           <ErrorNote error={error} onRetry={() => reload(true)} />
         </div>

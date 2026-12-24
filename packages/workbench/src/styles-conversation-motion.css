@@ -13,6 +13,10 @@
   display: flow-root;
   min-width: 0;
 }
+/* A message leaving the composer grows from the corner its tail points to. */
+.msg-user-row {
+  transform-origin: 100% 100%;
+}
 .msg-user-row > .smooth-height > .smooth-height-content {
   display: flex;
   flex-direction: column;
@@ -219,8 +223,9 @@
     transition: background-color 200ms var(--ease), color 200ms var(--ease), border-color 200ms var(--ease);
   }
 
-  /* The latest turn rises in; earlier turns and history stay still. */
-  .chat-turn:not(:has(~ .chat-turn)) > .msg-user,
+  /* The latest turn rises in; earlier turns and history stay still. A turn that starts while the reader
+     watches is lifted out of the composer instead (lib-transcript-motion.ts). */
+  .chat-turn:not([data-entered], :has(~ .chat-turn)) > .msg-user,
   .chat-turn:not(:has(~ .chat-turn)) > .permission-system-event {
     animation: conversation-rise 280ms var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both;
   }
