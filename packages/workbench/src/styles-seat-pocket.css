@@ -1,0 +1,375 @@
+/* A called agent's face, the choices around it and the files inside it. Used by the composer's
+   capsules and by the collaborator panel; the box around it provides --seg-tint. */
+:root {
+  /* The face: one curve and one duration both ways, never past its end. */
+  --pk-rise: 320ms cubic-bezier(0.35, 0, 0.25, 1);
+  /* A sampled spring for the choices: it starts from rest and slows into place (response 0.34s, damping 0.86). */
+  --pk-glide: linear(0, 0.0434, 0.1444, 0.2704, 0.4006, 0.5229, 0.631, 0.7223, 0.7968, 0.8556, 0.9008, 0.9346, 0.9592, 0.9766, 0.9884, 0.9961, 1.0008, 1.0034, 1.0047, 1.005, 1.0048, 1.0043, 1.0037, 1.003, 1);
+  --pk-settle: cubic-bezier(0.35, 0, 0.2, 1);
+}
+
+/* ---------- The face ---------- */
+/* The button itself never moves, so the pointer cannot fall off its edge while the face lifts.
+   The face is pixel art: scaling it resamples it on every frame and snaps it sharp at the end, which
+   reads as a twitch. So it keeps its size and only rises by whole device pixels (--lift); the glow
+   behind it does the growing. */
+.pk-token {
+  position: relative;
+  z-index: 1;
+  display: block;
+  grid-row: 1;
+  grid-column: 1;
+  align-self: start;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink);
+  font: 600 12.5px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pk-token[data-named] { width: auto; max-width: 100%; }
+.pk-token:disabled { cursor: default; opacity: 0.7; }
+.pk-disc {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 30px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--paper);
+  transition: transform var(--pk-rise), background 200ms var(--ease), border-color 200ms var(--ease);
+}
+.pk-token[data-named] .pk-disc { padding-right: 10px; }
+.pk-face { display: grid; flex: none; place-items: center; width: 28px; height: 28px; }
+.pk-name { max-width: 160px; overflow: hidden; line-height: 16px; text-overflow: ellipsis; }
+/* Shadow and glow only fade; neither is repainted while the face moves. */
+.pk-disc::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 7px 14px -5px color-mix(in srgb, var(--seg-tint) 60%, transparent);
+  opacity: 0;
+  transition: opacity var(--pk-rise);
+}
+/* A plain blurred shadow, not a gradient: the first gradient on a page stalls the GPU for up to 0.3s. */
+.pk-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  box-shadow: 0 0 9px 4px color-mix(in srgb, var(--seg-tint) 34%, transparent);
+  opacity: 0;
+  transform: scale(0.82);
+  transition: opacity var(--pk-rise), transform var(--pk-rise);
+}
+:focus-within > .pk-token .pk-disc { border-color: color-mix(in srgb, var(--seg-tint) 45%, var(--line-2)); }
+.pk-token:hover:not(:disabled) .pk-disc,
+.pk-token[data-lifted] .pk-disc {
+  border-color: color-mix(in srgb, var(--seg-tint) 55%, var(--line-2));
+  transform: translateY(var(--lift));
+}
+.pk-token:hover:not(:disabled) .pk-disc::before,
+.pk-token[data-lifted] .pk-disc::before { opacity: 1; }
+.pk-token:hover:not(:disabled) .pk-halo,
+.pk-token[data-lifted] .pk-halo { opacity: 1; transform: translateY(var(--lift)) scale(1.06); }
+.pk-count {
+  position: absolute;
+  z-index: 1;
+  top: 18px;
+  left: 18px;
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border: 1.5px solid var(--paper);
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 10px/13px var(--sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.pk-disc > .pk-count { opacity: 0; transition: opacity 200ms var(--pk-settle); }
+.pk-disc > .pk-count[data-shown] { opacity: 1; }
+.pk-count[data-failed] { background: var(--brick); color: #fff; }
+.pk-lock {
+  position: absolute;
+  z-index: 1;
+  top: -4px;
+  left: 18px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-2);
+}
+.pk-busy {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  border: 2px solid transparent;
+  border-top-color: var(--seg-tint);
+  border-right-color: var(--seg-tint);
+  border-radius: 50%;
+  animation: pk-spin 800ms linear infinite;
+}
+.pk-note {
+  display: flex;
+  grid-row: 2;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 1px 0 4px 8px;
+  color: var(--brick);
+  font: 400 12px/17px var(--sans);
+}
+.pk-note button {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* ---------- A file on its way in ---------- */
+.pk-fly {
+  position: fixed;
+  z-index: 400;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink-2);
+  box-shadow: 0 8px 20px -8px rgb(0 0 0 / 0.35);
+  font: 600 11px/1 var(--sans);
+  pointer-events: none;
+}
+.pk-fly img { width: 100%; height: 100%; object-fit: cover; }
+
+/* ---------- Three choices around the face ---------- */
+.pk-orbit { position: fixed; z-index: 200; width: 0; height: 0; }
+/* Keeps the pointer "inside" on its way from the face to a choice. */
+.pk-reach { position: absolute; bottom: 14px; left: -68px; width: 136px; height: 68px; border-radius: 68px 68px 12px 12px; }
+.pk-orbit:not([data-open]),
+.pk-orbit:not([data-ready]) .pk-choice { pointer-events: none; }
+/* Opening and closing are the same transition run both ways, so turning back half-way never jumps. */
+.pk-choice {
+  position: absolute;
+  top: -18px;
+  left: -18px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-2);
+  box-shadow: 0 6px 16px -7px rgb(0 0 0 / 0.32);
+  cursor: pointer;
+  opacity: 0;
+  translate: calc(var(--x) * 0.3) calc(var(--y) * 0.3);
+  scale: 0.55;
+  transition:
+    translate 220ms var(--pk-settle),
+    scale 220ms var(--pk-settle),
+    opacity 170ms var(--pk-settle),
+    background 160ms var(--ease),
+    color 160ms var(--ease);
+}
+.pk-orbit[data-open] .pk-choice {
+  opacity: 1;
+  translate: var(--x) var(--y);
+  scale: 1;
+  transition:
+    translate 420ms var(--pk-glide) var(--d),
+    scale 420ms var(--pk-glide) var(--d),
+    opacity 220ms var(--pk-settle) var(--d),
+    background 160ms var(--ease),
+    color 160ms var(--ease);
+}
+.pk-orbit[data-open][data-ready] .pk-choice { transition-delay: 0s; }
+.pk-orbit[data-open] .pk-choice:hover,
+.pk-orbit[data-open] .pk-choice:focus-visible { background: var(--ink); color: var(--paper); scale: 1.09; }
+@starting-style {
+  .pk-orbit[data-open] .pk-choice { opacity: 0; translate: calc(var(--x) * 0.3) calc(var(--y) * 0.3); scale: 0.55; }
+}
+.pk-choice .pk-count { top: -4px; right: -5px; left: auto; }
+.pk-choice:focus-visible,
+.pk-token:focus-visible,
+.pk-files button:focus-visible { outline: 2px solid var(--persimmon); outline-offset: 2px; }
+/* The label slides to its next width while the words cross over. */
+.pk-label {
+  position: absolute;
+  bottom: 82px;
+  display: flex;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 12px/26px var(--sans);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  translate: -50% 6px;
+  transition: opacity 150ms var(--pk-settle), translate 220ms var(--pk-settle), width 300ms var(--pk-glide), left 300ms var(--pk-glide);
+}
+.pk-label > span { flex: none; padding: 0 9px; animation: pk-fade 180ms var(--ease); }
+.pk-orbit[data-open] .pk-label {
+  opacity: 1;
+  translate: -50% 0;
+  transition: opacity 200ms var(--ease) 60ms, translate 420ms var(--pk-glide) 60ms, width 300ms var(--pk-glide), left 300ms var(--pk-glide);
+}
+@starting-style {
+  .pk-orbit[data-open] .pk-label { opacity: 0; translate: -50% 6px; }
+}
+
+/* ---------- The files inside ---------- */
+.pk-files {
+  position: fixed;
+  z-index: 200;
+  box-sizing: border-box;
+  width: 300px;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  outline: none;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 18px 44px -18px rgb(0 0 0 / 0.3), 0 1px 3px rgb(0 0 0 / 0.06);
+}
+.pk-files,
+.call-seat-menu[data-mode='call'] { transform-origin: 20px 100%; animation: pk-grow 380ms var(--pk-glide), pk-fade 160ms var(--ease); }
+.pk-files-head { display: flex; align-items: baseline; gap: 6px; font: 600 13px/18px var(--sans); }
+.pk-files-head span { color: var(--ink-3); font-weight: 400; }
+.pk-hint { margin: 6px 0 0; color: var(--ink-3); font: 400 12.5px/18px var(--sans); }
+.pk-files ul { margin: 0; padding: 0; list-style: none; }
+.pk-files .pk-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 10px; }
+.pk-grid li { position: relative; aspect-ratio: 1; }
+.pk-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--paper-2);
+  cursor: zoom-in;
+}
+.pk-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pk-grid li[data-state='failed'] .pk-thumb { border-color: var(--brick); }
+.pk-cover {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper) 60%, transparent);
+  pointer-events: none;
+}
+.pk-ring {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: pk-spin 800ms linear infinite;
+}
+.pk-remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.pk-list .pk-remove:hover { background: var(--hover); color: var(--ink); }
+.pk-grid .pk-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  background: color-mix(in srgb, #000 62%, transparent);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.pk-grid li:hover .pk-remove,
+.pk-grid li:focus-within .pk-remove { opacity: 1; }
+@media (hover: none) {
+  .pk-grid .pk-remove { opacity: 1; }
+}
+.pk-retry {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--brick-tint);
+  color: var(--brick);
+  font: 500 12px/1 var(--sans);
+  cursor: pointer;
+}
+.pk-grid .pk-retry { position: absolute; bottom: 5px; left: 5px; }
+.pk-files .pk-list { padding-top: 8px; }
+.pk-list li { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.pk-glyph { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--paper-2); color: var(--ink-2); }
+.pk-file { display: grid; flex: 1; min-width: 0; font: 400 13px/17px var(--sans); }
+.pk-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-file small { color: var(--ink-3); font-size: 11.5px; line-height: 15px; }
+.pk-list li[data-state='failed'] small { color: var(--brick); }
+
+@keyframes pk-fade { from { opacity: 0; } }
+@keyframes pk-grow { from { transform: translateY(8px) scale(0.95); } }
+@keyframes pk-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .pk-files,
+  .call-seat-menu[data-mode='call'] { animation: pk-fade 100ms; }
+  .pk-token .pk-disc,
+  .pk-token .pk-halo { transform: none !important; }
+  .pk-orbit .pk-choice,
+  .pk-orbit .pk-label { transition: opacity 100ms !important; }
+  .pk-orbit .pk-choice { translate: var(--x) var(--y) !important; }
+  .pk-busy,
+  .pk-ring { animation-duration: 2.4s; }
+}

@@ -5,6 +5,12 @@ type Transfer = Pick<DataTransfer, 'types' | 'items' | 'files' | 'getData'>;
 export type AttachmentTransfer = { handled: boolean; files: File[]; directories?: DroppedDirectory[]; error?: string };
 type DirectoryItem = DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> };
 
+/** A conversation or pane being dragged into the split view, never something to attach. */
+export function isSplitDragTransfer(transfer: Pick<DataTransfer, 'types'> | null | undefined): boolean {
+  const types = Array.from(transfer?.types ?? []);
+  return types.includes('application/x-crossnode-conversation') || types.includes('application/x-crossnode-split-pane');
+}
+
 export function hasFileTransfer(transfer: Transfer): boolean {
   return Array.from(transfer.types).includes('Files') || transfer.files.length > 0
     || Array.from(transfer.items).some(item => item.kind === 'file');

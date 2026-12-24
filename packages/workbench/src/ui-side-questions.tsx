@@ -9,7 +9,7 @@ import {
 } from 'react';
 import type { SessionEvent } from '../../client/src/index.ts';
 import { client, mutate, newId, read, toApiError, type Data } from './lib-api.ts';
-import { acceptsAttachmentDrag, readAttachmentTransfer } from './lib-attachment-drop.ts';
+import { acceptsAttachmentDrag, readAttachmentTransfer, isSplitDragTransfer } from './lib-attachment-drop.ts';
 import {
   attachmentLimitsForProvider,
   type AttachmentLimits,
@@ -99,15 +99,6 @@ const ACTIVE_STATUSES = new Set(['accepted', 'preparing', 'running', 'cancelling
 
 function sideQuestionAttachmentDraftKey(conversationId: string, tabKey: string): string {
   return `side-question:${conversationId}:${tabKey}`;
-}
-
-function isSplitDragTransfer(transfer: DataTransfer | null | undefined): boolean {
-  if (!transfer) return false;
-  const types = Array.from(transfer.types ?? []);
-  return (
-    types.includes('application/x-crossnode-conversation') ||
-    types.includes('application/x-crossnode-split-pane')
-  );
 }
 
 function draftTitleFrom(quotedText?: string, question?: string): string {

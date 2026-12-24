@@ -138,9 +138,10 @@ import { ModelMenu } from '../ui-composer-controls.tsx';
 import type { CallSeatDraft } from '../ui-agent-call.tsx';
 import { CALL_PANEL_DOCK_WIDTH, CALL_PANEL_WIDTH, callBatches, hasCallResult, isActiveCall, placeCalls, tailOrphanCallBatches, type CallBatch, type CallRun } from '../lib-call-view.ts';
 import { useReadCalls } from '../lib-call-read.ts';
-import { CallEntry, CallMessage, CallSegments, callSettingsLabel, type CallSegmentSource } from '../ui-call-entry.tsx';
-import { permissionText } from '../ui-call-seat-menu.tsx';
-// The collaborator panel loads on demand; its stylesheet still has to ship in app.css.
+import { CallEntry, CallMessage, CallSegments, type CallSegmentSource } from '../ui-call-entry.tsx';
+import type { CallSeatMenuPatch } from '../ui-call-seat-menu.tsx';
+// The capsules and the collaborator panel load on demand; their stylesheets still have to ship in app.css.
+import '../styles-seat-pocket.css';
 import '../styles-call-panel.css';
 import type { CallMainSegmentApi, CallMentionSource } from '../ui-call-mention.tsx';
 import { CompactTurn, ConversationControls } from '../ui-session-controls.tsx';
@@ -3188,7 +3189,6 @@ export function ConversationDetail({
           record.conversation_id === panelMember.seat.sidecar_conversation_id,
       )
     : [];
-  const panelLast = panelCalls.at(-1);
   const callProfile = (seat: AudienceMember['seat']) =>
     availableProfiles.find((item) => item.id === seat.agent_profile_id && !item.archived_at);
   /** A new call to this collaborator with the settings of its last one. */
@@ -3206,22 +3206,6 @@ export function ConversationDetail({
       text: '',
       reusesContext: true,
     };
-  };
-  /** Back into the composer, where model, permission and files can be changed before sending. */
-  const inviteFromAudience = (member: AudienceMember) => {
-    if (!panelDocked) setOpenCall(null);
-    const existing = callSeats.find((seat) => seat.profile.id === member.seat.agent_profile_id);
-    if (existing) {
-      focusComposer(existing.key);
-      return;
-    }
-    const draft = seatDraft(member.seat);
-    if (!draft) {
-      toast(tr('该 Agent 档案不可用', 'This agent profile is unavailable'), 'bad');
-      return;
-    }
-    setCallSeats((current) => [...current, draft]);
-    focusComposer(draft.key);
   };
   /** A figure opens its panel, on an unopened result if there is one; pressing it again closes. */
   const openAudienceSeat = (member: AudienceMember) => {
@@ -3323,13 +3307,17 @@ export function ConversationDetail({
     onChanged();
     return true;
   };
-  const followUpCall = async (member: AudienceMember, text: string) => {
+  const followUpCall = async (
+    member: AudienceMember,
+    text: string,
+    extra: { attachmentIds?: string[]; settings?: CallSeatMenuPatch } = {},
+  ) => {
     if (c.archived || c.deleted || versionIntents.length || versionAction.busy || versionAction.error?.uncertain) {
       toast(tr('请先处理会话版本操作，再继续追问', 'Finish the pending version change before asking again'), 'bad');
       return false;
     }
     const draft = seatDraft(member.seat);
-    return !!draft && dispatchCallBatch([{ ...draft, text }], { fromPanel: true });
+    return !!draft && dispatchCallBatch([{ ...draft, ...extra.settings, text, attachmentIds: extra.attachmentIds }], { fromPanel: true });
   };
   const stopCall = (call: CallRun) =>
     void callAction
@@ -3966,10 +3954,7 @@ export function ConversationDetail({
             readOnly={c.archived || c.deleted}
             busy={!!callAction.busy || !!followAction.busy || action.busy === 'send'}
             unavailable={callProfile(panelMember.seat) ? undefined : tr('该 Agent 档案不可用', 'This agent profile is unavailable')}
-            settings={panelLast
-              ? [callSettingsLabel(panelLast) || callProfile(panelMember.seat)?.model,
-                permissionText(panelLast.permission_mode as CallSeatDraft['permissionMode'])].filter(Boolean).join(' · ')
-              : ''}
+            seat={seatDraft(panelMember.seat)}
             draftKey={conversationId + ':' + panelMember.seat.id}
             followError={followAction.error}
             onClearFollowError={followAction.clear}
@@ -3991,8 +3976,7 @@ export function ConversationDetail({
             onStop={stopCall}
             onToggleIncluded={setCallIncluded}
             onContinue={() => void continueInMainChat()}
-            onFollowUp={(text) => followUpCall(panelMember, text)}
-            onConfigure={() => inviteFromAudience(panelMember)}
+            onFollowUp={(text, extra) => followUpCall(panelMember, text, extra)}
             questions={panelQuestions}
             approvals={panelApprovals}
             refreshKey={managementTick}

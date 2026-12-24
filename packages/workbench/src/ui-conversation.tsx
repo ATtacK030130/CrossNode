@@ -92,7 +92,7 @@ import type { SentMentionInfo } from './lib-swarm-core.ts';
 import { Tip } from './ui-tip.tsx';
 import { toast, useEventCallback } from './lib-store.ts';
 import { attachmentLimitsForProvider, type AttachmentLimits } from './lib-chat-attachments.ts';
-import { acceptsAttachmentDrag, hasFileTransfer, readAttachmentTransfer } from './lib-attachment-drop.ts';
+import { acceptsAttachmentDrag, hasFileTransfer, readAttachmentTransfer, isSplitDragTransfer } from './lib-attachment-drop.ts';
 import { appendDirectoryRefs, resolveDroppedDirectoryPaths, splitDirectoryRefs } from './lib-directory-refs.ts';
 import { useContextMenuState, type ContextMenuSpec } from './ui-context-menu.tsx';
 import { menuIcon } from './ui-menu-items.tsx';
@@ -1973,11 +1973,6 @@ export function ChatComposer({
     if (!acknowledgedSubmission) return;
     clearAcknowledgedSubmission(acknowledgedSubmission);
   }, [acknowledgedSubmission, clearAcknowledgedSubmission]);
-  const isSplitDragTransfer = (transfer: DataTransfer | null | undefined) => {
-    if (!transfer) return false;
-    const types = Array.from(transfer.types ?? []);
-    return types.includes('application/x-crossnode-conversation') || types.includes('application/x-crossnode-split-pane');
-  };
   useEffect(() => {
     if (!attachmentProjectId || !isFocused) return;
     const preventFileNavigation = (event: DragEvent) => {
@@ -2656,27 +2651,23 @@ export function ChatComposer({
               }}
             />
           )}
+          {attachmentProjectId && (
+            <button type="button" className="chat-attach-button chat-attach-inside" title={tr("添加图片、视频或文件", "Add images, videos, or files")} aria-label={tr("添加附件", "Add attachments")} disabled={inputBlocked}
+              // Keeps the caret where it is. Files for a called agent are added on its own face.
+              onMouseDown={event => event.preventDefault()}
+              aria-haspopup={directoryRefs !== undefined ? 'menu' : undefined}
+              onClick={(event) => {
+                if (directoryRefs !== undefined) openAttachMenu(attachMenu, event.currentTarget, {
+                  folderRefsLocal, onFiles: () => picker.current?.click(), onFolder: () => { void pickFolder(); },
+                });
+                else picker.current?.click();
+              }}>
+              <Icon name="plus" size={16} strokeWidth={1.6} />
+            </button>
+          )}
+          {targets ? <span className="drop-label" aria-hidden="true">{tr("给主会话", "For the main chat")}</span> : null}
         </div>
         {targets}
-        {attachmentProjectId && (
-          <button type="button" className="chat-attach-button chat-attach-inside" title={tr("添加图片、视频或文件", "Add images, videos, or files")} aria-label={tr("添加附件", "Add attachments")} disabled={inputBlocked}
-            // Keeps focus in the line being written, so the files go to that segment.
-            onMouseDown={event => event.preventDefault()}
-            aria-haspopup={directoryRefs !== undefined ? 'menu' : undefined}
-            onClick={(event) => {
-              const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-              const owner = focused?.closest<HTMLElement>('[data-attach-owner]');
-              const own = owner && composer.current?.contains(owner) ? owner.querySelector<HTMLInputElement>('input[data-attach-picker]') : null;
-              // A Call segment's own picker takes files only; the main box also offers folders.
-              if (own && !own.disabled) own.click();
-              else if (directoryRefs !== undefined) openAttachMenu(attachMenu, event.currentTarget, {
-                folderRefsLocal, onFiles: () => picker.current?.click(), onFolder: () => { void pickFolder(); },
-              });
-              else picker.current?.click();
-            }}>
-            <Icon name="plus" size={16} strokeWidth={1.6} />
-          </button>
-        )}
         {attachMenu.element}
         <div className="chat-composer-actions">
           {canStop ?? active ? (

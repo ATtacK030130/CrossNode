@@ -3,6 +3,7 @@
    it either way, so switching collaborators never needs closing first. */
 .call-audience-layout { position: relative; }
 .call-panel {
+  position: relative;
   display: flex;
   flex: 0 0 380px;
   flex-direction: column;
@@ -90,24 +91,54 @@
 .call-panel-foot { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
 .call-panel-foot .interjection-queue-wrap { margin: 0; }
 .call-panel-share { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--ink-3); font: 400 12px var(--sans); }
-.call-panel-follow { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
-.call-panel-input {
-  flex: 1 1 0;
-  box-sizing: border-box;
+.call-panel-follow {
+  --seg-tint: var(--ink-3);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 10px;
   min-width: 0;
-  min-height: 34px;
-  max-height: 132px;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding: 3px;
+  border: 1px solid var(--line-2);
+  border-radius: 19px;
   background: var(--paper);
+  transition: border-color 120ms var(--ease);
+}
+.call-panel-follow:focus-within { border-color: color-mix(in srgb, var(--seg-tint) 45%, var(--line-2)); }
+.call-panel-follow[data-disabled] { background: var(--paper-2); }
+.call-panel-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  max-height: 145px;
+  padding: 5px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
   color: var(--ink);
-  font: 400 13px/18px var(--sans);
+  font: 400 13.5px/20px var(--sans);
   resize: none;
   field-sizing: content;
 }
-.call-panel-input:focus-visible { border-color: var(--line-2); outline: 2px solid var(--persimmon); outline-offset: 1px; }
-.call-panel-input:disabled { background: var(--paper-2); color: var(--ink-3); cursor: default; }
+.call-panel-input::placeholder { color: var(--ink-3); }
+.call-panel-input:disabled { color: var(--ink-3); cursor: default; }
+.call-panel-follow .btn.sm.call-panel-send { width: 30px; height: 30px; padding: 0; border-radius: 50%; }
+.call-panel-drop {
+  position: absolute;
+  z-index: 20;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--persimmon);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--paper) 84%, transparent);
+  color: var(--ink);
+  font: 500 14px/20px var(--sans);
+  text-align: center;
+  pointer-events: none;
+}
+.call-panel-drop > span { padding: 8px 14px; border-radius: 10px; background: var(--persimmon-tint); }
 .call-panel-settings { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; color: var(--ink-3); font: 400 11.5px var(--sans); }
 .call-panel-settings > span { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
 .call-panel-settings .call-panel-link { font-size: 11.5px; }

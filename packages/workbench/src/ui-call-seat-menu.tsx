@@ -96,7 +96,8 @@ export function CallSeatMenu({
   canReuse?: boolean;
   mode?: 'call' | 'swarm';
   onUpdate: (patch: CallSeatMenuPatch) => void;
-  onRemove: () => void;
+  /** Left out where the collaborator itself is not up for removal. */
+  onRemove?: () => void;
   onClose: () => void;
 }) {
   useChatLocale();
@@ -228,6 +229,7 @@ export function CallSeatMenu({
     <div
       ref={node}
       className="call-seat-menu"
+      data-mode={mode}
       role="menu"
       aria-label={tr('{0} 的设置', '{0} settings', { 0: seat.profile.name })}
       style={{
@@ -348,18 +350,22 @@ export function CallSeatMenu({
           </button>
         </>
       ) : null}
-      <div className="csm-sep" />
-      <button type="button" role="menuitem" className="csm-opt csm-danger" onClick={onRemove}>
-        <span className="csm-opt-text">
-          <span>{tr('移除协作者', 'Remove collaborator')}</span>
-          <small>
-            {mode === 'swarm'
-              ? tr('从本次编队指令中移除该授权', 'Removes this collaborator token from the prompt')
-              : tr('它的内容并入上一段', 'Its content joins the line above')}
-          </small>
-        </span>
-        <kbd>⌫</kbd>
-      </button>
+      {onRemove ? (
+        <>
+          <div className="csm-sep" />
+          <button type="button" role="menuitem" className="csm-opt csm-danger" onClick={onRemove}>
+            <span className="csm-opt-text">
+              <span>{tr('移除协作者', 'Remove collaborator')}</span>
+              <small>
+                {mode === 'swarm'
+                  ? tr('从本次编队指令中移除该授权', 'Removes this collaborator token from the prompt')
+                  : tr('它的内容并入上一段', 'Its content joins the line above')}
+              </small>
+            </span>
+            <kbd>⌫</kbd>
+          </button>
+        </>
+      ) : null}
     </div>,
     document.body,
   );

@@ -18,7 +18,6 @@ import {
 } from './lib-composer-keys.ts';
 import { attachmentLimitsForProvider, type AttachmentCapabilities, type AttachmentLimits } from './lib-chat-attachments.ts';
 import { useModelCatalog } from './ui-model-options.tsx';
-import { AgentFace } from './ui-pixel-mascot.tsx';
 import { useCallMention, type CallMainSegmentApi, type CallMentionSource } from './ui-call-mention.tsx';
 import { CallSeatMenu, permissionText, type CallPermissionMode } from './ui-call-seat-menu.tsx';
 import { acceptsAttachmentDrag, readAttachmentTransfer } from './lib-attachment-drop.ts';
@@ -29,10 +28,11 @@ import { minimaxWeeklyFirst, quotaUsedPercent } from './lib-quota-presentation.t
 import type { SessionEvent } from '../../client/src/index.ts';
 import type { Profile } from './lib-types.ts';
 import { Avatar } from './ui-avatar.tsx';
-import { moveAttachmentDraft, PendingAttachments, useChatAttachments } from './ui-chat-attachments.tsx';
+import { moveAttachmentDraft, useChatAttachments } from './ui-chat-attachments.tsx';
 import { ModelMenu } from './ui-composer-controls.tsx';
 import { Button, ErrorNote } from './ui-kit.tsx';
 import { Icon } from './ui-icons.tsx';
+import { SeatPocket } from './ui-seat-pocket.tsx';
 import './styles-agent-call.css';
 
 export type { CallPermissionMode };
@@ -381,16 +381,9 @@ function PermissionSelect({
   );
 }
 
-const CHEVRON = (
-  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4"
-    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M2.5 3.75 5 6.25l2.5-2.5" />
-  </svg>
-);
-
 /**
  * Called agents as capsules below the composer's main line. Each capsule opens with the
- * agent's token and grows with the text written in it; that text, images and files go to
+ * agent's face and grows with the text written in it; that text, images and files go to
  * that agent. Enter anywhere sends everything at once; empty capsules stay for later.
  */
 export function CallTargetChips({
@@ -469,6 +462,7 @@ export function CallTargetChips({
           disabled={disabled}
           keys={keys.current}
           canReuse={!!reusableProfileIds?.has(seat.profile.id)}
+          showName={seats.some((other) => other !== seat && other.profile.provider === seat.profile.provider)}
           armed={armed === seat.key}
           mention={mention}
           onUpdate={(patch) => onUpdateSeat(seat.key, patch)}
@@ -484,7 +478,7 @@ export function CallTargetChips({
   );
 }
 
-/** One segment: the agent's token, then its own text and attachments. */
+/** One segment: the agent's face, which holds its settings and files, then its own text. */
 function CallSeatSegment({
   projectId,
   conversationId,
@@ -492,6 +486,7 @@ function CallSeatSegment({
   disabled,
   keys,
   canReuse,
+  showName,
   armed,
   mention,
   onUpdate,
@@ -508,6 +503,8 @@ function CallSeatSegment({
   disabled?: boolean;
   keys: ReturnType<typeof createComposerKeys>;
   canReuse: boolean;
+  /** Another capsule has the same face. */
+  showName: boolean;
   /** The first Backspace selected the token; the next one removes it. */
   armed: boolean;
   mention?: CallMentionSource;
@@ -560,7 +557,6 @@ function CallSeatSegment({
       data-provider={seat.profile.provider}
       data-dragging={dragging ? '1' : '0'}
       data-armed={armed ? '1' : '0'}
-      data-attach-owner=""
       onDragOver={(event) => {
         if (!acceptsAttachmentDrag(event.dataTransfer)) return;
         event.preventDefault();
@@ -581,7 +577,6 @@ function CallSeatSegment({
         className="chat-attachment-input"
         type="file"
         multiple
-        data-attach-picker=""
         aria-label={tr('给 {0} 选择附件', 'Choose attachments for {0}', { 0: name })}
         disabled={disabled}
         onChange={(event) => {
@@ -589,29 +584,21 @@ function CallSeatSegment({
           event.currentTarget.value = '';
         }}
       />
-      <button
-        ref={token}
-        type="button"
-        className="call-token"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
+      <SeatPocket
+        profile={seat.profile}
+        tokenRef={token}
+        attachments={attachments}
         disabled={disabled}
-        title={tr('{0} · 点击设置模型、强度和权限', '{0} · Model, effort and permission', { 0: name })}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        <AgentFace profile={seat.profile} size={20} />
-        <span className="call-token-name">{name}</span>
-        {seat.reusesContext ? (
-          <span className="call-token-tag" title={tr('会带上它之前在本对话里的上下文', 'Continues its earlier context in this conversation')}>
-            {tr('续接', 'Resume')}
-          </span>
-        ) : null}
-        {seat.permissionMode !== 'full_access' ? (
-          <span className="call-token-tag">{permissionText(seat.permissionMode)}</span>
-        ) : null}
-        <span className="call-token-chev">{CHEVRON}</span>
-      </button>
+        showName={showName}
+        notes={[
+          ...(seat.reusesContext ? [tr('续接', 'Resume')] : []),
+          ...(seat.permissionMode !== 'full_access' ? [permissionText(seat.permissionMode)] : []),
+        ]}
+        locked={seat.permissionMode !== 'full_access'}
+        settingsOpen={menuOpen}
+        onSettings={setMenuOpen}
+        onPick={() => picker.current?.click()}
+      />
       {armed ? (
         <span className="call-seg-hint" role="status">
           {tr('再按一次移除 {0}，它的内容并入上一段', 'Press again to remove {0}; its content joins the line above', { 0: name })}
@@ -709,11 +696,7 @@ function CallSeatSegment({
           if (action === 'send') onSubmit?.();
         }}
       />
-      {attachments.items.length || attachments.error ? (
-        <div className="call-seg-files">
-          <PendingAttachments value={attachments} disabled={disabled} />
-        </div>
-      ) : null}
+      <span className="drop-label" aria-hidden="true">{tr('给 {0}', 'For {0}', { 0: name })}</span>
       {menuOpen ? (
         <CallSeatMenu
           seat={seat}
