@@ -14,6 +14,7 @@ import {
   type TaskBrowserTool,
 } from './lib-task-browser-pref.ts';
 import { Icon } from './ui-icons.tsx';
+import { PluginIcon, PluginPanel, usePluginSlots } from './lib-plugins.tsx';
 import type { TaskBrowserBase, TaskBrowserTarget } from './ui-browser-live.tsx';
 import { browserAddress, browserSearchUrl } from './lib-browser-input.ts';
 import { browserDeviceScale } from './lib-browser-stream.ts';
@@ -211,6 +212,7 @@ export function useReservedChatWidth(px: number) {
  *  In the titlebar, a non-empty change count sits before the strip as status text instead of inside it. */
 function TaskBrowserToolStrip({ tools, titlebar = false }: { tools: TaskBrowserToolsState; titlebar?: boolean }) {
   useLocale();
+  const pluginPanels = usePluginSlots().panels;
   const changes = tools.hasChanges ? (() => {
     const stats = tools.changesStats;
     const hasFiles = Boolean(stats && stats.files > 0);
@@ -302,6 +304,15 @@ function TaskBrowserToolStrip({ tools, titlebar = false }: { tools: TaskBrowserT
         <Icon name="folder" size={16} />
       </button>
     </Tip>
+    {pluginPanels.map((panel) => {
+      const name = `plugin:${panel.key}` as const;
+      return <Tip key={panel.key} label={panel.title}>
+        <button type="button" className="chat-header-tool" data-tool={name} aria-label={panel.title}
+          aria-expanded={tools.open && tools.tool === name} onClick={() => tools.toggle(name)}>
+          <PluginIcon name={panel.icon} size={16} />
+        </button>
+      </Tip>;
+    })}
   </div>;
   return changesOutside && changes ? <>{changes.node}{strip}</> : strip;
 }
@@ -2315,6 +2326,8 @@ export function TaskBrowserWorkspace({
             setList(previous=>previous?{...previous,tabs:[tab,...previous.tabs.filter(item=>item.browser_id!==tab.browser_id)]}:previous);
             setSelected(tab.browser_id);setAdding(false);selectTool('browser',false);void reload();
           }}/>:null}
+          {tool.startsWith('plugin:') ? <PluginPanel key={tool} panel={tool.slice('plugin:'.length)}
+            projectId={projectId} conversationId={target.id} workspaceId={workspaceId ?? null} /> : null}
           {tool==='changes' && activeChangesRequest ? (
             <ConversationChangesPane
               request={activeChangesRequest}

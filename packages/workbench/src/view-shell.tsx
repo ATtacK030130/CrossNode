@@ -86,11 +86,13 @@ import { ProjectActionDialog, ProjectSettingsDialog, type ProjectAction } from '
 import { HistorySearchDialog } from './ui-history-search.tsx';
 import { selectProjectRoute, useNavigationMemory, type ProjectLifecycle, type ProjectRestore } from './lib-navigation-memory.ts';
 import { CharacterProfilesProvider } from './ui-avatar.tsx';
+import { handlePluginEvent, PluginIcon, PluginPageView, syncPlugins, usePluginSlots } from './lib-plugins.tsx';
 
 const RecordsView = lazyView(async () => ({ default: (await import('./view-records.tsx')).RecordsView }));
 const AgentsView = lazyView(async () => ({ default: (await import('./view-agents.tsx')).AgentsView }));
 const NodesView = lazyView(async () => ({ default: (await import('./view-nodes.tsx')).NodesView }));
 const ExtensionsView = lazyView(async () => ({ default: (await import('./view-extensions.tsx')).ExtensionsView }));
+const PluginsView = lazyView(async () => ({ default: (await import('./view-plugins.tsx')).PluginsView }));
 const SystemView = lazyView(async () => ({ default: (await import('./view-system.tsx')).SystemView }));
 const ProjectsView = lazyView(async () => ({ default: (await import('./view-projects.tsx')).ProjectsView }));
 const SessionsView = startupView(async () => ({ default: (await import('./view-sessions-entry.tsx')).SessionsView }), {
@@ -178,6 +180,7 @@ const MANAGEMENT_NAV: Array<{ view: View; label: string; icon: IconName; group?:
   { view: 'nodes', label: t("节点", "Nodes"), icon: 'nodes', shortcut: '6' },
   { view: 'connections', label: t("连接与调度", "Connections"), icon: 'link', shortcut: '7' },
   { view: 'extensions', label: t("扩展", "Extensions"), icon: 'extensions', shortcut: '8' },
+  { view: 'plugins', label: t("插件", "Plugins"), icon: 'plugin', shortcut: 'p' },
   { view: 'usage', label: t("用量统计", "Usage"), icon: 'usage', shortcut: '9' },
   { view: 'system', label: t("设置", "Settings"), icon: 'manage', shortcut: '0' },
 ]));
@@ -358,6 +361,7 @@ export function App() {
     summarySeed.pending,
     { enabled: summariesReady || !!summarySeed.pending, skipInitialFetch: !!summarySeed.pending },
   );
+  const pluginSlots = usePluginSlots();
   const activeProjectIdRef = useRef<string | null>(null);
   const refreshSystem = useCoalesced(() => {
     projects.reload();
@@ -370,6 +374,7 @@ export function App() {
     'system',
     (after, signal, onOpen, options) => client.managementEvents(after, signal, onOpen, options),
     (event) => {
+      if (handlePluginEvent(event)) return;
       if (event.kind === 'nodes.runtime_connected') {
         const nodeId = (event.payload as {node_id?: unknown})?.node_id;
         if (typeof nodeId === 'string') preparationNodeConnected(nodeId, event.sequence);
@@ -413,7 +418,8 @@ export function App() {
       }
       refreshSystem();
     },
-    (reconnected) => { if (reconnected) refreshSystem(); },
+    // A restarted Host has restarted its plugins too.
+    (reconnected) => { if (reconnected) { refreshSystem(); void syncPlugins(); } },
     () => { invalidateModelCatalogs(); claudeAccountSnapshots.reset(); resetUsageLimitOverrides(); refreshSystem(); },
   );
 
@@ -536,6 +542,7 @@ export function App() {
     flushProjectRefreshes();
   }, [flushProjectRefreshes]);
   const onProjectEvent = useCallback((id: string, event: StreamEvent) => {
+    handlePluginEvent(event, id);
     if (event.kind === 'subagent.updated') {
       bumpSubagentSignal(event.payload);
       return;
@@ -776,6 +783,10 @@ export function App() {
     records: null,
   };
   const manageView = readManageView();
+  const pluginPages = pluginSlots.pages.map((page) => ({
+    ...page, href: href({ project: project?.id ?? null, view: 'plugin', item: page.key }),
+    current: route.view === 'plugin' && route.item === page.key,
+  }));
   const navigation = (
     <nav
       className={'nav' + (workspace ? '' : ' nav-manage-list')}
@@ -807,6 +818,15 @@ export function App() {
           </div>
         );
       })}
+      {!workspace && pluginPages.length ? <div style={{ display: 'contents' }}>
+        <div className="grp" role="presentation">{t('插件页面', 'Plugin pages')}</div>
+        {pluginPages.map((page) => (
+          <a key={page.key} href={page.href} aria-current={page.current ? 'page' : undefined} title={page.title}>
+            <PluginIcon name={page.icon} />
+            <span>{page.title}</span>
+          </a>
+        ))}
+      </div> : null}
     </nav>
   );
 
@@ -864,6 +884,13 @@ export function App() {
                     <span>{t('长期记忆', 'Memories')}</span>
                   </button>
                 ) : null}
+                {pluginPages.map((page) => (
+                  <button key={page.key} type="button" className="nav-manage" title={page.title}
+                    onClick={() => go({ view: 'plugin', item: page.key })}>
+                    <PluginIcon name={page.icon} size={16} />
+                    <span>{page.title}</span>
+                  </button>
+                ))}
                 <button
                   type="button"
                   className="nav-manage"
@@ -951,6 +978,8 @@ function Routed({
     connections: <ConnectionsView />,
     usage: <UsageView />,
     extensions: <ExtensionsView />,
+    plugins: <PluginsView />,
+    plugin: <PluginPageView page={route.item} projectId={project?.id ?? null} />,
     system: <SystemView />,
     projects: <ProjectsView />,
   };

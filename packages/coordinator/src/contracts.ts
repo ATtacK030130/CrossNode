@@ -65,6 +65,7 @@ import {
 } from '../../agent-host/src/profile.ts';
 import { connectionProcedures } from '../../connection-service/src/protocol.ts';
 import { extensionProcedures } from '../../extensions/src/contracts.ts';
+import { pluginProcedures } from './plugin-contracts.ts';
 import { teamProcedures } from '../../teams/src/contracts.ts';
 import { squadProcedures } from '../../squads/src/contracts.ts';
 import { feedbackProcedures } from '../../squads/src/feedback-contracts.ts';
@@ -148,6 +149,7 @@ export const procedures = {
     ),
   ...connectionProcedures,
   ...extensionProcedures,
+  ...pluginProcedures,
   ...teamProcedures,
   ...squadProcedures,
   ...feedbackProcedures,

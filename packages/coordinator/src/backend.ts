@@ -154,6 +154,7 @@ import { startService } from '../../connection-service/src/lifecycle.ts';
 import { ExtensionRegistry } from '../../extensions/src/registry.ts';
 import { ManagedExtensions } from './extensions.ts';
 import { SkillInstalls } from './skill-installs.ts';
+import { Plugins } from './plugins.ts';
 import type { ExtensionBinding, ExtensionDefinition } from '../../extensions/src/contracts.ts';
 import { TeamStore } from '../../teams/src/store.ts';
 import { AppearanceStore } from '../../teams/src/appearance.ts';
@@ -455,6 +456,7 @@ export class Backend {
   extensionRegistry: ExtensionRegistry;
   extensions: ManagedExtensions;
   skillInstalls: SkillInstalls;
+  plugins: Plugins;
   teamStore: TeamStore;
   teamService: TeamService;
   swarmStore: SwarmStore;
@@ -1414,6 +1416,7 @@ export class Backend {
       },signal,request.onCompletion);
     };
     this.skillInstalls = new SkillInstalls(this.db, this.extensionRegistry);
+    this.plugins = new Plugins(this, host.config.state_dir);
     this.extensions.installedSkills = (sessionId) => {
       const snapshot = this.extensions.sessionSnapshot(sessionId);
       const context = snapshot ? {...snapshot.context, provider: snapshot.context.provider} : undefined;
@@ -2285,6 +2288,8 @@ export class Backend {
       ? host.close()
       : this.pruneRevokedGrants(host).then(() => {}, () => {});
     void this.startup.catch(() => {});
+    void this.startup.then(() => { if (!this.closing) return this.plugins.start(); })
+      .catch(error => { if (!this.closing) console.error('[plugins]', error); });
     this.catalogRefresh = new ModelCatalogRefreshLoop({
       startupDelayMs: 5_000,
       profiles: () => this.agentProfiles.list().map(catalogLookupProfile),
@@ -2581,6 +2586,8 @@ export class Backend {
         /\.(list|get|revisions)$/.test(request.method)) ||
       request.method.startsWith('connections.') ||
       request.method.startsWith('connection_service.') ||
+      // Downloads are slow and a starting plugin may itself call back into the Host.
+      request.method.startsWith('plugins.') ||
       [
         'system.capabilities',
         'projections.thread_shells',
@@ -2865,6 +2872,12 @@ export class Backend {
             'teams.request_review',
             'teams.review',
             'teams.reconcile_job',
+            'plugins.install',
+            'plugins.create',
+            'plugins.set_enabled',
+            'plugins.reload',
+            'plugins.update',
+            'plugins.remove',
             'extensions.create',
             'skills.install',
             'skills.install_cancel',
@@ -4712,6 +4725,7 @@ export class Backend {
         goalClosing,
         this.extensions.close(),
         this.skillInstalls.close(),
+        this.plugins.close(),
       ]),
     );
     await this.conversations.interjections.close();

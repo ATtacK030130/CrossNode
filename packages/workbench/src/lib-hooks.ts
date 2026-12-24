@@ -379,6 +379,9 @@ export type View =
   | 'connections'
   | 'usage'
   | 'extensions'
+  | 'plugins'
+  /** A page added by a plugin; the item is `<plugin>:<page>`. */
+  | 'plugin'
   | 'projects'
   | 'system';
 const views = new Set<View>([
@@ -396,6 +399,8 @@ const views = new Set<View>([
   'connections',
   'usage',
   'extensions',
+  'plugins',
+  'plugin',
   'projects',
   'system',
 ]);
@@ -445,16 +450,16 @@ const subscribeHash = (listener: () => void) => {
   window.addEventListener('hashchange', listener);
   return () => window.removeEventListener('hashchange', listener);
 };
-export function useRoute(): [Route, (next: Partial<Route>) => void] {
-  const hash = useSyncExternalStore(subscribeHash, () => location.hash, () => '');
+export function readRoute(hash = location.hash): Route {
   const route = parse(hash);
   if (route.project === '-') route.project = null;
-  const go = useCallback(
-    (next: Partial<Route>) => {
-      const target = href({ ...parse(location.hash), item: null, ...next });
-      if (target !== location.hash) location.hash = target;
-    },
-    [],
-  );
-  return [route, go];
+  return route;
+}
+export function navigate(next: Partial<Route>) {
+  const target = href({ ...parse(location.hash), item: null, ...next });
+  if (target !== location.hash) location.hash = target;
+}
+export function useRoute(): [Route, (next: Partial<Route>) => void] {
+  const hash = useSyncExternalStore(subscribeHash, () => location.hash, () => '');
+  return [readRoute(hash), navigate];
 }

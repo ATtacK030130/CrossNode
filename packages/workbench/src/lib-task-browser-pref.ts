@@ -8,7 +8,9 @@ export type TaskBrowserTool =
   | 'changes'
   | 'side_questions'
   | 'swarm'
-  | 'subagents';
+  | 'subagents'
+  /** A plugin's panel. Never restored from the saved preference: the plugin may be gone. */
+  | `plugin:${string}`;
 
 export interface TaskBrowserPreference {
   open: boolean;

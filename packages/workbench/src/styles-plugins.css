@@ -1,0 +1,105 @@
+.plugin-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  line-height: 1;
+}
+.plugin-failure {
+  padding: 16px;
+}
+.plugin-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* A plugin that fills its element itself gets the whole panel; in the toolbar it stays inline. */
+.plugin-panel > .plugin-mount {
+  flex: 1;
+  min-height: 0;
+}
+.plugin-composer-item {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.plugins-page {
+  max-width: 960px;
+}
+.plugin-install {
+  display: flex;
+  gap: 8px;
+}
+.plugin-install .input {
+  flex: 1;
+  min-width: 0;
+}
+.plugin-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plugin-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.plugin-row > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ink-3);
+}
+.plugin-row-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.plugin-row-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-row-title,
+.plugin-row-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.plugin-row-confirm {
+  margin-top: 6px;
+}
+.plugin-row-meta {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.plugin-row-error {
+  margin: 4px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--r-m);
+  background: var(--paper-2);
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plugin-row-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+@media (max-width: 640px) {
+  .plugin-row {
+    flex-wrap: wrap;
+  }
+  .plugin-row-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

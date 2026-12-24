@@ -104,6 +104,8 @@ import type {
 import type { ExtensionRegistry } from '../../extensions/src/registry.ts';
 import type { ManagedExtensions } from '../../coordinator/src/extensions.ts';
 import type { SkillInstalls } from '../../coordinator/src/skill-installs.ts';
+import type { PluginInfo } from '../../coordinator/src/plugins.ts';
+export type { PluginInfo };
 import type { TeamService } from '../../coordinator/src/team-service.ts';
 import type { TeamStore } from '../../teams/src/store.ts';
 import type { AppearanceStore } from '../../teams/src/appearance.ts';
@@ -447,6 +449,14 @@ type KnownResults = {
   'skills.install_cancel': ReturnType<SkillInstalls['cancel']>;
   'skills.open_login': Awaited<ReturnType<SkillInstalls['openLogin']>>;
   'skills.installs': ReturnType<SkillInstalls['list']>;
+  'plugins.list': PluginInfo[];
+  'plugins.install': PluginInfo;
+  'plugins.create': PluginInfo;
+  'plugins.set_enabled': PluginInfo;
+  'plugins.reload': PluginInfo;
+  'plugins.update': PluginInfo;
+  'plugins.remove': { id: string; removed: true };
+  'plugins.call': unknown;
   'extensions.get': ReturnType<ExtensionRegistry['get']>;
   'extensions.list': ReturnType<ExtensionRegistry['list']>;
   'extensions.update': ReturnType<ExtensionRegistry['update']>;

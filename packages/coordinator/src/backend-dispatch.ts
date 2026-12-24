@@ -417,6 +417,14 @@ export async function dispatchManagementProcedure(
   if (method === 'skills.install_cancel') return backend.skillInstalls.cancel(p.install_id);
   if (method === 'skills.open_login') return backend.skillInstalls.openLogin(p.install_id);
   if (method === 'skills.installs') return backend.skillInstalls.list();
+  if (method === 'plugins.list') return backend.plugins.list();
+  if (method === 'plugins.install') return backend.plugins.install(p.source);
+  if (method === 'plugins.create') return backend.plugins.create(p);
+  if (method === 'plugins.set_enabled') return backend.plugins.setEnabled(p.id, p.enabled);
+  if (method === 'plugins.reload') return backend.plugins.reload(p.id);
+  if (method === 'plugins.update') return backend.plugins.update(p.id);
+  if (method === 'plugins.remove') return backend.plugins.remove(p.id);
+  if (method === 'plugins.call') return backend.plugins.call(p.id, p.method, p.params);
   if (method === 'extensions.create') {
     backend.validateExtension(p);
     return backend.extensionRegistry.create(p);

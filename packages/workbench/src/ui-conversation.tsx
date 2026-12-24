@@ -104,6 +104,7 @@ import {
   sortByRecentSelection,
 } from './lib-recent-conversation-choices.ts';
 import { useNativeControls } from './ui-native-controls.tsx';
+import { mergePluginCommands, PluginSlot, usePluginSlots, type PluginComposer } from './lib-plugins.tsx';
 import { selectedNativePermission, type NativeControlCapabilities } from './lib-native-controls.ts';
 import './styles-conversation-lifecycle.css';
 import {
@@ -1083,7 +1084,7 @@ export function ChatComposer({
   attachmentProjectId,
   directoryRefs,
   acknowledgedSubmission,
-  slashCommands = [],
+  slashCommands: hostSlashCommands = [],
   modeIndicator,
   mascot,
   corner,
@@ -1475,6 +1476,30 @@ export function ChatComposer({
     });
   };
   const slashId = useId();
+  const pluginSlots = usePluginSlots();
+  const setPluginText = useEventCallback((value: string) => updateText(value));
+  const insertPluginText = useEventCallback((value: string) => {
+    updateText((current) => (current && !/\s$/.test(current) ? current + ' ' : current) + value);
+    requestAnimationFrame(() => focusComposerInput());
+  });
+  const pluginSendRef = useRef<() => void>(() => {});
+  const pluginConversationId = terminalTarget?.id ?? null;
+  const pluginComposer = useMemo<PluginComposer>(() => ({
+    projectId: attachmentProjectId ?? null,
+    conversationId: pluginConversationId,
+    getText: () => textRef.current,
+    setText: setPluginText,
+    insertText: insertPluginText,
+    send: () => {
+      // Text set just now needs a render first, and a running command holds the composer.
+      const attempt = (left: number) => setTimeout(() => {
+        if (submittingRef.current && left) attempt(left - 1);
+        else pluginSendRef.current();
+      }, 50);
+      attempt(200);
+    },
+  }), [attachmentProjectId, pluginConversationId, setPluginText, insertPluginText]);
+  const slashCommands: SlashCommand[] = mergePluginCommands(hostSlashCommands, pluginSlots.commands, pluginComposer);
   const slashState = analyzeComposerSlash({
     useRichQuotes,
     segments,
@@ -2179,6 +2204,7 @@ export function ChatComposer({
     submitTriggerRef.current = () => { void submit(primaryMode); };
     return () => { submitTriggerRef.current = null; };
   });
+  useEffect(() => { pluginSendRef.current = () => { void submit(primaryMode); }; });
   // Send the remembered message exactly as it was confirmed. Any edit takes it back.
   useEffect(() => {
     if (!heldSend) return;
@@ -2748,7 +2774,11 @@ export function ChatComposer({
         </div>
       </div>
       <div className="chat-composer-toolbar" ref={toolbar}>
-        <div className="chat-composer-start">{toolbarStart}</div>
+        <div className="chat-composer-start">{toolbarStart}
+          {pluginSlots.composer.map((item) => <span key={item.key} className="plugin-composer-item">
+            <PluginSlot item={item} props={pluginComposer} compact />
+          </span>)}
+        </div>
         <div className="chat-composer-end">{toolbarEnd}</div>
       </div>
       </div>

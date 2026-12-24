@@ -334,9 +334,13 @@ const glyphs = {
       <path d="M7.25 7.25h5.5M7.25 10h3.5" />
     </>
   ),
+  plugin: (
+    <path d="M8 5.25a2 2 0 1 1 4 0h2.75A1.25 1.25 0 0 1 16 6.5v2.75a2 2 0 1 0 0 4V16a1.25 1.25 0 0 1-1.25 1.25H12a2 2 0 1 0-4 0H5.25A1.25 1.25 0 0 1 4 16V6.5a1.25 1.25 0 0 1 1.25-1.25H8Z" />
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof glyphs;
+export const isIconName = (name: string): name is IconName => Object.hasOwn(glyphs, name);
 
 export function Icon({
   name,

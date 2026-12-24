@@ -19,6 +19,7 @@ const REMEMBERED_MANAGE_VIEWS = new Set<string>([
   'nodes',
   'connections',
   'extensions',
+  'plugins',
   'usage',
   'system',
 ]);

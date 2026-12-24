@@ -39,6 +39,7 @@ import {
   readStoredTypography,
 } from './lib-typography.ts';
 import { isStrayArrowControlInsert } from './lib-composer-keys.ts';
+import { startPlugins } from './lib-plugins.tsx';
 
 // Set the saved theme before the first paint so the page and the desktop shell (which
 // observes <html data-theme>) never start in a different mode than the stored choice.
@@ -100,7 +101,11 @@ function EntryPoint() {
 }
 if (root) {
   prepareInitialChat();
-  const mount = () => createRoot(root).render(<AppErrorBoundary><EntryPoint /></AppErrorBoundary>);
+  const mount = () => {
+    createRoot(root).render(<AppErrorBoundary><EntryPoint /></AppErrorBoundary>);
+    // Browser-dock viewer windows show one task's tools, not the workbench plugins extend.
+    if (!parseBrowserDockRoute(window.location.hash)) requestIdleCallback(() => void startPlugins(), { timeout: 1500 });
+  };
   if (initialLanguageReady) void initialLanguageReady.then(mount);
   else mount();
 }
