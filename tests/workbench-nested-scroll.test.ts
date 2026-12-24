@@ -734,6 +734,37 @@ test('markdown horizontal containers across chat/redesign/swarm never use vertic
   }
 });
 
+test('a menu or dialog whose content fits keeps the wheel away from the page behind it', () => {
+  const short = metrics({ overflowY: 'auto', overscrollBehaviorY: 'contain' });
+  const page = metrics({ overflowY: 'auto', clientHeight: 600, scrollHeight: 1600, scrollTop: 100 });
+  const wheel = (chain: WheelNodeMetrics[], deltaX = 0) =>
+    resolveWheelScroll({ chain, deltaX, deltaY: 120, deltaMode: 0, pageHeight: 900 });
+  const stopped = { handled: true, trapped: true, moves: [], preventDefault: true };
+
+  assert.deepEqual(wheel([metrics(), short, metrics({ position: 'fixed' }), page]), stopped);
+  assert.deepEqual(wheel([metrics(), { ...short, position: 'fixed' }, page]), stopped);
+  assert.deepEqual(wheel([metrics(), { ...short, position: 'absolute' }, page]), stopped);
+  // Trackpad jitter must not reopen the leak, but a table that scrolls sideways keeps its swipe.
+  assert.deepEqual(wheel([short, metrics({ position: 'fixed' }), page], 4), stopped);
+  const table = metrics({ overflowX: 'auto', overflowY: 'clip', scrollWidth: 900 });
+  assert.equal(wheel([table, metrics({ position: 'fixed' }), page], 4).preventDefault, false);
+
+  // A scroller inside the overlay still moves, and what is left over stays inside.
+  const inner = metrics({ overflowY: 'auto', clientHeight: 300, scrollHeight: 700, scrollTop: 380 });
+  assert.deepEqual(wheel([table, inner, metrics({ position: 'fixed' }), page]).moves, [{ index: 1, top: 400 }]);
+});
+
+test('a short box in the page flow still lets the wheel reach the page', () => {
+  const short = metrics({ overflowY: 'auto', overscrollBehaviorY: 'contain' });
+  const page = metrics({ overflowY: 'auto', clientHeight: 600, scrollHeight: 1600, scrollTop: 100 });
+  const wheel = (chain: WheelNodeMetrics[]) =>
+    resolveWheelScroll({ chain, deltaY: 120, deltaMode: 0, pageHeight: 900 }).moves;
+  assert.deepEqual(wheel([metrics(), short, metrics({ position: 'relative' }), page]), [{ index: 3, top: 220 }]);
+  // An absolutely placed layout column is not a menu unless something inside asks for containment.
+  const table = metrics({ overflowX: 'auto', overflowY: 'clip', scrollWidth: 900 });
+  assert.deepEqual(wheel([table, metrics({ position: 'absolute' }), page]), [{ index: 2, top: 220 }]);
+});
+
 test('squad library desktop sidebar and members keep their vertical layout without overflow clipping', () => {
   const sidebarBodies = ruleBodies(source('styles-squads-library.css'), '.sq-lib-sidebar');
   const desktopSidebar = sidebarBodies.find((body) => declaration(body, 'display') === 'grid');

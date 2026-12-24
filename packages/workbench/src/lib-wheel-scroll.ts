@@ -19,6 +19,8 @@ export interface WheelNodeMetrics {
   overflowY: string;
   /** Computed `overscroll-behavior-y`; `contain`/`none` stops chaining into outer scrollers. */
   overscrollBehaviorY?: string;
+  /** Computed `position`; tells a menu or dialog apart from a box in the page flow. */
+  position?: string;
   scrollHeight: number;
   clientHeight: number;
   scrollWidth: number;
@@ -91,7 +93,7 @@ export interface WheelResolutionMove {
 }
 
 export interface WheelResolution {
-  /** Whether a real vertical scroller was found above a trap. */
+  /** Whether a trap led to a real vertical scroller, or to the edge of a menu or dialog. */
   handled: boolean;
   trapped: boolean;
   moves: WheelResolutionMove[];
@@ -103,19 +105,39 @@ export interface WheelResolution {
   preventDefault: boolean;
 }
 
+const containsWheel = (node: WheelNodeMetrics) =>
+  node.overscrollBehaviorY === 'contain' || node.overscrollBehaviorY === 'none';
+
 export function resolveWheelScroll(input: WheelResolutionInput): WheelResolution {
   const { chain, deltaMode, pageHeight } = input;
   let trapped = false;
+  let contained = false;
+  let sideways = false;
   let firstScroller = -1;
+  // Whatever scrolls outside a menu or dialog lies behind it. `fixed` always floats over the page;
+  // `absolute` can also be plain layout, so there a box inside must ask for containment. A short
+  // contained box in the page flow still lets the wheel through, or it would stop the transcript.
+  const leavesOverlay = (node: WheelNodeMetrics) =>
+    node.position === 'fixed' || (node.position === 'absolute' && contained);
   for (let index = 0; index < chain.length; index += 1) {
-    const role = classifyWheelNode(chain[index]);
-    if (role === 'trap') {
-      trapped = true;
-      continue;
-    }
+    const node = chain[index];
+    const role = classifyWheelNode(node);
     if (role === 'vertical-scroller') {
       firstScroller = index;
       break;
+    }
+    if (role === 'trap') {
+      trapped = true;
+      contained ||= containsWheel(node);
+      sideways ||= node.scrollWidth - node.clientWidth > 1;
+    }
+    if (trapped && leavesOverlay(node)) {
+      return {
+        handled: true,
+        trapped,
+        moves: [],
+        preventDefault: !sideways || (input.deltaX ?? 0) === 0,
+      };
     }
   }
   // Only intercept when a fake vertical container sits between the target and a
@@ -131,8 +153,11 @@ export function resolveWheelScroll(input: WheelResolutionInput): WheelResolution
   const moves: WheelResolutionMove[] = [];
   if (remaining !== 0) {
     for (let index = firstScroller; index < chain.length && remaining !== 0; index += 1) {
-      if (classifyWheelNode(chain[index]) !== 'vertical-scroller') continue;
       const node = chain[index];
+      if (classifyWheelNode(node) !== 'vertical-scroller') {
+        if (leavesOverlay(node)) break;
+        continue;
+      }
       const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
       const top = Math.min(maxScroll, Math.max(0, node.scrollTop + remaining));
       const applied = top - node.scrollTop;
@@ -142,7 +167,7 @@ export function resolveWheelScroll(input: WheelResolutionInput): WheelResolution
       }
       // `overscroll-behavior-y: contain/none` owns the wheel boundary: never leak
       // the remaining delta into the background page below the component.
-      if (node.overscrollBehaviorY === 'contain' || node.overscrollBehaviorY === 'none') break;
+      if (containsWheel(node) || leavesOverlay(node)) break;
     }
   }
   return {

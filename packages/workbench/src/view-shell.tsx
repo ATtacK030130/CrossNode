@@ -57,6 +57,7 @@ import {
 } from './lib-typography.ts';
 import {
   applyWheelScrollPlan,
+  classifyWheelNode,
   isForwardableWheelGesture,
   resolveWheelScroll,
   type WheelNodeMetrics,
@@ -586,25 +587,31 @@ export function App() {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
       const nodes: HTMLElement[] = [];
+      const chain: WheelNodeMetrics[] = [];
+      let trapped = false;
       let node: Element | null = target instanceof HTMLElement ? target : target.parentElement;
-      while (node && node !== document.documentElement) {
-        if (node instanceof HTMLElement) nodes.push(node);
-        node = node.parentElement;
-      }
-      if (!nodes.length) return;
-      const chain: WheelNodeMetrics[] = nodes.map((element) => {
-        const style = getComputedStyle(element);
-        return {
+      for (; node && node !== document.documentElement; node = node.parentElement) {
+        if (!(node instanceof HTMLElement)) continue;
+        const style = getComputedStyle(node);
+        const metrics: WheelNodeMetrics = {
           overflowX: style.overflowX,
           overflowY: style.overflowY,
           overscrollBehaviorY: style.overscrollBehaviorY,
-          scrollHeight: element.scrollHeight,
-          clientHeight: element.clientHeight,
-          scrollWidth: element.scrollWidth,
-          clientWidth: element.clientWidth,
-          scrollTop: element.scrollTop,
+          position: style.position,
+          scrollHeight: node.scrollHeight,
+          clientHeight: node.clientHeight,
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+          scrollTop: node.scrollTop,
         };
-      });
+        const role = classifyWheelNode(metrics);
+        // Plain content in a real scroller, the usual case, stays native: stop measuring here.
+        if (role === 'vertical-scroller' && !trapped) return;
+        if (role === 'trap') trapped = true;
+        nodes.push(node);
+        chain.push(metrics);
+      }
+      if (!trapped) return;
       const resolution = resolveWheelScroll({
         chain,
         deltaX: event.deltaX,
