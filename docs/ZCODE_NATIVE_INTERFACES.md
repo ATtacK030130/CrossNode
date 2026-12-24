@@ -36,7 +36,8 @@
 | `interaction/requestProviderRuntimeHeaders` / `interaction/requestCredentialCipher` | S → C | 运行时 API Key 与凭据加解密 | 已接入 | 源码 + mock 单测 |
 | `session/fork` | C → S | 服务端仍保留（旧 client 链已删，供 V4 `forkSessionAtMessage` 消费） | **暂禁用**（`native_fork: false`，`sessions.ts` / `session-fork.ts` 拒绝） | 未做实机重绑验收 |
 | `session/goal` | C → S | 服务端存在 | **未开放**（`native_goal: false`） | 未验证 |
-| `session/subagents` / `session/cancelBackgroundTask` | C → S | 服务端存在 | `pending_runtime_verification` | 未验证 |
+| 自带 subagent（`Agent` 工具） | — | 默认总在后台运行 | 已可用；改为前台运行，见 §5。显示与单独停止未接入 | 实机 CLI 0.18.4 + 本地假模型已验 |
+| `session/subagents` / `session/cancelBackgroundTask` | C → S | 服务端存在 | 未接入 | 未验证 |
 | `session/steer` / `session/rewind` | — | **上游 0.18.4 已连根删除** | `native_interjection: false`（`ZCODE_INTERJECTION_UNSUPPORTED`） | 上游源码确认不支持 |
 | 账号与额度（`account` / `quota`） | 本地/接口 | 凭据文件可读账号状态；`session/usage` & `usage/stats` 为本地累计用量，无套餐余量接口 | `account` 已接（`zcode_cli`）；`quota` 明确返回 `unsupported_provider` | 源码确认 |
 | Swarm / Team / UI 角色卡 | Crossnode | Swarm 已入白名单；Team 仍被 `team-service.ts` 显式拒绝；Workbench 无独立角色与收藏卡 | Swarm 遵循 7 步门控；UI 降级为品牌名+图标（不借用他家角色） | 源码确认 |
@@ -59,3 +60,13 @@
   2. 冷恢复 `session/resume` 不再无条件覆写 `currentMode`，改为读取真实快照后解析裸模型名（保留 BYOK 原供应商），仅在 `mode` 或 `model` 漂移时补发 `session/setMode` / `session/setModel`（本机 CLI `0.18.4` 隔离 SQLite 实测验证：`yolo` 会话以 `read_only` 冷恢复后 `settings.mode.current` 与 `settings.permission.mode` 均由 `yolo` 降为 `build`；工具门控与写拦截目前由单测覆盖，实机拒写待线上验收）。
   3. 图片附件格式对齐 ZCode 0.18.4 `mapProtocolPromptAttachment`（`kind: 'image'`、`filename`、`mimeType`、`sizeBytes`、`dataBase64`，目前由单测与源码核验，实机带图往返待线上验收），并兼容真实通知名 `state.updated`（点号，附带 `sessionId` 归属校验，避免 `{ status: 'running' }` 覆盖 `nativeSession.settings`）。
 - **待补充验收**：线上带真实 API Key / 登录态的 `session/send` 端到端模型对话、实机 `read_only` 拒写、带图往返，以及真实 `session/fork` + `session/subagents` 验收。
+
+---
+
+## 5. 自带 subagent（2026-12-24）
+
+- **默认行为会丢结果**：ZCode 默认把 `Agent` 工具派出的 subagent 放到后台，父会话随即 `turn.completed`，Crossnode 结束本轮；之后才到的 subagent 结果没有投递。
+- **处理**：回答 `session/requestRuntimePreferences` 时带上 `agentAlwaysBackgroundEnabled: false`，subagent 在前台运行，结果在本轮内返回。
+- **旧版本**：这份回答按严格 schema 校验，不认识该字段的版本会让打开会话失败，错误信息里带字段名。此时去掉该字段重试一次；那些版本的 subagent 行为没有验证。
+- **策略为 `off`**：`toolDenylist` 去掉 `Agent`，模型看不到该工具。
+- **证据**：真实 CLI 0.18.4 经 `zcode-runtime.ts` 启动，模型端用本机假服务（本机账号返回 `[1113]` 余额不足，没有用真实模型验证）。改动前 5.8 秒结束本轮，subagent 结果 8.9 秒才到；改动后结果先到，再结束本轮。

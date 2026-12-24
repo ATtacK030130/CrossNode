@@ -150,7 +150,7 @@ function createSwarmResilienceHarness(options?: {
     commands: { running: new Map() },
   } as unknown as Host;
 
-  const profiles = new Map([
+  const profiles = new Map<string, Record<string, unknown>>([
     [
       'prof_claude',
       {
@@ -162,17 +162,10 @@ function createSwarmResilienceHarness(options?: {
         revision: 1,
       },
     ],
-    [
-      'prof_minimax',
-      {
-        id: 'prof_minimax',
-        provider: 'minimax' as const,
-        node_id: 'local',
-        model: 'MiniMax-M2',
-        reasoning_effort: null,
-        revision: 1,
-      },
-    ],
+    ...['minimax', 'zcode', 'grok', 'pi'].map((provider): [string, Record<string, unknown>] => [
+      'prof_' + provider,
+      { id: 'prof_' + provider, provider, node_id: 'local', model: provider + '-model', reasoning_effort: null, revision: 1 },
+    ]),
   ]);
 
   const service = new SwarmService(db, store, {
@@ -181,7 +174,7 @@ function createSwarmResilienceHarness(options?: {
       get: (profileId: string) => {
         const p = profiles.get(profileId);
         if (!p) throw new Error('Profile not found: ' + profileId);
-        return p as ReturnType<SwarmService['ports']['profiles']['get']>;
+        return p as unknown as ReturnType<SwarmService['ports']['profiles']['get']>;
       },
     },
     sessions: {
@@ -564,28 +557,30 @@ test('Coordinator is told which workers may be unable to split their own work, o
     const prompt = String(h.sessionCreateInputs[0]!.prompt);
     return prompt.match(/<swarm_workers_without_subagents>[\s\S]*<\/swarm_workers_without_subagents>/)?.[0] ?? null;
   };
-  const slot = {
-    slot_id: 'slot_minimax',
-    agent_profile_id: 'prof_minimax',
-    provider: 'minimax',
+  const slotFor = (provider: string) => ({
+    slot_id: 'slot_' + provider,
+    agent_profile_id: 'prof_' + provider,
+    provider,
     node_id: 'local',
-    model: 'MiniMax-M2',
-    display_label: 'MiniMax',
-  };
+    model: provider + '-model',
+    display_label: provider,
+  });
+  const slot = slotFor('pi');
 
   assert.equal(await coordinatorPrompt('balanced', []), null, 'Claude workers can use native subagents');
+  assert.equal(await coordinatorPrompt('balanced', ['minimax', 'zcode', 'grok'].map(slotFor)), null, 'confirmed Agents need no notice');
 
   const withSlot = await coordinatorPrompt('balanced', [slot]);
   assert.ok(withSlot);
   assert.match(withSlot, /spawn one worker per part/);
   assert.match(withSlot, /A single linear task still needs only one worker/);
-  assert.match(withSlot, /<worker provider="minimax" slot_ids="slot_minimax" reason="unconfirmed_for_agent" \/>/);
+  assert.match(withSlot, /<worker provider="pi" slot_ids="slot_pi" reason="unsupported_by_agent" \/>/);
   assert.doesNotMatch(withSlot, /provider="claude"/);
 
   const policyOff = await coordinatorPrompt('off', [slot]);
   assert.ok(policyOff);
   assert.match(policyOff, /<worker provider="claude" spawned="without_slot" reason="disabled_by_policy" \/>/);
-  assert.match(policyOff, /<worker provider="minimax" slot_ids="slot_minimax" reason="disabled_by_policy" \/>/);
+  assert.match(policyOff, /<worker provider="pi" slot_ids="slot_pi" reason="disabled_by_policy" \/>/);
 });
 
 test('Item 27: SwarmService propagates host conversation subagent_policy to worker sessions and updates worker protocol prompt', async (t) => {

@@ -438,7 +438,12 @@ async function startGrokProcess(
   const launchArgs = [...(options.executableArgs ?? []), 'agent', '--no-leader', 'stdio'];
   const child = spawn(executable, launchArgs, {
     cwd: options.cwd,
-    env,
+    // Grok reads this only at launch; runtime-config-stamp replaces the process when the policy
+    // crosses off <-> enabled.
+    env:
+      resolveEffectiveSubagentPolicy(options.subagentPolicy, options.swarm) === 'off'
+        ? { ...env, GROK_SUBAGENTS: '0' }
+        : env,
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
     windowsHide: true,
@@ -821,6 +826,9 @@ async function startGrokProcess(
     // Notifications
     const method = typeof frame.method === 'string' ? frame.method : '';
     const params = record(frame.params) ? frame.params : {};
+
+    // Grok also streams its subagents' own sessions; their text and titles are not this session's.
+    if (sessionId && typeof params.sessionId === 'string' && params.sessionId !== sessionId) return;
 
     if (method === 'session/update' && record(params.update)) {
       const update = params.update;

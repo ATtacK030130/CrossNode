@@ -17,6 +17,7 @@
 - Steering & abort:
   - Active turn interjection: `{ type: 'steer', message }`.
   - Clean cancel: `{ type: 'clear_queue' }` followed by `{ type: 'abort' }`.
+- Subagents: none. The packaged README states Pi skips sub-agents and leaves them to extensions; Crossnode launches with `--no-extensions --no-builtin-tools`, so extension-provided ones are unavailable too. Swarm coordinators are told to spawn one Pi worker per independent part instead.
 - Settings persistence boundary (`src/modes/rpc/rpc-mode.ts`, `src/core/agent-session.ts`):
   - `set_model` and `set_thinking_level` do **not** write `settings.json` (`persist` not passed); thinking level may be clamped by the active model, so callers must read back `get_state`.
   - `set_steering_mode`, `set_follow_up_mode`, and `set_auto_compaction` **do** persist to `settings.json` — Crossnode never calls them in RPC sessions.

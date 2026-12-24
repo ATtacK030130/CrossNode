@@ -35,6 +35,7 @@ let currentMode = 'build';
 let currentThoughtLevel = 'high';
 let currentModel = { providerId: 'account:zai-individual-coding-plan', modelId: 'GLM-5.4' };
 let activeTurn = false;
+let openRequestId = null;
 
 const sessionEvent = (type, payload) =>
   send({
@@ -107,6 +108,13 @@ rl.on('line', (line) => {
 
     if (f.method === 'provider/updateAccountConfig') {
       send({ id: f.id, result: { applied: true } });
+      return;
+    }
+
+    if (scenario === 'legacy-preferences' && (f.method === 'session/resume' || f.method === 'session/create')) {
+      if (f.params?.sessionId) sessionId = f.params.sessionId;
+      openRequestId = f.id;
+      send({ id: 'rev-open-prefs', method: 'session/requestRuntimePreferences', params: {} });
       return;
     }
 
@@ -344,6 +352,21 @@ rl.on('line', (line) => {
   // Client -> Server responses to reverse RPCs
   record({ reverseReply: { id: f.id, result: f.result ?? null, error: f.error ?? null } });
 
+  if (f.id === 'rev-open-prefs') {
+    const known = ['nativeSearchEnhancementsEnabled'];
+    const unknown = Object.keys(f.result ?? {}).filter((key) => !known.includes(key));
+    send(unknown.length > 0
+      ? {
+          id: openRequestId,
+          error: {
+            code: -32603,
+            message: JSON.stringify([{ code: 'unrecognized_keys', keys: unknown, path: [], message: 'Unrecognized key' }]),
+          },
+        }
+      : { id: openRequestId, result: snapshotPayload() });
+    return;
+  }
+
   if (f.id === 'rev-prefs') {
     send({
       id: 'rev-lang',
@@ -534,6 +557,18 @@ for (const resume of [undefined,'original-session']) test('ZCode parks after cap
   assert.equal(runtime.sessionId,resume??'zc-sess-1');
   await assert.rejects(parked.activateSession(f.options),{code:'RUNTIME_CLOSED'});
   assert.deepEqual(await methods(),['runtime/capabilities',resume?'session/resume':'session/create','session/subscribe']);
+});
+for (const resume of [undefined,'original-session']) test('ZCode versions without the foreground-subagent preference still open: '+(resume?'resume':'new'),async t=>{
+  const f=await setupFixture(t,'legacy-preferences',{resume});
+  const runtime=await f.create();
+  assert.equal(runtime.sessionId,resume??'zc-sess-1');
+  const wire=await f.wire();
+  const open=resume?'session/resume':'session/create';
+  assert.deepEqual(wire.map(row=>row.rx?.method).filter(Boolean),['runtime/capabilities',open,open,'session/subscribe']);
+  assert.deepEqual(wire.filter(row=>row.reverseReply).map(row=>row.reverseReply.result),[
+    {nativeSearchEnhancementsEnabled:false,agentAlwaysBackgroundEnabled:false},
+    {nativeSearchEnhancementsEnabled:false},
+  ]);
 });
 test('foreign subscription notifications cannot replace the restored ZCode identity',async t=>{
   const f=await setupFixture(t,'foreign-notice',{resume:'original'});
@@ -729,7 +764,10 @@ test('ZCode reverse RPCs handle runtime preferences, reply language, provider he
   assert.ok(wire.every((row) => !row.protocolViolation));
   const replyFor = (id: string) => wire.find((row) => row.reverseReply?.id === id)?.reverseReply;
 
-  assert.deepEqual(replyFor('rev-prefs')?.result, { nativeSearchEnhancementsEnabled: false });
+  assert.deepEqual(replyFor('rev-prefs')?.result, {
+    nativeSearchEnhancementsEnabled: false,
+    agentAlwaysBackgroundEnabled: false,
+  });
   assert.deepEqual(replyFor('rev-lang')?.result, { language: null });
   assert.deepEqual(replyFor('rev-headers')?.result, {
     headersApplied: true,
@@ -894,6 +932,7 @@ test('ZCode error classification maps [1113] / HTTP 429 to ZCODE_RATE_LIMITED an
   // Runtime RPC error on session/create: -32000 -> AUTHENTICATION_REQUIRED
   const authFixture = await setupFixture(t, 'auth-error');
   await assert.rejects(() => authFixture.create(), { code: 'AUTHENTICATION_REQUIRED' });
+  assert.equal((await authFixture.wire()).filter((row) => row.rx?.method === 'session/create').length, 1);
 });
 
 test('ZCode real 0.18.4 session/send ack without inputId emits turn_accepted and promptAnchor, while rejected/empty/mismatched acks do not', async (t) => {

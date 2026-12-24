@@ -238,10 +238,10 @@ export async function runtimeConfigurationSnapshot(input: RuntimeConfigurationIn
           ? {
               ...input.runtime,
               reasoning_effort: input.provider === 'dsh' ? input.runtime.reasoning_effort : undefined,
-              // Codex hard-disables features.multi_agent at startup when policy === 'off',
-              // so crossing off <-> non-off replaces the resident app-server while balanced <-> aggressive stays in-place.
+              // Codex (features.multi_agent) and Grok (GROK_SUBAGENTS) disable subagents at startup when policy === 'off',
+              // so crossing off <-> non-off replaces the resident process while balanced <-> aggressive stays in-place.
               subagent_policy:
-                input.provider === 'codex'
+                input.provider === 'codex' || input.provider === 'grok'
                   ? (input.runtime.subagent_policy === 'off' ? 'off' : 'enabled')
                   : undefined,
               // Antigravity hot-switches web_search via its live PreToolUse policy file;

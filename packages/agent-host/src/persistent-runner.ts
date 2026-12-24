@@ -1098,6 +1098,7 @@ function startPrewarm() {
             executable: request.input.executable,
             executableArgs: request.input.executable_args,
             cwd,
+            subagentPolicy: resolveEffectiveSubagentPolicy(request.input.runtime?.subagent_policy, request.input.runtime?.swarm),
             env: environment,
             nativeConfig,
             nativeControls: request.input.native_controls,

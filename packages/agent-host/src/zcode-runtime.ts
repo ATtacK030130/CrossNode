@@ -615,6 +615,9 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
   let sessionId: string | undefined;
   let currentMode: string | undefined;
   let currentSubagentPolicy = options.subagentPolicy;
+  // ZCode otherwise launches every subagent in the background, and its result then arrives after
+  // `turn.completed` has already closed the Crossnode turn.
+  let foregroundSubagents = true;
   let observedSessionTitle: string | null = null;
   let stderrTail = '';
   const nativeSession: Record<string, unknown> = {};
@@ -897,6 +900,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
     if (method === 'session/requestRuntimePreferences') {
       sendResponse(requestId, {
         nativeSearchEnhancementsEnabled: options.webSearchEnabled === true,
+        ...(foregroundSubagents ? { agentAlwaysBackgroundEnabled: false } : {}),
       });
       return;
     }
@@ -1736,10 +1740,23 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
       const workspace = { workspacePath: options.cwd, workspaceKey: options.cwd };
       currentMode = undefined;
 
+      // ZCode validates the preferences reply strictly while opening a session, so a version that
+      // predates this field rejects the open. Ask again without it.
+      const openSession = async (method: string, params: ObjectValue) => {
+        try {
+          return await request(method, params);
+        } catch (cause) {
+          if (!foregroundSubagents || !(cause instanceof Error) || !cause.message.includes('agentAlwaysBackgroundEnabled'))
+            throw cause;
+          foregroundSubagents = false;
+          return await request(method, params);
+        }
+      };
+
       let snapshot: unknown;
       if (options.fork) {
         options.progress?.('forking_session');
-        const forked = await request('session/fork', {
+        const forked = await openSession('session/fork', {
           sessionId: options.fork.source_native_session_id,
           target: { kind: 'latestCheckpoint' },
         });
@@ -1749,7 +1766,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
         snapshot = record(forked) && record(forked.snapshot) ? forked.snapshot : forked;
       } else if (options.resume) {
         options.progress?.('restoring_session');
-        snapshot = await request('session/resume', {
+        snapshot = await openSession('session/resume', {
           sessionId: options.resume,
           workspace,
           ...(initialThoughtLevel ? { thoughtLevel: initialThoughtLevel } : {}),
@@ -1758,7 +1775,7 @@ export async function prepareZcodeRuntime(options: ZcodeRuntimeOptions) {
         });
       } else {
         const createModelSelection = resolveModelSelection(options.model, options.reasoningEffort);
-        snapshot = await request('session/create', {
+        snapshot = await openSession('session/create', {
           workspace,
           mode: initialSessionMode,
           ...(createModelSelection ? { model: createModelSelection } : {}),

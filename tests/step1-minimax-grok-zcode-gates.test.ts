@@ -12,6 +12,7 @@ import {
   providerSubagentPolicyContext,
 } from '../packages/agent-host/src/subagent-policy.ts';
 import {
+  NATIVE_SUBAGENT_WAIT_LINE,
   SWARM_UNATTENDED_DENY_MESSAGE,
   grokSwarmPolicyContext,
   type SwarmRuntimeControls,
@@ -194,7 +195,7 @@ for (const provider of GATE_PROVIDERS) {
     }
 
     // 4a. subagentPolicy === 'off' denies native subagent tools even under full_access
-    for (const subagentTool of ['Agent', 'subagent', 'subagent_fork', 'Task', 'spawn_agent', 'invoke_subagent']) {
+    for (const subagentTool of ['Agent', 'subagent', 'subagent_fork', 'Task', 'spawn_agent', 'spawn_subagent', 'invoke_subagent']) {
       const offRes = provider.evaluate({
         toolName: subagentTool,
         isBridge: false,
@@ -401,8 +402,21 @@ test('providerSubagentPolicyContext routes grok in Swarm mode to grokSwarmPolicy
   const zcodeWorker = providerSubagentPolicyContext('zcode', 'balanced', WORKER_SWARM);
   assert.match(zcodeWorker, /You may use native ZCode subagents/);
   const piWorker = providerSubagentPolicyContext('pi', 'balanced', WORKER_SWARM);
-  assert.match(piWorker, /You may use native Pi subagents/);
+  assert.match(piWorker, /Pi has no native subagents in Crossnode/);
+  assert.doesNotMatch(piWorker, /You may use native/);
   assert.doesNotMatch(piWorker, /MiniMax|ZCode|Grok/i);
+});
+
+test('Agents that can run subagents in the background are told to collect results before the turn ends', () => {
+  for (const swarm of [undefined, WORKER_SWARM, COORDINATOR_SWARM]) {
+    for (const provider of ['minimax', 'zcode', 'grok'] as const) {
+      for (const policy of ['balanced', 'aggressive'] as const) {
+        assert.ok(providerSubagentPolicyContext(provider, policy, swarm).includes(NATIVE_SUBAGENT_WAIT_LINE), provider);
+      }
+      assert.ok(!providerSubagentPolicyContext(provider, 'off', swarm).includes(NATIVE_SUBAGENT_WAIT_LINE), provider);
+    }
+    assert.ok(!providerSubagentPolicyContext('pi', 'balanced', swarm).includes(NATIVE_SUBAGENT_WAIT_LINE));
+  }
 });
 
 test('native-tool-redirects lookup, formatting, embedded map, and Claude cheat sheet contracts', () => {

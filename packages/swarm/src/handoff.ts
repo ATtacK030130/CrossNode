@@ -1129,7 +1129,7 @@ export interface SwarmLimitedSubagentWorker {
   provider: string;
   /** Slots this applies to; empty for same-provider workers spawned without a slot. */
   slot_ids: readonly string[];
-  reason: 'disabled_by_policy' | 'unconfirmed_for_agent' | 'depends_on_installed_version';
+  reason: 'disabled_by_policy' | 'unsupported_by_agent' | 'depends_on_installed_version';
 }
 
 /**

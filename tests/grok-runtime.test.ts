@@ -85,6 +85,7 @@ rl.on('line', async (line) => {
       id,
       result: {
         sessionId: activeSessionId,
+        subagentsEnv: process.env.GROK_SUBAGENTS ?? null,
         envIsolation: {
           claudeMcps: process.env.GROK_CLAUDE_MCPS_ENABLED,
           cursorMcps: process.env.GROK_CURSOR_MCPS_ENABLED,
@@ -231,6 +232,17 @@ rl.on('line', async (line) => {
         } catch {}
       };
       rl.on('line', onReply);
+      return;
+    }
+
+    if (promptText.includes('TEST_CHILD_SESSION')) {
+      for (const [sessionId, text] of [['grok-sess-child-9', 'child'], [activeSessionId, 'parent']]) {
+        for (const update of [
+          { sessionUpdate: 'session_info_update', title: text + ' title' },
+          { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: text + ' text' } },
+        ]) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+      }
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
       return;
     }
 
@@ -395,6 +407,50 @@ for (const allowCustom of [true, false]) test('Grok grouped choices and custom m
         assert.deepEqual(current(), [custom, 'medium']);
       }
       assert.equal(runtime.sessionId, 'grok-sess-live-1');
+    } finally {
+      await runtime.close();
+    }
+  });
+});
+
+test('Grok disables its own subagents only when the policy is off', async () => {
+  await withFakeGrokScript(async (scriptPath, cwd) => {
+    const { GROK_SUBAGENTS: _ignored, ...env } = process.env;
+    for (const [subagentPolicy, expected] of [['off', '0'], ['balanced', null], ['aggressive', null]] as const) {
+      const runtime = await createGrokRuntime({
+        executable: process.execPath, cwd, executableArgs: [scriptPath], env, subagentPolicy,
+        nativeConfig: { kind: 'grok', grok_home: path.join(cwd, 'grok-home') },
+      });
+      try {
+        assert.equal((runtime.nativeSession as Record<string, unknown>).subagentsEnv, expected, subagentPolicy);
+      } finally {
+        await runtime.close();
+      }
+    }
+  });
+});
+
+test('Grok subagent session text and titles stay out of the parent session', async () => {
+  await withFakeGrokScript(async (scriptPath, cwd) => {
+    const titles: string[] = [];
+    const texts: string[] = [];
+    const runtime = await createGrokRuntime({
+      executable: process.execPath, cwd, executableArgs: [scriptPath],
+      nativeConfig: { kind: 'grok', grok_home: path.join(cwd, 'grok-home') },
+      onSessionInfo: ({ title }) => titles.push(title),
+    });
+    try {
+      const result = await runtime.prompt({
+        prompt: 'TEST_CHILD_SESSION',
+        signal: new AbortController().signal,
+        emit: (ev) => {
+          const update = (ev.params as any)?.update;
+          if (update?.sessionUpdate === 'agent_message_chunk') texts.push(update.content.text);
+        },
+      });
+      assert.equal(result.status, 'completed');
+      assert.deepEqual(texts, ['parent text']);
+      assert.deepEqual(titles, ['parent title']);
     } finally {
       await runtime.close();
     }

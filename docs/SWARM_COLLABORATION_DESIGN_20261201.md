@@ -103,7 +103,7 @@ flowchart TD
 3. **只有 Coordinator 增减成员，`kill` 不级联**（2026-12-24 用户决定，取代原来的 `0 → 1 → 2`）：
    - 层级为 `@coordinator → worker → 原生 subagent`。Worker 需要加人时用 `swarm_post` 向 `@coordinator` 说明想怎么拆；自己切片内的并行子任务用自带 subagent。单批 `swarm_spawn` 上限 `SWARM_LIMIT_MAX_SPAWN_BATCH = 8`（支持单人、`n` 副本或 `tasks[]` 分片，命名 `<name>-1..k`）。
    - Worker 只有 `swarm_status`、`swarm_post`、`swarm_read_board`、`swarm_inspect_evidence`。其余 8 个工具只在 `SWARM_COORDINATOR_ONLY_TOOLS`（[tool-scope.ts](../packages/contracts/src/tool-scope.ts)）定义一次，MCP 清单与服务端共用。
-   - 部分 Agent 的 worker 不一定能用自带 subagent（MiniMax、ZCode、Grok、Pi 未确认，DSH 取决于已装版本，或用户把子任务设为 `off`）。这时 Coordinator 每轮会收到 `<swarm_workers_without_subagents>`，提醒它先数清独立部分，再按份数派 worker；没有这类 Agent 时不注入。
+   - 部分 worker 用不了自带 subagent（Pi 不支持，DSH 取决于已装版本，或用户把子任务设为 `off`）。这时 Coordinator 每轮会收到 `<swarm_workers_without_subagents>`，提醒它先数清独立部分，再按份数派 worker；没有这类 Agent 时不注入。
    - 旧 Swarm 里已有的 `depth = 2` 成员继续可用，由 Coordinator 管理。
    - `swarm_kill` **不级联销毁**下级成员，返回值明确列出 `orphaned_children`；管理鉴权统一为 `canManage(actor) = (actor === 'coordinator')`。
 4. **扁平通信**：全体成员接入同一张 1 级共享留言板，任意跨厂商、跨层级成员可直接通过结构化 `mentions[]` 点对点交接。

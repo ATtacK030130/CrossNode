@@ -59,7 +59,7 @@ const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
   [['enter_worktree', 'create_worktree'], { mcpTools: ['swarm_spawn'], guidance: 'For isolated Git worktree execution, delegate via Crossnode MCP `swarm_spawn(workspace:"worktree")` (Swarm workers: ask @coordinator with `swarm_post`).' }],
   [['exit_worktree'], { mcpTools: ['swarm_land_plan', 'swarm_land_execute'], guidance: 'Plan and merge isolated worktrees via Crossnode MCP `swarm_land_plan` and `swarm_land_execute`.' }],
   [['workflow', 'run_workflow'], { mcpTools: ['swarm_spawn', 'swarm_overview_update'], guidance: 'Orchestrate multi-track parallel work via Crossnode MCP `swarm_overview_update` + `swarm_spawn` (Swarm workers: ask @coordinator with `swarm_post`).' }],
-  [['agent', 'task', 'subagent', 'spawn_agent', 'invoke_subagent'], { mcpTools: ['swarm_spawn', 'swarm_models'], guidance: SWARM_GUIDANCE }],
+  [['agent', 'task', 'subagent', 'spawn_agent', 'spawn_subagent', 'invoke_subagent'], { mcpTools: ['swarm_spawn', 'swarm_models'], guidance: SWARM_GUIDANCE }],
 
   // Web / Browser
   [['web_fetch', 'fetch_url', 'read_url_content'], { mcpTools: ['browser_open', 'browser_snapshot'], guidance: 'Inspect web pages via Crossnode MCP `browser_open` + `browser_snapshot`.' }],

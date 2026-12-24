@@ -129,6 +129,7 @@ const NATIVE_SUBAGENT_KEYS = new Set([
   'task',
   'taskagent',
   'spawnagent',
+  'spawnsubagent',
   'invokesubagent',
   'delegate',
   'delegateagent',
@@ -363,6 +364,13 @@ export function antigravitySwarmPolicyContext(
   );
 }
 
+/**
+ * MiniMax, ZCode and Grok can run a subagent in the background. Crossnode closes the turn when the
+ * parent answers, so a background result that arrives later has no turn left to be delivered to.
+ */
+export const NATIVE_SUBAGENT_WAIT_LINE =
+  'Collect every native subagent result before you end the turn: run subagents in the foreground (`run_in_background: false` where the tool has that option) or fetch their output first. A result that arrives after the turn ends is not delivered.';
+
 function workerSubagentRoleLine(vendor: string, policy: EffectiveSubagentPolicy): string {
   return (
     (policy === 'off'
@@ -381,6 +389,7 @@ export function minimaxSwarmPolicyContext(
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
     : workerSubagentRoleLine('MiniMax', effectiveNativePolicy);
+  const waitLine = effectiveNativePolicy === 'off' ? '' : ` ${NATIVE_SUBAGENT_WAIT_LINE}`;
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -398,6 +407,7 @@ export function minimaxSwarmPolicyContext(
     }) +
     '\n' +
     roleLine +
+    waitLine +
     unattendedLine +
     worktreeLine
   );
@@ -412,6 +422,7 @@ export function zcodeSwarmPolicyContext(
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
     : workerSubagentRoleLine('ZCode', effectiveNativePolicy);
+  const waitLine = effectiveNativePolicy === 'off' ? '' : ` ${NATIVE_SUBAGENT_WAIT_LINE}`;
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -429,6 +440,7 @@ export function zcodeSwarmPolicyContext(
     }) +
     '\n' +
     roleLine +
+    waitLine +
     unattendedLine +
     worktreeLine
   );
@@ -443,6 +455,7 @@ export function grokSwarmPolicyContext(
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
     : workerSubagentRoleLine('Grok', effectiveNativePolicy);
+  const waitLine = effectiveNativePolicy === 'off' ? '' : ` ${NATIVE_SUBAGENT_WAIT_LINE}`;
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';
@@ -460,6 +473,7 @@ export function grokSwarmPolicyContext(
     }) +
     '\n' +
     roleLine +
+    waitLine +
     unattendedLine +
     worktreeLine
   );
@@ -473,7 +487,7 @@ export function piSwarmPolicyContext(
   const effectiveNativePolicy = resolveEffectiveSubagentPolicy(subagentPolicy, swarm);
   const roleLine = isCoordinator
     ? 'Coordinate Swarm members through Crossnode MCP Swarm tools (`swarm_spawn`, `swarm_post`, `swarm_status`, etc.). Combine orchestration and direct implementation; keep shared contracts, core wiring, integration, and verification serialized while fanning out >=2 independent tracks to Swarm workers.'
-    : workerSubagentRoleLine('Pi', effectiveNativePolicy);
+    : `Pi has no native subagents in Crossnode. Complete your assigned slice directly using batched parallel Crossnode MCP tools. ${WORKER_COORDINATION_LINE}`;
   const unattendedLine = swarm.unattended
     ? ' Unattended Swarm mode is active: never prompt for interactive user approval or questions; post blockers to `@coordinator` on the Swarm board.'
     : '';

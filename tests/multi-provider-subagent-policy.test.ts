@@ -64,6 +64,17 @@ test('providerSubagentPolicyContext generates tailored per-turn policy guidance 
   assert.match(providerSubagentPolicyContext('dsh', 'off'), /subagent_fork/);
 });
 
+test('runtimeConfigurationSnapshot restarts Grok only when the policy crosses off', async () => {
+  const [off, balanced, aggressive] = await Promise.all((['off', 'balanced', 'aggressive'] as const).map((subagent_policy) =>
+    runtimeConfigurationSnapshot({
+      provider: 'grok',
+      executable: process.execPath,
+      runtime: { web_search: 'disabled', environment_keys: [], subagent_policy },
+    })));
+  assert.notEqual(off!.inferenceInvariantStamp, balanced!.inferenceInvariantStamp);
+  assert.equal(balanced!.inferenceInvariantStamp, aggressive!.inferenceInvariantStamp);
+});
+
 test('runtimeConfigurationSnapshot enforces Codex off-boundary restart while keeping Claude and DSH hot-switchable', async () => {
   // Claude: all 3 tiers share inferenceInvariantStamp (zero-restart PreToolUse hook)
   const claudeOff = await runtimeConfigurationSnapshot({

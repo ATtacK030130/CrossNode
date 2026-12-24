@@ -93,3 +93,10 @@ Crossnode 接入 `grok` 采用**常驻 ACP v1 进程**路径（与 `minimax-runt
 
 - **真实 CLI**。Windows Grok 2.0.15 隔离执行 `initialize`，协议为 1，上述能力值为 `true`。未发起认证、会话或模型请求。
 - **隔离测试**。模拟 ACP 覆盖混合非法条目、启动自定义模型、切回列表内模型、再切回自定义模型，以及未通告、缺少选择器和 RPC 拒绝。真实自定义模型切换未实测。
+
+## 6. 自带 subagent（2026-12-24）
+
+- **工具**：`spawn_subagent`。随包文档写明 `run_in_background` 默认 `true`；Crossnode 在父会话回答后结束本轮，所以策略提示要求本轮内取回结果。
+- **关闭**：`subagent_policy` 为 `off` 时，以环境变量 `GROK_SUBAGENTS=0` 启动。该变量只在启动时读取，因此 `off` 与其他档位互换会更换进程（`runtime-config-stamp.ts`）。
+- **子会话通知**：Grok 会把 subagent 自己会话的正文和标题也发到同一条连接，`params.sessionId` 是子会话 ID。运行时只处理本会话的通知；子会话的权限请求仍走权限检查。
+- **真实 CLI 2.0.15**：完全访问的 worker 权限下派发一次，结果在本轮内返回；`GROK_SUBAGENTS=0` 时没有派发。显示与单独停止未接入。
