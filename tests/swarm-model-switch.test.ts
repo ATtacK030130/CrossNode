@@ -416,14 +416,6 @@ test('swarm_models supports optional target_name, cross-vendor inspection, scope
   const codexGrant = h.getGrant(codexCtx.grant_id);
   const claudeGrant = h.getGrant(claudeCtx.grant_id);
 
-  // Claude worker spawns depth-2 helper
-  await h.service.invoke(claudeGrant, 'swarm_spawn', {
-    idempotency_key: 'spawn_helper',
-    name: 'claude-helper',
-    brief: 'Assist claude-worker',
-    permission: 'read_only',
-  });
-
   // 1. Default swarm_models (omitted target_name) inspects caller itself
   const ownModels = (await h.service.invoke(coordGrant, 'swarm_models', {})) as Record<
     string,
@@ -458,25 +450,17 @@ test('swarm_models supports optional target_name, cross-vendor inspection, scope
   assert.equal(codexModels.catalog.provider, 'codex');
   assert.equal(codexModels.catalog.models.length, 2);
 
-  // 3. Worker can inspect itself and its own spawned helper, but NOT coordinator or sibling
-  const selfCheck = (await h.service.invoke(claudeGrant, 'swarm_models', {
-    target_name: 'claude-worker',
-  })) as { target_name: string };
-  assert.equal(selfCheck.target_name, 'claude-worker');
-
-  const helperCheck = (await h.service.invoke(claudeGrant, 'swarm_models', {
-    target_name: 'claude-helper',
-  })) as { target_name: string };
-  assert.equal(helperCheck.target_name, 'claude-helper');
-
-  await assert.rejects(
-    () => h.service.invoke(codexGrant, 'swarm_models', { target_name: SWARM_COORDINATOR_NAME }),
-    (err: { code?: string }) => err.code === 'SCOPE_DENIED',
-  );
-  await assert.rejects(
-    () => h.service.invoke(codexGrant, 'swarm_models', { target_name: 'claude-worker' }),
-    (err: { code?: string }) => err.code === 'SCOPE_DENIED',
-  );
+  // 3. Choosing models is a Coordinator task: a worker cannot inspect itself, the Coordinator or a sibling
+  for (const [grant, target_name] of [
+    [claudeGrant, 'claude-worker'],
+    [codexGrant, SWARM_COORDINATOR_NAME],
+    [codexGrant, 'claude-worker'],
+  ] as const) {
+    await assert.rejects(
+      () => h.service.invoke(grant, 'swarm_models', { target_name }),
+      (err: { code?: string }) => err.code === 'SCOPE_DENIED',
+    );
+  }
 
   // 4. Schedule deferred switch on working codex-worker and verify visibility in swarm_models + swarm_status
   await h.service.invoke(coordGrant, 'swarm_switch_model', {

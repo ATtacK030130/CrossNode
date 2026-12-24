@@ -50,6 +50,10 @@ export class ProviderSubagents {
   private waiting = new Map<string, { input: number; approval: number }>();
   private backgroundTasks = new Map<string, { runId?: string; ambient: boolean }>();
   private codexInputs = new Map<string, { turns: Map<string, string | undefined>; settled: boolean }>();
+  /** Claude addresses a subagent by the `name` it was launched with. */
+  private claudeNames = new Map<string, Set<string>>();
+  /** Tool-use and agent ids with a native launch receipt, so a rejected launch never claims its name. */
+  private claudeLaunched = new Set<string>();
   readonly provider: 'codex' | 'claude';
   private root: () => string | undefined;
   private emit: (event: Event) => void;
@@ -62,6 +66,12 @@ export class ProviderSubagents {
     return key ? this.children.get(this.aliases.get(key) ?? key) : undefined;
   }
   owns(id: unknown) { return id === this.root() || !!this.get(id); }
+  /** Whether a Claude `SendMessage` recipient is a subagent launched inside this session. */
+  ownsClaudeRecipient(to: string): boolean {
+    for (const call of this.claudeNames.get(to) ?? [])
+      if (this.claudeLaunched.has(call) || this.get(call)?.stopId) return true;
+    return this.claudeLaunched.has(to) || !!this.get(to);
+  }
   source(id: unknown): NativeAgentSource | undefined {
     const child = this.get(id) ?? this.promoteProvisional(id);
     return child ? { native_id: child.native_id, ...(child.parent_native_id ? { parent_native_id: child.parent_native_id } : {}), title: child.title } : undefined;
@@ -384,6 +394,8 @@ export class ProviderSubagents {
     const blocks = event.message?.content;
     if (event.type === 'assistant' && parent && (!event.parent_tool_use_id || owner) && Array.isArray(blocks)) {
       for (const block of blocks) if (block?.type === 'tool_use' && ['Agent', 'Task', 'Workflow'].includes(block.name) && string(block.id)) {
+        const name = block.name === 'Workflow' ? undefined : string(block.input?.name);
+        if (name) this.claudeNames.set(name, (this.claudeNames.get(name) ?? new Set()).add(block.id));
         if (!this.get(block.id) && !this.provisional.has(block.id)) {
           const isWorkflow = block.name === 'Workflow';
           const workflowName = isWorkflow ? string(block.input?.name) ?? string(block.input?.workflow_name) : undefined;
@@ -501,6 +513,10 @@ export class ProviderSubagents {
         ?? string(event.tool_use_result?.taskId) ?? string(block.agent_id);
       const isAsyncLaunch = event.tool_use_result?.isAsync === true || event.tool_use_result?.status === 'async_launched';
       const pending = this.provisional.get(toolUseId);
+      if (linkedId && (pending || this.get(toolUseId))) {
+        this.claudeLaunched.add(toolUseId);
+        this.claudeLaunched.add(linkedId);
+      }
       if (pending) {
         const linked = linkedId ? this.get(linkedId) : undefined;
         if (linked) {

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough, Writable} from 'node:stream';
 import {spawn, type ChildProcess} from 'node:child_process';
@@ -10,6 +11,7 @@ import {claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls} from '
 import {CLAUDE_USER_DIALOG_KINDS} from './native-user-dialog.ts';
 import {claudeContextSummary, isClaudeSyntheticModel, type ClaudeContextReading} from './dashboard-claude.ts';
 import {
+  SWARM_SUBAGENT_MESSAGE_DENY_REASON,
   claudeDisallowedToolsForOptions,
   resolveEffectiveSubagentPolicy,
 } from './swarm-controls.ts';
@@ -83,7 +85,16 @@ export async function prepareClaudeSdkRuntime(options:ClaudeRuntimeOptions,
                 permissionDecisionReason:SUBAGENT_POLICY_OFF_DENY_REASON,
               },
             }:{}],
-          }],
+          },...(options.swarm?[{
+            matcher:'^SendMessage$',
+            // The shared state machine owns the subagent ancestry this decision needs.
+            hooks:[async(input:unknown,toolUseId:string|undefined,context:{signal:AbortSignal})=>{
+              try{return await transport!.ask('crossnode-hook-'+randomUUID(),{subtype:'hook_callback',
+                callback_id:'crossnode_subagent_message',input,tool_use_id:toolUseId},context.signal);}
+              catch{return {hookSpecificOutput:{hookEventName:'PreToolUse' as const,permissionDecision:'deny' as const,
+                permissionDecisionReason:SWARM_SUBAGENT_MESSAGE_DENY_REASON}};}
+            }],
+          }]:[])],
         },
         extraArgs:{'replay-user-messages':null},
         canUseTool:async(name,input,request)=>transport!.ask(request.requestId,{subtype:'can_use_tool',

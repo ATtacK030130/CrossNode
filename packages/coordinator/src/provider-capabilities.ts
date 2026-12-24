@@ -7,8 +7,11 @@ export type ProviderPlatform = 'linux' | 'darwin' | 'win32';
 export type ProviderNativeForkScope = 'turn_cut' | 'head_only' | 'unsupported';
 
 export type ProviderSubagentRuntimeStatus = 'wired' | 'archive_only' | 'pending_runtime_verification';
+/** Whether an Agent can be relied on to launch its own subagents when the policy allows it. */
+export type ProviderSubagentAvailability = 'confirmed' | 'depends_on_installed_version' | 'unconfirmed_for_agent';
 export interface ProviderSubagentCapability {
   readonly status: ProviderSubagentRuntimeStatus;
+  readonly availability: ProviderSubagentAvailability;
   readonly runtime_surface: string;
   readonly per_task_stop: boolean;
   readonly native_attempt_tracking: boolean;
@@ -62,6 +65,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_claude',
     subagents: Object.freeze({
       status: 'wired',
+      availability: 'confirmed',
       runtime_surface: 'Claude CLI stream-json / Agent SDK',
       per_task_stop: true,
       native_attempt_tracking: true,
@@ -89,6 +93,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_codex',
     subagents: Object.freeze({
       status: 'wired',
+      availability: 'confirmed',
       runtime_surface: 'Codex App Server JSON-RPC',
       per_task_stop: true,
       native_attempt_tracking: true,
@@ -121,6 +126,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_dsh',
     subagents: Object.freeze({
       status: 'wired',
+      availability: 'depends_on_installed_version',
       runtime_surface: 'DeepSeek Harness Cordis subagent seam',
       per_task_stop: true,
       native_attempt_tracking: true,
@@ -148,6 +154,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: null,
     subagents: Object.freeze({
       status: 'wired',
+      availability: 'confirmed',
       runtime_surface: 'Antigravity CLI ACP + brain/ subagent observer + session/cancel(childId) + MCP _meta provenance',
       per_task_stop: true,
       native_attempt_tracking: true,
@@ -175,6 +182,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_minimax',
     subagents: Object.freeze({
       status: 'pending_runtime_verification',
+      availability: 'unconfirmed_for_agent',
       runtime_surface: 'MiniMax Code CLI ACP',
       per_task_stop: false,
       native_attempt_tracking: false,
@@ -202,6 +210,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_zcode',
     subagents: Object.freeze({
       status: 'pending_runtime_verification',
+      availability: 'unconfirmed_for_agent',
       runtime_surface: 'ZCode CLI app-server',
       per_task_stop: false,
       native_attempt_tracking: false,
@@ -229,6 +238,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_grok',
     subagents: Object.freeze({
       status: 'pending_runtime_verification',
+      availability: 'unconfirmed_for_agent',
       runtime_surface: 'Grok Build CLI ACP (grok agent stdio)',
       per_task_stop: false,
       native_attempt_tracking: false,
@@ -256,6 +266,7 @@ const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCap
     remote_executable_field: 'remote_pi',
     subagents: Object.freeze({
       status: 'pending_runtime_verification',
+      availability: 'unconfirmed_for_agent',
       runtime_surface: 'Pi CLI --mode rpc',
       per_task_stop: false,
       native_attempt_tracking: false,

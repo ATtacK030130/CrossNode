@@ -14,6 +14,7 @@ import {
   SwarmStore,
   type SwarmRestartLocalProcessProof,
 } from '../packages/swarm/src/index.ts';
+import { makeLegacyHelper } from './helpers/legacy-swarm-member.ts';
 
 function createBatchDHarness(options: {
   initialNowMs?: number;
@@ -689,14 +690,14 @@ test('Batch D Gate 3: P0-P3 strict priority ordering, max_active_tasks=2 Coordin
     workspace: 'inherit',
   });
   await h.service.dispatchMemberTurn(snap.swarm.id, 'worker-1');
-  const wGrant = h.getGrant(h.dispatched.find((d) => d.member.name === 'worker-1')!.grant_id);
-  await h.service.invoke(wGrant, 'swarm_spawn', {
+  await h.service.invoke(cGrant, 'swarm_spawn', {
     idempotency_key: 'sp_h_pool',
     name: 'helper-2',
     brief: 'Helper level 2',
     permission: 'read_only',
     workspace: 'inherit',
   });
+  makeLegacyHelper(h.store, snap.swarm.id, 'helper-2', 'worker-1');
 
   const scoreCoord = h.service.warmPoolEvictionScore(
     h.store.getMember(snap.swarm.id, SWARM_COORDINATOR_NAME).conversation_id,

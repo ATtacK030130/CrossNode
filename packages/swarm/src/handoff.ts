@@ -1124,3 +1124,35 @@ export function formatAuthorizedSlotsXml(
   lines.push('</swarm_authorized_slots>');
   return lines.join('\n');
 }
+
+export interface SwarmLimitedSubagentWorker {
+  provider: string;
+  /** Slots this applies to; empty for same-provider workers spawned without a slot. */
+  slot_ids: readonly string[];
+  reason: 'disabled_by_policy' | 'unconfirmed_for_agent' | 'depends_on_installed_version';
+}
+
+/**
+ * Tells the Coordinator which spawnable workers may be unable to split their own work, so it can
+ * plan the number of workers before delegating. Empty when every worker can use native subagents.
+ */
+export function formatSubagentAvailabilityXml(
+  workers: readonly SwarmLimitedSubagentWorker[],
+): string {
+  if (workers.length === 0) return '';
+  return [
+    '<swarm_workers_without_subagents>',
+    '  <guidance>Workers listed here cannot be relied on to split their own work into native subagents, and workers cannot add Swarm members. Before delegating to them, count the independent parts of the task and spawn one worker per part (swarm_spawn with tasks=[...]), rather than giving one worker several parts. A single linear task still needs only one worker. Workers not listed can split their own slice.</guidance>',
+    ...workers.map((worker) => {
+      const attrs = [
+        `provider="${escapeXmlAttr(worker.provider)}"`,
+        worker.slot_ids.length > 0
+          ? `slot_ids="${escapeXmlAttr(worker.slot_ids.join(' '))}"`
+          : 'spawned="without_slot"',
+        `reason="${worker.reason}"`,
+      ];
+      return `  <worker ${attrs.join(' ')} />`;
+    }),
+    '</swarm_workers_without_subagents>',
+  ].join('\n');
+}

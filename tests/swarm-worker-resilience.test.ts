@@ -99,6 +99,7 @@ function createConversationFixture(t: TestContext, withSwarmTables = true) {
 function createSwarmResilienceHarness(options?: {
   hostPermissionMode?: 'read_only' | 'ask' | 'auto' | 'full_access' | null;
   hostSubagentPolicy?: 'off' | 'balanced' | 'aggressive';
+  hostExtensions?: { extension_ids?: string[]; disabled_extension_ids?: string[] };
 }) {
   const now = Date.parse('2026-11-30T10:00:00.000Z');
   let hostPermissionMode = options?.hostPermissionMode;
@@ -115,6 +116,7 @@ function createSwarmResilienceHarness(options?: {
   const store = new SwarmStore(db, { now: () => new Date(now).toISOString() });
   const grants: Grant[] = [];
   const sessionCreateInputs: Array<Record<string, unknown>> = [];
+  const probeInputs: Array<Record<string, unknown>> = [];
   const sessionRecords = new Map<
     string,
     {
@@ -160,6 +162,17 @@ function createSwarmResilienceHarness(options?: {
         revision: 1,
       },
     ],
+    [
+      'prof_minimax',
+      {
+        id: 'prof_minimax',
+        provider: 'minimax' as const,
+        node_id: 'local',
+        model: 'MiniMax-M2',
+        reasoning_effort: null,
+        revision: 1,
+      },
+    ],
   ]);
 
   const service = new SwarmService(db, store, {
@@ -193,6 +206,11 @@ function createSwarmResilienceHarness(options?: {
         return found as never;
       },
       live: liveSessions as never,
+      extensions: {
+        probeForTurn: async (input: Record<string, unknown>) => {
+          probeInputs.push(input);
+        },
+      },
     } as unknown as SwarmService['ports']['sessions'],
     resolveHostConversation: () => ({
       agent_profile_id: 'prof_claude',
@@ -201,11 +219,12 @@ function createSwarmResilienceHarness(options?: {
       reasoning_effort: 'high',
       ...(hostPermissionMode !== undefined ? { permission_mode: hostPermissionMode } : {}),
     }),
-    ...(hostSubagentPolicy !== undefined
+    ...(hostSubagentPolicy !== undefined || options?.hostExtensions
       ? {
           resolveHostConversationContext: () => ({
             last_session_id: null,
             runtime_options: { subagent_policy: hostSubagentPolicy },
+            ...options?.hostExtensions,
           }),
         }
       : {}),
@@ -276,6 +295,7 @@ function createSwarmResilienceHarness(options?: {
     service,
     grants,
     sessionCreateInputs,
+    probeInputs,
     waitFor,
     finishRealSession,
     setCreateInterceptor: (fn: typeof createInterceptor) => {
@@ -467,6 +487,105 @@ test('SwarmService.dispatchMemberTurn sets timeout_ms=null, auto_renew_grant=tru
   assert.ok(roWorkerGrant);
   assert.equal(workerGrant.workspace_jailed, false);
   assert.equal(roWorkerGrant.workspace_jailed, true);
+});
+
+test('Extensions turned off in the main conversation stay off for workers, and an untouched selection is not pinned', async (t) => {
+  for (const hostExtensions of [
+    { extension_ids: ['ext-a'], disabled_extension_ids: ['ext-b'] },
+    { extension_ids: [] },
+    {},
+  ]) {
+    const h = createSwarmResilienceHarness({ hostPermissionMode: 'full_access', hostExtensions });
+    t.after(async () => {
+      await h.service.close();
+      h.db.close();
+    });
+    const { swarm: { id: swarmId } } = (await h.service.ownerInvoke('swarm.start', {
+      project_id: 'proj_res',
+      host_conversation_id: 'conv_ext',
+      prompt: 'Use the selected extensions',
+      permission_ceiling: 'workspace_full',
+      write_ceiling_confirmed: true,
+      idempotency_key: 'start_ext',
+    })) as { swarm: { id: string } };
+    await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+    await h.service.invoke(h.grants[0]!, 'swarm_spawn', {
+      idempotency_key: 'sp_ext',
+      name: 'worker-ext',
+      brief: 'Build a slice',
+      permission: 'workspace_full',
+      workspace: 'inherit',
+    });
+    await h.service.dispatchMemberTurn(swarmId, 'worker-ext');
+    assert.equal(h.sessionCreateInputs.length, 2);
+    assert.equal(h.probeInputs.length, 2);
+    for (const input of [...h.sessionCreateInputs, ...h.probeInputs]) {
+      const { extension_ids, disabled_extension_ids } = input;
+      assert.deepEqual(
+        {
+          ...('extension_ids' in input ? { extension_ids } : {}),
+          ...('disabled_extension_ids' in input ? { disabled_extension_ids } : {}),
+        },
+        hostExtensions,
+      );
+    }
+  }
+});
+
+test('Coordinator is told which workers may be unable to split their own work, only when there are any', async (t) => {
+  const coordinatorPrompt = async (
+    hostSubagentPolicy: 'off' | 'balanced',
+    authorized_slots: Array<Record<string, unknown>>,
+  ) => {
+    const h = createSwarmResilienceHarness({ hostPermissionMode: 'full_access', hostSubagentPolicy });
+    t.after(async () => {
+      await h.service.close();
+      h.db.close();
+    });
+    const { swarm: { id: swarmId } } = (await h.service.ownerInvoke('swarm.start', {
+      project_id: 'proj_res',
+      host_conversation_id: 'conv_limits',
+      prompt: 'Split the work',
+      permission_ceiling: 'workspace_full',
+      write_ceiling_confirmed: true,
+      idempotency_key: 'start_limits',
+      authorized_slots,
+    })) as { swarm: { id: string } };
+    await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
+    await h.service.invoke(h.grants[0]!, 'swarm_spawn', {
+      idempotency_key: 'sp_limits',
+      name: 'worker-limits',
+      brief: 'Build a slice',
+      permission: 'workspace_full',
+      workspace: 'inherit',
+    });
+    await h.service.dispatchMemberTurn(swarmId, 'worker-limits');
+    assert.doesNotMatch(String(h.sessionCreateInputs[1]!.prompt), /<swarm_workers_without_subagents>/);
+    const prompt = String(h.sessionCreateInputs[0]!.prompt);
+    return prompt.match(/<swarm_workers_without_subagents>[\s\S]*<\/swarm_workers_without_subagents>/)?.[0] ?? null;
+  };
+  const slot = {
+    slot_id: 'slot_minimax',
+    agent_profile_id: 'prof_minimax',
+    provider: 'minimax',
+    node_id: 'local',
+    model: 'MiniMax-M2',
+    display_label: 'MiniMax',
+  };
+
+  assert.equal(await coordinatorPrompt('balanced', []), null, 'Claude workers can use native subagents');
+
+  const withSlot = await coordinatorPrompt('balanced', [slot]);
+  assert.ok(withSlot);
+  assert.match(withSlot, /spawn one worker per part/);
+  assert.match(withSlot, /A single linear task still needs only one worker/);
+  assert.match(withSlot, /<worker provider="minimax" slot_ids="slot_minimax" reason="unconfirmed_for_agent" \/>/);
+  assert.doesNotMatch(withSlot, /provider="claude"/);
+
+  const policyOff = await coordinatorPrompt('off', [slot]);
+  assert.ok(policyOff);
+  assert.match(policyOff, /<worker provider="claude" spawned="without_slot" reason="disabled_by_policy" \/>/);
+  assert.match(policyOff, /<worker provider="minimax" slot_ids="slot_minimax" reason="disabled_by_policy" \/>/);
 });
 
 test('Item 27: SwarmService propagates host conversation subagent_policy to worker sessions and updates worker protocol prompt', async (t) => {

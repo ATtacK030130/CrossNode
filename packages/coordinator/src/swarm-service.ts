@@ -9,6 +9,7 @@ import {
   type SwarmGrantMetadata,
 } from '../../contracts/src/index.ts';
 import { nativePermissionAuthoritySchema } from '../../contracts/src/permissions.ts';
+import { SWARM_COORDINATOR_ONLY_TOOLS } from '../../contracts/src/tool-scope.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { defaultNativeControls } from '../../agent-host/src/native-controls.ts';
@@ -21,6 +22,7 @@ import type {
 import {
   clampSwarmNativeControls,
   cleanupEphemeralDshHome,
+  resolveEffectiveSubagentPolicy,
   type SwarmRuntimeControls,
 } from '../../agent-host/src/swarm-controls.ts';
 import { PRIMARY_CHECKOUT_ID } from '../../p0-host/src/checkouts.ts';
@@ -60,6 +62,7 @@ import {
   extractTurnEvidenceSignals,
   formatAuthorizedSlotsXml,
   formatQuotaBucketKey,
+  formatSubagentAvailabilityXml,
   inspectSwarmMemberEvidence,
   isQuotaOrRateLimitError,
   isSwarmWorkerWorkspaceJailed,
@@ -95,6 +98,7 @@ import {
   type SwarmWakeDeltaWorkspaceInfo,
   type SwarmWorkspaceStateSnapshot,
   type SwarmWorktreeAction,
+  type SwarmLimitedSubagentWorker,
 } from '../../swarm/src/index.ts';
 
 export interface SwarmProjectRecoverySummary {
@@ -351,19 +355,6 @@ type PendingContextTransfer =
       prefix_xml: string;
       covered_board_seq?: number;
     };
-
-const COORDINATOR_ONLY_TOOLS = new Set([
-  'swarm_overview_update',
-  'swarm_land_plan',
-  'swarm_land_execute',
-]);
-const DEPTH_0_OR_1_TOOLS = new Set([
-  'swarm_models',
-  'swarm_spawn',
-  'swarm_switch_model',
-  'swarm_cancel_turn',
-  'swarm_kill',
-]);
 
 function normalizeProvider(provider: string): SwarmProvider {
   if (
@@ -1010,7 +1001,7 @@ export class SwarmService {
     } | null;
   }> {
     const target = this.store.getMember(swarm.id, params.target_name);
-    if (callerName !== null && !this.store.canManage(callerName, target)) {
+    if (callerName !== null && !this.store.canManage(callerName)) {
       fail(
         'SCOPE_DENIED',
         `Member "${callerName}" is not authorized to kill "${target.name}".`,
@@ -1111,7 +1102,7 @@ export class SwarmService {
     reason: string;
   } {
     const target = this.store.getMember(swarm.id, params.target_name);
-    if (callerName !== null && !this.store.canManage(callerName, target)) {
+    if (callerName !== null && !this.store.canManage(callerName)) {
       fail(
         'SCOPE_DENIED',
         `Member "${callerName}" is not authorized to cancel "${target.name}".`,
@@ -1568,7 +1559,7 @@ export class SwarmService {
     reason?: string;
   }> {
     const target = this.store.getMember(swarm.id, params.target_name);
-    if (callerName !== null && !this.store.canManage(callerName, target)) {
+    if (callerName !== null && !this.store.canManage(callerName)) {
       fail(
         'SCOPE_DENIED',
         `Member "${callerName}" is not authorized to switch model for "${target.name}".`,
@@ -2463,15 +2454,86 @@ export class SwarmService {
   }
 
   private assertToolDepth(member: SwarmMemberRecord, tool: string): void {
-    if (COORDINATOR_ONLY_TOOLS.has(tool) && member.depth !== 0) {
-      fail('SCOPE_DENIED', `Tool "${tool}" is restricted to the Swarm coordinator.`);
-    }
-    if (DEPTH_0_OR_1_TOOLS.has(tool) && member.depth > 1) {
+    if (SWARM_COORDINATOR_ONLY_TOOLS.has(tool) && member.depth !== 0) {
       fail(
         'SCOPE_DENIED',
-        `Tool "${tool}" is unavailable at Swarm depth ${member.depth} (maximum spawn depth is 2).`,
+        `Tool "${tool}" was not run: only @coordinator can use it. If your slice needs more workers or a change to the roster, ask with swarm_post(kind="question", mentions=["coordinator"]) and describe the split you need; for parallel subtasks inside your slice, use your own native subagents when available.`,
       );
     }
+  }
+
+  /** The user's subagent policy for this Swarm; undefined falls back to each Agent profile. */
+  private hostSubagentPolicy(swarm: SwarmRecord): InferenceOptions['subagent_policy'] {
+    const live = this.ports.resolveHostConversationContext?.(swarm.host_conversation_id)
+      ?.runtime_options?.subagent_policy;
+    if (live !== undefined) return live;
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT runtime_options_json FROM conversations
+           WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+        )
+        .get(swarm.host_conversation_id, swarm.project_id) as
+        | { runtime_options_json?: unknown }
+        | undefined;
+      if (typeof row?.runtime_options_json !== 'string' || !row.runtime_options_json) return undefined;
+      return (JSON.parse(row.runtime_options_json) as InferenceOptions | null)?.subagent_policy;
+    } catch {
+      /* Missing conversations table or malformed JSON falls back to profile default. */
+      return undefined;
+    }
+  }
+
+  /** Extensions the user turned off in the main conversation stay off for every member. */
+  private hostExtensionSelection(swarm: SwarmRecord): {
+    extension_ids?: string[];
+    disabled_extension_ids?: string[];
+  } {
+    const host = this.ports.resolveHostConversationContext?.(swarm.host_conversation_id);
+    return {
+      ...(host?.extension_ids !== undefined ? { extension_ids: host.extension_ids } : {}),
+      ...(host?.disabled_extension_ids !== undefined
+        ? { disabled_extension_ids: host.disabled_extension_ids }
+        : {}),
+    };
+  }
+
+  /** Workers the Coordinator can spawn that may be unable to split their own work. */
+  private limitedSubagentWorkers(
+    swarm: SwarmRecord,
+    coordinator: SwarmMemberRecord,
+  ): SwarmLimitedSubagentWorker[] {
+    const hostPolicy = this.hostSubagentPolicy(swarm);
+    const limit = (
+      provider: SwarmProvider,
+      profileId: string,
+    ): SwarmLimitedSubagentWorker['reason'] | null => {
+      let policy = hostPolicy;
+      if (policy === undefined) {
+        try {
+          policy = this.ports.profiles.get(profileId).subagent_policy;
+        } catch {
+          /* A deleted profile cannot be spawned; report the Agent's own capability. */
+        }
+      }
+      if (resolveEffectiveSubagentPolicy(policy) === 'off') return 'disabled_by_policy';
+      const { availability } = providerCapabilities(provider).subagents;
+      return availability === 'confirmed' ? null : availability;
+    };
+    const workers: SwarmLimitedSubagentWorker[] = [];
+    const own = limit(coordinator.provider, coordinator.agent_profile_id);
+    if (own) workers.push({ provider: coordinator.provider, slot_ids: [], reason: own });
+    const slots = new Map<string, { provider: string; slot_ids: string[]; reason: SwarmLimitedSubagentWorker['reason'] }>();
+    for (const slot of this.store.listAuthorizedSlots(swarm.id)) {
+      if (slot.max_instances <= 0) continue;
+      const reason = limit(slot.provider, slot.agent_profile_id);
+      if (!reason) continue;
+      const key = `${slot.provider}:${reason}`;
+      const entry = slots.get(key) ?? { provider: slot.provider, slot_ids: [], reason };
+      entry.slot_ids.push(slot.slot_id);
+      slots.set(key, entry);
+    }
+    return [...workers, ...slots.values()];
   }
 
   /**
@@ -2957,7 +3019,7 @@ export class SwarmService {
         const target = args.target_name
           ? this.store.getMember(swarm.id, args.target_name)
           : member;
-        if (target.name !== member.name && !this.store.canManage(member.name, target)) {
+        if (target.name !== member.name && !this.store.canManage(member.name)) {
           fail(
             'SCOPE_DENIED',
             `Member "${member.name}" is not authorized to inspect models for "${target.name}".`,
@@ -5204,6 +5266,7 @@ export class SwarmService {
         session_id: sessionId,
         provider: member.provider,
         agent_profile_id: member.agent_profile_id,
+        ...this.hostExtensionSelection(swarm),
       });
       const grantArtifactIds = [
         ...new Set<string>([
@@ -5285,7 +5348,7 @@ export class SwarmService {
               'You are @coordinator of this Crossnode Swarm. Coordinate formal Swarm work strictly through Crossnode Swarm MCP tools (`swarm_spawn`, `swarm_post`, `swarm_read_board`, `swarm_overview_update`, `swarm_status`, `swarm_inspect_evidence`, `swarm_land_plan`, `swarm_land_execute`, `swarm_kill`, `swarm_cancel_turn`); do NOT invoke native workflow, schedule, worktree, or built-in swarm tools.',
               'Task triage & execution balance (choose lightweight direct/subagent vs formal Swarm — avoid both extremes):',
               '- User-explicit instructions always take precedence (e.g., if the user explicitly asks to use Swarm, names cross-vendor collaborators, or asks to handle directly).',
-              '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel.',
+              '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel. Native follow-up tools (Claude `SendMessage`, Antigravity `send_message`) reach only subagents you launched, never Swarm members.',
               '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks (via directed `swarm_post` reuse of matching standby workers or `swarm_spawn` for fresh workers — omit `authorized_slot_id` to spawn same-provider helper workers; concurrent turns follow `max_concurrent_workers` in `<capacity>` with automatic queueing and `soft_roster_limit` is a soft reminder; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
               '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): when `worktree_available="true"`, `workspace="worktree"` gives a worker its own Git worktree that starts from the project\'s current content, including uncommitted edits, and landing brings back only what that worker changed. Choose it for parallel edits that may touch the same files. Add `worktree_base="head"` when the branch itself will be pushed or opened as a PR, so uncommitted edits stay out of it. When `worktree_available="false"` (e.g., non-Git repo), or when workers need Git-ignored files such as installed dependencies or build output and `<workspace>` has no `worktree_setup`, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation. `worktree_setup` is the owner\'s command that prepares every new worktree; a worker starts once it has finished.',
               'Dual-channel communication:',
@@ -5302,7 +5365,7 @@ export class SwarmService {
               const spawner = member.spawned_by ?? SWARM_COORDINATOR_NAME;
               return [
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
-                `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native workflow, schedule/cron, worktree, or built-in swarm tools. You may use lightweight native subagents for parallel subtasks within your assigned slice when your subagent policy allows it; formal cross-member collaboration still goes through \`swarm_spawn\` / \`swarm_post\`.`,
+                `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native workflow, schedule/cron, worktree, or built-in swarm tools. You may use lightweight native subagents for parallel subtasks within your assigned slice when your subagent policy allows it, and continue the ones you launched with your native follow-up tool (Claude \`SendMessage\`, Antigravity \`send_message\`). Reach other members only through \`swarm_post\`. Only @coordinator can add or manage members: if your slice has more independent parts than you can handle, post the split you propose to @coordinator (kind="question").`,
                 !workspaceJailed
                   ? 'You have full workspace access (matching the host full-access file and command policy), but the task browser is unavailable to workers. For task-browser actions or shared context, use swarm_post(kind="question", mentions=["coordinator"]). Do not disclose secrets: board posts and attachments are visible to all members.'
                   : effectivePermission === 'workspace_full'
@@ -5331,6 +5394,8 @@ export class SwarmService {
           swarm.epoch,
         );
         if (slotsXml) promptParts.push(slotsXml);
+        const subagentXml = formatSubagentAvailabilityXml(this.limitedSubagentWorkers(swarm, member));
+        if (subagentXml) promptParts.push(subagentXml);
       }
       promptParts.push(envelope.xml);
       if (watchdogNudge !== null) {
@@ -5469,29 +5534,8 @@ export class SwarmService {
         const profile = this.ports.profiles.get(updatedMember.agent_profile_id);
         const hostConvCtx =
           this.ports.resolveHostConversationContext?.(swarm.host_conversation_id) ?? null;
-        let workerHostSubagentPolicy = hostConvCtx?.runtime_options?.subagent_policy;
-        if (updatedMember.role === 'worker' && workerHostSubagentPolicy === undefined) {
-          try {
-            const convRow = this.db
-              .prepare(
-                `SELECT runtime_options_json FROM conversations
-                 WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
-              )
-              .get(swarm.host_conversation_id, swarm.project_id) as
-              | { runtime_options_json?: unknown }
-              | undefined;
-            if (typeof convRow?.runtime_options_json === 'string' && convRow.runtime_options_json) {
-              const parsed = JSON.parse(convRow.runtime_options_json) as {
-                subagent_policy?: InferenceOptions['subagent_policy'];
-              };
-              if (parsed?.subagent_policy !== undefined) {
-                workerHostSubagentPolicy = parsed.subagent_policy;
-              }
-            }
-          } catch {
-            /* Missing conversations table or malformed JSON falls back to profile default. */
-          }
-        }
+        const workerHostSubagentPolicy =
+          updatedMember.role === 'worker' ? this.hostSubagentPolicy(swarm) : undefined;
         const memberBaseHostOptions: InferenceOptions | undefined =
           updatedMember.role === 'coordinator'
             ? hostConvCtx?.runtime_options
@@ -5499,7 +5543,7 @@ export class SwarmService {
               ? { subagent_policy: workerHostSubagentPolicy }
               : undefined;
         const runtimeOptions = memberRuntimeOptions(updatedMember, profile, memberBaseHostOptions);
-        const coordinatorExtCtx = updatedMember.role === 'coordinator' ? hostConvCtx : null;
+        const extensionSelection = this.hostExtensionSelection(swarm);
         const buildCreateInput = (withResume: string | undefined) => ({
           id: sessionId,
           project_id: swarm.project_id,
@@ -5516,12 +5560,7 @@ export class SwarmService {
           idle_warning_ms: 900_000,
           ...(withResume ? { resume_from: withResume } : {}),
           ...(forkFrom ? { fork_from: forkFrom } : {}),
-          ...(coordinatorExtCtx?.extension_ids !== undefined
-            ? { extension_ids: coordinatorExtCtx.extension_ids }
-            : {}),
-          ...(coordinatorExtCtx?.disabled_extension_ids !== undefined
-            ? { disabled_extension_ids: coordinatorExtCtx.disabled_extension_ids }
-            : {}),
+          ...extensionSelection,
           ...(nativeControls ? { native_controls: nativeControls } : {}),
           swarm_controls: swarmControls,
           scheduling_priority: schedulingPriority,

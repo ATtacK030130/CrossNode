@@ -209,6 +209,12 @@ PreToolUse 仍是执行前的权限边界。仅在 `unverified_newer` 的活动�
 - **历史回放**。只读比较最近 30 份 Antigravity 成功会话快照，修改前后 30 份自身校验及 28 对同档案比较均兼容。未改写快照。
 - **真实 CLI**。本机 agy 1.5.27 在临时目录使用调换键顺序的设置完成 ACP 初始化，设置原文未变，未创建会话或调用模型。真实新版 agy 的重复完成帧与参数组合**未实测**。
 
+### 2026-12-24 补充 · Swarm 成员续用自己的 subagent
+
+- **适配实现**。Swarm 会话的 Hook 不再整类拒绝 `send_message` 和 `manage_subagents`，改为用输入里的 `conversationId` 核对 `brain/<父会话>/.system_generated/subagents/<子会话>.json`。`Recipient` 为 `parent`、自己的父会话或自己的后代时放行，`ConversationIds` 必须都是后代；`list` 和 `kill_all` 不带 ID，直接放行。`define_subagent` 仍禁用。
+- **历史回放**。只读核对本机 crossnode 目录的真实调用：发给父会话 438 次、字面 `parent` 3 次、发给后代 12 次、`manage_subagents` 指向后代 12 次，都会放行；另有 3 次指向 brain 目录里不存在的 ID，会被拒绝。
+- **隔离单测**。双向用例见 `tests/swarm-host-mcp-guards.test.ts`。真实 Swarm worker **未实测**。
+
 ### 2026-12-13 补充 · 版本后缀与 ACP 配置选项
 
 - **文档依据**。按 [SemVer](https://semver.org/) 比较 1.4.0 的启动下限及 1.5.0 的插话下限。预发布版本低于同号正式版，构建元数据不影响排序。会话、账号、目录沿用同一分类，保留原始版本字符串。

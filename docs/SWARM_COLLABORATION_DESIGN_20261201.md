@@ -86,29 +86,28 @@ flowchart TD
 
     Coord -->|"自主 swarm_spawn（硬锁同 Profile / P0）"| W1["Worker-A (depth=1, P0)"]
     Coord -->|"凭 authorized_slot_id（用户 @ 胶囊授权跨厂商）"| W2["Worker-B (depth=1, P1)"]
-    W1 -->|"拉起 Helper（硬锁同 Profile / P0）"| H1["Helper-A1 (depth=2, P0, 禁再派生)"]
-    W2 -->|"拉起 Helper（硬锁同 Profile / P1）"| H2["Helper-B1 (depth=2, P1, 禁再派生)"]
+    W1 -.->|"原生 subagent（按 subagent_policy）"| S1["Worker-A 的 subagent（不是 Swarm 成员）"]
 
     Coord <--> Board["Shared Message Board（1 级扁平公共留言板，不可变递增 seq）"]
     W1 <--> Board
     W2 <--> Board
-    H1 <--> Board
-    H2 <--> Board
 ```
 
 ### 1.2 七条架构硬不变量（代码级强制）
 
-1. **唯一根节点**：`@coordinator` 固定为发起 `/swarm` 的主会话本身（`depth = 0`，`origin = 'host_conversation'`），独享全局控制工具（`swarm_overview_update`、`swarm_land_plan`、`swarm_land_execute`）、`mentions: ["all"]`、`priority: "urgent"` 与跨厂商槽位可见性。
+1. **唯一根节点**：`@coordinator` 固定为发起 `/swarm` 的主会话本身（`depth = 0`，`origin = 'host_conversation'`），独享成员管理工具（`swarm_spawn`、`swarm_models`、`swarm_switch_model`、`swarm_cancel_turn`、`swarm_kill`）与全局控制工具（`swarm_overview_update`、`swarm_land_plan`、`swarm_land_execute`）、`mentions: ["all"]`、`priority: "urgent"` 与跨厂商槽位可见性。
 2. **双模起盘与同 Profile 派生硬锁**：
-   - 未传 `authorized_slot_id` 时，[store.ts](../packages/swarm/src/store.ts#L1155-L1161) 强制锁定调用者自身的 `agent_profile_id`、`provider`、`node_id`（`origin = 'autonomous_spawn'`），仅允许切换同 Profile 下的 `model` 与 `reasoning_effort`；`swarm_models` 亦仅返回调用者自身 Profile 的可用模型。
-   - 传入 `authorized_slot_id` 时，仅允许 `depth = 0` 调用，原子校验 `spawned_count + batch_size <= max_instances`（否则抛 `AUTHORIZED_SLOT_EXHAUSTED`），且**禁止覆盖用户在该 `@` 胶囊中锁定的 `model` 与 `reasoning_effort`**（否则抛 `SCOPE_DENIED`）。
+   - 未传 `authorized_slot_id` 时，[store.ts](../packages/swarm/src/store.ts#L1155-L1161) 强制锁定 Coordinator 自身的 `agent_profile_id`、`provider`、`node_id`（`origin = 'autonomous_spawn'`），仅允许切换同 Profile 下的 `model` 与 `reasoning_effort`；`swarm_models` 默认返回 Coordinator 自身 Profile 的可用模型，传 `target_name` 时返回该成员的。
+   - 传入 `authorized_slot_id` 时，原子校验 `spawned_count + batch_size <= max_instances`（否则抛 `AUTHORIZED_SLOT_EXHAUSTED`），且**禁止覆盖用户在该 `@` 胶囊中锁定的 `model` 与 `reasoning_effort`**（否则抛 `SCOPE_DENIED`）。
    - 运行期用户可在主聊继续输入 `@外部Agent` 追加新槽位（[store.ts](../packages/swarm/src/store.ts#L786-L807) 按同 `(agent_profile_id, provider, node_id, model, reasoning_effort)` 自动合并增额，并对同 Profile 变更模型/思考强度的旧未用尽槽位做结清封口）。
-3. **三层深度硬限与非级联 `kill`**：
-   - 深度严格限制 `0 → 1 → 2`；单批 `swarm_spawn` 上限 `SWARM_LIMIT_MAX_SPAWN_BATCH = 8`（支持单人、`n` 副本或 `tasks[]` 分片，命名 `<name>-1..k`）。
-   - `depth = 2` 不暴露 `swarm_spawn`、`swarm_models`、`swarm_switch_model`、`swarm_cancel_turn`、`swarm_kill`（协议层与 MCP 清单双重拦截）。
-   - `swarm_kill` **不级联销毁**下级成员，返回值明确列出 `orphaned_children`；管理鉴权统一为 `canManage(actor, target) = (actor === 'coordinator') || (target.spawned_by === actor)`。
+3. **只有 Coordinator 增减成员，`kill` 不级联**（2026-12-24 用户决定，取代原来的 `0 → 1 → 2`）：
+   - 层级为 `@coordinator → worker → 原生 subagent`。Worker 需要加人时用 `swarm_post` 向 `@coordinator` 说明想怎么拆；自己切片内的并行子任务用自带 subagent。单批 `swarm_spawn` 上限 `SWARM_LIMIT_MAX_SPAWN_BATCH = 8`（支持单人、`n` 副本或 `tasks[]` 分片，命名 `<name>-1..k`）。
+   - Worker 只有 `swarm_status`、`swarm_post`、`swarm_read_board`、`swarm_inspect_evidence`。其余 8 个工具只在 `SWARM_COORDINATOR_ONLY_TOOLS`（[tool-scope.ts](../packages/contracts/src/tool-scope.ts)）定义一次，MCP 清单与服务端共用。
+   - 部分 Agent 的 worker 不一定能用自带 subagent（MiniMax、ZCode、Grok、Pi 未确认，DSH 取决于已装版本，或用户把子任务设为 `off`）。这时 Coordinator 每轮会收到 `<swarm_workers_without_subagents>`，提醒它先数清独立部分，再按份数派 worker；没有这类 Agent 时不注入。
+   - 旧 Swarm 里已有的 `depth = 2` 成员继续可用，由 Coordinator 管理。
+   - `swarm_kill` **不级联销毁**下级成员，返回值明确列出 `orphaned_children`；管理鉴权统一为 `canManage(actor) = (actor === 'coordinator')`。
 4. **扁平通信**：全体成员接入同一张 1 级共享留言板，任意跨厂商、跨层级成员可直接通过结构化 `mentions[]` 点对点交接。
-5. **人机交互隔离**：仅 `@coordinator` 可进入 `waiting_for_user` 并向用户发起提问或审批；所有 Worker/Helper 强制标记 `unattended: true`，任何原生提问、计划模式切换或审批请求在 Host 与厂商适配器两层均被硬拒绝，引导其回板 `@coordinator`。
+5. **人机交互隔离**：仅 `@coordinator` 可进入 `waiting_for_user` 并向用户发起提问或审批；所有 Worker 强制标记 `unattended: true`，任何原生提问、计划模式切换或审批请求在 Host 与厂商适配器两层均被硬拒绝，引导其回板 `@coordinator`。
 6. **二值权限与单调收敛**：
    - 权限档位仅 `read_only (0)` 与 `workspace_full (1)`，派生时强制满足 `child_perm <= parent_perm <= swarm.permission_ceiling`。
    - `read_only` 成员禁止申请 `workspace: 'worktree'`（抛 `INVALID_REQUEST`）。
@@ -123,10 +122,10 @@ flowchart TD
 
 | 层级 / 厂商 | 硬封堵与隔离手段 | 必禁清单与行为约束 | 精确例外与关键补丁 |
 |---|---|---|---|
-| **P0 Host & MCP 桥** | `grant.workspace_jailed`（2026-12-23 用户决定：仅 `read_only` 成员或主会话非 `full_access` 时的 Worker 为 `true`；`workspace_full` 且主会话 `full_access` 的 Worker 为 `false`，等同主会话）+ `grant.swarm.unattended` + `ScopedExtensionTools.discover()` | 拒绝 `agent_user_input` / `agent_native_approval` 及需弹窗审批的 `mutate()`；jailed 时硬拒工作区外绝对路径读写；按 `swarm_role`/`swarm_depth` 动态过滤内置 MCP 工具清单 | `TaskBrowsers` 仅接受 `conversation_turns`/`team_jobs` 目标，Swarm Worker 运行于 `sws_*` 会话且 `browser_ids: []`，自动隔离主聊任务浏览器持久化 |
-| **Claude** | `--disallowedTools`（[claude.ts](../packages/agent-host/src/claude.ts)）+ SDK `disallowedTools`（[claude-sdk-runtime.ts](../packages/agent-host/src/claude-sdk-runtime.ts)）+ `PreToolUse` `^Agent$` 钩子 + `can_use_tool` 拦截 | **全员**：`SendMessage`、`ListAgents`、`EnterWorktree`、`ExitWorktree`、`Workflow`、`CronCreate`/`CronDelete`/`CronList`、`ScheduleWakeup`、`Monitor`、`RemoteTrigger`（2026-12-23 用户决定：Worker 的 `Agent` 不再写死禁用，改由 `PreToolUse` 钩子按用户 `subagent_policy` 控制）<br>**Worker（`unattended`）**：额外禁 `AskUserQuestion`、`EnterPlanMode`、`ExitPlanMode`；拒绝 `request_user_dialog` 与 `elicitation`<br>**独立 Worktree 写 Worker（`worktree_jailed_writes`）**：额外禁 `Edit`、`Write`、`NotebookEdit`、`Bash`（进程级 `disallowedTools` 被 `Agent` 子代理继承） | 全员 Swarm 显式传 `--allowedTools mcp__crossnode__*`（保障 `read_only` 对应受限/只读模式下 MCP 工具免交互放行）；`unattended` 下 `can_use_tool` 仅自动放行 `mcp__crossnode__*` 与 `TodoWrite`，其余拒绝 |
+| **P0 Host & MCP 桥** | `grant.workspace_jailed`（2026-12-23 用户决定：仅 `read_only` 成员或主会话非 `full_access` 时的 Worker 为 `true`；`workspace_full` 且主会话 `full_access` 的 Worker 为 `false`，等同主会话）+ `grant.swarm.unattended` + `ScopedExtensionTools.discover()` | 拒绝 `agent_user_input` / `agent_native_approval` 及需弹窗审批的 `mutate()`；jailed 时硬拒工作区外绝对路径读写；按 `swarm_role`/`swarm_depth` 动态过滤内置 MCP 工具清单；全体成员沿用主会话的扩展选择（`extension_ids`/`disabled_extension_ids`），主会话关掉的 MCP/Skill 成员也用不了 | `TaskBrowsers` 仅接受 `conversation_turns`/`team_jobs` 目标，Swarm Worker 运行于 `sws_*` 会话且 `browser_ids: []`，自动隔离主聊任务浏览器持久化 |
+| **Claude** | `--disallowedTools`（[claude.ts](../packages/agent-host/src/claude.ts)）+ SDK `disallowedTools`（[claude-sdk-runtime.ts](../packages/agent-host/src/claude-sdk-runtime.ts)）+ `PreToolUse` `^Agent$` 与 `^SendMessage$` 钩子 + `can_use_tool` 拦截 | **全员**：`ListAgents`、`EnterWorktree`、`ExitWorktree`、`Workflow`、`CronCreate`/`CronDelete`/`CronList`、`ScheduleWakeup`、`Monitor`、`RemoteTrigger`（2026-12-23 用户决定：Worker 的 `Agent` 不再写死禁用，改由 `PreToolUse` 钩子按用户 `subagent_policy` 控制）；`SendMessage` 只能发给本会话自己派生的 subagent，subagent 只能回报 `main`（2026-12-24 用户决定），发给其他会话会被拒绝并指向 `swarm_post`<br>**Worker（`unattended`）**：额外禁 `AskUserQuestion`、`EnterPlanMode`、`ExitPlanMode`；拒绝 `request_user_dialog` 与 `elicitation`<br>**独立 Worktree 写 Worker（`worktree_jailed_writes`）**：额外禁 `Edit`、`Write`、`NotebookEdit`、`Bash`（进程级 `disallowedTools` 被 `Agent` 子代理继承） | 全员 Swarm 显式传 `--allowedTools mcp__crossnode__*`（保障 `read_only` 对应受限/只读模式下 MCP 工具免交互放行）；`unattended` 下 `can_use_tool` 仅自动放行 `mcp__crossnode__*` 与 `TodoWrite`，其余拒绝 |
 | **Codex** | `-c features.multi_agent=false`（仅 `subagent_policy === 'off'` 时启用，[codex.ts](../packages/agent-host/src/codex.ts)）+ 启动后 `assertCodexMultiAgentDisabled` 复核 | 2026-12-23 用户决定：Worker 遵循用户 `subagent_policy`（`off` 关闭多代理，`balanced`/`aggressive` 放行并继承线程级沙盒）；`unattended` 仍设 `features.default_mode_request_user_input=false`，并拒绝 `mcpServer/elicitation/request`、`item/tool/requestUserInput` 及命令/文件审批请求 | `read_only` 或 `worktree_jailed_writes` 下 `clampSwarmNativeControls` 将 Codex 原生沙盒钳制为 `read-only` + `approval_policy: 'never'`（子线程继承），写/执行全走 Crossnode MCP |
-| **Antigravity (`agy`)** | 遵循用户 `subagent_policy`（2026-12-23 用户决定：Worker 与 Coordinator 统一走 `resolveEffectiveSubagentPolicy`）+ 独立运行目录 fail-closed `PreToolUse` Hook（[antigravity-subagents.ts](../packages/agent-host/src/antigravity-subagents.ts)）+ 策略注入 `antigravitySwarmPolicyContext` | 拦截 `define_subagent`、`send_message`、`manage_subagents`、`run_workflow`、`schedule`、`swarm` 及 MCP-less 类型（`research`/`explore`/`DeepInvestigator`/`DeepCoder`/`BrowserSubagent`）与非 `Workspace="inherit"`；`unattended` 额外拦截 `ask_question` 并关闭 `askHandler` | **精确放行 `invoke_subagent(TypeName === 'image-generator')`**；`balanced`/`aggressive` 下允许 `TypeName="self"` + `Workspace="inherit"`（继承 Crossnode MCP 与成员 grant）；Swarm 下策略文件损坏/丢失严格 fail-closed 为 `off` |
+| **Antigravity (`agy`)** | 遵循用户 `subagent_policy`（2026-12-23 用户决定：Worker 与 Coordinator 统一走 `resolveEffectiveSubagentPolicy`）+ 独立运行目录 fail-closed `PreToolUse` Hook（[antigravity-subagents.ts](../packages/agent-host/src/antigravity-subagents.ts)）+ 策略注入 `antigravitySwarmPolicyContext` | `send_message`、`manage_subagents` 只能用于自己派生的 subagent，subagent 可回报父会话（2026-12-24 用户决定；按 `brain/<父会话>/.system_generated/subagents/<子会话>.json` 核对）；拦截 `define_subagent`、`run_workflow`、`schedule`、`swarm` 及 MCP-less 类型（`research`/`explore`/`DeepInvestigator`/`DeepCoder`/`BrowserSubagent`）与非 `Workspace="inherit"`；`unattended` 额外拦截 `ask_question` 并关闭 `askHandler` | **精确放行 `invoke_subagent(TypeName === 'image-generator')`**；`balanced`/`aggressive` 下允许 `TypeName="self"` + `Workspace="inherit"`（继承 Crossnode MCP 与成员 grant）；Swarm 下策略文件损坏/丢失严格 fail-closed 为 `off` |
 | **DSH** | [dsh.ts](../packages/agent-host/src/dsh.ts) + [dsh-session-controls.ts](../packages/agent-host/src/dsh-session-controls.ts) 策略控制与缺能力降级 + 独立 `ephemeral_dsh_home` | 2026-12-23 用户决定：Worker 同样加载 `subagents` 插件并按 `subagent_policy` 开关（缺生命周期能力时降级关闭并硬拦截子代理工具）；`unattended` 移除 `nativeState`/`userQuestions` 并对父子会话双层拒绝提问与审批 RPC；`read_only`/`worktree_jailed_writes` 钳制原生沙盒为 `read-only` + `never` 且 `agent/pre-step` 对所有子会话只收窄不放宽 | `prepareEphemeralDshHome` 分配 `<state_dir>/swarm-dsh-homes/<swarmId>/<memberId[_eN]>`（`0o700` + `.crossnode-home` 标记，零凭据复制，严禁 `.credentials.yaml`/`.env`/`cordis.patch.yml`），突破独占目录锁；每轮结束后 `crossnode/waitChildren` 等待子代理收尾 |
 
 ---
@@ -306,11 +305,11 @@ Host 启动后调用 `evaluateRestartMemberRecovery`（[watchdog.ts](../packages
 | `swarm_post` | **是** | depth 0 / 1 / 2 | `{ idempotency_key, kind, body(<=16k), mentions?(<=32), priority?, reply_to_seq?, evidence_op_ids?(<=50), artifact_ids?(<=20), interrupt_if_unsteerable? }` |
 | `swarm_read_board` | 否 | depth 0 / 1 / 2 | `{ from_seq?, to_seq?, limit?(1–200, 默认50), sender?, mentions_me? }`，读取并推进 `delivered_seq` |
 | `swarm_inspect_evidence` | 否 | depth 0 / 1 / 2 | `{ member_name, op_id?, include_output?, stdout_offset?, stderr_offset?, limit?(1–65536, 默认16384) }` |
-| `swarm_models` | 否 | depth 0 / 1 | 仅列出调用者自身 `agent_profile_id` 的同厂商模型与思考强度 |
-| `swarm_spawn` | **是** | depth 0 / 1（**depth 2 不暴露**） | `{ idempotency_key, name, brief(<=16k), permission, workspace, target_checkout_id?, authorized_slot_id?, model?, reasoning_effort?, context_mode?, fork_from?, n?(<=8), tasks?(<=8), artifact_ids?(<=32) }` |
-| `swarm_switch_model` | **是** | depth 0 / 1 | `{ idempotency_key, target_name, model, reasoning_effort?, reason }`（`canManage` + 同厂商 + 非 `working/unknown`） |
-| `swarm_cancel_turn` | **是** | depth 0 / 1 | `{ idempotency_key, target_name, reason }`（`canManage`；先撤单轮 `grant_id` 再原生中断） |
-| `swarm_kill` | **是** | depth 0 / 1 | `{ idempotency_key, target_name, worktree_action?: 'require_landed' \| 'keep_branch' \| 'force_discard' }` |
+| `swarm_models` | 否 | **仅 depth 0** | `{ target_name? }`，列出自身或该成员 `agent_profile_id` 的同厂商模型与思考强度 |
+| `swarm_spawn` | **是** | **仅 depth 0** | `{ idempotency_key, name, brief(<=16k), permission, workspace, target_checkout_id?, authorized_slot_id?, model?, reasoning_effort?, context_mode?, fork_from?, n?(<=8), tasks?(<=8), artifact_ids?(<=32) }` |
+| `swarm_switch_model` | **是** | **仅 depth 0** | `{ idempotency_key, target_name, model, reasoning_effort?, reason }`（`canManage` + 同厂商 + 非 `working/unknown`） |
+| `swarm_cancel_turn` | **是** | **仅 depth 0** | `{ idempotency_key, target_name, reason }`（`canManage`；先撤单轮 `grant_id` 再原生中断） |
+| `swarm_kill` | **是** | **仅 depth 0** | `{ idempotency_key, target_name, worktree_action?: 'require_landed' \| 'keep_branch' \| 'force_discard' }` |
 | `swarm_overview_update` | **是** | **仅 depth 0** | `{ idempotency_key, title?, goal?, workstreams?(<=64), decisions?(<=64) }` |
 | `swarm_land_plan` | 否 | **仅 depth 0** | `{ member_names[](1–32) }`；稳态校验、验证新鲜度检查与内存冲突矩阵 |
 | `swarm_land_execute` | **是** | **仅 depth 0** | `{ idempotency_key, member_names[](1–32), stage_only?, allow_stale_verification? }` |
@@ -366,7 +365,7 @@ CREATE TABLE IF NOT EXISTS swarm_members (
   name TEXT NOT NULL,
   member_id TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL,                      -- coordinator|worker
-  depth INTEGER NOT NULL,                  -- 0|1|2
+  depth INTEGER NOT NULL,                  -- 0|1（2 仅见于旧 Swarm）
   spawned_by TEXT,
   origin TEXT NOT NULL,                    -- host_conversation|user_specified|autonomous_spawn
   agent_profile_id TEXT NOT NULL,

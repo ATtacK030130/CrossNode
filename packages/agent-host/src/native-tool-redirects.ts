@@ -26,7 +26,7 @@ const WRITE_GUIDANCE =
 const SHELL_GUIDANCE =
   'Run commands on the execution node with `commands_exec` (`wait_ms` up to 30000 for short runs; for longer jobs poll `commands_status(wait_ms:30000)` and read new text with `commands_output`).';
 const SWARM_GUIDANCE =
-  'Coordinate parallel or cross-model work on the shared Swarm board via `swarm_models` and `swarm_spawn` (or `swarm_post` when working inside an active Swarm).';
+  'Coordinate parallel or cross-model work on the shared Swarm board via `swarm_models` and `swarm_spawn`. Inside an active Swarm only @coordinator can call those two; workers ask @coordinator with `swarm_post`.';
 
 const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
   // File read / inspect
@@ -56,9 +56,9 @@ const REDIRECT_ENTRIES: readonly RedirectEntry[] = [
 
   // Multi-agent / Swarm / Worktree
   [['swarm', 'team_create', 'team_delete', 'send_message'], { mcpTools: ['swarm_models', 'swarm_spawn', 'swarm_post'], guidance: SWARM_GUIDANCE }],
-  [['enter_worktree', 'create_worktree'], { mcpTools: ['swarm_spawn'], guidance: 'For isolated Git worktree execution, delegate via Crossnode MCP `swarm_spawn(workspace:"worktree")`.' }],
+  [['enter_worktree', 'create_worktree'], { mcpTools: ['swarm_spawn'], guidance: 'For isolated Git worktree execution, delegate via Crossnode MCP `swarm_spawn(workspace:"worktree")` (Swarm workers: ask @coordinator with `swarm_post`).' }],
   [['exit_worktree'], { mcpTools: ['swarm_land_plan', 'swarm_land_execute'], guidance: 'Plan and merge isolated worktrees via Crossnode MCP `swarm_land_plan` and `swarm_land_execute`.' }],
-  [['workflow', 'run_workflow'], { mcpTools: ['swarm_spawn', 'swarm_overview_update'], guidance: 'Orchestrate multi-track parallel work via Crossnode MCP `swarm_overview_update` + `swarm_spawn`.' }],
+  [['workflow', 'run_workflow'], { mcpTools: ['swarm_spawn', 'swarm_overview_update'], guidance: 'Orchestrate multi-track parallel work via Crossnode MCP `swarm_overview_update` + `swarm_spawn` (Swarm workers: ask @coordinator with `swarm_post`).' }],
   [['agent', 'task', 'subagent', 'spawn_agent', 'invoke_subagent'], { mcpTools: ['swarm_spawn', 'swarm_models'], guidance: SWARM_GUIDANCE }],
 
   // Web / Browser
@@ -147,7 +147,10 @@ export function claudeCrossnodeToolCheatSheet(mode: 'restricted' | 'worktree_jai
     '- Glob/LS → files_list(path, pattern:"**/*.ts", include_ignored).',
     '- Grep → files_search (regex:true, glob, context_lines 0-5, case_sensitive:false, cursor).',
     '- Bash → commands_exec (wait_ms ≤ 30000); longer runs: commands_status(wait_ms:30000) + commands_output; stop: commands_cancel. No interactive stdin.',
-    '- Parallel/cross-model work → swarm_models + swarm_spawn; skills → extensions_list + skills_read.',
+    (mode === 'worktree_jailed'
+      ? '- More workers → ask @coordinator with swarm_post'
+      : '- Parallel/cross-model work → swarm_models + swarm_spawn (in a Swarm, @coordinator only)') +
+      '; skills → extensions_list + skills_read.',
   ];
   return lines.join('\n');
 }

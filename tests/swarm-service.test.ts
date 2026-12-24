@@ -12,6 +12,7 @@ import {
   SwarmService,
   type SwarmTurnDispatchContext,
 } from '../packages/coordinator/src/swarm-service.ts';
+import { makeLegacyHelper } from './helpers/legacy-swarm-member.ts';
 
 function createMockHarness(options?: { hostPermissionMode?: SwarmHostPermissionMode | null }) {
   const db = new DatabaseSync(':memory:');
@@ -283,14 +284,39 @@ test('SwarmService end-to-end: independent grant identity, zero spoofing, piggyb
   const statusB = await h.service.invoke(grantB, 'swarm_status', {});
   assert.ok(statusB.piggyback_delta, 'Working peer must receive unread delta piggybacked on MCP response');
 
-  // 5. Depth 2 helper cannot invoke swarm_spawn server-side
-  await h.service.invoke(grantA, 'swarm_spawn', {
+  // 5. Workers and stored depth-2 helpers cannot manage the roster server-side; the denial says what to do instead
+  for (const [tool, args] of Object.entries({
+    swarm_models: {},
+    swarm_spawn: {
+      idempotency_key: 'sp_by_worker',
+      name: 'illegal-child',
+      brief: 'Should fail',
+      permission: 'read_only',
+      workspace: 'inherit',
+    },
+    swarm_switch_model: { idempotency_key: 'sw_by_worker', target_name: 'worker-a', model: 'claude-sonnet-4-6' },
+    swarm_cancel_turn: { idempotency_key: 'cancel_by_worker', target_name: 'worker-b' },
+    swarm_kill: { idempotency_key: 'kill_by_worker', target_name: 'worker-b' },
+  })) {
+    await assert.rejects(
+      () => h.service.invoke(grantA, tool as Parameters<typeof h.service.invoke>[1], args),
+      (err: { code?: string; message?: string }) =>
+        err.code === 'SCOPE_DENIED' &&
+        String(err.message).includes(`Tool "${tool}" was not run`) &&
+        String(err.message).includes('swarm_post'),
+      tool,
+    );
+  }
+  assert.equal(h.store.getMember(swarmId, 'worker-b').member_state, 'working');
+
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
     idempotency_key: 'sp_helper_a',
     name: 'helper-a',
     brief: 'Check edge cases',
     permission: 'read_only',
     workspace: 'inherit',
   });
+  makeLegacyHelper(h.store, swarmId, 'helper-a', 'worker-a');
   await h.service.dispatchMemberTurn(swarmId, 'helper-a');
   const ctxH = h.dispatched.find((d) => d.member.name === 'helper-a')!;
   const grantH = h.getGrant(ctxH.grant_id);
@@ -882,7 +908,7 @@ test('Item 15: host permission sync upgrades ceiling only on full_access without
   assert.equal(h.store.getMember(swarmId, 'worker-ro').permission, 'read_only');
   assert.equal(h.revokedGrants.has(existingRoGrantId), false);
 
-  // Existing read_only worker still cannot spawn workspace_full (child <= parent preserved)
+  // Workers cannot spawn members, whatever the ceiling
   const existingRoGrant = h.getGrant(existingRoGrantId);
   await assert.rejects(
     () =>

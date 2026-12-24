@@ -93,11 +93,9 @@ export function adaptiveEpochWakeLimit(activeWorkers: number): number {
   return Math.max(30, Math.min(100, 24 + 6 * count));
 }
 
-export function canManageSwarmMember(
-  actorName: string,
-  target: Pick<SwarmMemberRecord, 'spawned_by'>,
-): boolean {
-  return actorName === SWARM_COORDINATOR_NAME || target.spawned_by === actorName;
+/** Only the Coordinator manages members, including helpers that a worker spawned in older Swarms. */
+export function canManageSwarmMembers(actorName: string): boolean {
+  return actorName === SWARM_COORDINATOR_NAME;
 }
 
 export function computeSwarmBudgetSummary(
@@ -610,8 +608,8 @@ export class SwarmStore {
     );
   }
 
-  canManage(actorName: string, target: SwarmMemberRecord): boolean {
-    return canManageSwarmMember(actorName, target);
+  canManage(actorName: string): boolean {
+    return canManageSwarmMembers(actorName);
   }
 
   createSwarm(input: SwarmCreateInput): SwarmCreateResult {
@@ -1231,10 +1229,13 @@ export class SwarmStore {
       if (caller.member_state === 'unknown') {
         fail('UNKNOWN_MEMBER_FENCED', `Fenced unknown member "${callerName}" cannot spawn.`);
       }
-      if (caller.depth > 1) {
-        fail('SCOPE_DENIED', 'Depth-2 helpers are forbidden from spawning sub-members.');
+      if (caller.depth !== 0) {
+        fail(
+          'SCOPE_DENIED',
+          'No member was created: only @coordinator can add Swarm members. Ask @coordinator on the board with the split you need.',
+        );
       }
-      const childDepth = (caller.depth + 1) as SwarmMemberDepth;
+      const childDepth: SwarmMemberDepth = 1;
 
       if (parsed.n !== undefined && parsed.tasks !== undefined) {
         fail('INVALID_REQUEST', 'Provide either "n" or "tasks", not both.');
@@ -1330,12 +1331,6 @@ export class SwarmStore {
       let origin: SwarmMemberRecord['origin'] = 'autonomous_spawn';
 
       if (parsed.authorized_slot_id !== undefined) {
-        if (caller.depth !== 0) {
-          fail(
-            'SCOPE_DENIED',
-            'Only the Coordinator (depth=0) may spawn members using an authorized_slot_id.',
-          );
-        }
         const slot = this.getAuthorizedSlot(swarmId, parsed.authorized_slot_id);
         if (slot.max_instances <= 0) {
           fail('SCOPE_DENIED', `Authorized slot "${slot.slot_id}" is retired.`);
@@ -1675,7 +1670,7 @@ export class SwarmStore {
       if (target.name === SWARM_COORDINATOR_NAME || target.role === 'coordinator') {
         fail('SCOPE_DENIED', 'The Coordinator cannot be killed; use swarm shutdown instead.');
       }
-      if (callerName !== null && !this.canManage(callerName, target)) {
+      if (callerName !== null && !this.canManage(callerName)) {
         fail(
           'SCOPE_DENIED',
           `Member "${callerName}" is not permitted to kill "${targetName}".`,

@@ -126,7 +126,7 @@ export type {
 export {
   SwarmStore,
   adaptiveEpochWakeLimit,
-  canManageSwarmMember,
+  canManageSwarmMembers,
   computeSwarmBudgetSummary,
 } from './store.ts';
 export type {
@@ -177,10 +177,12 @@ export {
   buildSelfHandoffPack,
   buildStructuredHandoffPack,
   formatAuthorizedSlotsXml,
+  formatSubagentAvailabilityXml,
   resolveContextTransfer,
 } from './handoff.ts';
 export type {
   SwarmContextTransferMode,
+  SwarmLimitedSubagentWorker,
   SwarmDirtyFileEntry,
   SwarmForkBoundaryDeltaInput,
   SwarmForkDegradeReason,

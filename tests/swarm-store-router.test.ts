@@ -10,6 +10,7 @@ import {
   computeWakeDebounceMs,
   swarmOwnerProcedures,
 } from '../packages/swarm/src/index.ts';
+import { makeLegacyHelper } from './helpers/legacy-swarm-member.ts';
 
 function setupSwarm(options?: {
   permissionCeiling?: 'read_only' | 'workspace_full';
@@ -113,7 +114,7 @@ test('SwarmStore initializes all 8 core tables and enforces write_ceiling_confir
   assert.equal(unconfirmed.swarm.write_ceiling_confirmed, true);
 });
 
-test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lock, monotone permission & non-cascading kill', (t) => {
+test('Phase 1 topology: same-profile lock, coordinator-only spawn, authorized_slot lock, monotone permission & non-cascading kill', (t) => {
   const { db, store, created } = setupSwarm({
     authorizedSlots: [
       {
@@ -201,7 +202,7 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
   assert.equal(store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, reuse).replayed, true);
   assert.equal(store.getAuthorizedSlot(swarmId, 'slot_codex_1').spawned_count, 2);
 
-  // 3. Read-only worker cannot spawn workspace_full helper or use worktree
+  // 3. Read-only worker cannot use a worktree
   const roWorker = store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
     idempotency_key: 'spawn_verifier',
     name: 'verifier',
@@ -210,18 +211,6 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
     workspace: 'inherit',
   });
   assert.equal(roWorker.members[0]!.permission, 'read_only');
-
-  assert.throws(
-    () =>
-      store.spawnMembers(swarmId, 'verifier', {
-        idempotency_key: 'spawn_ro_escalation',
-        name: 'sneaky-writer',
-        brief: 'Write files',
-        permission: 'workspace_full',
-        workspace: 'inherit',
-      }),
-    /permission|exceed|escalat/i,
-  );
 
   assert.throws(
     () =>
@@ -235,29 +224,30 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
     /read_only.*worktree|worktree/i,
   );
 
-  // 4. Depth 1 Worker can spawn Depth 2 Helper (same provider/profile); Depth 2 CANNOT spawn Depth 3
-  const helper = store.spawnMembers(swarmId, 'backend-codex', {
+  // 4. Only the Coordinator adds members: neither a worker nor a stored depth-2 helper can
+  store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
     idempotency_key: 'spawn_codex_helper',
     name: 'codex-helper',
     brief: 'Check schema files',
     permission: 'read_only',
     workspace: 'inherit',
   });
-  assert.equal(helper.members[0]!.depth, 2);
-  assert.equal(helper.members[0]!.provider, 'codex');
-  assert.equal(helper.members[0]!.agent_profile_id, 'prof_us8_codex');
-
-  assert.throws(
-    () =>
-      store.spawnMembers(swarmId, 'codex-helper', {
-        idempotency_key: 'spawn_depth_3',
-        name: 'too-deep',
-        brief: 'Nested too deep',
-        permission: 'read_only',
-        workspace: 'inherit',
-      }),
-    /depth/i,
-  );
+  makeLegacyHelper(store, swarmId, 'codex-helper', 'backend-codex');
+  for (const caller of ['backend-codex', 'verifier', 'codex-helper']) {
+    assert.throws(
+      () =>
+        store.spawnMembers(swarmId, caller, {
+          idempotency_key: `spawn_by_${caller}`,
+          name: 'not-created',
+          brief: 'Nested member',
+          permission: 'read_only',
+          workspace: 'inherit',
+        }),
+      (error: { code?: string; message?: string }) =>
+        error.code === 'SCOPE_DENIED' && /No member was created.*@coordinator/.test(String(error.message)),
+    );
+  }
+  assert.equal(store.snapshot(swarmId).members.some((m) => m.name === 'not-created'), false);
 
   // 5. waiting_for_user is strictly Coordinator-only
   assert.throws(
@@ -297,7 +287,8 @@ test('Phase 1 topology: same-profile lock, depth 0->1->2 cap, authorized_slot lo
   assert.equal(killed.member.member_state, 'killed');
   assert.deepEqual(killed.orphaned_children, ['codex-helper']);
   assert.notEqual(store.getMember(swarmId, 'codex-helper').member_state, 'killed');
-  assert.equal(store.canManage(SWARM_COORDINATOR_NAME, store.getMember(swarmId, 'codex-helper')), true);
+  assert.equal(store.canManage(SWARM_COORDINATOR_NAME), true);
+  assert.equal(store.canManage('worker-a'), false);
   store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
     ...reuse,
     idempotency_key: 'spawn_codex_replacement',

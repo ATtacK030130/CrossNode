@@ -79,15 +79,14 @@ const SWARM_BASE_TOOLS = new Set<string>([
   'swarm_inspect_evidence',
 ]);
 
-const SWARM_WORKER_L1_TOOLS = new Set<string>([
+/** Roster, Overview and landing control. Workers split their own work with native subagents and ask
+ * the Coordinator on the board when they need another member. */
+export const SWARM_COORDINATOR_ONLY_TOOLS: ReadonlySet<string> = new Set<string>([
   'swarm_models',
   'swarm_spawn',
   'swarm_switch_model',
   'swarm_cancel_turn',
   'swarm_kill',
-]);
-
-const SWARM_COORDINATOR_ONLY_TOOLS = new Set<string>([
   'swarm_overview_update',
   'swarm_land_plan',
   'swarm_land_execute',
@@ -215,10 +214,6 @@ export function filterAgentToolNames(
 
     if (SWARM_COORDINATOR_ONLY_TOOLS.has(name)) {
       return isSwarmCoordinator;
-    }
-    if (SWARM_WORKER_L1_TOOLS.has(name)) {
-      if (isSwarmCoordinator) return true;
-      return swarmRole === 'worker' && swarmDepth === 1;
     }
     if (SWARM_BASE_TOOLS.has(name)) {
       return isSwarmCoordinator || swarmRole === 'worker';

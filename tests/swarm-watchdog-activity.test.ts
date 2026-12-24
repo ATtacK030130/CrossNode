@@ -13,6 +13,7 @@ import {
   SwarmStore,
   evaluateSwarmWatchdogTick,
 } from '../packages/swarm/src/index.ts';
+import { makeLegacyHelper } from './helpers/legacy-swarm-member.ts';
 
 function createActivityHarness(options: {
   initialNowMs?: number;
@@ -432,14 +433,15 @@ test('handleSilentTurnEnd routes depth-2 helper back to spawned_by when wakeOrig
       { outcome: 'succeeded' },
     );
 
-    // Spawn depth-2 helper from parent-worker.
-    h.store.spawnMembers(swarmId, 'parent-worker', {
+    // A depth-2 helper of parent-worker, as in Swarms stored before workers lost swarm_spawn.
+    h.store.spawnMembers(swarmId, SWARM_COORDINATOR_NAME, {
       idempotency_key: 'spawn_helper_1',
       name: 'helper-1',
       brief: 'Inspect files for parent-worker',
       permission: 'read_only',
       workspace: 'inherit',
     });
+    makeLegacyHelper(h.store, swarmId, 'helper-1', 'parent-worker');
 
     // Direct router test: wakeOriginMember=null must route to member.spawned_by ('parent-worker').
     const router = new SwarmBoardRouter(h.store);

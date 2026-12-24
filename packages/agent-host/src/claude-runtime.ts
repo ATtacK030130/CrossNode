@@ -33,6 +33,7 @@ import { ClaudeMcpControl, unavailableMcpStatus } from './claude-mcp-control.ts'
 import type { NativeMcpStatusResult, NativeMcpReconnectResult } from '../../contracts/src/native-mcp.ts';
 import {claudeAccountMetadata,readClaudeSessionTitle,type ClaudeAccountMetadata,type ClaudeNativeMetadata} from './claude-metadata.ts';
 import {
+  SWARM_SUBAGENT_MESSAGE_DENY_REASON,
   SWARM_UNATTENDED_DENY_MESSAGE,
   resolveEffectiveSubagentPolicy,
   type SwarmRuntimeControls,
@@ -880,6 +881,34 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
         });
         return;
       }
+      if (request?.subtype === 'hook_callback' && request.callback_id === 'crossnode_subagent_message') {
+        const input = request.input;
+        const to = typeof input?.tool_input?.to === 'string' ? input.tool_input.to.trim() : '';
+        // A subagent reports to the conversation that launched it as "main"; that is never a new delegation.
+        const reportsToParent = to === 'main' && typeof input?.agent_id === 'string' && input.agent_id !== '';
+        const reason = reportsToParent
+          ? undefined
+          : !to || !subagents.ownsClaudeRecipient(to)
+            ? SWARM_SUBAGENT_MESSAGE_DENY_REASON
+            : activeSubagentPolicy === 'off'
+              ? SUBAGENT_POLICY_OFF_DENY_REASON
+              : undefined;
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: value.request_id,
+            response: {
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: reason ? 'deny' : 'allow',
+                ...(reason ? { permissionDecisionReason: reason } : {}),
+              },
+            },
+          },
+        });
+        return;
+      }
       if (request?.subtype === 'request_user_dialog') {
         if (options.swarm?.unattended === true) {
           if (userDialogIds.has(value.request_id)) return;
@@ -1527,6 +1556,9 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
           matcher: '^Agent$',
           hookCallbackIds: ['crossnode_subagent_policy'],
         },
+        ...(options.swarm
+          ? [{ matcher: '^SendMessage$', hookCallbackIds: ['crossnode_subagent_message'] }]
+          : []),
       ],
     };
     send({

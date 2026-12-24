@@ -14,6 +14,7 @@ import {
   formatAuthorizedSlotsXml,
   partitionSwarmMembersByScope,
 } from '../packages/swarm/src/index.ts';
+import { makeLegacyHelper } from './helpers/legacy-swarm-member.ts';
 
 function createP1Harness(
   t: TestContext,
@@ -377,7 +378,7 @@ test('P1: batch swarm_kill enforces schema mutex, coordinator-only, safe skips, 
   const coordGrant = h.getGrant(coordDispatch.grant_id);
 
   // Spawn workers:
-  // - w-parent (will spawn helper-child; both retired together in one batch!)
+  // - w-parent (gets a stored depth-2 h-child; both retired together in one batch!)
   // - w-parent-kept-child (has a live child NOT in batch -> must skip with has_active_children)
   // - w-busy (working -> must skip with member_busy)
   // - w-active-ws (in non-terminal workstream -> must skip with in_active_workstream)
@@ -398,41 +399,42 @@ test('P1: batch swarm_kill enforces schema mutex, coordinator-only, safe skips, 
     });
   }
 
-  // w-parent spawns h-child; w-parent2 spawns h-child2
+  // w-parent owns h-child and w-parent2 owns h-child2, as in Swarms stored before workers lost swarm_spawn
   await h.service.dispatchMemberTurn(swarmId, 'w-parent');
   const wp1 = h.dispatched.find((d) => d.member.name === 'w-parent')!;
   const wp1Grant = h.getGrant(wp1.grant_id);
-  // Non-coordinator worker cannot use batch target_names.
+  // A worker cannot retire members.
   await assert.rejects(
     () =>
       h.service.invoke(wp1Grant, 'swarm_kill', {
         idempotency_key: 'worker_batch_denied',
         target_names: ['w-busy'],
       }),
-    /Only the Coordinator may batch-kill/,
+    /Tool "swarm_kill" was not run: only @coordinator can use it/,
   );
 
-  await h.service.invoke(wp1Grant, 'swarm_spawn', {
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
     idempotency_key: 'sp_hc1',
     name: 'h-child',
     brief: 'Child of w-parent',
     permission: 'read_only',
     workspace: 'inherit',
   });
+  makeLegacyHelper(h.store, swarmId, 'h-child', 'w-parent');
   await h.service.settleTurn(swarmId, 'w-parent', wp1.session_id, wp1.grant_id, SWARM_COORDINATOR_NAME, {
     outcome: 'succeeded',
   });
 
   await h.service.dispatchMemberTurn(swarmId, 'w-parent2');
   const wp2 = h.dispatched.find((d) => d.member.name === 'w-parent2')!;
-  const wp2Grant = h.getGrant(wp2.grant_id);
-  await h.service.invoke(wp2Grant, 'swarm_spawn', {
+  await h.service.invoke(coordGrant, 'swarm_spawn', {
     idempotency_key: 'sp_hc2',
     name: 'h-child2',
     brief: 'Child of w-parent2',
     permission: 'read_only',
     workspace: 'inherit',
   });
+  makeLegacyHelper(h.store, swarmId, 'h-child2', 'w-parent2');
   await h.service.settleTurn(swarmId, 'w-parent2', wp2.session_id, wp2.grant_id, SWARM_COORDINATOR_NAME, {
     outcome: 'succeeded',
   });
