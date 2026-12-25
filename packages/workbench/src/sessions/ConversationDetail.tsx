@@ -144,6 +144,8 @@ import type { CallSeatMenuPatch } from '../ui-call-seat-menu.tsx';
 import '../styles-seat-pocket.css';
 import '../styles-call-panel.css';
 import type { CallMainSegmentApi, CallMentionSource } from '../ui-call-mention.tsx';
+import { CallTargetsPlaceholder } from '../ui-call-targets-placeholder.tsx';
+import { warmPixelMascots } from '../ui-pixel-mascot.tsx';
 import { CompactTurn, ConversationControls } from '../ui-session-controls.tsx';
 import { ClaudeAccount } from '../ui-claude-account.tsx';
 import { AntigravityAccount } from '../ui-antigravity-account.tsx';
@@ -211,7 +213,7 @@ const CallAgentPicker = lazyView(
 );
 const CallTargetChips = lazyView(
   async () => ({ default: (await import('../ui-agent-call.tsx')).CallTargetChips }),
-  { compact: true },
+  { fallback: ({ seats }) => <CallTargetsPlaceholder seats={seats} /> },
 );
 const CallPanel = lazyView(
   async () => ({ default: (await import('../ui-call-panel.tsx')).CallPanel }),
@@ -1107,7 +1109,8 @@ export function ConversationDetail({
       discardAttachmentDraft(project.id, callSeatAttachmentDraftKey(conversationId, key));
   };
   // Called agents are capsules inside the main composer; adding one puts the caret in its own input.
-  const focusComposer = (seatKey?: string, caret?: number) =>
+  // A capsule whose code is still loading has no input yet, so wait a few seconds for it.
+  const focusComposer = (seatKey?: string, caret?: number, framesLeft = 240): number =>
     requestAnimationFrame(() => {
       const root = chatPane.current ?? document;
       if (seatKey) {
@@ -1118,6 +1121,10 @@ export function ConversationDetail({
           seatTarget.focus();
           const at = Math.min(caret ?? seatTarget.value.length, seatTarget.value.length);
           seatTarget.setSelectionRange(at, at);
+          return;
+        }
+        if (framesLeft > 0 && root.querySelector('.chat-composer .call-targets[aria-busy]')) {
+          focusComposer(seatKey, caret, framesLeft - 1);
           return;
         }
       }
@@ -1175,6 +1182,20 @@ export function ConversationDetail({
     () => new Set(callSeats.map((seat) => seat.profile.id)),
     [callSeats],
   );
+  // Fetch the capsule code and draw the faces shortly after the chat has opened. Doing it on the
+  // first "@" made that "@" wait for a request, which can queue behind the open event streams.
+  const calledProviders = [...new Set(availableProfiles.map((profile) => profile.provider))].sort().join(' ');
+  useEffect(() => {
+    let stopDrawing = () => {};
+    const timer = window.setTimeout(() => {
+      CallTargetChips.preload();
+      stopDrawing = warmPixelMascots(calledProviders.split(' '));
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+      stopDrawing();
+    };
+  }, [calledProviders]);
   // "@" anywhere in the composer: the text after the caret moves to a new segment for the chosen agent.
   const callMention: CallMentionSource = {
     candidates: () =>

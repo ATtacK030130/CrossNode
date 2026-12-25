@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { t as tr, useLocale as useChatLocale } from './lib-i18n.ts';
 import { stripStrayCharsWithOffset } from './lib-composer-keys.ts';
@@ -88,14 +88,45 @@ type MentionState = {
 
 export function useCallMention(source: CallMentionSource | undefined, segment: string | null) {
   const [state, setState] = useState<MentionState | null>(null);
-  const all = state && source ? source.candidates() : [];
-  const items = state
-    ? all.filter((item) => !state.query || item.profile.name.toLowerCase().includes(state.query))
-    : [];
+  const matching = (query: string) =>
+    (source?.candidates() ?? []).filter((item) => !query || item.profile.name.toLowerCase().includes(query));
+  const items = state ? matching(state.query) : [];
+  // An "@" that names nobody is ordinary text: the menu steps aside and takes no keys, but stays
+  // ready, so deleting a typo brings it back.
+  const visible = !!state && (items.length > 0 || !state.query);
   const firstFree = items.findIndex((item) => !item.used);
   const index = items[state?.index ?? 0]?.used ? Math.max(0, firstFree) : (state?.index ?? 0);
 
   const close = () => setState(null);
+  // Moving the caret is not an edit, so it is followed separately. The menu goes once the caret
+  // leaves the "@query"; moving the caret never brings a hidden menu back.
+  const followCaret = useRef<() => void>(() => {});
+  followCaret.current = () => {
+    if (!state) return;
+    const caret = state.readCaret();
+    const value = state.readValue();
+    const query = value.slice(state.at + 1, caret).toLowerCase();
+    if (caret > state.at && isAt(value[state.at]) && query === state.query) return;
+    if (!visible || caret <= state.at || !isAt(value[state.at]) || /\s/.test(query) || !matching(query).length) setState(null);
+    else setState({ ...state, query, index: 0 });
+  };
+  const active = !!state;
+  useEffect(() => {
+    if (!active) return;
+    // Text an IME is still composing is not part of the query until it is committed.
+    let composing = false;
+    const start = () => { composing = true; };
+    const end = () => { composing = false; };
+    const move = () => { if (!composing) followCaret.current(); };
+    document.addEventListener('compositionstart', start, true);
+    document.addEventListener('compositionend', end, true);
+    document.addEventListener('selectionchange', move);
+    return () => {
+      document.removeEventListener('compositionstart', start, true);
+      document.removeEventListener('compositionend', end, true);
+      document.removeEventListener('selectionchange', move);
+    };
+  }, [active]);
   const choose = (item: CallMentionCandidate | undefined) => {
     if (!state || !source || !item || item.used) return;
     const value = state.readValue();
@@ -116,13 +147,13 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
     inserted?: string | null,
   ) => {
     if (!source || previous === next) return;
-    if (state) {
+    const at = mentionTriggerAt(previous, next, caret, inserted);
+    if (state && at === null) {
       const query = next.slice(state.at + 1, caret);
       if (caret <= state.at || !isAt(next[state.at]) || /\s/.test(query)) setState(null);
       else setState({ ...state, query: query.toLowerCase(), index: 0, anchor, readValue, readCaret });
       return;
     }
-    const at = mentionTriggerAt(previous, next, caret, inserted);
     if (at !== null) setState({ at, query: '', index: 0, anchor, readValue, readCaret });
   };
   /** Call after the textarea's value changed; `previous` is the value before this edit. */
@@ -135,8 +166,8 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
   };
   /** Returns true when the open menu handled the key. */
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!state || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!state || !visible || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
+    if (items.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
       let next = index;
@@ -147,7 +178,7 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
       setState({ ...state, index: next });
       return true;
     }
-    if (event.key === 'Enter' || event.key === 'Tab') {
+    if (items.length && (event.key === 'Enter' || event.key === 'Tab')) {
       event.preventDefault();
       choose(items[index]);
       return true;
@@ -160,7 +191,7 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
     }
     return false;
   };
-  const menu = state
+  const menu = state && visible
     ? createPortal(
         <MentionMenu
           anchor={state.anchor}
@@ -173,7 +204,7 @@ export function useCallMention(source: CallMentionSource | undefined, segment: s
         document.body,
       )
     : null;
-  return { open: !!state, handleChange, handleTextChange, handleKeyDown, close, menu };
+  return { open: visible, handleChange, handleTextChange, handleKeyDown, close, menu };
 }
 
 function MentionMenu({

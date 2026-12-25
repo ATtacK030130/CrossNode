@@ -38,18 +38,26 @@ class ViewLoadBoundary extends Component<
  * the rejected ESM module itself. Reload is explicit, never automatic.
  * One lazy component is shared by every mount: a fresh React.lazy always suspends on its
  * first render, so remounting (e.g. a keyed project switch) would otherwise flash the
- * loading fallback even though the module is already loaded. */
+ * loading fallback even though the module is already loaded.
+ * `preload()` fetches the module ahead of time; mounts after that render at once, with no fallback.
+ * Pass `fallback` where the loading stage does not fit, e.g. inside the composer. */
 export function lazyView<P extends object>(
   load: () => Promise<{ default: ComponentType<P> }>,
-  options?: { label?: () => string; compact?: boolean },
+  options?: { label?: () => string; compact?: boolean; fallback?: (props: P) => ReactNode },
 ) {
-  let shared = lazy(load);
-  return function LazyView(props: P) {
-    const [View, setView] = useState(() => shared);
+  let resolved: ComponentType<P> | undefined;
+  const track = () => load().then((module) => {
+    resolved = module.default;
+    return module;
+  });
+  const create = () => lazy(track) as unknown as ComponentType<P>;
+  let shared = create();
+  function LazyView(props: P) {
+    const [View, setView] = useState(() => resolved ?? shared);
     return (
-      <ViewLoadBoundary retry={() => { shared = lazy(load); setView(() => shared); }}>
+      <ViewLoadBoundary retry={() => { shared = create(); setView(() => shared); }}>
         <Suspense
-          fallback={
+          fallback={options?.fallback ? options.fallback(props) :
             <StartupStage
               label={options?.label?.() ?? t('正在加载', 'Loading')}
               compact={options?.compact}
@@ -60,7 +68,9 @@ export function lazyView<P extends object>(
         </Suspense>
       </ViewLoadBoundary>
     );
-  };
+  }
+  // A failed preload is silent: the view loads again, with its error UI, when it is shown.
+  return Object.assign(LazyView, { preload: () => { if (!resolved) void track().catch(() => {}); } });
 }
 
 /** The first chat route is already modulepreloaded. Start evaluating it while
