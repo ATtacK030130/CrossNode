@@ -1,6 +1,6 @@
 {
   "name": "crossnode-workstation",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "A Windows desktop workbench for local and SSH-connected AI coding agents",
