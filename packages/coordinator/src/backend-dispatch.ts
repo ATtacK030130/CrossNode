@@ -946,6 +946,12 @@ export async function dispatchManagementProcedure(
   if (method === 'conversations.unread_counts') {
     return backend.conversations.unreadCountsInBatches();
   }
+  if (method === 'conversations.activity') {
+    return (p.session_ids as string[]).flatMap((id) => {
+      const work = backend.sessionLiveWork.read(id, backend.sessions.currentActivity(id));
+      return work ? [{ session_id: id, ...work }] : [];
+    });
+  }
   if (method === 'conversations.mark_read') return backend.conversations.markRead(p);
   if (method === 'conversations.pin') return backend.conversations.pin(p);
   if (method === 'conversations.list_pinned') return backend.conversations.listPinned(p);

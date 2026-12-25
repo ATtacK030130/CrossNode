@@ -242,6 +242,19 @@ function claudeStreamingToolActivity(name: unknown): ActivityHint {
   return activityHint('responding', 'native', tool || null);
 }
 
+/** The work an open call stands for, by the tool's name alone. Unknown names say nothing. */
+export function namedToolActivity(name: string): ActivityHint | undefined {
+  const tool = normalizeToolName(name);
+  // These follow a command or a page that is already in hand.
+  if (tool.startsWith('commands_')) return activityHint('running_command', 'native', tool);
+  if (tool.startsWith('browser_') || ['WebSearch', 'WebFetch'].includes(tool)) return activityHint('browsing', 'native', tool);
+  if (['read_file', 'view_file'].includes(tool)) return activityHint('reading', 'native', tool);
+  if (['write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content'].includes(tool))
+    return activityHint('editing', 'native', tool);
+  const hint = claudeStreamingToolActivity(name);
+  return hint.phase === 'responding' ? undefined : hint;
+}
+
 /** Structured provider protocol facts only. No reasoning text or tool input enters the result. */
 export function nativeSessionActivity(
   provider: string,

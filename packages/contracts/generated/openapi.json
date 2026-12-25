@@ -500,6 +500,9 @@
                     "$ref": "#/components/schemas/conversations.unread_counts"
                   },
                   {
+                    "$ref": "#/components/schemas/conversations.activity"
+                  },
+                  {
                     "$ref": "#/components/schemas/conversations.list_archived"
                   },
                   {
@@ -7473,6 +7476,47 @@
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "conversations.activity": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "conversations.activity"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "session_ids": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+                }
+              }
+            },
+            "required": [
+              "session_ids"
+            ],
             "additionalProperties": false
           }
         }
@@ -29858,6 +29902,7 @@
     "conversations.fork",
     "conversations.list",
     "conversations.unread_counts",
+    "conversations.activity",
     "conversations.list_archived",
     "conversations.list_deleted",
     "conversations.update",

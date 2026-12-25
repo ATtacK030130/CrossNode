@@ -299,6 +299,7 @@ type KnownResults = {
   'conversations.changes_summary': ReturnType<Conversations['changesSummary']>;
   'conversations.changes_detail': ReturnType<Conversations['changesDetail']>;
   'conversations.unread_counts': Array<{ project_id: string; unread: number; attention: number }>;
+  'conversations.activity': Array<{ session_id: string; phase: string; tool: string | null }>;
   'conversations.interject': ConversationInterjection;
   'conversations.interjections': ConversationInterjection[];
   'conversations.interjection.get': ConversationInterjection;

@@ -96,6 +96,7 @@ import {
 } from '../../mcp-bridge/src/tool-diagnostics.ts';
 import { AgentConnectionTests } from './agent-connection-tests.ts';
 import { Sessions } from './sessions.ts';
+import { SessionLiveWork } from './session-live-work.ts';
 import { NativeSubagents } from './native-subagents.ts';
 import { Dashboard } from './dashboard.ts';
 import { DashboardQuotas } from './dashboard-quota.ts';
@@ -419,6 +420,7 @@ export class Backend {
   preferences: WorkbenchPreferences;
   conversationPermissionChanges = new Set<string>();
   conversationForksInFlight = new Set<string>();
+  sessionLiveWork = new SessionLiveWork();
   teamPermissions: TeamPermissions;
   teamConversations: TeamConversations;
   checkoutStatusCache: CheckoutStatusCache;
@@ -2151,6 +2153,7 @@ export class Backend {
       ) {
         this.swarmService.recordSessionActivity(id);
       }
+      this.sessionLiveWork.observe(id, kind, payload);
       this.subagents.observe(id, kind, payload);
       this.conversations.observe(id, kind, payload);
       if (kind === 'session.succeeded' || kind === 'session.failed') {
@@ -2620,6 +2623,7 @@ export class Backend {
         'projections.thread_shells',
         'projections.unread_summary',
         'conversations.unread_counts',
+        'conversations.activity',
         'system.preferences.get',
         'system.preferences.set',
         'system.fonts.list',
@@ -4347,7 +4351,7 @@ export class Backend {
     const group = method==='conversations.messages' ? 'messages' :
       method==='conversations.get' ? 'detail' :
       method==='conversations.list' || method==='projections.thread_shells' || method==='projections.unread_summary' ||
-        method==='conversations.unread_counts' ? 'lists' : undefined;
+        method==='conversations.unread_counts' || method==='conversations.activity' ? 'lists' : undefined;
     if (!group) return dispatchManagementProcedure(this,method,p,requestId);
     const begin=performance.now();
     try {

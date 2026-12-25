@@ -186,6 +186,7 @@ const IDEMPOTENT_READ_EXACT = new Set<Procedure>([
   'events.state',
   'trash.count',
   'conversations.metadata',
+  'conversations.activity',
   'conversations.interjections',
   'teams.presence',
   'teams.jobs',

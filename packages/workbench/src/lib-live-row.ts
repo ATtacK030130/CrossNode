@@ -50,6 +50,9 @@ const PHASE_STATE: Record<string, LiveState> = {
   waiting_approval: 'wait',
 };
 
+/** The state of a phase the Host reports. */
+export const phaseState = (phase: string): LiveState => PHASE_STATE[phase] ?? 'think';
+
 const DOCUMENT = /\.(mdx?|markdown|txt|rst|docx?|pdf)$/i;
 
 export function stepState(step: Step): LiveState {
@@ -120,7 +123,7 @@ export function turnTokens(provider: string, sessionId: string, events: readonly
  */
 export function liveLine({ provider, seed, activity }: Pick<LiveInfo, 'provider' | 'seed' | 'activity'>, step?: Step, ambiguous?: ReadonlySet<string>): LiveLine {
   const phase = activity?.phase?.trim() ?? '';
-  const reported = PHASE_STATE[phase] ?? 'think';
+  const reported = phaseState(phase);
   if (reported === 'wait' || (step && stepState(step) === 'wait'))
     return { state: 'wait', verb: phase === 'waiting_approval' ? 'Waiting for your approval' : 'Waiting for your answer' };
   const line = step && conciseStep(step.status === 'running' ? step : { ...step, status: 'running' }, ambiguous);

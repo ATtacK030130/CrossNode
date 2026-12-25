@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from './lib-i18n.ts';
+import type { LiveState } from './lib-live-row.ts';
+import { useLiveWork } from './lib-live-work.ts';
 import { Icon } from './ui-icons.tsx';
+import { AgentIcon } from './ui-live-row.tsx';
 import './styles-conversation-status.css';
 
 export type ConversationStatusState =
@@ -11,29 +14,50 @@ export type ConversationStatusState =
   | 'unread'
   | 'idle';
 
+function workLabel(state?: LiveState): string {
+  switch (state) {
+    case 'reply': return t('正在回复', 'Replying');
+    case 'read': return t('正在查看内容', 'Reading');
+    case 'search': return t('正在浏览网页', 'Browsing');
+    case 'edit': return t('正在修改文件', 'Editing files');
+    case 'compose': return t('正在写文档', 'Writing a document');
+    case 'run': return t('正在执行操作', 'Running an operation');
+    case 'wait': return t('等待确认', 'Waiting for confirmation');
+    default: return t('正在工作', 'Working');
+  }
+}
+
+/** The agent's own glyph, in the shape of what it is doing: the same one its live row shows. */
+function WorkingStatus({ finishing, provider = '', sessionId }: { finishing: boolean; provider?: string; sessionId?: string | null }) {
+  const state = useLiveWork(finishing ? null : sessionId);
+  const label = finishing ? t('正在收尾', 'Finishing up') : workLabel(state);
+  return (
+    <span className="cs-slot" data-state={finishing ? 'finishing' : 'working'} data-work={state} role="img" aria-label={label} title={label}>
+      <AgentIcon provider={provider} state={state ?? 'think'} />
+    </span>
+  );
+}
+
 /** Compact status indicator rendered only for non-idle states so idle rows use full title width. */
 export function ConversationStatus({
   state,
   animate = false,
+  provider,
+  sessionId,
 }: {
   state: ConversationStatusState;
   animate?: boolean;
+  /** Whose glyph shows the work. */
+  provider?: string;
+  /** The running turn. Work without one, such as that of a Swarm, only shows that it goes on. */
+  sessionId?: string | null;
 }) {
-  const slot = useRef<HTMLSpanElement>(null);
   const previous = useRef<ConversationStatusState | null>(null);
   const [burst, setBurst] = useState(0);
   useEffect(() => {
     if (previous.current && previous.current !== 'unread' && state === 'unread')
       setBurst((value) => value + 1);
     previous.current = state;
-  }, [state]);
-  useEffect(() => {
-    if (state !== 'working') return;
-    // Keep every relay in the list on the same beat even when rows mount apart.
-    const animations = slot.current?.querySelectorAll('svg').values();
-    if (animations)
-      for (const svg of animations)
-        for (const animation of svg.getAnimations()) animation.startTime = 0;
   }, [state]);
 
   if (state === 'idle') return null;
@@ -46,22 +70,7 @@ export function ConversationStatus({
     );
 
   if (state === 'working' || state === 'finishing')
-    return (
-      <span
-        ref={slot}
-        className="cs-slot"
-        data-state={state}
-        role="img"
-        aria-label={state === 'working' ? t('正在工作', 'Working') : t('正在收尾', 'Finishing up')}
-        title={state === 'working' ? t('正在工作', 'Working') : t('正在收尾', 'Finishing up')}
-      >
-        <svg className="cs-relay" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <circle className="cs-node cs-node-a" cx="3.5" cy="11" r="2" />
-          <circle className="cs-node cs-node-b" cx="12.5" cy="5" r="2" />
-          <circle className="cs-baton" cx="3.5" cy="11" r="1.4" />
-        </svg>
-      </span>
-    );
+    return <WorkingStatus finishing={state === 'finishing'} provider={provider} sessionId={sessionId} />;
 
   return (
     <span

@@ -1146,6 +1146,13 @@ export class Sessions {
     const raw = JSON.parse(String(row.payload_json)), hint = recordedSessionActivity(raw);
     if (hint) return {...hint, updated_at: String(row.created_at)};
   }
+  /** What a running session reports, without building its whole record. */
+  currentActivity(sessionId: string): SessionActivity | undefined {
+    const live = this.live.get(sessionId)?.activity;
+    if (live) return live;
+    const row = this.db.prepare('SELECT status FROM agent_sessions WHERE id=?').get(sessionId);
+    return row?.status === 'running' ? this.persistedActivity(sessionId) : undefined;
+  }
   private restoredDurableActivity(sessionId: string): NativeActivityState {
     const cached = this.recoveredActivities.get(sessionId);
     if (cached) return cached;

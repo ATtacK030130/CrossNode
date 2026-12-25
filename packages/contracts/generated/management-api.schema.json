@@ -94,6 +94,7 @@
           "conversations.fork",
           "conversations.list",
           "conversations.unread_counts",
+          "conversations.activity",
           "conversations.list_archived",
           "conversations.list_deleted",
           "conversations.update",
@@ -4662,6 +4663,25 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {},
+      "additionalProperties": false
+    },
+    "conversations.activity": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "session_ids": {
+          "minItems": 1,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          }
+        }
+      },
+      "required": [
+        "session_ids"
+      ],
       "additionalProperties": false
     },
     "conversations.list_archived": {

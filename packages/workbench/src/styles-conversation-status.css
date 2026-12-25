@@ -14,43 +14,25 @@
   width: 12px;
 }
 
-.cs-slot[data-state='finishing'] .cs-relay {
+/* The glyph of the live row, at its own size. Only the two wide ones are drawn smaller to fit the slot. */
+.cs-slot > .live-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.cs-slot .pv-whale {
+  width: 23px;
+  height: 18px;
+}
+
+.cs-slot .pv-minimax-wave {
+  width: 22px;
+  height: 17px;
+}
+
+.cs-slot[data-state='finishing'] > .live-icon {
   opacity: 0.42;
-}
-
-.cs-relay {
-  display: block;
-}
-
-.cs-node {
-  fill: var(--ink-3);
-  opacity: 0.55;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.cs-baton {
-  fill: var(--persimmon);
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: cs-baton 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-
-.cs-node-a {
-  animation: cs-catch 1.6s linear infinite;
-}
-
-.cs-node-b {
-  animation: cs-catch 1.6s linear infinite -0.8s;
-}
-
-.cs-slot[data-state='finishing'] .cs-baton,
-.cs-slot[data-state='finishing'] .cs-node {
-  animation: none;
-}
-
-.cs-slot[data-state='finishing'] .cs-baton {
-  transform: translate(4.5px, -3px);
 }
 
 .cs-dot {
@@ -84,33 +66,6 @@
   border-radius: 50%;
   opacity: 0;
   animation: cs-ring 600ms 200ms ease-out 1;
-}
-
-@keyframes cs-baton {
-  0%,
-  6% {
-    transform: none;
-  }
-  50%,
-  56% {
-    transform: translate(9px, -6px);
-  }
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes cs-catch {
-  0%,
-  12%,
-  100% {
-    transform: scale(1);
-    opacity: 0.55;
-  }
-  4% {
-    transform: scale(1.22);
-    opacity: 0.9;
-  }
 }
 
 @keyframes cs-alert {
@@ -150,12 +105,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cs-baton {
-    animation: none;
-    transform: translate(4.5px, -3px);
-  }
-
-  .cs-node,
   .cs-slot-attention,
   .cs-slot[data-state='unread'] .cs-dot,
   .cs-ring {

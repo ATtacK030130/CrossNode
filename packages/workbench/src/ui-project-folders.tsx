@@ -356,7 +356,7 @@ export function FolderConversations({
                   {badge.index}
                 </span>
               ) : null}
-              <ConversationStatus state={item.attention === 'input' ? 'attention' : item.attention === 'failed' ? 'failed'
+              <ConversationStatus provider={provider} sessionId={item.active_session_id} state={item.attention === 'input' ? 'attention' : item.attention === 'failed' ? 'failed'
                 : working ? 'working' : swarmAttention ? 'attention' : item.unread ? 'unread' : 'idle'} />
             </span>
           </a>;

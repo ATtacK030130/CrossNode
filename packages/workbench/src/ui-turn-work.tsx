@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { liveLine, type LiveInfo } from './lib-live-row.ts';
+import { useShownLiveWork } from './lib-live-work.ts';
 import { stepImageIdentity } from './lib-media-tools.ts';
 import { ambiguousNames } from './lib-step-presentation.ts';
 import { summarizeSteps, type Step } from './lib-steps.ts';
@@ -71,6 +72,7 @@ export function TurnWork({ blockId, provider, projectId, steps, live, current, o
   const images = useMemo(() => [...new Map(steps.filter((step) => step.status === 'ok')
     .flatMap((step) => step.images ?? []).map((image) => [stepImageIdentity(image), image])).values()], [steps]);
   const line = live ? liveLine(live, current, ambiguous) : null;
+  useShownLiveWork(live?.seed, line?.state);
   const thoughts = !live && steps.every((step) => step.kind === 'thinking');
   // One row under a heading that says the same thing would only repeat it.
   const single = !live && !thoughts && items.length === 1;

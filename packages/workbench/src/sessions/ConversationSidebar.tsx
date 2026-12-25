@@ -1137,6 +1137,8 @@ export function ConversationsView({
                         ) : null}
                         <UsageLimitAwareStatus
                           conversation={item}
+                          provider={profile?.provider}
+                          sessionId={item.active_session_id}
                           suppress={working || finishing || item.attention === 'input'}
                           fallback={
                             item.attention === 'input'

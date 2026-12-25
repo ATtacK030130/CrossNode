@@ -453,16 +453,20 @@ export function UsageLimitAwareStatus({
   conversation,
   fallback,
   suppress,
+  provider,
+  sessionId,
 }: {
   conversation: UsageLimitConversationLike;
   fallback: ConversationStatusState;
+  provider?: string;
+  sessionId?: string | null;
   /** Higher-priority states (working, needs input) keep their own indicator. */
   suppress?: boolean;
 }) {
   useLocale();
   const state = useConversationUsageLimitState(conversation);
   const hint = suppress ? null : usageLimitSidebarHint(state);
-  if (!hint) return <ConversationStatus state={fallback} />;
+  if (!hint) return <ConversationStatus state={fallback} provider={provider} sessionId={sessionId} />;
   return (
     <span
       className="cs-slot usage-limit-slot"

@@ -208,6 +208,8 @@ export const conversationProcedures = {
     })
     .strict(),
   'conversations.unread_counts': z.object({}).strict(),
+  /** What the running turns of the conversation list are doing right now. */
+  'conversations.activity': z.object({ session_ids: z.array(id).min(1).max(100) }).strict(),
   'conversations.list_archived': z
     .object({
       project_id: id.optional(),
