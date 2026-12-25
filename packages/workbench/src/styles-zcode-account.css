@@ -1,0 +1,31 @@
+/* ZCode's account card: the shared account card (styles-minimax-account.css) in ZCode's own black and white. */
+.mmx-account[data-provider='zcode'] {
+  --mmx-rose: #151718;
+  --mmx-orange: #151718;
+  --mmx-wash: 0.05;
+  --mmx-lift: 0 10px 22px -16px rgb(0 0 0 / 0.4), 0 1px 2px rgb(24 30 37 / 0.07);
+}
+:root[data-theme='dark'] .mmx-account[data-provider='zcode'] {
+  --mmx-rose: #eceeee;
+  --mmx-orange: #eceeee;
+  --mmx-wash: 0.05;
+  --mmx-lift: 0 12px 26px -16px rgb(0 0 0 / 0.7), 0 1px 2px rgb(0 0 0 / 0.35);
+}
+/* The app icon stays black in both themes; by night a hairline keeps its edge. */
+.mmx-account[data-provider='zcode'] .mmx-token {
+  background: linear-gradient(#151718, #000);
+}
+:root[data-theme='dark'] .mmx-account[data-provider='zcode'] .mmx-token {
+  box-shadow: inset 0 0 0 1px rgb(183 188 191 / 0.5);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .mmx-account[data-provider='zcode'] {
+    --mmx-rose: #eceeee;
+    --mmx-orange: #eceeee;
+    --mmx-wash: 0.05;
+    --mmx-lift: 0 12px 26px -16px rgb(0 0 0 / 0.7), 0 1px 2px rgb(0 0 0 / 0.35);
+  }
+  :root[data-theme='auto'] .mmx-account[data-provider='zcode'] .mmx-token {
+    box-shadow: inset 0 0 0 1px rgb(183 188 191 / 0.5);
+  }
+}

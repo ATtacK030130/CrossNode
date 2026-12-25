@@ -1,10 +1,24 @@
 /* ZCode's companions: the official Z on the speed card (ui-dashboard-speed.tsx), and the dotted Z of its working
    mark on an empty conversation's composer (ui-zcode-mascot.tsx). */
 :is(.dashboard-speed-trail[data-mascot='zcode'], .dashboard-zcode) {
-  --z-body: #0ea5e9;
-  --z-eye: #06283d;
-  --speed-ink: #0ea5e9;
-  --speed-tint: rgb(14 165 233 / 0.13);
+  --z-body: #1c1d1f;
+  --z-eye: #fff;
+  --speed-ink: #1c1d1f;
+  --speed-tint: rgb(0 0 0 / 0.07);
+}
+:root[data-theme='dark'] :is(.dashboard-speed-trail[data-mascot='zcode'], .dashboard-zcode) {
+  --z-body: #eceeee;
+  --z-eye: #111213;
+  --speed-ink: #d5d8d9;
+  --speed-tint: rgb(255 255 255 / 0.09);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] :is(.dashboard-speed-trail[data-mascot='zcode'], .dashboard-zcode) {
+    --z-body: #eceeee;
+    --z-eye: #111213;
+    --speed-ink: #d5d8d9;
+    --speed-tint: rgb(255 255 255 / 0.09);
+  }
 }
 
 /* ---------- speed card ---------- */
@@ -43,10 +57,23 @@
 }
 /* The canvas has room for the scenes around the letter; only the letter's own square takes clicks. */
 .zcode-dots.composer-mascot-zcode {
+  /* A letter first: stronger dots than the small glyph of the live row, and a light that is seen on them. */
+  --zd-base: #303234;
+  --zd-lit: #8d9296;
   position: absolute;
   right: 0;
   bottom: 0;
   pointer-events: none;
+}
+:root[data-theme='dark'] .zcode-dots.composer-mascot-zcode {
+  --zd-base: #d3d6d8;
+  --zd-lit: #7f8589;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .zcode-dots.composer-mascot-zcode {
+    --zd-base: #d3d6d8;
+    --zd-lit: #7f8589;
+  }
 }
 .composer-mascot-zcode > button {
   position: absolute;

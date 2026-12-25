@@ -1927,6 +1927,11 @@ body {
   --cmd-ink: #2f7698;
   --cmd-grad: linear-gradient(100deg, #23627f 0%, #3a87ab 55%, #4d9abf 100%);
 }
+/* ZCode: the plain black and white of its app. */
+.chat-composer[data-provider='zcode'] {
+  --cmd-ink: #1c1d1f;
+  --cmd-grad: linear-gradient(100deg, #000000 0%, #3a3c3e 55%, #6f7376 100%);
+}
 
 :root[data-theme='dark'],
 :root[data-theme='dark'] .chat-composer[data-provider='antigravity'] {
@@ -1957,6 +1962,10 @@ body {
   --cmd-ink: #7cc0e0;
   --cmd-grad: linear-gradient(100deg, #6bb4d6 0%, #8fcde8 55%, #b5e0f2 100%);
 }
+:root[data-theme='dark'] .chat-composer[data-provider='zcode'] {
+  --cmd-ink: #eceeee;
+  --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8d9 55%, #9a9ea1 100%);
+}
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .chat-composer[data-provider='minimax'] {
     --cmd-ink: #ff6b98;
@@ -1969,6 +1978,10 @@ body {
   :root[data-theme='auto'] .chat-composer[data-provider='pi'] {
     --cmd-ink: #7cc0e0;
     --cmd-grad: linear-gradient(100deg, #6bb4d6 0%, #8fcde8 55%, #b5e0f2 100%);
+  }
+  :root[data-theme='auto'] .chat-composer[data-provider='zcode'] {
+    --cmd-ink: #eceeee;
+    --cmd-grad: linear-gradient(100deg, #ffffff 0%, #d5d8d9 55%, #9a9ea1 100%);
   }
 }
 

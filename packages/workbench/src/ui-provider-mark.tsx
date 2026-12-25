@@ -52,14 +52,15 @@ export const PI_MARK: ReadonlyArray<{ d: string; fill: string }> = [
   { d: 'M18 12H24V24H18Z', fill: PI_GOLD },
 ];
 
-type Mark = { d?: string; parts?: typeof PI_MARK; fill?: string; gradient?: readonly [string, string]; evenodd?: boolean; image?: string };
+type Mark = { d?: string; parts?: typeof PI_MARK; fill?: string; gradient?: readonly [string, string]; evenodd?: boolean; image?: string; tile?: boolean };
 const marks: Record<string, Mark> = {
   claude: { d: CLAUDE_MARK, fill: '#D97757' },
   codex: { d: OPENAI, fill: 'currentColor', evenodd: true },
   dsh: { d: DEEPSEEK, fill: '#4D6BFE' },
   antigravity: { d: ANTIGRAVITY, evenodd: true, image: ANTIGRAVITY_COLOURS },
   minimax: { d: MINIMAX_MARK, gradient: ['#EB2C6B', '#FB5A45'] },
-  zcode: { d: ZCODE_MARK, fill: '#0EA5E9' },
+  // Its app icon: the bare mark is plain black or white, too close to Codex and Grok in a list.
+  zcode: { d: ZCODE_MARK, tile: true },
   grok: { d: GROK_MARK, fill: 'currentColor', evenodd: true },
   pi: { parts: PI_MARK },
 };
@@ -84,7 +85,12 @@ export function ProviderMark({ provider, size = 16 }: { provider?: string; size?
         </linearGradient>
       </defs>
     ) : null}
-    {mark.image ? (
+    {mark.tile ? (
+      <>
+        <rect className="provider-mark-tile" x="0.5" y="0.5" width="23" height="23" rx="5.5" />
+        <path d={mark.d} fill="#fff" transform="translate(3.6 3.6) scale(.7)" />
+      </>
+    ) : mark.image ? (
       <image href={mark.image} width="24" height="24" />
     ) : mark.parts ? (
       mark.parts.map((part) => <path key={part.fill} d={part.d} fill={part.fill} />)

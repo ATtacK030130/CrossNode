@@ -1,1 +1,7 @@
 .provider-mark { flex: none; display: block; color: var(--ink); }
+/* ZCode's app icon is a black tile with a white mark in both themes; on dark a hairline keeps its edge. */
+.provider-mark-tile { fill: #0b0c0d; stroke: #0b0c0d; }
+:root[data-theme='dark'] .provider-mark-tile { stroke: rgb(183 188 191 / 0.75); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .provider-mark-tile { stroke: rgb(183 188 191 / 0.75); }
+}

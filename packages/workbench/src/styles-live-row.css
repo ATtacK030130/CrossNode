@@ -40,7 +40,7 @@
   --live-tone: #2f7698;
 }
 .turn-work[data-provider='zcode'] {
-  --live-tone: #0278b8;
+  --live-tone: #66696c;
 }
 :root[data-theme='dark'] .turn-work[data-provider='claude'] {
   --live-tone: #de7c5a;
@@ -61,7 +61,7 @@
   --live-tone: #7cc0e0;
 }
 :root[data-theme='dark'] .turn-work[data-provider='zcode'] {
-  --live-tone: #4cc2fb;
+  --live-tone: #a1a5a8;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .turn-work[data-provider='claude'] {
@@ -83,7 +83,7 @@
     --live-tone: #7cc0e0;
   }
   :root[data-theme='auto'] .turn-work[data-provider='zcode'] {
-    --live-tone: #4cc2fb;
+    --live-tone: #a1a5a8;
   }
 }
 .turn-work[data-provider='codex'] {
@@ -138,23 +138,23 @@
   display: block;
   max-width: none;
 }
-/* ZCode's own sky blue: the plain dots, and the ones the light is on. */
+/* ZCode's own black and white: the plain dots, and the ones the light is on. */
 .zcode-dots {
-  --zd-base: #38a9e4;
-  --zd-lit: #0369a1;
+  --zd-base: #55585b;
+  --zd-lit: #000000;
   position: relative;
   display: block;
   width: 20px;
   height: 20px;
 }
 :root[data-theme='dark'] .zcode-dots {
-  --zd-base: #1b9fe0;
-  --zd-lit: #c4ecff;
+  --zd-base: #a4a8ab;
+  --zd-lit: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme='auto'] .zcode-dots {
-    --zd-base: #1b9fe0;
-    --zd-lit: #c4ecff;
+    --zd-base: #a4a8ab;
+    --zd-lit: #ffffff;
   }
 }
 

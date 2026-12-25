@@ -13,8 +13,9 @@ const SHADES = 12;
 
 type Rgb = readonly [number, number, number];
 const rgb = (value: string): Rgb => {
-  const n = Number.parseInt(value.trim().slice(1), 16);
-  return Number.isFinite(n) ? [n >> 16, (n >> 8) & 255, n & 255] : [14, 165, 233];
+  // A minified stylesheet shortens #ffffff to #fff.
+  const hex = value.trim().slice(1), n = Number.parseInt(hex.length === 3 ? hex.replace(/./g, '$&$&') : hex, 16);
+  return Number.isFinite(n) ? [n >> 16, (n >> 8) & 255, n & 255] : [128, 128, 128];
 };
 
 type Paint = (dots: Dot[], retone?: boolean) => void;

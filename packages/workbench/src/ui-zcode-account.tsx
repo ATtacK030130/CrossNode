@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { claudeAccountSnapshots } from './lib-claude-account-cache.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { Icon } from './ui-icons.tsx';
 import { ZCODE_MARK } from './ui-provider-mark.tsx';
 import './styles-minimax-account.css';
+import './styles-zcode-account.css';
 
 interface ZcodeAccountData {
   source?: string;
@@ -18,11 +19,6 @@ interface ZcodeAccountData {
   profile?: string | null;
   message?: string | null;
 }
-
-const ZCODE_ACCOUNT_STYLE = {
-  '--mmx-rose': '#3B82F6',
-  '--mmx-orange': '#6366F1',
-} as CSSProperties;
 
 function isZcodeSource(source: string | undefined): boolean {
   return typeof source === 'string' && source.startsWith('zcode');
@@ -130,7 +126,6 @@ export function ZcodeAccountStrip({
     <div
       ref={surface}
       className="mmx-account"
-      style={ZCODE_ACCOUNT_STYLE}
       data-provider="zcode"
       data-state={state}
       data-unauthenticated={unauthenticated}
