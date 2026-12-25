@@ -1025,6 +1025,47 @@ test('DSH private homes cannot overlap projects through ordinary paths or juncti
   assert.deepEqual(await f.launches(), []);
 });
 
+test('ZCode keeps only its .zcode folder private, so projects may share the user home with it', async (t) => {
+  const f = await setup(t);
+  const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const saved = { [homeKey]: process.env[homeKey], ZCODE_DATA_BASE_DIR: process.env.ZCODE_DATA_BASE_DIR };
+  const restore = () => {
+    for (const [key, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+  };
+  t.after(restore);
+  delete process.env.ZCODE_DATA_BASE_DIR;
+  const zcode = (id: string, data_dir?: string) => ({
+    ...f.profile,
+    id,
+    provider: 'zcode',
+    native_config: { kind: 'zcode', ...(data_dir ? { data_dir } : {}) },
+  });
+  const register = (id: string, root: string) => f.call('projects.register', { id, name: id, root });
+
+  // The registered project lies inside the user home, beside .zcode.
+  process.env[homeKey] = f.directory;
+  assert.ok(!path.relative(f.directory, f.root).startsWith('..'), 'the fixture project is inside this home');
+  await f.call('agent_profiles.create', zcode('zcode-home'));
+  const beside = path.join(f.directory, 'beside');
+  await fs.mkdir(beside);
+  await register('beside', beside);
+
+  // Its own folder stays closed, from either side.
+  const inner = path.join(f.directory, '.zcode', 'v2');
+  await fs.mkdir(inner, { recursive: true });
+  for (const [index, root] of [path.dirname(inner), inner].entries())
+    await assert.rejects(register(`exposed-zcode-${index}`, root), { code: 'SCOPE_DENIED' });
+  await assert.rejects(f.call('agent_profiles.create', zcode('zcode-in-project', f.root)), { code: 'SCOPE_DENIED' });
+
+  // Sessions stay in the home's .zcode when the credentials are kept elsewhere.
+  const elsewhere = path.join(f.directory, 'elsewhere');
+  await fs.mkdir(elsewhere);
+  process.env[homeKey] = f.root;
+  await assert.rejects(f.call('agent_profiles.create', zcode('zcode-split', elsewhere)), { code: 'SCOPE_DENIED' });
+});
+
 test('registering a project cannot expose current, archived or historical DSH homes', async (t) => {
   const f = await setup(t);
   const oldHomeParent = path.join(f.directory, 'retired-agent-state');

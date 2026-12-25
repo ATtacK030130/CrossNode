@@ -4459,7 +4459,13 @@ export class Backend {
     if (profile.provider === 'minimax')
       references.push(minimaxDataDirectory(native?.kind === 'minimax' ? native : { kind: 'minimax' }, process.env));
     if (profile.provider === 'zcode')
-      references.push(zcodeDataDirectory(native?.kind === 'zcode' ? native : { kind: 'zcode' }, process.env));
+      // ZCode's data directory is the parent of `.zcode`, by default the whole user home, where projects may live.
+      // Its session database stays in the user home even when another data directory is chosen.
+      for (const base of new Set([
+        zcodeDataDirectory(native?.kind === 'zcode' ? native : { kind: 'zcode' }, process.env),
+        path.resolve(executionHome().directory),
+      ]))
+        references.push(path.join(base, '.zcode'));
     if (profile.provider === 'grok')
       references.push(grokHomeDirectory(native?.kind === 'grok' ? native : { kind: 'grok' }, process.env));
     if (profile.provider === 'pi') {
