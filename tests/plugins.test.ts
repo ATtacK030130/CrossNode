@@ -111,6 +111,69 @@ export default async function (cn) {
   assert.ok(await fs.stat(stopped), 'plugin data survives removal');
 });
 
+test('reloading reads every file of the plugin again, and nothing outside its folder', async (t) => {
+  const f = await setup(t);
+  // A folder name that needs escaping in an address.
+  const dir = path.join(f.directory, 'many #1 文件');
+  await fs.mkdir(path.join(dir, 'lib'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'node_modules', 'dep'), { recursive: true });
+  await fs.writeFile(path.join(f.directory, 'outside.mjs'), 'export const outside = {}; globalThis.outsideLoads = (globalThis.outsideLoads ?? 0) + 1;');
+  t.after(() => { delete (globalThis as any).outsideLoads; });
+  const write = (n: number) => plugin(dir, {
+    'plugin.json': manifest('many'),
+    'host.mjs': `import { createRequire } from 'node:module';
+import { direct, state } from './lib/direct.mjs';
+import data from './data.json' with { type: 'json' };
+import common from './common.cjs';
+import dep from 'dep';
+import passed, { n as named } from './passes-on.cjs';
+import '../outside.mjs';
+const require = createRequire(import.meta.url);
+export default (cn) => {
+  cn.handle('read', async () => ({
+    direct: direct(), data: data.n, common: common.n, nested: common.nested, dep, required: require('./required.cjs').n,
+    later: (await import('./later.mjs')).n, fromCommon: (await common.later()).n, passed: passed.n, named,
+  }));
+  cn.handle('shared', async () => (await import('./lib/direct.mjs')).state === state && (await common.direct()).state === state);
+};`,
+    'lib/direct.mjs': `import { n } from './deep.mjs'; export const state = {}; export const direct = () => n;`,
+    'lib/deep.mjs': `export const n = ${n};`,
+    'data.json': `{"n":${n}}`,
+    'common.cjs': `module.exports = { n: ${n}, nested: require('./nested.cjs').n, later: () => import('./from-common.mjs'), direct: () => import('./lib/direct.mjs') };`,
+    'nested.cjs': `exports.n = ${n};`,
+    'required.cjs': `exports.n = ${n};`,
+    'passes-on.cjs': `module.exports = require('./lib/passed.cjs');`,
+    'lib/passed.cjs': `exports.n = ${n};`,
+    'later.mjs': `export const n = ${n};`,
+    'from-common.mjs': `export const n = ${n};`,
+    'node_modules/dep/package.json': '{"type":"module","exports":"./index.js"}',
+    'node_modules/dep/index.js': `export default ${n};`,
+  });
+  const all = (n: number) => ({ direct: n, data: n, common: n, nested: n, dep: n, required: n, later: n, fromCommon: n, passed: n, named: n });
+  const call = (method: string) => f.call('plugins.call', { id: 'many', method });
+  await write(1);
+  const installed = await f.call('plugins.install', { source: dir });
+  assert.equal(installed.host, 'running', installed.error);
+  assert.deepEqual(await call('read'), all(1));
+  assert.equal(await call('shared'), true, 'one load has one copy of each module');
+  await write(2);
+  assert.equal((await f.call('plugins.reload', { id: 'many' })).error, null);
+  assert.deepEqual(await call('read'), all(2));
+  assert.equal(await call('shared'), true);
+  await write(3);
+  await f.call('plugins.set_enabled', { id: 'many', enabled: false });
+  await f.call('plugins.set_enabled', { id: 'many', enabled: true });
+  assert.deepEqual(await call('read'), all(3));
+  assert.equal((globalThis as any).outsideLoads, 1);
+
+  // The error names the file it is in, and the fixed file is read after a failed load too.
+  await fs.writeFile(path.join(dir, 'lib', 'deep.mjs'), `export const n = 0; throw new Error('deep broke');`);
+  assert.match((await f.call('plugins.reload', { id: 'many' })).error, /deep broke[\s\S]*deep\.mjs/);
+  await write(4);
+  assert.equal((await f.call('plugins.reload', { id: 'many' })).error, null);
+  assert.deepEqual(await call('read'), all(4));
+});
+
 test('a plugin can change Crossnode while it starts, and a stuck handler is released when it is switched off', async (t) => {
   const f = await setup(t);
   const dir = await plugin(path.join(f.directory, 'busy'), {
@@ -262,7 +325,8 @@ process.exit(0);
 test('Git plugins install a branch, update in place and keep the old version when the new one is invalid', async (t) => {
   const f = await setup(t);
   const repo = await plugin(path.join(f.directory, 'repo'), {
-    'plugin.json': manifest('from-git'), 'host.mjs': `export default (cn) => { cn.handle('v', () => 1); }`,
+    'plugin.json': manifest('from-git'), 'host.mjs': `import { v } from './v.mjs'; export default (cn) => { cn.handle('v', () => v); }`,
+    'v.mjs': 'export const v = 1;',
   });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: repo, stdio: 'pipe' });
   git('init', '-b', 'main'); git('add', '.'); git('commit', '-m', 'one');
@@ -272,7 +336,7 @@ test('Git plugins install a branch, update in place and keep the old version whe
   assert.match(first.commit, /^[a-f0-9]{40}$/);
   assert.equal(await f.call('plugins.call', { id: 'from-git', method: 'v' }), 1);
 
-  await fs.writeFile(path.join(repo, 'host.mjs'), `export default (cn) => { cn.handle('v', () => 2); }`);
+  await fs.writeFile(path.join(repo, 'v.mjs'), 'export const v = 2;');
   git('commit', '-am', 'two');
   const second = await f.call('plugins.update', { id: 'from-git' });
   assert.notEqual(second.commit, first.commit);

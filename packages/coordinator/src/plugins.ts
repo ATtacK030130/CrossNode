@@ -12,6 +12,7 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Backend } from './backend.ts';
 import { pluginIdSchema } from './plugin-contracts.ts';
+import { importPlugin } from './plugin-modules.ts';
 import { pluginTemplate } from './plugin-template.ts';
 
 const text = (max: number) => z.string().trim().max(max);
@@ -271,7 +272,7 @@ export class Plugins {
     });
   }
 
-  /** Picks up edited files. Files imported by host.mjs itself stay cached until Crossnode restarts. */
+  /** Picks up edited files, including those host.mjs imports from the plugin folder. */
   reload(id: string): Promise<PluginInfo> {
     return this.serial(async () => {
       const record = this.record(id);
@@ -568,9 +569,7 @@ export class Plugins {
   private async startHost(id: string, files: PluginFiles, run: Run) {
     const dataDir = path.join(this.dataRoot, id);
     await fs.mkdir(dataDir, { recursive: true });
-    // A new query string is how Node is told to read an edited module again.
-    const url = pathToFileURL(path.join(files.dir, files.host!)).href + '?v=' + randomUUID();
-    const module = (await import(url)) as { default?: unknown; activate?: unknown };
+    const module = await importPlugin(files.dir, files.host!, randomUUID());
     const setup = module.default ?? module.activate;
     if (typeof setup !== 'function') return;
     const cleanup: unknown = await setup(this.hostApi(id, files, dataDir, run));
