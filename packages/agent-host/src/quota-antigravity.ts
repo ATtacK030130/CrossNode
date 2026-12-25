@@ -5,8 +5,11 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardQuota } from '../../contracts/src/dashboard.ts';
 import {
+  ANTIGRAVITY_FILE_LOGIN_TOKEN,
   ANTIGRAVITY_LEGACY_TOKEN_FILE,
   ANTIGRAVITY_UNIFIED_TOKEN_FILE,
+  copyAntigravityFileLogin,
+  findAntigravityFileLogin,
   findAntigravityUnifiedSessionFlag,
   prepareAntigravityChildEnvironment,
 } from './antigravity-runtime.ts';
@@ -816,6 +819,26 @@ async function findValidTokenFile(candidates: string[]): Promise<string | undefi
   return undefined;
 }
 
+/** The token file this profile signs in with; `agy login` files only count in file storage mode. */
+async function findTokenFile(
+  runtime: RuntimeSettings,
+  env: NodeJS.ProcessEnv,
+  fileStorageMode: boolean,
+  unifiedSessionActive: boolean,
+): Promise<string | undefined> {
+  if (fileStorageMode) {
+    const ownerHome = resolveOwnerHome(env);
+    const native = runtime.native_config?.kind === 'antigravity' ? runtime.native_config : undefined;
+    const login = await findAntigravityFileLogin(
+      ownerHome,
+      native?.gemini_dir ?? path.join(ownerHome, '.gemini'),
+      native?.app_data_dir ?? 'crossnode',
+    );
+    if (login) return path.join(login, ANTIGRAVITY_FILE_LOGIN_TOKEN);
+  }
+  return findValidTokenFile(buildTokenCandidates(runtime, env, fileStorageMode, unifiedSessionActive));
+}
+
 /**
  * Fast non-interactive static credential pre-check (~30ms, zero `agy` process cold start,
  * zero browser/OS key-access popups).
@@ -834,9 +857,7 @@ async function checkStaticAntigravityCredentials(
   const native = runtime.native_config?.kind === 'antigravity' ? runtime.native_config : undefined;
   const unifiedSessionActive = Boolean(await findAntigravityUnifiedSessionFlag(ownerHome, native?.gemini_dir));
 
-  const tokenFile = await findValidTokenFile(
-    buildTokenCandidates(runtime, hostEnv, fileStorageMode, unifiedSessionActive),
-  );
+  const tokenFile = await findTokenFile(runtime, hostEnv, fileStorageMode, unifiedSessionActive);
   if (tokenFile) {
     return { status: 'present', tokenFile };
   }
@@ -1154,9 +1175,7 @@ export async function readAntigravityQuota(
     // Manager under LOGON_WITH_PROFILE.
     const tokenToStage =
       precheckedTokenFile ??
-      (await findValidTokenFile(
-        buildTokenCandidates(options.runtime, process.env, fileStorageMode, unifiedSessionActive),
-      ));
+      (await findTokenFile(options.runtime, process.env, fileStorageMode, unifiedSessionActive));
     if (tokenToStage) {
       const isolatedHome =
         process.platform === 'win32'
@@ -1166,8 +1185,12 @@ export async function readAntigravityQuota(
         try {
           const tokenName = path.basename(tokenToStage);
           const targetDir = path.join(isolatedHome, '.gemini', 'antigravity-cli');
-          await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-          await fs.copyFile(tokenToStage, path.join(targetDir, tokenName));
+          if (tokenName === ANTIGRAVITY_FILE_LOGIN_TOKEN) {
+            await copyAntigravityFileLogin(path.dirname(tokenToStage), targetDir);
+          } else {
+            await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
+            await fs.copyFile(tokenToStage, path.join(targetDir, tokenName));
+          }
           if (tokenName === ANTIGRAVITY_UNIFIED_TOKEN_FILE) {
             await fs.copyFile(tokenToStage, path.join(isolatedHome, '.gemini', tokenName));
           }

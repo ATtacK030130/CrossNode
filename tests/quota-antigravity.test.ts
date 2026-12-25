@@ -296,6 +296,36 @@ exit 44
   },
 );
 
+test('quota over SSH hands agy the files written by agy login', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-quota-login-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const cli = path.join(home, '.gemini', 'antigravity-cli');
+  const names = ['antigravity-oauth-token-unified', 'antigravity-oauth-token-unified-session'];
+  await fs.mkdir(cli, { recursive: true });
+  await fs.writeFile(path.join(cli, names[0]!), 'synthetic-login');
+  await fs.writeFile(path.join(cli, names[1]!), '');
+  const seen = path.join(home, 'seen.json');
+  const fakeAgy = path.join(home, 'fake-agy.mjs');
+  await fs.writeFile(
+    fakeAgy,
+    `import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+const dir = path.join(os.homedir(), '.gemini', 'antigravity-cli');
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.fromEntries(fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]))));
+`,
+  );
+  const source = `
+    import { readAntigravityQuota } from ${JSON.stringify(new URL('../packages/agent-host/src/quota-antigravity.ts', import.meta.url).href)};
+    await readAntigravityQuota({ executable: process.execPath, executable_args: [process.argv[1]], runtime: { web_search: 'disabled', environment_keys: [] } });
+  `;
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', source, fakeAgy], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, SSH_CONNECTION: '1' },
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(seen, 'utf8')), {
+    [names[0]!]: 'synthetic-login',
+    [names[1]!]: '',
+  });
+});
+
 test('hasWindowsCmdkeyTarget distinguishes stored entries from localized empty headers for unified and legacy slots', () => {
   const zhAbsent =
     '\r\ngemini:antigravity-unified 的当前保存的凭据:\r\n\r\n* 无 *\r\n';

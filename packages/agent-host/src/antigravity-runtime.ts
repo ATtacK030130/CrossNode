@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resumeAcpSession } from './acp-session-resume.ts';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAudioInput, AgentEmbeddedContextInput, AgentImageInput } from './image-input.ts';
 import {
   attachmentTransportLimits,
@@ -402,6 +402,10 @@ export type PreparedAntigravityRuntime = {
 export const ANTIGRAVITY_UNIFIED_SESSION_FLAG = 'antigravity-unified-session';
 export const ANTIGRAVITY_LEGACY_TOKEN_FILE = 'antigravity-oauth-token';
 export const ANTIGRAVITY_UNIFIED_TOKEN_FILE = 'antigravity-unified-oauth-token';
+/** File-based credential storage (SSH / WSL / headless Linux), measured on agy 1.6.4: `agy login`
+ * writes this pair to `antigravity-cli`, while `agy acp` reads it only from its own app directory. */
+export const ANTIGRAVITY_FILE_LOGIN_TOKEN = 'antigravity-oauth-token-unified';
+export const ANTIGRAVITY_FILE_LOGIN_MARKER = 'antigravity-oauth-token-unified-session';
 
 const MAX_ANTIGRAVITY_TOKEN_FILE_BYTES = 65536;
 const LINUX_SESSION_ENV_KEYS = [
@@ -471,6 +475,55 @@ async function isValidAntigravityTokenFile(filePath: string): Promise<boolean> {
     return stat.isFile() && !stat.isSymbolicLink() && stat.size > 0 && stat.size <= MAX_ANTIGRAVITY_TOKEN_FILE_BYTES;
   } catch {
     return false;
+  }
+}
+
+/** Directory holding the `agy login` files this profile should use, if any. */
+export async function findAntigravityFileLogin(
+  ownerHome: string,
+  geminiDir: string,
+  appDataDir: string,
+): Promise<string | undefined> {
+  const signedInAt = async (directory: string): Promise<number | undefined> => {
+    const token = path.join(directory, ANTIGRAVITY_FILE_LOGIN_TOKEN);
+    if (!(await isValidAntigravityUnifiedSessionFlag(path.join(directory, ANTIGRAVITY_FILE_LOGIN_MARKER)))) return undefined;
+    if (!(await isValidAntigravityTokenFile(token))) return undefined;
+    return (await fs.lstat(token).catch(() => null))?.mtimeMs;
+  };
+  const own = path.resolve(geminiDir, appDataDir);
+  const cli = path.resolve(geminiDir, 'antigravity-cli');
+  const ownerCli = path.resolve(ownerHome, '.gemini', 'antigravity-cli');
+  // `agy login` always writes to antigravity-cli, so it outranks the copy made for ACP earlier.
+  if ((await signedInAt(cli)) !== undefined) return cli;
+  const ownTime = await signedInAt(own);
+  if (cli === ownerCli) return ownTime === undefined ? undefined : own;
+  // A custom gemini_dir may hold a separate account: the default login only fills in
+  // when that directory has none, or replaces an older `agy login` copy.
+  if (ownTime === undefined && await isValidAntigravityTokenFile(path.join(own, ANTIGRAVITY_LEGACY_TOKEN_FILE))) return undefined;
+  const ownerTime = await signedInAt(ownerCli);
+  if (ownerTime !== undefined && (ownTime === undefined || ownerTime > ownTime)) return ownerCli;
+  return ownTime === undefined ? undefined : own;
+}
+
+/** Copy the token first and the marker last, so agy never sees a marker without its token. */
+export async function copyAntigravityFileLogin(source: string, target: string): Promise<void> {
+  if (path.resolve(source) === path.resolve(target)) return;
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  for (const name of [ANTIGRAVITY_FILE_LOGIN_TOKEN, ANTIGRAVITY_FILE_LOGIN_MARKER]) {
+    const bytes = await fs.readFile(path.join(source, name));
+    const file = path.join(target, name);
+    const existing = await fs.lstat(file).catch(() => null);
+    if (existing) {
+      if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1) return;
+      if (bytes.equals(await fs.readFile(file))) continue;
+    }
+    const staging = `${file}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(staging, bytes, { mode: 0o600, flag: 'wx' });
+      await fs.rename(staging, file);
+    } finally {
+      await fs.rm(staging, { force: true }).catch(() => {});
+    }
   }
 }
 
@@ -578,7 +631,18 @@ export async function prepareAntigravityChildEnvironment(cwd: string, source: No
       stageFileTokens = true;
     }
   }
-  if (stageFileTokens && auth?.policy) {
+  const fileLogin = stageFileTokens && auth?.policy
+    ? await findAntigravityFileLogin(ownerHome, auth.policy.geminiDir, auth.policy.appDataDir)
+    : undefined;
+  if (fileLogin && auth?.policy) {
+    for (const target of [
+      path.join(auth.policy.geminiDir, auth.policy.appDataDir),
+      path.join(home, '.gemini', 'antigravity-cli'),
+    ]) {
+      // Non-fatal: let agy proceed and report auth state cleanly.
+      await copyAntigravityFileLogin(fileLogin, target).catch(() => {});
+    }
+  } else if (stageFileTokens && auth?.policy) {
     const policyTokenPath = path.join(auth.policy.geminiDir, auth.policy.appDataDir, ANTIGRAVITY_LEGACY_TOKEN_FILE);
     const cliTokenPaths = [
       path.join(auth.policy.geminiDir, 'antigravity-cli', ANTIGRAVITY_LEGACY_TOKEN_FILE),

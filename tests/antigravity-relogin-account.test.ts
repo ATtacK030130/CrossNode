@@ -249,6 +249,15 @@ test('localAccountCredentialStamp detects creating and removing antigravity-unif
   await fs.rm(flagFile);
   const afterDelete = await localAccountCredentialStamp(profile);
   assert.equal(afterDelete, before);
+
+  // File storage mode: `agy login` writes to antigravity-cli; the ACP copy is Crossnode's own.
+  for (const [directory, changes] of [['antigravity-cli', true], ['crossnode', false]] as const) {
+    await fs.mkdir(path.join(geminiDir, directory), { recursive: true });
+    const token = path.join(geminiDir, directory, 'antigravity-oauth-token-unified');
+    await fs.writeFile(token, 'synthetic');
+    assert.equal((await localAccountCredentialStamp(profile)) !== before, changes, directory);
+    await fs.rm(token);
+  }
 });
 
 test('AntigravityLoginSessionManager surfaces sanitized failure details via activeFor', async (t) => {

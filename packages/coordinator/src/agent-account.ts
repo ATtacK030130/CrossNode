@@ -122,6 +122,9 @@ function localAccountCredentialFiles(profile: CatalogProfile): string[] {
       path.join(home, '.gemini', 'antigravity-unified-oauth-token'),
       path.join(home, '.gemini', 'antigravity-cli', 'antigravity-unified-oauth-token'),
       path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      // Written by `agy login` in file storage mode. The copy in the ACP app directory is
+      // left out on purpose: Crossnode refreshes it itself, which is not an account change.
+      path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
     ]);
     if (profile.native_config?.kind === 'antigravity') {
       const geminiDir = profile.native_config.gemini_dir ?? path.join(home, '.gemini');
@@ -132,6 +135,7 @@ function localAccountCredentialFiles(profile: CatalogProfile): string[] {
       files.add(path.join(geminiDir, appDir, 'antigravity-unified-oauth-token'));
       files.add(path.join(geminiDir, appDir, 'antigravity-oauth-token'));
       files.add(path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'));
+      files.add(path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token-unified'));
     } else {
       files.add(path.join(home, '.gemini', 'crossnode', 'antigravity-unified-oauth-token'));
       files.add(path.join(home, '.gemini', 'crossnode', 'antigravity-oauth-token'));

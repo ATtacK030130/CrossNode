@@ -135,6 +135,56 @@ test('prepareAntigravityChildEnvironment preserves headless Linux auth, proxy, a
   assert.equal(seededPolicy,'synthetic-oauth-token-payload');
 });
 
+// File names and lookup directories measured on agy 1.6.4 over SSH: `agy login` writes the pair to
+// antigravity-cli, `agy acp` reads it only from <gemini_dir>/<app_data_dir>.
+test('agy login over SSH reaches the ACP app directory and later sign-ins replace it',async(t)=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-file-login-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const ownerHome=path.join(root,'owner-home'),geminiDir=path.join(ownerHome,'.gemini');
+  const cliDir=path.join(geminiDir,'antigravity-cli'),policyDir=path.join(geminiDir,'crossnode'),cwd=path.join(root,'run-cwd');
+  const token='antigravity-oauth-token-unified',marker='antigravity-oauth-token-unified-session';
+  await fs.mkdir(cliDir,{recursive:true});await fs.mkdir(policyDir,{recursive:true});await fs.mkdir(cwd,{recursive:true});
+  const prepare=(gemini=geminiDir,hostEnv:NodeJS.ProcessEnv={HOME:ownerHome,SSH_CONNECTION:'1'})=>prepareAntigravityChildEnvironment(
+    cwd,{PATH:'/usr/bin'},false,{platform:'linux',policy:{geminiDir:gemini,appDataDir:'crossnode'},hostEnv});
+
+  // A token without its marker is not a finished sign-in.
+  await fs.writeFile(path.join(cliDir,token),'account-a');
+  await prepare();
+  await assert.rejects(fs.access(path.join(policyDir,token)));
+
+  // The login wins over a plain token left behind by an older agy.
+  await fs.writeFile(path.join(cliDir,marker),'');
+  await fs.writeFile(path.join(policyDir,'antigravity-oauth-token'),'old-plain-token');
+  const env=await prepare();
+  for(const directory of [policyDir,path.join(env.HOME,'.gemini','antigravity-cli')]){
+    assert.equal(await fs.readFile(path.join(directory,token),'utf8'),'account-a');
+    assert.equal(await fs.readFile(path.join(directory,marker),'utf8'),'');
+  }
+  assert.deepEqual((await fs.readdir(policyDir)).sort(),['antigravity-oauth-token',token,marker].sort());
+
+  // Signing in as someone else replaces the copy even if agy refreshed the copy afterwards.
+  await fs.writeFile(path.join(cliDir,token),'account-b');
+  const past=new Date(Date.now()-60_000);
+  await fs.utimes(path.join(cliDir,token),past,past);
+  await prepare();
+  assert.equal(await fs.readFile(path.join(policyDir,token),'utf8'),'account-b');
+
+  // A custom gemini_dir with its own account keeps it; an empty one uses the default login.
+  const separate=path.join(root,'separate'),empty=path.join(root,'empty');
+  await fs.mkdir(path.join(separate,'crossnode'),{recursive:true});
+  await fs.writeFile(path.join(separate,'crossnode','antigravity-oauth-token'),'account-c');
+  await prepare(separate);
+  assert.deepEqual(await fs.readdir(path.join(separate,'crossnode')),['antigravity-oauth-token']);
+  await prepare(empty);
+  assert.equal(await fs.readFile(path.join(empty,'crossnode',token),'utf8'),'account-b');
+  // After signing in again, the older copy there is replaced too.
+  await fs.writeFile(path.join(cliDir,token),'account-d');
+  const later=new Date(Date.now()+60_000);
+  await fs.utimes(path.join(cliDir,token),later,later);
+  await prepare(empty);
+  assert.equal(await fs.readFile(path.join(empty,'crossnode',token),'utf8'),'account-d');
+});
+
 test('prepareAntigravityChildEnvironment links user-owned Library/Keychains on macOS without exposing HOME dotfiles',async(t)=>{
   if(process.platform==='win32') return;
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-agy-darwin-env-'));

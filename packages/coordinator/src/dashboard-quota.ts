@@ -234,7 +234,8 @@ export class DashboardQuotas {
     if (!node && profile.provider === 'claude') files.push(path.join(profile.native_config?.kind === 'claude' ? profile.native_config.config_dir : os.homedir()+'/.claude', '.credentials.json'));
     if (!node && profile.provider === 'antigravity') {
       const defaultToken = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-      files.push(defaultToken);
+      // The second name is what `agy login` writes in file storage mode.
+      files.push(defaultToken, `${defaultToken}-unified`);
       if (profile.native_config?.kind === 'antigravity') {
         const geminiDir = profile.native_config.gemini_dir ?? path.join(os.homedir(), '.gemini');
         const customAppToken = path.join(
@@ -244,7 +245,7 @@ export class DashboardQuotas {
         );
         if (customAppToken !== defaultToken) files.push(customAppToken);
         const customCliToken = path.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token');
-        if (customCliToken !== defaultToken && customCliToken !== customAppToken) files.push(customCliToken);
+        if (customCliToken !== defaultToken && customCliToken !== customAppToken) files.push(customCliToken, `${customCliToken}-unified`);
       } else {
         const crossnodeToken = path.join(os.homedir(), '.gemini', 'crossnode', 'antigravity-oauth-token');
         if (crossnodeToken !== defaultToken) files.push(crossnodeToken);
