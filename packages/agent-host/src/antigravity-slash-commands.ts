@@ -193,6 +193,7 @@ const CROSSNODE_CONTEXT_MARKERS = [
   '\n\n[Crossnode subagent policy]\n',
   '\n\n<crossnode_message_attachments>\n',
   '\n\n[Workstation-assigned extensions]\n',
+  '\n\n[Crossnode project rules]\n',
   '\n\n[Crossnode persistent memory]\n',
 ] as const;
 

@@ -12,6 +12,7 @@ const CROSSNODE_PROMPT_MARKERS = [
   '[Crossnode current-turn authorization]',
   '<crossnode_message_attachments>',
   '[Workstation-assigned extensions]',
+  '[Crossnode project rules]',
   '[Crossnode persistent memory]',
 ] as const;
 

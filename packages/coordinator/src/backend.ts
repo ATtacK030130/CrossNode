@@ -585,6 +585,7 @@ export class Backend {
             tokens: recorded.memory_tokens,
           });
         }
+        memoryFiles.push(...(recorded.project_rules ?? []));
       } else if (this.preferences.get().memory_enabled) {
         const memoryText = this.memoryStore.buildPromptContext({
           project_id: input.projectId,

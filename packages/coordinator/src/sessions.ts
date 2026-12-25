@@ -103,11 +103,14 @@ import { isOriginalBranchMaterialization } from './conversation-branches.ts';
 import type { NativeForkSpec } from '../../agent-host/src/native-fork.ts';
 import { compactReceiptSchema, compactReceiptDashboardUpdate } from '../../agent-host/src/compact-receipt.ts';
 import { estimateTokensForText } from './context-breakdown.ts';
+import { loadsProjectRulesItself, projectRulesContext } from './project-rules.ts';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 export interface RecordedTurnContextHints {
   memory_injected: boolean;
   memory_tokens: number;
+  /** Rule files attached to this turn; empty when the CLI loads them itself. */
+  project_rules?: Array<{ path: string; tokens: number }>;
   extensions_prompt_tokens: number;
   preamble_tokens: number;
   attachment_tokens: number;
@@ -4191,6 +4194,14 @@ export class Sessions {
               conversation_id: conversationId ?? null,
             })
           : '';
+      // Like the memory index, this opens a new native history; a resumed or forked one already has it.
+      const projectRules =
+        !resume && !fork && args.control !== 'compact' && !loadsProjectRulesItself(args.provider, agentCwdIsWorkspace)
+          ? await host.checkouts.resolveContext(undefined, boundCheckoutId)
+              .then((context) => projectRulesContext(context.files))
+              .catch(() => undefined)
+          : undefined;
+      const openingContext = (projectRules?.text ?? '') + memoryContext;
       if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok' || args.provider === 'pi')) {
         // Native team jobs need the same owned control channel as ordinary chats.
         // A job-only runtime is closed after this run; it never becomes another conversation.
@@ -4212,6 +4223,7 @@ export class Sessions {
         this.recordTurnContextHints(args.id, {
           memory_injected: Boolean(memoryContext),
           memory_tokens: memoryContext ? estimateTokensForText(memoryContext) : 0,
+          project_rules: projectRules?.files ?? [],
           extensions_prompt_tokens: extensionPrompt ? estimateTokensForText(extensionPrompt) : 0,
           preamble_tokens: estimateTokensForText(permissionContext + subagentPolicyContext),
           attachment_tokens:
@@ -4234,7 +4246,7 @@ export class Sessions {
             subagentPolicyContext +
             attachmentPrompt +
             extensionPrompt +
-            memoryContext,
+            openingContext,
           images,
           ...(audio.length ? { audio } : {}),
           ...(embeddedContexts.length ? { embeddedContexts } : {}),
@@ -4358,7 +4370,7 @@ export class Sessions {
               permissionContext +
               attachmentPrompt +
               (extensionSnapshot ? this.extensions!.prompt(extensionSnapshot, extensionChanges) : '') +
-              memoryContext,
+              openingContext,
             model: args.model,
             resume,
             monitor_stdin: process.platform !== 'win32',
@@ -4568,7 +4580,7 @@ export class Sessions {
               permissionContext +
               attachmentPrompt +
               (extensionSnapshot ? this.extensions!.prompt(extensionSnapshot, extensionChanges) : '') +
-              memoryContext,
+              openingContext,
             model: args.model,
             resume,
             monitor_stdin: true,
