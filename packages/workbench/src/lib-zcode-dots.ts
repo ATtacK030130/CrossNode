@@ -6,14 +6,14 @@ import type { LiveState } from './lib-live-row.ts';
  * a dotted Z while it works; here the same dots also rearrange into the shape of each operation. A pose says
  * where every dot is at a moment; a change of state only carries the dots across, each to the nearest free place.
  *
- * This file is motion only; ui-zcode-dots.tsx draws it.
+ * This file is motion only; ui-zcode-dots.tsx draws it. lib-zcode-mascot.ts carries its own dots the same way.
  */
 export type DotsState = LiveState | 'gone';
 /** Centre, radius, opacity, and how far the colour has gone from the base tone to the bright one. */
 export type Dot = { x: number; y: number; r: number; a: number; lit: number };
 
 export const COUNT = 40;
-const dot = (x: number, y: number, r: number, a: number, lit = 0): Dot => ({ x, y, r, a, lit });
+export const dot = (x: number, y: number, r: number, a: number, lit = 0): Dot => ({ x, y, r, a, lit });
 const hidden = (x = 10, y = 10): Dot => dot(x, y, 0.3, 0);
 const fill = (dots: Dot[]) => {
   while (dots.length < COUNT) dots.push(hidden());
@@ -26,7 +26,7 @@ const ROWS = [3.25, 7.75, 12.25, 16.75];
 
 /** The Z of ZCode's loader, column by row: two bars, each with a break where the slash passes, as in the logo. */
 const Z_ROWS = [[0, 1, 2, 3, 5, 6, 7], [4, 5, 6], [3, 4, 5], [3, 4], [2, 3, 4], [1, 2, 3], [0, 1, 2, 4, 5, 6, 7]];
-const Z = Z_ROWS.flatMap((columns, row) => columns.map((c) => ({
+export const Z = Z_ROWS.flatMap((columns, row) => columns.map((c) => ({
   x: column(c), y: 2.5 + 2.5 * row, row,
   /** Where a pen writing the letter would be, 0..1. */
   pen: row === 0 ? 0.3 * c / 7 : row === 6 ? 0.7 + 0.3 * c / 7 : 0.3 + 0.4 * row / 6,
@@ -34,7 +34,7 @@ const Z = Z_ROWS.flatMap((columns, row) => columns.map((c) => ({
 /** The letter's places, spread evenly over the sphere; the other dots fade while it stands. */
 const Z_OF = new Map(Z.map((place, j) => [Math.floor(j * COUNT / Z.length), place]));
 
-const SPHERE = Array.from({ length: COUNT }, (_, i) => {
+export const SPHERE = Array.from({ length: COUNT }, (_, i) => {
   const y = 1 - 2 * (i + 0.5) / COUNT, ring = Math.sqrt(1 - y * y), turn = Math.PI * (3 - Math.sqrt(5)) * i;
   return [Math.cos(turn) * ring, y, Math.sin(turn) * ring] as const;
 });
@@ -195,28 +195,48 @@ const poseOf = (state: DotsState) => POSES[state === 'compose' ? 'edit' : state]
 /** Seconds into each state that show it plainly when motion is reduced. */
 const STILL: Record<DotsState, number> = { think: 5.8, read: 0.5, search: 0.2, edit: 1.1, compose: 1.1, run: 0.3, reply: 0.15, wait: 0, gone: 0 };
 /** Seconds one dot takes to its new place, and by how much the last ones start after the first. */
-const MOVE = 0.3, SPREAD = 0.08, ARRIVE = MOVE + SPREAD;
+const MOVE = 0.3, SPREAD = 0.08;
+export const ARRIVE = MOVE + SPREAD;
 
-export class DotsMotion {
-  state: DotsState;
+export type Pose = (t: number) => Dot[];
+/** How dots cross to their next places: seconds for one, seconds between the first and the last to leave, and the bow of their way. */
+export type Crossing = {
+  move: number; spread: number; bow: number;
+  /** Leave in order from left to right and meet places that hold still, instead of in no order and in motion. */
+  sweep?: boolean;
+};
+
+/** Dots that hold one pose at a time and flow across to the next. Every pose has the same number of dots. */
+export class DotFlow<S extends string> {
+  state: S;
   dots: Dot[];
   /** Which place of the pose each dot holds. */
-  private place = Array.from({ length: COUNT }, (_, i) => i);
+  private place: number[];
   /** A change of state under way: where each dot was, where its place will be on arrival, and how fast that moves. */
   private move: { from: Dot[]; to: Dot[]; drift: Array<readonly [number, number]> } | null = null;
+  protected crossing: Crossing = { move: MOVE, spread: SPREAD, bow: 0.14 };
   private t = 0;
+  private poseOf: (state: S) => Pose;
+  private still: Record<S, number>;
 
-  constructor(state: DotsState) {
+  constructor(state: S, poseOf: (state: S) => Pose, still: Record<S, number>) {
     this.state = state;
+    this.poseOf = poseOf;
+    this.still = still;
     this.dots = poseOf(state)(0);
+    this.place = this.dots.map((_, i) => i);
   }
 
-  go(state: DotsState) {
+  /** Seconds since the last change of state. */
+  get elapsed() { return this.t; }
+
+  go(state: S) {
     if (state === this.state) return;
-    const same = poseOf(state) === poseOf(this.state);
+    const pose = this.poseOf(state), same = pose === this.poseOf(this.state);
     this.state = state;
     if (same) return;
-    const goals = poseOf(state)(ARRIVE), soon = poseOf(state)(ARRIVE + 0.01);
+    const { move, spread, sweep } = this.crossing, arrive = move + spread;
+    const goals = pose(arrive), soon = sweep ? goals : pose(arrive + 0.01);
     this.assign(goals);
     this.t = 0;
     this.move = {
@@ -245,30 +265,36 @@ export class DotsMotion {
   }
 
   /** The one frame that stands for a state when motion is reduced. */
-  hold(state: DotsState) {
+  hold(state: S) {
     this.state = state;
     this.move = null;
-    this.t = STILL[state];
+    this.t = this.still[state];
     this.place = this.place.map((_, i) => i);
-    this.dots = poseOf(state)(this.t);
+    this.dots = this.poseOf(state)(this.t);
   }
 
   advance(seconds: number) {
     // The first frame of a loop can carry a time slightly before the moment it was asked for.
     this.t += Math.max(0, seconds);
-    const { move } = this, left = this.t - ARRIVE;
+    const { move } = this, { move: time, spread, bow: bend, sweep } = this.crossing, left = this.t - time - spread;
     if (!move || left >= 0) {
-      const goals = poseOf(this.state)(this.t);
+      const goals = this.poseOf(this.state)(this.t);
       this.move = null;
       this.dots = this.place.map((j) => goals[j]!);
       return;
     }
     this.dots = move.from.map((a, i) => {
-      const b = move.to[i]!, start = SPREAD * i / COUNT, k = seg(this.t, start, start + MOVE, easeInOut);
+      const b = move.to[i]!, start = spread * (sweep ? clamp(b.x / 20) : i / this.dots.length), k = seg(this.t, start, start + time, easeInOut);
       // The place is met in motion; on the way there, a slight bow to alternate sides.
       const bx = b.x + move.drift[i]![0] * left, by = b.y + move.drift[i]![1] * left;
-      const bow = Math.sin(Math.PI * k) * 0.14 * (i % 2 ? 1 : -1), dx = bx - a.x, dy = by - a.y;
+      const bow = Math.sin(Math.PI * k) * bend * (i % 2 ? 1 : -1), dx = bx - a.x, dy = by - a.y;
       return dot(mix(a.x, bx, k) - dy * bow, mix(a.y, by, k) + dx * bow, mix(a.r, b.r, k), mix(a.a, b.a, k), mix(a.lit, b.lit, k));
     });
+  }
+}
+
+export class DotsMotion extends DotFlow<DotsState> {
+  constructor(state: DotsState) {
+    super(state, poseOf, STILL);
   }
 }

@@ -199,6 +199,7 @@ const AntigravityCat = lazyOptional(async () => ({ default: (await import('../ui
 const MinimaxWaveMascot = lazyOptional(async () => ({ default: (await import('../ui-minimax-wave.tsx')).MinimaxWaveMascot }));
 const GrokMascot = lazyOptional(async () => ({ default: (await import('../ui-grok-mascot.tsx')).GrokMascot }));
 const PiMascot = lazyOptional(async () => ({ default: (await import('../ui-pi-mascot.tsx')).PiMascot }));
+const ZcodeMascot = lazyOptional(async () => ({ default: (await import('../ui-zcode-mascot.tsx')).ZcodeMascot }));
 // Multi-agent call UI loads on demand so 1-on-1 chats open faster.
 const ConfigProfileEditor = lazyView(
   async () => ({ default: (await import('../form-profile.tsx')).ProfileEditor }),
@@ -5512,7 +5513,9 @@ export function ConversationDetail({
                                   ? <GrokMascot />
                                   : c.agent_profile?.provider === 'pi'
                                     ? <PiMascot />
-                                    : null
+                                    : c.agent_profile?.provider === 'zcode'
+                                      ? <ZcodeMascot />
+                                      : null
                   }
                 corner={canToggleWorktree ? (
                   <WorktreeComposerToggle

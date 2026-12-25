@@ -29,8 +29,13 @@ const ANTIGRAVITY_COLOURS = 'data:image/svg+xml,' + encodeURIComponent(
   + blob('M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z', '#FFEE48', 3.303)
   + '</g></svg>');
 
-// Geometric ZCode monogram drawn on a 24 grid (180-degree symmetric, uniform ~3.6u stroke weight).
-export const ZCODE_MARK = 'M4.5 3.5H19.5a1 1 0 0 1 1 1v2.2a1.2 1.2 0 0 1-.42.91L9.1 16.9H19.5a1 1 0 0 1 1 1v1.6a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1v-2.2a1.2 1.2 0 0 1 .42-.91L14.9 7.1H4.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z';
+// The official ZCode mark (ZCodeAboutLogo.tsx in its repository): top bar, slash and bottom bar, scaled to a 24 grid.
+export const ZCODE_PARTS = {
+  top: 'M12.55 2.65L11.01 4.85C10.77 5.19 10.37 5.4 9.94 5.4H1.55V2.65Z',
+  slash: 'M23 2.65L9.8 21.35H1L14.2 2.65Z',
+  bottom: 'M11.45 21.35L13 19.15C13.24 18.81 13.64 18.6 14.07 18.6H22.45V21.35Z',
+};
+export const ZCODE_MARK = ZCODE_PARTS.top + ZCODE_PARTS.slash + ZCODE_PARTS.bottom;
 
 // The official Grok (xAI) mark: a black hole cut by a single slash (lobehub icons-static-svg `grok`), drawn on a
 // 24 grid. Monochrome by design, so it inherits the ink like the OpenAI blossom.
@@ -54,7 +59,7 @@ const marks: Record<string, Mark> = {
   dsh: { d: DEEPSEEK, fill: '#4D6BFE' },
   antigravity: { d: ANTIGRAVITY, evenodd: true, image: ANTIGRAVITY_COLOURS },
   minimax: { d: MINIMAX_MARK, gradient: ['#EB2C6B', '#FB5A45'] },
-  zcode: { d: ZCODE_MARK, gradient: ['#3B82F6', '#6366F1'] },
+  zcode: { d: ZCODE_MARK, fill: '#0EA5E9' },
   grok: { d: GROK_MARK, fill: 'currentColor', evenodd: true },
   pi: { parts: PI_MARK },
 };

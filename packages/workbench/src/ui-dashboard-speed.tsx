@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, type CSSProperties } from 'react';
 import type { ClawdMood, SpeedMascot } from './lib-clawd.ts';
 import { catFrames, catPaths, type CatFrame, type CatIdlePose } from './lib-cat-sprite.ts';
 import { DRAGON_BOX, DRAGON_GRID, DRAGON_K, dragonPicture, paintDragon } from './lib-dragon-sprite.ts';
+import { ZCODE_PARTS } from './ui-provider-mark.tsx';
+import './styles-zcode-mascot.css';
 
 // Clawd, cell for cell from Claude Code's welcome art:  ▐▛███▜▌ / ▝▜█████▛▘ / ▘▘ ▝▝
 // Quadrant blocks are half a cell wide and half a cell tall, so one pixel is 1 wide and 2 tall.
@@ -350,6 +352,36 @@ export function PiSprite({ x, y, size, mood }: { x: number; y: number; size: num
   );
 }
 
+/** ZCode speed companion: the official Z on two feet, `x` its middle and `y` the ground. The slash and the bottom
+ *  bar step in turn; dashing it leans into the run. */
+export function ZcodeSprite({ x, y, size, mood }: { x: number; y: number; size: number; mood: ClawdMood }) {
+  // The mark is 22 wide and 18.7 high on its 24 grid; here it stands ten pixels high.
+  const k = (10 * size) / 18.7, left = x - 11 * k, top = y - 10 * size;
+  const place = `translate(${left - k} ${y - 21.35 * k}) scale(${k})`;
+  return (
+    <g className="dashboard-zcode" data-mood={mood} style={{ '--zu': `${size}px` } as CSSProperties}>
+      {mood === 'dash' && <Streaks x={left} unit={size} ys={[top + 3.5 * size, top + 6 * size, top + 8.5 * size]} />}
+      {mood === 'sleep' && [0, 1].map(index => (
+        <g key={index} className="dashboard-clawd-z" style={{ animationDelay: `${-index * 1.2}s` }}>
+          {Z.map(([col, row]) => (
+            <rect key={`${col}:${row}`} x={left + 22 * k + col * size * 0.75} y={top - 2 * size + row * size * 0.75}
+              width={size * 0.75} height={size * 0.75} />
+          ))}
+        </g>
+      ))}
+      <g className="dashboard-zcode-lean" style={{ transformOrigin: `${x}px ${y}px` }}>
+        <g className="dashboard-zcode-a">
+          <path d={ZCODE_PARTS.top + ZCODE_PARTS.slash} transform={place} />
+          <g className="dashboard-zcode-eyes">
+            {[1.1, 3.1].map(col => <rect key={col} x={x + col * size - 0.5 * size} y={top + 2 * size} width={size} height={1.5 * size} />)}
+          </g>
+        </g>
+        <g className="dashboard-zcode-b"><path d={ZCODE_PARTS.bottom} transform={place} /></g>
+      </g>
+    </g>
+  );
+}
+
 function MascotSprite(props: { mascot: SpeedMascot; x: number; y: number; size: number; mood: ClawdMood; stride: number }) {
   const { mascot, stride, ...sprite } = props;
   if (mascot === 'cat') return <CatSprite x={sprite.x} y={sprite.y} mood={sprite.mood} />;
@@ -357,11 +389,12 @@ function MascotSprite(props: { mascot: SpeedMascot; x: number; y: number; size: 
   if (mascot === 'minimax') return <MinimaxSprite {...sprite} />;
   if (mascot === 'grok') return <GrokSprite {...sprite} />;
   if (mascot === 'pi') return <PiSprite {...sprite} />;
+  if (mascot === 'zcode') return <ZcodeSprite {...sprite} />;
   return mascot === 'whale' ? <WhaleSprite {...sprite} /> : <ClawdSprite {...sprite} />;
 }
 
 /** Pixel edge on the speed trail: the whale is shorter than Clawd, so its pixels are larger; the cat and dragon are drawn at their own scale. */
-const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1, minimax: 2, grok: 2, pi: 2 };
+const TRAIL_PIXEL: Record<SpeedMascot, number> = { clawd: 2, whale: 3, cat: 1, dragon: 1, minimax: 2, grok: 2, pi: 2, zcode: 2 };
 
 const strideStyle = (stride: number) => ({ '--clawd-stride': `${stride.toFixed(2)}s` }) as CSSProperties;
 
@@ -459,7 +492,8 @@ export function SpeedTrail({ samples, mascot, mood, stride }: {
           }
         />
       )}
-      <MascotSprite mascot={mascot} x={endX} y={endY - 1} size={pixel} mood={mood} stride={stride} />
+      {/* The Z's flat foot would melt into a line of its own colour, so it stands a little clear of it. */}
+      <MascotSprite mascot={mascot} x={endX} y={endY - (mascot === 'zcode' ? 3 : 1)} size={pixel} mood={mood} stride={stride} />
     </svg>
   );
 }

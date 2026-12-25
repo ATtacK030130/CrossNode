@@ -1,8 +1,8 @@
 export type ClawdMood = 'idle' | 'run' | 'dash' | 'sleep';
 /** The speed card's companion: DeepSeek sessions get DeepSeek's whale, Antigravity the prism cat,
  *  Codex the GPT white dragon, MiniMax its waveform pulse, Grok its orbiting singularity,
- *  Pi its block mark, everything else Clawd. */
-export type SpeedMascot = 'clawd' | 'whale' | 'cat' | 'dragon' | 'minimax' | 'grok' | 'pi';
+ *  Pi its block mark, ZCode its running Z, everything else Clawd. */
+export type SpeedMascot = 'clawd' | 'whale' | 'cat' | 'dragon' | 'minimax' | 'grok' | 'pi' | 'zcode';
 
 export function speedMascot(provider?: string | null): SpeedMascot {
   return provider === 'dsh'
@@ -17,7 +17,9 @@ export function speedMascot(provider?: string | null): SpeedMascot {
             ? 'grok'
             : provider === 'pi'
               ? 'pi'
-              : 'clawd';
+              : provider === 'zcode'
+                ? 'zcode'
+                : 'clawd';
 }
 
 /** Pace of Clawd's stride at the recent average; faster calls shorten it, slower ones lengthen it. */

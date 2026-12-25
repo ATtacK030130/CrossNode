@@ -1,0 +1,63 @@
+/* ZCode's companions: the official Z on the speed card (ui-dashboard-speed.tsx), and the dotted Z of its working
+   mark on an empty conversation's composer (ui-zcode-mascot.tsx). */
+:is(.dashboard-speed-trail[data-mascot='zcode'], .dashboard-zcode) {
+  --z-body: #0ea5e9;
+  --z-eye: #06283d;
+  --speed-ink: #0ea5e9;
+  --speed-tint: rgb(14 165 233 / 0.13);
+}
+
+/* ---------- speed card ---------- */
+.dashboard-zcode path { fill: var(--z-body); }
+.dashboard-zcode-eyes { fill: var(--z-eye); }
+.dashboard-zcode-eyes rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dashboard-clawd-blink 4.2s steps(1) infinite;
+}
+.dashboard-zcode[data-mood='sleep'] .dashboard-zcode-eyes rect {
+  animation: none;
+  transform: scaleY(0.25);
+}
+.dashboard-zcode[data-mood='run'] .dashboard-zcode-lean { transform: skewX(-4deg); }
+.dashboard-zcode[data-mood='dash'] .dashboard-zcode-lean { transform: skewX(-12deg); }
+.dashboard-zcode:is([data-mood='run'], [data-mood='dash']) :is(.dashboard-zcode-a, .dashboard-zcode-b) {
+  animation: dashboard-zcode-step var(--clawd-stride, 0.36s) steps(1) infinite;
+}
+.dashboard-zcode:is([data-mood='run'], [data-mood='dash']) .dashboard-zcode-b {
+  animation-delay: calc(var(--clawd-stride, 0.36s) / -2);
+}
+.dashboard-zcode .dashboard-clawd-streaks line { stroke: var(--z-body); }
+@keyframes dashboard-zcode-step {
+  0% { transform: translateY(0); }
+  50% { transform: translateY(calc(var(--zu, 1px) * -1)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-zcode * { animation: none !important; }
+}
+
+/* ---------- composer ---------- */
+.chat-foot:has(.composer-mascot-zcode),
+.split-workspace-shell[data-split='1'] .split-pane-cell[data-focused='1'] .chat-pane > .chat-foot:has(.composer-mascot-zcode) {
+  padding-top: 74px;
+}
+/* The canvas has room for the scenes around the letter; only the letter's own square takes clicks. */
+.zcode-dots.composer-mascot-zcode {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.composer-mascot-zcode > button {
+  position: absolute;
+  right: 10px;
+  bottom: 0;
+  width: 52px;
+  height: 50px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
