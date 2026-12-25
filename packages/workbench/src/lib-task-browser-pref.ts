@@ -111,6 +111,37 @@ export function parseTaskBrowserPreference(raw: string | null | undefined): Task
   }
 }
 
+function savedPluginTool(raw: string | null | undefined): TaskBrowserTool | null {
+  try {
+    const tool: unknown = JSON.parse(raw ?? '{}')?.tool;
+    return typeof tool === 'string' && tool.startsWith('plugin:') ? (tool as TaskBrowserTool) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tool another window of the same conversation just picked. Plugin panels count here, unlike in
+ * the initial restore: that window is showing one now. `null` keeps this window on its own tool.
+ */
+export function followedTaskBrowserTool(raw: string | null | undefined, viewer: boolean): TaskBrowserTool | null {
+  const tool = savedPluginTool(raw) ?? parseTaskBrowserPreference(raw).tool;
+  return viewer && (tool === 'swarm' || tool === 'subagents' || tool.startsWith('plugin:')) ? null : tool;
+}
+
+/**
+ * The tool a window writes back with its other settings. A window that never picked a tool and shows
+ * none only holds the fallback for a saved plugin panel, and writing that would close the panel in
+ * the window where it is open.
+ */
+export function taskBrowserToolToSave(
+  raw: string | null | undefined,
+  tool: TaskBrowserTool,
+  own: { changed: boolean; showing: boolean },
+): TaskBrowserTool {
+  return (own.changed || own.showing ? null : savedPluginTool(raw)) ?? tool;
+}
+
 export function isActiveSwarmStatus(status: string | null | undefined): boolean {
   return typeof status === 'string' && ACTIVE_SWARM_STATUSES.has(status);
 }

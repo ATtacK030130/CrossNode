@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -152,6 +152,111 @@ test('a broken plugin is reported, stays installed and works once fixed', async 
   ] as const)
     await assert.rejects(f.call('plugins.install', { source: await plugin(path.join(f.directory, randomUUID()), files as Record<string, string>) }),
       { code: 'PLUGIN_INVALID', message: pattern });
+});
+
+test('a failing event listener is reported once and the plugin keeps running', async (t) => {
+  const f = await setup(t);
+  const dir = await plugin(path.join(f.directory, 'listener'), {
+    'plugin.json': manifest('listener'),
+    // Different text each time, and it also hears the change its own error causes.
+    'host.mjs': `export default (cn) => {
+      let calls = 0;
+      cn.handle('calls', () => calls);
+      cn.on('*', () => { throw new Error('listener failed ' + ++calls); });
+    }`,
+  });
+  await f.call('plugins.install', { source: dir });
+  const item = async () => (await f.call('plugins.list'))[0];
+  await until(async () => (await item()).error, 'listener error');
+  const changes = () => Number(f.backend.db.prepare(`SELECT COUNT(*) n FROM management_events WHERE kind='plugins.changed'`).get()!.n);
+  const reported = changes();
+  const { error, host, enabled } = await item();
+  assert.match(error, /listener failed 1\n[\s\S]*host\.mjs/);
+  assert.equal(host, 'running');
+  assert.equal(enabled, true);
+  await until(async () => (await f.call('plugins.call', { id: 'listener', method: 'calls' })) > 1, 'later events still arrive');
+  await pause(1200);
+  assert.equal(changes(), reported, 'an error does not announce itself forever');
+  assert.equal((await item()).error, error);
+  await fs.writeFile(path.join(dir, 'host.mjs'), 'export default () => {}');
+  assert.equal((await f.call('plugins.reload', { id: 'listener' })).error, null);
+});
+
+test('an uncaught error in a plugin is shown on that plugin and Crossnode survives; its own errors still end it', async (t) => {
+  const directory = await temporary(t);
+  const failures: Record<string, string> = {
+    timer: `export default () => { setInterval(() => { throw new Error('timer broke'); }, 20); }`,
+    loading: `setTimeout(() => { throw new Error('loading broke'); }, 20);`,
+    rejection: `export default () => { void Promise.reject('rejection broke'); }`,
+    child: `import { spawn } from 'node:child_process'; export default () => { setTimeout(() => spawn('no-such-program-broke'), 20); }`,
+    rpc: `export default (cn) => { void cn.rpc('conversations.get', { conversation_id: 'chat-broke' }); }`,
+    handler: `export default (cn) => { cn.handle('go', () => { setTimeout(() => { throw new Error('handler broke'); }, 20); }); }`,
+    listener: `export default (cn) => { cn.on('plugins.*', () => { setTimeout(() => { throw new Error('listener broke'); }, 20); }); }`,
+    called: `export default () => { globalThis.fromCrossnode = () => { throw new Error('called broke'); }; }`,
+    stopped: `export default () => { setInterval(() => { throw new Error('stopped broke'); }, 20); }`,
+    good: `export default (cn) => { cn.handle('ok', () => true); cn.handle('rpc', () => cn.rpc('projects.list')); }`,
+  };
+  for (const [id, source] of Object.entries(failures))
+    await plugin(path.join(directory, id), { 'plugin.json': manifest(id), 'host.mjs': source });
+  const repository = (file: string) => JSON.stringify(new URL('../' + file, import.meta.url).href);
+  // The test runner has its own handler for uncaught errors, so this needs a plain process.
+  const script = path.join(directory, 'run.mjs');
+  await fs.writeFile(script, `
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+const { createFixture } = await import(${repository('scripts/fixture.ts')});
+const { Host } = await import(${repository('packages/p0-host/src/host.ts')});
+const { Backend } = await import(${repository('packages/coordinator/src/backend.ts')});
+const directory = ${JSON.stringify(directory)};
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const fixture = await createFixture(path.join(directory, 'fixture'));
+const host = await Host.open(fixture.config);
+await host.listen();
+const backend = new Backend(host);
+const call = async (method, params = {}) => (await backend.invoke({ api_version: '1', request_id: randomUUID(), method, params })).data;
+for (const id of ${JSON.stringify(Object.keys(failures))}) await call('plugins.install', { source: path.join(directory, id) });
+await call('plugins.call', { id: 'handler', method: 'go' });
+setTimeout(() => globalThis.fromCrossnode(), 20);
+await call('plugins.set_enabled', { id: 'stopped', enabled: false });
+const expected = ['timer', 'loading', 'rejection', 'child', 'rpc', 'handler', 'listener', 'called'];
+let list;
+for (let i = 0; i < 100; i++) {
+  list = await call('plugins.list');
+  if (expected.every((id) => list.find((item) => item.id === id).error)) break;
+  await pause(50);
+}
+await pause(200);
+console.log('RESULT ' + JSON.stringify({
+  errors: Object.fromEntries(list.map(({ id, error, host }) => [id, { error, host }])),
+  ok: await call('plugins.call', { id: 'good', method: 'ok' }),
+}));
+// Work a plugin asked Crossnode for is Crossnode's: a bug in it is not the plugin's to absorb.
+const invoke = backend.invoke.bind(backend);
+backend.invoke = (request) => {
+  if (request.method === 'projects.list') setTimeout(() => { throw new Error('Crossnode broke'); }, 20);
+  return invoke(request);
+};
+await call('plugins.call', { id: 'good', method: 'rpc' });
+await pause(3000);
+console.log('STILL RUNNING');
+process.exit(0);
+`);
+  const result = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  const line = result.stdout.split(/\r?\n/).find((entry) => entry.startsWith('RESULT '));
+  assert.ok(line, result.stdout + result.stderr);
+  const { errors, ok } = JSON.parse(line.slice(7));
+  for (const id of ['timer', 'loading', 'rejection', 'handler', 'listener', 'called'])
+    assert.match(errors[id].error ?? '', new RegExp(`${id} broke`), id);
+  assert.match(errors.child.error, /no-such-program-broke/);
+  assert.ok(errors.rpc.error);
+  for (const id of ['timer', 'child', 'rpc', 'listener']) assert.equal(errors[id].host, 'running', id);
+  assert.equal(errors.good.error, null);
+  assert.equal(errors.stopped.error, null, 'a plugin that is off does not show what its leftovers do');
+  assert.equal(ok, true);
+  assert.equal((result.stderr.match(/\[plugin timer\]/g) ?? []).length, 1, 'the same error is logged once');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /Crossnode broke/);
+  assert.doesNotMatch(result.stdout, /STILL RUNNING/);
 });
 
 test('Git plugins install a branch, update in place and keep the old version when the new one is invalid', async (t) => {

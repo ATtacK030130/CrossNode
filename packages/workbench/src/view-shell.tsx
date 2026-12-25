@@ -216,6 +216,8 @@ const NON_STRUCTURAL_SYSTEM_EVENTS = new Set<string>([
   'claude_account.updated',
   'agent_update.changed',
   'conversation.title_observation',
+  // For plugins. Conversation views follow the turn on its own streams.
+  'conversation.turn_finished',
 ]);
 
 function readSidebarOpen(): boolean {

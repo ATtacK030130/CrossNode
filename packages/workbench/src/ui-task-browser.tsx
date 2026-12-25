@@ -5,11 +5,13 @@ import { forgetIntent, intents, mutate, newId, read, toApiError, type Data, type
 import { createStore, useStore } from './lib-store.ts';
 import { Button, ErrorNote, Loading } from './ui-kit.tsx';
 import {
+  followedTaskBrowserTool,
   isActiveSwarmStatus,
   parseTaskBrowserPreference,
   resolveInitialTaskBrowserState,
   shouldAutoOpenOverview,
   shouldAutoRestoreSwarmPanel,
+  taskBrowserToolToSave,
   type TaskBrowserPreference,
   type TaskBrowserTool,
 } from './lib-task-browser-pref.ts';
@@ -925,8 +927,8 @@ export function TaskBrowserWorkspace({
     };
     const storage=(event:StorageEvent)=>{
       if(event.key!==preferenceKey)return;
-      const nextPreference=preference(preferenceKey), next=nextPreference.tool;
-      if(!(viewer && (next==='swarm'||next==='subagents'))){toolRef.current=next;setTool(next);if(next==='terminal')setTerminalVisited(true);}
+      const nextPreference=preference(preferenceKey), next=followedTaskBrowserTool(localStorage.getItem(preferenceKey),viewer);
+      if(next){toolRef.current=next;setTool(next);if(next==='terminal')setTerminalVisited(true);}
       if(nextPreference.autoOpenSuppressed){autoOpenSuppressedRef.current=true;setAutoOpenSuppressed(true);}
       if(nextPreference.manualTool){manualToolRef.current=true;setManualTool(true);}
     };
@@ -1095,10 +1097,14 @@ export function TaskBrowserWorkspace({
       window.removeEventListener('crossnode:browser-view-state', onNativeViewEvent);
     };
   }, [reload]);
+  const savedToolRef = useRef(tool);
   useEffect(() => {
     mergeRevealed();
+    const changed = savedToolRef.current !== tool;
+    savedToolRef.current = tool;
     try { localStorage.setItem(preferenceKey, JSON.stringify({
-      ...preference(preferenceKey), ...(viewer ? {} : { open }), selected, width, tool,
+      ...preference(preferenceKey), ...(viewer ? {} : { open }), selected, width,
+      tool: taskBrowserToolToSave(localStorage.getItem(preferenceKey), tool, { changed, showing: open && !viewer }),
       autoOpenSuppressed, manualTool, revealed: [...revealed.current],
     })); } catch {}
   }, [preferenceKey, open, selected, width, tool, autoOpenSuppressed, manualTool, viewer, mergeRevealed]);

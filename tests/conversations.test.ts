@@ -309,6 +309,33 @@ if (argv.includes('--input-format')) {
   };
 }
 
+test('every turn announces its end once, after which the conversation accepts the next message', execution, async t => {
+  const f = await setup(t), chat = await f.create('chat-turn-end');
+  const project_id = f.config.workspace.id;
+  const ends = () => f.backend.managementEvents(0, 200).filter((event) => event.kind === 'conversation.turn_finished').map((event) => event.payload as any);
+  const end = (id: string): Promise<any> => until(async () => ends().find((payload) => payload.session_id === id), Boolean, 'end of ' + id);
+
+  await f.send(chat.id, 'turn-ends-well');
+  assert.deepEqual(await end('turn-ends-well'), { project_id, conversation_id: chat.id, session_id: 'turn-ends-well', status: 'succeeded' });
+  // Whoever waited for the event can go on at once.
+  await f.send(chat.id, 'turn-is-stopped', 'wait synthetic');
+  await f.started('turn-is-stopped');
+  await f.call('conversations.cancel', { conversation_id: chat.id });
+  assert.equal((await end('turn-is-stopped')).status, 'cancelled');
+  await f.finished('turn-is-stopped');
+
+  // Fails before there is a session to report anything.
+  const service = f.backend.conversations as any, issue = service.ports.issueGrant;
+  service.ports.issueGrant = async () => fail('INVALID_REQUEST', 'no grant');
+  await f.send(chat.id, 'turn-never-starts');
+  service.ports.issueGrant = issue;
+  assert.equal((await end('turn-never-starts')).status, 'failed');
+
+  await delay(300);
+  assert.deepEqual(ends().map((payload) => payload.session_id), ['turn-ends-well', 'turn-is-stopped', 'turn-never-starts']);
+  assert.equal(f.host.store.localEvents(0, 200).some((event) => event.kind === 'conversation.turn_finished'), false);
+});
+
 test(
   'Completed response is visible and timed before slow owned-turn cleanup; sending stays blocked until release',
   execution,

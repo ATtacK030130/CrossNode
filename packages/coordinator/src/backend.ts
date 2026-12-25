@@ -1693,6 +1693,8 @@ export class Backend {
         this.conversationSideQuestions.prepareTurnPrompt(context) ??
         this.conversationCalls.prepareTurnPrompt(context),
       onTurnPrelaunchFailed: (turnId) => this.conversationCalls.releaseTurnSync(turnId),
+      // Only the system stream: a listener on both would act twice for one turn.
+      turnFinished: (turn) => this.recordDiagnostic('conversation.turn_finished', turn),
       event: (kind, payload) => {
         this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
           .run(kind, JSON.stringify(payload), new Date().toISOString());

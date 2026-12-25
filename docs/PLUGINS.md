@@ -28,7 +28,7 @@ my-plugin/
 
 本机文件夹是原地使用的：改完代码，在插件列表里点“重新加载”就生效。只有一个例外，`host.mjs` 里 import 的其他本地文件会被 Node 缓存，改了它们要重启 Crossnode。
 
-插件出错时，错误会显示在插件列表里。界面打不开时，用出错页面上的“停用插件并重新载入”；后台起不来时，设置环境变量 `CROSSNODE_DISABLE_PLUGINS=1` 再启动 Crossnode。
+插件出错时，错误会显示在插件列表里，重新加载后清除。`host.mjs` 里漏掉的异常（定时器、没有 catch 的 Promise、子进程启动失败等）也一样：只中断出错的那一步，插件和 Crossnode 都继续运行。界面打不开时，用出错页面上的“停用插件并重新载入”；后台起不来时，设置环境变量 `CROSSNODE_DISABLE_PLUGINS=1` 再启动 Crossnode。
 
 ## client.js
 
@@ -62,9 +62,9 @@ export default function (cn) {
 |---|---|
 | `cn.rpc(方法, 参数)` | 调用任意 Crossnode 接口，例如 `cn.rpc('projects.list')`。全部接口见 `packages/contracts/generated/openapi.json` |
 | `cn.host(方法, 参数)` | 调用自己的 `host.mjs` 用 `cn.handle` 注册的方法 |
-| `cn.on(类型, 函数)` | 监听 Crossnode 事件，支持 `'*'` 和 `'conversation.*'` |
+| `cn.on(类型, 函数)` | 监听 Crossnode 事件，见下面的“事件” |
 | `cn.onHost(名称, 函数)` | 接收 `host.mjs` 用 `cn.emit` 发来的消息 |
-| `cn.route()`、`cn.go({ project, view, item })`、`cn.openPage(id)` | 读当前页面、跳转、打开自己的页面 |
+| `cn.route()`、`cn.go({ project, view, item })`、`cn.openPage(id)` | 读当前页面、跳转、打开自己的页面。打开会话用 `view: 'sessions'`，`item` 填会话 id；其他页面有 `agents`、`nodes`、`connections`、`usage`、`extensions`、`plugins`、`projects`、`system`、`records`、`memories` |
 | `cn.toast(文字, 'ok' \| 'bad' \| 'info')` | 弹出提示 |
 | `cn.ui`、`cn.Icon` | Crossnode 自己的界面组件：Button、Field、Notice、Dialog、Tabs 等 |
 | `cn.url('图片.png')` | 插件目录里文件的地址 |
@@ -85,7 +85,7 @@ export default function (cn) {
   const file = path.join(cn.dataDir, 'notes.txt');
   cn.handle('read', () => fs.readFile(file, 'utf8').catch(() => ''));
   cn.handle('write', (text) => fs.writeFile(file, text));
-  cn.on('conversation.*', (event) => cn.emit('activity', event.kind));
+  cn.on('conversation.turn_finished', (event) => cn.emit('finished', event.payload));
 }
 ```
 
@@ -94,11 +94,27 @@ export default function (cn) {
 | `cn.handle(方法, 函数)` | 给 `client.js` 的 `cn.host(方法, 参数)` 用。参数和返回值要能转成 JSON |
 | `cn.emit(名称, 数据)` | 发给所有打开的页面。每条都会写进数据库，不要高频发送 |
 | `cn.rpc(方法, 参数)` | 调用任意 Crossnode 接口 |
-| `cn.on(类型, 函数)` | 监听事件，收到 `{ source, project_id, kind, payload, created_at }` |
+| `cn.on(类型, 函数)` | 监听 Crossnode 事件，见下面的“事件” |
 | `cn.dataDir` | 存数据的目录，更新和卸载插件都不会删 |
 | `cn.dir`、`cn.id`、`cn.manifest` | 插件目录、id、plugin.json 的内容 |
 | `cn.backend` | 整个后台对象，内部接口，换版本时可能变 |
 | `cn.onDispose(函数)`、`cn.log(...)` | 停用时执行（记得在这里清掉定时器和子进程）、写日志 |
+
+## 事件
+
+`client.js` 和 `host.mjs` 都用 `cn.on(类型, 函数)`，函数收到 `{ source, project_id, kind, payload, created_at }`。类型写完整名字，或用 `'conversation.*'`、`'*'` 匹配一批。
+
+| 事件 | 什么时候 |
+|---|---|
+| `conversation.turn_finished` | 一轮回复结束，可以发下一条了。`payload` 是 `{ project_id, conversation_id, session_id, status }`，`status` 为 `succeeded`、`failed`、`cancelled` 或 `unknown`（中断了，结果还不确定） |
+| `conversation.updated` | 会话信息变了，例如标题 |
+| `conversation.archived`、`conversation.unarchived` | 归档、取消归档 |
+| `plugins.changed` | 插件启停、重新加载或出错 |
+| 接口的方法名，例如 `conversations.send` | 这个接口改动了数据 |
+
+- 其余事件没有逐个列出，用 `cn.on('*', (event) => console.log(event.kind, event.payload))` 就能看到。
+- 有些事件会来两次，一次 `source` 是 `'system'`，一次是 `'project'`，只处理其中一种就行。`conversation.turn_finished` 每轮只来一次。
+- `host.mjs` 约半秒收一次事件。Crossnode 没在运行时的事件不会补发。
 
 ## 发布
 

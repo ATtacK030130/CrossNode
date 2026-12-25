@@ -1,9 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { writeSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { inspect } from 'node:util';
 import { z } from 'zod';
 import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
@@ -77,9 +80,13 @@ type Dispose = () => unknown;
 type Handler = (params: unknown) => unknown;
 type Listener = { kind: string; run: (event: PluginEvent) => unknown };
 type Run = {
+  id: string;
   state: 'starting' | 'running' | 'failed';
   active: boolean;
+  /** Why it failed to start, or the first error it did not catch while running. */
   error: string | null;
+  /** The last uncaught error that was logged. */
+  logged: string | null;
   handlers: Map<string, Handler>;
   listeners: Set<Listener>;
   disposers: Dispose[];
@@ -94,6 +101,7 @@ const GIT_WAIT_MS = 5 * 60_000;
 const EVENT_POLL_MS = 500;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 4000);
+const details = (error: unknown) => error instanceof Error && error.stack ? error.stack.slice(0, 4000) : message(error);
 const within = (work: Promise<unknown>, ms: number) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -103,6 +111,37 @@ const within = (work: Promise<unknown>, ms: number) => {
 };
 const matches = (pattern: string, kind: string) =>
   pattern === '*' || pattern === kind || (pattern.endsWith('*') && kind.startsWith(pattern.slice(0, -1)));
+
+/**
+ * The plugin whose code is running. Everything it starts keeps this, so an error from its timer,
+ * promise, socket or child process can be traced to it even when the stack never mentions it.
+ */
+const running = new AsyncLocalStorage<{ plugins: Plugins; run: Run }>();
+const instances = new Set<Plugins>();
+let guarded = false;
+/** Without this, one uncaught error in a plugin ends Crossnode. Errors of Crossnode itself still do. */
+function guardProcess() {
+  if (guarded) return;
+  guarded = true;
+  // Node raises unhandled rejections here too.
+  process.on('uncaughtException', (error) => {
+    try {
+      const store = running.getStore();
+      if (store) return store.plugins.report(store.run, error);
+      // Crossnode can also call into a plugin, for example a listener added through `cn.backend`.
+      for (const plugins of instances) {
+        const run = plugins.blame(error);
+        if (run) return plugins.report(run, error);
+      }
+    } catch (failure) {
+      console.error('[plugins]', failure);
+    }
+    // As Node does when nobody listens.
+    if (process.listenerCount('uncaughtException') > 1) return;
+    try { writeSync(2, `Uncaught ${inspect(error)}\n`); } catch { /* Nowhere left to write. */ }
+    process.exit(1);
+  });
+}
 
 /** `D:\x`, `/x` and `~/x` are folders; everything else is fetched with Git. */
 export function parsePluginSource(input: string):
@@ -168,7 +207,7 @@ export class Plugins {
       if (!record.enabled) return;
       if (record.starting) {
         this.save({ ...record, enabled: false, starting: false });
-        this.runs.set(record.id, this.failedRun('上次启动这个插件时 Crossnode 退出了，已先停用。修好后可以重新启用。'));
+        this.runs.set(record.id, this.failedRun(record.id, '上次启动这个插件时 Crossnode 退出了，已先停用。修好后可以重新启用。'));
         this.changed(record.id);
         return;
       }
@@ -296,7 +335,7 @@ export class Plugins {
     if (!handler) fail('PLUGIN_METHOD_NOT_FOUND', `插件 ${id} 没有注册方法 ${method}。`);
     try {
       // Switching the plugin off or closing Crossnode releases callers of a stuck handler.
-      return (await Promise.race([Promise.resolve().then(() => handler(params)), run.stopped])) ?? null;
+      return (await Promise.race([Promise.resolve().then(() => this.inside(run, () => handler(params))), run.stopped])) ?? null;
     } catch (error) {
       if (error instanceof CrossnodeError) throw error;
       throw new CrossnodeError('PLUGIN_ERROR', message(error));
@@ -319,6 +358,7 @@ export class Plugins {
     await Promise.all([...this.runs.keys()].map((id) => this.deactivate(id)));
     clearInterval(this.poll);
     this.poll = undefined;
+    instances.delete(this);
     await within(this.queue.catch(() => {}), STOP_WAIT_MS);
   }
 
@@ -464,14 +504,43 @@ export class Plugins {
 
   /* ---------- host.mjs ---------- */
 
-  private newRun(): Run {
+  /** Runs plugin code, so that whatever it leaves behind is known to be the plugin's. */
+  private inside<T>(run: Run, work: () => T): T {
+    return running.run({ plugins: this, run }, work);
+  }
+  /** The running plugin whose own files appear in the stack. */
+  blame(error: unknown): Run | undefined {
+    const stack = error instanceof Error ? String(error.stack) : '';
+    return [...this.runs.values()].find(({ id }) => {
+      const record = this.records.get(id);
+      if (!record) return false;
+      const dir = this.directory(record);
+      return stack.includes(pathToFileURL(dir).href + '/') || stack.includes(dir + path.sep);
+    });
+  }
+  /**
+   * An error nothing in the plugin caught. Only that callback was cut short, so the plugin keeps
+   * running. The list shows the first error until the plugin is loaded again: later ones often
+   * follow from it, and announcing each would never end for a listener that fails on every event.
+   */
+  report(run: Run, error: unknown) {
+    const text = details(error);
+    // A timer can fail the same way every second.
+    if (run.logged === text) return;
+    run.logged = text;
+    console.error(`[plugin ${run.id}]`, error);
+    if (run.error !== null || this.runs.get(run.id) !== run) return;
+    run.error = text;
+    this.changed(run.id);
+  }
+  private newRun(id: string): Run {
     let stop!: (error: Error) => void;
     const stopped = new Promise<never>((_, reject) => { stop = reject; });
     stopped.catch(() => {});
-    return { state: 'starting', active: true, error: null, handlers: new Map(), listeners: new Set(), disposers: [], stopped, stop };
+    return { id, state: 'starting', active: true, error: null, logged: null, handlers: new Map(), listeners: new Set(), disposers: [], stopped, stop };
   }
-  private failedRun(error: string): Run {
-    return { ...this.newRun(), state: 'failed', active: false, error };
+  private failedRun(id: string, error: string): Run {
+    return { ...this.newRun(id), state: 'failed', active: false, error };
   }
   private async activate(id: string): Promise<void> {
     if (this.disabled) return;
@@ -479,11 +548,13 @@ export class Plugins {
     try { files = await this.read(this.directory(this.record(id)), id); }
     catch { return; /* list() reports the same problem from the files themselves. */ }
     if (!files.host) return;
-    const run = this.newRun();
+    const run = this.newRun(id);
     this.runs.set(id, run);
     this.save({ ...this.record(id), starting: true });
-    const started = this.startHost(id, files, run).then(() => { run.state = 'running'; }, async (error: unknown) => {
-      run.error = error instanceof Error && error.stack ? error.stack.slice(0, 4000) : message(error);
+    instances.add(this);
+    guardProcess();
+    const started = this.inside(run, () => this.startHost(id, files, run)).then(() => { run.state = 'running'; }, async (error: unknown) => {
+      run.error = details(error);
       run.state = 'failed';
       await this.dispose(run);
       console.error(`[plugin ${id}]`, error);
@@ -519,7 +590,8 @@ export class Plugins {
       backend,
       /** Any Crossnode RPC, exactly as the page calls it. */
       rpc: async (method: string, params: unknown = {}) =>
-        ((await backend.invoke({ api_version: '1', request_id: randomUUID(), method, params })) as { data: unknown }).data,
+        // Crossnode's own work, which can go on long after this call, is not the plugin's.
+        ((await running.exit(() => backend.invoke({ api_version: '1', request_id: randomUUID(), method, params }))) as { data: unknown }).data,
       /** Answers `cn.host(name, params)` from this plugin's client.js. */
       handle: (name: string, handler: Handler) => {
         run.handlers.set(name, handler);
@@ -553,7 +625,7 @@ export class Plugins {
     run.handlers.clear();
     run.listeners.clear();
     for (const dispose of run.disposers.splice(0).reverse())
-      await within(Promise.resolve().then(dispose).catch((error: unknown) => console.error('[plugin]', error)), STOP_WAIT_MS);
+      await within(Promise.resolve().then(() => this.inside(run, dispose)).catch((error: unknown) => console.error('[plugin]', error)), STOP_WAIT_MS);
   }
 
   /* ---------- events ---------- */
@@ -563,23 +635,24 @@ export class Plugins {
     this.systemCursor = this.backend.eventState({ source: 'system' }).last_sequence;
     this.projectCursors.clear();
     for (const [id, host] of this.backend.hosts) if (!host.closed) this.projectCursors.set(id, this.projectEnd(id));
-    this.poll = setInterval(() => this.deliverEvents(), EVENT_POLL_MS);
+    // Shared by all plugins, not owned by the one that listens first.
+    this.poll = running.exit(() => setInterval(() => this.deliverEvents(), EVENT_POLL_MS));
     this.poll.unref();
   }
   private projectEnd(id: string) {
     return this.backend.eventState({ source: 'project', project_id: id }).last_sequence;
   }
   private deliverEvents() {
-    const listeners = [...this.runs].flatMap(([id, run]) => [...run.listeners].map((listener) => ({ id, listener })));
+    const listeners = [...this.runs.values()].flatMap((run) => [...run.listeners].map((listener) => ({ run, listener })));
     if (!listeners.length) {
       clearInterval(this.poll);
       this.poll = undefined;
       return;
     }
     const deliver = (event: PluginEvent) => {
-      for (const { id, listener } of listeners) {
+      for (const { run, listener } of listeners) {
         if (!matches(listener.kind, event.kind)) continue;
-        void Promise.resolve().then(() => listener.run(event)).catch((error: unknown) => console.error(`[plugin ${id}]`, error));
+        void Promise.resolve().then(() => this.inside(run, () => listener.run(event))).catch((error: unknown) => this.report(run, error));
       }
     };
     try {

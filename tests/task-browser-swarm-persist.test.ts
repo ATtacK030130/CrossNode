@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   defaultTaskBrowserPreference,
+  followedTaskBrowserTool,
   isActiveSwarmStatus,
   parseTaskBrowserPreference,
   resolveInitialTaskBrowserState,
   shouldAutoOpenOverview,
   shouldAutoRestoreSwarmPanel,
+  taskBrowserToolToSave,
   type TaskBrowserTool,
 } from '../packages/workbench/src/lib-task-browser-pref.ts';
 
@@ -58,6 +60,25 @@ test('parseTaskBrowserPreference whitelists swarm and stays backward compatible'
   assert.equal(unknown.tool, 'browser');
   assert.equal(unknown.hasSavedTool, false);
   assert.equal(unknown.open, true);
+});
+
+test('a plugin panel stays open while another window shows the same conversation', () => {
+  const plugin = JSON.stringify({ open: true, tool: 'plugin:later:main', manualTool: true });
+  // Never restored on load, but a window already open follows it like any built-in panel.
+  assert.equal(parseTaskBrowserPreference(plugin).hasSavedTool, false);
+  assert.equal(followedTaskBrowserTool(plugin, false), 'plugin:later:main');
+  assert.equal(followedTaskBrowserTool(JSON.stringify({ tool: 'files' }), false), 'files');
+  assert.equal(followedTaskBrowserTool(null, false), 'browser');
+  for (const tool of ['plugin:later:main', 'swarm', 'subagents'])
+    assert.equal(followedTaskBrowserTool(JSON.stringify({ tool }), true), null, 'a detached viewer has no such panel');
+  assert.equal(followedTaskBrowserTool(JSON.stringify({ tool: 'terminal' }), true), 'terminal');
+
+  // A window that has just opened holds only a fallback, which must not replace the panel.
+  assert.equal(taskBrowserToolToSave(plugin, 'browser', { changed: false, showing: false }), 'plugin:later:main');
+  assert.equal(taskBrowserToolToSave(plugin, 'browser', { changed: false, showing: true }), 'browser');
+  assert.equal(taskBrowserToolToSave(plugin, 'files', { changed: true, showing: false }), 'files');
+  assert.equal(taskBrowserToolToSave(JSON.stringify({ tool: 'files' }), 'browser', { changed: false, showing: false }), 'browser');
+  assert.equal(taskBrowserToolToSave('{bad json', 'browser', { changed: false, showing: false }), 'browser');
 });
 
 test('Scenario 1: switching back to a Swarm conversation with Swarm open restores immediately with zero flicker', () => {

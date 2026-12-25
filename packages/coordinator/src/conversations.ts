@@ -224,6 +224,8 @@ export interface ConversationPorts {
   nativeMetadata?: (conversationId:string,sessionId:string) => Promise<NativeMetadata|null|undefined>;
   nativePlanSupported?: (profile: AgentProfileRecord) => Promise<boolean>;
   event?: (kind: string, payload: { project_id: string; conversation_id: string; revision: number }) => void;
+  /** A turn ended and the next message can be sent. Sidecar conversations, which no list shows, are left out. */
+  turnFinished?: (turn: { project_id: string; conversation_id: string; session_id: string; status: string }) => void;
   prepareTurnPrompt?: (context: {
     conversation_id: string;
     turn_id: string;
@@ -2231,6 +2233,12 @@ export class Conversations {
         revision: Number(conv.revision),
       });
     }
+    this.turnFinished(conversationId, sessionId, 'failed');
+  }
+  private turnFinished(conversationId: string, sessionId: string, status: string) {
+    const row = this.db.prepare('SELECT project_id,sidecar_of FROM conversations WHERE id=?').get(conversationId);
+    if (!row || row.sidecar_of != null) return;
+    this.ports.turnFinished?.({ project_id: String(row.project_id), conversation_id: conversationId, session_id: sessionId, status });
   }
   listActiveTurnsForHost(conversationId: string) {
     const row = this.row(conversationId);
@@ -4559,6 +4567,8 @@ export class Conversations {
     } finally {
       this.pending.delete(conversation.id);
     }
+    // Without a session there is no session event to report the end.
+    if (!this.session(args.id)) this.turnFinished(conversation.id, args.id, pending.cancelled ? 'cancelled' : 'failed');
     return { conversation: this.get(conversation.id), turn: this.getTurn(args.id) };
   }
   /** Resume only an owner-decided exact operation whose original known turn has ended. */
@@ -5040,6 +5050,12 @@ export class Conversations {
       this.background.capture(sessionId);
     if (kind === 'session.succeeded')
       this.maybeNativeTitle(String(row.conversation_id), sessionId);
+    // A live session blocks the next message until it is cleaned up. One recovered after a
+    // restart has no such step.
+    if (kind === 'session.cleaned_up' || (TERMINAL_SESSION_EVENTS.has(kind) && !this.sessions.live.has(sessionId))) {
+      const status = this.session(sessionId)?.status;
+      if (status && !activeStates.has(status)) this.turnFinished(String(row.conversation_id), sessionId, status);
+    }
   }
   private anchorInterjection(sessionId: string, id: string, nativeId: string | null) {
     this.flushLiveProjection(sessionId);
