@@ -2205,6 +2205,8 @@ export function ChatComposer({
     return () => { submitTriggerRef.current = null; };
   });
   useEffect(() => { pluginSendRef.current = () => { void submit(primaryMode); }; });
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
   // Send the remembered message exactly as it was confirmed. Any edit takes it back.
   useEffect(() => {
     if (!heldSend) return;
@@ -2214,8 +2216,8 @@ export function ChatComposer({
     }
     if (awaitingOpen || blocked || attachmentBlocked) return;
     setHeldSend(null);
-    void submit(heldSend.alternate ? alternateMode : primaryMode);
-  });
+    void submitRef.current(heldSend.alternate ? alternateMode : primaryMode);
+  }, [heldSend, sendContent, targets, awaitingOpen, blocked, attachmentBlocked, alternateMode, primaryMode]);
   // If something else still blocks sending after the project opened, leave the draft to the user.
   useEffect(() => {
     if (!heldSend || awaitingOpen) return;

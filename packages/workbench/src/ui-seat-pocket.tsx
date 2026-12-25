@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { attachmentSize } from './lib-chat-attachments.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
@@ -158,14 +158,14 @@ export function SeatPocket({ profile, tokenRef, attachments, disabled, showName,
   const badge = useRef('');
 
   const hold = () => clearTimeout(timer.current);
-  const later = (run: () => void, delay: number) => {
-    hold();
+  const later = useCallback((run: () => void, delay: number) => {
+    clearTimeout(timer.current);
     timer.current = window.setTimeout(run, delay);
-  };
-  const leave = () => {
+  }, []);
+  const leave = useCallback(() => {
     setOrbit((now) => (now ? 'leaving' : null));
     later(() => setOrbit((now) => (now === 'leaving' ? null : now)), LEAVE);
-  };
+  }, [later]);
   const leaveSoon = () => {
     if (orbit === 'hover') later(leave, CLOSE_DELAY);
     else if (!orbit) hold();
@@ -222,7 +222,7 @@ export function SeatPocket({ profile, tokenRef, attachments, disabled, showName,
     const typing = (event: KeyboardEvent) => { if (!orbitNode.current?.contains(event.target as Node)) leave(); };
     document.addEventListener('keydown', typing, true);
     return () => document.removeEventListener('keydown', typing, true);
-  }, [orbit]);
+  }, [orbit, leave]);
   const inOrbit = () => !!orbitNode.current?.contains(document.activeElement);
   useDismiss(orbit === 'pinned', () => [orbitNode.current, tokenRef.current], () => {
     if (inOrbit()) tokenRef.current?.focus();
@@ -305,11 +305,11 @@ export function SeatPocket({ profile, tokenRef, attachments, disabled, showName,
 /** Follows its anchor, which moves as the capsules around it grow. */
 function useAnchorBox(anchor: RefObject<HTMLElement | null>) {
   const [box, setBox] = useState<{ left: number; top: number; x: number } | null>(null);
-  const place = () => {
+  const place = useCallback(() => {
     const rect = anchor.current?.getBoundingClientRect();
     if (!rect) return;
     setBox((now) => (now && now.left === rect.left && now.top === rect.top ? now : { left: rect.left, top: rect.top, x: rect.left + 15 }));
-  };
+  }, [anchor]);
   useLayoutEffect(place);
   useEffect(() => {
     addEventListener('resize', place);
@@ -318,7 +318,7 @@ function useAnchorBox(anchor: RefObject<HTMLElement | null>) {
       removeEventListener('resize', place);
       document.removeEventListener('scroll', place, true);
     };
-  }, []);
+  }, [place]);
   return box;
 }
 

@@ -22,7 +22,7 @@ test('project removal fences queued navigation, preserves failures and allows ex
   ` }, bundle: true, write: false, format: 'esm', platform: 'browser', jsx: 'automatic' });
   type Project = { id: string; name: string; open: boolean };
   let projects: Project[] = [{ id: 'first', name: 'First', open: true }, { id: 'last', name: 'Last', open: true }];
-  let remembered: RememberedRoute | null = { project_id: 'first', view: 'sessions', item: 'initial' };
+  let remembered: RememberedRoute | null = { project_id: 'first', view: 'sessions', item: 'chat-initial' };
   const calls: Array<{ method: string; params: any }> = [];
   let holdWrites = false, holdLists = false, rejectOpen = false;
   const writes: Array<() => void> = [], lists: Array<() => void> = [];
@@ -58,13 +58,13 @@ test('project removal fences queued navigation, preserves failures and allows ex
   const page = await browser.newPage(); page.setDefaultTimeout(5000);
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   const flush = () => page.waitForTimeout(80);
-  await page.goto(origin + '/#/p/first/sessions/initial');
+  await page.goto(origin + '/#/p/first/sessions/chat-initial');
   await page.waitForFunction(() => (window as any).navigation?.ready);
 
   holdWrites = true;
-  await page.evaluate(() => (window as any).go({ item: 'slow' }));
+  await page.evaluate(() => (window as any).go({ item: 'chat-slow' }));
   await flush(); assert.equal(writes.length, 1);
-  await page.evaluate(() => (window as any).go({ project: 'last', item: 'queued-before-remove' }));
+  await page.evaluate(() => (window as any).go({ project: 'last', item: 'chat-queued-before-remove' }));
   await flush();
   await page.evaluate(() => (window as any).lifecycle.removing('last'));
   projects = projects.filter(project => project.id !== 'last');
@@ -72,15 +72,15 @@ test('project removal fences queued navigation, preserves failures and allows ex
   await page.waitForFunction(() => (window as any).navigation.route.project === 'first' && !(window as any).navigation.projects.some((project: any) => project.id === 'last'));
   holdWrites = false; writes.splice(0).forEach(release => release());
   await flush();
-  assert.equal(calls.some(call => call.method === 'system.preferences.set' && call.params.last_route.item === 'queued-before-remove'), false,
+  assert.equal(calls.some(call => call.method === 'system.preferences.set' && call.params.last_route.item === 'chat-queued-before-remove'), false,
     'a queued save is rechecked when dispatched and must not revive the removed selection');
   assert.deepEqual(remembered, { project_id: 'first', view: 'sessions', item: null });
 
-  await page.evaluate(() => { (window as any).lifecycle.removing('first'); (window as any).go({ item: 'busy-refusal' }); });
+  await page.evaluate(() => { (window as any).lifecycle.removing('first'); (window as any).go({ item: 'chat-busy-refusal' }); });
   await flush();
   await page.evaluate(() => (window as any).lifecycle.removalFailed('first', false));
   await flush();
-  assert.equal(remembered?.item, 'busy-refusal', 'a definite refusal resumes normal saving without changing the conversation');
+  assert.equal(remembered?.item, 'chat-busy-refusal', 'a definite refusal resumes normal saving without changing the conversation');
 
   // A confirmed removal hides the stale catalogue, but explicitly reopening the
   // same folder can restore the original ID before an absent list is observed.
@@ -88,10 +88,10 @@ test('project removal fences queued navigation, preserves failures and allows ex
   await page.evaluate(() => { (window as any).lifecycle.removing('first'); (window as any).lifecycle.removed('first'); });
   await page.waitForFunction(() => (window as any).navigation.route.project === null && (window as any).navigation.route.view === 'projects');
   assert.equal(await page.evaluate(() => localStorage.getItem('crossnode.project')), null);
-  await page.evaluate(() => { (window as any).lifecycle.restored('first'); (window as any).go({ project: 'first', view: 'sessions', item: 'restored' }); });
+  await page.evaluate(() => { (window as any).lifecycle.restored('first'); (window as any).go({ project: 'first', view: 'sessions', item: 'chat-restored' }); });
   await page.waitForFunction(() => (window as any).navigation.project?.id === 'first');
   holdLists = false; lists.splice(0).forEach(release => release());
-  await flush(); assert.equal(remembered?.item, 'restored');
+  await flush(); assert.equal(remembered?.item, 'chat-restored');
 
   projects.push({ id: 'other', name: 'Other', open: true });
   await page.evaluate(() => (window as any).reload());
@@ -100,13 +100,13 @@ test('project removal fences queued navigation, preserves failures and allows ex
   projects = projects.filter(project => project.id !== 'other');
   await page.evaluate(() => (window as any).lifecycle.removed('other'));
   await flush();
-  assert.equal((await page.evaluate(() => (window as any).navigation.route)).item, 'restored', 'removing another project preserves the active chat');
+  assert.equal((await page.evaluate(() => (window as any).navigation.route)).item, 'chat-restored', 'removing another project preserves the active chat');
 
   const saveCount = calls.filter(call => call.method === 'system.preferences.set').length;
-  await page.evaluate(() => { (window as any).lifecycle.removing('first'); (window as any).lifecycle.removalFailed('first', true); (window as any).go({ item: 'uncertain' }); });
+  await page.evaluate(() => { (window as any).lifecycle.removing('first'); (window as any).lifecycle.removalFailed('first', true); (window as any).go({ item: 'chat-uncertain' }); });
   await flush();
   assert.equal(calls.filter(call => call.method === 'system.preferences.set').length, saveCount, 'an uncertain removal is never silently retried or overwritten by navigation');
-  assert.equal((await page.evaluate(() => (window as any).navigation.route)).item, 'uncertain');
+  assert.equal((await page.evaluate(() => (window as any).navigation.route)).item, 'chat-uncertain');
   projects = []; remembered = null;
   await page.evaluate(() => (window as any).reload());
   await page.waitForFunction(() => (window as any).navigation.route.project === null && (window as any).navigation.route.view === 'projects');
@@ -115,7 +115,7 @@ test('project removal fences queued navigation, preserves failures and allows ex
   // Startup read/open race: a stale catalogue can contain the saved closed
   // project, while projects.open correctly rejects its completed removal.
   projects = [{ id: 'first', name: 'First', open: true }, { id: 'last', name: 'Last', open: false }];
-  remembered = { project_id: 'last', view: 'team', item: 'removed-chat' }; rejectOpen = true;
+  remembered = { project_id: 'last', view: 'team', item: 'chat-removed' }; rejectOpen = true;
   await page.goto(origin + '/?startup-removal');
   await page.waitForFunction(() => (window as any).navigation?.ready && (window as any).navigation.route.project === 'first');
   assert.equal((await page.evaluate(() => (window as any).navigation.route)).item, null);
