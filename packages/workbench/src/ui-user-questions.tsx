@@ -6,6 +6,7 @@ import { useLiveResource } from './lib-live-resource.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { useStore } from './lib-store.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
+import { keepsUnsent } from './lib-unsent.ts';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
 import { lazyView } from './ui-lazy-view.tsx';
 
@@ -34,6 +35,7 @@ const drafts = new Map<string, QuestionDrafts>();
 const pages = new Map<string, number>();
 const asyncDrafts = new Map<string, QuestionDrafts>();
 const asyncPages = new Map<string, number>();
+keepsUnsent(() => [...drafts.values(), ...asyncDrafts.values()].some((answers) => Object.keys(answers).length > 0));
 const providerNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek', antigravity:'Antigravity', minimax: 'MiniMax', zcode: 'ZCode', grok: 'Grok', pi: 'Pi' };
 
 const EMPTY_QUESTIONS: UserInputRecord[] = [];

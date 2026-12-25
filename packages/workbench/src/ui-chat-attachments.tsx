@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEv
 import { client, toApiError } from './lib-api.ts';
 import { readChatDraft, writeChatDraft } from './lib-chat-storage.ts';
 import { toast } from './lib-store.ts';
+import { keepsUnsent } from './lib-unsent.ts';
 import { attachmentSize, attachmentUploadUrl, attachmentUrl, canAutoConvertImage, fileBase64, imageAsPng, isImageAttachment, normalizeAttachmentName, sanitizeMimeType, validateAttachmentSelection, type AttachmentLimits, type ChatAttachment } from './lib-chat-attachments.ts';
 import { useContextMenuState } from './ui-context-menu.tsx';
 import { copyImageItem, saveImageItem, viewImageItem } from './ui-menu-items.tsx';
@@ -21,6 +22,8 @@ const MAX_UPLOADS_IN_FLIGHT = 2;
 const STREAM_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
 const IMAGE_NAME = /\.(png|jpe?g|jfif|pjpeg|gif|webp|bmp|avif|ico)$/i;
 const drafts = new Map<string, AttachmentDraft>();
+// Only finished uploads and folder references are saved.
+keepsUnsent(() => [...drafts.values()].some((draft) => draft.items.some((item) => !item.artifact && !item.directory)));
 
 async function uploadAttachmentStream(projectId: string, file: File, name: string, mimeType: string, requestId: string, signal: AbortSignal): Promise<UploadedArtifact> {
   const response = await fetch(attachmentUploadUrl(projectId, name, mimeType, requestId), {

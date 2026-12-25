@@ -74,11 +74,28 @@ test('a plugin panel stays open while another window shows the same conversation
   assert.equal(followedTaskBrowserTool(JSON.stringify({ tool: 'terminal' }), true), 'terminal');
 
   // A window that has just opened holds only a fallback, which must not replace the panel.
-  assert.equal(taskBrowserToolToSave(plugin, 'browser', { changed: false, showing: false }), 'plugin:later:main');
-  assert.equal(taskBrowserToolToSave(plugin, 'browser', { changed: false, showing: true }), 'browser');
-  assert.equal(taskBrowserToolToSave(plugin, 'files', { changed: true, showing: false }), 'files');
-  assert.equal(taskBrowserToolToSave(JSON.stringify({ tool: 'files' }), 'browser', { changed: false, showing: false }), 'browser');
-  assert.equal(taskBrowserToolToSave('{bad json', 'browser', { changed: false, showing: false }), 'browser');
+  const idle = { changed: false, showing: false, auto: false };
+  assert.equal(taskBrowserToolToSave(plugin, 'browser', idle), 'plugin:later:main');
+  assert.equal(taskBrowserToolToSave(JSON.stringify({ tool: 'overview' }), 'browser', idle), 'overview');
+  assert.equal(taskBrowserToolToSave('{bad json', 'browser', idle), 'browser');
+  assert.equal(taskBrowserToolToSave(null, 'browser', idle), 'browser');
+  // What a window shows or switched to is saved.
+  assert.equal(taskBrowserToolToSave(plugin, 'browser', { ...idle, showing: true }), 'browser');
+  assert.equal(taskBrowserToolToSave(plugin, 'files', { ...idle, changed: true }), 'files');
+});
+
+test('an Overview that opens by itself stays in its own window, and a picked one is followed', () => {
+  for (const tool of ['plugin:later:main', 'files', 'browser']) {
+    const saved = JSON.stringify({ open: true, tool, width: 480 });
+    assert.equal(taskBrowserToolToSave(saved, 'overview', { changed: true, showing: true, auto: true }), tool);
+    // Another window dragging its divider rewrites the entry but picks nothing.
+    assert.equal(followedTaskBrowserTool(JSON.stringify({ open: true, tool, width: 600 }), false, saved), null);
+  }
+  const files = JSON.stringify({ open: true, tool: 'files' });
+  const picked = JSON.stringify({ open: true, tool: taskBrowserToolToSave(files, 'overview', { changed: true, showing: true, auto: false }) });
+  assert.equal(followedTaskBrowserTool(picked, false, files), 'overview');
+  assert.equal(followedTaskBrowserTool(files, false, picked), 'files');
+  assert.equal(followedTaskBrowserTool(files, false, null), 'files');
 });
 
 test('Scenario 1: switching back to a Swarm conversation with Swarm open restores immediately with zero flicker', () => {

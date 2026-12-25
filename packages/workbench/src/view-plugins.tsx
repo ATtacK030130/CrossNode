@@ -6,9 +6,14 @@ import { t, useLocale } from './lib-i18n.ts';
 import { pluginsPaused, resumePlugins } from './lib-plugin-safety.ts';
 import { PluginIcon, pluginErrors, pluginsVersion, syncPlugins } from './lib-plugins.tsx';
 import { useStore } from './lib-store.ts';
+import { hasUnsent } from './lib-unsent.ts';
 import { Button, Empty, ErrorNote, Field, Loading, Notice, Pill, useAction } from './ui-kit.tsx';
 
 type Plugin = Data<'plugins.list'>[number];
+
+/** A page's network policy is fixed when it loads, and one loaded without plugins keeps them off the network. */
+const lacksNetwork = (plugin: Plugin) => plugin.enabled && !!plugin.client &&
+  !document.querySelector('meta[name="crossnode-plugins"]');
 
 export function PluginsView() {
   useLocale();
@@ -20,18 +25,22 @@ export function PluginsView() {
   const [creating, setCreating] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const action = useAction();
-  const run = async (key: string, work: () => Promise<unknown>, success?: string) => {
+  const run = async (key: string, work: () => Promise<Plugin | { removed: true }>, success?: string) => {
     const result = await action.run(key, work, success);
+    // The first plugin: reload for the user, unless that would lose something they entered.
+    if (result && 'client' in result && lacksNetwork(result) && !pluginsPaused() && !hasUnsent()) {
+      location.reload();
+      return result;
+    }
     plugins.reload();
     void syncPlugins();
     return result;
   };
   const change = <M extends Extract<Procedure, `plugins.${string}`>>(method: M, plugin: Plugin, label: string, extra = {}) =>
-    void run(`${method}:${plugin.id}`, () => mutate(method, { id: plugin.id, ...extra } as never, label + plugin.name));
+    void run(`${method}:${plugin.id}`, () => mutate(method, { id: plugin.id, ...extra } as never, label + plugin.name) as Promise<Plugin | { removed: true }>);
   const busy = !!action.busy;
-  // The page's network policy is fixed when it loads.
-  const needsReload = !!plugins.data?.some((item) => item.enabled && item.client) &&
-    !document.querySelector('meta[name="crossnode-plugins"]');
+  // Left for a plugin turned on in another window, or when something here is not sent yet.
+  const needsReload = !!plugins.data?.some(lacksNetwork);
 
   return (
     <div className="page plugins-page">
@@ -52,7 +61,10 @@ export function PluginsView() {
           action={<Button small onClick={() => { resumePlugins(); location.reload(); }}>{t('恢复并刷新', 'Resume and reload')}</Button>}>
           {t('上次加载插件时页面出了问题。可以先停用或修好出错的插件，再恢复。', 'The page had trouble while loading plugins. Turn off or fix the faulty one, then resume.')}
         </Notice> : needsReload ? <Notice tone="wait" title={t('刷新一次，插件才能访问网络', 'Reload once so plugins can use the network')}
-          action={<Button small onClick={() => location.reload()}>{t('刷新', 'Reload')}</Button>} /> : null}
+          action={<Button small onClick={() => location.reload()}>{t('刷新', 'Reload')}</Button>}>
+          {hasUnsent() ? t('你还有没提交的内容，例如填了一半的回答或没传完的附件，刷新后会丢失，所以没有自动刷新。',
+            'Something you entered is not sent yet, such as a half-finished answer or an upload. Reloading would lose it, so the page did not reload by itself.') : null}
+        </Notice> : null}
         {creating ? <CreatePlugin busy={busy} onClose={() => setCreating(false)} onCreate={async (input) => {
           const created = await run('create', () => mutate('plugins.create', input, t('新建插件 ', 'Create plugin ') + input.id));
           if (created) setCreating(false);

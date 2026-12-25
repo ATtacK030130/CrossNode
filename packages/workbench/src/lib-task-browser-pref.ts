@@ -120,26 +120,34 @@ function savedPluginTool(raw: string | null | undefined): TaskBrowserTool | null
   }
 }
 
+/** Plugin panels count here, unlike in the initial restore: some window is showing one now. */
+const savedTool = (raw: string | null | undefined): TaskBrowserTool =>
+  savedPluginTool(raw) ?? parseTaskBrowserPreference(raw).tool;
+
 /**
- * The tool another window of the same conversation just picked. Plugin panels count here, unlike in
- * the initial restore: that window is showing one now. `null` keeps this window on its own tool.
+ * The tool another window of the same conversation just picked, or `null` to keep this window on its
+ * own. Width and other settings are saved in the same entry: with `before`, what it held until now,
+ * a change to those moves no window.
  */
-export function followedTaskBrowserTool(raw: string | null | undefined, viewer: boolean): TaskBrowserTool | null {
-  const tool = savedPluginTool(raw) ?? parseTaskBrowserPreference(raw).tool;
+export function followedTaskBrowserTool(
+  raw: string | null | undefined, viewer: boolean, before?: string | null,
+): TaskBrowserTool | null {
+  const tool = savedTool(raw);
+  if (before !== undefined && savedTool(before) === tool) return null;
   return viewer && (tool === 'swarm' || tool === 'subagents' || tool.startsWith('plugin:')) ? null : tool;
 }
 
 /**
- * The tool a window writes back with its other settings. A window that never picked a tool and shows
- * none only holds the fallback for a saved plugin panel, and writing that would close the panel in
- * the window where it is open.
+ * The tool a window writes back with its other settings. Other windows follow what is saved, so only
+ * a pick belongs there. A window that shows nothing and never picked holds a mere fallback, and an
+ * Overview that opened by itself (`auto`) is for its own window: both leave the saved tool alone.
  */
 export function taskBrowserToolToSave(
   raw: string | null | undefined,
   tool: TaskBrowserTool,
-  own: { changed: boolean; showing: boolean },
+  own: { changed: boolean; showing: boolean; auto: boolean },
 ): TaskBrowserTool {
-  return (own.changed || own.showing ? null : savedPluginTool(raw)) ?? tool;
+  return own.auto || !(own.changed || own.showing) ? savedTool(raw) : tool;
 }
 
 export function isActiveSwarmStatus(status: string | null | undefined): boolean {

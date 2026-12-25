@@ -98,6 +98,11 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await page.getByRole('button', { name: '安装', exact: true }).click();
   await page.getByText(/找不到文件夹/).waitFor();
   assert.equal(await page.getByText(/结果未确认/).count(), 0, 'nothing was installed, and the message is certain about it');
+  // Written before the page reloads by itself, and still there afterwards.
+  await open('sessions/chat-plugin');
+  await page.locator('.chat-composer .chat-input:visible').first().fill('kept draft');
+  await open('plugins');
+  await page.evaluate(() => { (window as any).sameLoad = true; });
   await page.getByLabel('插件地址').fill(plugin);
   await page.getByRole('button', { name: '安装', exact: true }).click();
   await row.getByText('已启用', { exact: true }).waitFor();
@@ -105,8 +110,10 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).waitFor();
   await page.screenshot({ path: path.join(shots, 'list.png') });
 
-  // The first plugin needs one reload before pages may use the network.
-  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  // The first plugin needs one reload before pages may use the network. The page did that itself.
+  await page.waitForFunction(() => !(window as any).sameLoad && document.querySelector('meta[name="crossnode-plugins"]'));
+  await row.getByText('已启用', { exact: true }).waitFor();
+  assert.equal(await page.getByText('刷新一次，插件才能访问网络').count(), 0);
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).click();
   assert.equal(await page.locator('#demo-project').innerText(), project);
   await page.getByRole('button', { name: 'Ask host' }).click();
@@ -129,6 +136,9 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await open('sessions/chat-plugin');
   const input = page.locator('.chat-composer .chat-input:visible').first();
   const text = () => input.evaluate((element) => (element instanceof HTMLTextAreaElement ? element.value : element.textContent ?? '').trim());
+  await page.getByRole('button', { name: 'Demo item' }).waitFor();
+  assert.equal(await text(), 'kept draft', 'the reload kept the unsent message');
+  await input.fill('');
   await page.getByRole('button', { name: 'Demo item' }).click();
   assert.equal(await text(), 'from button');
   await page.screenshot({ path: path.join(shots, 'conversation.png') });
@@ -203,5 +213,35 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await page.locator('[data-plugin="starter"]').waitFor();
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth + 1), 'the list fits a narrow window');
   await page.screenshot({ path: path.join(shots, 'narrow.png') });
+
+  // An upload under way would be lost, so then the page leaves the reload to the user.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const starter = page.locator('[data-plugin="starter"]');
+  await starter.getByRole('button', { name: '停用' }).click();
+  await starter.getByText('已停用', { exact: true }).waitFor();
+  await page.reload();
+  await starter.waitFor();
+  assert.equal(await page.locator('meta[name="crossnode-plugins"]').count(), 0);
+  await open('sessions/chat-plugin');
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let uploading = false;
+  await page.route((url) => url.pathname === '/api/v1/attachments/upload', async (route) => {
+    uploading = true;
+    await held;
+    await route.abort().catch(() => {});
+  });
+  await page.locator('.chat-composer input[type=file]').first()
+    .setInputFiles({ name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(17 * 1024 * 1024, 1) });
+  for (let i = 0; !uploading && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(uploading, 'the upload is under way');
+  await open('plugins');
+  await page.evaluate(() => { (window as any).sameLoad = true; });
+  await starter.getByRole('button', { name: '启用' }).click();
+  await page.getByText('刷新一次，插件才能访问网络').waitFor();
+  await page.getByText(/所以没有自动刷新/).waitFor();
+  await page.screenshot({ path: path.join(shots, 'reload-held.png') });
+  assert.equal(await page.evaluate(() => (window as any).sameLoad), true);
+  release();
   assert.deepEqual(errors, []);
 });

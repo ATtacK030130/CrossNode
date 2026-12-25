@@ -7,6 +7,7 @@ import { href, useResource } from "./lib-hooks.ts";
 import { useToolbarFit } from "./lib-toolbar-fit.ts";
 import { useOnChange, useVisiblePoll } from "./lib-hooks2.ts";
 import { useStore } from "./lib-store.ts";
+import { keepsUnsent } from "./lib-unsent.ts";
 import { createComposerKeys, scheduleTextareaScrollToCaretEnd } from "./lib-composer-keys.ts";
 import { AssistantActions, ChatMessage, CopyAction } from "./ui-conversation.tsx";
 import { UserQuestionEntries, useUserQuestions } from './ui-user-questions.tsx';
@@ -36,6 +37,7 @@ type History = {key: string; items: ChatItem[]; next: number | null; more: boole
 const pageSize = 30;
 // Drafts survive switching between teams in this tab; they are never persisted to disk.
 const drafts = new Map<string, string>();
+keepsUnsent(() => drafts.size > 0);
 const stateLabel: Record<ChatItem["state"], [string, Tone]> = {
   get queued(): [string, Tone] { return [tr("等待回复", "Waiting for reply"), "muted"]; }, get running(): [string, Tone] { return [tr("回复中", "Replying"), "active"]; }, completed: ["", "ended"],
   // These are durable execution facts. Keep them out of the conversation's visual status;

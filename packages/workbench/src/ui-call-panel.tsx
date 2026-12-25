@@ -14,6 +14,7 @@ import {
   type ReplyTimelinePart,
 } from './lib-interjection-transcript.ts';
 import { useLiveResource } from './lib-live-resource.ts';
+import { keepsUnsent } from './lib-unsent.ts';
 import { Avatar } from './ui-avatar.tsx';
 import type { CallSeatDraft } from './ui-agent-call.tsx';
 import { callSettingsLabel } from './ui-call-entry.tsx';
@@ -39,6 +40,7 @@ import './styles-call-panel.css';
 
 /** Follow-ups typed but not sent survive closing the panel or looking at another collaborator. */
 const drafts = new Map<string, string>();
+keepsUnsent(() => drafts.size > 0);
 /**
  * Settings changed for the next follow-up; a message into a running call leaves them waiting. Once sent they
  * stay until that call is listed (`sentAfter` names the one before it) and speaks for itself.

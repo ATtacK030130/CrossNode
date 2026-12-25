@@ -506,6 +506,8 @@ export function TaskBrowserWorkspace({
   const toolRef = useRef(tool);
   toolRef.current = tool;
   const overviewAutoOpenedScopeRef = useRef<string | null>(null);
+  /** The Overview shown here opened by itself. Nobody picked it, so other windows must not follow. */
+  const overviewAutoShownRef = useRef(false);
   // Like Claude Code: a brand-new conversation opens the Overview only once its first
   // message is sent, so the empty composer keeps the full width.
   const overviewStarted = overviewHost?.started !== false;
@@ -525,6 +527,7 @@ export function TaskBrowserWorkspace({
         started: overviewStarted,
       })
     ) {
+      overviewAutoShownRef.current = true;
       toolRef.current = 'overview';
       setTool('overview');
       openRef.current = true;
@@ -666,6 +669,7 @@ export function TaskBrowserWorkspace({
   // remounts, so switching away and back cannot trigger the welcome expansion again.
   const hasSeenReadyBrowser=useRef(saved.revealed.length>0);
   const selectTool=(next:Tool,show=true)=>{
+    overviewAutoShownRef.current=false;
     toolRef.current=next;setTool(next);
     manualToolRef.current=true;setManualTool(true);
     if((next==='swarm'||next==='overview')&&show){
@@ -927,8 +931,8 @@ export function TaskBrowserWorkspace({
     };
     const storage=(event:StorageEvent)=>{
       if(event.key!==preferenceKey)return;
-      const nextPreference=preference(preferenceKey), next=followedTaskBrowserTool(localStorage.getItem(preferenceKey),viewer);
-      if(next){toolRef.current=next;setTool(next);if(next==='terminal')setTerminalVisited(true);}
+      const nextPreference=preference(preferenceKey), next=followedTaskBrowserTool(localStorage.getItem(preferenceKey),viewer,event.oldValue);
+      if(next){overviewAutoShownRef.current=false;toolRef.current=next;setTool(next);if(next==='terminal')setTerminalVisited(true);}
       if(nextPreference.autoOpenSuppressed){autoOpenSuppressedRef.current=true;setAutoOpenSuppressed(true);}
       if(nextPreference.manualTool){manualToolRef.current=true;setManualTool(true);}
     };
@@ -950,7 +954,9 @@ export function TaskBrowserWorkspace({
       localStorage.setItem(preferenceKey, JSON.stringify({
         ...preference(preferenceKey),
         open: false,
-        tool: toolRef.current,
+        tool: taskBrowserToolToSave(localStorage.getItem(preferenceKey), toolRef.current, {
+          changed: true, showing: true, auto: overviewAutoShownRef.current && toolRef.current === 'overview',
+        }),
         autoOpenSuppressed: true,
         manualTool: manualToolRef.current,
         revealed: [...revealed.current],
@@ -1102,9 +1108,11 @@ export function TaskBrowserWorkspace({
     mergeRevealed();
     const changed = savedToolRef.current !== tool;
     savedToolRef.current = tool;
+    const auto = overviewAutoShownRef.current && tool === 'overview';
     try { localStorage.setItem(preferenceKey, JSON.stringify({
-      ...preference(preferenceKey), ...(viewer ? {} : { open }), selected, width,
-      tool: taskBrowserToolToSave(localStorage.getItem(preferenceKey), tool, { changed, showing: open && !viewer }),
+      // `open` belongs to the saved tool, which an Overview that opened by itself does not replace.
+      ...preference(preferenceKey), ...(viewer || (auto && open) ? {} : { open }), selected, width,
+      tool: taskBrowserToolToSave(localStorage.getItem(preferenceKey), tool, { changed, showing: open && !viewer, auto }),
       autoOpenSuppressed, manualTool, revealed: [...revealed.current],
     })); } catch {}
   }, [preferenceKey, open, selected, width, tool, autoOpenSuppressed, manualTool, viewer, mergeRevealed]);
