@@ -86,6 +86,7 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   page.on('pageerror', (error) => errors.push(error.message));
   const foot = page.locator('.rail-workspace-foot');
   const row = page.locator('[data-plugin="demo"]');
+  const isOn = (item: typeof row, checked: boolean) => item.getByRole('switch', { checked }).and(item.locator(':enabled')).waitFor();
   const open = (view: string) => page.evaluate((hash) => { location.hash = hash; }, `#/p/${project}/${view}`);
 
   // Install from the management page.
@@ -105,14 +106,14 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await page.evaluate(() => { (window as any).sameLoad = true; });
   await page.getByLabel('插件地址').fill(plugin);
   await page.getByRole('button', { name: '安装', exact: true }).click();
-  await row.getByText('已启用', { exact: true }).waitFor();
+  await isOn(row, true);
   assert.equal(await page.getByText(/找不到文件夹/).count(), 0);
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).waitFor();
   await page.screenshot({ path: path.join(shots, 'list.png') });
 
   // The first plugin needs one reload before pages may use the network. The page did that itself.
   await page.waitForFunction(() => !(window as any).sameLoad && document.querySelector('meta[name="crossnode-plugins"]'));
-  await row.getByText('已启用', { exact: true }).waitFor();
+  await isOn(row, true);
   assert.equal(await page.getByText('刷新一次，插件才能访问网络').count(), 0);
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).click();
   assert.equal(await page.locator('#demo-project').innerText(), project);
@@ -172,10 +173,12 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await fs.writeFile(path.join(plugin, 'client.js'), 'export default () => { throw new Error("client exploded"); }');
   await row.getByRole('button', { name: '重新加载' }).click();
   await row.getByText('client exploded').waitFor();
+  await row.getByText('出错', { exact: true }).waitFor();
   await page.screenshot({ path: path.join(shots, 'error.png') });
   await fs.writeFile(path.join(plugin, 'client.js'), clientSource('Demo page', address));
   await row.getByRole('button', { name: '重新加载' }).click();
-  await row.getByText('已启用', { exact: true }).waitFor();
+  await row.getByText('出错', { exact: true }).waitFor({ state: 'detached' });
+  await isOn(row, true);
 
   // Two starts that never settled: the third opens without plugin code and says so.
   await page.waitForFunction(() => !localStorage.getItem('crossnode.plugins.boot'));
@@ -186,9 +189,37 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await page.getByRole('button', { name: '恢复并刷新' }).click();
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).waitFor();
 
+  // One switch turns it off, on and off again. It moves at once, before the Host has answered.
+  const pluginPage = page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' });
+  const setEnabled = backend.plugins.setEnabled.bind(backend.plugins);
+  let answer = () => {};
+  const slow = t.mock.method(backend.plugins, 'setEnabled', async (id: string, enabled: boolean) => {
+    await new Promise<void>((resolve) => { answer = resolve; });
+    return setEnabled(id, enabled);
+  });
+  await row.getByRole('switch').click();
+  await row.getByRole('switch', { checked: false }).waitFor();
+  assert.equal(await pluginPage.count(), 1, 'the Host has not answered yet');
+  for (let i = 0; !slow.mock.callCount() && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  slow.mock.restore();
+  answer();
+  await pluginPage.waitFor({ state: 'detached' });
+  await isOn(row, false);
+  assert.equal(await row.locator('b').evaluate((element) => getComputedStyle(element).textDecorationLine), 'line-through');
+  await page.screenshot({ path: path.join(shots, 'off.png') });
+  // A plugin that cannot be turned on puts the switch back and says why.
+  await fs.rename(path.join(plugin, 'plugin.json'), path.join(plugin, 'moved.json'));
+  await row.getByRole('switch').click();
+  await page.locator('.plugins-page [role=alert]').getByText(/plugin\.json/).waitFor();
+  await isOn(row, false);
+  await fs.rename(path.join(plugin, 'moved.json'), path.join(plugin, 'plugin.json'));
+  await row.getByRole('switch').click();
+  await pluginPage.waitFor();
+  await isOn(row, true);
+  await row.getByRole('switch').click();
+  await isOn(row, false);
+
   // Off and removed.
-  await row.getByRole('button', { name: '停用' }).click();
-  await row.getByText('已停用', { exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('.nav-manage-list a[href*="/plugin/"]'));
   await open('plugin/demo%3Amain');
   await page.getByText('这个插件没有在运行').waitFor();
@@ -217,8 +248,8 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   // An upload under way would be lost, so then the page leaves the reload to the user.
   await page.setViewportSize({ width: 1440, height: 900 });
   const starter = page.locator('[data-plugin="starter"]');
-  await starter.getByRole('button', { name: '停用' }).click();
-  await starter.getByText('已停用', { exact: true }).waitFor();
+  await starter.getByRole('switch').click();
+  await isOn(starter, false);
   await page.reload();
   await starter.waitFor();
   assert.equal(await page.locator('meta[name="crossnode-plugins"]').count(), 0);
@@ -237,7 +268,7 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   assert.ok(uploading, 'the upload is under way');
   await open('plugins');
   await page.evaluate(() => { (window as any).sameLoad = true; });
-  await starter.getByRole('button', { name: '启用' }).click();
+  await starter.getByRole('switch').click();
   await page.getByText('刷新一次，插件才能访问网络').waitFor();
   await page.getByText(/所以没有自动刷新/).waitFor();
   await page.screenshot({ path: path.join(shots, 'reload-held.png') });

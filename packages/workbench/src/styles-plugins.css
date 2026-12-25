@@ -89,17 +89,22 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.plugin-row[data-off] .plugin-row-title b {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
 .plugin-row-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 4px;
 }
-@media (max-width: 640px) {
-  .plugin-row {
-    flex-wrap: wrap;
-  }
-  .plugin-row-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
+.plugin-row-actions .btn.icon {
+  color: var(--ink-3);
+}
+.plugin-row-actions .btn.icon:hover:not(:disabled) {
+  color: var(--ink);
+}
+.plugin-row-actions .memory-switch {
+  margin-left: 8px;
 }

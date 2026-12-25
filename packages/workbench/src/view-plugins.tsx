@@ -24,6 +24,9 @@ export function PluginsView() {
   const [source, setSource] = useState('');
   const [creating, setCreating] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  // The switch moves on click; starting a plugin can take seconds, and the list follows after that.
+  const [switched, setSwitched] = useState<{ id: string; on: boolean } | null>(null);
+  useOnChange(() => setSwitched(null), [plugins.data]);
   const action = useAction();
   const run = async (key: string, work: () => Promise<Plugin | { removed: true }>, success?: string) => {
     const result = await action.run(key, work, success);
@@ -38,6 +41,13 @@ export function PluginsView() {
   };
   const change = <M extends Extract<Procedure, `plugins.${string}`>>(method: M, plugin: Plugin, label: string, extra = {}) =>
     void run(`${method}:${plugin.id}`, () => mutate(method, { id: plugin.id, ...extra } as never, label + plugin.name) as Promise<Plugin | { removed: true }>);
+  const toggle = async (plugin: Plugin) => {
+    const enabled = !plugin.enabled;
+    setSwitched({ id: plugin.id, on: enabled });
+    const label = enabled ? t('启用插件 ', 'Turn on plugin ') : t('停用插件 ', 'Turn off plugin ');
+    const done = await run(`plugins.set_enabled:${plugin.id}`, () => mutate('plugins.set_enabled', { id: plugin.id, enabled }, label + plugin.name));
+    if (!done) setSwitched(null);
+  };
   const busy = !!action.busy;
   // Left for a plugin turned on in another window, or when something here is not sent yet.
   const needsReload = !!plugins.data?.some(lacksNetwork);
@@ -90,16 +100,15 @@ export function PluginsView() {
             {plugins.data.map((plugin) => {
               const error = plugin.error ?? pageErrors[plugin.id] ?? null;
               const working = (method: string) => action.busy === `${method}:${plugin.id}`;
-              return <li key={plugin.id} className="panel plugin-row" data-plugin={plugin.id}>
+              const on = switched?.id === plugin.id ? switched.on : plugin.enabled;
+              return <li key={plugin.id} className="panel plugin-row" data-plugin={plugin.id} data-off={on ? undefined : ''}>
                 <PluginIcon size={20} />
                 <div className="plugin-row-body">
                   <div className="plugin-row-title">
                     <b>{plugin.name}</b>
                     {plugin.version ? <span className="plugin-row-meta">{plugin.version}</span> : null}
-                    <Pill tone={error ? 'bad' : plugin.enabled ? 'accepted' : 'muted'}>
-                      {error ? t('出错', 'Error') : !plugin.enabled ? t('已停用', 'Off')
-                        : plugin.host === 'starting' ? t('启动中', 'Starting') : t('已启用', 'On')}
-                    </Pill>
+                    {error ? <Pill tone="bad">{t('出错', 'Error')}</Pill>
+                      : on && plugin.host === 'starting' ? <Pill tone="muted">{t('启动中', 'Starting')}</Pill> : null}
                   </div>
                   {plugin.description ? <p>{plugin.description}</p> : null}
                   <p className="plugin-row-meta" title={plugin.path}>
@@ -118,15 +127,16 @@ export function PluginsView() {
                 </div>
                 <div className="plugin-row-actions">
                   {plugin.enabled ? plugin.kind === 'git'
-                    ? <Button small variant="quiet" icon="download" busy={working('plugins.update')} disabled={busy}
-                      onClick={() => change('plugins.update', plugin, t('更新插件 ', 'Update plugin '))}>{t('更新', 'Update')}</Button>
-                    : <Button small variant="quiet" icon="refresh" busy={working('plugins.reload')} disabled={busy}
-                      onClick={() => change('plugins.reload', plugin, t('重新加载插件 ', 'Reload plugin '))}>{t('重新加载', 'Reload')}</Button> : null}
-                  <Button small variant={plugin.enabled ? 'quiet' : undefined} busy={working('plugins.set_enabled')} disabled={busy}
-                    onClick={() => change('plugins.set_enabled', plugin, plugin.enabled ? t('停用插件 ', 'Turn off plugin ') : t('启用插件 ', 'Turn on plugin '), { enabled: !plugin.enabled })}>
-                    {plugin.enabled ? t('停用', 'Turn off') : t('启用', 'Turn on')}</Button>
+                    ? <Button small variant="quiet" icon="download" iconOnly title={t('更新', 'Update')} busy={working('plugins.update')} disabled={busy}
+                      onClick={() => change('plugins.update', plugin, t('更新插件 ', 'Update plugin '))}>{t('更新 ', 'Update ') + plugin.name}</Button>
+                    : <Button small variant="quiet" icon="refresh" iconOnly title={t('重新加载', 'Reload')} busy={working('plugins.reload')} disabled={busy}
+                      onClick={() => change('plugins.reload', plugin, t('重新加载插件 ', 'Reload plugin '))}>{t('重新加载 ', 'Reload ') + plugin.name}</Button> : null}
                   <Button small variant="quiet" icon="trash" iconOnly title={t('卸载', 'Remove')} busy={working('plugins.remove')} disabled={busy}
                     onClick={() => setRemoving(plugin.id)}>{t('卸载 ', 'Remove ') + plugin.name}</Button>
+                  <button type="button" role="switch" className="memory-switch" aria-checked={on} aria-label={plugin.name}
+                    title={on ? t('停用', 'Turn off') : t('启用', 'Turn on')} disabled={busy} onClick={() => void toggle(plugin)}>
+                    <span className="memory-switch-thumb" aria-hidden="true" />
+                  </button>
                 </div>
               </li>;
             })}
