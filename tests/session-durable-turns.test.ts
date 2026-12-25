@@ -513,3 +513,56 @@ test('startup retires orphan pending durable turn rows whose agent session alrea
   const row = f.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get(f.record.session_id);
   assert.equal(row?.state, 'interrupted');
 });
+
+test('startup heals already-recovered interrupted durable turns only when OWNED_RUNTIME_STOPPED proof is recorded', t => {
+  const f = fixture(t);
+  const now = new Date().toISOString();
+  f.sessions.markDurableRuntimeInterrupted(f.record, 'OWNED_RUNTIME_STOPPED');
+  assert.throws(
+    () => f.sessions.retainedDurableRuntime('chat', 'remote', f.record.runtime_directory),
+    { code: 'RUNTIME_RECOVERY_PENDING' },
+  );
+
+  // Without session.interruption_recovered event -> stays interrupted.
+  f.db.prepare("UPDATE agent_sessions SET status='failed', result_json=? WHERE id=?").run(
+    JSON.stringify({
+      error: { code: 'SESSION_INTERRUPTED_RECOVERED', message: 'Recovered.' },
+      interruption_recovery: { stopped_reason: 'OWNED_RUNTIME_STOPPED', recovered_at: now },
+    }),
+    f.record.session_id,
+  );
+  let reopened = f.restart();
+  assert.equal(
+    f.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get(f.record.session_id)?.state,
+    'interrupted',
+  );
+  assert.throws(
+    () => reopened.retainedDurableRuntime('chat', 'remote', f.record.runtime_directory),
+    { code: 'RUNTIME_RECOVERY_PENDING' },
+  );
+
+  // With MODEL_NOT_STARTED instead of OWNED_RUNTIME_STOPPED -> stays interrupted.
+  f.db.prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.interruption_recovered',?,?)").run(
+    f.record.session_id,
+    JSON.stringify({ stopped_reason: 'MODEL_NOT_STARTED', recovered_at: now }),
+    now,
+  );
+  reopened = f.restart();
+  assert.equal(
+    f.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get(f.record.session_id)?.state,
+    'interrupted',
+  );
+
+  // With persisted OWNED_RUNTIME_STOPPED recovery event -> heals to retired and unblocks continuation.
+  f.db.prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.interruption_recovered',?,?)").run(
+    f.record.session_id,
+    JSON.stringify({ stopped_reason: 'OWNED_RUNTIME_STOPPED', recovered_at: now }),
+    now,
+  );
+  reopened = f.restart();
+  assert.equal(
+    f.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get(f.record.session_id)?.state,
+    'retired',
+  );
+  assert.equal(reopened.retainedDurableRuntime('chat', 'remote', f.record.runtime_directory), undefined);
+});

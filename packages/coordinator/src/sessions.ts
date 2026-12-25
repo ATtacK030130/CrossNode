@@ -666,6 +666,26 @@ export class Sessions {
              AND s.status NOT IN ('accepted','preparing','running','cancelling')
          )`,
     ).run(new Date().toISOString());
+    // Heal durable rows left in 'interrupted' by earlier versions whose
+    // session already completed interrupted recovery with a confirmed stop proof.
+    db.prepare(
+      `UPDATE session_durable_turns
+       SET state='retired', updated_at=?
+       WHERE state='interrupted'
+         AND EXISTS (
+           SELECT 1 FROM agent_sessions s
+           WHERE s.id = session_durable_turns.session_id
+             AND s.status = 'failed'
+             AND json_extract(s.result_json, '$.error.code') = 'SESSION_INTERRUPTED_RECOVERED'
+             AND json_extract(s.result_json, '$.interruption_recovery.stopped_reason') = 'OWNED_RUNTIME_STOPPED'
+         )
+         AND EXISTS (
+           SELECT 1 FROM session_events e
+           WHERE e.session_id = session_durable_turns.session_id
+             AND e.kind = 'session.interruption_recovered'
+             AND json_extract(e.payload_json, '$.stopped_reason') = 'OWNED_RUNTIME_STOPPED'
+         )`,
+    ).run(new Date().toISOString());
     db.prepare(
       `UPDATE session_compact_jobs
        SET state = COALESCE(
@@ -2228,7 +2248,21 @@ export class Sessions {
       } catch { return false; }
     };
     if (!matchesNode()) return { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
-    if (result.model_started === false) return { stopped: true, reason: 'MODEL_NOT_STARTED' };
+    const durableRow = this.db
+      .prepare("SELECT state, record_json FROM session_durable_turns WHERE session_id=? AND state<>'retired'")
+      .get(id);
+    let durableLeaseSha256: string | undefined;
+    if (durableRow) {
+      if (durableRow.state === 'pending' || durableRow.state === 'cancel_requested') {
+        return { stopped: false, reason: 'RUNTIME_STILL_RUNNING' };
+      }
+      try {
+        durableLeaseSha256 = durableTurnSchema.parse(JSON.parse(String(durableRow.record_json))).lease_sha256;
+      } catch {
+        return { stopped: false, reason: 'RUNTIME_OWNER_UNVERIFIED' };
+      }
+    }
+    if (result.model_started === false && !durableRow) return { stopped: true, reason: 'MODEL_NOT_STARTED' };
     const confirmedCleaned = this.db.prepare("SELECT 1 FROM session_events WHERE session_id=? AND kind='session.cleaned_up' AND json_extract(payload_json,'$.confirmed_stop')=1 LIMIT 1").get(id);
     if (confirmedCleaned) return { stopped: true, reason: 'OWNED_RUNTIME_STOPPED' };
     const stoppedProofs = this.db.prepare("SELECT payload_json FROM session_events WHERE session_id=? AND kind='session.runtime_stopped'").all(id);
@@ -2238,7 +2272,8 @@ export class Sessions {
         return payload?.confirmed_stop === true &&
           payload?.provider === String(row.provider) &&
           typeof payload?.lease_sha256 === 'string' &&
-          /^[a-f0-9]{64}$/.test(payload.lease_sha256);
+          /^[a-f0-9]{64}$/.test(payload.lease_sha256) &&
+          (!durableLeaseSha256 || payload.lease_sha256 === durableLeaseSha256);
       } catch { return false; }
     })) return { stopped: true, reason: 'OWNED_RUNTIME_STOPPED' };
     const retried = await this.conversationRuntimes.retryInterruptedCleanup(id);
@@ -2248,7 +2283,8 @@ export class Sessions {
     const effectiveDshHome = profile?.runtime?.swarm?.ephemeral_dsh_home ?? profile?.runtime?.dsh?.home;
     if (row.node_id !== 'local') {
       const verified = await verifyRemoteRuntimeStopped(this.nodes, { node_id: String(row.node_id), provider: String(row.provider),
-        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome });
+        runtime_directory: String(row.runtime_directory ?? ''), dsh_home: effectiveDshHome,
+        ...(durableLeaseSha256 ? { expected_lease_sha256: durableLeaseSha256 } : {}) });
       return matchesNode() ? verified : { stopped: false, reason: 'NODE_CONFIG_CHANGED' };
     }
     const legacyBefore = process.platform === 'win32' && String(row.provider) !== 'dsh'
@@ -2283,7 +2319,8 @@ export class Sessions {
     const pendingApproval = !!host.store.db.prepare(`SELECT 1 FROM approvals a JOIN operations o ON o.id=a.operation_id
       WHERE o.grant_id=? AND a.state='pending' LIMIT 1`).get(row.grant_id);
     const events = this.db.prepare('SELECT COUNT(*) n,COALESCE(SUM(length(CAST(payload_json AS BLOB))),0) bytes,MAX(seq) last FROM session_events WHERE session_id=?').get(id)!;
-    return { row, operations, pendingApproval, events, retainedContext: this.interruptedResumeParent(row),
+    const durableTurn = this.db.prepare('SELECT state,updated_at FROM session_durable_turns WHERE session_id=?').get(id) ?? null;
+    return { row, operations, pendingApproval, events, durableTurn, retainedContext: this.interruptedResumeParent(row),
       retainedFork: interruptedFork(this.db, id) };
   }
 
@@ -2353,6 +2390,11 @@ export class Sessions {
     this.db.prepare('UPDATE agent_sessions SET status=?,result_json=?,updated_at=?,native_session_id=COALESCE(native_session_id,?) WHERE id=? AND status=?').run(
       'failed', JSON.stringify({ ...original, error, interruption_recovery: recovery }), now,
       compact ? retained?.native_session_id ?? null : null, prepared.session_id, 'unknown');
+    if (prepared.stopped_reason === 'OWNED_RUNTIME_STOPPED') {
+      this.db
+        .prepare("UPDATE session_durable_turns SET state='retired',updated_at=? WHERE session_id=? AND state='interrupted'")
+        .run(now, prepared.session_id);
+    }
     this.db.prepare('INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,?,?,?)').run(
       prepared.session_id, 'session.interruption_recovered', JSON.stringify({ ...prepared.recovery,
         recovered_at: now, stopped_reason: prepared.stopped_reason, original_error_code: original?.error?.code ?? null,

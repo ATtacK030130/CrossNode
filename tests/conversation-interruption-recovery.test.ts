@@ -9,6 +9,7 @@ import { createFixture } from '../scripts/fixture.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { Backend } from '../packages/coordinator/src/backend.ts';
 import { previewAgentProfile } from '../packages/coordinator/src/agent-runtime.ts';
+import { publicNodeConfig } from '../packages/coordinator/src/nodes.ts';
 import { CrossnodeError } from '../packages/contracts/src/index.ts';
 
 async function setup(t: TestContext) {
@@ -794,3 +795,158 @@ test('Windows legacy cleaned session without proof/owner passes only when all 5 
       .run(runtimeDir, '2099-01-01T00:00:00.000Z', 'newer-sibling');
     assert.equal((await f.backend.sessions.verifyRecoveryWorker('legacy-win')).stopped, false);
   });
+
+test('remote durable interrupted turn retires on confirmed stop recovery and unblocks continuation', async (t) => {
+  const f = await setup(t);
+  f.stopped.mock.restore();
+  f.backend.nodes.register({
+    id: 'remote-durable',
+    name: 'Remote durable fixture',
+    host: 'invalid.test',
+    username: 'root',
+    execution_user: 'dev',
+    host_key_sha256: 'SHA256:' + 'a'.repeat(43),
+    remote_root: '/owned',
+  });
+  const remoteProfile = await f.call('agent_profiles.create', {
+    id: 'remote-claude',
+    name: 'Remote Claude',
+    provider: 'claude',
+    node_id: 'remote-durable',
+    executable: '/usr/local/bin/claude',
+    model: 'opus',
+    web_search: 'disabled',
+  });
+  await f.call('conversations.create', {
+    id: 'chat-remote',
+    project_id: f.host.config.workspace.id,
+    agent_profile_id: 'remote-claude',
+    expected_profile_revision: remoteProfile.revision,
+  });
+
+  const now = new Date().toISOString();
+  const snapshot = previewAgentProfile(f.backend.agentProfiles.get('remote-claude'), f.backend.nodes);
+  const runtimeDir = '/owned/runtime-dev/session-prewarm-durable';
+  const leaseSha = 'c'.repeat(64);
+  const nodeHash = snapshot.node_runtime_hash!;
+  const nodeSnapshot = publicNodeConfig(f.backend.nodes.config('remote-durable'));
+  f.backend.db
+    .prepare(
+      `INSERT INTO agent_sessions(id,project_id,node_id,grant_id,provider,key,request_hash,request_json,status,
+      native_session_id,result_json,created_at,updated_at,runtime_directory,node_runtime_hash,node_snapshot_json,agent_profile_json)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      'durable-turn-1',
+      f.host.config.workspace.id,
+      'remote-durable',
+      'grant-durable-1',
+      'claude',
+      'durable-turn-1',
+      'old-hash',
+      JSON.stringify({ prompt: 'OLD PROMPT MUST NOT REPLAY' }),
+      'running',
+      'native-remote-1',
+      null,
+      now,
+      now,
+      runtimeDir,
+      nodeHash,
+      JSON.stringify(nodeSnapshot),
+      JSON.stringify(snapshot),
+    );
+  f.backend.db
+    .prepare(
+      `INSERT INTO conversation_turns(id,conversation_id,key,request_hash,text,status,grant_id,context_reset,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      'durable-turn-1',
+      'chat-remote',
+      'durable-turn-1',
+      'old-hash',
+      'OLD PROMPT MUST NOT REPLAY',
+      'running',
+      'grant-durable-1',
+      0,
+      now,
+      now,
+    );
+  const record = {
+    session_id: 'durable-turn-1',
+    conversation_id: 'chat-remote',
+    project_id: f.host.config.workspace.id,
+    node_id: 'remote-durable',
+    node_runtime_hash: nodeHash,
+    runtime_directory: runtimeDir,
+    lease_sha256: leaseSha,
+    runner: '/owned/bundles/crossnode-persistent-session.mjs',
+    mcpScript: '/owned/bundles/crossnode-mcp.mjs',
+    created_at: now,
+  };
+  f.backend.sessions.registerDurableTurn(record, { seq: 5, offset: 1024 });
+
+  // While durable turn is still pending, verifyRecoveryWorker refuses recovery.
+  assert.deepEqual(await f.backend.sessions.verifyRecoveryWorker('durable-turn-1'), {
+    stopped: false,
+    reason: 'RUNTIME_STILL_RUNNING',
+  });
+
+  // Mark turn unknown/interrupted (as happens after RUNTIME_CONTROL_FAILED on reconnect).
+  (f.backend.sessions as any).finish('durable-turn-1', 'unknown', {
+    error: { code: 'RUNTIME_CONTROL_FAILED', message: 'Control rejected.' },
+  });
+  f.backend.db
+    .prepare("UPDATE conversation_turns SET status='unknown', updated_at=? WHERE id=?")
+    .run(now, 'durable-turn-1');
+  assert.equal(
+    f.backend.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get('durable-turn-1')?.state,
+    'interrupted',
+  );
+  assert.throws(
+    () => f.backend.sessions.retainedDurableRuntime('chat-remote', 'remote-durable', runtimeDir),
+    { code: 'RUNTIME_RECOVERY_PENDING' },
+  );
+
+  // A stop proof with a mismatched lease must not pass verification.
+  f.backend.db
+    .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.runtime_stopped',?,?)")
+    .run('durable-turn-1', JSON.stringify({ confirmed_stop: true, provider: 'claude', lease_sha256: 'd'.repeat(64) }), now);
+  t.mock.method(f.backend.nodes, 'ensureConnected', async () => {
+    throw new Error('offline');
+  });
+  assert.equal((await f.backend.sessions.verifyRecoveryWorker('durable-turn-1')).stopped, false);
+
+  // Even with model_started: false, a registered durable turn cannot bypass stop proof.
+  f.backend.db
+    .prepare('UPDATE agent_sessions SET result_json=? WHERE id=?')
+    .run(JSON.stringify({ model_started: false, error: { code: 'RUNTIME_CONTROL_FAILED', message: 'Control rejected.' } }), 'durable-turn-1');
+  assert.equal((await f.backend.sessions.verifyRecoveryWorker('durable-turn-1')).stopped, false);
+  f.backend.db
+    .prepare('UPDATE agent_sessions SET result_json=? WHERE id=?')
+    .run(JSON.stringify({ error: { code: 'RUNTIME_CONTROL_FAILED', message: 'Control rejected.' } }), 'durable-turn-1');
+
+  // Record matching lease stop proof, then send continuation message.
+  f.backend.db
+    .prepare("INSERT INTO session_events(session_id,kind,payload_json,created_at) VALUES(?,'session.runtime_stopped',?,?)")
+    .run('durable-turn-1', JSON.stringify({ confirmed_stop: true, provider: 'claude', lease_sha256: leaseSha }), now);
+
+  const chatBefore = await f.get('chat-remote');
+  await f.call('conversations.send', {
+    conversation_id: 'chat-remote',
+    id: 'durable-turn-2',
+    expected_revision: chatBefore.revision,
+    idempotency_key: 'durable-turn-2',
+    text: '继续',
+  });
+
+  // Durable row is now retired and retainedDurableRuntime no longer throws RUNTIME_RECOVERY_PENDING.
+  assert.equal(
+    f.backend.db.prepare('SELECT state FROM session_durable_turns WHERE session_id=?').get('durable-turn-1')?.state,
+    'retired',
+  );
+  assert.equal(f.backend.sessions.retainedDurableRuntime('chat-remote', 'remote-durable', runtimeDir), undefined);
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches[0].resume_from, 'durable-turn-1');
+  assert.equal(f.launches[0].prompt, '继续');
+});
