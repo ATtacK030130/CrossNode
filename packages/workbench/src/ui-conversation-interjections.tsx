@@ -173,7 +173,7 @@ function actionsFor(
         item.delivered_session_id && (
           <a
             className="btn quiet sm"
-            href={href({ project: projectId, view: 'sessions', item: item.delivered_session_id })}
+            href={href({ project: projectId, view: 'executions', item: item.delivered_session_id })}
           >
             {tr('执行记录', 'Execution records')}
           </a>

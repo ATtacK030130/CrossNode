@@ -559,7 +559,7 @@ function ContributionFeedback({
             {item.session_ids.map((id, index) => (
               <a
                 key={id}
-                href={href({ project: projectId, view: "sessions", item: id })}
+                href={href({ project: projectId, view: "executions", item: id })}
               >{tr("查看执行", "View execution")}{index + 1} ↗
               </a>
             ))}
@@ -733,7 +733,7 @@ export function SquadFeedbackHistory({
                   onClick={() => {
                     go({
                       project: record.data!.project_id,
-                      view: "sessions",
+                      view: "executions",
                       item: sessionId,
                     });
                     onClose();

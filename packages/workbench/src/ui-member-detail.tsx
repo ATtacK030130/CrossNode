@@ -155,7 +155,7 @@ export function MemberDetail({open, onClose, member, profile, rosterMember, rost
           {memberJobs.length ? [...memberJobs].reverse().map((job) => <section className="member-detail-job" key={job.id}>
             <div className="member-detail-job-heading"><h3>{internalTitles[job.title] ?? job.title}</h3><Pill tone={jobStatus[job.status]?.[1] ?? "muted"}>{jobStatus[job.status]?.[0] ?? job.status}</Pill></div>
             <Markdown text={job.prompt} />
-            {job.session_id && <a className="btn quiet sm" href={href({project: projectId, view: "sessions", item: job.session_id})}>{agentT("查看执行记录 →", "View execution log →")}</a>}
+            {job.session_id && <a className="btn quiet sm" href={href({project: projectId, view: "executions", item: job.session_id})}>{agentT("查看执行记录 →", "View execution log →")}</a>}
           </section>) : <p className="member-detail-muted">{agentT("尚未安排工作", "No work assigned")}</p>}
         </> : tab === "reports" ? ownReports.length ? ownReports.map((report) => <article className="member-chat-item" key={report.id}>
           <div className="member-chat-meta"><strong>{who(report.member_id)}</strong><span>{agentT("汇报给主管", "Report to lead")}</span><time>{formatTime(report.created_at)}</time></div>

@@ -481,7 +481,7 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
               actions={item.role === "user" ? <CopyAction text={item.text} /> : undefined}
               footerPersistent={item.id === currentReply?.id && !working}
               footer={item.role === "assistant" && !working ? <AssistantActions text={item.text}
-                recordsHref={item.session_id ? href({ project: projectId, view: "sessions", item: item.session_id }) : undefined}
+                recordsHref={item.session_id ? href({ project: projectId, view: "executions", item: item.session_id }) : undefined}
                 trailing={<time className="msg-time">{clock(item.created_at)}</time>} /> : undefined}
               pending={!item.text && working} pendingLabel={englishPendingLabel(activity, item.state === "queued" ? "Waiting for the lead" : "Lead is working")}>
               {working && item.role === "assistant" && <span className="sr" role="status" aria-live="polite" data-agent-activity={activity?.phase}>{activity?.label ?? stateLabel[item.state][0]}</span>}

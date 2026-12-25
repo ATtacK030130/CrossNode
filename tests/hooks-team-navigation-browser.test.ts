@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationRoute, href } from '../packages/workbench/src/lib-hooks.ts';
+import { conversationRoute, href, readRoute } from '../packages/workbench/src/lib-hooks.ts';
 import { startupNavigation } from '../packages/workbench/src/lib-navigation-memory.ts';
 
 test('Retired team bookmarks return to the same project conversation list', () => {
@@ -26,4 +26,22 @@ test('Retired team bookmarks return to the same project conversation list', () =
   assert.deepEqual(conversationRoute({ project: 'work', view: 'sessions', item: 'session-legacy' }), {
     project: 'work', view: 'executions', item: 'session-legacy',
   });
+});
+
+test('A chat saved with a bare UUID opens as a chat, while execution records keep their own view', () => {
+  const item = '7bd7c6ce-1e52-4dc7-b575-1f8d856da665';
+  const chat = { project: 'work', view: 'sessions' as const, item };
+  assert.deepEqual(conversationRoute(chat), chat);
+  assert.equal(href(chat), '#/p/work/sessions/' + item);
+  assert.deepEqual(readRoute(href(chat)), chat);
+  assert.deepEqual(
+    startupNavigation({ project: null, view: 'sessions', item: null }, [{ id: 'work' }],
+      { project_id: 'work', view: 'sessions', item }, null, false),
+    chat,
+  );
+  // An explicit record link is never reinterpreted, whatever its ID looks like.
+  const record = { project: 'work', view: 'executions' as const, item };
+  assert.deepEqual(readRoute(href(record)), record);
+  // Turn IDs sent by the phone are 32 hex digits without dashes: still execution records.
+  assert.equal(conversationRoute({ ...chat, item: item.replaceAll('-', '') }).view, 'executions');
 });

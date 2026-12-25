@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'react';
 import { bootstrapElementId, conversationPageSize } from '../bootstrap-contract.ts';
 import type { Data } from './lib-api.ts';
+import { isConversationItemId } from './lib-conversation-id.ts';
 
 export interface WorkbenchBootstrapConversation {
   conversation_id: string;
@@ -128,7 +129,7 @@ export function startupChatPreview(projectId: string, item: string | null): stri
   const sessions = seed?.sessions;
   const active = sessions?.active;
   const chat = active?.conversation;
-  if (!active?.preview_messages || !chat || !chat.id.startsWith('chat-') || chat.archived || chat.deleted ||
+  if (!active?.preview_messages || !chat || !isConversationItemId(chat.id) || chat.archived || chat.deleted ||
     sessions?.project_id !== projectId || chat.project_id !== projectId ||
     active.conversation_id !== chat.id || (item ?? sessions.conversations?.[0]?.id) !== chat.id) return null;
   return chat.id;

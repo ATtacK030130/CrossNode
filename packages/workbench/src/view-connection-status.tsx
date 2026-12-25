@@ -556,7 +556,7 @@ export function ConnectionsView() {
                           className="btn sm quiet"
                           href={href({
                             project: ticket.project_id,
-                            view: "sessions",
+                            view: "executions",
                             item: ticket.id,
                           })}
                         >

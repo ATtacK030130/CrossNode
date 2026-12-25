@@ -368,6 +368,7 @@ test('local_only pairing, projects, messages, native questions, create and send 
     work_location: { kind: 'new_worktree' },
   });
   assert.equal(created.title, 'Mobile chat');
+  assert.match(created.id, /^chat-[0-9a-f]{16}$/, 'phone chats use the same ID shape as desktop chats');
   assert.equal(created.agent_profile_id, 'mobile-profile');
   assert.equal(created.checkout_id, 'primary');
   let launch: Record<string, unknown> | undefined;

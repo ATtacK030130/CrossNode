@@ -583,7 +583,7 @@ export function CompactTurn({ turn, projectId }: { turn: Data<'conversations.mes
       : tr("压缩未完成", "Compaction incomplete");
   return <div className="session-compact-event" role="status" data-status={turn.status}>
     <span className="session-compact-label"><Icon name="records" size={14} />{label}</span>
-    {turn.session && <a href={href({ project: projectId, view: 'sessions', item: turn.session.id })}>{tr("执行记录", "Execution records")}</a>}
+    {turn.session && <a href={href({ project: projectId, view: 'executions', item: turn.session.id })}>{tr("执行记录", "Execution records")}</a>}
     {turn.error && <span className="session-compact-error">{turn.error.message}</span>}
   </div>;
 }

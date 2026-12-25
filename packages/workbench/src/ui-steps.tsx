@@ -585,7 +585,7 @@ export function TurnSteps({
   }), [allSteps, after, until]);
   const recordHref = href({
     project: projectId,
-    view: "sessions",
+    view: "executions",
     item: sessionId,
   });
   if (error)

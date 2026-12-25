@@ -3752,7 +3752,7 @@ export function ConversationDetail({
             onSelect: () => void branchFrom(turn) },
           ...(feedback ? [{ id: 'feedback', label: tr('这轮不错', 'Good reply'), icon: menuIcon('thumbUp'),
             checked: feedback.rated, disabled: feedback.busy, onSelect: feedback.onToggle }] : []),
-          ...(session ? [recordsItem(() => { window.location.hash = href({ project: project.id, view: 'sessions', item: session.id }); })] : []),
+          ...(session ? [recordsItem(() => { window.location.hash = href({ project: project.id, view: 'executions', item: session.id }); })] : []),
         ]],
       }), { highlight: agentEl, origin: target });
       return;
@@ -3984,7 +3984,7 @@ export function ConversationDetail({
             draftKey={conversationId + ':' + panelMember.seat.id}
             followError={followAction.error}
             onClearFollowError={followAction.clear}
-            recordsHref={(call) => (call.session ? href({ project: project.id, view: 'sessions', item: call.session.id }) : undefined)}
+            recordsHref={(call) => (call.session ? href({ project: project.id, view: 'executions', item: call.session.id }) : undefined)}
             feedback={(call) =>
               call.status === 'succeeded' && !c.archived && !c.deleted ? feedbackControl('call', call.id, call.agent_profile_id) : undefined}
             renderChanges={(call) =>
@@ -4332,7 +4332,7 @@ export function ConversationDetail({
                           <a
                             href={href({
                               project: project.id,
-                              view: 'sessions',
+                              view: 'executions',
                               item: turn.background_source_session_id,
                             })}
                           >
@@ -4347,7 +4347,7 @@ export function ConversationDetail({
                           <a
                             href={href({
                               project: project.id,
-                              view: 'sessions',
+                              view: 'executions',
                               item: turn.approval_source_session_id,
                             })}
                           >
@@ -4513,7 +4513,7 @@ export function ConversationDetail({
                               turn.session
                                 ? href({
                                     project: project.id,
-                                    view: 'sessions',
+                                    view: 'executions',
                                     item: turn.session.id,
                                   })
                                 : undefined

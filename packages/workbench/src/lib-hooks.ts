@@ -7,6 +7,7 @@ import { eventStreamTransport } from './lib-event-transport.ts';
 import { sharedClock, noClockSubscription, serverClockSnapshot } from './lib-clock.ts';
 import { isAppClosing, onAppClosing } from './lib-closing.ts';
 import { takeBootstrapStreamCursor } from './lib-bootstrap.ts';
+import { isConversationItemId } from './lib-conversation-id.ts';
 
 export interface Resource<T> {
   data: T | undefined;
@@ -409,9 +410,7 @@ export interface Route {
   view: View;
   item: string | null;
 }
-/** Single source of truth for conversation item IDs under the `sessions` view. */
-export const isConversationItemId = (id: string | null | undefined): id is string =>
-  !!id && id.startsWith('chat-');
+export { isConversationItemId };
 export function conversationRoute(route: Route): Route {
   if (['squads', 'squad-run', 'team', 'tasks'].includes(route.view)) {
     return { ...route, view: 'sessions', item: null };

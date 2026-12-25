@@ -151,7 +151,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
     : -1;
   // Without an answer yet the plan closes the turn, but never below the live row.
   const inlinePlanBeforeIndex = showInlinePlan && live && answerIndex === -1 ? segments.length - 1 : answerIndex;
-  const recordHref = href({ project: projectId, view: 'sessions', item: sessionId });
+  const recordHref = href({ project: projectId, view: 'executions', item: sessionId });
   return <OpenRowsContext.Provider value={openRows.current}><div ref={root} className="turn-timeline" data-live={live ? '1' : undefined} data-provider={provider}>
     {error ? <ErrorNote error={error} onRetry={retry} /> : null}
     {segments.map((segment, index) => {

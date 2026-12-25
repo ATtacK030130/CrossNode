@@ -32,7 +32,7 @@ export function QueueBlockerNotice({
     blocker.conversation_id && blocker.conversation_id !== currentConversationId
       ? href({ project: projectId, view: 'sessions', item: blocker.conversation_id })
       : blocker.owner_kind === 'session' && !blocker.conversation_id
-        ? href({ project: projectId, view: 'sessions', item: blocker.owner_id })
+        ? href({ project: projectId, view: 'executions', item: blocker.owner_id })
         : null;
   const stop = () => {
     void action

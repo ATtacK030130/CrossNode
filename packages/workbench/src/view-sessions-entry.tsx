@@ -57,7 +57,7 @@ export function SessionsView({
             <ExecutionSessionsView
               key={project.id}
               project={project}
-              focus={chatFocus(focus) ? null : focus}
+              focus={focus}
               onNew={() => setCreatingProject(project)}
             />
           ) : (

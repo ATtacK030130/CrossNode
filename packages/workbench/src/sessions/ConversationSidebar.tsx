@@ -667,12 +667,12 @@ export function ConversationsView({
       ...(sessionId
         ? [recordsItem(() => {
             if (menuProject.id === project.id) {
-              go({ view: 'sessions', item: sessionId });
+              go({ view: 'executions', item: sessionId });
               return;
             }
             void (async () => {
               if (ensureProjectOpen && !(await ensureProjectOpen(menuProject))) return;
-              go({ project: menuProject.id, view: 'sessions', item: sessionId });
+              go({ project: menuProject.id, view: 'executions', item: sessionId });
             })();
           })]
         : []),

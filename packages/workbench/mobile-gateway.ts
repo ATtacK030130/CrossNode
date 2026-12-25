@@ -421,7 +421,7 @@ export class MobileGateway {
             ? 'new_worktree'
             : 'primary';
         const created = (await call(method, {
-          id: randomUUID(),
+          id: 'chat-' + randomUUID().replaceAll('-', '').slice(0, 16),
           project_id,
           agent_profile_id: profile.id,
           expected_profile_revision: profile.revision,
